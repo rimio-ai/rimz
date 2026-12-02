@@ -128,7 +128,6 @@ pub fn run_check(
         WatchDeadline::KillAfter(timeout),
         echo,
         env,
-        |_, _| {},
         &mut None,
     )
 }
@@ -136,14 +135,11 @@ pub fn run_check(
 pub(crate) enum WatchDeadline<'a> {
     KillAfter(Duration),
     CapacityCheck(Duration),
-    /// Run to exit, with an optional one-time check-in.
-    Watch(Option<Duration>),
+    /// Run to exit without a timeout.
+    Watch,
     /// `Watch` in its own session, killed whole once `timeout` passes, and handed a stop the
     /// watcher receives.
-    WatchKillAfter {
-        check_in: Option<Duration>,
-        timeout: Duration,
-    },
+    WatchKillAfter(Duration),
     Hosted {
         argv: Option<&'a [std::ffi::OsString]>,
         interrupted: &'a dyn Fn() -> bool,
@@ -373,7 +369,6 @@ pub(crate) fn run_command(
     mut deadline: WatchDeadline<'_>,
     echo: CheckEcho,
     env: &BTreeMap<String, String>,
-    mut check_in: impl FnMut(u64, String),
     record_hold: &mut Option<CheckSignalGuard>,
 ) -> Result<CheckOutcome> {
     let (prefix, file, cap, stdout_cap) = match echo {
@@ -413,7 +408,7 @@ pub(crate) fn run_command(
             .map_err(|_| anyhow::anyhow!("loop check output lock poisoned"))
     };
     let spawn_context = || format!("running loop check `{cmd}` in {}", dir.display());
-    let (mut command, mut interrupts, kill_after, check_in_after) = match &deadline {
+    let (mut command, mut interrupts, kill_after) = match &deadline {
         WatchDeadline::KillAfter(timeout) | WatchDeadline::CapacityCheck(timeout) => (
             check_command(cmd),
             Some(CheckSignals::new(
@@ -421,25 +416,22 @@ pub(crate) fn run_command(
                 record_hold,
             )?),
             Some(*timeout),
-            None,
         ),
-        WatchDeadline::Watch(check_in) => {
+        WatchDeadline::Watch => {
             let mut command = Command::new("sh");
             command.args(["-c", cmd]);
-            (command, None, None, *check_in)
+            (command, None, None)
         }
-        WatchDeadline::WatchKillAfter { check_in, timeout } => (
+        WatchDeadline::WatchKillAfter(timeout) => (
             check_command(cmd),
             Some(CheckSignals::new(
                 &[signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM],
                 record_hold,
             )?),
             Some(*timeout),
-            *check_in,
         ),
         WatchDeadline::Hosted { argv, .. } => (
             hosted_command(dir, env, cmd, *argv).with_context(spawn_context)?,
-            None,
             None,
             None,
         ),
@@ -469,9 +461,7 @@ pub(crate) fn run_command(
         None,
         prefix.map(|prefix| PipeForward::new(PipeDestination::Stderr, prefix)),
     );
-    let started = Instant::now();
-    let mut kill_at = kill_after.map(|timeout| started + timeout);
-    let mut check_in_at = check_in_after.map(|timeout| started + timeout);
+    let mut kill_at = kill_after.map(|timeout| Instant::now() + timeout);
     let publication_error = match &mut deadline {
         WatchDeadline::Hosted { spawned, .. } => spawned(child.id()).err(),
         _ => None,
@@ -481,7 +471,7 @@ pub(crate) fn run_command(
     let hosted = matches!(&deadline, WatchDeadline::Hosted { .. });
     // A bounded watch's timeout covers every member of its group, so a shell that exits while
     // a background child holds its output stays unreaped, its group the kill's handle.
-    let holds_for_pipes = hosted || matches!(&deadline, WatchDeadline::WatchKillAfter { .. });
+    let holds_for_pipes = hosted || matches!(&deadline, WatchDeadline::WatchKillAfter(_));
     let mut interrupted = false;
     let mut terminated = false;
     let mut forwarded = false;
@@ -565,10 +555,6 @@ pub(crate) fn run_command(
                 .wait()
                 .with_context(|| format!("reaping timed-out loop check `{cmd}`"))?;
             break (status, !interrupted);
-        }
-        if check_in_at.take_if(|at| Instant::now() >= *at).is_some() {
-            let output = captured_output()?;
-            check_in(elapsed_millis(started), output);
         }
         std::thread::sleep(CHECK_POLL_INTERVAL);
     };
@@ -771,10 +757,6 @@ fn drain_pipe(
         }
         Ok(String::from_utf8_lossy(&first_line).trim_end().to_owned())
     })
-}
-
-fn elapsed_millis(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

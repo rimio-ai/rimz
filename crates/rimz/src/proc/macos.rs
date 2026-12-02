@@ -138,19 +138,66 @@ pub(super) fn running_exe_paths() -> Option<Vec<PathBuf>> {
     )
 }
 
+fn stat_metrics_of(process: &sysinfo::Process) -> StatMetrics {
+    StatMetrics {
+        state: status_state(process.status()),
+        num_threads: 0,
+        cpu_ticks: process.accumulated_cpu_time() / 10,
+        // macOS/sysinfo exposes no waited-child CPU counter; short-lived
+        // children between samples are invisible there.
+        child_cpu_ticks: 0,
+        rss_kb: process.memory() / 1024,
+        start_ticks: process.start_time(),
+    }
+}
+
 pub(crate) fn stat_metrics(pid: u32) -> Option<StatMetrics> {
     process_with(pid, process_refresh_stat(), |process| {
-        Some(StatMetrics {
-            state: status_state(process.status()),
-            num_threads: 0,
-            cpu_ticks: process.accumulated_cpu_time() / 10,
-            // macOS/sysinfo exposes no waited-child CPU counter; short-lived
-            // children between samples are invisible there.
-            child_cpu_ticks: 0,
-            rss_kb: process.memory() / 1024,
-            start_ticks: process.start_time(),
-        })
+        Some(stat_metrics_of(process))
     })
+}
+
+/// Sample command subtrees for all `root_pids` with one full process-table
+/// refresh and a targeted cmdline refresh for each winning deepest pid.
+pub(super) fn sample_subtrees(
+    root_pids: &[u32],
+) -> Option<std::collections::BTreeMap<u32, super::ProcessSubtreeSample>> {
+    use std::collections::{BTreeMap, HashMap};
+
+    if root_pids.is_empty() {
+        return Some(BTreeMap::new());
+    }
+    let system = refreshed_system(ProcessesToUpdate::All, process_refresh_stat())?;
+    let mut children_by_ppid: HashMap<u32, Vec<u32>> = HashMap::new();
+    for process in system.processes().values() {
+        if let Some(parent) = process.parent() {
+            children_by_ppid
+                .entry(parent.as_u32())
+                .or_default()
+                .push(process.pid().as_u32());
+        }
+    }
+    let stat = |pid: u32| system.process(Pid::from_u32(pid)).map(stat_metrics_of);
+    let children = |pid: u32| children_by_ppid.get(&pid).cloned().unwrap_or_default();
+    let command = |pid: u32| {
+        process_with(
+            pid,
+            process_refresh_identity().with_cmd(UpdateKind::Always),
+            |process| joined_os_strings(process.cmd()).or_else(|| os_to_string(process.name())),
+        )
+        .or_else(|| {
+            system
+                .process(Pid::from_u32(pid))
+                .and_then(|process| os_to_string(process.name()))
+        })
+    };
+    let mut results = BTreeMap::new();
+    for &root_pid in root_pids {
+        if let Some(sample) = super::sample_subtree_with(root_pid, &stat, &children, &command) {
+            results.insert(root_pid, sample);
+        }
+    }
+    Some(results)
 }
 
 pub fn children(pid: u32) -> Vec<u32> {

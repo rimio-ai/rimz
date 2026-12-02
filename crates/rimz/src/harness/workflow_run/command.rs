@@ -144,7 +144,6 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
             stdout_cap: STDOUT_CAP,
         },
         &env,
-        |_, _| {},
         &mut None,
     );
     drop(guard);

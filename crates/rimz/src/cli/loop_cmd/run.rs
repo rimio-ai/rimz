@@ -125,6 +125,20 @@ pub(super) fn run_one(
         }
         return Ok(());
     }
+    if loaded.is_none()
+        && mode == LoopRunMode::Scheduled
+        && signal
+            .as_ref()
+            .and_then(|signal| signal.watch.as_ref())
+            .is_some_and(|watch| {
+                matches!(
+                    watch.verdict,
+                    rimz::harness::signal::WatchVerdict::Running { .. }
+                )
+            })
+    {
+        return Ok(());
+    }
     let loaded = loaded
         .ok_or_else(|| anyhow::anyhow!("no loop task named `{name}`; see `rimz loop list`"))?;
     let entry = loaded.entry().clone();
@@ -239,6 +253,7 @@ pub(super) fn run_one(
         Err(err) => record_task_error(&mut fire, name, &entry, err)?,
         Ok(
             rimz::harness::schedule::runner::TaskFirePlan::AlreadyLaunched
+            | rimz::harness::schedule::runner::TaskFirePlan::Superseded
             | rimz::harness::schedule::runner::TaskFirePlan::Waiting,
         ) => return Ok(()),
         Ok(rimz::harness::schedule::runner::TaskFirePlan::Done(finished)) => {

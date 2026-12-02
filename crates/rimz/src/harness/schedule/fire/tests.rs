@@ -3296,3 +3296,708 @@ fn workspace_filter_keeps_only_this_rooms_roots() {
     );
     assert_eq!(filtered.keys().cloned().collect::<Vec<_>>(), vec!["home"]);
 }
+
+fn shell_task(name: &str, root: &Path, armed_at: Timestamp, interval: &str) -> LoadedTask {
+    LoadedTask::new(
+        name,
+        TaskEntry {
+            root: root.to_path_buf(),
+            watch: Some(crate::config::WatchSpec::Command("cargo test".to_owned())),
+            timeout: Some(interval.to_owned()),
+            wait: Some(crate::config::TaskTarget {
+                kind: crate::ids::AgentKind::new_unchecked("claude"),
+                session: "sess".into(),
+                handle: "@coder".to_owned(),
+            }),
+            wait_meta: Some(crate::config::WaitMeta {
+                armed_at,
+                delay: None,
+                reader: Some("coder".to_owned()),
+                joined_until: None,
+            }),
+            ..TaskEntry::default()
+        },
+        TaskSource::Instance,
+    )
+}
+
+#[test]
+fn shell_statuses_repeat_at_boundaries_collapse_downtime_and_retry_failed_starts() {
+    use crate::harness::signal::{ShellProcess, ShellProcessState, ShellProcessStatus};
+    use crate::proc::{ProcessSnapshot, ProcessSubtreeSample};
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, armed, "20m"),
+    )]);
+    let arming = BTreeMap::new();
+    let make_sample = |cpu_ticks| ProcessSubtreeSample {
+        cpu_ticks,
+        live_count: 3,
+        all_stopped: false,
+        deepest: Some(ProcessSnapshot {
+            pid: 99,
+            command: "cargo test".to_owned(),
+        }),
+    };
+
+    // Before the first boundary: takes initial sample, sends nothing.
+    let mut cache = BTreeMap::new();
+    let (due, next) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_secs(30),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], make_sample(200))])),
+        |_, _| Some(armed + jiff::SignedDuration::from_secs(10)),
+    );
+    assert!(due.is_empty());
+    cache = next;
+
+    // At boundary 1 (20m): sends first status with CPU 3s (rise from 200 baseline to 500 ticks).
+    let at_20m = armed + jiff::SignedDuration::from_mins(20);
+    let (due, mut next) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_20m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], make_sample(500))])),
+        |_, _| Some(at_20m - jiff::SignedDuration::from_mins(1)),
+    );
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].boundary, 1);
+    assert_eq!(due[0].status.output_grew_ago_secs, Some(60));
+    assert_eq!(
+        due[0].status.processes,
+        Some(ShellProcessStatus {
+            count: 3,
+            state: ShellProcessState::Running {
+                cpu_secs: 3,
+                idle_for_secs: None,
+            },
+            deepest: Some(ShellProcess {
+                command: "cargo test".to_owned(),
+                pid: 99,
+            }),
+        })
+    );
+    // Simulate a failed start: do NOT advance last_sent_boundary, so the next tick retries.
+    cache = next.clone();
+    let (retry, next_retry) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_20m + jiff::SignedDuration::from_secs(10),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], make_sample(500))])),
+        |_, _| Some(at_20m - jiff::SignedDuration::from_mins(1)),
+    );
+    assert_eq!(retry.len(), 1, "failed start must retry on later tick");
+    next = next_retry;
+    // Simulate LaunchOutcome::Started advancing the sent boundary & resetting the window accumulator.
+    next.get_mut("shell-a").unwrap().record_sent(
+        retry[0].boundary,
+        at_20m + jiff::SignedDuration::from_secs(10),
+    );
+    cache = next;
+
+    // Host down across boundaries 2 and 3 (at 65m): sends ONE status (boundary 3), not a burst.
+    let at_65m = armed + jiff::SignedDuration::from_mins(65);
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_65m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], make_sample(1_500))])),
+        |_, _| Some(at_65m - jiff::SignedDuration::from_mins(2)),
+    );
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].boundary, 3);
+    assert_eq!(
+        due[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 10,
+            idle_for_secs: None,
+        }
+    );
+}
+
+#[test]
+fn shell_statuses_pace_samples_track_stopped_and_idle_bounds_and_reset_on_rearm() {
+    use crate::harness::signal::ShellProcessState;
+    use crate::proc::ProcessSubtreeSample;
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, armed, "20m"),
+    )]);
+    let arming = BTreeMap::new();
+
+    // Sample 1 at +1m: sees all stopped.
+    let mut sample_calls = 0usize;
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        armed + jiff::SignedDuration::from_mins(1),
+        100,
+        |_, _| Some(42),
+        |roots| {
+            sample_calls += 1;
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 2,
+                    all_stopped: true,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| None,
+    );
+    assert_eq!(sample_calls, 1);
+
+    // Within SHELL_SAMPLE_SECS (30s later) and before boundary: does NOT sample again.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_secs(90),
+        100,
+        |_, _| Some(42),
+        |_| {
+            sample_calls += 1;
+            Some(BTreeMap::new())
+        },
+        |_, _| None,
+    );
+    assert_eq!(sample_calls, 1, "paced tick must skip proc sampling");
+
+    // At 20m boundary, still stopped since +1m -> stopped_for_secs = 19m.
+    let (due, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| {
+            sample_calls += 1;
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 2,
+                    all_stopped: true,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| None,
+    );
+    assert_eq!(sample_calls, 2);
+    assert_eq!(
+        due[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::AllStopped {
+            stopped_for_secs: 19 * 60,
+        }
+    );
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due[0].boundary, armed + jiff::SignedDuration::from_mins(20));
+
+    // Resumes at +25m with output growth at +25m, then goes quiet through +60m:
+    // idle_for_secs reaches back across the +40m boundary to +25m (35m idle).
+    let output_at_25m = armed + jiff::SignedDuration::from_mins(25);
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        output_at_25m,
+        100,
+        |_, _| Some(42),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 2,
+                    all_stopped: false,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| Some(output_at_25m),
+    );
+    let (due, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_mins(40),
+        100,
+        |_, _| Some(42),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 2,
+                    all_stopped: false,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| Some(output_at_25m),
+    );
+    assert_eq!(
+        due[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 0,
+            idle_for_secs: None,
+        },
+        "output grew within the +20m..+40m window, so not idle at +40m"
+    );
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due[0].boundary, armed + jiff::SignedDuration::from_mins(40));
+    let (due, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_mins(60),
+        100,
+        |_, _| Some(42),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 2,
+                    all_stopped: false,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| Some(output_at_25m),
+    );
+    assert_eq!(
+        due[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 0,
+            idle_for_secs: Some(35 * 60),
+        }
+    );
+
+    // Re-arming the same name with a newer armed_at resets the cache completely.
+    let rearmed = armed + jiff::SignedDuration::from_mins(65);
+    let rearmed_tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, rearmed, "20m"),
+    )]);
+    let (due, next) = plan_shell_statuses(
+        &rearmed_tasks,
+        &arming,
+        &cache,
+        rearmed + jiff::SignedDuration::from_secs(10),
+        100,
+        |_, _| Some(99),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 1,
+                    all_stopped: false,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| None,
+    );
+    assert!(due.is_empty());
+    assert_eq!(next["shell-a"].armed_at, rearmed);
+    assert_eq!(next["shell-a"].stopped_since, None);
+    assert_eq!(next["shell-a"].last_sent_boundary, 0);
+}
+
+#[test]
+fn shell_statuses_skip_rows_without_a_live_watcher_and_degrade_without_proc() {
+    use crate::proc::ProcessSubtreeSample;
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([
+        (
+            "shell-done".to_owned(),
+            shell_task("shell-done", root, armed, "20m"),
+        ),
+        (
+            "shell-live".to_owned(),
+            shell_task("shell-live", root, armed, "20m"),
+        ),
+    ]);
+    let arming = BTreeMap::new();
+    let at_20m = armed + jiff::SignedDuration::from_mins(20);
+
+    // Unreadable target (sample_subtrees returns None): only shell-live fires, with processes: None
+    // and output growth preserved.
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_20m,
+        100,
+        |name, _| (name == "shell-live").then_some(42),
+        |_| None,
+        |_, _| Some(at_20m - jiff::SignedDuration::from_mins(3)),
+    );
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].key, "shell-live");
+    assert_eq!(due[0].status.processes, None);
+    assert_eq!(due[0].status.output_grew_ago_secs, Some(180));
+
+    // Zero live command processes while watcher lives: same reduced form (processes: None).
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_20m,
+        100,
+        |name, _| (name == "shell-live").then_some(42),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 0,
+                    all_stopped: false,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| Some(at_20m - jiff::SignedDuration::from_mins(2)),
+    );
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].key, "shell-live");
+    assert_eq!(due[0].status.processes, None);
+    assert_eq!(due[0].status.output_grew_ago_secs, Some(120));
+}
+
+#[test]
+fn shell_statuses_accumulate_rises_across_falls_avoid_zero_idle_and_treat_first_sample_as_baseline()
+{
+    use crate::harness::signal::ShellProcessState;
+    use crate::proc::ProcessSubtreeSample;
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, armed, "20m"),
+    )]);
+    let arming = BTreeMap::new();
+    let sample = |cpu_ticks| ProcessSubtreeSample {
+        cpu_ticks,
+        live_count: 2,
+        all_stopped: false,
+        deepest: None,
+    };
+
+    // Case B1: total 12_300 at boundary 1, drops to 5_000 when a child exits, then rises to 8_000.
+    // The rise (3_000 ticks = 30s) must report as CPU and not idle.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        armed + jiff::SignedDuration::from_mins(1),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(2_000))])),
+        |_, _| None,
+    );
+    let at_20m = armed + jiff::SignedDuration::from_mins(20);
+    let (due_b1_1, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_20m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    assert_eq!(
+        due_b1_1[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 103,
+            idle_for_secs: None,
+        },
+        "first window counts only rise past baseline sample"
+    );
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due_b1_1[0].boundary, at_20m);
+    // Child exits: subtree total drops from 12_300 to 5_000.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_mins(25),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(5_000))])),
+        |_, _| None,
+    );
+    // Later child runs: total rises from 5_000 to 7_500, then 8_000 at 40m.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_mins(30),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(7_500))])),
+        |_, _| None,
+    );
+    let at_40m = armed + jiff::SignedDuration::from_mins(40);
+    let (due_b1_2, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_40m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(8_000))])),
+        |_, _| None,
+    );
+    assert_eq!(
+        due_b1_2[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 30,
+            idle_for_secs: None,
+        },
+        "post-fall rises must count as CPU and not idle"
+    );
+
+    // Case B2: 100 Hz, no output, 95 ticks by first status and 100 by second -> idle 40m, never 0s.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        armed + jiff::SignedDuration::from_mins(1),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(0))])),
+        |_, _| None,
+    );
+    let (due_b2_1, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_20m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(95))])),
+        |_, _| None,
+    );
+    assert_eq!(
+        due_b2_1[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 0,
+            idle_for_secs: Some(20 * 60),
+        }
+    );
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due_b2_1[0].boundary, at_20m);
+    let (due_b2_2, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_40m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(100))])),
+        |_, _| None,
+    );
+    assert_eq!(
+        due_b2_2[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 0,
+            idle_for_secs: Some(40 * 60),
+        },
+        "sub-second window CPU must keep idle_for_secs at full 40m, never 0s"
+    );
+
+    // First-sample-is-baseline: a brand-new cache entry sampled at boundary 1 with 12_300 ticks
+    // must not attribute pre-restart CPU to the window.
+    let (due_rebuilt, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_20m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    assert_eq!(
+        due_rebuilt[0].status.processes.as_ref().unwrap().state,
+        ShellProcessState::Running {
+            cpu_secs: 0,
+            idle_for_secs: Some(20 * 60),
+        },
+        "first sample of a rebuilt entry sets baseline only"
+    );
+}
+
+#[test]
+fn shell_statuses_preserve_cache_across_transient_watcher_probe_miss() {
+    use crate::proc::ProcessSubtreeSample;
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, armed, "20m"),
+    )]);
+    let arming = BTreeMap::new();
+    let sample = ProcessSubtreeSample {
+        cpu_ticks: 100,
+        live_count: 1,
+        all_stopped: false,
+        deepest: None,
+    };
+
+    let at_20m = armed + jiff::SignedDuration::from_mins(20);
+    let (due, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_20m,
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample.clone())])),
+        |_, _| None,
+    );
+    assert_eq!(due.len(), 1);
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due[0].boundary, at_20m);
+
+    // Transient watcher probe failure yields None: existing cache entry must stay intact.
+    let (due_miss, cache_after_miss) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        armed + jiff::SignedDuration::from_mins(25),
+        100,
+        |_, _| None,
+        |_| Some(BTreeMap::new()),
+        |_, _| None,
+    );
+    assert!(due_miss.is_empty());
+    assert_eq!(
+        cache_after_miss
+            .get("shell-a")
+            .map(|c| c.last_sent_boundary),
+        Some(1),
+        "transient probe miss must preserve existing cache entry"
+    );
+
+    // Next healthy tick before boundary 2 must not re-send boundary 1.
+    let (due_recovered, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache_after_miss,
+        armed + jiff::SignedDuration::from_mins(26),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample)])),
+        |_, _| None,
+    );
+    assert!(
+        due_recovered.is_empty(),
+        "recovered probe must not re-send already-sent boundary 1: {due_recovered:?}"
+    );
+}
+
+#[test]
+fn shell_statuses_bound_oversized_deepest_command_before_signal_json() {
+    use crate::proc::{ProcessSnapshot, ProcessSubtreeSample};
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, armed, "20m"),
+    )]);
+    let arming = BTreeMap::new();
+    let huge = format!("ld {}\n{}", "a".repeat(100_000), "b".repeat(100_000));
+    let at_20m = armed + jiff::SignedDuration::from_mins(20);
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_20m,
+        100,
+        |_, _| Some(42),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 0,
+                    live_count: 1,
+                    all_stopped: false,
+                    deepest: Some(ProcessSnapshot {
+                        pid: 777,
+                        command: huge.clone(),
+                    }),
+                },
+            )]))
+        },
+        |_, _| None,
+    );
+    let bounded = &due[0]
+        .status
+        .processes
+        .as_ref()
+        .unwrap()
+        .deepest
+        .as_ref()
+        .unwrap()
+        .command;
+    let huge_one_line = crate::harness::signal::one_line(&huge);
+    let expected = crate::theme::fmt::command_preview(&huge_one_line);
+    assert_eq!(bounded, expected.as_ref());
+    assert!(
+        bounded.chars().count() <= 120,
+        "bounded len: {}",
+        bounded.len()
+    );
+    assert!(!bounded.contains(['\n', '\r']), "{bounded:?}");
+    let bounded_one_line = crate::harness::signal::one_line(bounded);
+    let rendered_again = crate::theme::fmt::command_preview(&bounded_one_line);
+    assert_eq!(
+        rendered_again.as_ref(),
+        bounded.as_str(),
+        "host-side bounding must be idempotent with renderer preview"
+    );
+}

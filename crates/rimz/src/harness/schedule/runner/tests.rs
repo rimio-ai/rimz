@@ -1571,6 +1571,7 @@ fn a_delivery_gates_scope_then_run_lock_then_deadline_then_watch() {
             output_path: None,
             summary: Default::default(),
             readings: Default::default(),
+            shell_status: None,
         }),
     };
     let mut fire = delivery_fire(&root, &catalog, watched, Some(passed));
@@ -1602,4 +1603,442 @@ fn the_record_hold_lasts_until_the_lease_is_released() {
         fire.release_run_lock().unwrap();
         assert!(fire.core.run_lock.is_none() && fire.core.record_hold.is_none());
     }
+}
+
+#[test]
+fn stale_shell_status_drops_silently_when_verdict_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
+    let watched = TaskEntry {
+        root: root.clone(),
+        watch: Some(crate::config::WatchSpec::Command("true".to_owned())),
+        wait: Some(TaskTarget {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            session: "session".into(),
+            handle: "@claude".to_owned(),
+        }),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    instances::seed(&paths, "watch", &watched);
+    let output_path = super::super::signal::wait_output_path(&paths, "watch", &watched);
+    std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
+    super::super::signal::publish_wait_verdict(
+        &output_path,
+        armed_at,
+        &crate::harness::signal::WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 1_000,
+        },
+    )
+    .unwrap();
+    let status_signal = TriggerSignal {
+        name: serde_json::from_value(serde_json::json!("shell.watch")).unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(WatchOutcome {
+            verdict: crate::harness::signal::WatchVerdict::Running { elapsed_ms: 1_000 },
+            output: String::new(),
+            output_path: Some(output_path),
+            summary: Default::default(),
+            readings: Default::default(),
+            shell_status: None,
+        }),
+    };
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let mut fire = TaskFire::new(
+        "watch".to_owned(),
+        LoadedTask::new("watch", watched, catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        Some(status_signal),
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            fire.prepare(&mut |_| Ok(())).unwrap(),
+            TaskFirePlan::Superseded
+        ),
+        "status fire must drop silently once terminal verdict is recorded"
+    );
+}
+
+#[test]
+fn terminal_watch_waits_for_in_flight_status_lock_and_delivers_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let watched = TaskEntry {
+        root: root.clone(),
+        watch: Some(crate::config::WatchSpec::Command("true".to_owned())),
+        ..TaskEntry::default()
+    };
+    let terminal = TriggerSignal {
+        name: serde_json::from_value(serde_json::json!("shell.watch")).unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(WatchOutcome {
+            verdict: crate::harness::signal::WatchVerdict::Exited {
+                code: Some(0),
+                elapsed_ms: 1_000,
+            },
+            output: String::new(),
+            output_path: None,
+            summary: Default::default(),
+            readings: Default::default(),
+            shell_status: None,
+        }),
+    };
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let mut fire = delivery_fire(&root, &catalog, watched, Some(terminal));
+    let lock_path = fire.core.fire_run_lock_path().unwrap();
+    let RunLockAttempt::Acquired(held) = acquire_run_lock_file(&lock_path, None).unwrap() else {
+        panic!("fixture takes lock");
+    };
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+    });
+    let plan = fire.core.prepare_run_lock().unwrap();
+    releaser.join().unwrap();
+    assert!(
+        plan.is_none() && fire.core.run_lock.is_some(),
+        "terminal watch must wait out short-lived status lock holder instead of overlapping: {plan:?}"
+    );
+}
+
+#[test]
+fn terminal_watch_lock_wait_gives_up_after_bound_and_preserves_verdict_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
+    let watched = TaskEntry {
+        root: root.clone(),
+        watch: Some(crate::config::WatchSpec::Command("true".to_owned())),
+        wait: Some(TaskTarget {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            session: "session".into(),
+            handle: "@claude".to_owned(),
+        }),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    instances::seed(&paths, "watch", &watched);
+    let output_path = super::super::signal::wait_output_path(&paths, "watch", &watched);
+    std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
+    let verdict = crate::harness::signal::WatchVerdict::Exited {
+        code: Some(0),
+        elapsed_ms: 1_000,
+    };
+    super::super::signal::publish_wait_verdict(&output_path, armed_at, &verdict).unwrap();
+    let terminal = TriggerSignal {
+        name: serde_json::from_value(serde_json::json!("shell.watch")).unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(WatchOutcome {
+            verdict: verdict.clone(),
+            output: String::new(),
+            output_path: Some(output_path),
+            summary: Default::default(),
+            readings: Default::default(),
+            shell_status: None,
+        }),
+    };
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let mut fire = TaskFire::new(
+        "watch".to_owned(),
+        LoadedTask::new("watch", watched.clone(), catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(MachineConfig::default()),
+        Some(terminal),
+        Instant::now(),
+    )
+    .unwrap();
+    let lock_path = fire.core.fire_run_lock_path().unwrap();
+    let RunLockAttempt::Acquired(_held) = acquire_run_lock_file(&lock_path, None).unwrap() else {
+        panic!("fixture takes lock");
+    };
+    let bound = Duration::from_millis(150);
+    let started = Instant::now();
+    let done = fire.core.prepare_run_lock_within(bound).unwrap();
+    let elapsed = started.elapsed();
+    let Some(done) = done else {
+        panic!("expected Overlapped when lock stays held past bound");
+    };
+    assert_eq!(done.record.result, LoopRunResult::Overlapped);
+    assert!(fire.core.run_lock.is_none(), "give-up must not hold lock");
+    assert!(
+        elapsed >= bound,
+        "give-up waited {elapsed:?}, shorter than bound {bound:?}"
+    );
+    // Row and recorded verdict remain intact so next-tick verdict.json recovery can deliver.
+    assert!(
+        instances::load_strict_from(&paths.root)
+            .unwrap()
+            .0
+            .contains_key("watch"),
+        "Overlapped terminal fire must keep instance row for verdict recovery"
+    );
+    assert_eq!(
+        super::super::signal::read_wait_verdict(&paths, "watch", &watched),
+        Some(verdict),
+        "Overlapped terminal fire must keep verdict.json for host recovery"
+    );
+}
+
+#[test]
+fn shell_status_delivery_supersedes_earlier_parked_statuses_of_same_arming() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    let runtime = RuntimePaths::for_state(&paths).unwrap();
+    let store = crate::Store::open(paths.clone(), runtime).unwrap();
+    let kind = crate::ids::AgentKind::new_unchecked("claude");
+    let mut registered = crate::agents::AgentLifecycleObservation::new(
+        Some("session".into()),
+        crate::agents::LifecycleSignal::Registered,
+    );
+    registered.agent_name = Some("coder".into());
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "session",
+            agent_kind: kind.clone(),
+            event_name: "fixture",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
+    let target = TaskTarget {
+        kind,
+        session: "session".into(),
+        handle: "@claude".to_owned(),
+    };
+    let watched = TaskEntry {
+        root: root.clone(),
+        watch: Some(crate::config::WatchSpec::Command("sleep 60".to_owned())),
+        wait: Some(target.clone()),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    instances::seed(&paths, "shell-a", &watched);
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let status_signal = || TriggerSignal {
+        name: serde_json::from_value(serde_json::json!("shell.shell-a")).unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(WatchOutcome {
+            verdict: crate::harness::signal::WatchVerdict::Running { elapsed_ms: 60_000 },
+            output: String::new(),
+            output_path: None,
+            summary: Default::default(),
+            readings: Default::default(),
+            shell_status: None,
+        }),
+    };
+    let make_fire = |entry: TaskEntry, signal: Option<TriggerSignal>| {
+        TaskFire::new(
+            "shell-a".to_owned(),
+            LoadedTask::new("shell-a", entry, catalog::TaskSource::Instance),
+            &catalog,
+            LoopRunMode::Scheduled,
+            Timestamp::now(),
+            Arc::new(MachineConfig::default()),
+            signal,
+            Instant::now(),
+        )
+        .unwrap()
+    };
+
+    // Record one delivered status from an earlier arming and one from the current arming.
+    let prior_arming_id = MessageId::new();
+    let current_arming_id = MessageId::new();
+    let mut prior_fire = make_fire(watched.clone(), Some(status_signal()));
+    prior_fire.core.record_terminal_with(
+        LoopRunResult::Delivered,
+        LoopRunPresentation::default(),
+        TaskFireNotice::None,
+        Some(armed_at - jiff::SignedDuration::from_secs(10)),
+        |record| {
+            record.target = Some(target.handle.clone());
+            record.message_id = Some(prior_arming_id);
+        },
+    );
+    let mut current_fire = make_fire(watched.clone(), Some(status_signal()));
+    current_fire.core.record_terminal_with(
+        LoopRunResult::Delivered,
+        LoopRunPresentation::default(),
+        TaskFireNotice::None,
+        Some(armed_at + jiff::SignedDuration::from_secs(10)),
+        |record| {
+            record.target = Some(target.handle.clone());
+            record.message_id = Some(current_arming_id.clone());
+        },
+    );
+
+    let prepared_supersedes = |entry: TaskEntry, signal: Option<TriggerSignal>| {
+        let mut fire = make_fire(entry, signal);
+        let plan = fire.prepare(&mut |_| Ok(())).unwrap();
+        let TaskFirePlan::Deliver(prepared) = plan else {
+            panic!("expected Deliver plan");
+        };
+        let supersedes = prepared.supersedes;
+        fire.release_run_lock().unwrap();
+        supersedes
+    };
+
+    // Newer repeating shell status supersedes only this arming's earlier status.
+    assert_eq!(
+        prepared_supersedes(watched.clone(), Some(status_signal())),
+        vec![current_arming_id],
+        "a newer shell status must supersede earlier parked statuses of the same arming only"
+    );
+
+    // Neighbouring kinds kept out: condition watch NotMet check-in and non-wait delivery.
+    let condition_entry = TaskEntry {
+        root: root.clone(),
+        when: Some(vec!["team.stage=Review".to_owned()]),
+        wait: Some(target.clone()),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    let not_met_signal = TriggerSignal {
+        name: serde_json::from_value(serde_json::json!("watch.shell-a")).unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(WatchOutcome {
+            verdict: crate::harness::signal::WatchVerdict::NotMet { elapsed_ms: 60_000 },
+            output: String::new(),
+            output_path: None,
+            summary: Default::default(),
+            readings: Default::default(),
+            shell_status: None,
+        }),
+    };
+    assert!(
+        prepared_supersedes(condition_entry, Some(not_met_signal)).is_empty(),
+        "condition watch NotMet check-in must not supersede prior records"
+    );
+
+    assert!(
+        prepared_supersedes(
+            TaskEntry {
+                root: root.clone(),
+                cron: Some("0 * * * *".to_owned()),
+                wait: Some(target),
+                ..TaskEntry::default()
+            },
+            None,
+        )
+        .is_empty(),
+        "non-wait delivery must not supersede prior records"
+    );
+}
+
+#[test]
+fn stale_shell_status_drops_silently_before_budget_scope_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
+    let watched = TaskEntry {
+        root: root.clone(),
+        watch: Some(crate::config::WatchSpec::Command("true".to_owned())),
+        wait: Some(TaskTarget {
+            kind: crate::ids::AgentKind::new_unchecked("claude"),
+            session: "session".into(),
+            handle: "@claude".to_owned(),
+        }),
+        wait_meta: Some(crate::config::WaitMeta {
+            armed_at,
+            delay: None,
+            reader: Some("coder".to_owned()),
+            joined_until: None,
+        }),
+        ..TaskEntry::default()
+    };
+    let paths = StatePaths::for_project_root(&root).unwrap();
+    instances::seed(&paths, "watch", &watched);
+    let output_path = super::super::signal::wait_output_path(&paths, "watch", &watched);
+    std::fs::create_dir_all(output_path.parent().unwrap()).unwrap();
+    super::super::signal::publish_wait_verdict(
+        &output_path,
+        armed_at,
+        &crate::harness::signal::WatchVerdict::Exited {
+            code: Some(0),
+            elapsed_ms: 1_000,
+        },
+    )
+    .unwrap();
+    let status_signal = TriggerSignal {
+        name: serde_json::from_value(serde_json::json!("shell.watch")).unwrap(),
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(WatchOutcome {
+            verdict: crate::harness::signal::WatchVerdict::Running { elapsed_ms: 1_000 },
+            output: String::new(),
+            output_path: Some(output_path),
+            summary: Default::default(),
+            readings: Default::default(),
+            shell_status: None,
+        }),
+    };
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let mut fire = TaskFire::new(
+        "watch".to_owned(),
+        LoadedTask::new("watch", watched, catalog::TaskSource::Instance),
+        &catalog,
+        LoopRunMode::Scheduled,
+        Timestamp::now(),
+        Arc::new(toml::from_str("[harness]\nbudget = \"0/day\"\n").unwrap()),
+        Some(status_signal),
+        Instant::now(),
+    )
+    .unwrap();
+    let plan = fire.prepare(&mut |_| Ok(())).unwrap();
+    assert!(
+        matches!(plan, TaskFirePlan::Superseded),
+        "stale status must drop silently before budget scope gate, got: {:?}",
+        match plan {
+            TaskFirePlan::Done(done) => format!("Done({:?})", done.record.result),
+            TaskFirePlan::Superseded => "Superseded".to_owned(),
+            _ => "other".to_owned(),
+        }
+    );
+    assert!(
+        run_log::task_records(&logs_dir(), &fire.core.task_id, Some(&root)).is_empty(),
+        "stale status must not record a BudgetSkipped run-log row"
+    );
 }

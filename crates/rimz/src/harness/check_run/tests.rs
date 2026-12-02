@@ -89,7 +89,6 @@ fn hosted_check_publishes_its_process_group_and_tees_both_streams() {
             file: File::create(&path).unwrap(),
         },
         &BTreeMap::new(),
-        |_, _| panic!("hosted checks have no check-in"),
         &mut None,
     );
     assert!(
@@ -123,7 +122,6 @@ fn hosted_command_keeps_its_stdout_apart_and_logs_both_streams() {
             stdout_cap: 7,
         },
         &BTreeMap::new(),
-        |_, _| panic!("hosted commands have no check-in"),
         &mut None,
     )
     .unwrap();
@@ -163,7 +161,6 @@ fn hosted_check_argv_preserves_literal_words_without_a_shell() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("hosted commands have no check-in"),
         &mut None,
     )
     .unwrap();
@@ -191,7 +188,6 @@ fn hosted_check_keeps_an_exited_childs_status_when_the_interrupt_is_due() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("hosted commands have no check-in"),
         &mut None,
     )
     .unwrap();
@@ -223,7 +219,6 @@ fn hosted_check_interrupt_kills_the_group_without_a_timeout() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("hosted checks have no check-in"),
         &mut None,
     );
     assert!(output.is_ok(), "hosted interruption must return an outcome");
@@ -263,7 +258,6 @@ fn hosted_check_interrupts_pipe_holders_after_the_shell_exits() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("hosted checks have no check-in"),
         &mut None,
     );
     assert!(
@@ -309,7 +303,6 @@ fn hosted_check_publication_error_kills_the_group_and_returns_the_error() {
         },
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("hosted checks have no check-in"),
         &mut None,
     );
     assert!(
@@ -330,15 +323,14 @@ fn hosted_check_publication_error_kills_the_group_and_returns_the_error() {
 }
 
 #[test]
-fn polled_watch_probe_runs_to_exit_without_checkin() {
+fn polled_watch_probe_runs_to_exit() {
     let dir = tempfile::tempdir().unwrap();
     let output = run_command(
         dir.path(),
         "printf probe; exit 3",
-        WatchDeadline::Watch(None),
+        WatchDeadline::Watch,
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("a probe never checks in"),
         &mut None,
     )
     .unwrap();
@@ -347,29 +339,20 @@ fn polled_watch_probe_runs_to_exit_without_checkin() {
     assert!(!output.timed_out);
 }
 
-/// A watch with a timeout still sends its one check-in, then is killed whole once the timeout
-/// passes, its background children included, and reads timed out.
+/// A watch with a timeout is killed whole once the timeout passes, its background children
+/// included, and reads timed out.
 #[test]
-fn a_watch_past_its_timeout_is_killed_whole_after_its_check_in() {
+fn a_watch_past_its_timeout_is_killed_whole() {
     let dir = tempfile::tempdir().unwrap();
-    let mut notices = 0;
     let output = run_command(
         dir.path(),
         "sleep 300 & printf '%s' \"$!\" > descendant.pid; wait",
-        WatchDeadline::WatchKillAfter {
-            check_in: Some(Duration::from_millis(100)),
-            timeout: Duration::from_millis(500),
-        },
+        WatchDeadline::WatchKillAfter(Duration::from_millis(500)),
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |elapsed_ms, _| {
-            notices += 1;
-            assert!(elapsed_ms < 500, "the check-in came after the timeout");
-        },
         &mut None,
     )
     .unwrap();
-    assert_eq!(notices, 1);
     assert!(output.timed_out && !output.passed);
     let descendant = std::fs::read_to_string(dir.path().join("descendant.pid"))
         .unwrap()
@@ -391,13 +374,9 @@ fn a_watch_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
     let output = run_command(
         dir.path(),
         "sleep 30 & printf '%s' \"$!\" > descendant.pid",
-        WatchDeadline::WatchKillAfter {
-            check_in: None,
-            timeout: Duration::from_millis(500),
-        },
+        WatchDeadline::WatchKillAfter(Duration::from_millis(500)),
         CheckEcho::Capture,
         &BTreeMap::new(),
-        |_, _| panic!("no check-in was asked for"),
         &mut None,
     )
     .unwrap();
@@ -416,38 +395,6 @@ fn a_watch_whose_background_child_holds_its_pipe_is_killed_at_its_timeout() {
         wait_for_process_exit(descendant, Duration::from_secs(2)),
         "descendant {descendant} outlived the timeout"
     );
-}
-
-#[test]
-fn watch_exit_during_checkin_delivery_is_not_lost() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("watch.log");
-    let mut notices = 0;
-    let output = run_command(
-        dir.path(),
-        "printf interim; printf '%s' \"$$\" > command.pid; while [ ! -e release ]; do sleep 0.01; done; printf final; exit 3",
-        WatchDeadline::Watch(Some(Duration::from_millis(100))),
-        CheckEcho::Tee { file: File::create(&path).unwrap() },
-        &BTreeMap::new(),
-        |elapsed_ms, tail| {
-            notices += 1;
-            assert!(elapsed_ms >= 100);
-            assert_eq!(tail, "interim");
-            std::fs::write(dir.path().join("release"), "").unwrap();
-            let pid = std::fs::read_to_string(dir.path().join("command.pid")).unwrap().parse().unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while crate::proc::process_is_live(pid, None) {
-                assert!(Instant::now() < deadline, "command did not exit during notice");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        },
-        &mut None,
-    ).unwrap();
-    assert_eq!(notices, 1);
-    assert_eq!(output.code, Some(3));
-    assert!(!output.timed_out);
-    assert_eq!(output.output, "interimfinal");
-    assert_eq!(std::fs::read_to_string(path).unwrap(), output.output);
 }
 
 #[test]

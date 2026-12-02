@@ -229,6 +229,22 @@ pub fn rel_age(at: Timestamp, now: Timestamp) -> String {
     format!("{} ago", age_label(age.as_secs().max(0) as u64))
 }
 
+/// CPU duration preserving seconds: `45s`, `2m 05s`, `1h 02m 05s`.
+pub(crate) fn cpu_duration(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("{seconds}s")
+    } else if seconds < 3_600 {
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!(
+            "{}h {:02}m {:02}s",
+            seconds / 3_600,
+            (seconds % 3_600) / 60,
+            seconds % 60
+        )
+    }
+}
+
 /// Active agent-time: seconds or minutes below an hour, two units above.
 pub fn active_duration(seconds: u64) -> String {
     if seconds < 60 {
@@ -618,5 +634,21 @@ mod tests {
             held_start(since.timestamp(), Some(until.timestamp()), now.timestamp()),
             "held 1d, gives up 2026-11-06 12:56"
         );
+    }
+
+    #[test]
+    fn cpu_duration_formats_seconds_minutes_and_hours() {
+        for (seconds, expected) in [
+            (0, "0s"),
+            (5, "5s"),
+            (45, "45s"),
+            (60, "1m 00s"),
+            (125, "2m 05s"),
+            (3_599, "59m 59s"),
+            (3_600, "1h 00m 00s"),
+            (3_725, "1h 02m 05s"),
+        ] {
+            assert_eq!(cpu_duration(seconds), expected, "{seconds}s");
+        }
     }
 }

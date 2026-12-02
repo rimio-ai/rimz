@@ -237,10 +237,52 @@ impl WatchVerdict {
 pub(in crate::harness) fn elapsed_label(elapsed_ms: u64) -> String {
     let seconds = elapsed_ms / 1_000;
     if seconds < 60 {
-        format!("{seconds}s")
-    } else {
-        crate::theme::fmt::duration_label(seconds / 60)
+        return format!("{seconds}s");
     }
+    let mins = seconds / 60;
+    if mins < 60 || mins.is_multiple_of(60) {
+        crate::theme::fmt::duration_label(mins)
+    } else {
+        format!("{}h {:02}m", mins / 60, mins % 60)
+    }
+}
+
+/// Host-observed process and output facts carried by a repeating shell status.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(in crate::harness) struct ShellStatus {
+    /// Seconds since the output file last grew; absent when empty or unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::harness) output_grew_ago_secs: Option<u64>,
+    /// Live command process summary; absent when unreadable or no live command process remains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::harness) processes: Option<ShellProcessStatus>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(in crate::harness) struct ShellProcessStatus {
+    pub(in crate::harness) count: u32,
+    pub(in crate::harness) state: ShellProcessState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::harness) deepest: Option<ShellProcess>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(in crate::harness) enum ShellProcessState {
+    Running {
+        cpu_secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idle_for_secs: Option<u64>,
+    },
+    AllStopped {
+        stopped_for_secs: u64,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(in crate::harness) struct ShellProcess {
+    pub(in crate::harness) command: String,
+    pub(in crate::harness) pid: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -256,6 +298,9 @@ pub struct WatchOutcome {
     /// Condition readings from the host tick that sent a `when` watch's check-in or expiry.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(in crate::harness) readings: BTreeMap<String, Option<String>>,
+    /// Host-observed process and output facts carried by a repeating shell status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::harness) shell_status: Option<ShellStatus>,
 }
 
 impl WatchOutcome {
@@ -270,6 +315,7 @@ impl WatchOutcome {
             output_path: Some(path.to_path_buf()),
             summary,
             readings: BTreeMap::new(),
+            shell_status: None,
         }
     }
 
@@ -623,6 +669,7 @@ mod tests {
                     tokens: 2,
                 },
                 readings: BTreeMap::new(),
+                shell_status: None,
             };
             let encoded = serde_json::to_string(&outcome).unwrap();
             assert_eq!(
@@ -630,8 +677,8 @@ mod tests {
                 outcome
             );
             assert!(
-                !encoded.contains("\"readings\""),
-                "empty readings omit the field: {encoded}"
+                !encoded.contains("\"readings\"") && !encoded.contains("\"shell_status\""),
+                "absent optional fields omit their keys: {encoded}"
             );
             let mut legacy = serde_json::to_value(&outcome).unwrap();
             legacy.as_object_mut().unwrap().remove("summary");
@@ -660,6 +707,43 @@ mod tests {
             assert_eq!(check.timed_out(), timed_out);
             assert_eq!(check.code(), code);
         }
+
+        let with_status = WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 4_800_000,
+            },
+            output: String::new(),
+            output_path: Some(PathBuf::from("/state/out/planner/shell-a.output")),
+            summary: FileSummary::default(),
+            readings: BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: Some(60),
+                processes: Some(ShellProcessStatus {
+                    count: 7,
+                    state: ShellProcessState::Running {
+                        cpu_secs: 125,
+                        idle_for_secs: None,
+                    },
+                    deepest: Some(ShellProcess {
+                        command: "cargo nextest run --profile gate".to_owned(),
+                        pid: 3_170_412,
+                    }),
+                }),
+            }),
+        };
+        let encoded = serde_json::to_string(&with_status).unwrap();
+        assert_eq!(
+            serde_json::from_str::<WatchOutcome>(&encoded).unwrap(),
+            with_status
+        );
+        let mut legacy = serde_json::to_value(&with_status).unwrap();
+        legacy.as_object_mut().unwrap().remove("shell_status");
+        assert_eq!(
+            serde_json::from_value::<WatchOutcome>(legacy)
+                .unwrap()
+                .shell_status,
+            None
+        );
     }
 
     #[test]
@@ -721,5 +805,38 @@ mod tests {
             "wf_1"
         );
         assert_eq!(subject("workflow.waiting", run), "wf_1");
+    }
+
+    #[test]
+    fn elapsed_label_formats_sub_hour_whole_units_and_hours_with_padded_minutes() {
+        for (secs, expected) in [
+            (0, "0s"),
+            (45, "45s"),
+            (59, "59s"),
+            (60, "1m"),
+            (20 * 60, "20m"),
+            (59 * 60, "59m"),
+            (60 * 60, "1h"),
+            (65 * 60, "1h 05m"),
+            (80 * 60, "1h 20m"),
+            (100 * 60, "1h 40m"),
+            (120 * 60, "2h"),
+            (399 * 60, "6h 39m"),
+            (400 * 60, "6h 40m"),
+            (24 * 60 * 60, "1d"),
+            (25 * 60 * 60, "25h"),
+            ((30 * 60 + 5) * 60, "30h 05m"),
+            (48 * 60 * 60, "2d"),
+        ] {
+            assert_eq!(elapsed_label(secs * 1_000), expected, "{secs}s");
+        }
+        assert_eq!(
+            WatchVerdict::Exited {
+                code: Some(0),
+                elapsed_ms: 80 * 60 * 1_000,
+            }
+            .label(),
+            "exit 0 after 1h 20m"
+        );
     }
 }

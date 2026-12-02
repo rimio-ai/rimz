@@ -4180,7 +4180,9 @@ upward-dependencies = [
 # `kill_owned_group`, the group kill by process identity the table engine and a script run's
 # command host share (+1).
 # `running_exe_paths` lets staged-build sweeps spare builds running processes use (+1).
-surface-budget = 159
+# `ProcessSnapshot`, `ProcessSubtreeSample`, and `sample_subtrees` let host shell status read
+# live process trees in one pass per tick (+3).
+surface-budget = 162
 
 [[verdict]]
 kind = "item"
@@ -5385,7 +5387,8 @@ upward-dependencies = ["agents"]
 # The age, countdown and home-relative path words a wake row carries are shared with the CLI (+4).
 # `fmt::refill_in` words a refill wait for the CLI and the ended-child resume refusal (+1).
 # `fmt::format_compact_duration` moves with the digest text out of the CLI, whose copy delegates (+1).
-surface-budget = 51
+# `fmt::cpu_duration` formats second-precision CPU durations for repeating shell status lines (+1).
+surface-budget = 52
 
 [[verdict]]
 kind = "item"
@@ -6736,6 +6739,8 @@ path = "crates/rimz/src/harness/signal.rs"
 # parse_payload and PayloadErr hold the one `--json` payload rule `events emit` and `loop fire --signal` share (+2).
 # holds_match lets a manual fire's notice name the `--match` fields a pretend signal fails (+1).
 # A workflow subject names its run as store::workflow::RunNames shows it.
+# `ShellStatus`, `ShellProcessStatus`, `ShellProcessState`, and `ShellProcess` carry typed host
+# process snapshots on `WatchOutcome` for repeating shell status messages (+4).
 allowed-dependencies = [
     "(crate)",
     "disk::summary",
@@ -6744,7 +6749,7 @@ allowed-dependencies = [
     "store::workflow",
     "theme::fmt",
 ]
-surface-budget = 25
+surface-budget = 29
 
 [[module]]
 path = "crates/rimz/src/harness/takeover"
@@ -12556,7 +12561,7 @@ reason = "Inherent priority cascade of pinned bind rules: owning stamp, resume, 
 [[verdict]]
 kind = "item"
 key = "harness::check_run::run_command"
-reason = "Pass 28e: after collapsing watch deadlines, cx 10.8 (cognitive/cyclomatic/SLOC 21/50/130) remains in fix-pinned SIGINT forwarding, identity stripping, kill plus bounded drain, lossless check-in and Tee tail phases. Extracting echo setup or reader reaping into single-caller helpers moves complexity without deleting it."
+reason = "Pass 28e: after collapsing watch deadlines, complexity remains in fix-pinned SIGINT forwarding, identity stripping, kill plus bounded drain, and Tee tail phases. Extracting echo setup or reader reaping into single-caller helpers moves complexity without deleting it."
 
 [[verdict]]
 kind = "item"

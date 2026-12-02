@@ -43,12 +43,22 @@ impl Fire<'_> {
     /// An unguarded wait: scope gates, the lease, the deadline and a watch's verdict, then the
     /// delivery to its living session.
     pub(super) fn prepare_delivery(&mut self, delivery: &mut Delivery) -> Result<TaskFirePlan> {
+        if self.shell_status_superseded()? {
+            self.finished = true;
+            return Ok(TaskFirePlan::Superseded);
+        }
         let scope = FireScope::resolve(&self.entry, &delivery.target)?;
         if let Some((result, reason)) = self.scope_refusal(&scope) {
             return Ok(TaskFirePlan::Done(self.record_gate(result, reason)));
         }
         if let Some(done) = self.prepare_run_lock()? {
             return Ok(TaskFirePlan::Done(done));
+        }
+        // Recheck under the run lock to close the window where the final outcome consumed the row
+        // or wrote its verdict while this status fire was starting.
+        if self.shell_status_superseded()? {
+            self.finished = true;
+            return Ok(TaskFirePlan::Superseded);
         }
         if let Some(done) = self.prepare_deadline()? {
             return Ok(TaskFirePlan::Done(done));
@@ -183,15 +193,24 @@ impl Fire<'_> {
         }
     }
 
-    /// Message ids of this arming's earlier check-ins, which a shell's or a self wait's final
-    /// fire makes stale (a fire with a terminal verdict, or a condition's with none); empty
-    /// for a check-in and every other delivery.
+    /// Message ids of this arming's earlier non-terminal check-ins or statuses made stale by this
+    /// delivery: a shell's or self wait's final fire (a terminal verdict, or a condition fire with
+    /// none), or a newer repeating shell status (`WatchVerdict::Running`). Empty for a condition
+    /// watch check-in (`NotMet`) and every other delivery.
     fn superseded_check_ins(&self) -> Vec<MessageId> {
         let checked_in = self.watch_spec().is_some() || self.entry.wait_meta.is_some();
-        let final_fire = self
-            .watch_outcome()
-            .is_none_or(|outcome| outcome.verdict.is_terminal());
-        if !checked_in || !final_fire {
+        let supersedes_prior = match self.watch_outcome() {
+            None => true,
+            Some(outcome) => {
+                outcome.verdict.is_terminal()
+                    || (self.watch_spec().is_some()
+                        && matches!(
+                            outcome.verdict,
+                            crate::harness::signal::WatchVerdict::Running { .. }
+                        ))
+            }
+        };
+        if !checked_in || !supersedes_prior {
             return Vec::new();
         }
         let armed_at = self.entry.wait_meta.as_ref().map(|meta| meta.armed_at);

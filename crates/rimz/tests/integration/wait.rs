@@ -2071,6 +2071,8 @@ fn recovered_shell_verdict_honors_polarity_join_claims_and_checkin_cancellation(
         );
         let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let name = receipt["name"].as_str().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        wait_ok(&env, &["loop", "tick"]);
         let checkin = wait_for_wait_messages(&env, 1).pop().unwrap();
         assert!(
             checkin.text.contains("still running after"),
@@ -2145,6 +2147,8 @@ fn live_watcher_of_a_checked_in_wait_is_not_lost_past_the_grace() {
     );
     let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
     let name = receipt["name"].as_str().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    wait_ok(&env, &["loop", "tick"]);
     let checkin = wait_for_wait_messages(&env, 1).pop().unwrap();
     assert!(
         checkin.text.contains("still running after"),
@@ -2163,32 +2167,36 @@ fn live_watcher_of_a_checked_in_wait_is_not_lost_past_the_grace() {
     .unwrap();
     wait_ok(&env, &["loop", "tick"]);
     wait_for_loop_runs_to_exit(&env, name);
-    assert_eq!(
-        read_loop_run_records(&env).len(),
-        1,
-        "{:?}",
-        read_loop_run_records(&env)
+    let before_release = read_loop_run_records(&env);
+    assert!(!before_release.is_empty(), "{before_release:?}");
+    assert!(
+        before_release.iter().all(|record| matches!(
+            record.watch,
+            Some(rimz::harness::signal::WatchVerdict::Running { .. })
+        )),
+        "live watcher past the grace must not be reported lost: {before_release:?}"
     );
     assert!(wait_instances(&env).0.contains_key(name));
 
     std::fs::write(&release, "").unwrap();
-    wait_for_wait_records(&env, 2);
+    wait_for_wait_records(&env, before_release.len() + 1);
     wait_for_no_wait_instances(&env);
     wait_for_loop_runs_to_exit(&env, name);
     let records = read_loop_run_records(&env);
-    assert_eq!(records.len(), 2, "{records:?}");
-    let verdict = records[1].watch.as_ref().unwrap();
+    assert_eq!(records.len(), before_release.len() + 1, "{records:?}");
+    let final_record = records.last().unwrap();
+    let verdict = final_record.watch.as_ref().unwrap();
     assert_eq!(
-        records[1].check.as_ref().unwrap().code,
+        final_record.check.as_ref().unwrap().code,
         Some(0),
         "{verdict:?}"
     );
     let (mut messages, history) = store.list_messages_and_history().unwrap();
     messages.extend(history);
-    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages.len(), records.len(), "{messages:?}");
     let exit = messages
         .iter()
-        .find(|message| Some(&message.message_id) == records[1].message_id.as_ref())
+        .find(|message| Some(&message.message_id) == final_record.message_id.as_ref())
         .unwrap();
     assert!(exit.text.contains(&verdict.label()), "{}", exit.text);
     let logs = wait_ok(&env, &["loop", "logs", name]);
@@ -2387,6 +2395,23 @@ fn watch_checkin_parks_at_an_open_prompt_without_consuming_or_killing_command() 
     assert!(output.status.success());
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let name = receipt["name"].as_str().unwrap();
+    let mut pid = None;
+    wait_until(&env, "command did not write its pid", || {
+        pid = std::fs::read_to_string(&pid_path)
+            .ok()
+            .and_then(|text| text.parse::<u32>().ok());
+        pid.is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let tick = traced_wait(&env, &pane_fixture)
+        .args(["loop", "tick"])
+        .output()
+        .unwrap();
+    assert!(
+        tick.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tick.stderr)
+    );
     let records = wait_for_wait_records(&env, 1);
     let (mut messages, history) = env.store().list_messages_and_history().unwrap();
     messages.extend(history);
@@ -2413,13 +2438,6 @@ fn watch_checkin_parks_at_an_open_prompt_without_consuming_or_killing_command() 
     assert_eq!(listed[0]["name"], name);
     assert_eq!(listed[0]["state"], "watching");
     assert!(wait_instances(&env).0.contains_key(name));
-    let mut pid = None;
-    wait_until(&env, "command did not write its pid", || {
-        pid = std::fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|text| text.parse::<u32>().ok());
-        pid.is_some()
-    });
     assert!(rimz::proc::process_is_live(pid.unwrap(), None));
 
     std::fs::write(&release, "").unwrap();
@@ -2457,6 +2475,16 @@ fn watch_checkin_is_canceled_when_the_final_wake_steers_live() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let tick = traced_wait(&env, &pane_fixture)
+        .args(["loop", "tick"])
+        .output()
+        .unwrap();
+    assert!(
+        tick.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tick.stderr)
+    );
     let records = wait_for_wait_records(&env, 1);
     let checkin = wait_for_wait_messages(&env, 1).pop().unwrap();
     assert_eq!(checkin.status, MessageStatus::Queued);
@@ -2635,6 +2663,16 @@ fn a_joined_shells_parked_checkin_is_canceled() {
     assert!(output.status.success(), "{output:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let name = receipt["name"].as_str().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let tick = traced_wait(&env, &pane_fixture)
+        .args(["loop", "tick"])
+        .output()
+        .unwrap();
+    assert!(
+        tick.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tick.stderr)
+    );
     let checkin = wait_for_wait_messages(&env, 1).pop().unwrap();
     assert_eq!(checkin.status, MessageStatus::Queued, "{checkin:?}");
     wait_for_wait_records(&env, 1);
@@ -2764,7 +2802,7 @@ fn assert_no_wait_paste(env: &Env) {
 }
 
 #[test]
-fn watch_checkin_delivers_once_without_consuming_or_killing_command() {
+fn shell_status_repeats_at_boundaries_without_consuming_or_killing_command() {
     for (on, exit, delivers_exit) in [
         ("any", "0", true),
         ("success", "0", true),
@@ -2797,52 +2835,6 @@ fn watch_checkin_delivers_once_without_consuming_or_killing_command() {
         );
         let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
         let name = receipt["name"].as_str().unwrap();
-        let messages = wait_for_wait_messages(&env, 1);
-        let notice = &messages[0];
-        let listed: serde_json::Value =
-            serde_json::from_str(&wait_ok(&env, &["shell", "list", "--json"])).unwrap();
-        assert_eq!(listed[0]["state"], "watching");
-        assert!(
-            listed[0]["elapsed_s"].as_u64().unwrap() >= listed[0]["check_in_s"].as_u64().unwrap()
-        );
-        assert!(
-            notice.text.contains("still running after"),
-            "--on {on}: {}",
-            notice.text
-        );
-        // The check-in clock starts at the shell's spawn, so it can fire
-        // before the command's first print lands.
-        assert!(
-            notice.text.contains("(<1k tokens, 1 line) [") || notice.text.contains("no output"),
-            "{}",
-            notice.text
-        );
-        assert!(!notice.text.lines().any(|line| line == "checkin-marker"));
-        assert!(
-            notice
-                .text
-                .contains(&format!("Stop it: rimz shell cancel {name}")),
-            "{}",
-            notice.text
-        );
-        assert!(!notice.text.contains("Another check-in"), "{}", notice.text);
-        assert!(!notice.text.contains("rimz wait"), "{}", notice.text);
-        assert_eq!(notice.agent_id.as_str(), "provider-session");
-        assert_eq!(
-            notice.sender,
-            MessageSender::Harness {
-                notice: HarnessNotice::Wait
-            }
-        );
-        assert_eq!(notice.gate, DeliveryGate::Any);
-        let report: serde_json::Value =
-            serde_json::from_str(&wait_ok(&env, &["agents", "show", "@planner", "--json"]))
-                .unwrap();
-        assert_eq!(report["agent"]["status"], "running");
-        assert_eq!(
-            report["agent"]["pending_waits"][0]["trigger"]["kind"],
-            "command"
-        );
         let mut pid = None;
         wait_until(&env, "command did not write its pid", || {
             pid = std::fs::read_to_string(&pid_path)
@@ -2851,23 +2843,83 @@ fn watch_checkin_delivers_once_without_consuming_or_killing_command() {
             pid.is_some()
         });
         let pid = pid.unwrap();
-        let observe_until = std::time::Instant::now() + std::time::Duration::from_millis(1200);
-        while std::time::Instant::now() < observe_until {
-            assert!(
-                rimz::proc::process_is_live(pid, None),
-                "check-in killed the command"
-            );
-            assert!(
-                wait_instances(&env).0.contains_key(name),
-                "check-in consumed the instance"
-            );
-            assert_eq!(
-                env.store().list_pending_messages().unwrap().len(),
-                1,
-                "duplicate check-in"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        wait_ok(&env, &["loop", "tick"]);
+        let messages = wait_for_wait_messages(&env, 1);
+        let first_notice = &messages[0];
+        let listed: serde_json::Value =
+            serde_json::from_str(&wait_ok(&env, &["shell", "list", "--json"])).unwrap();
+        assert_eq!(listed[0]["state"], "watching");
+        assert!(
+            listed[0]["elapsed_s"].as_u64().unwrap() >= listed[0]["check_in_s"].as_u64().unwrap()
+        );
+        assert!(
+            first_notice.text.contains("still running after"),
+            "--on {on}: {}",
+            first_notice.text
+        );
+        assert!(
+            !first_notice.text.contains(" · still watching"),
+            "{}",
+            first_notice.text
+        );
+        assert!(
+            first_notice.text.contains("processes:"),
+            "{}",
+            first_notice.text
+        );
+        assert!(
+            first_notice.text.contains("now running:"),
+            "{}",
+            first_notice.text
+        );
+        assert!(
+            first_notice.text.contains(
+                "RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 1s. Read the output file for progress. Do not start it again."
+            ),
+            "{}",
+            first_notice.text
+        );
+        assert!(
+            first_notice.text.contains("(<1k tokens, 1 line) [")
+                || first_notice.text.contains("no output"),
+            "{}",
+            first_notice.text
+        );
+        assert!(
+            !first_notice
+                .text
+                .lines()
+                .any(|line| line == "checkin-marker")
+        );
+        assert!(
+            first_notice
+                .text
+                .contains(&format!("Stop it: rimz shell cancel {name}")),
+            "{}",
+            first_notice.text
+        );
+        assert!(
+            !first_notice.text.contains("rimz wait"),
+            "{}",
+            first_notice.text
+        );
+        assert_eq!(first_notice.agent_id.as_str(), "provider-session");
+        assert_eq!(
+            first_notice.sender,
+            MessageSender::Harness {
+                notice: HarnessNotice::Wait
+            }
+        );
+        assert_eq!(first_notice.gate, DeliveryGate::Any);
+        let report: serde_json::Value =
+            serde_json::from_str(&wait_ok(&env, &["agents", "show", "@planner", "--json"]))
+                .unwrap();
+        assert_eq!(report["agent"]["status"], "running");
+        assert_eq!(
+            report["agent"]["pending_waits"][0]["trigger"]["kind"],
+            "command"
+        );
         let records = wait_for_wait_records(&env, 1);
         assert_eq!(records.len(), 1);
         let check = records[0].check.as_ref().unwrap();
@@ -2875,17 +2927,59 @@ fn watch_checkin_delivers_once_without_consuming_or_killing_command() {
         assert_eq!(check.code, None);
         let output_path = check.output_path.as_ref().unwrap().display().to_string();
         assert_eq!(
-            notice.text.contains(&output_path),
-            notice.text.contains("(<1k tokens, 1 line) ["),
+            first_notice.text.contains(&output_path),
+            first_notice.text.contains("(<1k tokens, 1 line) ["),
             "{}",
-            notice.text
+            first_notice.text
         );
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
+
+        // Next interval boundary sends a second status, superseding the first parked status,
+        // still without killing or consuming.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        wait_ok(&env, &["loop", "tick"]);
+        let records = wait_for_wait_records(&env, 2);
+        assert_eq!(records.len(), 2, "{records:?}");
+        let pending = env.store().list_pending_messages().unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        let second_notice = pending[0].clone();
+        assert_ne!(second_notice.message_id, first_notice.message_id);
+        assert_eq!(
+            records[1].message_id.as_ref(),
+            Some(&second_notice.message_id)
+        );
+        let (_, history) = env.store().list_messages_and_history().unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .find(|message| message.message_id == first_notice.message_id)
+                .unwrap()
+                .status,
+            MessageStatus::Canceled,
+            "newer repeating shell status must supersede the earlier parked status"
+        );
+        assert!(
+            rimz::proc::process_is_live(pid, None),
+            "repeating status killed the command"
+        );
+        assert!(
+            wait_instances(&env).0.contains_key(name),
+            "repeating status consumed the instance"
+        );
+        assert!(
+            second_notice.text.contains("still running after"),
+            "{}",
+            second_notice.text
+        );
+        #[cfg(target_os = "linux")]
+        wait_for_loop_runs_to_exit(&env, name);
 
         std::fs::write(&release, "").unwrap();
-        let records = wait_for_wait_records(&env, 2);
-        assert_eq!(records.len(), 2);
+        let records = wait_for_wait_records(&env, 3);
+        assert_eq!(records.len(), 3);
         assert!(matches!(
-            records[1].watch.as_ref().unwrap(),
+            records[2].watch.as_ref().unwrap(),
             rimz::harness::signal::WatchVerdict::Exited { code: Some(code), .. }
                 if code.to_string() == exit
         ));
@@ -2897,26 +2991,31 @@ fn watch_checkin_delivers_once_without_consuming_or_killing_command() {
         assert_eq!(report["agent"]["pending_waits"], serde_json::json!([]));
         let (mut messages, history) = env.store().list_messages_and_history().unwrap();
         messages.extend(history);
-        assert_eq!(messages.len(), if delivers_exit { 2 } else { 1 });
+        assert_eq!(messages.len(), if delivers_exit { 3 } else { 2 });
         assert_eq!(
             messages
                 .iter()
                 .filter(|message| message.text.contains("still running after"))
                 .count(),
-            1
+            2
         );
         if delivers_exit {
-            assert_eq!(
-                messages
-                    .iter()
-                    .find(|message| message.message_id == notice.message_id)
-                    .unwrap()
-                    .status,
-                MessageStatus::Canceled
-            );
+            for notice_id in [&first_notice.message_id, &second_notice.message_id] {
+                assert_eq!(
+                    messages
+                        .iter()
+                        .find(|message| &message.message_id == notice_id)
+                        .unwrap()
+                        .status,
+                    MessageStatus::Canceled
+                );
+            }
             let final_message = messages
                 .iter()
-                .find(|message| message.message_id != notice.message_id)
+                .find(|message| {
+                    message.message_id != first_notice.message_id
+                        && message.message_id != second_notice.message_id
+                })
                 .unwrap();
             assert!(
                 final_message.text.contains(&format!("exit {exit} after")),
@@ -2935,12 +3034,12 @@ fn watch_checkin_delivers_once_without_consuming_or_killing_command() {
                     .any(|line| line == "checkin-markerfinal-marker")
             );
             assert_eq!(
-                records[1].message_id.as_ref(),
+                records[2].message_id.as_ref(),
                 Some(&final_message.message_id)
             );
         } else {
-            assert_eq!(records[1].result.label(), "skipped");
-            assert!(records[1].message_id.is_none());
+            assert_eq!(records[2].result.label(), "skipped");
+            assert!(records[2].message_id.is_none());
         }
     }
 }
@@ -4247,6 +4346,158 @@ fn cancel_frees_stopped_shell_with_and_without_timeout() {
             "timeout={timeout:?}: stopped command {cmd_pid} still alive after cancel"
         );
     }
+}
+
+/// Even when the watcher's whole process group is stopped by a signal, the host tick reports
+/// the stopped status; once resumed and exited, a late status fire drops silently without a
+/// message.
+#[test]
+fn host_tick_reports_stopped_shell_status_and_drops_stale_status_after_exit() {
+    struct CleanupGroup(i32);
+    impl Drop for CleanupGroup {
+        fn drop(&mut self) {
+            let pgid = nix::unistd::Pid::from_raw(self.0);
+            let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGCONT);
+            let _ = nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL);
+        }
+    }
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_calling_agent(&env);
+    let pid_file = env.home_root.join("stopped-status.pid");
+    let gate_fifo = env.home_root.join("stopped-status.fifo");
+    nix::unistd::mkfifo(
+        &gate_fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+    // Block in a builtin `read` from a FIFO so no stopped process forks: under dash, a child
+    // stopped between vfork and exec holds its parent in `D`, never `T`.
+    let command = format!(
+        "printf started; printf '%s' \"$$\" > {}; read _ < {}",
+        shlex::try_quote(pid_file.to_str().unwrap()).unwrap(),
+        shlex::try_quote(gate_fifo.to_str().unwrap()).unwrap(),
+    );
+    let receipt: serde_json::Value = serde_json::from_str(&wait_ok(
+        &env,
+        &["shell", "--json", "--check-in", "1s", "--", &command],
+    ))
+    .unwrap();
+    let name = receipt["name"].as_str().unwrap();
+
+    let mut watcher_pid = 0u32;
+    let mut cmd_pid = 0u32;
+    wait_until(&env, "watcher and command did not start", || {
+        let Some(info) =
+            rimz::harness::schedule::signal::watcher_info(env.store().runtime_paths(), name)
+                .unwrap()
+        else {
+            return false;
+        };
+        let Ok(raw) = std::fs::read_to_string(&pid_file) else {
+            return false;
+        };
+        let Ok(pid) = raw.trim().parse::<u32>() else {
+            return false;
+        };
+        watcher_pid = info.pid;
+        cmd_pid = pid;
+        true
+    });
+
+    let watcher_pgid = i32::try_from(watcher_pid).unwrap();
+    let _cleanup = CleanupGroup(watcher_pgid);
+    nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(watcher_pgid),
+        nix::sys::signal::Signal::SIGSTOP,
+    )
+    .unwrap();
+    wait_until(&env, "command did not stop on SIGSTOP", || {
+        let output = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &cmd_pid.to_string()])
+            .output()
+            .ok();
+        output.is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim().starts_with('T'))
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    wait_ok(&env, &["loop", "tick"]);
+    let status = wait_for_wait_messages(&env, 1).pop().unwrap();
+    assert!(status.text.contains("stopped after"), "{}", status.text);
+    assert!(
+        status.text.contains("all stopped by a signal for"),
+        "{}",
+        status.text
+    );
+    assert!(
+        status.text.contains("no CPU and no new output since"),
+        "{}",
+        status.text
+    );
+    assert!(status.text.contains("now running:"), "{}", status.text);
+    assert!(
+        status.text.contains(
+            "A stopped command does not resume on its own, so its outcome will not come unless it is continued or stopped. The next status comes in 1s. Do not start it again until you have stopped this one."
+        ),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains(&format!("Stop it: rimz shell cancel {name}")),
+        "{}",
+        status.text
+    );
+    assert!(!status.text.contains("SIGSTOP"), "{}", status.text);
+    assert!(!status.text.contains("SIGTTOU"), "{}", status.text);
+    #[cfg(target_os = "linux")]
+    wait_for_loop_runs_to_exit(&env, name);
+
+    nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(watcher_pgid),
+        nix::sys::signal::Signal::SIGCONT,
+    )
+    .unwrap();
+    // Opened read-write, the FIFO neither blocks nor drops the line before `read` opens it.
+    let mut go = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&gate_fifo)
+        .unwrap();
+    std::io::Write::write_all(&mut go, b"\n").unwrap();
+    wait_for_wait_records(&env, 2);
+    drop(go);
+    wait_for_no_wait_instances(&env);
+    #[cfg(target_os = "linux")]
+    wait_for_loop_runs_to_exit(&env, name);
+
+    let late_signal = serde_json::json!({
+        "name": format!("shell.{name}"),
+        "payload": {},
+        "source": "watch",
+        "watch": {
+            "result": "running",
+            "elapsed_ms": 5000,
+            "output": ""
+        }
+    })
+    .to_string();
+    let late = agent_wait(&env)
+        .args(["loop", "run", name, "--signal-json", &late_signal])
+        .output()
+        .unwrap();
+    assert!(
+        late.status.success(),
+        "stale shell status after exit should drop silently: {}",
+        String::from_utf8_lossy(&late.stderr)
+    );
+    let (mut messages, history) = env.store().list_messages_and_history().unwrap();
+    messages.extend(history);
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(read_loop_run_records(&env).len(), 2);
 }
 
 /// Liveness bound for every poll in this file. A watched wait delivers
