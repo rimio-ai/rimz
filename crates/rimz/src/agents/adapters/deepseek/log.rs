@@ -3,6 +3,7 @@
 //! Single home for decoding dsh's on-disk log bytes, frame boundaries, XXH64 frame
 //! checksums, v4 header validation, append-surface filtering, and event envelopes.
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
@@ -17,8 +18,8 @@ pub(super) const ZSTD_LOG_FILENAME: &str = "session.v4.jsonl.zstd";
 pub(super) const PLAIN_LOG_FILENAME: &str = "session.v4.jsonl";
 
 const MAX_ZSTD_WINDOW_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
-const MAX_HEADER_LINE_BYTES: u64 = 256 * 1024;
+const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_HEADER_LINE_BYTES: usize = 256 * 1024;
 const DECODE_CHUNK_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,13 +27,15 @@ pub(super) struct SessionHeader {
     pub(super) id: String,
     pub(super) created_at: Timestamp,
     pub(super) cwd: Option<PathBuf>,
-    pub(super) parent_session: Option<String>,
     pub(super) origin: Option<String>,
 }
 
 impl SessionHeader {
+    /// Only delegated subagent sessions (`origin: "subagent"`) are child sessions.
+    /// Ordinary `/fork` and rewind sessions carry `parentSession` without that origin
+    /// and remain standalone root sessions (`dsh-subagent/lib/index.js:headerAncestors`).
     pub(super) fn is_child(&self) -> bool {
-        self.parent_session.is_some() || self.origin.as_deref() == Some("subagent")
+        self.origin.as_deref() == Some("subagent")
     }
 }
 
@@ -49,6 +52,23 @@ pub(super) enum TurnEndReason {
     Interrupted,
     Forked,
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TokenUsage {
+    pub(super) input_tokens: u64,
+    pub(super) output_tokens: u64,
+    pub(super) cache_read_tokens: Option<u64>,
+    pub(super) cache_write_tokens: Option<u64>,
+}
+
+impl TokenUsage {
+    /// Total tokens occupying the prompt context window (`input + cacheRead + cacheWrite`).
+    pub(super) fn context_tokens(self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_read_tokens.unwrap_or(0))
+            .saturating_add(self.cache_write_tokens.unwrap_or(0))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,7 +88,7 @@ pub(super) enum RecordKind {
     ToolCall {
         call_id: Option<String>,
         name: Option<String>,
-        question_detail: Option<String>,
+        wait_detail: Option<String>,
     },
     ToolResult {
         call_id: Option<String>,
@@ -77,7 +97,27 @@ pub(super) enum RecordKind {
         source_kind: Option<String>,
         text: Option<String>,
     },
-    SessionEndSeed,
+    AssistantMessage {
+        model: Option<String>,
+        text: Option<String>,
+        usage: Option<TokenUsage>,
+    },
+    RequestHeader {
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+    },
+    RequestContext {
+        model: Option<String>,
+        context_window: Option<u64>,
+    },
+    ModelSelection {
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+    },
+    CompactionSummary,
+    SessionEndSeed {
+        inherited: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +135,7 @@ pub(super) struct SessionLog {
     pub(super) header: SessionHeader,
     pub(super) records: Vec<SessionRecord>,
     next_seq: u64,
+    has_torn_tail: bool,
 }
 
 impl SessionLog {
@@ -109,6 +150,12 @@ impl SessionLog {
     pub(super) fn records_from(&self, position: u64) -> &[SessionRecord] {
         let start = self.records.partition_point(|record| record.seq < position);
         &self.records[start..]
+    }
+
+    /// Whether decoding stopped on an incomplete/corrupt trailing zstd frame or
+    /// partial trailing JSONL line.
+    pub(super) fn has_torn_tail(&self) -> bool {
+        self.has_torn_tail
     }
 }
 
@@ -125,64 +172,128 @@ pub(super) fn resolve_log_path(session_dir: &Path) -> Option<PathBuf> {
 
 /// Read and decode a dsh v4 session log from either a session directory or a log file path.
 pub(super) fn read_session_log(path: &Path) -> Option<SessionLog> {
+    read_session_log_result(path).ok()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static LOG_FILE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn test_file_opens() -> usize {
+    LOG_FILE_OPENS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn record_file_open() {
+    LOG_FILE_OPENS.with(|count| count.set(count.get() + 1));
+}
+
+/// Read and decode a dsh v4 session log, preserving I/O errors and flagging invalid v4 data.
+pub(super) fn read_session_log_result(path: &Path) -> io::Result<SessionLog> {
     let log_path = resolve_target_log_path(path)?;
 
     #[cfg(any(test, feature = "testkit"))]
     crate::agents::local_session_cache::testkit::transcript_read();
+    #[cfg(test)]
+    record_file_open();
 
-    let raw = fs::read(&log_path).ok()?;
-    if is_zstd_log(&log_path) {
-        let decoded = decode_zstd_frames(&raw);
-        parse_jsonl_bytes(&decoded)
+    let file = File::open(&log_path)?;
+    let mut reader = BufReader::new(file);
+    let parsed = if is_zstd_log(&log_path) {
+        read_zstd_log(&mut reader, MAX_LINE_BYTES)
     } else {
-        parse_jsonl_bytes(&raw)
-    }
+        read_plain_log(&mut reader, MAX_LINE_BYTES)?
+    };
+    parsed.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a valid DeepSeek v4 session log",
+        )
+    })
 }
 
-/// Fast v4 header reader for discovery filtering: decodes only the first zstd frame
-/// or first plain line without decompressing the whole log.
+/// Fast v4 header reader for discovery filtering, presence, and prior-path validation:
+/// decodes only the first zstd frame or first plain line without decompressing the whole log.
 pub(super) fn read_session_header(path: &Path) -> Option<SessionHeader> {
+    read_session_header_result(path).ok().flatten()
+}
+
+/// Fast v4 header reader that preserves path, open, and plain-read I/O errors (`Err`)
+/// and returns `Ok(None)` when the first frame or header line does not decode as v4.
+pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<SessionHeader>> {
     let log_path = resolve_target_log_path(path)?;
-    let file = File::open(&log_path).ok()?;
+    #[cfg(test)]
+    record_file_open();
+    let file = File::open(&log_path)?;
     let mut reader = BufReader::new(file);
-    if is_zstd_log(&log_path) {
-        let first_frame = decode_first_zstd_frame(&mut reader)?;
-        let line_end = first_frame.iter().position(|&byte| byte == b'\n')?;
-        let text = std::str::from_utf8(strip_cr(&first_frame[..line_end])).ok()?;
-        parse_header(text)
+    let line = if is_zstd_log(&log_path) {
+        let Some(first_line) = decode_first_zstd_frame(&mut reader) else {
+            return Ok(None);
+        };
+        first_line
     } else {
         let mut line = Vec::new();
         reader
-            .take(MAX_HEADER_LINE_BYTES)
-            .read_until(b'\n', &mut line)
-            .ok()?;
+            .take(MAX_HEADER_LINE_BYTES as u64)
+            .read_until(b'\n', &mut line)?;
         if !line.ends_with(b"\n") {
-            return None;
+            return Ok(None);
         }
         line.pop();
-        let text = std::str::from_utf8(strip_cr(&line)).ok()?;
-        parse_header(text)
-    }
+        line
+    };
+    let Ok(text) = std::str::from_utf8(strip_cr(&line)) else {
+        return Ok(None);
+    };
+    Ok(parse_header(text))
+}
+
+/// Whether `path` is a regular v4 session log whose header id matches `session_id`.
+pub(super) fn valid_log_for_session(path: &Path, session_id: &str) -> bool {
+    is_regular_file(path) && read_session_header(path).is_some_and(|header| header.id == session_id)
 }
 
 #[cfg(test)]
-pub(super) fn read_zstd_bytes(bytes: &[u8]) -> Option<SessionLog> {
-    let decoded = decode_zstd_frames(bytes);
-    parse_jsonl_bytes(&decoded)
+pub(super) fn read_zstd_bytes(mut bytes: &[u8]) -> Option<SessionLog> {
+    read_zstd_log(&mut bytes, MAX_LINE_BYTES)
 }
 
-fn resolve_target_log_path(path: &Path) -> Option<PathBuf> {
-    let metadata = fs::symlink_metadata(path).ok()?;
-    if metadata.file_type().is_dir() {
-        resolve_log_path(path)
-    } else if metadata.file_type().is_file() {
-        Some(path.to_path_buf())
+#[cfg(test)]
+pub(super) fn read_session_log_with_line_bound(
+    path: &Path,
+    max_line_bytes: usize,
+) -> Option<SessionLog> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::new(file);
+    if is_zstd_log(path) {
+        read_zstd_log(&mut reader, max_line_bytes)
     } else {
-        None
+        read_plain_log(&mut reader, max_line_bytes).ok()?
     }
 }
 
-fn is_regular_file(path: &Path) -> bool {
+fn resolve_target_log_path(path: &Path) -> io::Result<PathBuf> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_dir() {
+        resolve_log_path(path).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no DeepSeek v4 session log in directory",
+            )
+        })
+    } else if metadata.file_type().is_file() {
+        Ok(path.to_path_buf())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "DeepSeek session log path must be a regular file or directory",
+        ))
+    }
+}
+
+pub(super) fn is_regular_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file())
 }
 
@@ -196,13 +307,12 @@ enum FrameDecode {
     Torn,
 }
 
-/// Decode the next non-skippable zstd frame into `frame_buf` (cleared first),
-/// verifying its XXH64 checksum when present and capping decoded size at `max_bytes`.
+/// Decode the next non-skippable zstd frame, streaming each decoded chunk into
+/// `sink` as blocks finish and verifying the frame's XXH64 checksum when present.
 fn decode_next_zstd_frame(
     decoder: &mut FrameDecoder,
     reader: &mut impl BufRead,
-    frame_buf: &mut Vec<u8>,
-    max_bytes: usize,
+    sink: &mut impl io::Write,
 ) -> FrameDecode {
     loop {
         match reader.fill_buf() {
@@ -229,7 +339,6 @@ fn decode_next_zstd_frame(
         }
     }
 
-    frame_buf.clear();
     while !decoder.is_finished() {
         if decoder
             .decode_blocks(
@@ -240,12 +349,12 @@ fn decode_next_zstd_frame(
         {
             return FrameDecode::Torn;
         }
-        if decoder.collect_to_writer(&mut *frame_buf).is_err() || frame_buf.len() > max_bytes {
+        if decoder.collect_to_writer(&mut *sink).is_err() {
             return FrameDecode::Torn;
         }
     }
     while decoder.can_collect() > 0 {
-        if decoder.collect_to_writer(&mut *frame_buf).is_err() || frame_buf.len() > max_bytes {
+        if decoder.collect_to_writer(&mut *sink).is_err() {
             return FrameDecode::Torn;
         }
     }
@@ -257,78 +366,238 @@ fn decode_next_zstd_frame(
     FrameDecode::Frame
 }
 
-/// Decode only the first non-skippable zstd frame so header checks avoid
-/// decompressing multi-frame logs.
+/// Sink for the header-only reader: keeps line 1 up to `MAX_HEADER_LINE_BYTES` and
+/// drops the rest of the first frame while its checksum is verified.
+struct FirstLineSink {
+    line: Vec<u8>,
+    done: bool,
+    oversized: bool,
+}
+
+impl FirstLineSink {
+    fn new() -> Self {
+        Self {
+            line: Vec::new(),
+            done: false,
+            oversized: false,
+        }
+    }
+
+    fn into_line(self) -> Option<Vec<u8>> {
+        (self.done && !self.oversized).then_some(self.line)
+    }
+}
+
+impl io::Write for FirstLineSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.done || self.oversized {
+            return Ok(buf.len());
+        }
+        let (segment, line_complete) = match buf.iter().position(|&byte| byte == b'\n') {
+            Some(nl) => (&buf[..nl], true),
+            None => (buf, false),
+        };
+        if self.line.len().saturating_add(segment.len()) > MAX_HEADER_LINE_BYTES {
+            self.line.clear();
+            self.oversized = true;
+        } else {
+            self.line.extend_from_slice(segment);
+            self.done = line_complete;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Decode only the first non-skippable zstd frame and return its first line so
+/// header checks avoid decompressing multi-frame logs or buffering large frames.
 fn decode_first_zstd_frame(reader: &mut impl BufRead) -> Option<Vec<u8>> {
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAX_ZSTD_WINDOW_BYTES);
-    let mut frame_buf = Vec::new();
-    match decode_next_zstd_frame(&mut decoder, reader, &mut frame_buf, MAX_DECOMPRESSED_BYTES) {
-        FrameDecode::Frame => Some(frame_buf),
+    let mut sink = FirstLineSink::new();
+    match decode_next_zstd_frame(&mut decoder, reader, &mut sink) {
+        FrameDecode::Frame => sink.into_line(),
         FrameDecode::Eof | FrameDecode::Torn => None,
     }
 }
 
-/// Decode concatenated independent zstd frames, validating each frame's XXH64
-/// checksum when present and discarding any torn or corrupted trailing frame
-/// while retaining all earlier valid frames.
-fn decode_zstd_frames(mut input: &[u8]) -> Vec<u8> {
+/// Stream concatenated independent zstd frames directly into `RecordAccumulator`,
+/// keeping each frame's records, header, and `next_seq` only once its XXH64
+/// checksum verifies and rolling back any torn or corrupt trailing frame.
+fn read_zstd_log(reader: &mut impl BufRead, max_line_bytes: usize) -> Option<SessionLog> {
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAX_ZSTD_WINDOW_BYTES);
-    let mut decoded = Vec::new();
-    let mut frame_buf = Vec::new();
+    let mut acc = RecordAccumulator::new(max_line_bytes);
 
-    loop {
-        let remaining_budget = MAX_DECOMPRESSED_BYTES.saturating_sub(decoded.len());
-        match decode_next_zstd_frame(&mut decoder, &mut input, &mut frame_buf, remaining_budget) {
-            FrameDecode::Frame => decoded.extend_from_slice(&frame_buf),
-            FrameDecode::Eof | FrameDecode::Torn => return decoded,
+    let frame_torn = loop {
+        let checkpoint = acc.checkpoint();
+        match decode_next_zstd_frame(&mut decoder, reader, &mut acc) {
+            FrameDecode::Frame => {
+                if acc.header_failed {
+                    return None;
+                }
+            }
+            FrameDecode::Eof => break false,
+            FrameDecode::Torn => {
+                acc.rollback(checkpoint);
+                break true;
+            }
         }
-    }
+    };
+    acc.finish(frame_torn)
 }
 
-fn parse_jsonl_bytes(bytes: &[u8]) -> Option<SessionLog> {
-    // Only newline-terminated lines are complete; drop any torn trailing line.
-    let complete_end = bytes.iter().rposition(|&byte| byte == b'\n')?;
-    let mut lines = bytes[..complete_end].split(|&byte| byte == b'\n');
+/// Stream a plain JSONL v4 session log line by line from `reader`, skipping
+/// oversized interior lines without buffering the whole file in memory.
+fn read_plain_log(
+    reader: &mut impl BufRead,
+    max_line_bytes: usize,
+) -> io::Result<Option<SessionLog>> {
+    let mut acc = RecordAccumulator::new(max_line_bytes);
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        acc.push_chunk(buf);
+        let consumed = buf.len();
+        reader.consume(consumed);
+        if acc.header_failed {
+            return Ok(None);
+        }
+    }
+    Ok(acc.finish(false))
+}
 
-    let header_line = strip_cr(lines.next()?);
-    let header_text = std::str::from_utf8(header_line).ok()?;
-    let header = parse_header(header_text)?;
+struct AccumulatorCheckpoint {
+    had_header: bool,
+    records_len: usize,
+    next_seq: u64,
+}
 
-    let mut records = Vec::new();
-    let mut next_seq = 0_u64;
+struct RecordAccumulator {
+    header: Option<SessionHeader>,
+    header_failed: bool,
+    records: Vec<SessionRecord>,
+    next_seq: u64,
+    max_line_bytes: usize,
+    pending_line: Vec<u8>,
+    discarding_oversized_line: bool,
+}
 
-    for raw_line in lines {
+impl RecordAccumulator {
+    fn new(max_line_bytes: usize) -> Self {
+        Self {
+            header: None,
+            header_failed: false,
+            records: Vec::new(),
+            next_seq: 0,
+            max_line_bytes,
+            pending_line: Vec::new(),
+            discarding_oversized_line: false,
+        }
+    }
+
+    fn checkpoint(&self) -> AccumulatorCheckpoint {
+        AccumulatorCheckpoint {
+            had_header: self.header.is_some(),
+            records_len: self.records.len(),
+            next_seq: self.next_seq,
+        }
+    }
+
+    fn rollback(&mut self, checkpoint: AccumulatorCheckpoint) {
+        if !checkpoint.had_header {
+            self.header = None;
+        }
+        self.header_failed = false;
+        self.records.truncate(checkpoint.records_len);
+        self.next_seq = checkpoint.next_seq;
+        self.pending_line.clear();
+        self.discarding_oversized_line = false;
+    }
+
+    fn push_chunk(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() && !self.header_failed {
+            let (segment, line_complete) = match bytes.iter().position(|&byte| byte == b'\n') {
+                Some(nl) => {
+                    let segment = &bytes[..nl];
+                    bytes = &bytes[nl + 1..];
+                    (segment, true)
+                }
+                None => (std::mem::take(&mut bytes), false),
+            };
+
+            if self.discarding_oversized_line {
+                if line_complete {
+                    self.discarding_oversized_line = false;
+                }
+                continue;
+            }
+
+            if self.pending_line.len().saturating_add(segment.len()) > self.max_line_bytes {
+                self.pending_line.clear();
+                self.discarding_oversized_line = !line_complete;
+                if self.header.is_none() {
+                    self.header_failed = true;
+                }
+                continue;
+            }
+
+            if !line_complete {
+                self.pending_line.extend_from_slice(segment);
+            } else if self.pending_line.is_empty() {
+                self.consume_complete_line(segment);
+            } else {
+                self.pending_line.extend_from_slice(segment);
+                let mut line = std::mem::take(&mut self.pending_line);
+                self.consume_complete_line(&line);
+                line.clear();
+                self.pending_line = line;
+            }
+        }
+    }
+
+    fn consume_complete_line(&mut self, raw_line: &[u8]) {
         let line = strip_cr(raw_line);
+        if self.header.is_none() {
+            match std::str::from_utf8(line).ok().and_then(parse_header) {
+                Some(header) => self.header = Some(header),
+                None => self.header_failed = true,
+            }
+            return;
+        }
         if line.is_empty() || line.iter().all(u8::is_ascii_whitespace) {
-            continue;
+            return;
         }
         let Ok(text) = std::str::from_utf8(line) else {
-            continue;
+            return;
         };
         let Ok(value) = serde_json::from_str::<Value>(text) else {
-            continue;
+            return;
         };
         let Some(obj) = value.as_object() else {
-            continue;
+            return;
         };
         let Some(event_type) = obj.get("type").and_then(Value::as_str) else {
-            continue;
+            return;
         };
         let Some(seq) = obj.get("seq").and_then(Value::as_u64) else {
-            continue;
+            return;
         };
         let Some(time) = obj.get("time").and_then(parse_timestamp_ms) else {
-            continue;
+            return;
         };
 
-        next_seq = next_seq.max(seq.saturating_add(1));
+        self.next_seq = self.next_seq.max(seq.saturating_add(1));
 
         let is_append_surface = obj.get("surfaceOp").and_then(Value::as_str) == Some("append");
         let data = obj.get("data");
         if let Some(kind) = parse_record_kind(event_type, data) {
-            records.push(SessionRecord {
+            self.records.push(SessionRecord {
                 seq,
                 time,
                 is_append_surface,
@@ -337,18 +606,44 @@ fn parse_jsonl_bytes(bytes: &[u8]) -> Option<SessionLog> {
         }
     }
 
-    if records
-        .windows(2)
-        .any(|window| window[0].seq > window[1].seq)
-    {
-        records.sort_by_key(|record| record.seq);
+    fn finish(mut self, frame_torn: bool) -> Option<SessionLog> {
+        if self.header_failed {
+            return None;
+        }
+        let header = self.header?;
+        // Only newline-terminated lines are complete; flag any torn trailing line.
+        let line_torn = self.discarding_oversized_line
+            || self
+                .pending_line
+                .iter()
+                .any(|byte| !byte.is_ascii_whitespace());
+
+        if self
+            .records
+            .windows(2)
+            .any(|window| window[0].seq > window[1].seq)
+        {
+            self.records.sort_by_key(|record| record.seq);
+        }
+
+        Some(SessionLog {
+            header,
+            records: self.records,
+            next_seq: self.next_seq,
+            has_torn_tail: frame_torn || line_torn,
+        })
+    }
+}
+
+impl io::Write for RecordAccumulator {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.push_chunk(buf);
+        Ok(buf.len())
     }
 
-    Some(SessionLog {
-        header,
-        records,
-        next_seq,
-    })
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn strip_cr(line: &[u8]) -> &[u8] {
@@ -376,14 +671,12 @@ fn parse_header(text: &str) -> Option<SessionHeader> {
         .and_then(Value::as_str)
         .filter(|cwd| !cwd.is_empty())
         .map(PathBuf::from);
-    let parent_session = non_empty_str(obj.get("parentSession"));
     let origin = non_empty_str(obj.get("origin"));
 
     Some(SessionHeader {
         id,
         created_at,
         cwd,
-        parent_session,
         origin,
     })
 }
@@ -418,15 +711,19 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
             let obj = data.and_then(Value::as_object);
             let call_id = obj.and_then(|obj| non_empty_str(obj.get("callId")));
             let name = obj.and_then(|obj| non_empty_str(obj.get("name")));
-            let question_detail = if name.as_deref() == Some("ask_user_question") {
-                obj.and_then(|obj| parse_ask_user_question_detail(obj.get("arguments")))
-            } else {
-                None
+            let wait_detail = match name.as_deref() {
+                Some("ask_user_question") => {
+                    obj.and_then(|obj| parse_ask_user_question_detail(obj.get("arguments")))
+                }
+                Some("exit_plan_mode") => {
+                    obj.and_then(|obj| parse_exit_plan_mode_detail(obj.get("arguments")))
+                }
+                _ => None,
             };
             Some(RecordKind::ToolCall {
                 call_id,
                 name,
-                question_detail,
+                wait_detail,
             })
         }
         "tool/result" => {
@@ -446,9 +743,88 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
             let text = obj.and_then(|obj| extract_content_text(obj.get("content")));
             Some(RecordKind::UserMessage { source_kind, text })
         }
-        "session/end-seed" => Some(RecordKind::SessionEndSeed),
+        "assistant/message" => {
+            let obj = data.and_then(Value::as_object);
+            let message = obj
+                .and_then(|obj| obj.get("message"))
+                .and_then(Value::as_object);
+            let model = message
+                .and_then(|msg| msg.get("source"))
+                .and_then(Value::as_object)
+                .and_then(|source| non_empty_str(source.get("model")));
+            let text = message.and_then(|msg| extract_content_text(msg.get("content")));
+            let usage = obj.and_then(|obj| parse_token_usage(obj.get("usage")));
+            Some(RecordKind::AssistantMessage { model, text, usage })
+        }
+        "request/header" => {
+            let config = data
+                .and_then(Value::as_object)
+                .and_then(|obj| obj.get("header"))
+                .and_then(Value::as_object)
+                .and_then(|header| header.get("config"))
+                .and_then(Value::as_object);
+            let model = config.and_then(|cfg| non_empty_str(cfg.get("model")));
+            let reasoning_effort = config.and_then(|cfg| non_empty_str(cfg.get("reasoningEffort")));
+            Some(RecordKind::RequestHeader {
+                model,
+                reasoning_effort,
+            })
+        }
+        "request/context" => {
+            let obj = data.and_then(Value::as_object);
+            let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
+            let context_window = obj
+                .and_then(|obj| obj.get("contextWindow"))
+                .and_then(Value::as_u64)
+                .filter(|&window| window > 0);
+            Some(RecordKind::RequestContext {
+                model,
+                context_window,
+            })
+        }
+        "model/selection" => {
+            let obj = data.and_then(Value::as_object);
+            let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
+            let reasoning_effort = obj.and_then(|obj| non_empty_str(obj.get("reasoningEffort")));
+            Some(RecordKind::ModelSelection {
+                model,
+                reasoning_effort,
+            })
+        }
+        "compaction/summary" => Some(RecordKind::CompactionSummary),
+        "session/end-seed" => {
+            let inherited = data
+                .and_then(Value::as_object)
+                .and_then(|obj| obj.get("inherited"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Some(RecordKind::SessionEndSeed { inherited })
+        }
         _ => None,
     }
+}
+
+fn parse_token_usage(value: Option<&Value>) -> Option<TokenUsage> {
+    let obj = value?.as_object()?;
+    let input_tokens = obj.get("inputTokens").and_then(Value::as_u64)?;
+    let output_tokens = match obj.get("outputTokens") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value.as_u64()?,
+    };
+    let cache_read_tokens = match obj.get("cacheReadTokens") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64()?),
+    };
+    let cache_write_tokens = match obj.get("cacheWriteTokens") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64()?),
+    };
+    Some(TokenUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+    })
 }
 
 fn parse_turn_end_reason(data: Option<&Value>) -> TurnEndReason {
@@ -508,22 +884,42 @@ fn parse_timestamp_ms(value: &Value) -> Option<Timestamp> {
     (ms >= 0).then(|| Timestamp::from_millisecond(ms).ok())?
 }
 
+fn parse_tool_arguments(arguments: Option<&Value>) -> Option<Cow<'_, Value>> {
+    match arguments? {
+        Value::String(raw) => serde_json::from_str::<Value>(raw).ok().map(Cow::Owned),
+        other @ Value::Object(_) => Some(Cow::Borrowed(other)),
+        _ => None,
+    }
+}
+
 fn parse_ask_user_question_detail(arguments: Option<&Value>) -> Option<String> {
-    let parsed_owned;
-    let args = match arguments? {
-        Value::String(raw) => {
-            parsed_owned = serde_json::from_str::<Value>(raw).ok()?;
-            &parsed_owned
-        }
-        other @ Value::Object(_) => other,
-        _ => return None,
-    };
+    let args = parse_tool_arguments(arguments)?;
     let questions = crate::agents::question::questions_with_header_fallback(
-        args,
+        args.as_ref(),
         crate::agents::question::PreviewPolicy::None,
     )?;
     let (detail, _) = crate::agents::question::summary(&questions, questions.len(), None, None);
     detail
+}
+
+fn parse_exit_plan_mode_detail(arguments: Option<&Value>) -> Option<String> {
+    let args = parse_tool_arguments(arguments)?;
+    let plan = args.get("plan").and_then(Value::as_str)?;
+    for raw_line in plan.lines() {
+        let trimmed = raw_line.trim();
+        let hashes = trimmed.bytes().take_while(|&byte| byte == b'#').count();
+        if (1..=6).contains(&hashes)
+            && let Some(rest) = trimmed.get(hashes..)
+            && rest.starts_with([' ', '\t'])
+        {
+            let heading = rest.trim().trim_end_matches('#').trim();
+            let collapsed = heading.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !collapsed.is_empty() {
+                return Some(format!("Plan review: {collapsed}"));
+            }
+        }
+    }
+    None
 }
 
 fn non_empty_str(value: Option<&Value>) -> Option<String> {

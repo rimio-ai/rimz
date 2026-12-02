@@ -1,18 +1,25 @@
 //! DeepSeek (`dsh-tui`) built-in adapter: kind, pane recognition, and
-//! session-log-derived discovery and lifecycle.
+//! session-log-derived discovery, lifecycle, resume, history, and context fill.
 
+mod context;
 mod log;
 mod session;
+mod transcript;
 
 #[cfg(test)]
 mod tests;
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::agents::LocalSessionObservation;
 use crate::agents::capabilities::*;
 use crate::agents::definition::*;
+use crate::agents::{
+    LocalContextRefresh, LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger,
+    TranscriptMessage, TranscriptPage, TranscriptPosition, TranscriptStat,
+};
+use crate::ids::AgentSessionId;
 
 static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
     kind: "deepseek",
@@ -52,7 +59,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         prompt_context: false,
         native_ask_ui: true,
         permission_before_auto_review: false,
-        transcript_tail_context: false,
+        transcript_tail_context: true,
         context_lags_compaction: false,
         lifecycle_reports_fill: false,
         registers_lazily: true,
@@ -76,6 +83,10 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
     launch: LaunchSpec {
         program: Some("dsh-tui"),
         prompt: PromptStyle::PositionalAfterDoubleDash,
+        resume: Some(SessionCommand {
+            before_id: &["dsh-tui", "--resume"],
+            after_id: &[],
+        }),
         definitions: DefinitionSpec {
             home_series: Some("DeepSeek"),
             ..DefinitionSpec::EMPTY
@@ -93,8 +104,9 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "unresolved approval/asked records in session.v4.jsonl[.zstd]",
         gap: "waiting shows on the card after log flush; answer in DeepSeek's pane",
     },
-    plan_approval: ConcernCoverage::Unsupported {
-        reason: "no plan-approval hook or durable record",
+    plan_approval: ConcernCoverage::Partial {
+        via: "unresolved exit_plan_mode tool/call records in session.v4.jsonl[.zstd]",
+        gap: "waiting shows on the card; answer in DeepSeek's pane and nothing enters rimz asks",
     },
     user_question: ConcernCoverage::Partial {
         via: "unresolved ask_user_question tool/call records in session.v4.jsonl[.zstd]",
@@ -126,14 +138,15 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "turn/end records in session.v4.jsonl[.zstd]",
         gap: "no native idle notification event; waits for dsh's 200 ms log flush",
     },
-    context_usage: ConcernCoverage::Unsupported {
-        reason: "session-log context refresh is not wired yet",
+    context_usage: ConcernCoverage::Wired {
+        via: "dsh session.v4.jsonl[.zstd] assistant/message.usage and request/context.contextWindow",
     },
     realtime_cost: ConcernCoverage::Unsupported {
         reason: "session spend and pricing are not wired yet",
     },
-    rich_context: ConcernCoverage::Unsupported {
-        reason: "model, effort, and context window refresh are not wired yet",
+    rich_context: ConcernCoverage::Partial {
+        via: "model, effort, and context window from session.v4.jsonl[.zstd]",
+        gap: "no push transport or session title wiring",
     },
     hook_install: ConcernCoverage::Unsupported {
         reason: "in-process dsh plugin is not wired yet",
@@ -154,17 +167,19 @@ const DEEPSEEK_USER_COVERAGE: UserCoverage = UserCoverage {
         shows: "the card follows turns, editing activity, and failures from the session log",
         limit: "no live hooks yet, so turn ends trail dsh's 200 ms flush window",
     },
-    live: CapabilityLevel::Unsupported {
-        reason: "model, context fill, and live cost are not wired yet",
+    live: CapabilityLevel::Partial {
+        shows: "model, effort, and context fill from the session log",
+        limit: "no live dollar spend yet and fill clears after compaction until the next turn",
     },
-    history: CapabilityLevel::Unsupported {
-        reason: "session history and account spend are not wired yet",
+    history: CapabilityLevel::Partial {
+        shows: "live sessions read end to end from the compressed log",
+        limit: "no post-exit history, tokens, or dollars until hooks and spend land",
     },
     account: CapabilityLevel::Unsupported {
         reason: "account sign-in and usage probes are not wired yet",
     },
     ask: CapabilityLevel::Partial {
-        shows: "pending tool approvals and ask_user_question calls raise waiting and route to the pane",
+        shows: "pending tool approvals, exit_plan_mode reviews, and ask_user_question calls raise waiting and route to the pane",
         limit: "answer in DeepSeek's own UI; timed ask_user_question clears once its pending tool/result lands and rimz asks stays empty",
     },
     subagents: CapabilityLevel::Unsupported {
@@ -190,7 +205,7 @@ const DEEPSEEK_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
         gap: "drives acting phase for file edits only; no native tool hook",
     },
     awaiting_input: HookCoverage::Derived {
-        via: "unresolved approval/asked or ask_user_question tool/call in session.v4.jsonl[.zstd]",
+        via: "unresolved approval/asked, ask_user_question, or exit_plan_mode tool/call in session.v4.jsonl[.zstd]",
         gap: "pane-only native waits; no native ask hook or RimZ answer route",
     },
     subagent_started: HookCoverage::Absent {
@@ -227,6 +242,7 @@ impl CoreCapability for DeepSeekAdapter {
     fn conformance(&self) -> crate::agents::AdapterConformance {
         crate::agents::AdapterConformance {
             local_session: Some(session::fixture_observation()),
+            context_model: vec![context::context_model_fixture()],
             ..crate::agents::AdapterConformance::default()
         }
     }
@@ -257,52 +273,99 @@ impl LaunchCapability for DeepSeekAdapter {
         None
     }
 
+    fn project_skills(&self) -> ProjectSkills {
+        ProjectSkills::Native
+    }
+
+    fn rejected_extra_arg(&self, extra_args: &[String]) -> Option<RejectedLaunchArg> {
+        let args: Vec<&str> = extra_args.iter().map(String::as_str).collect();
+        (classify_tui_args(&args) == ParsedTuiArgs::ForeignBackend).then_some(RejectedLaunchArg {
+            flag: "--backend",
+            reason: "DeepSeek runs on the native dsh backend only; remove --backend or pass --backend dsh",
+        })
+    }
+
     fn is_interactive_process(&self, command: &str) -> bool {
         // RimZ's `rimz agents exec deepseek` wrapper launches the interactive TUI
-        // only, and its own flags are not dsh-tui's.
+        // only, and carries provider extra args inside `--request-file` (checked by
+        // `rejected_extra_arg` before launch) rather than on the wrapper argv.
         if crate::proc::command::effective_program_info(command).from_exec_wrapper {
             return true;
         }
         let argv = crate::proc::command::effective_argv(command);
         let args = argv.words.get(1..).unwrap_or(&[]);
+        parse_tui_args(args).is_some()
+    }
+}
 
-        // Stage 1: exact first-argument subcommand/help/version dispatch in `dsh-tui.js`.
-        if let Some(&first) = args.first()
-            && first != "--"
-            && matches!(
-                first,
-                "version"
-                    | "--version"
-                    | "-v"
-                    | "help"
-                    | "--help"
-                    | "-h"
-                    | "cli"
-                    | "run"
-                    | "-p"
-                    | "--print"
-                    | "session"
-                    | "models"
-                    | "skills"
-                    | "mcp"
-                    | "auth"
-                    | "capabilities"
-                    | "dsh"
-                    | "doctor"
-                    | "safe"
-                    | "update"
-                    | "migrate"
-            )
-        {
-            return false;
+#[derive(Debug, PartialEq, Eq)]
+enum ParsedTuiArgs {
+    Interactive { resume_id: Option<AgentSessionId> },
+    NonInteractive,
+    ForeignBackend,
+}
+
+/// Parse `dsh-tui` / `dst` interactive arguments following `bin/dsh-tui.js`.
+/// Returns `None` when the invocation routes to a non-interactive subcommand,
+/// host dump/version switch, or non-`dsh` backend; otherwise `Some(explicit_resume_id)`.
+fn parse_tui_args(args: &[&str]) -> Option<Option<AgentSessionId>> {
+    match classify_tui_args(args) {
+        ParsedTuiArgs::Interactive { resume_id } => Some(resume_id),
+        ParsedTuiArgs::NonInteractive | ParsedTuiArgs::ForeignBackend => None,
+    }
+}
+
+/// Classify `dsh-tui` / `dst` arguments following `bin/dsh-tui.js`, distinguishing
+/// a non-`dsh` or malformed `--backend` from other non-interactive subcommands.
+fn classify_tui_args(args: &[&str]) -> ParsedTuiArgs {
+    // Stage 1: exact first-argument subcommand/help/version dispatch in `dsh-tui.js`.
+    if let Some(&first) = args.first()
+        && first != "--"
+        && matches!(
+            first,
+            "version"
+                | "--version"
+                | "-v"
+                | "help"
+                | "--help"
+                | "-h"
+                | "cli"
+                | "run"
+                | "-p"
+                | "--print"
+                | "session"
+                | "models"
+                | "skills"
+                | "mcp"
+                | "auth"
+                | "capabilities"
+                | "dsh"
+                | "doctor"
+                | "safe"
+                | "update"
+                | "migrate"
+        )
+    {
+        return ParsedTuiArgs::NonInteractive;
+    }
+
+    // Stage 2+3: scan leading host prefix, `--backend`, and resume flags up to `--`,
+    // matching `bin/dsh-tui.js:1656-1758` ("each flag sets it, the last one wins").
+    let mut seen_app_arg = false;
+    let mut backend: Option<&str> = None;
+    let mut last_resume: Option<Option<&str>> = None;
+    let mut idx = 0;
+
+    while idx < args.len() {
+        let arg = args[idx];
+        if arg == "--" {
+            break;
         }
-
-        // Stage 2: leading DSH host prefix before `--` or the first non-host token.
-        let mut idx = 0;
-        while idx < args.len() {
-            let arg = args[idx];
-            if arg == "--" {
-                break;
+        if !seen_app_arg {
+            let flag = arg.split('=').next().unwrap_or(arg);
+            if matches!(flag, "--profile" | "--from-default-profile" | "--patch") {
+                idx += if arg == flag { 2 } else { 1 };
+                continue;
             }
             if matches!(
                 arg,
@@ -312,50 +375,52 @@ impl LaunchCapability for DeepSeekAdapter {
                     | "-V"
                     | "--version"
             ) {
-                return false;
+                return ParsedTuiArgs::NonInteractive;
             }
-            if matches!(arg, "--profile" | "--from-default-profile" | "--patch") {
-                idx += 2;
-                continue;
-            }
-            if arg.starts_with("--profile=")
-                || arg.starts_with("--from-default-profile=")
-                || arg.starts_with("--patch=")
-            {
+        }
+        if arg == "--backend" || arg.starts_with("--backend=") {
+            let value = if let Some(rest) = arg.strip_prefix("--backend=") {
+                rest.trim()
+            } else {
                 idx += 1;
-                continue;
+                args.get(idx).copied().unwrap_or("").trim()
+            };
+            if value.is_empty() || value == "--" {
+                return ParsedTuiArgs::ForeignBackend;
             }
-            break;
+            backend = Some(value);
+            idx += 1;
+            continue;
         }
-
-        // Stage 3: scan for `--backend` anywhere before `--`; last value wins,
-        // and any non-`dsh` or missing value means another backend owns the session.
-        let mut backend: Option<&str> = None;
-        let mut scan = idx;
-        while scan < args.len() {
-            let arg = args[scan];
-            if arg == "--" {
-                break;
-            }
-            if arg == "--backend" {
-                match args.get(scan + 1).copied() {
-                    Some(value) if !value.is_empty() && value != "--" => {
-                        backend = Some(value);
-                        scan += 2;
-                        continue;
+        if arg == "--resume" || arg == "-c" || arg == "--continue" || arg.starts_with("--resume=") {
+            let explicit = if let Some(rest) = arg.strip_prefix("--resume=") {
+                let id = rest.trim();
+                (!id.is_empty()).then_some(id)
+            } else if arg == "--resume" {
+                match args.get(idx + 1).copied() {
+                    Some(next) if !next.starts_with('-') => {
+                        idx += 1;
+                        let id = next.trim();
+                        (!id.is_empty()).then_some(id)
                     }
-                    _ => return false,
+                    _ => None,
                 }
-            }
-            if let Some(value) = arg.strip_prefix("--backend=") {
-                if value.is_empty() {
-                    return false;
-                }
-                backend = Some(value);
-            }
-            scan += 1;
+            } else {
+                None
+            };
+            last_resume = Some(explicit);
+            idx += 1;
+            continue;
         }
-        backend.is_none_or(|value| value == "dsh")
+        seen_app_arg = true;
+        idx += 1;
+    }
+
+    if !backend.is_none_or(|value| value == "dsh") {
+        return ParsedTuiArgs::ForeignBackend;
+    }
+    ParsedTuiArgs::Interactive {
+        resume_id: last_resume.flatten().map(AgentSessionId::from),
     }
 }
 
@@ -367,13 +432,137 @@ impl SessionCapability for DeepSeekAdapter {
     ) -> Vec<LocalSessionObservation> {
         session::discover(workspaces, login_env)
     }
+
+    fn locate_session(
+        &self,
+        session_id: &AgentSessionId,
+        login_env: &BTreeMap<String, String>,
+    ) -> crate::agents::session::LocalSessionLookup {
+        session::locate_session(session_id, login_env)
+    }
+
+    fn local_conversation_present(
+        &self,
+        session_id: &AgentSessionId,
+        _cwd: &Path,
+        login_env: &BTreeMap<String, String>,
+    ) -> Option<bool> {
+        session::local_conversation_present(session_id, login_env)
+    }
+
+    fn resumed_session_id_from_cmdline(&self, cmdline: &str) -> Option<AgentSessionId> {
+        if crate::proc::command::effective_program_info(cmdline).from_exec_wrapper {
+            return None;
+        }
+        let argv = crate::proc::command::effective_argv(cmdline);
+        let program = argv.words.first()?;
+        let base = Path::new(program).file_name()?.to_str()?;
+        if !DEEPSEEK_SPEC.launches_as(base) {
+            return None;
+        }
+        parse_tui_args(argv.words.get(1..).unwrap_or(&[]))?
+    }
+}
+
+impl TranscriptCapability for DeepSeekAdapter {
+    fn read_transcript_messages(
+        &self,
+        path: &Path,
+        session_id: Option<&AgentSessionId>,
+    ) -> io::Result<Vec<TranscriptMessage>> {
+        transcript::read_messages(path, session_id)
+    }
+
+    fn transcript_position(
+        &self,
+        path: &Path,
+        session_id: Option<&AgentSessionId>,
+    ) -> Option<TranscriptPosition> {
+        transcript::position(path, session_id)
+    }
+
+    fn read_assistant_transcript_page(
+        &self,
+        path: &Path,
+        session_id: Option<&AgentSessionId>,
+        position: TranscriptPosition,
+    ) -> Option<TranscriptPage> {
+        transcript::read_assistant_page(path, session_id, position)
+    }
+}
+
+impl ContextCapability for DeepSeekAdapter {
+    fn local_context_refresh(
+        &self,
+        _trigger: RefreshTrigger<'_>,
+        ctx: &LocalContextRefreshCtx<'_>,
+    ) -> Option<LocalContextRefresh> {
+        // Gate known paths by stat before opening so unchanged ticks avoid file opens and
+        // zstd frame decodes; full-read header verification rejects wrong-session paths and
+        // falls back to locating the session by id.
+        let mut hints = [ctx.current_transcript_path, ctx.prior_transcript_path];
+        if hints[0] == hints[1] {
+            hints[1] = None;
+        }
+        for path in hints.into_iter().flatten().map(Path::new) {
+            match refresh_from_path(path, ctx) {
+                RefreshPathOutcome::Refreshed(refresh) => return Some(*refresh),
+                RefreshPathOutcome::Unchanged => return None,
+                RefreshPathOutcome::Miss => {}
+            }
+        }
+        let path = self.session_transcript(ctx.agent_id, None, ctx.login_env)?;
+        match refresh_from_path(&path, ctx) {
+            RefreshPathOutcome::Refreshed(refresh) => Some(*refresh),
+            RefreshPathOutcome::Unchanged | RefreshPathOutcome::Miss => None,
+        }
+    }
+}
+
+enum RefreshPathOutcome {
+    Refreshed(Box<LocalContextRefresh>),
+    Unchanged,
+    Miss,
+}
+
+fn refresh_from_path(path: &Path, ctx: &LocalContextRefreshCtx<'_>) -> RefreshPathOutcome {
+    if !log::is_regular_file(path) {
+        return RefreshPathOutcome::Miss;
+    }
+    let Some(stat) = TranscriptStat::from_path(path) else {
+        return RefreshPathOutcome::Miss;
+    };
+    let same_prior = ctx.prior_transcript_path.map(Path::new) == Some(path);
+    if same_prior && ctx.changed_transcript(stat).is_none() {
+        return RefreshPathOutcome::Unchanged;
+    }
+    let Some(session_log) = log::read_session_log(path) else {
+        return RefreshPathOutcome::Miss;
+    };
+    if session_log.header.id != ctx.agent_id {
+        return RefreshPathOutcome::Miss;
+    }
+    RefreshPathOutcome::Refreshed(Box::new(LocalContextRefresh {
+        context: context::refresh_context(&session_log),
+        transcript_path: Some(path.to_string_lossy().into_owned()),
+        transcript_stat: Some(stat),
+        ..LocalContextRefresh::default()
+    }))
+}
+
+impl SpendingCapability for DeepSeekAdapter {
+    fn session_transcript(
+        &self,
+        session_id: &str,
+        prior_path: Option<&Path>,
+        login_env: &BTreeMap<String, String>,
+    ) -> Option<PathBuf> {
+        session::session_transcript(session_id, prior_path, login_env)
+    }
 }
 
 // Capabilities this adapter has no wiring for; every method keeps its default.
 impl AccountCapability for DeepSeekAdapter {}
-impl ContextCapability for DeepSeekAdapter {}
 impl HookCapability for DeepSeekAdapter {}
 impl InstallationCapability for DeepSeekAdapter {}
 impl RuntimeControlCapability for DeepSeekAdapter {}
-impl SpendingCapability for DeepSeekAdapter {}
-impl TranscriptCapability for DeepSeekAdapter {}

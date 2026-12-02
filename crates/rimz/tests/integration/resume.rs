@@ -1342,6 +1342,83 @@ mod agent_ref {
     }
 
     #[test]
+    fn exact_adopted_deepseek_id_resolves_store_only_session_to_dsh_tui_resume() {
+        use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let dsh_shim = write_env_dump_shim(&fixture.env, "dsh-tui");
+        let native_id = "11111111-2222-4333-8444-555555555555";
+        let session_dir = fixture
+            .env
+            .home_root
+            .join(".dsh/sessions/--project-bucket--")
+            .join(native_id);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let header = serde_json::json!({
+            "type": "session",
+            "version": 4,
+            "id": native_id,
+            "createdAt": 1_760_000_000_000_i64,
+            "cwd": fixture.cwd,
+            "isSeeded": false,
+            "delegationDepth": 0
+        });
+        let turn_end = serde_json::json!({
+            "type": "turn/end",
+            "seq": 0,
+            "time": 1_760_000_001_000_i64,
+            "data": { "turn": 1, "reason": { "kind": "completed" } }
+        });
+        let raw = format!("{header}\n{turn_end}\n");
+        std::fs::write(
+            session_dir.join("session.v4.jsonl.zstd"),
+            compress_to_vec(raw.as_bytes(), CompressionLevel::Fastest),
+        )
+        .unwrap();
+
+        let output = fixture
+            .command_args(&["deepseek", &format!("--resume={native_id}")])
+            .env("PATH", path_with_front(&dsh_shim))
+            .bounded_output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let trace = fixture.trace();
+        let layout: String = serde_json::from_str(
+            trace
+                .lines()
+                .rev()
+                .find_map(|line| line.strip_prefix("layout-json\t"))
+                .unwrap(),
+        )
+        .unwrap();
+        let layout = layout.parse().unwrap();
+        let (_, argv) = resumed_pane(&layout).unwrap();
+        let request = super::decode_exec_request(&argv);
+        assert_eq!(request.kind.as_str(), "deepseek");
+        assert_eq!(
+            request.action,
+            rimz::harness::launch::ExecAction::Resume {
+                session_id: native_id.to_owned(),
+                extra_args: Vec::new(),
+            }
+        );
+        let def = rimz::agents::find_definition("deepseek").expect("deepseek builtin");
+        let compiled = rimz::harness::launch::compile_provider_argv(
+            def,
+            "deepseek",
+            &request.action,
+            &fixture.cwd,
+        )
+        .expect("deepseek resume argv compiles");
+        assert_eq!(compiled, vec!["dsh-tui", "--resume", native_id]);
+    }
+
+    #[test]
     fn lane_resume_refuses_launch_overrides_as_usage_without_placing_a_pane() {
         let fixture = Fixture::new(LaunchParams::default(), false, None);
         let outputs = [vec![], vec!["#saved"], vec!["-w", "saved"], vec![UUID]].map(|scope| {
@@ -1566,9 +1643,10 @@ mod agent_ref {
         assert_resume_refusal(
             &output,
             &format!(
-                "no lane and no session matched '{UUID}' in this workspace; lanes: #saved; resume one closed session with `rimz agents resume @<handle>` or a session-id prefix; searched provider homes: claude: {}, codex: {}",
+                "no lane and no session matched '{UUID}' in this workspace; lanes: #saved; resume one closed session with `rimz agents resume @<handle>` or a session-id prefix; searched provider homes: claude: {}, codex: {}, deepseek: {}",
                 home.join(".claude").display(),
-                home.join(".codex").display()
+                home.join(".codex").display(),
+                home.join(".dsh").display()
             ),
             "RimZ has not recorded it",
         );
