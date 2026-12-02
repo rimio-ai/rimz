@@ -6,7 +6,7 @@ use crate::agents::{
 };
 use crate::ids::{AgentKind, AgentSessionId};
 
-use super::{AgentAccount, AgentContext};
+use super::{AgentAccount, AgentContext, FieldPatch};
 
 #[cfg(any(test, feature = "testkit"))]
 mod fixture;
@@ -24,10 +24,11 @@ pub struct AgentContextRecord {
     /// instead of the whole-record freshness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limits_observed_at: Option<Timestamp>,
-    /// When a rich-context transport last wrote display-only metadata that is
-    /// not rate-limit/account data. Local token/cost pushes bump
-    /// `context.observed_at`, so rich-context throttles use this stamp instead
-    /// of whole-record freshness.
+    /// When a rich-context transport (`apply_context_refresh`, the statusline
+    /// push) last wrote this record. Local refreshes bump `context.observed_at`
+    /// without touching this stamp, so a local patch with
+    /// `LocalContextPatch::model_yields_to_rich` leaves model fields alone once
+    /// a statusline push has landed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rich_observed_at: Option<Timestamp>,
     /// Transcript, rollout, or telemetry file used for the latest local context refresh.
@@ -189,7 +190,9 @@ impl AgentContextRecord {
             let tokens = context.tokens.get_or_insert_with(AgentTokenUsage::default);
             super::merge_session_usage(&mut tokens.session_usage, Some(prior_session_usage));
         }
+        let rich_observed_at = context.observed_at;
         let mut next = Self::new(kind, agent_id, context);
+        next.rich_observed_at = Some(rich_observed_at);
         next.model_context_limits_key = model_context_limits_key;
         next.transcript_path.clone_from(&self.transcript_path);
         next.spend_fold.clone_from(&self.spend_fold);
@@ -302,11 +305,16 @@ impl AgentContextRecord {
     pub(crate) fn apply_local_refresh(
         &mut self,
         definition: &AgentSpec,
-        refresh: LocalContextRefresh,
+        mut refresh: LocalContextRefresh,
         observed_at: Timestamp,
     ) -> bool {
         self.context.source = definition.kind.to_owned();
         self.context.unstopped_rest_at = self.context.latest_unstopped_rest();
+        if refresh.context.model_yields_to_rich && self.rich_observed_at.is_some() {
+            refresh.context.model_id = FieldPatch::Keep;
+            refresh.context.model_display_name = FieldPatch::Keep;
+            refresh.context.effort = FieldPatch::Keep;
+        }
         refresh.context.apply(&mut self.context, definition);
         self.context.observed_at = observed_at;
         refresh.spend_fold.apply(&mut self.spend_fold);

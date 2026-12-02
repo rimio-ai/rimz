@@ -565,6 +565,11 @@ pub struct LocalContextPatch {
     /// stored marker's: for a source that rereads markers another producer may
     /// already have stamped later (Claude's `StopFailure` is stamped at decode).
     pub markers_advance: bool,
+    /// Model fields (`model_id`, `model_display_name`, `effort`) apply only
+    /// while no rich-context push (`AgentContextRecord::rich_observed_at`) has
+    /// landed on the record: once a statusline reports for the session, it
+    /// owns the model and this local patch leaves those fields alone.
+    pub model_yields_to_rich: bool,
 }
 
 impl LocalContextPatch {
