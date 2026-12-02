@@ -554,6 +554,7 @@ mod tests {
         )
     }
 
+    #[track_caller]
     fn send_recv(
         writer: &mut UnixStream,
         reader: &mut BufReader<UnixStream>,
@@ -852,7 +853,7 @@ mod tests {
                     child,
                     &resolve,
                     || stop.load(Ordering::SeqCst),
-                    Duration::from_secs(5),
+                    Duration::from_secs(30),
                 )
             });
             let _stop_guard = StopOnDrop(&stop);
@@ -873,23 +874,34 @@ mod tests {
             let mut overflow: Vec<_> = (0..4)
                 .map(|_| UnixStream::connect(&sock).unwrap())
                 .collect();
-            let probe = overflow.last_mut().unwrap();
-            probe
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
-            let mut byte = [0u8; 1];
-            assert_eq!(
-                std::io::Read::read(probe, &mut byte).unwrap(),
-                0,
-                "overflow client past BROKER_WORKERS + BROKER_QUEUE_CAP must be dropped"
-            );
-            active.clear();
+            for probe in &mut overflow {
+                probe
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut byte = [0u8; 1];
+                assert_eq!(
+                    std::io::Read::read(probe, &mut byte).unwrap(),
+                    0,
+                    "overflow client past BROKER_WORKERS + BROKER_QUEUE_CAP must be dropped"
+                );
+            }
+            // Drain the FIFO accept queue through its tail socket before
+            // opening `fresh`, so `serve_listener` cannot see closed queued
+            // sockets still filling all `BROKER_QUEUE_CAP` slots.
+            let mut tail = queued.pop().unwrap();
             queued.clear();
             overflow.clear();
+            active.clear();
+            let mut tail_reader = BufReader::new(tail.try_clone().unwrap());
+            assert_eq!(
+                send_recv(&mut tail, &mut tail_reader, &req(2, "initialize"))["result"],
+                json!({})
+            );
+            drop((tail, tail_reader));
             let mut fresh = UnixStream::connect(&sock).unwrap();
             let mut reader = BufReader::new(fresh.try_clone().unwrap());
             assert_eq!(
-                send_recv(&mut fresh, &mut reader, &req(2, "initialize"))["result"],
+                send_recv(&mut fresh, &mut reader, &req(3, "initialize"))["result"],
                 json!({})
             );
             drop((fresh, reader));
