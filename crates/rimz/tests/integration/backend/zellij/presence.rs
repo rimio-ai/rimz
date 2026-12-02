@@ -574,20 +574,29 @@ fn presence_plugin_panes(xdg: &Path, session: &str) -> Result<Vec<ListedPane>, S
 #[test]
 fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
     require_zellij!();
-    if !zellij::capabilities().is_ok_and(|caps| {
-        caps.parsed_version
-            .is_some_and(|v| v >= zellij::MIN_ZELLIJ_VERSION)
-    }) {
+    let Some(version) = zellij::capabilities()
+        .ok()
+        .and_then(|caps| caps.parsed_version)
+        .filter(|version| *version >= zellij::MIN_ZELLIJ_VERSION)
+    else {
         crate::common::skip("zellij below the presence-plugin floor");
         return;
-    }
+    };
+    let client_scoped_plugins = version >= (0, 46, 0);
+    let (link_config, expected_link_title) = if client_scoped_plugins {
+        (
+            "show_startup_tips false\nshow_release_notes false\nload_plugins {\n    \"zellij:bars\" { role \"link\"; }\n}\n",
+            "zellij:bars",
+        )
+    } else {
+        (
+            "show_startup_tips false\nshow_release_notes false\nload_plugins { zellij:link; }\n",
+            "zellij:link",
+        )
+    };
     let room = LiveZellijSession::new("background-birth");
     let config = room.path().join(".config/zellij/config.kdl");
-    std::fs::write(
-        &config,
-        "show_startup_tips false\nshow_release_notes false\nload_plugins { zellij:link; }\n",
-    )
-    .unwrap();
+    std::fs::write(&config, link_config).unwrap();
     let cwd = TempDir::new().unwrap();
     let (_stub_dir, stub) = sidebar_stub_alive_for(600);
     let poke_log = room.path().join("birth-pokes.log");
@@ -606,6 +615,19 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
     backend
         .open_sidebar(&sidebar, None)
         .expect("birth seeds its own grant");
+    let machine = rimz::config::MachineConfig::load_lenient();
+    // The test runner's machine config is the default; match birth's identity.
+    assert_eq!(machine.sidebar, rimz::config::SidebarConfig::default());
+    let state = rimz::StatePaths::under(sidebar.workspace_id.clone(), room.path()).unwrap();
+    let reentry_opts = rimz::mux::PresencePluginOptions {
+        session_name: room.name().to_owned(),
+        workspace_id: sidebar.workspace_id.clone(),
+        wasm: zellij::presence_plugin_path().unwrap(),
+        rimz_bin: state.room_bin,
+        keymap: machine.room_keymap(),
+        project_root: sidebar.project_root.clone(),
+        session_options: zellij::zellij_session_options(&sidebar.config.zellij),
+    };
     let assert_background = || {
         let presence = presence_plugin_panes(room.path(), room.name()).unwrap();
         assert_eq!(presence.len(), 1, "{presence:?}");
@@ -620,15 +642,53 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
                     && pane
                         .title
                         .as_deref()
-                        .is_some_and(|title| title.ends_with("zellij:link"))
+                        .is_some_and(|title| title.ends_with(expected_link_title))
             }),
             "{panes:?}"
         );
         presence[0].id
     };
-    let original_id = assert_background();
-    let mut client = AttachedClient::attach(&room, 120, 40);
-    assert_eq!(assert_background(), original_id);
+    let (mut client, original_id) = if client_scoped_plugins {
+        let before_attach = presence_plugin_panes(room.path(), room.name()).unwrap();
+        assert!(
+            before_attach.is_empty(),
+            "zellij 0.46+ parks background load_plugins until attach: {before_attach:?}"
+        );
+        let detached_listing = backend
+            .list_panes(rimz::mux::PaneListOptions {
+                session_name: Some(room.name().to_owned()),
+                runtime_paths: None,
+                workspace_id: Some(sidebar.workspace_id.clone()),
+                min_topology_produced_at_ms: None,
+                consistency: rimz::mux::PaneReadConsistency::Cached,
+                command_timeout: None,
+            })
+            .expect("never-attached 0.46+ room still serves cached pane listing");
+        assert!(detached_listing.authoritative);
+        assert!(!detached_listing.panes.is_empty(), "{detached_listing:?}");
+        backend
+            .ensure_presence_plugin(&reentry_opts)
+            .expect("detached room re-entry skips duplicate pipe");
+        let after_detached_reentry = presence_plugin_panes(room.path(), room.name()).unwrap();
+        assert!(
+            after_detached_reentry.is_empty(),
+            "detached re-entry must not spawn a duplicate presence plugin: {after_detached_reentry:?}"
+        );
+        let client = AttachedClient::attach(&room, 120, 40);
+        poll_until(
+            SPAWN_TIMEOUT,
+            || presence_plugin_panes(room.path(), room.name()),
+            |panes| !panes.is_empty(),
+            "birth presence plugin loads on first attach",
+        );
+        let original_id = assert_background();
+        (client, original_id)
+    } else {
+        let original_id = assert_background();
+        let client = AttachedClient::attach(&room, 120, 40);
+        assert_eq!(assert_background(), original_id);
+        (client, original_id)
+    };
     let before: BTreeSet<_> = work_pane_geometry(room.path(), room.name())
         .into_iter()
         .map(|pane| pane.id)
@@ -673,20 +733,8 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
         "one floating terminal, not a presence pane",
     );
     assert_eq!(assert_background(), original_id);
-    let machine = rimz::config::MachineConfig::load_lenient();
-    // The test runner's machine config is the default; match birth's identity.
-    assert_eq!(machine.sidebar, rimz::config::SidebarConfig::default());
-    let state = rimz::StatePaths::under(sidebar.workspace_id.clone(), room.path()).unwrap();
     backend
-        .ensure_presence_plugin(&rimz::mux::PresencePluginOptions {
-            session_name: room.name().to_owned(),
-            workspace_id: sidebar.workspace_id.clone(),
-            wasm: zellij::presence_plugin_path().unwrap(),
-            rimz_bin: state.room_bin,
-            keymap: machine.room_keymap(),
-            project_root: sidebar.project_root.clone(),
-            session_options: zellij::zellij_session_options(&sidebar.config.zellij),
-        })
+        .ensure_presence_plugin(&reentry_opts)
         .expect("room re-entry boot");
     assert_eq!(assert_background(), original_id);
 }

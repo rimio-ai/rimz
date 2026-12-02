@@ -5650,6 +5650,223 @@ fn detached_tab_zero_focus_workaround_starts_at_zellij_046() {
     }
 }
 
+#[test]
+fn client_scoped_plugins_gate_starts_at_zellij_046() {
+    for (version, unloads) in [
+        ("zellij 0.44.2", false),
+        ("zellij 0.45.1", false),
+        ("zellij 0.46.0", true),
+        ("zellij 0.46.1", true),
+        ("unparsable", false),
+    ] {
+        let backend = ZellijBackend::default();
+        backend.version.set(version.to_owned()).unwrap();
+        assert_eq!(
+            backend.unloads_plugins_without_clients(),
+            unloads,
+            "{version}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_cached_topology_falls_back_to_authoritative_listing_only_on_zellij_046() {
+    let shim_body = |version: &str, clients_row: &str| {
+        format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    {clients_row}
+    ;;
+  *" action list-panes "*)
+    printf '[{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}}]\n' ;;
+esac
+exit 0
+"#
+        )
+    };
+
+    // 0.46.1 with zero attached clients: falls back to authoritative list-panes without dumping.
+    let room = TestRoom::new();
+    let (temp, shim) = zellij_shim(&shim_body("0.46.1", ""));
+    let backend = room.backend(&shim);
+    let listing = backend
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            min_topology_produced_at_ms: None,
+            consistency: PaneReadConsistency::Cached,
+            command_timeout: Some(Duration::from_millis(100)),
+        })
+        .expect("detached 0.46+ room must list panes without cached plugin topology");
+    assert!(listing.authoritative);
+    assert_eq!(listing.panes.len(), 1);
+    let log = shim_log(&temp);
+    assert!(
+        !log.contains("rimz:dump_topology"),
+        "detached 0.46+ fallback should not send a futile topology dump pipe:\n{log}"
+    );
+
+    // 0.45.1 with zero attached clients keeps the plugin dump/wait contract.
+    let room = TestRoom::new();
+    let (temp, shim) = zellij_shim(&shim_body("0.45.1", ""));
+    let backend = room.backend(&shim);
+    let err = backend
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            min_topology_produced_at_ms: None,
+            consistency: PaneReadConsistency::Cached,
+            command_timeout: Some(Duration::from_millis(80)),
+        })
+        .expect_err("pre-0.46 silent plugin must keep reporting unavailable topology");
+    assert!(
+        err.to_string().contains("Zellij topology unavailable"),
+        "{err}"
+    );
+    assert!(shim_log(&temp).contains("rimz:dump_topology"));
+
+    // 0.46.1 with an attached client still requires the presence plugin and fails fast if silent.
+    let room = TestRoom::new();
+    let (temp, shim) = zellij_shim(&shim_body("0.46.1", "printf '2 terminal_1 sh\\n'"));
+    let backend = room.backend(&shim);
+    let err = backend
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            min_topology_produced_at_ms: None,
+            consistency: PaneReadConsistency::Cached,
+            command_timeout: Some(Duration::from_millis(80)),
+        })
+        .expect_err("attached 0.46+ room must not mask a silent presence plugin");
+    assert!(
+        err.to_string().contains("Zellij topology unavailable"),
+        "{err}"
+    );
+    assert!(shim_log(&temp).contains("rimz:dump_topology"));
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_birth_and_reentry_skip_duplicate_presence_pipe_only_on_zellij_046() {
+    use crate::mux::zellij::pane_topology::read_presence_desired;
+
+    let make_shim = |version: &str, clients_line: &str| {
+        zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    {clients_line}
+    ;;
+  *" action list-panes "*)
+    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}}]\n' ;;
+esac
+exit 0
+"#
+        ))
+    };
+
+    // 0.46.1 detached birth: birth layout already embeds load_plugins, so neither birth nor a
+    // matching detached re-entry pipes a duplicate instance; attaching restores piping.
+    let room = TestRoom::new();
+    let (temp, shim) = make_shim("0.46.1", "");
+    let backend = room.backend(&shim);
+    let sidebar = room.sidebar_options(120);
+    backend
+        .create_session_with_sidebar(&sidebar, None)
+        .expect("0.46.1 birth");
+    let desired = read_presence_desired(&room.runtime).expect("birth records desired identity");
+    assert_eq!(desired.build, presence_plugin_build());
+    let log = shim_log(&temp);
+    assert!(
+        !log.contains("rimz_presence_boot"),
+        "0.46.1 detached birth with load_plugins must not pipe a duplicate presence plugin:\n{log}"
+    );
+    let presence_opts = crate::mux::PresencePluginOptions::from_config(
+        &sidebar.session_name,
+        &sidebar.workspace_id,
+        ensure_presence_plugin_artifact().expect("embedded presence wasm"),
+        backend
+            .state_paths_for_workspace(room.workspace_id.clone())
+            .unwrap()
+            .room_bin,
+        &crate::config::MachineConfig::default(),
+        &sidebar.project_root,
+    );
+    backend
+        .ensure_presence_plugin_for(&presence_opts)
+        .expect("matching detached re-entry");
+    let log = shim_log(&temp);
+    assert!(
+        !log.contains("rimz_presence_boot"),
+        "0.46.1 detached re-entry with matching desired identity must not pipe a duplicate:\n{log}"
+    );
+
+    // 0.46.1 plain detached session with no prior presence-desired.json still pipes once.
+    let plain_room = TestRoom::new();
+    let (plain_temp, plain_shim) = make_shim("0.46.1", "");
+    let plain_backend = plain_room.backend(&plain_shim);
+    let plain_opts = crate::mux::PresencePluginOptions::from_config(
+        "rimz-test",
+        &plain_room.workspace_id,
+        ensure_presence_plugin_artifact().expect("embedded presence wasm"),
+        plain_backend
+            .state_paths_for_workspace(plain_room.workspace_id.clone())
+            .unwrap()
+            .room_bin,
+        &crate::config::MachineConfig::default(),
+        plain_room.project_root.path(),
+    );
+    plain_backend
+        .ensure_presence_plugin_for(&plain_opts)
+        .expect("plain detached load");
+    assert_eq!(
+        shim_log(&plain_temp).matches("rimz_presence_boot").count(),
+        1,
+        "plain detached session without birth desired identity must still pipe once"
+    );
+
+    // 0.46.1 with an attached client still pipes even when desired identity matches.
+    let (attached_temp, attached_shim) = make_shim("0.46.1", "printf '2 terminal_1 sh\\n'");
+    let attached_backend = room.backend(&attached_shim);
+    attached_backend
+        .ensure_presence_plugin_for(&presence_opts)
+        .expect("attached re-entry");
+    assert_eq!(
+        shim_log(&attached_temp)
+            .matches("rimz_presence_boot")
+            .count(),
+        1,
+        "attached 0.46.1 re-entry must still pipe to the live instance"
+    );
+
+    // 0.45.1 detached birth preserves the pre-0.46 boot pipe.
+    let legacy_room = TestRoom::new();
+    let (legacy_temp, legacy_shim) = make_shim("0.45.1", "");
+    legacy_room
+        .backend(&legacy_shim)
+        .create_session_with_sidebar(&legacy_room.sidebar_options(120), None)
+        .expect("0.45.1 birth");
+    assert!(
+        shim_log(&legacy_temp).contains("rimz_presence_boot"),
+        "pre-0.46 detached birth must keep its boot pipe"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn birth_on_zellij_046_leads_daemon_tab_via_detached_move_tab() {

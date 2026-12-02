@@ -282,6 +282,22 @@ impl ZellijBackend {
             .is_some_and(|version| version >= super::MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION)
     }
 
+    pub(super) fn unloads_plugins_without_clients(&self) -> bool {
+        self.version()
+            .ok()
+            .as_deref()
+            .and_then(super::parse_version)
+            .is_some_and(|version| version >= super::MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION)
+    }
+
+    pub(super) fn session_has_no_attached_clients(&self, session: &str, timeout: Duration) -> bool {
+        self.client_view(ClientFocusOptions {
+            session_name: Some(session.to_owned()),
+            command_timeout: Some(timeout),
+        })
+        .is_ok_and(|view| view.presence.human_clients == 0)
+    }
+
     fn listed_view_panes(
         &self,
         session: &str,

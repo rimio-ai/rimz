@@ -14,7 +14,7 @@ use kdl::{KdlDocument, KdlNode};
 use super::backend::RawListedPane;
 use super::pane_topology::{
     PaneTopologyCache, PresenceDesired, TopologyWriter, pane_topology_cache_is_fresh,
-    read_pane_topology_cache, write_presence_desired,
+    read_pane_topology_cache, read_presence_desired, write_presence_desired,
 };
 use super::{
     PRESENCE_BOOT_PIPE, PRESENCE_PIPE_TIMEOUT, PRESENCE_RETIRE_PIPE, PRESENCE_RETIRE_PROOF_TIMEOUT,
@@ -318,14 +318,19 @@ impl ZellijBackend {
         Ok(())
     }
 
-    pub(super) fn ensure_presence_plugin_for(
+    pub(super) fn record_presence_desired(&self, opts: &super::super::PresencePluginOptions) {
+        let identity = presence_plugin_identity(opts);
+        self.record_presence_identity(opts, &identity.config_hash);
+    }
+
+    fn record_presence_identity(
         &self,
         opts: &super::super::PresencePluginOptions,
-    ) -> Result<()> {
-        let identity = presence_plugin_identity(opts);
+        config_hash: &str,
+    ) {
         let desired = PresenceDesired {
             build: presence_plugin_build().to_owned(),
-            config: identity.config_hash,
+            config: config_hash.to_owned(),
             recorded_at_ms: unix_now_ms(),
         };
         match self.runtime_paths_for_workspace(opts.workspace_id.clone()) {
@@ -348,6 +353,33 @@ impl ZellijBackend {
                 error = %err,
                 "desired presence-plugin identity paths are unavailable",
             ),
+        }
+    }
+
+    pub(super) fn ensure_presence_plugin_for(
+        &self,
+        opts: &super::super::PresencePluginOptions,
+    ) -> Result<()> {
+        let identity = presence_plugin_identity(opts);
+        let already_desired = self
+            .runtime_paths_for_workspace(opts.workspace_id.clone())
+            .ok()
+            .and_then(|runtime| read_presence_desired(&runtime))
+            .is_some_and(|prior| {
+                prior.build == presence_plugin_build() && prior.config == identity.config_hash
+            });
+        self.record_presence_identity(opts, &identity.config_hash);
+        if already_desired
+            && self.unloads_plugins_without_clients()
+            && self
+                .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT)
+        {
+            // Zellij 0.46+ parks background plugins before first attach and
+            // unloads them once detached while retaining `plugin_metadata` for
+            // the next client. Piping `--plugin` while detached cannot
+            // deduplicate against unloaded metadata and spawns another copy.
+            self.seed_presence_permissions(opts);
+            return Ok(());
         }
         match self.pipe_to_presence_plugin(opts, PRESENCE_BOOT_PIPE, "load") {
             Ok(()) => Ok(()),

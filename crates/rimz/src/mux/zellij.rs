@@ -92,6 +92,11 @@ const MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 /// the daemon tab left to position 0 while detached.
 const MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
+/// Zellij 0.46 parks background `load_plugins` entries until the first client
+/// attaches and unloads non-shared plugin instances when the last client
+/// detaches, retaining `plugin_metadata` to reload them for the next client.
+const MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
+
 /// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
