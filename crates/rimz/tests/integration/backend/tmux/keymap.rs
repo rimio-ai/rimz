@@ -616,20 +616,22 @@ fn pty_split_on_the_sidebar_splits_the_remembered_work_pane_in_its_directory() {
         !before.contains(&format!("{created} ")),
         "focus lands in the new pane"
     );
-    assert_eq!(
-        server.display(&created, "#{pane_left}"),
-        server.display(second, "#{pane_left}")
-    );
-    assert!(
-        server
-            .display(&created, "#{pane_top}")
-            .parse::<u32>()
-            .unwrap()
-            > server
-                .display(second, "#{pane_top}")
-                .parse::<u32>()
-                .unwrap()
-    );
+    let after = layout(&server, sidebar.pane_id.raw());
+    let position = |pane: &str| -> (u32, u32) {
+        let row = after
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(pane))
+            .unwrap_or_else(|| panic!("pane {pane} missing from layout:\n{after}"));
+        let mut cols = row.split_whitespace();
+        assert_eq!(cols.next(), Some(pane));
+        let left = cols.next().unwrap().parse::<u32>().unwrap();
+        let top = cols.next().unwrap().parse::<u32>().unwrap();
+        (left, top)
+    };
+    let (created_left, created_top) = position(&created);
+    let (second_left, second_top) = position(second);
+    assert_eq!(created_left, second_left);
+    assert!(created_top > second_top);
     poll("the new pane's shell in the work pane's directory", || {
         server.display(&created, "#{pane_current_path}") == dir.to_str().unwrap()
     });
