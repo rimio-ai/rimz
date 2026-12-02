@@ -46,13 +46,17 @@ pub(super) fn sources(provider_home: &Path) -> Vec<SpendingSource> {
     )
 }
 
-/// The card's live cost and spend fold: the conversation's cumulative list-price total and
-/// token counters, folded from the bytes written since the last refresh. The patch sets
-/// cost and `spend_fold` while leaving model, current-window tokens, and settle to the
-/// statusline; `AgentContextRecord::apply_local_refresh` derives `session_usage` from the
-/// stored fold. A transcript with no new bytes and no unpriced rows costs one stat and
-/// loads no price book, while `ctx` names this path as the prior one; a fold holding
-/// unpriced rows replays from byte zero once the price book fingerprint changes.
+/// The card's live cost, spend fold, and transcript model fallback: the conversation's
+/// cumulative list-price total and token counters, folded from the bytes written since the
+/// last refresh, plus the base model and effort of the last `MODEL` / `PLANNER_RESPONSE`
+/// row carrying a non-empty model parsed in this pass. The patch sets cost and `spend_fold`
+/// and leaves current-window tokens and settle to the statusline;
+/// `AgentContextRecord::apply_local_refresh` derives `session_usage` from the stored fold.
+/// The patch declares `model_yields_to_rich`, so once a statusline push lands on the
+/// sidecar it owns the model. A transcript with no new bytes and no unpriced rows costs one
+/// stat and loads no price book, while `ctx` names this path as the prior one; a fold
+/// holding unpriced rows replays from byte zero once the price book fingerprint changes,
+/// keeping the stored model fields untouched when the file itself has no new bytes.
 pub(super) fn refresh(
     path: &Path,
     ctx: &LocalContextRefreshCtx<'_>,
@@ -79,16 +83,16 @@ pub(super) fn refresh(
     } else if resumed && (stat_unchanged || from == stat.len) {
         return None;
     }
-    let parsed = parse(path, Some(&fold.cursor), &prices);
-    if parsed.read_error.is_some() || (resumed && parsed.cursor.offset == from) {
+    let parsed = parse_pass(path, Some(&fold.cursor), &prices);
+    if parsed.spend.read_error.is_some() || (resumed && parsed.spend.cursor.offset == from) {
         return None;
     }
-    fold.absorb(&parsed.entries);
+    fold.absorb(&parsed.spend.entries);
     fold.record_pricing(
-        !parsed.unknown_models.is_empty(),
+        !parsed.spend.unknown_models.is_empty(),
         book_fingerprint.as_deref(),
     );
-    fold.cursor = parsed.cursor;
+    fold.cursor = parsed.spend.cursor;
     // Any non-resumed fold from byte zero (a transcript cut shorter or a reprice replay)
     // carries the prior totals as its floor wherever the fresh totals are lower. Neither the
     // card figure nor session token counters drop (a rate cut landing in the same rebuild, or
@@ -101,13 +105,33 @@ pub(super) fn refresh(
         fold.cache_write = fold.cache_write.max(prior.cache_write);
         fold.cache_read = fold.cache_read.max(prior.cache_read);
     }
+    // An unchanged-file reprice replays from byte zero only to update cost and
+    // `spend_fold`, so it leaves the stored model fields untouched.
+    let (model_id, model_display_name, effort) =
+        match parsed.observed_model.as_deref().filter(|_| !stat_unchanged) {
+            Some(raw) => {
+                let (base, effort) = super::split_model_effort(raw);
+                (
+                    FieldPatch::Set(base.to_owned()),
+                    FieldPatch::Clear,
+                    effort.map_or(FieldPatch::Clear, |effort| {
+                        FieldPatch::Set(effort.to_owned())
+                    }),
+                )
+            }
+            None => (FieldPatch::Keep, FieldPatch::Keep, FieldPatch::Keep),
+        };
     let cost = (fold.total_usd > 0.0).then(|| AgentCost {
         total_cost_usd: Some(fold.total_usd),
         ..AgentCost::default()
     });
     Some(LocalContextRefresh {
         context: LocalContextPatch {
+            model_id,
+            model_display_name,
+            effort,
             cost: cost.map_or(FieldPatch::Keep, FieldPatch::Set),
+            model_yields_to_rich: true,
             ..LocalContextPatch::default()
         },
         transcript_path: Some(path.to_string_lossy().into_owned()),
@@ -214,23 +238,46 @@ fn follower_end_secs(line: &str) -> Option<u64> {
         .and_then(|row| row.end_secs())
 }
 
+struct ParsedTranscript {
+    spend: SpendParse,
+    /// Raw model slug of the last `MODEL` / `PLANNER_RESPONSE` row carrying a
+    /// non-empty model parsed in this pass (at or after `from`), never carried
+    /// in cursor state.
+    observed_model: Option<String>,
+}
+
 pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> SpendParse {
+    parse_pass(path, resume, prices).spend
+}
+
+fn parse_pass(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBook) -> ParsedTranscript {
     let from = resume.map_or(0, |cursor| cursor.offset);
     let carried = resume.map_or_else(AntigravitySpendState::default, SpendCursor::state_as);
     let carried_start = carried.pending_start.filter(|&start| start < from);
     let read_from = carried_start.unwrap_or(from);
     let (bytes, next) = match try_read_transcript_lines(path, read_from) {
         Ok(Some(read)) => read,
-        Ok(None) => return SpendParse::stalled(resume),
+        Ok(None) => {
+            return ParsedTranscript {
+                spend: SpendParse::stalled(resume),
+                observed_model: None,
+            };
+        }
         Err(error) => {
-            return SpendParse {
-                read_error: Some(error.kind()),
-                ..SpendParse::stalled(resume)
+            return ParsedTranscript {
+                spend: SpendParse {
+                    read_error: Some(error.kind()),
+                    ..SpendParse::stalled(resume)
+                },
+                observed_model: None,
             };
         }
     };
     if next <= from {
-        return SpendParse::stalled(resume);
+        return ParsedTranscript {
+            spend: SpendParse::stalled(resume),
+            observed_model: None,
+        };
     }
     // Every transcript has the same file name; the conversation is its directory.
     let Some(conversation) = path
@@ -240,15 +287,19 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         .and_then(|name| name.to_str())
         .filter(|id| super::session::valid_conversation_id(id))
     else {
-        return SpendParse {
-            cursor: SpendCursor::new(next),
-            ..SpendParse::default()
+        return ParsedTranscript {
+            spend: SpendParse {
+                cursor: SpendCursor::new(next),
+                ..SpendParse::default()
+            },
+            observed_model: None,
         };
     };
     let mut unknown_models = BTreeMap::new();
     let mut entries = Vec::new();
     let mut pending: Option<PendingModel> = None;
     let mut last_model = carried.last_model;
+    let mut observed_model = None;
     let mut pos = 0;
     while pos < bytes.len() {
         let line_start = read_from + pos as u64;
@@ -305,7 +356,9 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         if row.is_model_response()
             && let Some(model) = row.model()
         {
-            last_model = Some(model.to_owned());
+            let model = model.to_owned();
+            last_model = Some(model.clone());
+            observed_model = Some(model);
         } else if row.is_checkpoint() && row.model().is_none() {
             row.model.clone_from(&last_model);
         }
@@ -337,11 +390,14 @@ pub(super) fn parse(path: &Path, resume: Option<&SpendCursor>, prices: &PriceBoo
         SpendCursor::with_state(next, &state)
     };
 
-    SpendParse {
-        entries,
-        cursor,
-        unknown_models,
-        ..SpendParse::default()
+    ParsedTranscript {
+        spend: SpendParse {
+            entries,
+            cursor,
+            unknown_models,
+            ..SpendParse::default()
+        },
+        observed_model,
     }
 }
 

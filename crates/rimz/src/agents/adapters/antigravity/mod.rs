@@ -552,6 +552,17 @@ impl crate::agents::capabilities::CoreCapability for AntigravityAdapter {
                         }),
                     },
                 },
+                super::ContextModelFixture {
+                    effort: "xhigh",
+                    producer: super::ContextModelProducer::Local {
+                        agent_id: "11111111-1111-4111-8111-111111111111",
+                        files: vec![(
+                            ".gemini/antigravity-cli/brain/11111111-1111-4111-8111-111111111111/.system_generated/logs/transcript_full.jsonl",
+                            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-02T17:50:02Z","model":"gemini-4-hydrogen-xhigh","input_tokens":10636,"cache_read_tokens":0,"output_tokens":21}"#,
+                        )],
+                        home_env: &["HOME"],
+                    },
+                },
             ],
             local_session: Some(session::fixture_observation()),
             ..super::AdapterConformance::default()
