@@ -1358,13 +1358,13 @@ fn a_caught_failure_in_a_pipeline_keeps_its_answer_on_a_resume() {
     );
 }
 
-/// A replay of `body` under small caps: a 300 ms pass and a 16 MiB heap.
+/// A replay of `body` under a 16 MiB heap and the caller's time cap.
 #[track_caller]
-fn capped(body: &str) -> End {
+fn capped(body: &str, time: Duration) -> End {
     let text = script(body);
     let log = Log::Answers(Vec::new());
     let caps = Caps {
-        time: Duration::from_millis(300),
+        time,
         memory: 16 << 20,
     };
     replay(&Pass {
@@ -1374,6 +1374,8 @@ fn capped(body: &str) -> End {
     .unwrap_or_else(|error| panic!("{error}"))
     .end
 }
+
+const TIME_CAP: Duration = Duration::from_millis(300);
 
 fn time_capped() -> End {
     End::Failed(pass_failure(
@@ -1403,10 +1405,10 @@ fn a_cap_hit_in_a_host_conversion_ends_the_pass_invalid_whatever_the_script_caug
     let returned = |work: &str| format!("return {{ toJSON() {{ {work} }} }}");
     assert_eq!(
         [
-            capped(&call("while (true) {}")),
-            capped(&returned("while (true) {}")),
-            capped(&call(ALLOCATE)),
-            capped(&returned(ALLOCATE)),
+            capped(&call("while (true) {}"), TIME_CAP),
+            capped(&returned("while (true) {}"), TIME_CAP),
+            capped(&call(ALLOCATE), Caps::PASS.time),
+            capped(&returned(ALLOCATE), Caps::PASS.time),
         ],
         [
             time_capped(),
@@ -1421,18 +1423,24 @@ fn a_cap_hit_in_a_host_conversion_ends_the_pass_invalid_whatever_the_script_caug
 fn a_memory_cap_hit_ends_the_pass_invalid_whatever_the_script_caught_and_did_after() {
     assert_eq!(
         [
-            capped(&format!(
-                "try {{ {ALLOCATE} }} catch {{}}\nreturn 'went on'"
-            )),
-            capped(&format!(
-                "try {{ {ALLOCATE} }} catch {{}}\nthrow new Error('something else')"
-            )),
-            capped(&format!(
-                "return await pipeline([1, 2], lane => {{ if (lane === 1) {{ {ALLOCATE} }} return 'ok' }})"
-            )),
-            capped(&format!(
-                "return await parallel([() => {{ {ALLOCATE} }}, () => 'ok'])"
-            )),
+            capped(
+                &format!("try {{ {ALLOCATE} }} catch {{}}\nreturn 'went on'"),
+                Caps::PASS.time,
+            ),
+            capped(
+                &format!("try {{ {ALLOCATE} }} catch {{}}\nthrow new Error('something else')"),
+                Caps::PASS.time,
+            ),
+            capped(
+                &format!(
+                    "return await pipeline([1, 2], lane => {{ if (lane === 1) {{ {ALLOCATE} }} return 'ok' }})"
+                ),
+                Caps::PASS.time,
+            ),
+            capped(
+                &format!("return await parallel([() => {{ {ALLOCATE} }}, () => 'ok'])"),
+                Caps::PASS.time,
+            ),
         ],
         [
             memory_capped(),
@@ -1449,8 +1457,11 @@ fn the_memory_cap_counts_the_marks_a_pass_keeps() {
     let mark = "const line = 'x'.repeat(4096)\nwhile (true) log(line)";
     assert_eq!(
         [
-            capped(mark),
-            capped(&format!("try {{ {mark} }} catch {{}}\nreturn 'went on'")),
+            capped(mark, Caps::PASS.time),
+            capped(
+                &format!("try {{ {mark} }} catch {{}}\nreturn 'went on'"),
+                Caps::PASS.time,
+            ),
         ],
         [memory_capped(), memory_capped()]
     );
@@ -1464,25 +1475,14 @@ fn the_memory_cap_counts_the_call_objects_a_pass_keeps() {
     let calls =
         "const command = 'x'.repeat(1 << 20)\nfor (let i = 0; i < 40; i++) shell({ command })";
     let items = "const input = { zeros: new Array(1 << 17).fill(0) }\nfor (let i = 0; i < 10; i++) shell({ command: 'a', input })";
-    let log = Log::Answers(Vec::new());
-    let ended = |body: String| {
-        let text = script(&body);
-        let caps = Caps {
-            memory: 16 << 20,
-            ..Caps::PASS
-        };
-        replay(&Pass {
-            caps,
-            ..pass(&text, &log)
-        })
-        .unwrap_or_else(|error| panic!("{error}"))
-        .end
-    };
     assert_eq!(
         [
-            ended(format!("{calls}\nreturn 1")),
-            ended(format!("try {{ {calls} }} catch {{}}\nreturn 'went on'")),
-            ended(format!("{items}\nreturn 1")),
+            capped(&format!("{calls}\nreturn 1"), Caps::PASS.time),
+            capped(
+                &format!("try {{ {calls} }} catch {{}}\nreturn 'went on'"),
+                Caps::PASS.time,
+            ),
+            capped(&format!("{items}\nreturn 1"), Caps::PASS.time),
         ],
         [memory_capped(), memory_capped(), memory_capped()]
     );
@@ -1491,7 +1491,7 @@ fn the_memory_cap_counts_the_call_objects_a_pass_keeps() {
 #[test]
 fn a_scripts_own_out_of_memory_error_is_thrown_as_any_error() {
     assert_eq!(
-        capped("throw new InternalError('out of memory')"),
+        capped("throw new InternalError('out of memory')", Caps::PASS.time),
         End::Threw("InternalError: out of memory (workflow.js:2)".to_owned())
     );
 }
