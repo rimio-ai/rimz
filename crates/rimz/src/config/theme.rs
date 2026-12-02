@@ -81,6 +81,23 @@ pub struct ThemeConfig {
 }
 
 impl ThemeConfig {
+    /// Load only the per-machine theme file (`$RIMZ_HOME/theme.toml`), without
+    /// reading `config.toml`, `loop.toml`, or Markdown definitions, and without
+    /// populating the machine-config memo. Missing, unreadable, or malformed
+    /// files fall back to built-in defaults.
+    pub fn load_lenient() -> Self {
+        Self::load_lenient_from(&super::MachineConfig::theme_path())
+    }
+
+    pub(super) fn load_lenient_from(path: &std::path::Path) -> Self {
+        super::recover_parsed(
+            path,
+            super::parse_theme_text_collecting,
+            &mut super::ConfigNotices::default(),
+        )
+        .value
+    }
+
     /// Whether every theme knob is unset — the serialized config omits the
     /// section when the machine uses shipped defaults.
     pub fn is_unset(&self) -> bool {
@@ -202,4 +219,42 @@ pub struct ThemeProviderStyle {
 
 fn is_default_theme_mode(mode: &ThemeMode) -> bool {
     *mode == ThemeMode::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_lenient_from_reads_theme_file_and_falls_back_on_missing_or_broken() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("theme.toml");
+        assert_eq!(
+            ThemeConfig::load_lenient_from(&path),
+            ThemeConfig::default()
+        );
+
+        std::fs::write(
+            &path,
+            "[theme]\nstyle = \"modern\"\nscheme = \"Catppuccin Mocha\"\n[colors.primary]\nbackground = \"#111111\"\nforeground = \"#eeeeee\"\n",
+        )
+        .expect("write valid theme");
+        let loaded = ThemeConfig::load_lenient_from(&path);
+        assert_eq!(loaded.style, Some(ThemeStyle::Modern));
+        assert_eq!(loaded.scheme.as_deref(), Some("Catppuccin Mocha"));
+        assert_eq!(
+            loaded
+                .colors
+                .as_ref()
+                .and_then(|c| c.primary.as_ref())
+                .and_then(|p| p.background.as_deref()),
+            Some("#111111")
+        );
+
+        std::fs::write(&path, "[theme\nbroken toml = ").expect("write malformed theme");
+        assert_eq!(
+            ThemeConfig::load_lenient_from(&path),
+            ThemeConfig::default()
+        );
+    }
 }

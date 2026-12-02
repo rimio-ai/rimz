@@ -13,6 +13,7 @@ use super::{InlinePalette, ThemeConfig, parse_hex};
 const BUILD_TIME_ALACRITTY_THEMES_JSON_GZ: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/alacritty-themes.json.gz"));
 pub(crate) const DEFAULT_SCHEME: &str = "TokyoNight Night";
+static CATALOG: OnceLock<BTreeMap<String, String>> = OnceLock::new();
 
 #[derive(Debug, Deserialize)]
 struct AlacrittyTheme {
@@ -92,12 +93,17 @@ pub fn resolve_inline_palette(theme: &ThemeConfig) -> InlinePalette {
 }
 
 pub(crate) fn validate_explicit_scheme(name_or_path: &str) -> Result<(), String> {
-    load_explicit_scheme(name_or_path).map(|_| ())
+    load_explicit_scheme(name_or_path)
+        .map(|_| ())
+        .map_err(|err| err.into_user_message(name_or_path))
 }
 
 pub(super) fn validate_theme(theme: &ThemeConfig) -> Vec<String> {
     let colors = theme.colors.as_ref().map(parse_colors);
-    let scheme = theme.scheme.as_deref().map(load_explicit_scheme);
+    let scheme = theme
+        .scheme
+        .as_deref()
+        .map(|name| load_explicit_scheme(name).map_err(|err| err.into_user_message(name)));
     let effective = if colors.as_ref().is_some_and(Result::is_ok) {
         "inline `[colors]` palette".to_owned()
     } else if let (Some(name), Some(Ok(_))) = (theme.scheme.as_deref(), &scheme) {
@@ -124,6 +130,33 @@ pub(crate) fn parse_scheme_text(text: &str) -> Result<ParsedScheme, String> {
     parse_scheme(text).map(|scheme| scheme.parsed)
 }
 
+enum LoadSchemeError {
+    Unknown,
+    Read { path: PathBuf, err: std::io::Error },
+    InvalidBundled(String),
+    InvalidExternal { path: PathBuf, err: String },
+}
+
+impl LoadSchemeError {
+    fn into_user_message(self, name_or_path: &str) -> String {
+        match self {
+            Self::Unknown => format!(
+                "unknown sidebar theme scheme `{name_or_path}`; {}",
+                theme_lookup_hint()
+            ),
+            Self::Read { path, err } => {
+                format!("reading sidebar theme scheme `{}`: {err}", path.display())
+            }
+            Self::InvalidBundled(err) => {
+                format!("invalid bundled sidebar theme scheme `{name_or_path}`: {err}")
+            }
+            Self::InvalidExternal { path, err } => {
+                format!("invalid sidebar theme scheme `{}`: {err}", path.display())
+            }
+        }
+    }
+}
+
 fn theme_lookup_hint() -> String {
     format!(
         "{} bundled Alacritty themes in crates/rimz/themes/alacritty (see `rimz list-themes`); or a path to an Alacritty .toml",
@@ -131,26 +164,20 @@ fn theme_lookup_hint() -> String {
     )
 }
 
-fn load_explicit_scheme(name_or_path: &str) -> Result<LoadedScheme, String> {
-    if let Some(text) = theme_toml(name_or_path) {
-        return parse_scheme(text).map_err(|err| {
-            format!("invalid bundled sidebar theme scheme `{name_or_path}`: {err}")
-        });
+fn load_explicit_scheme(name_or_path: &str) -> Result<LoadedScheme, LoadSchemeError> {
+    if let Some(text) = lookup_bundled_scheme(name_or_path) {
+        return parse_scheme(&text).map_err(LoadSchemeError::InvalidBundled);
     }
     let (path, text) = load_external(name_or_path)?;
-    parse_scheme(&text)
-        .map_err(|err| format!("invalid sidebar theme scheme `{}`: {err}", path.display()))
+    parse_scheme(&text).map_err(|err| LoadSchemeError::InvalidExternal { path, err })
 }
 
-fn load_external(name_or_path: &str) -> Result<(PathBuf, String), String> {
-    let path = resolve_external_scheme_path(name_or_path).ok_or_else(|| {
-        format!(
-            "unknown sidebar theme scheme `{name_or_path}`; {}",
-            theme_lookup_hint()
-        )
+fn load_external(name_or_path: &str) -> Result<(PathBuf, String), LoadSchemeError> {
+    let path = resolve_external_scheme_path(name_or_path).ok_or(LoadSchemeError::Unknown)?;
+    let text = std::fs::read_to_string(&path).map_err(|err| LoadSchemeError::Read {
+        path: path.clone(),
+        err,
     })?;
-    let text = std::fs::read_to_string(&path)
-        .map_err(|err| format!("reading sidebar theme scheme `{}`: {err}", path.display()))?;
     Ok((path, text))
 }
 
@@ -244,6 +271,43 @@ fn parse_color(key: &str, value: &str) -> Result<(u8, u8, u8), String> {
     parse_hex(value).map_err(|err| format!("{key}: {err}"))
 }
 
+/// Resolve one bundled scheme's TOML without populating the process-wide
+/// [`CATALOG`] map when it has not already been loaded, so thin long-lived
+/// processes (such as the unloaded hibernation hold) retain no catalog heap.
+fn lookup_bundled_scheme(name: &str) -> Option<String> {
+    if let Some(map) = CATALOG.get() {
+        return map.get(name).cloned();
+    }
+    struct FindScheme<'a>(&'a str);
+    impl<'de> serde::de::Visitor<'de> for FindScheme<'_> {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a map of bundled scheme names to TOML strings")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(key) = map.next_key::<String>()? {
+                if found.is_none() && key == self.0 {
+                    found = Some(map.next_value::<String>()?);
+                } else {
+                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+    let reader = std::io::BufReader::new(GzDecoder::new(BUILD_TIME_ALACRITTY_THEMES_JSON_GZ));
+    let mut de = serde_json::Deserializer::from_reader(reader);
+    serde::Deserializer::deserialize_map(&mut de, FindScheme(name))
+        .ok()
+        .flatten()
+}
+
 fn theme_toml(name: &str) -> Option<&'static str> {
     catalog().get(name).map(String::as_str)
 }
@@ -257,7 +321,6 @@ fn theme_names() -> impl Iterator<Item = &'static str> {
 }
 
 fn catalog() -> &'static BTreeMap<String, String> {
-    static CATALOG: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let mut json = String::new();
         if GzDecoder::new(BUILD_TIME_ALACRITTY_THEMES_JSON_GZ)
@@ -531,6 +594,32 @@ foreground = '#d0d0d0'
         assert_eq!(
             palette.cursor.and_then(|cursor| cursor.cursor).as_deref(),
             Some("#c0caf5")
+        );
+    }
+
+    #[test]
+    fn single_scheme_lookup_resolves_without_populating_catalog() {
+        let mocha = explicit_scheme("Catppuccin Mocha").expect("bundled scheme resolves");
+        assert_eq!(
+            CATALOG.get(),
+            None,
+            "single-scheme lookup must not retain the full scheme catalog in memory"
+        );
+        assert_eq!(
+            mocha,
+            parse_scheme(theme_toml("Catppuccin Mocha").expect("catalog entry"))
+                .expect("catalog scheme parses")
+                .parsed
+        );
+    }
+
+    #[test]
+    fn unknown_scheme_lookup_returns_none_without_populating_catalog() {
+        assert_eq!(explicit_scheme("nonexistent"), None);
+        assert_eq!(
+            CATALOG.get(),
+            None,
+            "unknown scheme lookup must not retain the full scheme catalog in memory"
         );
     }
 }
