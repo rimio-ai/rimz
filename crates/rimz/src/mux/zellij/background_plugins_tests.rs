@@ -24,8 +24,11 @@ fn resolves_config_precedence_defaults_verbatim_and_unknown_lists() {
         ("HOME", home.into_os_string()),
         ("XDG_CONFIG_HOME", xdg.into_os_string()),
     ]);
-    let lookup =
-        |env: &BTreeMap<&str, OsString>| resolve_with(root.path(), |key| env.get(key).cloned());
+    let lookup = |env: &BTreeMap<&str, OsString>| {
+        resolve_with(root.path(), DefaultBackgroundPlugins::Link, |key| {
+            env.get(key).cloned()
+        })
+    };
     // An existing first directory with no file stops the search.
     let initial = lookup(&env);
     assert!(
@@ -114,5 +117,35 @@ fn birth_spec_environment_overrides_and_removals_beat_inherited_values() {
     assert_eq!(
         effective_env(&spec, "XDG_CONFIG_HOME", inherited),
         Some("/inherited".into())
+    );
+}
+
+#[test]
+fn default_background_plugins_match_pre_046_and_046_shapes() {
+    let empty = KdlDocument::new();
+
+    let mut link = from_config(&empty, DefaultBackgroundPlugins::Link);
+    let mut expected_link: KdlDocument = "zellij:link\n".parse().unwrap();
+    link.clear_fmt_recursive();
+    expected_link.clear_fmt_recursive();
+    assert_eq!(link, expected_link);
+
+    let mut bars = from_config(&empty, DefaultBackgroundPlugins::BarsLink);
+    assert!(
+        bars.to_string().contains("\"zellij:bars\""),
+        "0.46+ default keeps zellij:bars quoted like zellij setup --dump-config: {bars}"
+    );
+    let mut expected_bars: KdlDocument =
+        "\"zellij:bars\" {\n    role \"link\"\n}\n".parse().unwrap();
+    bars.clear_fmt_recursive();
+    expected_bars.clear_fmt_recursive();
+    assert_eq!(bars, expected_bars);
+
+    let explicit: KdlDocument = "load_plugins {}\n".parse().unwrap();
+    assert!(
+        from_config(&explicit, DefaultBackgroundPlugins::BarsLink)
+            .nodes()
+            .is_empty(),
+        "an explicit empty load_plugins block overrides the 0.46+ default too"
     );
 }

@@ -256,6 +256,24 @@ impl ZellijBackend {
             .is_some_and(|version| version >= super::MIN_SESSION_ID_ZELLIJ_VERSION)
     }
 
+    pub(super) fn uses_bars_link_plugin(&self) -> bool {
+        self.version()
+            .ok()
+            .as_deref()
+            .and_then(super::parse_version)
+            .is_some_and(|version| version >= super::MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION)
+    }
+
+    pub(super) fn default_background_plugins(
+        &self,
+    ) -> super::background_plugins::DefaultBackgroundPlugins {
+        if self.uses_bars_link_plugin() {
+            super::background_plugins::DefaultBackgroundPlugins::BarsLink
+        } else {
+            super::background_plugins::DefaultBackgroundPlugins::Link
+        }
+    }
+
     fn listed_view_panes(
         &self,
         session: &str,

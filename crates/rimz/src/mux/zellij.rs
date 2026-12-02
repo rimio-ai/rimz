@@ -37,7 +37,10 @@ pub(crate) use session::PresenceProbe;
 #[cfg(feature = "testkit")]
 #[doc(hidden)]
 pub fn background_plugins_for_test(raw: &str) -> kdl::KdlDocument {
-    background_plugins::from_config(&raw.parse().expect("test config parses"))
+    background_plugins::from_config(
+        &raw.parse().expect("test config parses"),
+        ZellijBackend::default().default_background_plugins(),
+    )
 }
 pub(crate) use raw_pane::WidthMemo;
 #[cfg(test)]
@@ -77,6 +80,10 @@ const MIN_NO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 45, 0);
 /// Zellij 0.46 names session sockets and `session_info` cache folders by a
 /// 12-character random session ID rather than the display name.
 pub(super) const MIN_SESSION_ID_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
+
+/// Zellij 0.46 replaced the built-in `zellij:link` background plugin default
+/// with `"zellij:bars" { role "link"; }`.
+const MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
 /// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);

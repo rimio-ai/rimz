@@ -137,7 +137,8 @@ impl ZellijBackend {
         // Allocate the path first so resolution observes the exact birth spec.
         let layout = TempLayoutFile::new(String::new())?;
         let spec = self.background_session_command(opts, layout.path());
-        let mut plugins = super::background_plugins::resolve(&spec, &opts.cwd);
+        let mut plugins =
+            super::background_plugins::resolve(&spec, &opts.cwd, self.default_background_plugins());
         if let Some(plugins) = &mut plugins {
             plugins
                 .nodes_mut()

@@ -5608,6 +5608,30 @@ fn early_attach_drop_hazard_ends_at_zellij_046() {
 }
 
 #[test]
+fn bars_link_background_plugin_default_starts_at_zellij_046() {
+    for (version, uses_bars) in [
+        ("zellij 0.44.2", false),
+        ("zellij 0.45.1", false),
+        ("zellij 0.46.0", true),
+        ("zellij 0.46.1", true),
+        ("unparsable", false),
+    ] {
+        let backend = ZellijBackend::default();
+        backend.version.set(version.to_owned()).unwrap();
+        assert_eq!(backend.uses_bars_link_plugin(), uses_bars, "{version}");
+        assert_eq!(
+            backend.default_background_plugins(),
+            if uses_bars {
+                background_plugins::DefaultBackgroundPlugins::BarsLink
+            } else {
+                background_plugins::DefaultBackgroundPlugins::Link
+            },
+            "{version}"
+        );
+    }
+}
+
+#[test]
 fn zellij_session_options_respect_defaults_overrides_and_order() {
     use crate::config::{ZellijClipboard, ZellijForceClose};
     use ZellijOptionValue::{Bool, Int, Word};
