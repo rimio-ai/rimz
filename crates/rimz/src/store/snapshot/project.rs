@@ -91,7 +91,7 @@ fn stamp_takes(stamp: Option<EventStamp<'_>>, provisional: &AgentState) -> bool 
 }
 
 type AgentKey = (AgentKind, AgentSessionId);
-type LaunchInstanceKey = (AgentKind, crate::ids::PaneId, u32);
+pub(super) type LaunchInstanceKey = (AgentKind, crate::ids::PaneId, u32);
 
 pub(super) fn agent_mut(agent: &mut Arc<AgentState>) -> &mut AgentState {
     if Arc::strong_count(agent) > 1 {
@@ -194,7 +194,7 @@ impl LaunchIdentityIndex {
     }
 }
 
-fn launch_instance_key(state: &AgentState) -> Option<LaunchInstanceKey> {
+pub(super) fn launch_instance_key(state: &AgentState) -> Option<LaunchInstanceKey> {
     let pane_id = state.pane.as_ref()?.pane_id.clone();
     let owner = state.runtime_owner.as_ref()?;
     (owner.kind == RuntimeOwnerKind::Agent).then(|| (state.kind.clone(), pane_id, owner.pid))
@@ -333,6 +333,7 @@ struct ReducerState {
     map: BTreeMap<AgentKey, Arc<AgentState>>,
     identity: CardIdentityAllocator,
     launch_identity: LaunchIdentityIndex,
+    saw_session_rebirth: bool,
 }
 
 pub(super) fn reduce_agent_states_seeded_with_identity(
@@ -343,15 +344,30 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
     BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
     AgentIdentityState,
 ) {
+    reduce_agent_states_with_same_instance(seed, identity_state, events, false, &|_| &[])
+}
+
+pub(super) fn reduce_agent_states_with_same_instance<'c>(
+    seed: BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+    identity_state: AgentIdentityState,
+    events: &[FoldEvent<'_>],
+    saw_session_rebirth: bool,
+    same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
+) -> (
+    BTreeMap<(AgentKind, AgentSessionId), Arc<AgentState>>,
+    AgentIdentityState,
+) {
     let mut state = ReducerState {
         identity: CardIdentityAllocator::from_map_and_state(&seed, identity_state),
         launch_identity: LaunchIdentityIndex::from_map(&seed),
         map: seed,
+        saw_session_rebirth,
     };
     for event in events {
         let envelope = event.envelope;
         match &event.kind {
             EventKind::SessionRebirth => {
+                state.saw_session_rebirth = true;
                 unstamp_for_rebirth(state.map.values_mut());
                 state.identity.reset_ordinals();
                 state.launch_identity = LaunchIdentityIndex::from_map(&state.map);
@@ -407,7 +423,7 @@ pub(super) fn reduce_agent_states_seeded_with_identity(
                 }
             }
             EventKind::AgentLifecycle(payload) => {
-                state.reduce_lifecycle_event(envelope, payload);
+                state.reduce_lifecycle_event(envelope, payload, same_instance);
             }
             EventKind::Message { method, payload } => {
                 stamp_message(&mut state.map, *method, payload, envelope.timestamp);
@@ -528,7 +544,33 @@ impl ReducerState {
         self.launch_identity.replace(&key, state);
     }
 
-    fn reduce_lifecycle_event(&mut self, event: &EventEnvelope, payload: &AgentLifecyclePayload) {
+    fn hydrate_same_instance<'c>(
+        &mut self,
+        instance: &LaunchInstanceKey,
+        same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
+    ) {
+        for carried in same_instance(instance) {
+            if self.identity.launch_consumed(&carried.agent_id)
+                || self.identity.is_side_session(&carried.agent_id)
+            {
+                continue;
+            }
+            let key = (carried.kind.clone(), carried.agent_id.clone());
+            if self.map.contains_key(&key) {
+                continue;
+            }
+            self.identity.restore_carried_row(&key, carried);
+            self.launch_identity.replace(&key, carried);
+            self.map.insert(key, Arc::clone(carried));
+        }
+    }
+
+    fn reduce_lifecycle_event<'c>(
+        &mut self,
+        event: &EventEnvelope,
+        payload: &AgentLifecyclePayload,
+        same_instance: &(dyn Fn(&LaunchInstanceKey) -> &'c [Arc<AgentState>] + 'c),
+    ) {
         let kind = AgentKind::new_unchecked(event.source.clone());
         // The agent-agnostic lifecycle intent this event carries. The status
         // and the phase/compacting heads are all derived from it through the
@@ -604,11 +646,8 @@ impl ReducerState {
         let event_parent_agent_id =
             non_empty_string(observation.parent_agent_id.as_deref()).map(AgentSessionId::from);
         let event_task = non_empty_string(observation.task.as_deref());
-        let prior = self
-            .map
-            .get(&key)
-            .or(provisional_prior.as_ref())
-            .map(Arc::as_ref);
+        let prior_owned = self.map.get(&key).cloned().or(provisional_prior);
+        let prior = prior_owned.as_deref();
         if let Some(reason) = quarantine_reason(
             &signal,
             prior,
@@ -639,14 +678,6 @@ impl ReducerState {
             );
         }
         let adopting_root = adopts_root(event_name, prior.map(|prior| &prior.parent_agent_id));
-        let card_identity = self.identity.assign(
-            &kind,
-            &agent_id,
-            observation,
-            prior,
-            adopting_root,
-            &self.map,
-        );
         let mut state = assemble_agent_state(AgentStateInput {
             kind: &kind,
             agent_id: &agent_id,
@@ -658,8 +689,25 @@ impl ReducerState {
             event_parent_agent_id,
             event_task,
             establishes_identity,
-            card_identity,
         });
+        if !self.saw_session_rebirth
+            && state.launch_id.is_none()
+            && !state.is_provider_subagent()
+            && let Some(instance) = launch_instance_key(&state)
+        {
+            self.hydrate_same_instance(&instance, same_instance);
+        }
+        let card_identity = self.identity.assign(
+            &kind,
+            &agent_id,
+            observation,
+            prior,
+            adopting_root,
+            &self.map,
+        );
+        state.name = Some(card_identity.name);
+        state.name_explicit = card_identity.name_explicit;
+        state.kind_ordinal = Some(card_identity.kind_ordinal);
         if prior.is_none()
             && matches!(
                 observation.signal,
@@ -1066,7 +1114,6 @@ struct AgentStateInput<'a> {
     event_parent_agent_id: Option<AgentSessionId>,
     event_task: Option<String>,
     establishes_identity: bool,
-    card_identity: CardIdentity,
 }
 
 /// The carried baseline: every carry-forward and identity field cloned from
@@ -1460,9 +1507,6 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         provider_subagent,
         input.event_task,
     );
-    state.name = Some(input.card_identity.name);
-    state.name_explicit = input.card_identity.name_explicit;
-    state.kind_ordinal = Some(input.card_identity.kind_ordinal);
     state.ended_at = ended_at;
     state.pane = pane_projection(input.observation, input.prior);
     state.runtime_owner = runtime_owner;
@@ -1559,9 +1603,10 @@ fn inherit_compaction_registration(
 /// same-instance root holding a launch id, or the earliest same-instance root
 /// when none holds one, taking its launch key (`AgentState::launch_key`, which
 /// is a hand-started root's own session id). That root's row is never written:
-/// its later events find only its own successors and take nothing from them. A
-/// successor whose lifecycle event carries a launch stamp naming another launch
-/// takes no session id, so roots registering before a resume wrapper's
+/// its later events find only its own successors, and an unstamped root
+/// registered strictly earlier than an unlinked candidate takes nothing from
+/// it. A successor whose lifecycle event carries a launch stamp naming another
+/// launch takes no session id, so roots registering before a resume wrapper's
 /// provider-owned attach wait for the real launch id instead of latching onto
 /// one another. Per-conversation state (`tune`) copies from the latest
 /// predecessor instead. Card naming stays session-scoped, and only an explicit
@@ -1586,9 +1631,17 @@ fn inherit_launch_identity(
         return;
     };
     let launch = predecessor.launch_key();
-    // A later event of a session-id launch's root finds its own successors here.
+    // A later event of a session-id launch's root finds its own successors here,
+    // and an unstamped root registered strictly earlier than an unlinked
+    // candidate never inverts onto that later session.
     if *launch == successor.agent_id
-        || (predecessor.launch_id.is_none() && stamp.is_some_and(|stamp| stamp.launch != launch))
+        || (predecessor.launch_id.is_none()
+            && (stamp.is_some_and(|stamp| stamp.launch != launch)
+                || (successor.registered_at.is_none(), successor.registered_at)
+                    < (
+                        predecessor.registered_at.is_none(),
+                        predecessor.registered_at,
+                    )))
     {
         return;
     }

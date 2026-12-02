@@ -189,29 +189,35 @@ impl CardIdentityAllocator {
             map.get(owner)
                 .is_some_and(|state| !state.borrow().is_provider_subagent())
         });
-        for ((kind, agent_id), state) in map {
-            let state = state.borrow();
-            if !state.is_provider_subagent()
-                && let Some(name) = state.name.as_deref().filter(|name| valid_agent_name(name))
-            {
-                allocator
-                    .names
-                    .entry(name.to_owned())
-                    .or_insert_with(|| (kind.clone(), agent_id.clone()));
-            }
-            if let Some(ordinal) = state.kind_ordinal {
-                allocator
-                    .ordinals
-                    .entry((kind.clone(), ordinal))
-                    .or_insert_with(|| agent_id.clone());
-                allocator
-                    .next_ordinal
-                    .entry(kind.clone())
-                    .and_modify(|next| *next = (*next).max(ordinal.saturating_add(1)))
-                    .or_insert(ordinal.saturating_add(1));
-            }
+        for (key, state) in map {
+            allocator.restore_carried_row(key, state.borrow());
         }
         allocator
+    }
+
+    /// Restore a hydrated carryover row's handle and ordinal claims without
+    /// evicting any active claim already seated in this allocator.
+    pub(super) fn restore_carried_row(
+        &mut self,
+        key: &(AgentKind, AgentSessionId),
+        state: &AgentState,
+    ) {
+        if !state.is_provider_subagent()
+            && let Some(name) = state.name.as_deref().filter(|name| valid_agent_name(name))
+        {
+            self.names
+                .entry(name.to_owned())
+                .or_insert_with(|| key.clone());
+        }
+        if let Some(ordinal) = state.kind_ordinal {
+            self.ordinals
+                .entry((key.0.clone(), ordinal))
+                .or_insert_with(|| key.1.clone());
+            self.next_ordinal
+                .entry(key.0.clone())
+                .and_modify(|next| *next = (*next).max(ordinal.saturating_add(1)))
+                .or_insert(ordinal.saturating_add(1));
+        }
     }
 
     pub(super) fn state(&mut self) -> AgentIdentityState {

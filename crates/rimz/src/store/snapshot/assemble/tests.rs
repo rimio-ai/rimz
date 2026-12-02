@@ -596,8 +596,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_hand_started_clear_link_contract_is_version_133() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 133);
+fn snapshot_rotated_clear_successor_link_contract_is_version_134() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 134);
+}
+
+#[test]
+fn pre_134_rotated_clear_successor_link_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(133);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before post-rotation /clear successors hydrated their carried same-instance predecessor must refold"
+    );
 }
 
 #[test]

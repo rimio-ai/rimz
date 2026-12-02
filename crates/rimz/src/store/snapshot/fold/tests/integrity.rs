@@ -894,3 +894,257 @@ fn a_carried_reservation_once_taken_never_returns_to_a_later_catch_up() {
         );
     }
 }
+
+/// Placing a log rotation at every boundary in a `/clear` sequence keeps warm,
+/// cursor, and cold folds identical in both rows and `agent_identity` (names
+/// included), for hand-started and RimZ-launched agents alike.
+#[test]
+fn clear_across_rotation_at_any_boundary_matches_warm_cursor_and_cold() {
+    let pid = std::process::id();
+    let placeholder = WorkspaceId::from_project_root(Path::new("/tmp/x"));
+    let clear_event = |kind: &str,
+                       name: &str,
+                       id: &str,
+                       signal: serde_json::Value,
+                       launch: Option<&str>,
+                       agent_name: Option<&str>,
+                       origin: Option<&str>| {
+        let mut params = serde_json::json!({
+            "agent_id": id,
+            "event_name": name,
+            "signal": signal,
+            "pane_id": "tmux:%1",
+            "runtime_owner": {
+                "kind": "agent",
+                "subject_id": id,
+                "pid": pid,
+                "process_start": "proc-start",
+            },
+        });
+        if let Some(launch) = launch {
+            params["launch_id"] = serde_json::json!(launch);
+        }
+        if let Some(agent_name) = agent_name {
+            params["agent_name"] = serde_json::json!(agent_name);
+        }
+        if let Some(origin) = origin {
+            params["origin"] = serde_json::json!(origin);
+        }
+        EventEnvelope::new(
+            placeholder.clone(),
+            "session",
+            kind,
+            "agent-hook",
+            "agent.lifecycle",
+            params,
+        )
+    };
+
+    let mut failures = Vec::new();
+    for (label, kind, launched, stamped_b, end_a_before_b) in [
+        ("hand_codex_no_end", "codex", false, false, false),
+        (
+            "hand_claude_start_before_end",
+            "claude",
+            false,
+            false,
+            false,
+        ),
+        ("hand_claude_end_before_start", "claude", false, false, true),
+        (
+            "launched_stamped_start_before_end",
+            "claude",
+            true,
+            true,
+            false,
+        ),
+        (
+            "launched_unstamped_start_before_end",
+            "codex",
+            true,
+            false,
+            false,
+        ),
+        (
+            "launched_stamped_end_before_start",
+            "claude",
+            true,
+            true,
+            true,
+        ),
+    ] {
+        let l = launched.then_some("launch_c");
+        let mut history = Vec::new();
+        if launched {
+            history.push(EventEnvelope::agent_launched(
+                placeholder.clone(),
+                "session",
+                &AgentKind::new_unchecked(kind),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "launch_c".into(),
+                    launch_id: Some("launch_c".into()),
+                    agent_name: "coder".to_owned(),
+                    agent_name_explicit: false,
+                    launch: LaunchParams {
+                        role: Some("coder".to_owned()),
+                        team: Some("forge".to_owned()),
+                        ..LaunchParams::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(PaneId::parse("tmux:%1").unwrap()),
+                    runtime_owner: Some(RuntimeOwner::new(
+                        RuntimeOwnerKind::Agent,
+                        "launch_c",
+                        pid,
+                        Some("proc-start".to_owned()),
+                    )),
+                    worktree_path: None,
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ));
+        }
+        history.push(clear_event(
+            kind,
+            "SessionStart",
+            "sess-a",
+            serde_json::json!({"signal": "registered"}),
+            l,
+            launched.then_some("coder"),
+            Some("fresh"),
+        ));
+        history.push(clear_event(
+            kind,
+            "UserPromptSubmit",
+            "sess-a",
+            serde_json::json!({"signal": "turn_started"}),
+            l,
+            None,
+            None,
+        ));
+        history.push(clear_event(
+            kind,
+            "Stop",
+            "sess-a",
+            serde_json::json!({"signal": "turn_ended", "errored": false, "parked_on_background": false}),
+            l,
+            None,
+            None,
+        ));
+        // Unrelated agent event so deltas before sess-b aren't empty after rotation.
+        history.push(lifecycle_at(
+            &placeholder,
+            "claude",
+            "SessionStart",
+            "unrelated",
+            lifecycle::LifecycleSignal::Registered,
+        ));
+        let start_b = clear_event(
+            kind,
+            "SessionStart",
+            "sess-b",
+            serde_json::json!({"signal": "registered"}),
+            stamped_b.then_some("launch_c"),
+            stamped_b.then_some("coder"),
+            Some("fresh"),
+        );
+        let end_a = clear_event(
+            kind,
+            "SessionEnd",
+            "sess-a",
+            serde_json::json!({"signal": "ended"}),
+            l,
+            None,
+            None,
+        );
+        if kind == "claude" {
+            if end_a_before_b {
+                history.push(end_a);
+                history.push(start_b);
+            } else {
+                history.push(start_b);
+                history.push(end_a);
+            }
+        } else {
+            history.push(start_b);
+        }
+        history.push(clear_event(
+            kind,
+            "UserPromptSubmit",
+            "sess-b",
+            serde_json::json!({"signal": "turn_started"}),
+            stamped_b.then_some("launch_c"),
+            None,
+            None,
+        ));
+
+        let expected_a_launch = launched.then_some("launch_c");
+        let expected_b_launch = if launched {
+            Some("launch_c")
+        } else {
+            Some("sess-a")
+        };
+
+        for boundary in 1..history.len() {
+            let dir = tempfile::tempdir().unwrap();
+            let workspace = WorkspaceId::from_project_root(dir.path());
+            let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+            paths.ensure_dirs().unwrap();
+            let mut events = history.clone();
+            for (index, event) in events.iter_mut().enumerate() {
+                event.workspace_id = workspace.clone();
+                event.timestamp = recent(200 - index as u64);
+            }
+            let mut cursor = RollupCursor::new();
+            let mut boundary_failed = false;
+            for (index, event) in events.iter().enumerate() {
+                if index == boundary {
+                    stage_carryover_for_rotation(&paths, 1).unwrap();
+                    assert!(rotate(&paths).rotation.is_rotated());
+                }
+                event_log::append(&paths.events_log, event).unwrap();
+                let (warm_cache, warm, _) = catch_up_rollup(&paths).unwrap();
+                let (cursor_cache, cursor_rows, _) = cursor.fold_shared(&paths).unwrap();
+                let rollup = paths.rollup_cache().unwrap();
+                if rollup.exists() {
+                    fs::remove_file(rollup).unwrap();
+                }
+                let (cold_cache, cold, _) = catch_up_rollup(&paths).unwrap();
+                if sorted_value(warm.clone()) != sorted_value(cold.clone())
+                    || sorted_value(cursor_rows.to_vec()) != sorted_value(cold)
+                    || warm_cache.agent_identity != cold_cache.agent_identity
+                    || cursor_cache.agent_identity != cold_cache.agent_identity
+                {
+                    failures.push(format!(
+                        "{label} boundary={boundary} event={index}: warm/cursor/cold mismatch"
+                    ));
+                    boundary_failed = true;
+                    break;
+                }
+                write_rollup_cache(&paths, &warm_cache).unwrap();
+            }
+            if !boundary_failed {
+                let (_, agents, _) = catch_up_rollup(&paths).unwrap();
+                let row_a = agents.iter().find(|a| a.agent_id == "sess-a").unwrap();
+                let row_b = agents.iter().find(|a| a.agent_id == "sess-b").unwrap();
+                if row_a.launch_id.as_deref() != expected_a_launch
+                    || row_b.launch_id.as_deref() != expected_b_launch
+                {
+                    failures.push(format!(
+                        "{label} boundary={boundary}: launch_ids a={:?} b={:?} (expected a={expected_a_launch:?} b={expected_b_launch:?})",
+                        row_a.launch_id, row_b.launch_id
+                    ));
+                }
+            }
+        }
+    }
+
+    assert_eq!(
+        failures,
+        Vec::<String>::new(),
+        "every rotation boundary must preserve link and warm==cursor==cold equivalence"
+    );
+}
