@@ -11,8 +11,8 @@ The seat fold has five consumers. Only the attribution report selects a lane and
 | `rimz agents attribution` | `cli/agents_cmd/attribution.rs` → `attribution::build` | the whole report |
 | `rimz agents show` | `cli/agents_cmd/show.rs` → `slot_groups`, then `spending::slot_effort` | seat effort and active time. For a launched child, the fold runs over launched-child records alone, so the figures cover that child's own continuations. |
 | `rimz agents list --json` | `cli/agents_cmd/list.rs` → `slot_groups` | seat active time |
-| `rimz teams list`, `rimz teams show` | `cli/teams/list.rs::live_instances` → `slot_groups` | member cost |
-| the sidebar's finished-cohort receipt | `sidebar/refresh/cohort_spend.rs::compute_cohort_effort` → `slot_groups` | cohort and seat totals |
+| `rimz teams list`, `rimz teams show` | `crates/rimz/src/cli/teams/list.rs::live_instances` → `slot_groups` | member cost |
+| the sidebar's finished-cohort receipt | `crates/rimz/src/sidebar/refresh/cohort_spend.rs::compute_cohort_effort` → `slot_groups` | cohort and seat totals |
 
 ## Selecting records
 
@@ -58,7 +58,7 @@ One contributor can span several session records. Compaction continuations, `/cl
 
 A record with a launch id takes the whole key of its launch's earliest admitted session, by epoch and then `registered_at` (`attribution::LaunchRoots`), so one launch is one seat even when a swap moved it to another pane or provider, or `/clear` dropped its explicit name. Several launches still fold when they carry one role, launch cell, or explicit name. Two launches that share only a recycled pane id stay separate. A hand-started session's `/clear` successor (at epoch 0, same kind) and its swaps (at epoch 1 and later, any kind) both take that root session's id as their launch id ([instances.md](./instances.md#launch-identity-across-conversations), [Agents, sessions, and epochs](./instances.md#agents-sessions-and-epochs)), so they take that root session's key; at epoch 0 an equal id on another provider kind stays separate. A swap's reservation that has not bound its pane is no session of the launch and joins no seat. A rebound record (`prior_launch_ids`) counts under its current launch alone.
 
-Records of different launches with equal kind and slot in different channels stay separate seats. Within a seat, records sort by `registered_at`, then `last_activity`. The newest record (latest `last_activity`, ties broken by `registered_at`) supplies the member's handle, role, name, kind, model, effort, launch ordinal, and team. The member's `registered_at` is the earliest across the seat's own sessions, and its `last_activity` is the latest.
+Records of different launches with equal kind and slot in different channels stay separate seats. Within a seat, records sort by `registered_at`, then `last_activity`. The newest record (latest `last_activity`, ties broken by `registered_at`) supplies the member's handle, role, name, kind, launch ordinal, and team, and supplies `model` and `effort` per field from its joined context first (`AgentState::current_model` and `AgentContext.effort`), falling back to its durable scalars (`AgentState.model` and `AgentState.effort`). The member's `registered_at` is the earliest across the seat's own sessions, and its `last_activity` is the latest.
 
 A pane-backed child joins the seat of the parent that launched it (`attribution::fold_seats`), and the child's own continuations fold into one child slot inside that seat. The parent must be among the admitted roots that passed the branch filter. A child whose parent is not there, because the parent left the audit rollup or a filter excluded it, keeps its own slot under `Slot::Orphan`. Attribution drops an orphan slot, since it holds no parent identity, while `slot_groups` returns it to the other consumers as a group of its own.
 

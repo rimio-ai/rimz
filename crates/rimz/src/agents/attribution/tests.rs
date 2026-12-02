@@ -2046,3 +2046,74 @@ fn same_handle_sent_messages_credit_the_seat_registered_before_each_send() {
         assert_eq!((sent_by(10), sent_by(100)), (1, 2));
     }
 }
+
+#[test]
+fn member_prefers_context_model_and_effort_over_durable_scalars() {
+    use crate::agents::AgentContext;
+
+    let lane = Path::new("/repo/lane");
+    let make = |id: &str, name: &str, ctx_model: Option<&str>, ctx_effort: Option<&str>| {
+        let mut seat = agent(lane, id, "antigravity", 10);
+        seat.name = Some(name.to_owned());
+        seat.name_explicit = true;
+        seat.model = Some("gemini-4-neon".to_owned());
+        seat.effort = Some("high".to_owned());
+        seat.tool_calls.insert("read_file".to_owned(), 1);
+        if ctx_model.is_some() || ctx_effort.is_some() {
+            seat.context = Some(AgentContext {
+                model_id: ctx_model.map(str::to_owned),
+                effort: ctx_effort.map(str::to_owned),
+                ..AgentContext::new("antigravity", at(20))
+            });
+        }
+        seat
+    };
+
+    let seats = [
+        make("both", "both", Some("Gemini 4 Hydrogen"), Some("medium")),
+        make("model-only", "model-only", Some("gemini-4-hydrogen"), None),
+        make("effort-only", "effort-only", None, Some("xhigh")),
+        make("scalar-only", "scalar-only", None, None),
+    ];
+    let report = build_with(&seats, &[], &[]);
+    let by_name = |name: &str| {
+        let member = report.groups[0]
+            .members
+            .iter()
+            .find(|member| member.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing member {name}"));
+        (member.model.clone(), member.effort.clone())
+    };
+    assert_eq!(
+        vec![
+            ("both", by_name("both")),
+            ("model-only", by_name("model-only")),
+            ("effort-only", by_name("effort-only")),
+            ("scalar-only", by_name("scalar-only")),
+        ],
+        vec![
+            (
+                "both",
+                (
+                    Some("Gemini 4 Hydrogen".to_owned()),
+                    Some("medium".to_owned())
+                )
+            ),
+            (
+                "model-only",
+                (
+                    Some("gemini-4-hydrogen".to_owned()),
+                    Some("high".to_owned())
+                )
+            ),
+            (
+                "effort-only",
+                (Some("gemini-4-neon".to_owned()), Some("xhigh".to_owned()))
+            ),
+            (
+                "scalar-only",
+                (Some("gemini-4-neon".to_owned()), Some("high".to_owned()))
+            ),
+        ],
+    );
+}
