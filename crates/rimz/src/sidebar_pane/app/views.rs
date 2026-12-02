@@ -466,6 +466,30 @@ fn without_panes(update: &FetchUpdate, panes: &HashMap<PaneId, Instant>) -> Fetc
     }
 }
 
+/// Strip any producer-health verdict from `update` so a republish carries paintable data
+/// without resetting a view's failure streak or marking an active outage recovered.
+fn as_cached(update: FetchUpdate) -> FetchUpdate {
+    match update {
+        FetchUpdate::Shared { update, context } => FetchUpdate::Shared {
+            update: Box::new(as_cached(*update)),
+            context,
+        },
+        FetchUpdate::Fold { fold, phase, .. } => FetchUpdate::Fold {
+            fold,
+            phase,
+            source: SnapshotSource::Cached,
+        },
+        FetchUpdate::Snapshot {
+            snapshot, phase, ..
+        } => FetchUpdate::Snapshot {
+            snapshot,
+            phase,
+            source: SnapshotSource::Cached,
+        },
+        update => update,
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Cursor {
     pub(super) revision: u64,
@@ -827,8 +851,11 @@ impl Views {
     }
 
     /// Derive every view's outcomes again from what the worker published, under a new
-    /// revision, so each view replays its newest one. A failure newer than that success is
-    /// stamped above it, so a view that reduced the failure replays it after the success.
+    /// revision, so each view replays its newest one. Republished successes are stamped
+    /// `SnapshotSource::Cached` so they carry no producer-health verdict and leave a view's
+    /// failure streak and outage alert untouched; any newer failure keeps its revision so a
+    /// lagging view still replays it after the success while a caught-up view does not count it
+    /// twice.
     fn republish(&mut self) {
         self.revision += 1;
         let mut latest = self.published.clone();
@@ -836,18 +863,12 @@ impl Views {
             .into_iter()
             .flatten()
         {
-            *update = without_panes(update, &self.departed);
+            *update = as_cached(without_panes(update, &self.departed));
         }
         if let Some((revision, update)) = latest.interim.as_mut().or(latest.completed.as_mut()) {
-            let published = std::mem::replace(revision, self.revision);
+            *revision = self.revision;
             if let FetchUpdate::Fold { fold, .. } = content_of(update) {
                 self.fold = Some(fold.clone());
-            }
-            if let Some((failed, _)) = latest.failed.as_mut()
-                && *failed > published
-            {
-                self.revision += 1;
-                *failed = self.revision;
             }
         }
         latest.departed = sorted(self.departed.keys().cloned());

@@ -992,38 +992,128 @@ fn a_departed_pane_is_forgotten_once_a_produced_snapshot_no_longer_lists_it() {
 #[test]
 fn a_republish_never_replays_a_success_over_a_newer_failure() {
     use super::super::fetch::{FetchPhase, SnapshotSource};
+    use crate::diag::record::DiagEvent;
     use crate::sidebar_pane::app::fixtures::{pane as pane_ref, snapshot_with_panes, workspace};
     let clock = clock();
     let mut views = Views::default();
-    let panes = ["terminal_7", "terminal_8"]
+    let panes = ["terminal_7", "terminal_8", "terminal_9"]
         .iter()
         .map(|raw| pane_ref(raw, "tab_1"))
         .collect();
+    let snapshot = snapshot_with_panes(&workspace(), panes);
     views.publish(
         FetchUpdate::Snapshot {
-            snapshot: Box::new(snapshot_with_panes(&workspace(), panes)),
+            snapshot: Box::new(snapshot.clone()),
             phase: FetchPhase::Final,
             source: SnapshotSource::Produced,
         },
         clock.now(),
     );
+    let before_failures = views.revision;
+
+    let mut context = ViewContext::new(snapshot, clock.now());
+    let mut ui = ViewState::default();
+    let reduce =
+        |views: &Views, seen: &mut u64, context: &mut ViewContext, ui: &mut ViewState, now| {
+            let mut diagnostics = Vec::new();
+            for update in views.latest.since(*seen) {
+                diagnostics.extend(
+                    context
+                        .commit_fetch(update, ui, views.latest.departed(), now)
+                        .2,
+                );
+            }
+            *seen = views.revision;
+            diagnostics
+        };
+
+    let mut seen = 0;
+    reduce(&views, &mut seen, &mut context, &mut ui, clock.timestamp());
+    assert_eq!(context.health.failure_streak, 0);
+
+    // One failure: below the outage alert threshold. A depart republish must neither clear the
+    // streak nor double-count the already-reduced failure into an alert.
+    clock.advance(Duration::from_secs(1));
     views.publish(
         FetchUpdate::Failed {
             error: "unreadable".into(),
         },
         clock.now(),
     );
-    // A caught-up view has reduced the failure, newer than the success.
-    let reduced = views.revision;
-    let leaving = PaneId::from_parts(crate::MuxName::Zellij, "terminal_8");
-    assert!(views.depart(&[leaving], clock.now()));
-    let replay = views.latest.since(reduced);
+    reduce(&views, &mut seen, &mut context, &mut ui, clock.timestamp());
+    assert_eq!(context.health.failure_streak, 1);
+    assert!(context.health.alert.is_none());
+
+    clock.advance(Duration::from_secs(1));
+    let first_leaving = PaneId::from_parts(crate::MuxName::Zellij, "terminal_8");
+    assert!(views.depart(std::slice::from_ref(&first_leaving), clock.now()));
+    let lagging = views.latest.since(before_failures);
     assert!(
-        replay.first().is_some_and(FetchUpdate::is_success),
-        "the view replays the success without the departed pane"
+        lagging.first().is_some_and(FetchUpdate::is_success),
+        "a lagging view still replays the stripped success first"
     );
     assert!(
-        replay.last().is_some_and(|update| !update.is_success()),
-        "the failure it already reduced stays the newest outcome it holds"
+        lagging.last().is_some_and(|update| !update.is_success()),
+        "a lagging view still replays the newer failure after the success"
+    );
+    let diagnostics = reduce(&views, &mut seen, &mut context, &mut ui, clock.timestamp());
+    assert!(
+        !lists(&context.current, &first_leaving),
+        "the departed card left the view"
+    );
+    assert_eq!(context.health.failure_streak, 1);
+    assert!(
+        context.health.alert.is_none(),
+        "a single failure must not arm an alert on republish: {:?}",
+        context.health.alert
+    );
+    assert!(
+        !diagnostics.iter().any(|event| matches!(
+            event,
+            DiagEvent::FetchFailure { .. } | DiagEvent::HealthAlert { .. }
+        )),
+        "republish must emit no health or failure diagnostics: {diagnostics:?}"
+    );
+
+    // Second failure arms the active outage alert; a second depart republish must keep it
+    // active with its original `since` timestamp instead of marking it recovered.
+    clock.advance(Duration::from_secs(1));
+    let alert_since = clock.timestamp();
+    views.publish(
+        FetchUpdate::Failed {
+            error: "still unreadable".into(),
+        },
+        clock.now(),
+    );
+    reduce(&views, &mut seen, &mut context, &mut ui, alert_since);
+    assert_eq!(context.health.failure_streak, 2);
+    let active = context.health.alert.as_ref().expect("outage alert armed");
+    assert!(active.is_active(), "alert armed: {active:?}");
+    assert_eq!(active.since, alert_since);
+
+    clock.advance(Duration::from_secs(1));
+    let second_leaving = PaneId::from_parts(crate::MuxName::Zellij, "terminal_9");
+    assert!(views.depart(std::slice::from_ref(&second_leaving), clock.now()));
+    let diagnostics = reduce(&views, &mut seen, &mut context, &mut ui, clock.timestamp());
+    assert!(
+        !lists(&context.current, &second_leaving),
+        "the second departed card left the view"
+    );
+    assert_eq!(context.health.failure_streak, 2);
+    let alert = context
+        .health
+        .alert
+        .as_ref()
+        .expect("outage alert survives republish");
+    assert!(
+        alert.is_active() && alert.recovered_at.is_none() && alert.since == alert_since,
+        "republish must keep the active outage alert unrecovered: {alert:?}"
+    );
+    assert!(
+        !diagnostics.iter().any(|event| matches!(
+            event,
+            DiagEvent::FetchFailure { .. } | DiagEvent::HealthAlert { .. }
+        )),
+        "republish must emit no health or failure diagnostics: {diagnostics:?}"
     );
 }
