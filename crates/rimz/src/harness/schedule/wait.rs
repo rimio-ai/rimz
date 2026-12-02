@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use serde::Serialize;
 
 use crate::agents::AgentState;
-use crate::config::{CheckOn, MachineConfig, TaskEntry, TaskTarget, WatchSpec};
+use crate::config::{CheckOn, TaskEntry, TaskTarget, WatchSpec};
 use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::harness::ancestry::CallerIdentity;
 use crate::harness::schedule::arm::{
@@ -471,32 +471,16 @@ impl WakeRow {
         delivery_owner(&self.name, &self.entry)
     }
 
-    pub fn past_check_in(&self) -> bool {
-        match self.state {
-            WakeState::Watching => self
-                .elapsed_s
-                .zip(self.check_in_s)
-                .is_some_and(|(elapsed, limit)| elapsed >= limit),
-            WakeState::Pending
-            | WakeState::Waiting
-            | WakeState::Starting
-            | WakeState::Lost
-            | WakeState::Disabled
-            | WakeState::Paused => false,
-        }
-    }
-
     pub fn priority(&self) -> (u8, Reverse<u64>, &str) {
         (
             match self.state {
                 WakeState::Lost => 0,
-                WakeState::Watching if self.past_check_in() => 1,
                 WakeState::Pending
                 | WakeState::Waiting
                 | WakeState::Watching
                 | WakeState::Starting
                 | WakeState::Disabled
-                | WakeState::Paused => 2,
+                | WakeState::Paused => 1,
             },
             Reverse(self.elapsed_s.unwrap_or(0)),
             &self.name,
@@ -507,20 +491,13 @@ impl WakeRow {
         match self.state {
             WakeState::Watching => {
                 let mut state = format!("watching {}", self.elapsed.as_deref().unwrap_or("0s"));
-                if let Some(limit) = self.check_in_s {
-                    if self.past_check_in() {
-                        state.push_str(&format!(
-                            " · past check-in at {}",
-                            self.check_in.as_deref().unwrap_or("0s")
-                        ));
-                    } else {
-                        state.push_str(&format!(
-                            " · check-in in {}",
-                            crate::theme::fmt::age_label(
-                                limit.saturating_sub(self.elapsed_s.unwrap_or(0))
-                            )
-                        ));
-                    }
+                if let Some(interval) = self.check_in_s.filter(|&interval| interval > 0) {
+                    let elapsed = self.elapsed_s.unwrap_or(0);
+                    let remaining = interval - (elapsed % interval);
+                    state.push_str(&format!(
+                        " · status in {}",
+                        crate::theme::fmt::age_label(remaining)
+                    ));
                 }
                 state
             }
@@ -702,33 +679,16 @@ pub fn list(room: &WaitRoom, agent: Option<&AgentState>, kind: WaitKind) -> Resu
     }
 }
 
-/// Arm the wait `request` describes for `agent`, which the wake comes back to. `published`
-/// reads the room's published snapshot, which a wait without a check-in consults for the
-/// agent's cache keepalive.
-pub fn arm(
-    room: &WaitRoom,
-    agent: &AgentState,
-    request: WaitRequest,
-    published: impl FnOnce() -> Result<SidebarSnapshot>,
-) -> Result<WaitArmed> {
+/// Arm the wait `request` describes for `agent`, which the wake comes back to.
+pub fn arm(room: &WaitRoom, agent: &AgentState, request: WaitRequest) -> Result<WaitArmed> {
     request.validate()?;
     let request_kind = request.kind();
     let workspace = room.workspace;
-    let check_in = match request.check_in {
-        Some(check_in) => Some(check_in),
-        None => {
-            let config = MachineConfig::load_lenient();
-            let published = published()?;
-            let ping_agent = published
-                .agents
-                .iter()
-                .find(|row| row.kind == agent.kind && row.agent_id == agent.agent_id)
-                .unwrap_or(agent);
-            (!(config.harness.cache_keepalive
-                && config.harness.ping_lifetime(ping_agent).is_some()))
-            .then_some(Duration::from_secs(30 * 60))
-        }
+    let default_check_in = match request_kind {
+        WaitKind::Shell => Duration::from_secs(20 * 60),
+        WaitKind::Watch => Duration::from_secs(30 * 60),
     };
+    let check_in = Some(request.check_in.unwrap_or(default_check_in));
     let target = TaskTarget {
         kind: agent.kind.clone(),
         session: agent.launch_key().clone(),
@@ -1298,5 +1258,58 @@ mod tests {
         assert!(state_at(past_grace) == WakeState::Lost);
         std::fs::write(super::super::signal::wait_verdict_path(&output), b"bad").unwrap();
         assert!(state_at(past_grace) == WakeState::Lost);
+    }
+
+    #[test]
+    fn wake_row_counts_down_to_next_repeating_status_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
+        let entry = TaskEntry {
+            root: root.path().to_path_buf(),
+            watch: Some(WatchSpec::Command("sleep 600".to_owned())),
+            timeout: Some("20m".to_owned()),
+            wait: Some(TaskTarget {
+                kind: AgentKind::new_unchecked("claude"),
+                session: "session".into(),
+                handle: "@coder".to_owned(),
+            }),
+            wait_meta: Some(crate::config::WaitMeta {
+                armed_at,
+                delay: None,
+                reader: Some("coder".to_owned()),
+                joined_until: None,
+            }),
+            ..TaskEntry::default()
+        };
+        let room = RoomSource {
+            runtime: None,
+            room_open: false,
+            source: None,
+        };
+        let tz = jiff::tz::TimeZone::UTC;
+        for (elapsed_secs, expected) in [
+            (0, "watching 0s · status in 20m"),
+            (19 * 60 + 30, "watching 19m · status in 30s"),
+            (20 * 60, "watching 20m · status in 20m"),
+            (47 * 60, "watching 47m · status in 13m"),
+            (60 * 60, "watching 1h · status in 20m"),
+        ] {
+            let now = armed_at + jiff::SignedDuration::from_secs(elapsed_secs);
+            let row = WakeRow::new(
+                "shell-status-row",
+                &entry,
+                ArmState::Live,
+                Some(std::process::id()),
+                None,
+                &[],
+                &room,
+                now,
+            );
+            assert_eq!(
+                row.wait_state(&now.to_zoned_datetime(tz.clone())),
+                expected,
+                "elapsed={elapsed_secs}s"
+            );
+        }
     }
 }

@@ -460,20 +460,22 @@ fn self_waits_put_lost_first_and_keep_long_redirects_whole() {
     let text = wait_ok(&env, &["shell", "list"]);
     assert!(text.starts_with("@planner#main · 3 shells\n"), "{text}");
     assert!(
-        text.find("zz-lost").unwrap() < text.find(past).unwrap(),
+        text.find("zz-lost").unwrap() < text.find(live).unwrap(),
         "{text}"
     );
     assert!(
-        text.find(past).unwrap() < text.find(live).unwrap(),
+        text.find(live).unwrap() < text.find(past).unwrap(),
         "{text}"
     );
     assert!(text.contains("lost · armed 41m ago"), "{text}");
+    let past_line = text.lines().find(|line| line.contains(past)).unwrap();
     assert!(
-        text.contains("watching 47m · past check-in at 30m"),
+        past_line.contains("watching 47m · status in 13m")
+            || past_line.contains("watching 47m · status in 12m"),
         "{text}"
     );
     let line = text.lines().find(|line| line.contains(live)).unwrap();
-    assert!(line.contains("watching 55m · check-in in "), "{text}");
+    assert!(line.contains("watching 55m · status in "), "{text}");
     assert!(line.ends_with(&clause), "{text}");
     assert!(line.chars().count() > 120, "{text}");
     assert!(!line.contains(" · in project"), "{text}");
@@ -1104,18 +1106,18 @@ fn a_shell_whose_command_cannot_start_reports_its_exit_and_error() {
 }
 
 #[test]
-fn wait_checkin_default_yields_to_keepalive_but_explicit_timeout_wins() {
-    for (switch, ttl, explicit, expected) in [
-        ("true", "1h", None, None),
-        ("true", "5m", None, Some("30m")),
-        ("false", "1h", None, Some("30m")),
-        ("true", "off", None, Some("30m")),
-        ("true", "infinite", None, Some("30m")),
-        ("true", "1h", Some("1s"), Some("1s")),
+fn wait_checkin_default_ignores_keepalive_and_explicit_interval_wins() {
+    for (switch, ttl, explicit, shell_expected, watch_expected) in [
+        ("true", "1h", None, Some("20m"), Some("30m")),
+        ("true", "5m", None, Some("20m"), Some("30m")),
+        ("false", "1h", None, Some("20m"), Some("30m")),
+        ("true", "off", None, Some("20m"), Some("30m")),
+        ("true", "infinite", None, Some("20m"), Some("30m")),
+        ("true", "1h", Some("1s"), Some("1s"), Some("1s")),
     ] {
-        for (verb, what) in [
-            ("shell", &["--", "sleep 600"][..]),
-            ("watch", &["pr=merged"][..]),
+        for (verb, what, expected) in [
+            ("shell", &["--", "sleep 600"][..], shell_expected),
+            ("watch", &["pr=merged"][..], watch_expected),
         ] {
             let env = Env::new();
             env.record(&env.project_root);
@@ -2204,7 +2206,9 @@ fn watch_retires_without_delivery_when_its_polarity_does_not_match() {
         let receipt = wait_ok(&env, &["shell", "--on", on, "--", command]);
         let armed = receipt.lines().next().unwrap();
         assert!(
-            armed.ends_with(&format!(": shell: {command} → @planner#main (on {on})")),
+            armed.ends_with(&format!(
+                ": shell: {command} → @planner#main (on {on}, check-in 20m)"
+            )),
             "{receipt}"
         );
         assert!(receipt.contains("@planner#main · 1 shell\n"), "{receipt}");
@@ -3497,7 +3501,7 @@ fn watch_receipts_name_the_window_and_the_condition_reading() {
     let forge = first_lines(&["pr=merged"]);
     assert!(
         forge[0].starts_with("armed watch-")
-            && forge[0].ends_with(": when pr=merged → @planner#main"),
+            && forge[0].ends_with(": when pr=merged → @planner#main (check-in 30m)"),
         "{forge:?}"
     );
     assert_eq!(
@@ -3507,7 +3511,7 @@ fn watch_receipts_name_the_window_and_the_condition_reading() {
     let resets_at = publish_claude_5h(&env, 92);
     let window = first_lines(&["window.5h.left >= 40"]);
     assert!(
-        window[0].ends_with(": when window.5h.left>=40 → @planner#main"),
+        window[0].ends_with(": when window.5h.left>=40 → @planner#main (check-in 30m)"),
         "{window:?}"
     );
     assert_eq!(

@@ -342,7 +342,6 @@ fn write_waits(
     for row in rows {
         let style = match row.state {
             WakeState::Lost => role(StateRole::Failed),
-            WakeState::Watching if row.past_check_in() => role(StateRole::Waiting),
             WakeState::Pending
             | WakeState::Waiting
             | WakeState::Watching

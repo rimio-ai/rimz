@@ -28,7 +28,7 @@ pub(super) fn run(request: WaitRequest, json: bool, globals: &GlobalFlags) -> Re
     let snapshot = ctx.resolution_snapshot()?;
     let agent = wait::arming_agent(&snapshot, caller.as_ref(), kind)?;
     let room = room(&ctx, &snapshot);
-    let armed = wait::arm(&room, agent, request, || ctx.published_snapshot())?;
+    let armed = wait::arm(&room, agent, request)?;
     let pending = wait::pending_rows(&room, Some(agent), kind)?;
     if json {
         return super::super::render::json(&WakeReceipt {
