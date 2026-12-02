@@ -2794,6 +2794,76 @@ fn a_call_as_an_agent_resolves_its_home_room_and_caller() {
     );
 }
 
+/// A starting agent whose row still holds a provisional launch id arms both `shell` and `watch`
+/// MCP tools under its launch key.
+#[test]
+fn provisional_caller_arms_shell_and_watch_tools() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let launch_id = "launch_mcp_fresh";
+    crate::common::wait::seed_provisional_launch(
+        &env,
+        "claude",
+        launch_id,
+        "planner",
+        rimz::agents::LaunchParams::default(),
+    );
+    let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
+    command.args(["mcp", "serve"]);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let (watch_start, watch_err) = server.answer(
+        1,
+        "watch",
+        json!({"when": "pr=merged", "label": "provisional watch"}),
+    );
+    let (shell_start, shell_err) = server.answer(
+        2,
+        "shell",
+        json!({"command": "sleep 60", "label": "provisional shell"}),
+    );
+    assert_eq!(
+        [("watch", watch_err), ("shell", shell_err)],
+        [("watch", false), ("shell", false)],
+        "watch={watch_start} shell={shell_start}"
+    );
+    let watch_id = watch_start["id"].as_str().unwrap();
+    let shell_id = shell_start["id"].as_str().unwrap();
+    let watch_name = watch_id.strip_prefix("watch:").unwrap();
+    let shell_name = shell_id.strip_prefix("shell:").unwrap();
+
+    let instances = crate::common::wait::wait_instances(&env);
+    for name in [watch_name, shell_name] {
+        let target = instances
+            .0
+            .get(name)
+            .unwrap_or_else(|| panic!("missing armed wait {name}: {instances:#?}"))
+            .wait
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (target.kind.as_str(), target.session.as_str()),
+            ("claude", launch_id),
+            "{name}: {target:?}"
+        );
+    }
+
+    for (verb, name) in [("watch", watch_name), ("shell", shell_name)] {
+        let cancel = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner")
+            .args([verb, "cancel", name])
+            .output()
+            .expect("cancel armed wait");
+        assert!(
+            cancel.status.success(),
+            "{verb} cancel {name}: {}",
+            String::from_utf8_lossy(&cancel.stderr)
+        );
+    }
+    let (_, lines) = server.close();
+    assert_protocol_lines(&lines);
+}
+
 /// A wait or booked-shell label is one non-empty trimmed line, cut to 59 characters plus `…` past
 /// 60, as the CLI flags take it: blank or multi-line labels fail the call and arm nothing.
 #[test]

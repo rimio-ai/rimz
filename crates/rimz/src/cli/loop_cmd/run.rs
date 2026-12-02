@@ -570,10 +570,12 @@ fn execute_prepared_delivery(
     }
 }
 
-/// A self wait steers its living holder. A holder still starting cannot take a
-/// steer, and its provisional id is no address: its wake parks under the name
-/// its row carries for its first turn boundary, and the record follows the
-/// agent's launch.
+/// A self wait steers its registered holder; every other wake uses a
+/// `Done`-gated boundary delivery, which reaches an idle agent at once and
+/// waits for a working agent's turn end. A holder still starting cannot take a
+/// steer and its provisional id is no address, so `dispatch_wake` sends that
+/// boundary delivery under the name its row carries, and any queued record
+/// follows the agent's launch.
 fn wake_mode(
     prepared: &rimz::harness::schedule::runner::PreparedDelivery,
     holder: &rimz::config::TaskTarget,

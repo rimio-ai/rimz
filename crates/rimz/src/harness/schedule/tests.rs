@@ -2062,8 +2062,9 @@ pub(super) fn swapped_store(dir: &std::path::Path) -> (crate::StatePaths, crate:
     swapped_store_with(dir, |_| {})
 }
 
-/// [`swapped_store`], calling `at` once `s1` registers (`"registered"`) and
-/// once the replacement binds, still provisional (`"bound"`).
+/// [`swapped_store`], calling `at` once `launch_a` starts (`"starting"`), once `launch_a`
+/// binds (`"fresh"`), once `s1` registers (`"registered"`), and once the replacement binds,
+/// still provisional (`"bound"`).
 pub(super) fn swapped_store_with(
     dir: &std::path::Path,
     mut at: impl FnMut(&str),
@@ -2132,6 +2133,7 @@ pub(super) fn swapped_store_with(
             scope.clone(),
         )
         .unwrap();
+    at("starting");
     store
         .bind_agent_launch(
             first.single_identity().unwrap(),
@@ -2141,6 +2143,7 @@ pub(super) fn swapped_store_with(
             None,
         )
         .unwrap();
+    at("fresh");
     register("s1", 0);
     at("registered");
     let swap = store

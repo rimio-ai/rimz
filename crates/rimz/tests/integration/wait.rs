@@ -4501,6 +4501,324 @@ fn host_tick_reports_stopped_shell_status_and_drops_stale_status_after_exit() {
     assert_eq!(read_loop_run_records(&env).len(), 2);
 }
 
+/// A starting agent, its row still under its provisional launch id, arms a shell and watches
+/// under that launch. A fire before its first hook queues the wake for it by name at a turn
+/// boundary, and once the first hook adopts the row, the real session owns the parked wakes and
+/// lists and cancels the wait that is left.
+#[test]
+fn provisional_fresh_caller_arms_fires_before_hook_and_survives_adoption() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    let workspace = env.resolve_workspace(&env.project_root);
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        MuxName::Zellij,
+        &workspace.session_name,
+        "provisional-fresh",
+    );
+    let launch_id = "launch_fresh_wait";
+    env.store()
+        .begin_agent_launch_batch(
+            &[rimz::store::writer::AgentLaunchRequest {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: launch_id.into(),
+                name: rimz::store::writer::AgentLaunchName::Explicit("planner".into()),
+                login: rimz::store::writer::LaunchLogin::RoomDefault,
+                launch: LaunchParams::default(),
+                run_id: None,
+                prompt: None,
+            }],
+            rimz::store::writer::AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: env.project_root.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .expect("begin fresh provisional launch");
+    let run_as = |args: &[&str]| {
+        let output = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner")
+            .args(args)
+            .output()
+            .expect("run wait command as provisional caller");
+        assert!(
+            output.status.success(),
+            "{args:?}: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    // Arm two watches and a shell before any lifecycle hook lands.
+    let watch_fire_receipt: serde_json::Value =
+        serde_json::from_str(&run_as(&["watch", "--json", "pr=merged"])).unwrap();
+    let watch_fire = watch_fire_receipt["name"].as_str().unwrap().to_owned();
+    let watch_keep_receipt: serde_json::Value =
+        serde_json::from_str(&run_as(&["watch", "--json", "ci=passed"])).unwrap();
+    let watch_keep = watch_keep_receipt["name"].as_str().unwrap().to_owned();
+    let shell_receipt: serde_json::Value = serde_json::from_str(&run_as(&[
+        "shell",
+        "--json",
+        "--",
+        "echo provisional-shell-ok",
+    ]))
+    .unwrap();
+    let shell_name = shell_receipt["name"].as_str().unwrap().to_owned();
+
+    let instances = wait_instances(&env);
+    for name in [&watch_fire, &watch_keep] {
+        let target = instances
+            .0
+            .get(name)
+            .unwrap_or_else(|| panic!("missing armed watch {name}: {instances:#?}"))
+            .wait
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (target.kind.as_str(), target.session.as_str()),
+            ("claude", launch_id),
+            "{name}: {target:?}"
+        );
+    }
+
+    // Fire the first watch while still provisional: the wake parks under the provisional row's
+    // name handle at a Done boundary, and the shell watcher's exit parks the same way.
+    let fired = env
+        .rimz()
+        .args(["loop", "run", &watch_fire, "--condition-json"])
+        .arg(
+            serde_json::json!({
+                "when": "pr=merged", "hold": null, "held_ms": 0,
+                "readings": {"pr": "merged"}
+            })
+            .to_string(),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        fired.status.success(),
+        "loop run {watch_fire}: {}",
+        String::from_utf8_lossy(&fired.stderr)
+    );
+    let messages = wait_for_wait_messages(&env, 2);
+    #[cfg(target_os = "linux")]
+    wait_for_loop_runs_to_exit(&env, &shell_name);
+    for message in &messages {
+        assert_eq!(
+            (
+                message.agent_id.as_str(),
+                message.agent_name.as_deref(),
+                message.launch_id.as_deref(),
+                message.status,
+                message.gate,
+            ),
+            (
+                launch_id,
+                Some("planner"),
+                Some(launch_id),
+                MessageStatus::Queued,
+                DeliveryGate::Done,
+            ),
+            "{message:#?}"
+        );
+        assert_eq!(
+            message.sender,
+            MessageSender::Harness {
+                notice: HarnessNotice::Wait,
+            },
+            "{message:#?}"
+        );
+    }
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.text.contains(&format!("[{watch_fire}]"))),
+        "{messages:#?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.text.contains(&format!("[{shell_name}]"))
+                && message.text.contains("exit 0")),
+        "{messages:#?}"
+    );
+
+    // The first hook adopts the provisional row into its real provider session, keeping
+    // `launch_id = Some(launch_fresh_wait)`.
+    let mut registered =
+        AgentLifecycleObservation::new(Some("real-session".into()), LifecycleSignal::Registered);
+    registered.agent_name = Some("planner".to_owned());
+    registered.launch_id = Some(launch_id.into());
+    env.store()
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionStart",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .expect("adopt provisional launch");
+
+    let rows = env.store().audit_rows().unwrap();
+    let real_row = rows
+        .iter()
+        .find(|row| row.agent_id == "real-session")
+        .unwrap_or_else(|| panic!("expected adopted real-session row: {rows:#?}"));
+    assert_eq!(real_row.launch_id.as_deref(), Some(launch_id), "{rows:#?}");
+    assert!(
+        !rows.iter().any(|row| row.agent_id == launch_id),
+        "adoption removes the provisional row: {rows:#?}"
+    );
+    for message in &messages {
+        assert!(
+            message.same_agent_card(real_row),
+            "parked wake folds into adopted session's card: {message:#?}\n{real_row:#?}"
+        );
+    }
+
+    // The adopted real session lists and cancels the watch armed while provisional.
+    let listed: serde_json::Value =
+        serde_json::from_str(&run_as(&["watch", "list", "--json"])).unwrap();
+    let listed_rows = listed.as_array().expect("watch list array");
+    assert_eq!(listed_rows.len(), 1, "{listed}");
+    assert_eq!(listed_rows[0]["name"], watch_keep, "{listed}");
+
+    let canceled: serde_json::Value =
+        serde_json::from_str(&run_as(&["watch", "cancel", &watch_keep, "--json"])).unwrap();
+    assert_eq!(
+        canceled["canceled"],
+        serde_json::json!([watch_keep]),
+        "{canceled}"
+    );
+    assert_eq!(canceled["pending"], serde_json::json!([]), "{canceled}");
+    assert!(
+        wait_instances(&env).0.is_empty(),
+        "remaining wait instances: {:?}",
+        wait_instances(&env)
+    );
+}
+
+/// A bound swap reservation (provisional row at epoch 1 with `launch_id = Some(launch_a)`)
+/// arms a wait whose target session is the stable launch key `launch_a`.
+#[test]
+fn provisional_bound_swap_reservation_arms_under_launch_key() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let workspace = env.resolve_workspace(&env.project_root);
+    register_agent(
+        &env,
+        "provider-session",
+        "launch_a",
+        "planner",
+        LaunchParams::default(),
+    );
+    let store = env.store();
+    let source = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|row| row.agent_id == "provider-session")
+        .cloned()
+        .unwrap();
+    let reservation = store
+        .begin_agent_swap(
+            &source,
+            &rimz::store::writer::AgentLaunchRequest {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: "launch_b".into(),
+                name: rimz::store::writer::AgentLaunchName::Explicit("planner".into()),
+                login: rimz::store::writer::LaunchLogin::RoomDefault,
+                launch: LaunchParams {
+                    lane: source.lane.clone(),
+                    ..LaunchParams::default()
+                },
+                run_id: None,
+                prompt: None,
+            },
+            rimz::store::writer::AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: env.project_root.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap()
+        .single_identity()
+        .unwrap()
+        .clone();
+    store
+        .bind_agent_launch(
+            &reservation,
+            &workspace.session_name,
+            &env.project_root,
+            &PaneId::from_parts(MuxName::Tmux, "%9"),
+            None,
+        )
+        .unwrap();
+
+    // Confirm the caller resolves to the bound provisional epoch-1 reservation.
+    let snapshot = store.snapshot().unwrap();
+    let resolved = rimz::harness::ancestry::resolve_launch_caller(
+        &snapshot.agents,
+        &rimz::harness::ancestry::CallerIdentity {
+            kind: AgentKind::new_unchecked("claude"),
+            launch_id: Some("launch_a".into()),
+            pane_id: None,
+            name: None,
+            profile: None,
+            role: None,
+        },
+    )
+    .expect("resolve bound swap reservation");
+    assert_eq!(
+        (
+            resolved.agent_id.as_str(),
+            resolved.launch_id.as_deref(),
+            resolved.epoch
+        ),
+        ("launch_b", Some("launch_a"), 1),
+        "{resolved:#?}"
+    );
+
+    let output = crate::common::wait::agent_wait_for(&env, "claude", "launch_a", "planner")
+        .args(["watch", "--json", "ci=passed"])
+        .output()
+        .expect("arm watch from bound swap reservation");
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let name = receipt["name"].as_str().unwrap();
+    let instances = wait_instances(&env);
+    let target = instances
+        .0
+        .get(name)
+        .unwrap_or_else(|| panic!("missing armed watch {name}: {instances:#?}"))
+        .wait
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (target.kind.as_str(), target.session.as_str()),
+        ("claude", "launch_a"),
+        "bound swap reservation stores stable launch key: {target:?}"
+    );
+
+    let cancel = crate::common::wait::agent_wait_for(&env, "claude", "launch_a", "planner")
+        .args(["watch", "cancel", name])
+        .output()
+        .unwrap();
+    assert!(
+        cancel.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancel.stderr)
+    );
+}
+
 /// Liveness bound for every poll in this file. A watched wait delivers
 /// through three detached process starts, so a tighter bound measures the
 /// scheduler under load; a poll returns the moment its condition holds.
