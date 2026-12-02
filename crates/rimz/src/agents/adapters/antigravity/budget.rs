@@ -296,11 +296,10 @@ fn mcp_tools_tokens(roots: &Roots<'_>, plugins: &[EnabledPlugin]) -> usize {
                 .and_then(Value::as_str)
                 .unwrap_or("");
             // `agy` drops `_meta["antigravity/alwaysLoad"]` when writing `<tool>.json` to its
-            // disk cache, so RimZ tools that built-in roles mark `:always` are counted eager
-            // unless `mcp_config.json` explicitly sets `tools.<tool>.eager`.
-            let eager = cfg.tool_eager.get(tool_name).copied().unwrap_or_else(|| {
-                server_key == super::MCP_SERVER_NAME && rimz_role_eager_tool(tool_name)
-            });
+            // disk cache, and profile `:always` marks apply per launch rather than on disk, so
+            // static estimation counts a tool eager only when `mcp_config.json` sets
+            // `tools.<tool>.eager: true`.
+            let eager = cfg.tool_eager.get(tool_name).copied().unwrap_or(false);
             let params_len = if eager {
                 tool.get("parameters")
                     .or_else(|| tool.get("inputSchema"))
@@ -360,21 +359,6 @@ fn collect_mcp_config(
             }
         }
     }
-}
-
-fn rimz_role_eager_tool(name: &str) -> bool {
-    matches!(
-        name,
-        "lsp"
-            | "shell"
-            | "watch"
-            | "subagent"
-            | "message"
-            | "ask"
-            | "blackboard_flip"
-            | "blackboard_record"
-            | "submit"
-    )
 }
 
 fn sorted_entries(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -566,8 +550,23 @@ mod tests {
         )
         .unwrap();
 
-        // Cached MCP schemas: `lsp` is eager by role default, `guide` is lazy.
+        // Cached MCP schemas: tools stay lazy unless `mcp_config.json` sets
+        // `tools.<tool>.eager: true`.
+        std::fs::write(
+            config.join("mcp_config.json"),
+            json!({
+                "mcpServers": {
+                    "custom": {
+                        "command": "custom-mcp",
+                        "tools": {"search": {"eager": true}},
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
         std::fs::create_dir_all(app_data.join("mcp/rimz_tools")).unwrap();
+        std::fs::create_dir_all(app_data.join("mcp/custom")).unwrap();
         let params = json!({"type": "object", "properties": {"verb": {"type": "string"}}});
         std::fs::write(
             app_data.join("mcp/rimz_tools/lsp.json"),
@@ -589,6 +588,16 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        std::fs::write(
+            app_data.join("mcp/custom/search.json"),
+            json!({
+                "name": "search",
+                "description": "Search docs",
+                "parameters": params,
+            })
+            .to_string(),
+        )
+        .unwrap();
 
         let budget = estimate(&Roots {
             config: &config,
@@ -606,10 +615,11 @@ mod tests {
             + estimate_tokens(
                 "rimz-legacy-222222222222".len() + "Legacy".len() + legacy_agent.as_os_str().len(),
             )
+            + estimate_tokens("lsp\nQuery LSP\n".len())
+            + estimate_tokens("guide\nRead guide\n".len())
             + estimate_tokens(
-                "lsp\nQuery LSP\n".len() + serde_json::to_string(&params).unwrap().len(),
-            )
-            + estimate_tokens("guide\nRead guide\n".len());
+                "search\nSearch docs\n".len() + serde_json::to_string(&params).unwrap().len(),
+            );
         assert_eq!(budget.estimated_tokens, expected);
     }
 }
