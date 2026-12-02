@@ -277,7 +277,7 @@ impl ZellijBackend {
                 workspace_id,
                 min_topology_produced_at_ms,
                 timeout,
-            ).map(|cache| (cache, false)),
+            ),
             PaneReadConsistency::PreferAuthoritative => self
                 .authoritative_pane_listing(
                     &session,
@@ -294,7 +294,7 @@ impl ZellijBackend {
                         workspace_id,
                         min_topology_produced_at_ms,
                         timeout,
-                    ).map(|cache| (cache, false))
+                    )
                 }),
             PaneReadConsistency::RequireAuthoritative => self.authoritative_pane_listing(
                 &session,
@@ -312,7 +312,7 @@ impl ZellijBackend {
         workspace_id: Option<&WorkspaceId>,
         min_topology_produced_at_ms: Option<u64>,
         timeout: Duration,
-    ) -> Result<PaneTopologyCache> {
+    ) -> Result<(PaneTopologyCache, bool)> {
         let known = self.resolve_topology_workspace(&session, workspace_id)?;
         let runtime_storage;
         let runtime = match runtime_paths {
@@ -329,18 +329,42 @@ impl ZellijBackend {
             if detached_writer_dump_due(runtime, &cache) {
                 self.request_topology_dump(&known);
             }
-            return Ok(cache);
+            return Ok((cache, false));
         }
         if self.session_state(&session) != SessionLiveness::Live {
             return Err(MuxErr::SessionNotFound { session });
         }
+        let client_scoped_plugins = self.unloads_plugins_without_clients();
+        // Zellij 0.46+ runs no plugin while no client is attached, so a dump
+        // can never answer there: read the panes from Zellij itself.
+        let clientless_listing = || {
+            (client_scoped_plugins && self.session_has_no_attached_clients(&session, timeout)).then(
+                || {
+                    self.authoritative_pane_listing(
+                        &session,
+                        Some(runtime),
+                        Some(&known.workspace_id),
+                        timeout,
+                    )
+                    .map(|cache| (cache, true))
+                },
+            )
+        };
+        if let Some(listing) = clientless_listing() {
+            return listing;
+        }
         let floor_ms = min_topology_produced_at_ms.unwrap_or(now_ms);
         self.request_topology_dump(&known);
-        Self::wait_for_fresh_topology(runtime, &session, floor_ms, timeout).ok_or_else(|| {
-            super::output_error(format!(
-                "Zellij topology unavailable for session `{session}`; run `rimz doctor`"
-            ))
-        })
+        if let Some(cache) = Self::wait_for_fresh_topology(runtime, &session, floor_ms, timeout) {
+            return Ok((cache, false));
+        }
+        // The last client may have detached during the wait.
+        if let Some(listing) = clientless_listing() {
+            return listing;
+        }
+        Err(super::output_error(format!(
+            "Zellij topology unavailable for session `{session}`; run `rimz doctor`"
+        )))
     }
 
     pub(crate) fn wait_for_fresh_topology(

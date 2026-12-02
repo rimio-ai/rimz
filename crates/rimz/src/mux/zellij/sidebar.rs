@@ -204,7 +204,7 @@ impl ZellijBackend {
         if created {
             record_birth_owners()?;
         }
-        self.ensure_birth_presence_plugin(&presence)?;
+        self.ensure_birth_presence_plugin(&presence, created && plugins.is_some())?;
         if self.wait_for_sidebar_layout(&opts.session_name) {
             if created
                 && tab_order == BirthTabOrder::FocusedFirst
@@ -228,7 +228,7 @@ impl ZellijBackend {
             if created {
                 record_birth_owners()?;
             }
-            self.ensure_birth_presence_plugin(&presence)?;
+            self.ensure_birth_presence_plugin(&presence, created && plugins.is_some())?;
             if self.wait_for_sidebar_layout(&opts.session_name) {
                 if created
                     && tab_order == BirthTabOrder::FocusedFirst
@@ -275,7 +275,19 @@ impl ZellijBackend {
         Ok(presence)
     }
 
-    fn ensure_birth_presence_plugin(&self, presence: &PresencePluginOptions) -> Result<()> {
+    fn ensure_birth_presence_plugin(
+        &self,
+        presence: &PresencePluginOptions,
+        layout_loaded_presence: bool,
+    ) -> Result<()> {
+        if layout_loaded_presence && self.unloads_plugins_without_clients() {
+            // Zellij 0.46+ parks background `load_plugins` entries until the
+            // first client attaches. Piping `--plugin` before attach cannot
+            // deduplicate against unloaded metadata and spawns a second copy.
+            self.seed_presence_permissions(presence);
+            self.record_presence_desired(presence);
+            return Ok(());
+        }
         let floor_ms = unix_now_ms();
         self.ensure_presence_plugin_for(presence)?;
         self.retire_proven_presence_plugin_for(
