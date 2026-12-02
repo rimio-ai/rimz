@@ -373,6 +373,7 @@ fn home_series_declarations_match_adapter_ruling() {
         ("claude", Some("Claude")),
         ("codex", Some("GPT")),
         ("antigravity", Some("Gemini")),
+        ("deepseek", Some("DeepSeek")),
         ("grok", Some("Grok")),
         ("kimi", Some("Kimi")),
         ("minimax", Some("MiniMax")),
@@ -396,13 +397,14 @@ fn home_series_declarations_match_adapter_ruling() {
 
     // Line names lead the model name; only the adapters whose ids carry one
     // declare them.
-    let lines: [(&str, &[&str]); 17] = [
+    let lines: [(&str, &[&str]); 18] = [
         (
             "claude",
             &["Opus", "Sonnet", "Haiku", "Fable", "Mythos", "Instant"],
         ),
         ("codex", &["Sol", "Terra", "Luna", "Astra"]),
         ("antigravity", &["Neon", "Hydrogen", "Argon", "Carbon"]),
+        ("deepseek", &[]),
         ("grok", &[]),
         ("kimi", &[]),
         ("minimax", &[]),
@@ -438,7 +440,7 @@ fn home_series_declarations_match_adapter_ruling() {
         ("Kimi", Some("kimi")),
         ("MiniMax", Some("minimax")),
         ("Qwen", Some("qwen")),
-        ("DeepSeek", None),
+        ("DeepSeek", Some("deepseek")),
         ("Mystery", None),
     ];
     let actual_owners: Vec<_> = owners

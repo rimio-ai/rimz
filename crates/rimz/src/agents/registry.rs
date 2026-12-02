@@ -11,6 +11,7 @@ use super::adapters::antigravity::AntigravityAdapter;
 use super::adapters::claude::ClaudeAdapter;
 use super::adapters::codex::CodexAdapter;
 use super::adapters::copilot::CopilotAdapter;
+use super::adapters::deepseek::DeepSeekAdapter;
 use super::adapters::droid::DroidAdapter;
 use super::adapters::grok::GrokAdapter;
 use super::adapters::hermes::HermesAdapter;
@@ -47,6 +48,7 @@ static QODER: AgentDefinition = AgentDefinition::new(&QoderAdapter);
 static OMP: AgentDefinition = AgentDefinition::new(&OmpAdapter);
 static MUSE: AgentDefinition = AgentDefinition::new(&MuseAdapter);
 static MINIMAX: AgentDefinition = AgentDefinition::new(&MiniMaxAdapter);
+static DEEPSEEK: AgentDefinition = AgentDefinition::new(&DeepSeekAdapter);
 
 /// Every built-in definition, in stable display order.
 pub(super) static BUILTINS: &[&AgentDefinition] = &[
@@ -67,6 +69,7 @@ pub(super) static BUILTINS: &[&AgentDefinition] = &[
     &OMP,
     &MUSE,
     &MINIMAX,
+    &DEEPSEEK,
 ];
 
 /// Every built-in and valid machine-tier plugin definition, in display order.

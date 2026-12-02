@@ -940,6 +940,15 @@ fn card_dims_series_word_in_brand_colour_and_drops_child_words_right_to_left_whe
         Some("run deepseek"),
     );
     pi_deepseek.model = Some("deepseek-v4-pro".to_owned());
+    let mut pi_mistral = agent(
+        "pi-3",
+        "pi",
+        AgentStatus::Running,
+        Some("/repo/main"),
+        Some("main"),
+        Some("run mistral"),
+    );
+    pi_mistral.model = Some("mistral-large-3".to_owned());
     let mut agy = agent(
         "agy-1",
         "antigravity",
@@ -949,7 +958,7 @@ fn card_dims_series_word_in_brand_colour_and_drops_child_words_right_to_left_whe
         Some("run home gemini"),
     );
     agy.model = Some("gemini-4-neon".to_owned());
-    let mut snapshot = snapshot_with(vec![pi, pi_deepseek, agy]);
+    let mut snapshot = snapshot_with(vec![pi, pi_deepseek, pi_mistral, agy]);
     snapshot
         .rows_mut()
         .next()
@@ -973,9 +982,10 @@ fn card_dims_series_word_in_brand_colour_and_drops_child_words_right_to_left_whe
         "the home provider hides its series where a line name leads:\n{wide}"
     );
 
-    // Span styling on the wide card: `Gemini` wears Antigravity's brand
-    // colour dimmed under Pi (Antigravity's own card hides it); `DeepSeek` has no
-    // declaring adapter so it wears plain dim (`theme.muted()`).
+    // Span styling on the wide card: under Pi, `Gemini` wears Antigravity's
+    // brand colour dimmed (Antigravity's own card hides it) and `DeepSeek` wears
+    // DeepSeek's; `Mistral` has no declaring adapter so it wears plain dim
+    // (`theme.muted()`).
     let lines = group_lines_at_width(&snapshot, &theme, 99, 64);
     let spans: Vec<_> = lines.iter().flat_map(|line| line.spans.iter()).collect();
     let gemini: Vec<_> = spans
@@ -983,25 +993,31 @@ fn card_dims_series_word_in_brand_colour_and_drops_child_words_right_to_left_whe
         .filter(|span| span.content.as_ref() == "Gemini")
         .collect();
     assert_eq!(gemini.len(), 1, "one `Gemini` series span on the Pi card");
-    for span in gemini {
+    let deepseek = spans
+        .iter()
+        .find(|span| span.content.as_ref() == "DeepSeek")
+        .expect("wide card renders the `DeepSeek` series span");
+    for (span, owner) in [(gemini[0], "antigravity"), (deepseek, "deepseek")] {
         assert_eq!(
             span.style.fg,
-            Some(theme.provider_brand_tone("antigravity")),
-            "Gemini series word uses Antigravity brand colour"
+            Some(theme.provider_brand_tone(owner)),
+            "{} series word uses {owner}'s brand colour",
+            span.content
         );
         assert!(
             span.style
                 .add_modifier
                 .contains(ratatui::style::Modifier::DIM),
-            "Gemini series word is dimmed"
+            "{} series word is dimmed",
+            span.content
         );
     }
-    let deepseek = spans
+    let mistral = spans
         .iter()
-        .find(|span| span.content.as_ref() == "DeepSeek")
-        .expect("wide card renders the `DeepSeek` series span");
+        .find(|span| span.content.as_ref() == "Mistral")
+        .expect("wide card renders the `Mistral` series span");
     assert_eq!(
-        deepseek.style,
+        mistral.style,
         theme.muted(),
         "undeclared series uses plain dim"
     );

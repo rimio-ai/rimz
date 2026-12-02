@@ -359,6 +359,7 @@ fn builtin_compact_command_instruction_and_steer_checked_facts_are_pinned() {
         ("omp", Some((CompactInstruction::Trailing, false))),
         ("muse", Some((CompactInstruction::Unsupported, false))),
         ("minimax", Some((CompactInstruction::Trailing, false))),
+        ("deepseek", None),
     ];
     assert_eq!(actual, expected);
     // NextPrompt keeps compaction guidance unsupported: compact_command renders bare.
@@ -450,6 +451,7 @@ fn builtin_config_homes_resolve_only_the_explicit_launch_env() {
         ("omp", ".omp/agent"),
         ("muse", ".config/muse"),
         ("minimax", ".minimax"),
+        ("deepseek", ".dsh"),
     ];
     assert_eq!(defaults.len(), BUILTINS.len());
     for adapter in BUILTINS {
@@ -579,6 +581,7 @@ fn builtin_skills_homes_follow_config_homes() {
             Native,
         ),
         ("minimax", None, ManualSkill::Unsupported, Native),
+        ("deepseek", None, ManualSkill::Unsupported, Unread),
     ];
     assert_eq!(table.len(), BUILTINS.len());
     for adapter in BUILTINS {
@@ -650,6 +653,7 @@ fn builtin_config_homes_honor_provider_overrides() {
         ("grok", "GROK_HOME", "/selected", "/selected"),
         ("hermes", "HERMES_HOME", "/selected", "/selected"),
         ("minimax", "MINIMAX_DATA_DIR", "/selected", "/selected"),
+        ("deepseek", "DSH_HOME", "/selected", "/selected"),
         (
             "antigravity",
             "RIMZ_ANTIGRAVITY_HOME",
@@ -1057,6 +1061,13 @@ system-prompt-file-flag = "--system-prompt-file"
     minimax.empty-Effort=Ok([])
     minimax.empty-AutoCompact=Ok([])
     minimax.all=Err(UnsupportedField { agent: "minimax", field: "effort" })
+    deepseek.Model=Err(UnsupportedField { agent: "deepseek", field: "model" })
+    deepseek.Effort=Err(UnsupportedField { agent: "deepseek", field: "effort" })
+    deepseek.AutoCompact=Err(UnsupportedField { agent: "deepseek", field: "auto-compact" })
+    deepseek.empty-Model=Ok([])
+    deepseek.empty-Effort=Ok([])
+    deepseek.empty-AutoCompact=Ok([])
+    deepseek.all=Err(UnsupportedField { agent: "deepseek", field: "model" })
     fixturebot.Model=Ok(["--model", "model-x"])
     fixturebot.Effort=Ok(["--effort", "high"])
     fixturebot.AutoCompact=Err(UnsupportedField { agent: "fixturebot", field: "auto-compact" })
@@ -1216,6 +1227,7 @@ fn fast_switch_characterization() {
     omp: on=agent `omp` has no fast-mode launch switch; launch without --fast off=Ok([])
     muse: on=agent `muse` has no fast-mode launch switch; launch without --fast off=Ok([])
     minimax: on=agent `minimax` has no fast-mode launch switch; launch without --fast off=Ok([])
+    deepseek: on=agent `deepseek` has no fast-mode launch switch; launch without --fast off=Ok([])
     fixturebot: on=agent `fixturebot` has no fast-mode launch switch; launch without --fast off=Ok([])
     "#);
 }
@@ -1248,6 +1260,7 @@ fn code_mode_switch_characterization() {
     omp: Unsupported
     muse: Unsupported
     minimax: Unsupported
+    deepseek: Unsupported
     fixturebot: Unsupported
     "#);
 }
@@ -1280,6 +1293,18 @@ fn turn_start_control_blocks_never_become_prompts() {
     for adapter in BUILTINS.iter().copied().chain(loaded.definitions) {
         let kind = adapter.spec().kind;
         let conformance = adapter.conformance();
+        if !matches!(
+            adapter.spec().lifecycle_hooks.turn_started,
+            HookCoverage::Native { .. }
+        ) {
+            assert!(
+                !conformance.classification.iter().any(|sample| {
+                    sample_produces_signal(adapter, sample, LifecycleSignalKind::TurnStarted)
+                }),
+                "{kind}: derived/absent turn_started must not emit a hook TurnStarted fixture"
+            );
+            continue;
+        }
         let sample = conformance
             .classification
             .iter()
@@ -1613,7 +1638,7 @@ fn wiring_inputs_cover_every_provider_file_used_for_admission() {
         let kind = adapter.spec().kind;
         let paths = adapter.wiring_input_paths(&login_env);
         match kind {
-            "claude" | "grok" | "kiro" => assert!(
+            "claude" | "deepseek" | "grok" | "kiro" => assert!(
                 paths.is_empty(),
                 "{kind} local discovery needs no provider wiring input"
             ),
@@ -2386,7 +2411,7 @@ fn native_event_classifies(
 #[test]
 fn permission_mode_table_matches_the_declared_arguments() {
     const DOC: &str = "docs/reference/agent-support.md";
-    const AGENTS: [(&str, &str); 17] = [
+    const AGENTS: [(&str, &str); 18] = [
         ("Claude Code", "claude"),
         ("Codex", "codex"),
         ("Pi", "pi"),
@@ -2404,6 +2429,7 @@ fn permission_mode_table_matches_the_declared_arguments() {
         ("OMP", "omp"),
         ("Muse", "muse"),
         ("MiniMax Code", "minimax"),
+        ("DeepSeek", "deepseek"),
     ];
     let text = include_str!("../../../../docs/reference/agent-support.md");
 
