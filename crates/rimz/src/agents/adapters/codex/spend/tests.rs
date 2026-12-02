@@ -621,8 +621,13 @@ fn append_live_total(path: &Path, index: usize, input: u64, cached: u64, output:
 }
 
 fn live_fold(path: &Path, prior: Option<&LocalSpendFold>, prices: &PriceBook) -> LocalSpendFold {
-    let (fold, read_error) =
-        resume_live_fold(path, prior, std::fs::metadata(path).unwrap().len(), prices);
+    let (fold, read_error) = resume_live_fold(
+        path,
+        prior,
+        std::fs::metadata(path).unwrap().len(),
+        prices,
+        None,
+    );
     assert!(!read_error, "unexpected read error for {}", path.display());
     fold
 }

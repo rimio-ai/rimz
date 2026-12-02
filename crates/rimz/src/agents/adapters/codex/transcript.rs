@@ -30,6 +30,8 @@ use crate::ids::AgentSessionId;
 
 /// Refresh Codex's local transcript-derived context for one session, skipping the
 /// tail read when the stat and fold are current and no permission needs proof.
+/// When the stat is unchanged and only an unpriced live fold needs repricing under
+/// a new price book, skips the tail scan and patches only `cost` and `spend_fold`.
 pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
     let mut path = ctx.current_transcript_path.map(PathBuf::from);
     let mut stat = path.as_deref().and_then(TranscriptStat::from_path);
@@ -51,25 +53,64 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
         !ctx.prior_permission_settle
             .is_some_and(|proof| proof.answers(since))
     });
-    let stat_current = same_transcript
+    let mut cached_pricing = None;
+    let stat_unchanged = same_transcript
         && ctx
             .prior_transcript_stat
             .is_some_and(|prior| *prior == stat)
         && !needs_token_counter_backfill;
-    if stat_current && !needs_permission_proof {
+    let needs_reprice =
+        if stat_unchanged && prior_spend_fold.is_some_and(LocalSpendFold::has_unpriced) {
+            let pricing = cached_pricing.get_or_insert_with(|| {
+                pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path)
+            });
+            prior_spend_fold.is_some_and(|fold| fold.needs_reprice(pricing.1.as_deref()))
+        } else {
+            false
+        };
+    if stat_unchanged && !needs_reprice && !needs_permission_proof {
         return None;
     }
 
-    let tail = read_transcript_tail_with_status(&path);
-    let permission_settle = ctx
-        .open_permission_since
-        .and_then(|since| permission_settle_from_tail(&tail.as_ref()?.text, since));
-    if stat_current && permission_settle.is_none() {
+    let (tail, permission_settle) = if stat_unchanged && !needs_permission_proof {
+        (None, None)
+    } else {
+        let tail = read_transcript_tail_with_status(&path);
+        let permission_settle = ctx
+            .open_permission_since
+            .and_then(|since| permission_settle_from_tail(&tail.as_ref()?.text, since));
+        (tail, permission_settle)
+    };
+    // On an unchanged rollout with no settle to publish, a reprice is the only work left: it
+    // patches the cost and the fold and leaves every tail-derived field as stored.
+    let reprice_only = stat_unchanged && permission_settle.is_none();
+    if reprice_only && !needs_reprice {
         return None;
     }
-    let prices = pricing::cached_book(ctx.shared_pricing_cache_path);
-    let (spend_fold, spend_read_error) =
-        resume_live_fold(&path, prior_spend_fold, stat.len, &prices);
+    let (prices, book_fingerprint) = cached_pricing
+        .unwrap_or_else(|| pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path));
+    let (spend_fold, spend_read_error) = resume_live_fold(
+        &path,
+        prior_spend_fold,
+        stat.len,
+        &prices,
+        book_fingerprint.as_deref(),
+    );
+    if reprice_only {
+        if spend_read_error {
+            return None;
+        }
+        return Some(LocalContextRefresh {
+            context: LocalContextPatch {
+                cost: live_cost_patch(&spend_fold),
+                ..LocalContextPatch::default()
+            },
+            transcript_path: Some(path.to_string_lossy().into_owned()),
+            transcript_stat: Some(stat),
+            spend_fold: FieldPatch::Set(spend_fold),
+            model_context_limits_key: None,
+        });
+    }
     let (usage, outcome, _) = tail
         .as_ref()
         .map(|tail| {
@@ -109,13 +150,9 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
             },
         )
     } else {
-        let cost = (spend_fold.total_usd > 0.0).then_some(AgentCost {
-            total_cost_usd: Some(spend_fold.total_usd),
-            ..AgentCost::default()
-        });
         (
             live_fast_mode(&spend_fold).map_or(FieldPatch::Keep, FieldPatch::Set),
-            cost.map_or(FieldPatch::Keep, FieldPatch::Set),
+            live_cost_patch(&spend_fold),
             FieldPatch::Set(spend_fold),
         )
     };
@@ -136,6 +173,18 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
         spend_fold,
         model_context_limits_key: None,
     })
+}
+
+/// The card's cost from the live fold. A fold that totals nothing keeps the stored figure.
+fn live_cost_patch(fold: &LocalSpendFold) -> FieldPatch<AgentCost> {
+    if fold.total_usd > 0.0 {
+        FieldPatch::Set(AgentCost {
+            total_cost_usd: Some(fold.total_usd),
+            ..AgentCost::default()
+        })
+    } else {
+        FieldPatch::Keep
+    }
 }
 
 fn permission_settle_from_tail(text: &str, since: Timestamp) -> Option<PermissionSettle> {

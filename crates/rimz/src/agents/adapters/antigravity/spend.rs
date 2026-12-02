@@ -50,37 +50,50 @@ pub(super) fn sources(provider_home: &Path) -> Vec<SpendingSource> {
 /// token counters, folded from the bytes written since the last refresh. The patch sets
 /// cost and `spend_fold` while leaving model, current-window tokens, and settle to the
 /// statusline; `AgentContextRecord::apply_local_refresh` derives `session_usage` from the
-/// stored fold. A transcript with no new bytes costs one stat, while `ctx` names this path
-/// as the prior one.
+/// stored fold. A transcript with no new bytes and no unpriced rows costs one stat and
+/// loads no price book, while `ctx` names this path as the prior one; a fold holding
+/// unpriced rows replays from byte zero once the price book fingerprint changes.
 pub(super) fn refresh(
     path: &Path,
     ctx: &LocalContextRefreshCtx<'_>,
 ) -> Option<LocalContextRefresh> {
-    let mut stat = TranscriptStat::from_path(path)?;
+    let stat = TranscriptStat::from_path(path)?;
     let same_path = ctx.prior_transcript_path.map(Path::new) == Some(path);
-    if same_path {
-        stat = ctx.changed_transcript(stat)?;
-    }
     let prior_fold = same_path.then_some(ctx.prior_spend_fold).flatten();
-    let mut fold = LocalSpendFold::resume(prior_fold, stat.len);
-    let from = fold.cursor.offset;
-    let resumed = prior_fold.is_some_and(|prior| prior.cursor.offset == from);
-    if resumed && from == stat.len {
+    let stat_unchanged = same_path && ctx.changed_transcript(stat).is_none();
+    if stat_unchanged && !prior_fold.is_some_and(LocalSpendFold::has_unpriced) {
         return None;
     }
-    let parsed = parse(
-        path,
-        Some(&fold.cursor),
-        &pricing::cached_book(ctx.shared_pricing_cache_path),
-    );
-    if resumed && parsed.cursor.offset == from {
+    let mut fold = LocalSpendFold::resume(prior_fold, stat.len);
+    let mut from = fold.cursor.offset;
+    let mut resumed = prior_fold.is_some_and(|prior| prior.cursor.offset == from);
+    if resumed && from == stat.len && !fold.has_unpriced() {
+        return None;
+    }
+    let (prices, book_fingerprint) =
+        pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path);
+    if fold.needs_reprice(book_fingerprint.as_deref()) {
+        fold = LocalSpendFold::default();
+        from = 0;
+        resumed = false;
+    } else if resumed && (stat_unchanged || from == stat.len) {
+        return None;
+    }
+    let parsed = parse(path, Some(&fold.cursor), &prices);
+    if parsed.read_error.is_some() || (resumed && parsed.cursor.offset == from) {
         return None;
     }
     fold.absorb(&parsed.entries);
+    fold.record_pricing(
+        !parsed.unknown_models.is_empty(),
+        book_fingerprint.as_deref(),
+    );
     fold.cursor = parsed.cursor;
-    // A transcript cut shorter folds again from byte zero, and its totals can come out
-    // below the figures shown. Those tokens were spent, so the fresh fold carries the
-    // prior totals as its floor, and rows written after the cut add to them.
+    // Any non-resumed fold from byte zero (a transcript cut shorter or a reprice replay)
+    // carries the prior totals as its floor wherever the fresh totals are lower. Neither the
+    // card figure nor session token counters drop (a rate cut landing in the same rebuild, or
+    // totals carried from an earlier cut, can leave the healed total above a cold full read),
+    // and rows written afterward add to the floored totals once.
     if let Some(prior) = prior_fold.filter(|_| !resumed) {
         fold.total_usd = fold.total_usd.max(prior.total_usd);
         fold.input = fold.input.max(prior.input);

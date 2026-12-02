@@ -882,6 +882,9 @@ pub struct TranscriptStat {
 }
 
 /// Resumable per-request spend and raw token-split fold over a session's local transcript.
+///
+/// Antigravity and Codex publish `total_usd` as the card's cost, which enters live budgets;
+/// Claude's refresh reads only the token counters.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LocalSpendFold {
     pub cursor: spending::SpendCursor,
@@ -900,6 +903,14 @@ pub struct LocalSpendFold {
     last_requests: Vec<FoldedRequest>,
     #[serde(default, skip_serializing_if = "is_false")]
     dedup_window_ready: bool,
+    /// True while the fold contains at least one row whose named model was missing from the
+    /// price book that folded it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    unpriced: bool,
+    /// Build fingerprint of the price book that last folded an unpriced row; `None` stands for
+    /// the embedded-snapshot fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    book_fingerprint: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -975,6 +986,27 @@ impl LocalSpendFold {
 
     fn needs_dedup_replay(&self) -> bool {
         self.cursor.offset > 0 && !self.dedup_window_ready
+    }
+
+    /// Whether this fold holds at least one row priced at $0 because its named model was
+    /// missing from the price book.
+    fn has_unpriced(&self) -> bool {
+        self.unpriced
+    }
+
+    /// Whether this fold must replay from byte zero because it holds unpriced rows and the
+    /// active price book fingerprint changed (`None` is the embedded-snapshot fallback).
+    fn needs_reprice(&self, book_fingerprint: Option<&str>) -> bool {
+        self.unpriced && self.book_fingerprint.as_deref() != book_fingerprint
+    }
+
+    /// Record whether the latest parse left any named model unpriced under `book_fingerprint`.
+    /// Resumed folds stay marked until a full replay prices every row.
+    fn record_pricing(&mut self, has_unknown_models: bool, book_fingerprint: Option<&str>) {
+        if has_unknown_models {
+            self.unpriced = true;
+            self.book_fingerprint = book_fingerprint.map(str::to_owned);
+        }
     }
 
     fn add(&mut self, request: &FoldedRequest) {
@@ -1709,6 +1741,48 @@ mod tests {
         empty.absorb(&[]);
         empty.cursor.offset = 10;
         assert_eq!(LocalSpendFold::resume(Some(&empty), 10), empty);
+    }
+
+    #[test]
+    fn local_spend_fold_tracks_unpriced_reprice_trigger_and_wire_shape() {
+        let mut clean = LocalSpendFold::default();
+        clean.record_pricing(false, Some("build-1"));
+        assert!(!clean.has_unpriced());
+        assert!(!clean.needs_reprice(None));
+        assert!(!clean.needs_reprice(Some("build-1")));
+        assert!(!clean.needs_reprice(Some("build-2")));
+        let clean_json = serde_json::to_value(&clean).unwrap();
+        assert!(clean_json.get("unpriced").is_none());
+        assert!(clean_json.get("book_fingerprint").is_none());
+
+        // Embedded-snapshot fallback (`None`) compares as a value, so `None` -> `Some` triggers.
+        let mut fallback = LocalSpendFold::default();
+        fallback.record_pricing(true, None);
+        assert!(fallback.has_unpriced());
+        assert!(!fallback.needs_reprice(None));
+        assert!(fallback.needs_reprice(Some("build-1")));
+        let fallback_json = serde_json::to_value(&fallback).unwrap();
+        assert_eq!(fallback_json["unpriced"], serde_json::json!(true));
+        assert!(fallback_json.get("book_fingerprint").is_none());
+
+        // A resumed suffix with no new unknown models keeps the earlier unpriced marker.
+        let mut seeded = LocalSpendFold::default();
+        seeded.record_pricing(true, Some("build-1"));
+        seeded.record_pricing(false, Some("build-1"));
+        assert!(seeded.has_unpriced());
+        assert!(!seeded.needs_reprice(Some("build-1")));
+        assert!(seeded.needs_reprice(Some("build-2")));
+        assert!(seeded.needs_reprice(None));
+
+        let round_trip: LocalSpendFold =
+            serde_json::from_str(&serde_json::to_string(&seeded).unwrap()).unwrap();
+        assert_eq!(round_trip, seeded);
+
+        // Persisted folds from older binaries deserialize without the new keys.
+        let legacy: LocalSpendFold =
+            serde_json::from_str(r#"{"cursor":{"offset":42},"total_usd":1.25}"#).unwrap();
+        assert!(!legacy.has_unpriced());
+        assert!(!legacy.needs_reprice(Some("build-1")));
     }
 
     #[test]

@@ -2126,6 +2126,381 @@ fn refresh_transcript_context_prices_model_from_shared_cache() {
     );
 }
 
+const NOVA_PRICING: &str = r#"{"gpt-9.9-nova":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002,"cache_read_input_token_cost":0.0000005,"cache_creation_input_token_cost":0.0}}"#;
+const OTHER_PRICING: &str =
+    r#"{"other-model":{"input_cost_per_token":0.000001,"output_cost_per_token":0.000002}}"#;
+
+fn nova_token_line(second: u64, total_input: u64, total_cached: u64, total_output: u64) -> String {
+    json!({
+        "type": "event_msg",
+        "timestamp": format!("2026-01-01T10:00:{second:02}.000Z"),
+        "payload": {
+            "type": "token_count",
+            "info": {
+                "last_token_usage": {
+                    "input_tokens": 100,
+                    "cached_input_tokens": 40,
+                    "output_tokens": 10,
+                    "total_tokens": 110
+                },
+                "total_token_usage": {
+                    "input_tokens": total_input,
+                    "cached_input_tokens": total_cached,
+                    "output_tokens": total_output
+                },
+                "model_context_window": 1000
+            }
+        }
+    })
+    .to_string()
+}
+
+fn nova_row_cost() -> f64 {
+    60.0 * 0.000001 + 40.0 * 0.0000005 + 10.0 * 0.000002
+}
+
+#[test]
+fn refresh_transcript_context_reprices_unpriced_rows_on_growth() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-session.jsonl");
+    let prices = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(&prices, OTHER_PRICING);
+
+    let header = r#"{"type":"turn_context","payload":{"model":"gpt-9.9-nova"}}"#;
+    let first_row = nova_token_line(0, 100, 40, 10);
+    std::fs::write(&path, format!("{header}\n{first_row}\n")).unwrap();
+
+    let first = refresh_path(&path, None, None, &prices).expect("initial refresh");
+    assert_eq!(first.context.cost, FieldPatch::Keep);
+    let first_stat = first.transcript_stat.unwrap();
+    let first_fold = first.spend_fold.into_set().unwrap();
+
+    crate::agents::pricing::testkit::seed_cache_at(&prices, NOVA_PRICING);
+    let second_row = nova_token_line(1, 200, 80, 20);
+    std::fs::write(&path, format!("{header}\n{first_row}\n{second_row}\n")).unwrap();
+
+    let second =
+        refresh_path(&path, Some(&first_stat), Some(&first_fold), &prices).expect("grown refresh");
+    let got = second
+        .context
+        .cost
+        .as_set()
+        .and_then(|cost| cost.total_cost_usd);
+    let want = 2.0 * nova_row_cost();
+    assert!(
+        (got.unwrap_or(0.0) - want).abs() < 1e-12,
+        "got {got:?}, want {want}"
+    );
+    let healed_stat = second.transcript_stat.unwrap();
+    let healed_fold = second.spend_fold.into_set().unwrap();
+    assert!((healed_fold.total_usd - want).abs() < 1e-12);
+
+    crate::agents::pricing::testkit::reset_cached_book();
+    let loads = crate::agents::pricing::testkit::book_loads();
+    assert!(
+        refresh_path(&path, Some(&healed_stat), Some(&healed_fold), &prices).is_none(),
+        "healed fold returns to the stat-gated path"
+    );
+    assert_eq!(
+        crate::agents::pricing::testkit::book_loads(),
+        loads,
+        "healed fold loads no price book on an unchanged rollout"
+    );
+}
+
+#[test]
+fn refresh_transcript_context_heals_unchanged_unpriced_rollout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-session.jsonl");
+    let prices = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(&prices, OTHER_PRICING);
+
+    let header = r#"{"type":"turn_context","payload":{"model":"gpt-9.9-nova"}}"#;
+    let row = nova_token_line(0, 100, 40, 10);
+    std::fs::write(&path, format!("{header}\n{row}\n")).unwrap();
+
+    let first = refresh_path(&path, None, None, &prices).expect("initial refresh");
+    assert_eq!(first.context.cost, FieldPatch::Keep);
+    let stat = first.transcript_stat.unwrap();
+    let fold = first.spend_fold.into_set().unwrap();
+
+    // Table learns the model with no new rollout bytes.
+    crate::agents::pricing::testkit::seed_cache_at(&prices, NOVA_PRICING);
+    let healed = refresh_path(&path, Some(&stat), Some(&fold), &prices)
+        .expect("unchanged unpriced rollout heals on book change");
+    let got = healed
+        .context
+        .cost
+        .as_set()
+        .and_then(|cost| cost.total_cost_usd);
+    let want = nova_row_cost();
+    assert!(
+        (got.unwrap_or(0.0) - want).abs() < 1e-12,
+        "got {got:?}, want {want}"
+    );
+    let healed_fold = healed.spend_fold.into_set().unwrap();
+    crate::agents::pricing::testkit::reset_cached_book();
+    let loads = crate::agents::pricing::testkit::book_loads();
+    assert!(refresh_path(&path, Some(&stat), Some(&healed_fold), &prices).is_none());
+    assert_eq!(crate::agents::pricing::testkit::book_loads(), loads);
+
+    // Absent table (embedded-snapshot fallback, fingerprint None) -> first seeded table.
+    let fallback_prices = dir.path().join("fallback.v1.sqlite");
+    crate::agents::pricing::testkit::reset_cached_book();
+    let initial = refresh_path(&path, None, None, &fallback_prices).expect("initial fallback");
+    assert_eq!(initial.context.cost, FieldPatch::Keep);
+    let initial_stat = initial.transcript_stat.unwrap();
+    let initial_fold = initial.spend_fold.into_set().unwrap();
+    assert!(
+        refresh_path(
+            &path,
+            Some(&initial_stat),
+            Some(&initial_fold),
+            &fallback_prices
+        )
+        .is_none(),
+        "unchanged fallback snapshot writes nothing"
+    );
+    crate::agents::pricing::testkit::seed_cache_at(&fallback_prices, NOVA_PRICING);
+    let healed = refresh_path(
+        &path,
+        Some(&initial_stat),
+        Some(&initial_fold),
+        &fallback_prices,
+    )
+    .expect("first seeded table heals a snapshot-fallback unpriced fold");
+    let got = healed
+        .context
+        .cost
+        .as_set()
+        .and_then(|cost| cost.total_cost_usd);
+    assert!(
+        (got.unwrap_or(0.0) - want).abs() < 1e-12,
+        "got {got:?}, want {want}"
+    );
+}
+
+#[test]
+fn refresh_transcript_context_skips_unchanged_unpriced_rollout_under_unchanged_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-session.jsonl");
+    let prices = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(&prices, OTHER_PRICING);
+
+    let header = r#"{"type":"turn_context","payload":{"model":"gpt-9.9-nova"}}"#;
+    let row = nova_token_line(0, 100, 40, 10);
+    std::fs::write(&path, format!("{header}\n{row}\n{}", permission_exec())).unwrap();
+
+    let t1 = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let t2 = jiff::Timestamp::from_second(1_700_000_060).unwrap();
+    let t3 = jiff::Timestamp::from_second(1_700_000_120).unwrap();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "codex",
+        "sess-1",
+        AgentContext::new("codex", t1),
+    );
+    let tick_at = |record: &mut crate::agents::context::record::AgentContextRecord,
+                   at: jiff::Timestamp| {
+        let refresh = refresh_path(
+            &path,
+            record.transcript_stat.as_ref(),
+            record.spend_fold.as_ref(),
+            &prices,
+        );
+        if let Some(refresh) = &refresh {
+            record.apply_local_refresh(CodexAdapter.spec(), refresh.clone(), at);
+        }
+        refresh
+    };
+    let first = tick_at(&mut record, t1).expect("initial refresh");
+    assert_eq!(first.context.cost, FieldPatch::Keep);
+
+    for step in 1..=2 {
+        let at = jiff::Timestamp::from_second(t1.as_second() + step * 10).unwrap();
+        let refresh = tick_at(&mut record, at);
+        assert_eq!(
+            record.context.observed_at, t1,
+            "tick {step} under unchanged book must not advance observed_at"
+        );
+        assert!(refresh.is_none());
+    }
+
+    // A rebuilt table that still misses the model replays once to store the new
+    // fingerprint, then returns None on subsequent unchanged refreshes.
+    crate::agents::pricing::testkit::seed_cache_at(&prices, OTHER_PRICING);
+    let replayed = tick_at(&mut record, t2).expect("new book fingerprint replays once");
+    assert_eq!(replayed.context.cost, FieldPatch::Keep);
+    assert_eq!(record.context.observed_at, t2);
+
+    for step in 1..=2 {
+        let at = jiff::Timestamp::from_second(t2.as_second() + step * 10).unwrap();
+        let refresh = tick_at(&mut record, at);
+        assert_eq!(
+            record.context.observed_at, t2,
+            "tick {step} under rebuilt book without model must not advance observed_at"
+        );
+        assert!(refresh.is_none());
+    }
+
+    // Simultaneous unanswered open permission ask + unpriced fold:
+    // unchanged book with no settle still returns None; changed book heals the fold
+    // while keeping tail-derived fields and permission_settle untouched.
+    let since: jiff::Timestamp = PERMISSION_ASK.parse().unwrap();
+    let login_env = BTreeMap::new();
+    let with_permission_at = |record: &mut crate::agents::context::record::AgentContextRecord,
+                              at: jiff::Timestamp| {
+        let refresh = refresh_transcript_context(&crate::agents::LocalContextRefreshCtx {
+            login_env: &login_env,
+            agent_id: "sess-1",
+            model_hint: None,
+            prior_session_name: None,
+            current_transcript_path: None,
+            prior_transcript_path: record.transcript_path.as_deref(),
+            prior_transcript_stat: record.transcript_stat.as_ref(),
+            prior_model_context_limits_key: None,
+            prior_spend_fold: record.spend_fold.as_ref(),
+            open_permission_since: Some(since),
+            prior_permission_settle: record.context.permission_settle,
+            shared_pricing_cache_path: &prices,
+        });
+        if let Some(refresh) = &refresh {
+            record.apply_local_refresh(CodexAdapter.spec(), refresh.clone(), at);
+        }
+        refresh
+    };
+    let perm_tick = jiff::Timestamp::from_second(t2.as_second() + 30).unwrap();
+    let unchanged_perm = with_permission_at(&mut record, perm_tick);
+    assert_eq!(
+        record.context.observed_at, t2,
+        "unchanged book and unsettled permission must not advance observed_at"
+    );
+    assert!(unchanged_perm.is_none());
+
+    crate::agents::pricing::testkit::seed_cache_at(&prices, NOVA_PRICING);
+    let healed = with_permission_at(&mut record, t3)
+        .expect("changed book heals unpriced fold even while permission stays unsettled");
+    assert_eq!(record.context.observed_at, t3);
+    assert_eq!(healed.context.permission_settle, FieldPatch::Keep);
+    assert_eq!(healed.context.turn_error, FieldPatch::Keep);
+    assert_eq!(healed.context.settle, FieldPatch::Keep);
+    assert_eq!(healed.context.tokens, crate::agents::LocalTokenPatch::Keep);
+    let got = healed
+        .context
+        .cost
+        .as_set()
+        .and_then(|cost| cost.total_cost_usd);
+    assert!(
+        (got.unwrap_or(0.0) - nova_row_cost()).abs() < 1e-12,
+        "got {got:?}, want {}",
+        nova_row_cost()
+    );
+}
+
+#[test]
+fn refresh_transcript_context_book_only_reprice_keeps_tail_derived_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rollout-session.jsonl");
+    let prices = dir.path().join("pricing.v1.sqlite");
+    crate::agents::pricing::testkit::seed_cache_at(&prices, OTHER_PRICING);
+
+    let header = r#"{"type":"turn_context","payload":{"model":"gpt-9.9-nova","effort":"high"}}"#;
+    let row = nova_token_line(0, 100, 40, 10);
+    let dead_turn = json!({
+        "timestamp": "2026-07-03T12:55:00.000Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "task_complete",
+            "last_agent_message": null
+        }
+    });
+    std::fs::write(&path, format!("{header}\n{row}\n{dead_turn}\n")).unwrap();
+
+    let t1 = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let t2 = jiff::Timestamp::from_second(1_700_000_060).unwrap();
+    let first = refresh_path(&path, None, None, &prices).expect("initial refresh");
+    assert_eq!(first.context.cost, FieldPatch::Keep);
+    let initial_error = first
+        .context
+        .turn_error
+        .as_set()
+        .expect("messageless task_complete stamps unknown turn error");
+    assert_eq!(initial_error.class, TurnErrorClass::Unknown);
+    let stat = first.transcript_stat.unwrap();
+
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "codex",
+        "sess-1",
+        AgentContext::new("codex", t1),
+    );
+    record.apply_local_refresh(CodexAdapter.spec(), first, t1);
+
+    // Pane confirmation refines the turn death at the same timestamp.
+    let refined_at: jiff::Timestamp = "2026-07-03T12:55:00.000Z".parse().unwrap();
+    let mut refined = AgentTurnError::classified(
+        refined_at,
+        Some("rate limit reached".to_owned()),
+        Some(TurnErrorClass::PausedRateLimit),
+    );
+    refined.ended_turn = true;
+    record.context.turn_error = Some(refined.clone());
+    let marked_fold = record.spend_fold.clone().unwrap();
+
+    // Reseed with the model while the rollout stat is unchanged: only cost and
+    // spend_fold may be patched so pane-confirmed turn death is never reverted.
+    crate::agents::pricing::testkit::seed_cache_at(&prices, NOVA_PRICING);
+    let healed = refresh_path(
+        &path,
+        record.transcript_stat.as_ref(),
+        record.spend_fold.as_ref(),
+        &prices,
+    )
+    .expect("unchanged unpriced rollout heals on book change");
+    let got = healed
+        .context
+        .cost
+        .as_set()
+        .and_then(|cost| cost.total_cost_usd);
+    let want = nova_row_cost();
+    assert!(
+        (got.unwrap_or(0.0) - want).abs() < 1e-12,
+        "got {got:?}, want {want}"
+    );
+    assert_eq!(healed.context.turn_error, FieldPatch::Keep);
+    assert_eq!(healed.context.settle, FieldPatch::Keep);
+    assert_eq!(healed.context.model_id, FieldPatch::Keep);
+    assert_eq!(healed.context.effort, FieldPatch::Keep);
+    assert_eq!(healed.context.fast, FieldPatch::Keep);
+    assert_eq!(healed.context.tokens, crate::agents::LocalTokenPatch::Keep);
+    assert_eq!(healed.context.permission_settle, FieldPatch::Keep);
+    assert_eq!(healed.transcript_stat, Some(stat));
+
+    record.apply_local_refresh(CodexAdapter.spec(), healed, t2);
+    assert_eq!(record.context.turn_error.as_ref(), Some(&refined));
+    assert!(
+        (record
+            .context
+            .cost
+            .as_ref()
+            .and_then(|cost| cost.total_cost_usd)
+            .unwrap_or(0.0)
+            - want)
+            .abs()
+            < 1e-12
+    );
+
+    // On an unchanged stat, a spend read error on the book-only reprice path
+    // returns None instead of republishing on every tick. A directory stats
+    // cleanly via metadata() while reads fail deterministically with EISDIR.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let dir_stat = crate::agents::TranscriptStat::from_path(&path).unwrap();
+    assert_eq!(
+        refresh_path(&path, Some(&dir_stat), Some(&marked_fold), &prices),
+        None,
+        "spend read error on book-only reprice returns None"
+    );
+}
+
 #[test]
 fn refresh_transcript_context_publishes_plan_burn_matching_history() {
     let dir = tempfile::tempdir().unwrap();
