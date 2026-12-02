@@ -1417,6 +1417,11 @@ reason = "The catalog's `join` parse-error hint (`mcp::catalog::JOIN_PARSE_HINT`
 
 [[verdict]]
 kind = "item"
+key = "mcp::catalog::SERVER_CALL_TIMEOUT_SECS"
+reason = "Antigravity's `plugin_mcp_bytes`, Codex's `mcp_server_args`, Pi's `extension.ts` test pin, and `mcp_tools::join`'s ceiling assertion share one 600-second server call timeout."
+
+[[verdict]]
+kind = "item"
 key = "config::keys::KeysConfig"
 reason = "Machine-only raw key settings preserve malformed bindings for individual notices."
 
@@ -6590,7 +6595,8 @@ path = "crates/rimz/src/mcp"
 upward-dependencies = ["harness::block"]
 # The tool table, each tool's argument and answer types, the wording, and the server entry, which
 # `mcp_tools`, the CLI, and the conformance checks read (86).
-surface-budget = 86
+# `SERVER_CALL_TIMEOUT_SECS`, shared by adapters and `mcp_tools::join`'s compile-time bound (+1).
+surface-budget = 87
 
 [[module]]
 path = "crates/rimz/src/harness/workflow_script"

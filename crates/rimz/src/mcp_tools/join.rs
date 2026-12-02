@@ -23,8 +23,8 @@ use crate::store::run::RunStatus;
 use crate::store::snapshot::SidebarSnapshot;
 
 const TIMEOUT_DEFAULT: Duration = Duration::from_secs(4 * 60);
-/// Under a provider's own tool-call limit: Codex's 600 s, Pi's 600 s registration timeout,
-/// Claude's 600000 ms script limit.
+/// Under the 600 s server call timeout (`SERVER_CALL_TIMEOUT_SECS`) RimZ registers on
+/// Antigravity, Codex, and Pi.
 const TIMEOUT_MAX: Duration = Duration::from_secs(9 * 60);
 /// How a wait's outcome reaches the caller.
 const BY_MESSAGE: &str = "its outcome comes to you as a message; join does not wait for it";
@@ -49,6 +49,14 @@ const SHELL_POLL: Duration = Duration::from_millis(100);
 /// How long past its deadline a join waits for history when dropping its claim finds a fire
 /// took it: that fire writes the history just after it removes the row.
 const CLAIM_SETTLE: Duration = Duration::from_secs(10);
+
+const _: () = {
+    assert!(TIMEOUT_DEFAULT.as_secs() <= TIMEOUT_MAX.as_secs());
+    assert!(
+        TIMEOUT_MAX.as_secs() + CLAIM_SETTLE.as_secs()
+            < crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS as u64
+    );
+};
 
 /// What `join` answers: `done` with the result, `running` at the deadline, or `ended` for a
 /// thing with no record left to read.
@@ -1119,6 +1127,26 @@ mod tests {
         assert_eq!(
             Joined::stopped("subagent:x", None, false).hint.as_deref(),
             Some(NO_REPORT)
+        );
+    }
+
+    #[test]
+    fn join_timeout_schema_matches_bounds() {
+        assert_eq!(TIMEOUT_DEFAULT.as_secs() % 60, 0);
+        assert_eq!(TIMEOUT_MAX.as_secs() % 60, 0);
+        let expected = format!(
+            "default `{}m`, max `{}m`",
+            TIMEOUT_DEFAULT.as_secs() / 60,
+            TIMEOUT_MAX.as_secs() / 60,
+        );
+        let schema = serde_json::to_value(schemars::schema_for!(crate::mcp::catalog::JoinArgs))
+            .expect("JoinArgs schema serializes");
+        let description = schema["properties"]["timeout"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            description.contains(&expected),
+            "unexpected join timeout schema description (expected `{expected}`): {description}"
         );
     }
 }

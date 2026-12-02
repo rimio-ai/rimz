@@ -292,3 +292,26 @@ fn account_stamp_tracks_only_login_auth_and_session_roots() {
         "the login's session root changed",
     );
 }
+
+#[test]
+fn extension_mcp_server_timeout_matches_catalog_constant() {
+    assert_eq!(
+        EXTENSION_SOURCE.matches("registerMcpServer(").count(),
+        1,
+        "expected exactly one registerMcpServer call in extension.ts"
+    );
+    let (_, after_open) = EXTENSION_SOURCE
+        .split_once("pi.registerMcpServer(\"rimz\", {")
+        .expect("extension.ts registers the `rimz` MCP server");
+    let (block, _) = after_open
+        .split_once("});")
+        .expect("registerMcpServer call block ends with `});`");
+    let expected = format!(
+        "timeout: {},",
+        crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS
+    );
+    assert!(
+        block.lines().any(|line| line.trim() == expected),
+        "Pi extension's registerMcpServer block must carry `{expected}`, got:\n{block}"
+    );
+}

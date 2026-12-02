@@ -1539,7 +1539,10 @@ impl crate::agents::capabilities::LaunchCapability for CodexAdapter {
                     "env_vars",
                     server.env_names.iter().collect::<toml_edit::Array>().into(),
                 ),
-                ("tool_timeout_sec", 600.into()),
+                (
+                    "tool_timeout_sec",
+                    i64::from(crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS).into(),
+                ),
                 ("default_tools_approval_mode", mode.into()),
             ];
             let server_mode = listed

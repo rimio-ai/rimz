@@ -23,6 +23,10 @@ use crate::harness::block::{
 /// `mcp__rimz__<tool>`.
 pub const SERVER_NAME: &str = "rimz";
 
+/// Call timeout (seconds) adapters whose default MCP call limit is shorter set on RimZ's server
+/// registration so `join`'s longest wait answers before the provider cuts the call off.
+pub(crate) const SERVER_CALL_TIMEOUT_SECS: u32 = 600;
+
 macro_rules! with_join_wait_reminder {
     ($prefix:literal) => {
         concat!(

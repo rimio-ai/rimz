@@ -1321,7 +1321,9 @@ fn fresh_install_writes_the_plugin_and_settings_and_no_global_hooks() {
     assert_eq!(
         read_json(&home.mcp_config()),
         json!({"mcpServers": {"tools": {
-            "command": "rimz", "args": ["mcp", "serve", "--launch-env"]
+            "command": "rimz",
+            "args": ["mcp", "serve", "--launch-env"],
+            "timeoutSeconds": crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS,
         }}})
     );
     assert!(
@@ -1954,11 +1956,20 @@ fn outdated_files_name_each_drifted_file() {
 
 #[test]
 fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalled() {
-    let home = AgyHome::new();
-    let managed = home.integration();
-    managed.install(&env(), Default::default()).unwrap();
-    let canonical = std::fs::read(home.mcp_config()).unwrap();
-    for stale in [None, Some(r#"{"mcpServers": {}}"#)] {
+    let pre_timeout = serde_json::to_string_pretty(&json!({"mcpServers": {"tools": {
+        "command": "rimz",
+        "args": ["mcp", "serve", "--launch-env"],
+    }}}))
+    .unwrap();
+    for stale in [
+        None,
+        Some(r#"{"mcpServers": {}}"#),
+        Some(pre_timeout.as_str()),
+    ] {
+        let home = AgyHome::new();
+        let managed = home.integration();
+        managed.install(&env(), Default::default()).unwrap();
+        let canonical = std::fs::read(home.mcp_config()).unwrap();
         match stale {
             None => std::fs::remove_file(home.mcp_config()).unwrap(),
             Some(bytes) => std::fs::write(home.mcp_config(), bytes).unwrap(),
@@ -1975,11 +1986,20 @@ fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalle
             None => crate::agents::ShippedMcpState::Missing,
             Some(_) => crate::agents::ShippedMcpState::Drifted,
         };
-        assert_eq!(state, expected);
+        assert_eq!(state, expected, "{stale:?}");
         managed.install(&env(), Default::default()).unwrap();
         assert_eq!(std::fs::read(home.mcp_config()).unwrap(), canonical);
         assert!(managed.installed(&env()), "{stale:?}");
+        assert_eq!(
+            managed.shipped_mcp_server(&env()).unwrap().state,
+            crate::agents::ShippedMcpState::Current,
+            "{stale:?}"
+        );
     }
+
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
     let shipped = managed.shipped_mcp_server(&env()).unwrap();
     assert_eq!(
         (shipped.name, shipped.config, shipped.state),
@@ -1997,13 +2017,90 @@ fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalle
         managed.shipped_mcp_server(&env()).unwrap().state,
         crate::agents::ShippedMcpState::Disabled { fix, .. } if fix == "agy plugin enable rimz"
     ));
-    std::fs::remove_file(&home.config).unwrap();
+
     // An install stopped before its manifest leaves the hook and server files, which
-    // are RimZ's to finish.
+    // are RimZ's to finish — both for current and pre-timeout server entries.
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
     std::fs::remove_file(home.manifest()).unwrap();
+    std::fs::remove_file(&home.paths.settings).unwrap();
+    assert!(!managed.installed(&env()));
     assert!(managed.managed_artifacts_present(&env()));
+    assert_eq!(
+        managed.outdated_files(&env(), Default::default()),
+        [home.manifest()]
+    );
     managed.install(&env(), Default::default()).unwrap();
     assert!(managed.installed(&env()));
+
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+    let canonical = std::fs::read(home.mcp_config()).unwrap();
+    std::fs::remove_file(home.manifest()).unwrap();
+    std::fs::remove_file(&home.paths.settings).unwrap();
+    std::fs::write(home.mcp_config(), &pre_timeout).unwrap();
+    assert!(!managed.installed(&env()));
+    managed.preview(&env(), Default::default()).unwrap();
+    assert!(managed.managed_artifacts_present(&env()));
+    assert_eq!(
+        managed.outdated_files(&env(), Default::default()),
+        [home.mcp_config(), home.manifest()]
+    );
+    assert_eq!(
+        managed.shipped_mcp_server(&env()).unwrap().state,
+        crate::agents::ShippedMcpState::Drifted
+    );
+    managed.install(&env(), Default::default()).unwrap();
+    assert!(managed.installed(&env()));
+    assert_eq!(std::fs::read(home.mcp_config()).unwrap(), canonical);
+    assert_eq!(
+        managed.shipped_mcp_server(&env()).unwrap().state,
+        crate::agents::ShippedMcpState::Current
+    );
+
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+    std::fs::remove_file(home.manifest()).unwrap();
+    std::fs::remove_file(&home.paths.settings).unwrap();
+    std::fs::write(home.mcp_config(), &pre_timeout).unwrap();
+    managed.uninstall(&env()).unwrap();
+    assert!(!home.plugin.exists());
+    assert!(!managed.managed_artifacts_present(&env()));
+
+    // A manifest-less dir with RimZ's hooks plus a foreign mcp_config.json stays unowned.
+    let home = AgyHome::new();
+    let managed = home.integration();
+    managed.install(&env(), Default::default()).unwrap();
+    std::fs::remove_file(home.manifest()).unwrap();
+    std::fs::remove_file(&home.paths.settings).unwrap();
+    std::fs::write(home.mcp_config(), r#"{"mcpServers": {}}"#).unwrap();
+    assert!(!managed.managed_artifacts_present(&env()));
+    assert!(
+        managed
+            .outdated_files(&env(), Default::default())
+            .is_empty()
+    );
+    let preview_err = managed
+        .preview(&env(), Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        preview_err.contains("not a RimZ-owned agy plugin"),
+        "{preview_err}"
+    );
+    let install_err = managed
+        .install(&env(), Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(
+        install_err.contains("not a RimZ-owned agy plugin"),
+        "{install_err}"
+    );
+    managed.uninstall(&env()).unwrap();
+    assert!(home.plugin.exists());
 }
 
 #[test]
