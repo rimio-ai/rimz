@@ -197,7 +197,6 @@ impl Host for SystemHost {
             crate::harness::check_run::WatchDeadline::CapacityCheck(timeout),
             crate::harness::check_run::CheckEcho::Capture,
             &env,
-            |_, _| {},
             &mut None,
         )
         .map_err(|error| format!("failed to start: {error:#}"))

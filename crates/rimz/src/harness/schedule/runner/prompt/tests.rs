@@ -1,7 +1,9 @@
 use super::*;
 use crate::config::TaskTarget;
 use crate::disk::summary::FileSummary;
-use crate::harness::signal::{WatchOutcome, WatchVerdict};
+use crate::harness::signal::{
+    ShellProcess, ShellProcessState, ShellProcessStatus, ShellStatus, WatchOutcome, WatchVerdict,
+};
 use crate::store::event::SignalSource;
 use serde_json::Value;
 
@@ -60,6 +62,7 @@ fn assert_watch(verdict: WatchVerdict, label: &str) {
                         }
                     },
                     readings: std::collections::BTreeMap::new(),
+                    shell_status: None,
                 }),
                 ..signal("wait.test", serde_json::json!({}))
             };
@@ -146,54 +149,192 @@ fn watch_killed_by_signal_keeps_output_summary_path_and_note() {
 }
 
 #[test]
-fn watch_checkin_keeps_nonempty_summary_path_and_next_actions() {
-    for timeout in [None, Some("1s"), Some("12m")] {
-        let task = TaskEntry {
-            watch: Some(crate::config::WatchSpec::Command("cargo test".to_owned())),
-            timeout: timeout.map(str::to_owned),
-            ..task()
-        };
-        for output in ["", "last line\n"] {
-            let signal = Signal {
-                watch: Some(WatchOutcome {
-                    verdict: WatchVerdict::Running {
-                        elapsed_ms: 1_800_000,
+fn shell_status_renders_healthy_idle_stopped_and_degraded_wording() {
+    let healthy_task = TaskEntry {
+        watch: Some(crate::config::WatchSpec::Command(
+            "cargo xtask gate".to_owned(),
+        )),
+        label: Some("full gate before PR".to_owned()),
+        timeout: Some("20m".to_owned()),
+        ..task()
+    };
+    let summary = FileSummary {
+        bytes: 12_800,
+        lines: 410,
+        tokens: 3_200,
+    };
+    let healthy = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 4_800_000,
+            },
+            output: String::new(),
+            output_path: Some("/state/out/planner/shell-quiet-fern.output".into()),
+            summary,
+            readings: std::collections::BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: Some(60),
+                processes: Some(ShellProcessStatus {
+                    count: 7,
+                    state: ShellProcessState::Running {
+                        cpu_secs: 125,
+                        idle_for_secs: None,
                     },
-                    output: output.to_owned(),
-                    output_path: Some("/state/out/planner/wait-test.output".into()),
-                    summary: if output.is_empty() {
-                        FileSummary::default()
-                    } else {
-                        FileSummary {
-                            bytes: 10,
-                            lines: 1,
-                            tokens: 3,
-                        }
-                    },
-                    readings: std::collections::BTreeMap::new(),
+                    deepest: Some(ShellProcess {
+                        command: "cargo nextest run --profile gate".to_owned(),
+                        pid: 3_170_412,
+                    }),
                 }),
-                ..signal("wait.test", serde_json::json!({}))
-            };
-            let path = if output.is_empty() {
-                " · no output"
-            } else {
-                " · output: /state/out/planner/wait-test.output (<1k tokens, 1 line)"
-            };
-            assert_eq!(
-                compose_wait(
-                    "wait-test",
-                    &task,
-                    None,
-                    Evidence::Signal(&signal),
-                    "",
-                    now()
-                ),
-                format!(
-                    "waited on `cargo test`\nstill running after 30m · still watching{path} [wait-test]\n\nStop it: rimz shell cancel wait-test"
-                )
-            );
-        }
-    }
+            }),
+        }),
+        ..signal("shell.shell-quiet-fern", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "shell-quiet-fern",
+            &healthy_task,
+            Some(&meta("@coder#feat-x")),
+            Evidence::Signal(&healthy),
+            "",
+            now(),
+        ),
+        "waited on `cargo xtask gate` · full gate before PR\n\
+         still running after 1h 20m · output: /state/out/planner/shell-quiet-fern.output (~3.2k tokens, 410 lines) [shell-quiet-fern]\n\
+         processes: 7 running · CPU 2m 05s in the last 20m · output last grew 1m ago\n\
+         now running: `cargo nextest run --profile gate` (pid 3170412)\n\n\
+         RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.\n\
+         Stop it: rimz shell cancel shell-quiet-fern"
+    );
+
+    let idle = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 4_800_000,
+            },
+            output: String::new(),
+            output_path: Some("/state/out/planner/shell-quiet-fern.output".into()),
+            summary,
+            readings: std::collections::BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: Some(6_000),
+                processes: Some(ShellProcessStatus {
+                    count: 7,
+                    state: ShellProcessState::Running {
+                        cpu_secs: 0,
+                        idle_for_secs: Some(6_000),
+                    },
+                    deepest: Some(ShellProcess {
+                        command: "cargo nextest run --profile gate".to_owned(),
+                        pid: 3_170_412,
+                    }),
+                }),
+            }),
+        }),
+        ..signal("shell.shell-quiet-fern", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "shell-quiet-fern",
+            &healthy_task,
+            Some(&meta("@coder#feat-x")),
+            Evidence::Signal(&idle),
+            "",
+            now(),
+        ),
+        "waited on `cargo xtask gate` · full gate before PR\n\
+         still running after 1h 20m · output: /state/out/planner/shell-quiet-fern.output (~3.2k tokens, 410 lines) [shell-quiet-fern]\n\
+         processes: 7 running · no CPU and no new output in the last 1h 40m\n\
+         now running: `cargo nextest run --profile gate` (pid 3170412)\n\n\
+         RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.\n\
+         Stop it: rimz shell cancel shell-quiet-fern"
+    );
+
+    let stopped_task = TaskEntry {
+        watch: Some(crate::config::WatchSpec::Command(
+            "set -euo pipefail; rimz stats --refresh".to_owned(),
+        )),
+        label: Some("verify user-path CLI runs (no rebuild)".to_owned()),
+        timeout: Some("20m".to_owned()),
+        ..task()
+    };
+    let stopped = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 24_000_000,
+            },
+            output: String::new(),
+            output_path: Some("/state/out/planner/shell-clever-stone.output".into()),
+            summary: FileSummary {
+                bytes: 2_400,
+                lines: 52,
+                tokens: 600,
+            },
+            readings: std::collections::BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: Some(23_940),
+                processes: Some(ShellProcessStatus {
+                    count: 5,
+                    state: ShellProcessState::AllStopped {
+                        stopped_for_secs: 23_940,
+                    },
+                    deepest: Some(ShellProcess {
+                        command: "rimz stats --refresh".to_owned(),
+                        pid: 3_168_125,
+                    }),
+                }),
+            }),
+        }),
+        ..signal("shell.shell-clever-stone", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "shell-clever-stone",
+            &stopped_task,
+            Some(&meta("@coder#feat-x")),
+            Evidence::Signal(&stopped),
+            "",
+            now(),
+        ),
+        "waited on `set -euo pipefail; rimz stats --refresh` · verify user-path CLI runs (no rebuild)\n\
+         stopped after 6h 40m · output: /state/out/planner/shell-clever-stone.output (<1k tokens, 52 lines) [shell-clever-stone]\n\
+         processes: 5, all stopped by a signal for 6h 39m · no CPU and no new output since\n\
+         now running: `rimz stats --refresh` (pid 3168125)\n\n\
+         A stopped command does not resume on its own, so its outcome will not come unless it is continued or stopped. The next status comes in 20m. Do not start it again until you have stopped this one.\n\
+         Stop it: rimz shell cancel shell-clever-stone"
+    );
+
+    // Unreadable target or zero live command processes omits process lines while keeping output growth.
+    let degraded = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 1_200_000,
+            },
+            output: String::new(),
+            output_path: Some("/state/out/planner/shell-quiet-fern.output".into()),
+            summary,
+            readings: std::collections::BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: Some(120),
+                processes: None,
+            }),
+        }),
+        ..signal("shell.shell-quiet-fern", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "shell-quiet-fern",
+            &healthy_task,
+            Some(&meta("@coder#feat-x")),
+            Evidence::Signal(&degraded),
+            "",
+            now(),
+        ),
+        "waited on `cargo xtask gate` · full gate before PR\n\
+         still running after 20m · output: /state/out/planner/shell-quiet-fern.output (~3.2k tokens, 410 lines) [shell-quiet-fern]\n\
+         output last grew 2m ago\n\n\
+         RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.\n\
+         Stop it: rimz shell cancel shell-quiet-fern"
+    );
 }
 
 #[test]
@@ -212,6 +353,7 @@ fn a_watch_check_in_names_its_condition_and_how_to_stop_it() {
             output_path: None,
             summary: FileSummary::default(),
             readings: std::collections::BTreeMap::new(),
+            shell_status: None,
         }),
         ..signal("watch.watch-test", serde_json::json!({}))
     };
@@ -239,6 +381,7 @@ fn a_watch_check_in_names_its_condition_and_how_to_stop_it() {
                 ("ci".to_owned(), Some("none".to_owned())),
                 ("pr".to_owned(), None),
             ]),
+            shell_status: None,
         }),
         ..signal("watch.watch-test", serde_json::json!({}))
     };
@@ -274,6 +417,7 @@ fn a_watch_expiry_names_its_readings_and_legacy_signals_keep_the_old_text() {
                 ("ci".to_owned(), Some("none".to_owned())),
                 ("pr".to_owned(), None),
             ]),
+            shell_status: None,
         }),
         ..signal("watch.watch-test", serde_json::json!({}))
     };

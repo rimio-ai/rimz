@@ -13,7 +13,7 @@ mod shell;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use jiff::Timestamp;
@@ -26,7 +26,7 @@ use super::{
     backlog::{self, WaitingTrigger},
     backlog_store::{self, LockedBacklog},
     fire::deadline_expired_at,
-    fires,
+    fires, instances,
     launches::room_agents,
     run_control::{
         RunLockAttempt, RunLockGuard, RunLockInfo, acquire_run_lock_file, run_lock_path,
@@ -111,6 +111,8 @@ pub enum TaskFirePlan {
     Done(TaskFireFinished),
     /// The checkout's memory says a run was already started there; nothing is recorded.
     AlreadyLaunched,
+    /// A non-terminal shell status arrived after the shell exited or retired; nothing is recorded.
+    Superseded,
     /// A drained trigger went back to wait for the run still holding the scope.
     Waiting,
     Deliver(PreparedDelivery),
@@ -125,6 +127,10 @@ pub enum TaskFireEffect {
 /// The lateness a `fire-at` fire records: an on-time fire lands within one 60 s clock tick plus
 /// spawn time, so two minutes or more means no clock saw the instant.
 const LATE_FIRE_MS: u64 = 120_000;
+/// How long a terminal shell outcome waits for an in-flight status fire to release the run lock
+/// before falling back to overlap and next-tick `verdict.json` recovery.
+const TERMINAL_WATCH_LOCK_WAIT: Duration = Duration::from_secs(5);
+const TERMINAL_WATCH_LOCK_POLL: Duration = Duration::from_millis(25);
 
 /// What a fire overlaps: the task's live workflow run, or the alive launch of an earlier fire.
 enum Blocker {
@@ -931,6 +937,13 @@ impl<'a> Fire<'a> {
     /// The admission lease: it serializes fires of one task, while the live run is what a
     /// later fire overlaps. A fire held off by another admission waits under the policy.
     fn prepare_run_lock(&mut self) -> Result<Option<TaskFireFinished>> {
+        self.prepare_run_lock_within(TERMINAL_WATCH_LOCK_WAIT)
+    }
+
+    fn prepare_run_lock_within(
+        &mut self,
+        terminal_wait: Duration,
+    ) -> Result<Option<TaskFireFinished>> {
         if self.run_lock.is_some() {
             return Ok(None);
         }
@@ -998,7 +1011,18 @@ impl<'a> Fire<'a> {
                 RunLockAttempt::Held(info) => return Ok(Some(self.record_overlap(info))),
             }
         }
-        match acquire_run_lock_file(&path, Some(self.task.kind()))? {
+        let mut attempt = acquire_run_lock_file(&path, Some(self.task.kind()))?;
+        if matches!(attempt, RunLockAttempt::Held(_)) && self.is_terminal_watch_delivery() {
+            // A detached host status fire holds this lock briefly while dispatching; wait it out
+            // so the terminal outcome lands promptly and cancels any parked status. If a holder
+            // outlives this bound, the existing verdict.json recovery delivers on the next tick.
+            let deadline = Instant::now() + terminal_wait;
+            while matches!(attempt, RunLockAttempt::Held(_)) && Instant::now() < deadline {
+                std::thread::sleep(TERMINAL_WATCH_LOCK_POLL);
+                attempt = acquire_run_lock_file(&path, Some(self.task.kind()))?;
+            }
+        }
+        match attempt {
             RunLockAttempt::Acquired(guard) => {
                 self.run_lock = Some(guard);
                 Ok(None)
@@ -1094,6 +1118,44 @@ impl<'a> Fire<'a> {
         self.signal
             .as_ref()
             .and_then(|signal| signal.watch.as_ref())
+    }
+
+    fn is_terminal_watch_delivery(&self) -> bool {
+        self.watch_spec().is_some()
+            && self
+                .watch_outcome()
+                .is_some_and(|watch| watch.verdict.is_terminal())
+    }
+
+    fn is_shell_status_delivery(&self) -> bool {
+        self.mode == LoopRunMode::Scheduled
+            && self.watch_spec().is_some()
+            && self
+                .watch_outcome()
+                .is_some_and(|watch| !watch.verdict.is_terminal())
+    }
+
+    /// True once a shell's row has retired/re-armed or its terminal verdict is already recorded,
+    /// so a racing host-sent status must drop silently instead of arriving after the outcome.
+    fn shell_status_superseded(&self) -> Result<bool> {
+        if !self.is_shell_status_delivery() {
+            return Ok(false);
+        }
+        let paths = StatePaths::for_project_root(&self.entry.resolved_root())?;
+        if super::signal::read_wait_verdict(&paths, &self.name, &self.entry).is_some() {
+            return Ok(true);
+        }
+        if self.task.source() == catalog::TaskSource::Instance {
+            let current = instances::load_strict_from(&paths.root)?;
+            let still_same_arming = current.0.get(&self.name).is_some_and(|row| {
+                row.wait_meta.as_ref().map(|meta| meta.armed_at)
+                    == self.entry.wait_meta.as_ref().map(|meta| meta.armed_at)
+            });
+            if !still_same_arming {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `body` with the evidence of what fired this run.

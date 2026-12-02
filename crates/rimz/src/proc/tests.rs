@@ -775,3 +775,133 @@ fn running_exe_paths_includes_current_executable() {
         exes.len(),
     );
 }
+
+#[test]
+fn sample_subtree_counts_live_descendants_tracks_stopped_and_picks_deepest() {
+    let stats = std::collections::HashMap::from([
+        (
+            10,
+            StatMetrics {
+                state: 'S',
+                num_threads: 1,
+                cpu_ticks: 500,
+                child_cpu_ticks: 100,
+                rss_kb: 0,
+                start_ticks: 1000,
+            },
+        ),
+        (
+            20,
+            StatMetrics {
+                state: 'T',
+                num_threads: 1,
+                cpu_ticks: 15,
+                child_cpu_ticks: 5,
+                rss_kb: 0,
+                start_ticks: 1010,
+            },
+        ),
+        (
+            30,
+            StatMetrics {
+                state: 't',
+                num_threads: 1,
+                cpu_ticks: 30,
+                child_cpu_ticks: 0,
+                rss_kb: 0,
+                start_ticks: 1020,
+            },
+        ),
+        (
+            31,
+            StatMetrics {
+                state: 'T',
+                num_threads: 1,
+                cpu_ticks: 40,
+                child_cpu_ticks: 0,
+                rss_kb: 0,
+                start_ticks: 1025,
+            },
+        ),
+        (
+            40,
+            StatMetrics {
+                state: 'Z',
+                num_threads: 1,
+                cpu_ticks: 7,
+                child_cpu_ticks: 0,
+                rss_kb: 0,
+                start_ticks: 1030,
+            },
+        ),
+    ]);
+    let edges = std::collections::HashMap::from([
+        (10, vec![20]),
+        (20, vec![30, 31, 40]),
+        (30, vec![]),
+        (31, vec![]),
+        (40, vec![]),
+    ]);
+    let cmds = std::collections::HashMap::from([
+        (20, "sh -c build".to_owned()),
+        (30, "cargo test".to_owned()),
+        (31, "cargo nextest run".to_owned()),
+    ]);
+    let sample = sample_subtree_with(
+        10,
+        &|pid| stats.get(&pid).copied(),
+        &|pid| edges.get(&pid).cloned().unwrap_or_default(),
+        &|pid| cmds.get(&pid).cloned(),
+    )
+    .expect("root exists");
+    // Root's own cpu_ticks (500) is excluded; root's child_cpu_ticks (100) plus all descendants
+    // (including zombie 40's 7) are included.
+    assert_eq!(sample.cpu_ticks, 100 + 20 + 30 + 40 + 7);
+    // Zombie 40 is excluded from live count and stopped check; 20, 30, 31 are all stopped.
+    assert_eq!(sample.live_count, 3);
+    assert!(sample.all_stopped);
+    // Deepest tie-break: depth 2, newest start_ticks (1025 > 1020) picks pid 31.
+    assert_eq!(
+        sample.deepest,
+        Some(ProcessSnapshot {
+            pid: 31,
+            command: "cargo nextest run".to_owned(),
+        })
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn sample_subtrees_reads_a_spawned_child_tree() {
+    use std::os::unix::process::CommandExt as _;
+
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "sleep 30"])
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let child_pid = child.id();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut found = None;
+    while std::time::Instant::now() < deadline {
+        if let Some(map) = sample_subtrees(&[std::process::id()])
+            && let Some(sample) = map.get(&std::process::id())
+            && sample
+                .deepest
+                .as_ref()
+                .is_some_and(|deepest| deepest.command.contains("sleep"))
+        {
+            found = Some(sample.clone());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let _ = nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(i32::try_from(child_pid).unwrap()),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+    let _ = child.wait();
+    let sample = found.expect("sample_subtrees did not observe spawned sleep child");
+    assert!(sample.live_count >= 1, "{sample:?}");
+    assert!(!sample.all_stopped, "{sample:?}");
+}

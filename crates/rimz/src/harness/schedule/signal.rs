@@ -249,14 +249,12 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
     let Some(WatchSpec::Command(command)) = &task.entry().watch else {
         anyhow::bail!("wait {name} has no watch");
     };
-    let check_in = task_timeout(task.entry())?;
     let deadline = match task.entry().expires {
-        None => WatchDeadline::Watch(check_in),
-        Some(expires) => WatchDeadline::WatchKillAfter {
-            check_in,
-            timeout: std::time::Duration::try_from(expires.duration_since(jiff::Timestamp::now()))
+        None => WatchDeadline::Watch,
+        Some(expires) => WatchDeadline::WatchKillAfter(
+            std::time::Duration::try_from(expires.duration_since(jiff::Timestamp::now()))
                 .unwrap_or_default(),
-        },
+        ),
     };
     let output_path = wait_output_path(store.paths(), name, task.entry());
     if let Err(err) = clear_wait_verdict(&output_path) {
@@ -276,34 +274,12 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
         .open(&output_path)
         .with_context(|| format!("opening wait output {}", output_path.display()))?;
     let started = std::time::Instant::now();
-    let emit = |verdict, output| {
-        let signal = Signal {
-            name: format!("shell.{name}")
-                .parse()
-                .expect("generated shell signal name is valid"),
-            payload: Map::new(),
-            source: SignalSource::Watch,
-            watch: Some(WatchOutcome::measured(verdict, output, &output_path)),
-        };
-        if let Err(err) = store.append_signal(&workspace.session_name, (&signal).into()) {
-            tracing::warn!(task = name, error = %err, "appending wait signal");
-        }
-        if let Err(err) = fire_signal_with_wait(
-            store.runtime_paths(),
-            &workspace.project_root,
-            &signal,
-            true,
-        ) {
-            tracing::warn!(task = name, error = %err, "firing watched wait");
-        }
-    };
     let outcome = run_command(
         &task.entry().run_dir(),
         command,
         deadline,
         CheckEcho::Tee { file },
         &env,
-        |elapsed_ms, output| emit(WatchVerdict::Running { elapsed_ms }, output),
         &mut None,
     )?;
     // A stop ends the watcher along with its command, so its outcome goes unsent.
@@ -325,17 +301,26 @@ pub fn run_watcher(store: &Store, workspace: &ResolvedWorkspace, name: &str) -> 
     {
         tracing::warn!(task = name, error = %err, "recording wait verdict sidecar");
     }
-    emit(verdict, check.output);
+    let signal = Signal {
+        name: format!("shell.{name}")
+            .parse()
+            .expect("generated shell signal name is valid"),
+        payload: Map::new(),
+        source: SignalSource::Watch,
+        watch: Some(WatchOutcome::measured(verdict, check.output, &output_path)),
+    };
+    if let Err(err) = store.append_signal(&workspace.session_name, (&signal).into()) {
+        tracing::warn!(task = name, error = %err, "appending wait signal");
+    }
+    if let Err(err) = fire_signal_with_wait(
+        store.runtime_paths(),
+        &workspace.project_root,
+        &signal,
+        true,
+    ) {
+        tracing::warn!(task = name, error = %err, "firing watched wait");
+    }
     Ok(())
-}
-
-fn task_timeout(entry: &TaskEntry) -> anyhow::Result<Option<std::time::Duration>> {
-    entry
-        .timeout
-        .as_deref()
-        .map(crate::utils::time::parse_compact_duration)
-        .transpose()
-        .map_err(|err| anyhow::anyhow!("{err}"))
 }
 
 fn elapsed_millis(started: std::time::Instant) -> u64 {

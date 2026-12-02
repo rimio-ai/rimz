@@ -3,7 +3,10 @@
 use jiff::Timestamp;
 
 use crate::config::{TaskEntry, WaitMeta, WatchSpec};
-use crate::harness::signal::{Signal, elapsed_label, one_line, signal_details, signal_subject};
+use crate::harness::signal::{
+    ShellProcessState, ShellStatus, Signal, WatchOutcome, WatchVerdict, elapsed_label, one_line,
+    signal_details, signal_subject,
+};
 
 pub(super) enum Evidence<'a> {
     Scheduled,
@@ -20,14 +23,28 @@ pub(super) fn compose_wait(
     note: &str,
     now: Timestamp,
 ) -> String {
-    let checkin = match &evidence {
-        Evidence::Signal(signal) => signal
-            .watch
-            .as_ref()
-            .is_some_and(|watch| !watch.verdict.is_terminal()),
-        _ => false,
+    let watch_outcome = match &evidence {
+        Evidence::Signal(signal) => signal.watch.as_ref(),
+        _ => None,
     };
-    let continuation = if checkin { " · still watching" } else { "" };
+    let is_shell_status =
+        watch_outcome.is_some_and(|watch| matches!(watch.verdict, WatchVerdict::Running { .. }));
+    let shell_interval = is_shell_status
+        .then(|| {
+            task.timeout
+                .as_deref()
+                .and_then(|raw| crate::utils::time::parse_compact_duration(raw).ok())
+                .filter(|duration| !duration.is_zero())
+                .map(crate::harness::schedule::arm::duration_label)
+        })
+        .flatten();
+    let is_watch_checkin =
+        watch_outcome.is_some_and(|watch| matches!(watch.verdict, WatchVerdict::NotMet { .. }));
+    let continuation = if is_watch_checkin {
+        " · still watching"
+    } else {
+        ""
+    };
     let mut body = String::new();
     body.push_str(&wait_line(task, meta, &evidence));
     if meta.is_some()
@@ -40,6 +57,9 @@ pub(super) fn compose_wait(
         body.push_str(&verdict);
     } else {
         body.push_str(&format!(" [{name}]"));
+    }
+    if let Some(status) = watch_outcome.and_then(|watch| watch.shell_status.as_ref()) {
+        append_shell_status_lines(&mut body, status, shell_interval.as_deref());
     }
     if let Evidence::Signal(signal) = &evidence
         && signal.watch.is_none()
@@ -62,7 +82,27 @@ pub(super) fn compose_wait(
             body.push_str(&format!("\n{}: {reading}", one_line(key)));
         }
     }
-    if checkin {
+    if is_shell_status {
+        let verb = crate::harness::schedule::pending::WaitKind::of(task).verb();
+        if shell_is_all_stopped(watch_outcome) {
+            let next = shell_interval.as_deref().map_or_else(String::new, |label| {
+                format!(" The next status comes in {label}.")
+            });
+            body.push_str(&format!(
+                "\n\nA stopped command does not resume on its own, so its outcome will not come \
+                 unless it is continued or stopped.{next} Do not start it again until you have \
+                 stopped this one.\nStop it: {verb} cancel {name}"
+            ));
+        } else {
+            let next = shell_interval.as_deref().map_or_else(String::new, |label| {
+                format!(", and the next status in {label}")
+            });
+            body.push_str(&format!(
+                "\n\nRimZ has not stopped it. Its outcome comes as a message when it exits{next}. \
+                 Read the output file for progress. Do not start it again.\nStop it: {verb} cancel {name}"
+            ));
+        }
+    } else if is_watch_checkin {
         let verb = crate::harness::schedule::pending::WaitKind::of(task).verb();
         body.push_str(&format!("\n\nStop it: {verb} cancel {name}"));
     }
@@ -71,6 +111,61 @@ pub(super) fn compose_wait(
         body.push_str(note);
     }
     body
+}
+
+fn shell_is_all_stopped(watch: Option<&WatchOutcome>) -> bool {
+    watch
+        .and_then(|watch| watch.shell_status.as_ref())
+        .and_then(|status| status.processes.as_ref())
+        .is_some_and(|procs| matches!(procs.state, ShellProcessState::AllStopped { .. }))
+}
+
+fn append_shell_status_lines(body: &mut String, status: &ShellStatus, interval: Option<&str>) {
+    let elapsed_secs = |secs: u64| elapsed_label(secs.saturating_mul(1_000));
+    let Some(procs) = &status.processes else {
+        if let Some(ago) = status.output_grew_ago_secs {
+            body.push_str(&format!("\noutput last grew {} ago", elapsed_secs(ago)));
+        }
+        return;
+    };
+    match &procs.state {
+        ShellProcessState::Running {
+            cpu_secs,
+            idle_for_secs,
+        } => {
+            if let Some(idle_secs) = idle_for_secs {
+                body.push_str(&format!(
+                    "\nprocesses: {} running · no CPU and no new output in the last {}",
+                    procs.count,
+                    elapsed_secs(*idle_secs)
+                ));
+            } else {
+                let window =
+                    interval.map_or_else(String::new, |label| format!(" in the last {label}"));
+                let cpu = if *cpu_secs > 0 {
+                    format!("CPU {}{window}", crate::theme::fmt::cpu_duration(*cpu_secs))
+                } else {
+                    format!("no CPU{window}")
+                };
+                body.push_str(&format!("\nprocesses: {} running · {cpu}", procs.count));
+                if let Some(ago) = status.output_grew_ago_secs {
+                    body.push_str(&format!(" · output last grew {} ago", elapsed_secs(ago)));
+                }
+            }
+        }
+        ShellProcessState::AllStopped { stopped_for_secs } => {
+            body.push_str(&format!(
+                "\nprocesses: {}, all stopped by a signal for {} · no CPU and no new output since",
+                procs.count,
+                elapsed_secs(*stopped_for_secs)
+            ));
+        }
+    }
+    if let Some(deepest) = &procs.deepest {
+        let command = one_line(&deepest.command);
+        let preview = crate::theme::fmt::command_preview(&command);
+        body.push_str(&format!("\nnow running: `{preview}` (pid {})", deepest.pid));
+    }
 }
 
 /// The message a launching fire opens its agent with: the event that fired
@@ -145,6 +240,12 @@ fn verdict_line(
 ) -> Option<String> {
     let mut verdict = match evidence {
         Evidence::Signal(signal) => match &signal.watch {
+            Some(watch) if shell_is_all_stopped(Some(watch)) => {
+                format!(
+                    "stopped after {}",
+                    elapsed_label(watch.verdict.elapsed_ms())
+                )
+            }
             Some(watch) => watch.verdict.label(),
             None => fired_after(meta, now),
         },

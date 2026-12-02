@@ -44,6 +44,259 @@ pub(super) const RESIDENT_RETRY_SECS: i64 = 5 * 60;
 const FIRE_AT_RETRY_SECS: i64 = 5 * 60;
 const WORKFLOW_TICK_SECS: i64 = 60;
 const BACKLOG_TICK_SECS: i64 = 60;
+const SHELL_SAMPLE_SECS: i64 = 60;
+
+/// Per-arming host state for a live shell's repeating status messages.
+///
+/// `window_cpu_ticks` sums positive sample-to-sample rises in the subtree's
+/// CPU total (`last_cpu_ticks` to the current sample) within the current
+/// status window and resets when a status is recorded as sent; the first
+/// sample of a cache entry sets `last_cpu_ticks` without adding to the window
+/// so a rebuilt entry does not attribute pre-restart CPU to the window. A fall
+/// when a child exits counts as zero for that sample and rebases
+/// `last_cpu_ticks` downward so later rises still count. On macOS, `sysinfo`
+/// exposes no waited-child CPU counter (`child_cpu_ticks == 0`), so exited
+/// children are uncounted and reported CPU there is a lower bound.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ShellStatusCache {
+    armed_at: Timestamp,
+    last_sample_at: Option<Timestamp>,
+    last_sent_boundary: u64,
+    last_status_at: Option<Timestamp>,
+    last_cpu_ticks: Option<u64>,
+    window_cpu_ticks: u64,
+    last_active_at: Timestamp,
+    stopped_since: Option<Timestamp>,
+}
+
+impl ShellStatusCache {
+    fn new(armed_at: Timestamp) -> Self {
+        Self {
+            armed_at,
+            last_sample_at: None,
+            last_sent_boundary: 0,
+            last_status_at: None,
+            last_cpu_ticks: None,
+            window_cpu_ticks: 0,
+            last_active_at: armed_at,
+            stopped_since: None,
+        }
+    }
+
+    fn sample_due(&self, now: Timestamp) -> bool {
+        self.last_sample_at
+            .is_none_or(|last| now.duration_since(last).as_secs() >= SHELL_SAMPLE_SECS)
+    }
+
+    fn record_sample(
+        &mut self,
+        sample: Option<&crate::proc::ProcessSubtreeSample>,
+        output_mtime: Option<Timestamp>,
+        now: Timestamp,
+        clk_tck: u64,
+    ) {
+        if let Some(sample) = sample {
+            if let Some(prev) = self.last_cpu_ticks {
+                let rise = sample.cpu_ticks.saturating_sub(prev);
+                let prev_secs = self.window_cpu_ticks / clk_tck;
+                self.window_cpu_ticks = self.window_cpu_ticks.saturating_add(rise);
+                if self.window_cpu_ticks / clk_tck > prev_secs {
+                    self.last_active_at = now;
+                }
+            }
+            self.last_cpu_ticks = Some(sample.cpu_ticks);
+            if sample.all_stopped {
+                self.stopped_since.get_or_insert(now);
+            } else {
+                self.stopped_since = None;
+            }
+        }
+        if let Some(mtime) = output_mtime {
+            self.last_active_at = self.last_active_at.max(mtime.min(now));
+        }
+        self.last_sample_at = Some(now);
+    }
+
+    fn record_sent(&mut self, boundary: u64, now: Timestamp) {
+        self.last_sent_boundary = boundary;
+        self.last_status_at = Some(now);
+        self.window_cpu_ticks = 0;
+    }
+
+    fn build_status(
+        &self,
+        sample: Option<&crate::proc::ProcessSubtreeSample>,
+        output_mtime: Option<Timestamp>,
+        now: Timestamp,
+        clk_tck: u64,
+    ) -> crate::harness::signal::ShellStatus {
+        let output_grew_ago_secs =
+            output_mtime.map(|mtime| now.duration_since(mtime).as_secs().max(0) as u64);
+        let window_start = self.last_status_at.unwrap_or(self.armed_at);
+        let output_grew_in_window = output_mtime.is_some_and(|mtime| mtime > window_start);
+        let processes = sample.and_then(|sample| {
+            if sample.live_count == 0 {
+                return None;
+            }
+            let state = if sample.all_stopped {
+                let stopped_for_secs = self
+                    .stopped_since
+                    .map_or(0, |since| now.duration_since(since).as_secs().max(0) as u64);
+                crate::harness::signal::ShellProcessState::AllStopped { stopped_for_secs }
+            } else {
+                let cpu_secs = self.window_cpu_ticks / clk_tck;
+                let idle_for_secs = (cpu_secs == 0 && !output_grew_in_window)
+                    .then(|| now.duration_since(self.last_active_at).as_secs().max(0) as u64);
+                crate::harness::signal::ShellProcessState::Running {
+                    cpu_secs,
+                    idle_for_secs,
+                }
+            };
+            Some(crate::harness::signal::ShellProcessStatus {
+                count: sample.live_count,
+                state,
+                deepest: sample.deepest.as_ref().map(|deepest| {
+                    let single_line = crate::harness::signal::one_line(&deepest.command);
+                    crate::harness::signal::ShellProcess {
+                        command: crate::theme::fmt::command_preview(&single_line).into_owned(),
+                        pid: deepest.pid,
+                    }
+                }),
+            })
+        });
+        crate::harness::signal::ShellStatus {
+            output_grew_ago_secs,
+            processes,
+        }
+    }
+}
+
+struct ShellSampleRow {
+    key: String,
+    elapsed_ms: u64,
+    boundary: u64,
+    due: bool,
+    watcher_pid: u32,
+    entry: ShellStatusCache,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DueShellStatus {
+    key: String,
+    boundary: u64,
+    elapsed_ms: u64,
+    status: crate::harness::signal::ShellStatus,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure shell status planner takes test seams explicitly"
+)]
+fn plan_shell_statuses(
+    tasks: &BTreeMap<String, LoadedTask>,
+    arming_entries: &BTreeMap<String, Arming>,
+    stored: &BTreeMap<String, ShellStatusCache>,
+    now: Timestamp,
+    clk_tck: u64,
+    live_watcher: impl Fn(&str, &LoadedTask) -> Option<u32>,
+    sample_subtrees: impl FnOnce(&[u32]) -> Option<BTreeMap<u32, crate::proc::ProcessSubtreeSample>>,
+    output_mtime: impl Fn(&str, &LoadedTask) -> Option<Timestamp>,
+) -> (Vec<DueShellStatus>, BTreeMap<String, ShellStatusCache>) {
+    let clk_tck = clk_tck.max(1);
+    let mut next_cache = BTreeMap::new();
+    let mut to_sample = Vec::new();
+    let mut sample_roots = BTreeSet::new();
+    for (key, task) in tasks {
+        if !task
+            .trigger()
+            .as_ref()
+            .is_ok_and(|parsed| matches!(parsed.trigger, Trigger::Watch(_)))
+        {
+            continue;
+        }
+        let Some(meta) = task.entry().wait_meta.as_ref() else {
+            continue;
+        };
+        let armed_at = meta.armed_at;
+        let existing = stored
+            .get(key)
+            .filter(|cached| cached.armed_at == armed_at)
+            .cloned();
+        let live = ArmState::resolve(arming_entries.get(&task.key(key)), task.source(), now)
+            == ArmState::Live;
+        if !live {
+            if let Some(cached) = existing {
+                next_cache.insert(key.clone(), cached);
+            }
+            continue;
+        }
+        let Some(interval_secs) = task
+            .entry()
+            .timeout
+            .as_deref()
+            .and_then(|raw| crate::utils::time::parse_compact_duration(raw).ok())
+            .map(|duration| duration.as_secs())
+            .filter(|&secs| secs > 0)
+        else {
+            continue;
+        };
+        let Some(watcher_pid) = live_watcher(key, task) else {
+            if let Some(cached) = existing {
+                next_cache.insert(key.clone(), cached);
+            }
+            continue;
+        };
+        let elapsed_duration = now.duration_since(armed_at).max(jiff::SignedDuration::ZERO);
+        let elapsed_secs = elapsed_duration.as_secs() as u64;
+        let elapsed_ms = u64::try_from(elapsed_duration.as_millis()).unwrap_or(u64::MAX);
+        let boundary = elapsed_secs / interval_secs;
+        let entry = existing.unwrap_or_else(|| ShellStatusCache::new(armed_at));
+        let due = boundary >= 1 && boundary > entry.last_sent_boundary;
+        if !due && !entry.sample_due(now) {
+            next_cache.insert(key.clone(), entry);
+            continue;
+        }
+        sample_roots.insert(watcher_pid);
+        to_sample.push(ShellSampleRow {
+            key: key.clone(),
+            elapsed_ms,
+            boundary,
+            due,
+            watcher_pid,
+            entry,
+        });
+    }
+    let samples = if sample_roots.is_empty() {
+        None
+    } else {
+        let roots: Vec<u32> = sample_roots.into_iter().collect();
+        sample_subtrees(&roots)
+    };
+    let mut due_statuses = Vec::new();
+    for ShellSampleRow {
+        key,
+        elapsed_ms,
+        boundary,
+        due,
+        watcher_pid,
+        mut entry,
+    } in to_sample
+    {
+        let sample = samples.as_ref().and_then(|map| map.get(&watcher_pid));
+        let output_mtime = output_mtime(&key, &tasks[&key]);
+        entry.record_sample(sample, output_mtime, now, clk_tck);
+        if due {
+            due_statuses.push(DueShellStatus {
+                key: key.clone(),
+                boundary,
+                elapsed_ms,
+                status: entry.build_status(sample, output_mtime, now, clk_tck),
+            });
+        }
+        next_cache.insert(key, entry);
+    }
+    (due_statuses, next_cache)
+}
 
 fn tick_backlog_with(
     runtime: &RuntimePaths,
@@ -422,10 +675,13 @@ fn fire_tasks(
         crate::disk::atomic::read_json_cache(&check_in_path(runtime));
     let stored_watch_recoveries: BTreeMap<String, Timestamp> =
         crate::disk::atomic::read_json_cache(&watch_recovery_path(runtime));
+    let stored_shell_statuses: BTreeMap<String, ShellStatusCache> =
+        crate::disk::atomic::read_json_cache(&shell_status_path(runtime));
     let mut state = BTreeMap::new();
     let mut when_states = BTreeMap::new();
     let mut sent_check_ins = BTreeMap::new();
     let mut watch_recoveries = BTreeMap::new();
+    let mut shell_statuses = BTreeMap::new();
     let mut arming = BTreeMap::new();
     for (key, scope) in &scoped {
         let (task, name, checkout) = (&scope.task, &scope.name, scope.checkout.as_deref());
@@ -442,6 +698,9 @@ fn fire_tasks(
             stamped(&stored_watch_recoveries, &records, task, name, checkout)
         {
             watch_recoveries.insert(key.clone(), *recovered_at);
+        }
+        if let Some(status) = stamped(&stored_shell_statuses, &records, task, name, checkout) {
+            shell_statuses.insert(key.clone(), status.clone());
         }
         if let Some((_, record)) = records.live(&task.key(name))
             && let Some(entry) = record.arming
@@ -633,6 +892,50 @@ fn fire_tasks(
     {
         tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to record loop check-ins; a sent one may go again");
     }
+    let (due_shell_statuses, mut next_shell_statuses) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &shell_statuses,
+        now.timestamp(),
+        crate::proc::clk_tck(),
+        |key, task| {
+            (!lost_runners.contains(key)
+                && recorded_watch_verdict(task, &scoped[key].name).is_none())
+            .then(|| watcher_pid_for(task, &scoped[key].name))
+            .flatten()
+        },
+        crate::proc::sample_subtrees,
+        |key, task| output_mtime_for(task, &scoped[key].name),
+    );
+    for due in due_shell_statuses {
+        let name = &scoped[&due.key].name;
+        let Some(signal) = shell_status_signal(&tasks[&due.key], name, due.elapsed_ms, due.status)
+        else {
+            continue;
+        };
+        if spawn_loop_run(
+            runtime,
+            &tasks[&due.key],
+            project_root,
+            name,
+            Some((&signal, Timestamp::now())),
+            None,
+            None,
+            host,
+        ) == LaunchOutcome::Started
+        {
+            fired.push(name.clone());
+            if let Some(entry) = next_shell_statuses.get_mut(&due.key) {
+                entry.record_sent(due.boundary, now.timestamp());
+            }
+        }
+    }
+    if next_shell_statuses != stored_shell_statuses
+        && let Err(err) =
+            write_temp_then_rename_cache(&shell_status_path(runtime), &next_shell_statuses)
+    {
+        tracing::warn!(workspace = %runtime.workspace_id, error = %err, "sidebar: failed to record shell status state");
+    }
     for (name, action) in actions {
         match action {
             Action::Arm => {}
@@ -776,8 +1079,60 @@ fn when_signal(
             output_path: None,
             summary: crate::disk::summary::FileSummary::default(),
             readings,
+            shell_status: None,
         }),
     })
+}
+
+fn shell_status_signal(
+    task: &LoadedTask,
+    name: &str,
+    elapsed_ms: u64,
+    status: crate::harness::signal::ShellStatus,
+) -> Option<Signal> {
+    let signal_name = match format!("shell.{name}").parse() {
+        Ok(signal_name) => signal_name,
+        Err(err) => {
+            tracing::debug!(task = %name, error = %err, "shell status with invalid signal name skipped");
+            return None;
+        }
+    };
+    let paths = StatePaths::for_project_root(&task.entry().resolved_root()).ok()?;
+    let path = super::signal::wait_output_path(&paths, name, task.entry());
+    let mut watch = crate::harness::signal::WatchOutcome::measured(
+        WatchVerdict::Running { elapsed_ms },
+        String::new(),
+        &path,
+    );
+    watch.shell_status = Some(status);
+    Some(Signal {
+        name: signal_name,
+        payload: serde_json::Map::new(),
+        source: crate::store::event::SignalSource::Watch,
+        watch: Some(watch),
+    })
+}
+
+fn watcher_pid_for(task: &LoadedTask, name: &str) -> Option<u32> {
+    let state = StatePaths::for_project_root(&task.entry().resolved_root()).ok()?;
+    let runtime = RuntimePaths::for_state(&state).ok()?;
+    super::signal::watcher_info(&runtime, name)
+        .ok()
+        .flatten()
+        .map(|info| info.pid)
+}
+
+fn output_mtime_for(task: &LoadedTask, name: &str) -> Option<Timestamp> {
+    let paths = StatePaths::for_project_root(&task.entry().resolved_root()).ok()?;
+    let path = super::signal::wait_output_path(&paths, name, task.entry());
+    let metadata = std::fs::metadata(&path).ok()?;
+    if metadata.len() == 0 {
+        return None;
+    }
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| Timestamp::try_from(t).ok())
 }
 
 fn lost_watch_outcome(
@@ -1272,6 +1627,11 @@ fn check_in_path(runtime: &RuntimePaths) -> PathBuf {
 /// consecutive ticks do not double-spawn while a detached recovery runner is in flight.
 fn watch_recovery_path(runtime: &RuntimePaths) -> PathBuf {
     runtime.lane_path("loop-watch-recovery.json")
+}
+
+/// Host-observed process sampling and repeating boundary state for live shell rows.
+fn shell_status_path(runtime: &RuntimePaths) -> PathBuf {
+    runtime.lane_path("loop-shell-status.json")
 }
 
 #[expect(

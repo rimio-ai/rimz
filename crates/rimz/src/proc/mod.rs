@@ -1317,6 +1317,110 @@ pub struct TreeTotals {
     pub process_count: u32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProcessSnapshot {
+    pub(crate) pid: u32,
+    pub(crate) command: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ProcessSubtreeSample {
+    pub(crate) cpu_ticks: u64,
+    pub(crate) live_count: u32,
+    pub(crate) all_stopped: bool,
+    pub(crate) deepest: Option<ProcessSnapshot>,
+}
+
+/// Sample command subtrees rooted at each pid in `root_pids`, excluding each
+/// root itself. Returns `None` on platforms without a process reader or when
+/// the platform's process table cannot be read; missing roots are omitted.
+pub(crate) fn sample_subtrees(
+    root_pids: &[u32],
+) -> Option<std::collections::BTreeMap<u32, ProcessSubtreeSample>> {
+    #[cfg(target_os = "linux")]
+    {
+        if root_pids.is_empty() {
+            return Some(std::collections::BTreeMap::new());
+        }
+        Some(with_read_memo(|| {
+            let mut results = std::collections::BTreeMap::new();
+            for &root_pid in root_pids {
+                if let Some(sample) =
+                    sample_subtree_with(root_pid, &stat_metrics, &children, &|pid| {
+                        cmdline(pid)
+                            .filter(|cmd| !cmd.is_empty())
+                            .or_else(|| comm(pid))
+                    })
+                {
+                    results.insert(root_pid, sample);
+                }
+            }
+            results
+        }))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::sample_subtrees(root_pids)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = root_pids;
+        None
+    }
+}
+
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn sample_subtree_with(
+    root_pid: u32,
+    stat: &dyn Fn(u32) -> Option<StatMetrics>,
+    children: &dyn Fn(u32) -> Vec<u32>,
+    command: &dyn Fn(u32) -> Option<String>,
+) -> Option<ProcessSubtreeSample> {
+    let root_stat = stat(root_pid)?;
+    let mut queue = std::collections::VecDeque::from([(root_pid, 0u32)]);
+    let mut seen = std::collections::BTreeSet::from([root_pid]);
+    let mut cpu_ticks = root_stat.child_cpu_ticks;
+    let mut live_count = 0u32;
+    let mut all_stopped = true;
+    // Tie-break: greatest depth, then newest start_ticks, then highest pid.
+    let mut deepest: Option<(u32, u64, u32)> = None;
+    while let Some((pid, depth)) = queue.pop_front() {
+        for child in children(pid) {
+            if seen.insert(child) {
+                queue.push_back((child, depth.saturating_add(1)));
+            }
+        }
+        if depth == 0 {
+            continue;
+        }
+        let Some(metrics) = stat(pid) else {
+            continue;
+        };
+        cpu_ticks = cpu_ticks
+            .saturating_add(metrics.cpu_ticks)
+            .saturating_add(metrics.child_cpu_ticks);
+        if matches!(metrics.state, 'Z' | 'X') {
+            continue;
+        }
+        live_count = live_count.saturating_add(1);
+        all_stopped &= matches!(metrics.state, 'T' | 't');
+        let candidate = (depth, metrics.start_ticks, pid);
+        if deepest.is_none_or(|best| candidate > best) {
+            deepest = Some(candidate);
+        }
+    }
+    let deepest = deepest.map(|(_, _, pid)| ProcessSnapshot {
+        pid,
+        command: command(pid).unwrap_or_else(|| pid.to_string()),
+    });
+    Some(ProcessSubtreeSample {
+        cpu_ticks,
+        live_count,
+        all_stopped: live_count > 0 && all_stopped,
+        deepest,
+    })
+}
+
 /// Sum CPU, resident memory, and VFS I/O over a process tree rooted at
 /// `root_pid`. `None` means the root cannot be sampled on this platform or it
 /// vanished before its first stat read.
