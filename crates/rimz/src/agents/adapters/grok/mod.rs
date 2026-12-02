@@ -283,6 +283,8 @@ const GROK_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
 
 const RIMZ_HOOK_COMMAND: &str = "rimz hooks feed --source grok";
 const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source grok";
+const STATUS_LINE_COMMAND: &str = "rimz statusline feed --source grok";
+const RIMZ_STATUS_LINE_MARKER: &str = "rimz statusline feed --source grok";
 
 const GROK_HOOKS: &[HookEventSpec] = &[
     HookEventSpec::lifecycle("SessionStart", r#"{"sessionId":"s1"}"#).progress(),

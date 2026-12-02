@@ -1394,8 +1394,10 @@ fn grok_accounts_stay_standalone_and_share_settings_without_credentials_or_daemo
     crate::common::write_path_shim(&provider_bin(&env), "grok", "echo 'grok 2.0.6'");
     let native = env.home_root.join(".grok");
     std::fs::create_dir_all(&native).unwrap();
+    let original_config =
+        "# shared\n[ui.status_line]\ntype = \"command\"\ncommand = \"user-line\"\n";
+    std::fs::write(native.join("config.toml"), original_config).unwrap();
     for file in [
-        "config.toml",
         "hooks-paths",
         "trusted_folders.toml",
         "keybindings.toml",
@@ -1443,6 +1445,15 @@ fn grok_accounts_stay_standalone_and_share_settings_without_credentials_or_daemo
     }
     assert!(native.join("hooks/rimz.json").is_file(), "{added}");
     assert!(home.join("hooks/rimz.json").is_file(), "{added}");
+    let shared_config = std::fs::read_to_string(native.join("config.toml")).unwrap();
+    assert!(
+        shared_config.contains("rimz statusline feed --source grok"),
+        "{shared_config}"
+    );
+    let record = env.rimz_home().join("grok-statusline.toml");
+    let displaced = std::fs::read_to_string(&record).unwrap();
+    assert!(displaced.contains("command = \"user-line\""), "{displaced}");
+    assert!(!home.join("rimz-statusline.toml").exists());
     for name in private_files
         .into_iter()
         .chain(["agent-host", "daemon", "unlisted.txt"])
@@ -1481,6 +1492,19 @@ fn grok_accounts_stay_standalone_and_share_settings_without_credentials_or_daemo
     let config = std::fs::read_to_string(env.rimz_home().join("config.toml")).unwrap();
     let parsed: toml::Table = toml::from_str(&config).unwrap();
     assert!(parsed["accounts"].get("grok").is_none(), "{config}");
+
+    succeeded(
+        &hermetic(&env, &mut env.rimz())
+            .args(["hooks", "uninstall", "grok"])
+            .output()
+            .unwrap(),
+    );
+    assert!(home.join("config.toml").is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(home.join("config.toml")).unwrap(),
+        original_config
+    );
+    assert!(!record.exists());
 }
 
 #[test]

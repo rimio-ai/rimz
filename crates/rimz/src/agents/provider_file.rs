@@ -75,7 +75,7 @@ pub(crate) fn create_empty_if_absent(path: &Path, mode: u32) -> std::io::Result<
     }
 }
 
-fn resolve_write_path(path: &Path) -> atomic::Result<PathBuf> {
+pub(super) fn resolve_write_path(path: &Path) -> atomic::Result<PathBuf> {
     let mut target = path.to_path_buf();
     for _ in 0..40 {
         let io_err = |source| atomic::AtomicErr::Io {

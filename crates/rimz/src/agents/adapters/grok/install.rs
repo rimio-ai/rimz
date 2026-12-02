@@ -1,6 +1,9 @@
-//! Additive global Grok Build hook installation, refused while Grok's managed
-//! policy keeps the hooks from running or when the installed `grok` binary is
-//! older than the 2.0.0 unified floor.
+//! Additive global Grok Build hook and reversible `[ui.status_line]`
+//! installation, refused while Grok's managed policy keeps the hooks from
+//! running or when the installed `grok` binary is older than the 2.0.0 unified
+//! floor.
+
+mod statusline;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,15 +13,22 @@ use crate::agents::capabilities::LaunchCapability;
 use crate::agents::hook_types::HookEventSpec;
 use crate::agents::managed_json_hooks::{ManagedJsonHookSpec, SyncEncoding};
 use crate::agents::managed_source::{ManagedIntegration, ManagedSource};
+use crate::agents::settings_json::{self, PendingWrite};
 use crate::agents::{
-    AgentErr, AgentSpec, HookInstallPreview, HookInstallReport, HookPreflightErr,
-    HookUninstallReport, Result,
+    AgentErr, AgentSpec, HookInstallFilePreview, HookInstallPreview, HookInstallReport,
+    HookPreflightErr, HookUninstallReport, Result,
 };
 
-use super::{GROK_HOOKS, RIMZ_HOOK_COMMAND, RIMZ_HOOK_MARKER};
+use super::super::install_report::report_files;
+use super::{
+    GROK_HOOKS, RIMZ_HOOK_COMMAND, RIMZ_HOOK_MARKER, RIMZ_STATUS_LINE_MARKER, STATUS_LINE_COMMAND,
+};
+use statusline::{OwnedTomlStatusLine, StateChange};
+
+const AGENT: &str = "grok";
 
 static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
-    agent: "grok",
+    agent: AGENT,
     catalog: GROK_HOOKS,
     command: RIMZ_HOOK_COMMAND,
     legacy_command_marker: RIMZ_HOOK_MARKER,
@@ -27,12 +37,35 @@ static SPEC: ManagedJsonHookSpec = ManagedJsonHookSpec {
     status_lines: &[],
 };
 
+const STATUS_LINE: OwnedTomlStatusLine = OwnedTomlStatusLine {
+    command: STATUS_LINE_COMMAND,
+    marker: RIMZ_STATUS_LINE_MARKER,
+};
+
 pub(super) static MANAGED_SOURCE: ManagedSource =
     ManagedSource::json(&SPEC, super::paths::hooks_path);
 
 #[cfg(test)]
 pub(super) fn catalog() -> &'static [HookEventSpec] {
     GROK_HOOKS
+}
+
+struct Paths {
+    hooks: PathBuf,
+    config: PathBuf,
+    state: PathBuf,
+}
+
+fn resolve_paths(env: &BTreeMap<String, String>) -> Result<Paths> {
+    let hooks = super::paths::hooks_path(env)?;
+    let config = super::paths::config_path(env)?;
+    let state =
+        super::paths::statusline_record_path(&config, env, &crate::disk::paths::rimz_home())?;
+    Ok(Paths {
+        hooks,
+        config,
+        state,
+    })
 }
 
 pub(super) struct GrokManagedIntegration;
@@ -44,7 +77,42 @@ impl ManagedIntegration for GrokManagedIntegration {
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
         refuse_install(env)?;
-        MANAGED_SOURCE.install(env)
+        let paths = resolve_paths(env)?;
+        let hooks_original = settings_json::read_optional_bytes(AGENT, &paths.hooks)?;
+        let hooks_preview = MANAGED_SOURCE.preview_at(&paths.hooks)?;
+        let Some(hook_candidate) = hooks_preview
+            .files
+            .first()
+            .map(|file| file.candidate.as_str())
+        else {
+            return Err(AgentErr::Install {
+                agent: AGENT,
+                reason: "managed hook preview produced no candidate".to_owned(),
+            });
+        };
+        let statusline = STATUS_LINE.plan(&paths.config, &paths.state)?;
+        let state_existed = paths.state.exists();
+        STATUS_LINE.apply_state(&paths.state, &statusline.state)?;
+        settings_json::commit_pair(
+            AGENT,
+            PendingWrite::optional(&paths.config, statusline.write.as_deref()),
+            PendingWrite::required(&paths.hooks, hook_candidate),
+            statusline.original_text.as_deref().map(str::as_bytes),
+            hooks_original.as_deref(),
+        )?;
+        let mut files = vec![
+            (paths.hooks.as_path(), hooks_original.is_some()),
+            (paths.config.as_path(), statusline.original_text.is_some()),
+        ];
+        if !matches!(statusline.state, StateChange::Keep) {
+            files.push((paths.state.as_path(), state_existed));
+        }
+        Ok(HookInstallReport {
+            plugin_dir: None,
+            agent: AGENT,
+            files: report_files(files),
+            installed_events: hooks_preview.planned_events,
+        })
     }
 
     fn preview(
@@ -53,19 +121,70 @@ impl ManagedIntegration for GrokManagedIntegration {
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
         refuse_install(env)?;
-        MANAGED_SOURCE.preview(env)
+        let paths = resolve_paths(env)?;
+        let mut preview = MANAGED_SOURCE.preview_at(&paths.hooks)?;
+        let statusline = STATUS_LINE.plan(&paths.config, &paths.state)?;
+        let config_existed = statusline.original_text.is_some();
+        preview.files.push(HookInstallFilePreview {
+            path: paths.config,
+            existed: config_existed,
+            candidate: statusline
+                .write
+                .or_else(|| statusline.original_text.clone())
+                .unwrap_or_default(),
+            original: statusline.original_text,
+        });
+        preview
+            .files
+            .extend(STATUS_LINE.state_preview(&paths.state, &statusline.state)?);
+        preview.status_line_change = statusline.change;
+        Ok(preview)
     }
 
     fn uninstall(&self, env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
-        MANAGED_SOURCE.uninstall(env)
+        let paths = resolve_paths(env)?;
+        let config_changed = STATUS_LINE.strip(&paths.config, &paths.state)?;
+        let state_removed = if paths.state.exists() {
+            STATUS_LINE.remove_state(&paths.state)?;
+            true
+        } else {
+            false
+        };
+        let hooks_existed = paths.hooks.exists();
+        let hooks_report = MANAGED_SOURCE.uninstall_from(&paths.hooks)?;
+        let mut files = Vec::new();
+        if hooks_existed {
+            files.push((paths.hooks.as_path(), true));
+        }
+        if config_changed {
+            files.push((paths.config.as_path(), true));
+        }
+        if state_removed {
+            files.push((paths.state.as_path(), true));
+        }
+        Ok(HookUninstallReport {
+            agent: AGENT,
+            files: report_files(files),
+            removed_events: hooks_report.removed_events,
+        })
     }
 
     fn installed(&self, env: &BTreeMap<String, String>) -> bool {
-        MANAGED_SOURCE.installed(env)
+        let (Ok(hooks), Ok(config)) = (
+            super::paths::hooks_path(env),
+            super::paths::config_path(env),
+        ) else {
+            return false;
+        };
+        MANAGED_SOURCE.installed_at(&hooks) && STATUS_LINE.installed_or_satisfied_at(&config)
     }
 
     fn managed_artifacts_present(&self, env: &BTreeMap<String, String>) -> bool {
-        MANAGED_SOURCE.managed_artifacts_present(env)
+        let hooks_present = super::paths::hooks_path(env)
+            .is_ok_and(|hooks| MANAGED_SOURCE.managed_artifacts_at(&hooks));
+        let statusline_present =
+            super::paths::config_path(env).is_ok_and(|config| STATUS_LINE.artifact_at(&config));
+        hooks_present || statusline_present
     }
 
     fn outdated_files(
@@ -76,7 +195,15 @@ impl ManagedIntegration for GrokManagedIntegration {
         if self.install_blocker(env).is_some() {
             return Vec::new();
         }
-        MANAGED_SOURCE.outdated_files(env)
+        let mut files = super::paths::hooks_path(env)
+            .map(|hooks| MANAGED_SOURCE.outdated_files_at(&hooks))
+            .unwrap_or_default();
+        if let Ok(config) = super::paths::config_path(env)
+            && STATUS_LINE.outdated_at(&config)
+        {
+            files.push(config);
+        }
+        files
     }
 
     fn wiring_input_paths(
@@ -99,6 +226,10 @@ impl ManagedIntegration for GrokManagedIntegration {
             fix: POLICY_FIX.to_owned(),
         })
     }
+
+    fn wrapped_status_line_command(&self, env: &BTreeMap<String, String>) -> Option<String> {
+        STATUS_LINE.wrapped_command_at(&resolve_paths(env).ok()?.state)
+    }
 }
 
 fn refuse_install(env: &BTreeMap<String, String>) -> Result<()> {
@@ -112,7 +243,7 @@ fn refuse_install(env: &BTreeMap<String, String>) -> Result<()> {
 }
 
 fn version_blocker(login_env: &BTreeMap<String, String>) -> Option<String> {
-    let binary = locate_grok_binary(login_env)?;
+    let binary = super::paths::locate_binary(login_env)?;
     version_blocker_at(&binary)
 }
 
@@ -121,20 +252,6 @@ fn version_blocker_at(path: &Path) -> Option<String> {
     crate::agents::version::check_launch_version_floor(agent, path)
         .err()
         .map(|error| error.to_string())
-}
-
-fn locate_grok_binary(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
-    if let Some(path) = login_env.get("PATH") {
-        if let Ok(found) = which::which_in("grok", Some(path), ".") {
-            return Some(found);
-        }
-    } else if let Some(found) = crate::agents::locate_binary(&super::GROK_DESCRIPTOR) {
-        return Some(found);
-    }
-    super::GrokAdapter
-        .config_home(login_env)
-        .map(|home| home.join("bin/grok"))
-        .filter(|path| path.is_file())
 }
 
 const POLICY_FIX: &str = "an administrator adds `rimz hooks feed --source grok` as command hooks in /etc/grok/managed_config.toml or /etc/grok/requirements.toml";
@@ -235,177 +352,5 @@ fn carries_rimz_handler(value: &serde_json::Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wiring_inputs_stay_empty_under_full_scan_discovery() {
-        use crate::agents::capabilities::CoreCapability;
-
-        let env = BTreeMap::from([("GROK_HOME".to_owned(), "/fixture/grok".to_owned())]);
-        assert!(
-            GrokManagedIntegration
-                .wiring_input_paths(super::super::GrokAdapter.spec(), &env)
-                .is_empty()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn install_enforces_2_0_0_floor_and_keeps_hooks_disabled_file_only() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let bin_dir = dir.path().join("bin");
-        let home = dir.path().join("grok-home");
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-        let shim = bin_dir.join("grok");
-        let write_shim = |body: &str| {
-            std::fs::write(&shim, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let env = BTreeMap::from([
-            ("PATH".to_owned(), bin_dir.to_string_lossy().into_owned()),
-            ("GROK_HOME".to_owned(), home.to_string_lossy().into_owned()),
-        ]);
-
-        // Pre-unified 1.0.52 is refused at install_blocker, preview, and install.
-        write_shim("echo 'grok 1.0.52'");
-        let blocker = GrokManagedIntegration
-            .install_blocker(&env)
-            .expect("1.0.52 must be blocked");
-        assert!(blocker.contains("1.0.52"), "{blocker}");
-        assert!(blocker.contains("2.0.0"), "{blocker}");
-        assert!(blocker.contains("run `grok update`"), "{blocker}");
-        assert!(
-            GrokManagedIntegration
-                .preview(&env, Default::default())
-                .is_err()
-        );
-        assert!(
-            GrokManagedIntegration
-                .install(&env, Default::default())
-                .is_err()
-        );
-        // `hooks_disabled` stays strictly file-only and ignores CLI version.
-        assert!(GrokManagedIntegration.hooks_disabled(&env).is_none());
-
-        // Unified 2.0.6 banner passes.
-        write_shim("echo 'grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]'");
-        assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
-        assert!(
-            GrokManagedIntegration
-                .preview(&env, Default::default())
-                .is_ok()
-        );
-
-        // Unparseable version output abstains.
-        write_shim("echo 'custom dev build'");
-        assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
-
-        // Missing binary abstains.
-        std::fs::remove_file(&shim).unwrap();
-        assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
-    }
-
-    #[test]
-    fn managed_policy_uses_the_login_home() {
-        let temp = tempfile::tempdir().unwrap();
-        let named = temp.path().join("named");
-        std::fs::create_dir(&named).unwrap();
-        let policy = named.join("managed_config.toml");
-        std::fs::write(&policy, "allow_managed_hooks_only = true").unwrap();
-        let mut env =
-            BTreeMap::from([("GROK_HOME".to_owned(), named.to_string_lossy().into_owned())]);
-        let system = temp.path().join("system");
-        let claude = temp.path().join("managed-settings.json");
-        let reason =
-            policy_blocker_for_env(&system, &env, &claude).expect("login policy blocks hooks");
-        assert!(reason.contains(&policy.display().to_string()));
-        env.insert(
-            "GROK_HOME".to_owned(),
-            temp.path().join("clean").to_string_lossy().into_owned(),
-        );
-        assert!(policy_blocker_for_env(&system, &env, &claude).is_none());
-    }
-
-    #[test]
-    fn managed_policy_layers_and_surviving_handlers() {
-        let dir = tempfile::tempdir().unwrap();
-        let system = dir.path().join("system");
-        let user = dir.path().join("user");
-        let claude = dir.path().join("managed-settings.json");
-        std::fs::create_dir(&system).unwrap();
-        std::fs::create_dir(&user).unwrap();
-        let layers = [
-            system.join("managed_config.toml"),
-            system.join("requirements.toml"),
-            user.join("managed_config.toml"),
-            user.join("requirements.toml"),
-            claude.clone(),
-        ];
-        for path in &layers {
-            for key in ["allow_managed_hooks_only", "allowManagedHooksOnly"] {
-                for value in [serde_json::json!(true), serde_json::json!("not-a-bool")] {
-                    let content = if path == &claude {
-                        serde_json::json!({(key):value}).to_string()
-                    } else {
-                        format!("{key} = {value}")
-                    };
-                    std::fs::write(path, content).unwrap();
-                    let reason =
-                        policy_blocker_at(&system, Some(&user), &claude).expect("policy engaged");
-                    assert!(reason.contains(&path.display().to_string()));
-                    std::fs::remove_file(path).unwrap();
-                }
-            }
-        }
-        let pin = user.join("managed_config.toml");
-        std::fs::write(&pin, "allow_managed_hooks_only = true").unwrap();
-        let handler = "\n[hooks]\nSessionStart = [{ hooks = [{ type = 'command', command = 'rimz hooks feed --source grok' }] }]\n";
-        std::fs::write(&pin, format!("allow_managed_hooks_only = true{handler}")).unwrap();
-        assert!(
-            policy_blocker_at(&system, Some(&user), &claude).is_some(),
-            "user handler does not survive"
-        );
-        for name in ["managed_config.toml", "requirements.toml"] {
-            let path = system.join(name);
-            std::fs::write(&path, handler).unwrap();
-            assert!(
-                policy_blocker_at(&system, Some(&user), &claude).is_none(),
-                "system handler survives"
-            );
-            std::fs::remove_file(path).unwrap();
-        }
-        std::fs::remove_file(&pin).unwrap();
-        for path in &layers {
-            std::fs::write(path, "{").unwrap();
-            assert!(
-                policy_blocker_at(&system, Some(&user), &claude).is_none(),
-                "malformed layer skipped"
-            );
-            std::fs::write(
-                path,
-                if path == &claude {
-                    r#"{"allowManagedHooksOnly":false}"#
-                } else {
-                    "allow_managed_hooks_only = false"
-                },
-            )
-            .unwrap();
-            assert!(policy_blocker_at(&system, Some(&user), &claude).is_none());
-            std::fs::remove_file(path).unwrap();
-        }
-        assert!(policy_blocker_at(&system, Some(&user), &claude).is_none());
-        std::fs::write(
-            &claude,
-            r#"{"allowManagedHooksOnly":false,"allow_managed_hooks_only":true}"#,
-        )
-        .unwrap();
-        assert!(
-            policy_blocker_at(&system, Some(&user), &claude).is_some(),
-            "conflicting spellings engage"
-        );
-    }
-}
+#[path = "tests/install.rs"]
+mod tests;
