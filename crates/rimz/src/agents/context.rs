@@ -534,9 +534,10 @@ pub enum LocalTokenPatch {
     /// Preserve the stored token reading.
     #[default]
     Keep,
-    /// Accept a new gauge unless it is the fresh-zero sentinel, preserving an
-    /// established gauge and its exact provider-reported window in that case;
-    /// merge cumulative session counters independently of current occupancy.
+    /// Accept a new gauge unless it is the fresh-zero sentinel or carries no
+    /// occupancy, preserving an established gauge and its exact provider-reported
+    /// window in that case; merge cumulative session counters independently of
+    /// current occupancy.
     PreserveEstablished(Option<AgentTokenUsage>),
     /// Replace current-call occupancy while retaining monotonic session totals.
     ReplaceCurrentPreservingSession(Option<AgentTokenUsage>),
@@ -755,16 +756,16 @@ fn preserve_established_tokens(
         .and_then(|tokens| tokens.session_usage.clone());
     match refresh {
         None => *refresh = Some(prior.clone()),
+        Some(tokens) if inferred_fresh_tokens(tokens) => *tokens = prior.clone(),
         Some(tokens)
-            if inferred_fresh_tokens(tokens)
-                || (tokens.session_usage.is_some()
-                    && tokens.context_window_size.is_none()
-                    && tokens.used_percentage.is_none()
-                    && tokens.remaining_percentage.is_none()
-                    && tokens.current_context_tokens.is_none()
-                    && tokens.current_usage.is_none()) =>
+            if no_occupancy(tokens)
+                && (established_token_usage(prior) || tokens.context_window_size.is_none()) =>
         {
+            let incoming_window = tokens.context_window_size;
             *tokens = prior.clone();
+            if tokens.context_window_size.is_none() {
+                tokens.context_window_size = incoming_window;
+            }
         }
         Some(_) => {}
     }
@@ -772,6 +773,13 @@ fn preserve_established_tokens(
         merge_session_usage(&mut tokens.session_usage, incoming_session);
         merge_session_usage(&mut tokens.session_usage, prior.session_usage.clone());
     }
+}
+
+fn no_occupancy(tokens: &AgentTokenUsage) -> bool {
+    tokens.used_percentage.is_none()
+        && tokens.remaining_percentage.is_none()
+        && tokens.current_context_tokens.is_none()
+        && tokens.current_usage.is_none()
 }
 
 fn established_token_usage(tokens: &AgentTokenUsage) -> bool {

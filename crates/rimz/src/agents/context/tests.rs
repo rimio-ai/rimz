@@ -511,6 +511,157 @@ fn authoritative_current_clears_unestablished_tokens_but_preserves_a_real_gauge(
 }
 
 #[test]
+fn preserve_established_keeps_live_gauge_and_window_on_no_occupancy_local_refresh() {
+    let definition = crate::agents::spec_by_kind("grok").expect("Grok definition is registered");
+
+    // 1. Established push gauge + provider window survives a no-occupancy local refresh
+    // carrying a different window and updated session_usage.
+    let mut established = AgentContext::new("grok", Timestamp::now());
+    established.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(256_000),
+        used_percentage: Some(8),
+        remaining_percentage: Some(92),
+        current_context_tokens: Some(20_345),
+        current_usage: None,
+        session_usage: Some(AgentSessionUsage {
+            input_tokens: Some(17_785),
+            output_tokens: Some(30),
+            cache_creation_input_tokens: Some(0),
+            cache_read_input_tokens: Some(2_560),
+            thinking_tokens: None,
+        }),
+    });
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+            context_window_size: Some(200_000),
+            session_usage: Some(AgentSessionUsage {
+                input_tokens: Some(20_000),
+                output_tokens: Some(50),
+                cache_creation_input_tokens: Some(500),
+                cache_read_input_tokens: Some(1_000),
+                thinking_tokens: Some(15),
+            }),
+            ..AgentTokenUsage::default()
+        })),
+        ..LocalContextPatch::default()
+    }
+    .apply(&mut established, definition);
+    let tokens = established.tokens.as_ref().unwrap();
+    assert_eq!(tokens.context_window_size, Some(256_000));
+    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(tokens.remaining_percentage, Some(92));
+    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(
+        tokens.session_usage,
+        Some(AgentSessionUsage {
+            input_tokens: Some(20_000),
+            output_tokens: Some(50),
+            cache_creation_input_tokens: Some(500),
+            cache_read_input_tokens: Some(2_560),
+            thinking_tokens: Some(15),
+        })
+    );
+
+    // 2. With no established prior, a no-occupancy local reading lands whole (window included).
+    let mut cold = AgentContext::new("grok", Timestamp::now());
+    let local_reading = AgentTokenUsage {
+        context_window_size: Some(256_000),
+        session_usage: Some(AgentSessionUsage {
+            input_tokens: Some(5_000),
+            output_tokens: Some(20),
+            ..AgentSessionUsage::default()
+        }),
+        ..AgentTokenUsage::default()
+    };
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(local_reading.clone())),
+        ..LocalContextPatch::default()
+    }
+    .apply(&mut cold, definition);
+    assert_eq!(cold.tokens, Some(local_reading));
+
+    // 3. With a prior that holds only session_usage (no occupancy), a newer local window lands
+    // while session_usage merges monotonically.
+    let mut session_only_prior = AgentContext::new("grok", Timestamp::now());
+    session_only_prior.tokens = Some(AgentTokenUsage {
+        context_window_size: Some(128_000),
+        session_usage: Some(AgentSessionUsage {
+            input_tokens: Some(5_000),
+            output_tokens: Some(20),
+            ..AgentSessionUsage::default()
+        }),
+        ..AgentTokenUsage::default()
+    });
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+            context_window_size: Some(256_000),
+            session_usage: Some(AgentSessionUsage {
+                input_tokens: Some(4_000),
+                output_tokens: Some(45),
+                ..AgentSessionUsage::default()
+            }),
+            ..AgentTokenUsage::default()
+        })),
+        ..LocalContextPatch::default()
+    }
+    .apply(&mut session_only_prior, definition);
+    let merged = session_only_prior.tokens.as_ref().unwrap();
+    assert_eq!(merged.context_window_size, Some(256_000));
+    assert_eq!(merged.used_percentage, None);
+    assert_eq!(
+        merged.session_usage.as_ref().unwrap().input_tokens,
+        Some(5_000)
+    );
+    assert_eq!(
+        merged.session_usage.as_ref().unwrap().output_tokens,
+        Some(45)
+    );
+
+    // 4. An established gauge with no prior window adopts the local window while keeping fill.
+    let mut windowless_prior = AgentContext::new("grok", Timestamp::now());
+    windowless_prior.tokens = Some(AgentTokenUsage {
+        context_window_size: None,
+        used_percentage: Some(15),
+        current_context_tokens: Some(30_000),
+        ..AgentTokenUsage::default()
+    });
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+            context_window_size: Some(256_000),
+            ..AgentTokenUsage::default()
+        })),
+        ..LocalContextPatch::default()
+    }
+    .apply(&mut windowless_prior, definition);
+    let filled = windowless_prior.tokens.as_ref().unwrap();
+    assert_eq!(filled.context_window_size, Some(256_000));
+    assert_eq!(filled.used_percentage, Some(15));
+    assert_eq!(filled.current_context_tokens, Some(30_000));
+
+    // 5. An established prior with no window plus a fresh-zero sentinel with a window
+    // keeps the prior unchanged (fresh-zero sentinels do not adopt a window).
+    let kimi = crate::agents::spec_by_kind("kimi").expect("Kimi definition is registered");
+    let prior_tokens = AgentTokenUsage {
+        context_window_size: None,
+        used_percentage: Some(42),
+        current_context_tokens: Some(12_000),
+        ..AgentTokenUsage::default()
+    };
+    let mut fresh_zero_prior = AgentContext::new("kimi", Timestamp::now());
+    fresh_zero_prior.tokens = Some(prior_tokens.clone());
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+            context_window_size: kimi.default_context_window.or(Some(256_000)),
+            current_usage: Some(AgentCurrentUsage::default()),
+            ..AgentTokenUsage::default()
+        })),
+        ..LocalContextPatch::default()
+    }
+    .apply(&mut fresh_zero_prior, kimi);
+    assert_eq!(fresh_zero_prior.tokens, Some(prior_tokens));
+}
+
+#[test]
 fn percentage_clamp_rejects_non_finite_values_and_bounds_finite_values() {
     assert_eq!(clamp_pct(Some(f64::NAN)), None);
     assert_eq!(clamp_pct(Some(-1.0)), Some(0));
