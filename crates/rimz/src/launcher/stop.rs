@@ -931,8 +931,9 @@ impl Stopper<'_> {
     /// hold of up to `STOP_BACKSTOP_GRACE` (`await_kept_hold`) for its wrapper to rebind. A
     /// pane still listed is closed again once `RECLOSE_AFTER` has passed since its last close.
     /// Under [`TabClose::WhenLast`], a pane the gating read finds the last working pane of its
-    /// tab closes with its tab; under [`TabClose::Whole`], a pane of the tab stays open for
-    /// [`Stopper::close_whole_tab`].
+    /// tab closes with its tab, its first close departing the tab's cards from the sidebars
+    /// first ([`crate::sidebar_pane::depart_tab`]); under [`TabClose::Whole`], a pane of the
+    /// tab stays open for [`Stopper::close_whole_tab`].
     fn close(&mut self, ending: &mut Ending) -> std::result::Result<(), String> {
         let mut deadline = Instant::now() + stop_owner_exit_bound();
         let mut last: Option<(PaneId, Instant)> = None;
@@ -980,16 +981,22 @@ impl Stopper<'_> {
                     ending.awaits_tab = true;
                     return Ok(());
                 }
+                let takes_tab = matches!(self.tab, TabClose::WhenLast)
+                    && self.read.closing_empties_tab(
+                        &pane_id,
+                        crate::mux::own_pane_id(self.read.mux()).as_ref(),
+                    );
+                if takes_tab && last.as_ref().is_none_or(|(closed, _)| closed != &pane_id) {
+                    crate::sidebar_pane::depart_tab(&session_name, &self.read, &pane_id);
+                }
+                // Both clocks start once the depart has answered, so its wait is charged to
+                // neither the re-close nor the owner-exit bound.
                 let closed_at = Instant::now();
                 if last.is_none() {
                     deadline = closed_at + stop_owner_exit_bound();
                 }
                 let backend = crate::mux::backend_for(self.read.mux());
-                let result = if matches!(self.tab, TabClose::WhenLast)
-                    && self.read.closing_empties_tab(
-                        &pane_id,
-                        crate::mux::own_pane_id(self.read.mux()).as_ref(),
-                    ) {
+                let result = if takes_tab {
                     backend.close_tab_of_pane(&session_name, &pane_id)
                 } else {
                     backend.close_pane(&session_name, &pane_id)
@@ -1041,7 +1048,8 @@ impl Stopper<'_> {
         }
     }
 
-    /// Close the tab by `anchor` in one command, then wait as [`Stopper::close`] does until
+    /// Depart the tab's cards from the sidebars once ([`crate::sidebar_pane::depart_tab`]),
+    /// close the tab by `anchor` in one command, then wait as [`Stopper::close`] does until
     /// no pane hosts one of `endings` or the owner-exit bound passes, closing the tab again
     /// once `RECLOSE_AFTER` has passed while one does and a read still gives it an anchor
     /// among `panes`.
@@ -1053,6 +1061,8 @@ impl Stopper<'_> {
     ) -> std::result::Result<(), String> {
         let mux = self.read.mux();
         let own = crate::mux::own_pane_id(mux);
+        crate::sidebar_pane::depart_tab(&self.room.workspace.session_name, &self.read, &anchor);
+        // The owner-exit bound starts once the depart has answered, as in `Stopper::close`.
         let deadline = Instant::now() + stop_owner_exit_bound();
         loop {
             let result = crate::mux::backend_for(mux)

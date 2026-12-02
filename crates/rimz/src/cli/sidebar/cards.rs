@@ -507,6 +507,7 @@ fn close(
         if let TabClose::Whole { panes, .. } = &tab
             && let Some(anchor) = read.tab_anchor(panes, own.as_ref())
         {
+            rimz::sidebar_pane::depart_tab(session, &read, anchor);
             rimz::mux::backend_for(read.mux()).close_tab_of_pane(session, anchor)?;
         }
         return Ok(true);
@@ -562,6 +563,7 @@ fn close_pane(
 ) -> Result<()> {
     let backend = rimz::mux::backend_for(pane.mux());
     if close_tab && read.closing_empties_tab(pane, rimz::mux::own_pane_id(pane.mux()).as_ref()) {
+        rimz::sidebar_pane::depart_tab(session, read, pane);
         return Ok(backend.close_tab_of_pane(session, pane)?);
     }
     Ok(backend.close_pane(session, pane)?)

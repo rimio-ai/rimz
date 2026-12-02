@@ -737,3 +737,36 @@ fn escape_release_reports_escape_hatch() {
     assert_eq!(gate, GateState::default());
     assert!(state.snapshot.worktree_groups[0].rows[0].is_process());
 }
+
+#[test]
+fn a_stamped_empty_frame_holds_unless_a_depart_explains_it() {
+    use super::super::fetch::{FetchPhase, FetchUpdate, SnapshotSource};
+    use super::super::view_state::ViewContext;
+    use crate::sidebar_pane::render::ViewState;
+    let ws = workspace();
+    let mut empty_stamped = snapshot(&ws);
+    empty_stamped.panes_produced_at_ms = Some(2);
+    let commit = |departed: &[PaneId]| {
+        let mut context = ViewContext::new(agent_snapshot(&ws), std::time::Instant::now());
+        let update = FetchUpdate::Snapshot {
+            snapshot: Box::new(empty_stamped.clone()),
+            phase: FetchPhase::Final,
+            source: SnapshotSource::Produced,
+        };
+        let (_, rejected, _) =
+            context.commit_fetch(update, &mut ViewState::default(), departed, gate_now());
+        (rejected, context.gate.rule, context.current.rows().count())
+    };
+    let unrelated = PaneId::from_parts(crate::MuxName::Zellij, "terminal_77");
+    assert_eq!(
+        commit(&[unrelated]),
+        (true, Some(GateRule::EmptyStampedFrame), 1),
+        "a depart of a pane the frame never drew explains nothing"
+    );
+    let departed = PaneId::from_parts(crate::MuxName::Zellij, "terminal_9");
+    assert_eq!(
+        commit(&[departed]),
+        (false, None, 0),
+        "an empty frame that lacks only departed panes is their tab's close"
+    );
+}

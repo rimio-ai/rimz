@@ -56,6 +56,9 @@ pub(super) struct ViewBorrow<'a> {
     pub(super) observed: Option<bool>,
     pub(super) frame: Option<Arc<crate::sidebar::frame::PaneFrame>>,
     pub(super) events: EventStore,
+    /// The departed panes read with the outcomes this borrow reduces
+    /// ([`super::super::views::Latest::departed`]).
+    pub(super) departed: Vec<PaneId>,
 }
 
 pub(super) struct Route<'a> {
@@ -184,6 +187,7 @@ impl ViewAccess {
         observed: Option<bool>,
         frame: Option<Arc<crate::sidebar::frame::PaneFrame>>,
     ) -> ViewBorrow<'_> {
+        let departed = self.record().latest.departed().to_vec();
         ViewBorrow {
             command_refusal: None,
             state: &mut self.scratch_state,
@@ -200,6 +204,7 @@ impl ViewAccess {
             observed,
             frame,
             events,
+            departed,
         }
     }
 
@@ -291,6 +296,7 @@ impl ViewAccess {
             let revision = views.revision;
             let (id, entry, latest) = views.catch_up(&own_pane, now, route.input);
             let has_latest = !latest.is_empty();
+            let departed = latest.departed().to_vec();
             if route.advancing
                 && entry.cursor.revision != revision
                 && has_latest
@@ -373,6 +379,7 @@ impl ViewAccess {
                 observed,
                 frame: frame_arc,
                 events,
+                departed,
             };
             let mut reductions = super::super::views::Reductions::default();
             if route.advancing

@@ -134,6 +134,7 @@ pub enum SidebarEvent {
         pane_id: PaneId,
     },
     /// The close a [`Self::CardClosing`] announced was refused, failed, or closed nothing.
+    /// The host also draws again the cards a tab close's depart removed for the pane.
     CardClosingCleared {
         pane_id: PaneId,
     },

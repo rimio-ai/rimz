@@ -301,6 +301,8 @@ pub(super) struct PaneState {
     dirty: bool,
     paint_hold: PaintHold,
     next_frame: Instant,
+    /// The departed panes of the last record `on_snapshot` read.
+    departed_seen: Vec<PaneId>,
     last_self_close_check: Instant,
     last_heartbeat: Option<Instant>,
     heartbeat: crate::wakeup::heartbeat::HeartbeatLease,
@@ -703,6 +705,7 @@ impl LoopState {
                 dirty: true,
                 paint_hold: PaintHold::default(),
                 next_frame: now,
+                departed_seen: Vec::new(),
                 last_self_close_check: now,
                 last_heartbeat: None,
                 heartbeat: crate::wakeup::heartbeat::HeartbeatLease::default(),
@@ -957,6 +960,16 @@ impl LoopState {
 
     pub(super) fn on_snapshot(&mut self) {
         self.drain_snapshot(true);
+        // A tab close waits for the mirror source to compose without its departed panes, so a
+        // painting pane composes a moved departed set now, not at its frame clock.
+        let record = self.views.record();
+        if record.latest.departed() != self.pane.departed_seen.as_slice() {
+            self.pane.departed_seen = record.latest.departed().to_vec();
+            if record.mapped(&self.pane.config.own_pane) {
+                self.pane.dirty = true;
+                self.pane.next_frame = self.pane.clock.now();
+            }
+        }
     }
 
     fn drain_snapshot(&mut self, allow_defer: bool) {
@@ -2990,6 +3003,7 @@ impl PaneState {
             dirty: _,
             paint_hold: _,
             next_frame: _,
+            departed_seen: _,
             prev_width: _,
             caps_refresh_deadline: _,
             width_control: _,
@@ -3036,6 +3050,7 @@ impl PaneState {
             anim_start: _,
             held_ranks,
             released_ranks: _,
+            composed_revision: _,
         } = view;
         !should_exit
             && !rejected
@@ -3488,6 +3503,9 @@ impl PaneState {
         self.painted_at = self.clock.now();
         self.paints += 1;
         self.painted_height = terminal.get_frame().area().height;
+        if let Some((_, revision, _)) = v.token {
+            v.context.composed_revision = revision;
+        }
         self.mirrored = v
             .target
             .shared_id()
@@ -3544,7 +3562,8 @@ impl PaneState {
         let snapshot_ok = matches!(&update, FetchUpdate::Snapshot { .. });
         let now = self.clock.timestamp();
         let searching = v.state.toggles.search_draft.is_some();
-        let (prev_good, rejected, diagnostics) = v.context.commit_fetch(update, v.state, now);
+        let (prev_good, rejected, diagnostics) =
+            v.context.commit_fetch(update, v.state, &v.departed, now);
         self.fold_effects.diagnostics.extend(diagnostics);
         self.ui.gate_notice = v.context.gate.rule.map(|rule| render::GateNotice { rule });
         if let Some(alert) = v

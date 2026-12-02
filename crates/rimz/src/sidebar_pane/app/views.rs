@@ -7,14 +7,13 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::fetch::{FetchUpdate, Subscribers, WorkspaceFold};
+use super::fetch::{FetchUpdate, SnapshotSource, Subscribers, WorkspaceFold};
 use super::view_state::ViewContext;
 use crate::ids::{MuxClientId, PaneId};
 #[cfg(test)]
 use crate::pane::ClientPaneView;
 use crate::sidebar::frame::PaneFrame;
 use crate::sidebar_pane::render::ViewState;
-#[cfg(test)]
 use crate::store::snapshot::SidebarSnapshot;
 
 pub(super) struct ViewsHandle {
@@ -121,6 +120,9 @@ pub(super) struct ViewsRecord {
     pub(super) revision: u64,
     pub(super) latest: Latest,
     pub(super) mirror_target: Option<(ViewId, u64)>,
+    /// The revision the mirror source last composed a frame from
+    /// ([`ViewContext::composed_revision`]), from the same step as `mirror_target`.
+    pub(super) mirror_composed: u64,
     pub(super) mirror_pane: Option<PaneId>,
     pub(super) fold: Option<Arc<WorkspaceFold>>,
     mapped_panes: HashSet<PaneId>,
@@ -146,6 +148,7 @@ impl ViewsRecord {
             revision: views.revision,
             latest: views.latest.clone(),
             mirror_target: mirror.map(|(id, state, _, _)| (id, state.layout_sequence)),
+            mirror_composed: mirror.map_or(0, |(_, _, context, _)| context.composed_revision),
             mirror_pane: mirror.and_then(|(id, ..)| views.mirror_pane(id)),
             fold: views.fold.clone(),
             mapped_panes: views.panes.keys().cloned().collect(),
@@ -160,6 +163,8 @@ impl ViewsRecord {
         self.revision == views.revision
             && self.client_attaches == views.client_attaches
             && self.mirror_target == mirror.map(|(id, state, _, _)| (id, state.layout_sequence))
+            && self.mirror_composed
+                == mirror.map_or(0, |(_, _, context, _)| context.composed_revision)
             && self.mirror_pane == mirror.and_then(|(id, ..)| views.mirror_pane(id))
             && self.fold.as_ref().map(Arc::as_ptr) == views.fold.as_ref().map(Arc::as_ptr)
             && self.mapped_panes.len() == views.panes.len()
@@ -269,6 +274,10 @@ pub(super) struct Views {
     pub(super) fold: Option<Arc<WorkspaceFold>>,
     pub(super) revision: u64,
     pub(super) reductions: Reductions,
+    /// The outcomes as the fetch worker published them, before departed panes leave them.
+    published: Latest,
+    /// Panes a tab close is about to remove, each with the instant its departure lapses.
+    departed: HashMap<PaneId, Instant>,
     sampled_frame: Option<Arc<PaneFrame>>,
     entries: BTreeMap<ViewId, Entry>,
     clients: BTreeMap<MuxClientId, Client>,
@@ -315,6 +324,10 @@ pub(super) struct Latest {
     completed: Option<(u64, FetchUpdate)>,
     interim: Option<(u64, FetchUpdate)>,
     failed: Option<(u64, FetchUpdate)>,
+    /// The panes these outcomes lack because a tab close departed them, with those the newest
+    /// publication forgot because its produced snapshot no longer lists them: an empty frame
+    /// they explain is the close, not a regression to hold.
+    departed: Vec<PaneId>,
 }
 
 impl Latest {
@@ -334,6 +347,18 @@ impl Latest {
         self.completed.is_none() && self.interim.is_none() && self.failed.is_none()
     }
 
+    pub(super) fn departed(&self) -> &[PaneId] {
+        &self.departed
+    }
+
+    /// The newest success, the one a caught-up view last replayed.
+    fn newest(&self) -> Option<&FetchUpdate> {
+        self.interim
+            .as_ref()
+            .or(self.completed.as_ref())
+            .map(|(_, update)| update)
+    }
+
     /// Outcomes published after `seen`, in replay order.
     pub(super) fn since(&self, seen: u64) -> Vec<FetchUpdate> {
         self.unseen(seen).cloned().collect()
@@ -347,6 +372,97 @@ impl Latest {
         }
         let success = unseen(&self.completed, seen).or_else(|| unseen(&self.interim, seen));
         success.into_iter().chain(unseen(&self.failed, seen))
+    }
+}
+
+fn content_of(update: &FetchUpdate) -> &FetchUpdate {
+    match update {
+        FetchUpdate::Shared { update, .. } => update,
+        update => update,
+    }
+}
+
+fn snapshot_of(update: &FetchUpdate) -> Option<&SidebarSnapshot> {
+    match content_of(update) {
+        FetchUpdate::Fold { fold, .. } => Some(fold.workspace.snapshot()),
+        FetchUpdate::Snapshot { snapshot, .. } => Some(snapshot),
+        _ => None,
+    }
+}
+
+fn produced_snapshot(update: &FetchUpdate) -> Option<&SidebarSnapshot> {
+    match content_of(update) {
+        FetchUpdate::Fold {
+            source: SnapshotSource::Produced,
+            ..
+        }
+        | FetchUpdate::Snapshot {
+            source: SnapshotSource::Produced,
+            ..
+        } => snapshot_of(update),
+        _ => None,
+    }
+}
+
+fn sorted(panes: impl Iterator<Item = PaneId>) -> Vec<PaneId> {
+    let mut panes: Vec<_> = panes.collect();
+    panes.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    panes.dedup();
+    panes
+}
+
+/// Whether `snapshot` draws `pane`, as a card's own pane or a child entry's.
+fn lists(snapshot: &SidebarSnapshot, pane: &PaneId) -> bool {
+    snapshot.row_owning_pane(pane).is_some()
+}
+
+/// `update` as it reads once the mux has removed `panes`: the fold's own rule for a pane
+/// that closed (`SidebarSnapshot::remove_pane_rows`).
+fn without_panes(update: &FetchUpdate, panes: &HashMap<PaneId, Instant>) -> FetchUpdate {
+    let strip = |snapshot: &SidebarSnapshot| {
+        let listed: Vec<_> = panes.keys().filter(|pane| lists(snapshot, pane)).collect();
+        (!listed.is_empty()).then(|| {
+            let mut snapshot = snapshot.clone();
+            for pane in listed {
+                snapshot.remove_pane_rows(pane);
+            }
+            snapshot
+        })
+    };
+    match update {
+        FetchUpdate::Shared { update, context } => FetchUpdate::Shared {
+            update: Box::new(without_panes(update, panes)),
+            context: context.clone(),
+        },
+        FetchUpdate::Fold {
+            fold,
+            phase,
+            source,
+        } => match strip(fold.workspace.snapshot()) {
+            Some(snapshot) => FetchUpdate::Fold {
+                fold: Arc::new(WorkspaceFold {
+                    sampled_at: fold.sampled_at,
+                    workspace: crate::sidebar::enrich::WorkspaceSnapshot(snapshot),
+                    frame: fold.frame.clone(),
+                }),
+                phase: *phase,
+                source: *source,
+            },
+            None => update.clone(),
+        },
+        FetchUpdate::Snapshot {
+            snapshot,
+            phase,
+            source,
+        } => match strip(snapshot) {
+            Some(snapshot) => FetchUpdate::Snapshot {
+                snapshot: Box::new(snapshot),
+                phase: *phase,
+                source: *source,
+            },
+            None => update.clone(),
+        },
+        update => update.clone(),
     }
 }
 
@@ -544,7 +660,23 @@ impl Views {
         receiver
     }
 
+    /// Enter `update` into every view with what departed panes draw already removed. A
+    /// departure lapses at its bound and is forgotten once a produced snapshot no longer
+    /// lists its pane.
     pub(super) fn publish(&mut self, update: FetchUpdate, now: Instant) {
+        self.departed.retain(|_, until| now < *until);
+        let mut forgotten = Vec::new();
+        if let Some(snapshot) = produced_snapshot(&update) {
+            self.departed.retain(|pane, _| {
+                let listed = lists(snapshot, pane);
+                if !listed {
+                    forgotten.push(pane.clone());
+                }
+                listed
+            });
+        }
+        let raw = update;
+        let update = without_panes(&raw, &self.departed);
         let content = match &update {
             FetchUpdate::Shared { update, .. } => update.as_ref(),
             update => update,
@@ -560,7 +692,9 @@ impl Views {
             _ => None,
         });
         self.revision += 1;
+        self.published.push(self.revision, raw);
         self.latest.push(self.revision, update);
+        self.latest.departed = sorted(self.departed.keys().cloned().chain(forgotten));
         self.refresh(now);
         if let Some(reply) = reply
             && let Some(waiter) = self.fold_waiter.take()
@@ -632,6 +766,92 @@ impl Views {
                 None => entry.state.closing.remove(pane),
             };
         }
+    }
+
+    /// Treat `panes` as gone from every view until `CLOSING_MARK_BOUND_MS` past `now`:
+    /// their own rows leave, and a child entry keeps no pane. True when a view drew one.
+    pub(super) fn depart(&mut self, panes: &[PaneId], now: Instant) -> bool {
+        let drawn = self
+            .published
+            .newest()
+            .and_then(snapshot_of)
+            .is_some_and(|snapshot| {
+                panes
+                    .iter()
+                    .any(|pane| !self.departed.contains_key(pane) && lists(snapshot, pane))
+            });
+        let until = now + Duration::from_millis(super::plane::CLOSING_MARK_BOUND_MS);
+        self.departed
+            .extend(panes.iter().map(|pane| (pane.clone(), until)));
+        if drawn {
+            self.republish();
+        }
+        drawn
+    }
+
+    /// Whether a client views the tab `panes` close, by this host's own routing: a sidebar of
+    /// that tab paints a view or a client resolves to it. `None` when it cannot tell: no frame
+    /// yet, or no tab or sidebar of the tab in it.
+    pub(super) fn closing_tab_viewed(&self, panes: &[PaneId]) -> Option<bool> {
+        let frame = self.fold.as_ref()?.frame.as_ref()?;
+        let tab = frame.tabs.iter().find(|tab| {
+            tab.panes
+                .iter()
+                .any(|listed| panes.contains(&listed.pane_id))
+        })?;
+        let mut sidebars = tab
+            .panes
+            .iter()
+            .filter(|listed| {
+                listed
+                    .current
+                    .command
+                    .as_deref()
+                    .is_some_and(crate::pane::command_is_sidebar_chrome)
+            })
+            .peekable();
+        sidebars.peek()?;
+        Some(
+            sidebars
+                .any(|sidebar| self.mapped(&sidebar.pane_id) || self.resolved(&sidebar.pane_id)),
+        )
+    }
+
+    /// Bring a departed `pane` back into every view; true when it had departed.
+    pub(super) fn restore(&mut self, pane: &PaneId) -> bool {
+        let restored = self.departed.remove(pane).is_some();
+        if restored {
+            self.republish();
+        }
+        restored
+    }
+
+    /// Derive every view's outcomes again from what the worker published, under a new
+    /// revision, so each view replays its newest one. A failure newer than that success is
+    /// stamped above it, so a view that reduced the failure replays it after the success.
+    fn republish(&mut self) {
+        self.revision += 1;
+        let mut latest = self.published.clone();
+        for (_, update) in [&mut latest.completed, &mut latest.interim]
+            .into_iter()
+            .flatten()
+        {
+            *update = without_panes(update, &self.departed);
+        }
+        if let Some((revision, update)) = latest.interim.as_mut().or(latest.completed.as_mut()) {
+            let published = std::mem::replace(revision, self.revision);
+            if let FetchUpdate::Fold { fold, .. } = content_of(update) {
+                self.fold = Some(fold.clone());
+            }
+            if let Some((failed, _)) = latest.failed.as_mut()
+                && *failed > published
+            {
+                self.revision += 1;
+                *failed = self.revision;
+            }
+        }
+        latest.departed = sorted(self.departed.keys().cloned());
+        self.latest = latest;
     }
 
     /// Mark the paneless child `id` as reopening in every view until `until_ms`,

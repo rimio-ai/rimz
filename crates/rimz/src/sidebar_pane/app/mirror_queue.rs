@@ -1,4 +1,5 @@
-//! Ranked hidden paints share four slots and one host-wide input pause.
+//! Ranked hidden paints share four slots and one host-wide input pause. Its condvar wakes
+//! the driver and any tab close waiting for the hidden panes to mirror.
 //!
 //! A change here also runs the live test
 //! `backend::tmux::sidebar::hidden_sidebar_mirrors_a_new_card_before_native_switch` and its twin
@@ -90,7 +91,7 @@ impl MirrorQueue {
     pub(super) fn notify(&self) {
         let mut state = self.lock();
         state.epoch += 1;
-        self.changed.notify_one();
+        self.changed.notify_all();
     }
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -118,7 +119,7 @@ impl MirrorQueue {
             state.subscribers.push(pane.clone());
         }
         state.epoch += 1;
-        self.changed.notify_one();
+        self.changed.notify_all();
         flag
     }
 
@@ -142,7 +143,7 @@ impl MirrorQueue {
         }
         state.record = record;
         state.epoch += 1;
-        self.changed.notify_one();
+        self.changed.notify_all();
     }
 
     pub(super) fn hold(&self, now: Instant) {
@@ -157,7 +158,7 @@ impl MirrorQueue {
             state.pending.insert(pane);
         }
         state.epoch += 1;
-        self.changed.notify_one();
+        self.changed.notify_all();
     }
 
     pub(super) fn take(self: &Arc<Self>, pane: &PaneId, now: Instant) -> Option<Grant> {
@@ -165,7 +166,7 @@ impl MirrorQueue {
         if !state.eligible(pane) {
             state.clear_offer(pane);
             state.epoch += 1;
-            self.changed.notify_one();
+            self.changed.notify_all();
             return None;
         }
         if state.members.contains(pane)
@@ -176,7 +177,7 @@ impl MirrorQueue {
             state.pending.remove(pane);
             state.grants.insert(pane.clone());
             state.epoch += 1;
-            self.changed.notify_one();
+            self.changed.notify_all();
             return Some(Grant {
                 queue: self.clone(),
                 pane: pane.clone(),
@@ -185,8 +186,27 @@ impl MirrorQueue {
         state.clear_offer(pane);
         state.pending.insert(pane.clone());
         state.epoch += 1;
-        self.changed.notify_one();
+        self.changed.notify_all();
         None
+    }
+
+    /// Wait until the mirror source has composed a frame from `revision` or a later one and no
+    /// hidden pane awaits, holds an offer of, or paints its layout, or until `deadline`. A
+    /// composition that moves no layout leaves the hidden panes nothing to paint. A room with
+    /// no painted view or no pane that can mirror waits for nothing.
+    pub(super) fn wait_mirrored(&self, revision: u64, deadline: Instant) {
+        let mut state = self.lock();
+        while !state.mirrored_past(revision) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            state = self
+                .changed
+                .wait_timeout(state, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     pub(super) fn discard_offer(&self, pane: &PaneId) {
@@ -197,7 +217,7 @@ impl MirrorQueue {
         state.clear_offer(pane);
         state.pending.remove(pane);
         state.epoch += 1;
-        self.changed.notify_one();
+        self.changed.notify_all();
     }
 
     #[cfg(test)]
@@ -299,7 +319,7 @@ impl Drop for Grant {
         let mut state = self.queue.lock();
         state.grants.remove(&self.pane);
         state.epoch += 1;
-        self.queue.changed.notify_one();
+        self.queue.changed.notify_all();
     }
 }
 
@@ -316,6 +336,21 @@ impl Drop for Driver {
 impl Queue {
     fn eligible(&self, pane: &PaneId) -> bool {
         !self.record.mapped(pane) && !self.record.resolved(pane)
+    }
+
+    // The record publishes `mirror_composed` with the `mirror_target` that composition laid
+    // out, and `observe` raises `target_changed` with that record, so a composed revision is
+    // never read before the layout its hidden panes still have to paint.
+    fn mirrored_past(&self, revision: u64) -> bool {
+        if self.record.mirror_target.is_none() {
+            return true;
+        }
+        !self.subscribers.iter().any(|pane| self.eligible(pane))
+            || (self.record.mirror_composed >= revision
+                && !self.target_changed
+                && self.pending.is_empty()
+                && self.offers.is_empty()
+                && self.grants.is_empty())
     }
 
     fn clear_offer(&mut self, pane: &PaneId) {

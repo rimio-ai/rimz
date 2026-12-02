@@ -927,3 +927,103 @@ fn a_split_copy_keeps_the_pending_birth_reveal_its_newborn_and_its_hold() {
     assert_eq!(fork.newborns.get("agent-7"), Some(&born));
     assert_eq!(fork.birth_hold.as_deref(), Some("agent-3"));
 }
+
+/// A departed pane stays out of every publication, cached ones included, until a produced
+/// one no longer lists it: then it is forgotten, and a later publication listing it draws it.
+#[test]
+fn a_departed_pane_is_forgotten_once_a_produced_snapshot_no_longer_lists_it() {
+    use super::super::fetch::{FetchPhase, SnapshotSource};
+    use crate::sidebar_pane::app::fixtures::{pane as pane_ref, snapshot_with_panes, workspace};
+    let clock = clock();
+    let mut views = Views::default();
+    let leaving = PaneId::from_parts(crate::MuxName::Zellij, "terminal_8");
+    let publish = |views: &mut Views, raws: &[&str], source: SnapshotSource| {
+        let panes = raws.iter().map(|raw| pane_ref(raw, "tab_1")).collect();
+        let fold = Arc::new(WorkspaceFold {
+            sampled_at: clock.now(),
+            workspace: crate::sidebar::enrich::WorkspaceSnapshot(snapshot_with_panes(
+                &workspace(),
+                panes,
+            )),
+            frame: None,
+        });
+        views.publish(
+            FetchUpdate::Fold {
+                fold,
+                phase: FetchPhase::Final,
+                source,
+            },
+            clock.now(),
+        );
+    };
+    let drawn = |views: &Views| {
+        views
+            .latest
+            .newest()
+            .and_then(snapshot_of)
+            .is_some_and(|snapshot| lists(snapshot, &leaving))
+    };
+    publish(
+        &mut views,
+        &["terminal_7", "terminal_8"],
+        SnapshotSource::Produced,
+    );
+    assert!(drawn(&views));
+    assert!(views.depart(std::slice::from_ref(&leaving), clock.now()));
+    assert!(!drawn(&views), "a depart leaves the latest publication");
+    publish(
+        &mut views,
+        &["terminal_7", "terminal_8"],
+        SnapshotSource::Cached,
+    );
+    assert!(
+        !drawn(&views),
+        "a cached fold that lags the close stays without it"
+    );
+    publish(&mut views, &["terminal_7"], SnapshotSource::Produced);
+    publish(
+        &mut views,
+        &["terminal_7", "terminal_8"],
+        SnapshotSource::Produced,
+    );
+    assert!(drawn(&views), "a forgotten pane is drawn when listed again");
+}
+
+#[test]
+fn a_republish_never_replays_a_success_over_a_newer_failure() {
+    use super::super::fetch::{FetchPhase, SnapshotSource};
+    use crate::sidebar_pane::app::fixtures::{pane as pane_ref, snapshot_with_panes, workspace};
+    let clock = clock();
+    let mut views = Views::default();
+    let panes = ["terminal_7", "terminal_8"]
+        .iter()
+        .map(|raw| pane_ref(raw, "tab_1"))
+        .collect();
+    views.publish(
+        FetchUpdate::Snapshot {
+            snapshot: Box::new(snapshot_with_panes(&workspace(), panes)),
+            phase: FetchPhase::Final,
+            source: SnapshotSource::Produced,
+        },
+        clock.now(),
+    );
+    views.publish(
+        FetchUpdate::Failed {
+            error: "unreadable".into(),
+        },
+        clock.now(),
+    );
+    // A caught-up view has reduced the failure, newer than the success.
+    let reduced = views.revision;
+    let leaving = PaneId::from_parts(crate::MuxName::Zellij, "terminal_8");
+    assert!(views.depart(&[leaving], clock.now()));
+    let replay = views.latest.since(reduced);
+    assert!(
+        replay.first().is_some_and(FetchUpdate::is_success),
+        "the view replays the success without the departed pane"
+    );
+    assert!(
+        replay.last().is_some_and(|update| !update.is_success()),
+        "the failure it already reduced stays the newest outcome it holds"
+    );
+}

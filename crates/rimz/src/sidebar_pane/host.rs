@@ -454,6 +454,14 @@ impl Host {
                 );
                 return;
             }
+            Ok(Some(attach::Introduction::Depart(panes))) => {
+                if !self.draining.load(Ordering::SeqCst) {
+                    self.plane.depart(&panes);
+                }
+                let _ = stream.set_write_timeout(Some(CARD_REPLY_WAIT));
+                let _ = attach::write_line(&stream, &CardReply::Done);
+                return;
+            }
             // A socket liveness probe: connected, said nothing, left.
             Ok(None) => return,
             Err(err) => {
