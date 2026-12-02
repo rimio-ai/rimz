@@ -240,8 +240,8 @@ An unknown model heals without a binary upgrade once the chase lands its price, 
 | --- | --- |
 | history walk | cold re-parses every file that recorded the model, so the totals heal on the same due walk |
 | `session_cost_usd`, and the seat fold under a per-command memo | parse on every call, so they heal at once |
+| Antigravity and Codex live spend folds | `crates/rimz/src/agents/mod.rs::LocalSpendFold` records when a fold absorbed an unpriced named model together with the price book fingerprint (`None` for the embedded-snapshot fallback); while marked, the refresh (`crates/rimz/src/agents/adapters/antigravity/spend.rs::refresh`, `crates/rimz/src/agents/adapters/codex/transcript.rs::refresh_transcript_context`) passes the unchanged-stat gate, replays from byte zero once the book fingerprint changes, and clears the marker once every row prices, so an unchanged or grown transcript heals on the next refresh (matching a full read on Codex, and floored at the prior fold's totals on Antigravity) |
 | the sidebar's finished-cohort receipt | its `EffortParseMemo` lives as long as the refresher and re-parses a file only when its stat changes, so an unchanged transcript keeps its zero-dollar entries |
-| Codex's live rollout fold | skips an unchanged transcript (`crates/rimz/src/agents/adapters/codex/transcript.rs::refresh_transcript_context`) and resumes a grown one from its cursor (`crates/rimz/src/agents/adapters/codex/spend.rs::resume_live_fold`), so an entry it priced at zero stays at zero on the live card |
 
 ### Price table precedence
 
