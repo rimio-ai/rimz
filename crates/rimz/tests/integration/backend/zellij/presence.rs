@@ -18,30 +18,35 @@ fn detached_writer_hands_off_focus_and_new_panes() {
 
 #[test]
 fn reused_client_writer_hands_off_focus_and_new_panes() {
+    require_zellij!();
+    if zellij::capabilities().is_ok_and(|caps| {
+        caps.parsed_version
+            .is_some_and(|version| version >= (0, 46, 0))
+    }) {
+        crate::common::skip(
+            "zellij 0.46+ retires client ids and unloads detached clients' plugin copies",
+        );
+        return;
+    }
     assert_detached_writer_handoff(true);
 }
 
 fn assert_detached_writer_handoff(reuse_client: bool) {
     require_zellij!();
     let room = LiveZellijSession::new("writer-handoff");
-    let wasm = if reuse_client {
-        let wasm = room.path().join("presence.wasm");
-        std::fs::copy(presence_wasm_artifact(), &wasm).unwrap();
-        wasm
-    } else {
-        presence_wasm_artifact()
-    };
+    // Copy the wasm so every run can remove it before writer detach and prove
+    // recovery revives already-loaded copies by pipe name alone.
+    let wasm = room.path().join("presence.wasm");
+    std::fs::copy(presence_wasm_artifact(), &wasm).unwrap();
     seed_presence_permissions(room.path(), &wasm);
     let cwd = TempDir::new().unwrap();
     let binary = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
     let mut opts = sidebar_opts(room.name(), cwd.path(), binary, 160);
     opts.workspace_id = WorkspaceId::from_project_root(cwd.path());
-    if reuse_client {
-        opts.extra_env.insert(
-            "RIMZ_PRESENCE_PLUGIN".to_owned(),
-            wasm.display().to_string(),
-        );
-    }
+    opts.extra_env.insert(
+        "RIMZ_PRESENCE_PLUGIN".to_owned(),
+        wasm.display().to_string(),
+    );
     publish_room_bin(room.path(), &opts);
     opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), room.path()).unwrap();
     room.backend().open_sidebar(&opts, None).unwrap();
@@ -153,9 +158,7 @@ fn assert_detached_writer_handoff(reuse_client: bool) {
     };
     // Recovery revives the loaded copies by pipe name alone. Removing the wasm
     // pins that a host which cannot locate the artifact still recovers.
-    if reuse_client {
-        std::fs::remove_file(wasm).unwrap();
-    }
+    std::fs::remove_file(wasm).unwrap();
     poll_until(
         SPAWN_TIMEOUT,
         || {
