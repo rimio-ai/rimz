@@ -23,8 +23,8 @@ use crate::RuntimePaths;
 use crate::diag::focus_trace::{FocusTraceEvent, PushDelivery};
 use crate::reload::{RecordChange, RecordWatch};
 use crate::sidebar_pane::app::{
-    Attachment, AttachmentExit, CloseHandle, DataPlane, PaneBackend, RoomConfig, RoomEvents,
-    ServeConfig, SidebarAppErr, Wakeup, decode_wakeup,
+    Attachment, AttachmentExit, CloseHandle, DataPlane, PAINT_WAIT, PaneBackend, RoomConfig,
+    RoomEvents, ServeConfig, SidebarAppErr, Wakeup, decode_wakeup,
 };
 use crate::sidebar_pane::attach::{
     self, Control, ControlLine, Hello, PROTOCOL, REJECT_BUILD, REJECT_CAPACITY, REJECT_PROTOCOL,
@@ -197,6 +197,7 @@ struct Timing {
     unattached_grace: Duration,
     drain_grace: Duration,
     poll: Duration,
+    depart_wait: Duration,
 }
 
 impl Default for Timing {
@@ -205,6 +206,7 @@ impl Default for Timing {
             unattached_grace: UNATTACHED_GRACE,
             drain_grace: DRAIN_GRACE,
             poll: POLL_INTERVAL,
+            depart_wait: PAINT_WAIT,
         }
     }
 }
@@ -456,7 +458,7 @@ impl Host {
             }
             Ok(Some(attach::Introduction::Depart(panes))) => {
                 if !self.draining.load(Ordering::SeqCst) {
-                    self.plane.depart(&panes);
+                    self.plane.depart(&panes, self.timing.depart_wait);
                 }
                 let _ = stream.set_write_timeout(Some(CARD_REPLY_WAIT));
                 let _ = attach::write_line(&stream, &CardReply::Done);
