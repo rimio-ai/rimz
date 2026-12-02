@@ -2678,6 +2678,7 @@ impl FetchFixture {
                 .as_ref()
                 .map(|inputs| inputs.frame.clone()),
         );
+        worker.producer.forbid_mux_commands();
         worker.producer_cadence.last_attempt = Some(Instant::now() + Duration::from_secs(3600));
         worker.session_listed = |_, _| panic!("a unit test must not ask a multiplexer");
         worker
@@ -4949,5 +4950,30 @@ fn fetch_request_merge_keeps_strongest_mode_and_each_floor() {
     assert_eq!(
         merge(hard, focus),
         (FetchMode::HardRefresh, Some(100), Some(90))
+    );
+}
+
+#[test]
+fn fetch_fixture_refuses_producer_mux_subprocesses() {
+    let fixture = FetchFixture::new();
+    let mut worker = fixture.worker();
+    let forks_before = crate::proc::testkit::spawn_count();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = fixture.run_with(FetchRequest::fresh_pane_frame(), &mut worker);
+    }));
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - forks_before,
+        0,
+        "fixture guard must panic before spawning any mux subprocess"
+    );
+    let payload = result.expect_err("forcing production without a topology cache must panic");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("<non-string panic>");
+    assert!(
+        message.starts_with("a unit test must not ask a multiplexer: zellij"),
+        "unexpected panic message: {message}"
     );
 }

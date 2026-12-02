@@ -303,6 +303,7 @@ fn failed_presence_attempt_stamp_suppresses_retries_until_ttl() {
         tty_paths: PaneTtyPaths::default(),
         settled_resumes: SettledResumes::new(),
         held_checks: HashMap::new(),
+        forbid_mux_commands: false,
     };
     let calls = std::cell::Cell::new(0);
     for _ in 0..2 {

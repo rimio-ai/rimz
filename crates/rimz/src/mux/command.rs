@@ -202,6 +202,8 @@ impl CommandSpec {
     /// where the caller deliberately accepts an unbounded process. Anything
     /// that can wedge on a server should use `Self::output_raw_with_timeout`.
     pub fn output_raw(&self) -> Result<Output> {
+        #[cfg(test)]
+        self.assert_mux_command_allowed();
         self.to_command()
             .output()
             .map_err(|err| self.spawn_error(err))
@@ -271,6 +273,8 @@ impl CommandSpec {
     /// One spawn under the caller's `timeout`, counted from `started` so a
     /// rerun waits only what is left while the error still names the bound.
     fn run_bounded_inner(&self, timeout: Duration, started: Instant) -> Result<Output> {
+        #[cfg(test)]
+        self.assert_mux_command_allowed();
         crate::proc::testkit::count_spawn();
         let child = self
             .to_command()
@@ -318,6 +322,36 @@ impl CommandSpec {
             _ => MuxErr::Io(err),
         }
     }
+
+    #[cfg(test)]
+    fn assert_mux_command_allowed(&self) {
+        if FORBID_MUX_COMMANDS.get() {
+            panic!("{FORBIDDEN_MUX_COMMAND_PREFIX}: {}", self.display_line());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) const FORBIDDEN_MUX_COMMAND_PREFIX: &str = "a unit test must not ask a multiplexer";
+
+#[cfg(test)]
+thread_local! {
+    static FORBID_MUX_COMMANDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` while panicking before any [`CommandSpec`] spawns a multiplexer
+/// subprocess on the current thread.
+#[cfg(test)]
+pub(crate) fn forbid_mux_commands_in<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FORBID_MUX_COMMANDS.set(self.0);
+        }
+    }
+    let previous = FORBID_MUX_COMMANDS.replace(true);
+    let _reset = Reset(previous);
+    f()
 }
 
 fn duration_ms(duration: Duration) -> u64 {
