@@ -1112,6 +1112,160 @@ fn local_context_refresh_excludes_inherited_fork_tokens_and_subagent_usage() {
 }
 
 #[test]
+fn session_only_local_refresh_preserves_window_and_monotonic_session_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let grok_home = dir.path().join(".grok");
+    let session_dir = grok_home.join("agent-host/sessions/session-1");
+    let pricing = dir.path().join("pricing.v1.sqlite");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    crate::agents::PriceBook::write_fixture_cache(&pricing);
+
+    let writer = rusqlite::Connection::open(session_dir.join("session.sqlite")).unwrap();
+    writer
+        .execute_batch(
+            "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);
+             INSERT INTO ItemTable (key, value) VALUES (
+                 'agentHost:turnModel',
+                 '{\"modelId\":\"grok-4.7\",\"parameters\":[{\"id\":\"context\",\"value\":\"256k\"}]}'
+             );",
+        )
+        .unwrap();
+
+    std::fs::write(
+        session_dir.join("usage.json"),
+        json!({
+            "sessionId": "session-1",
+            "updatedAt": "2026-12-01T23:25:17Z",
+            "session": {
+                "inputTokens": 28_000,
+                "outputTokens": 90,
+                "cachedReadTokens": 7_000,
+                "cacheCreationTokens": 1_000,
+                "reasoningTokens": 50,
+                "totalTokens": 28_090,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let login_env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        grok_home.to_string_lossy().into_owned(),
+    )]);
+    let ctx = LocalContextRefreshCtx {
+        open_permission_since: None,
+        prior_permission_settle: None,
+        login_env: &login_env,
+        agent_id: "session-1",
+        model_hint: None,
+        prior_session_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: None,
+        prior_transcript_stat: None,
+        prior_spend_fold: None,
+        prior_model_context_limits_key: None,
+        shared_pricing_cache_path: &pricing,
+    };
+
+    let first = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx)
+        .expect("initial full refresh");
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "grok",
+        "session-1",
+        crate::agents::AgentContext::default(),
+    );
+    let t1 = "2026-12-01T23:25:20Z".parse::<Timestamp>().unwrap();
+    record.apply_local_refresh(GrokAdapter.spec(), first, t1);
+    let after_first = record.context.tokens.as_ref().expect("tokens after first");
+    assert_eq!(after_first.context_window_size, Some(256_000));
+    assert_eq!(
+        after_first.session_usage,
+        Some(crate::agents::AgentSessionUsage {
+            input_tokens: Some(20_000),
+            output_tokens: Some(40),
+            cache_creation_input_tokens: Some(1_000),
+            cache_read_input_tokens: Some(7_000),
+            thinking_tokens: Some(50),
+        })
+    );
+
+    // Hold an exclusive SQLite lock so `read_context_window` fails fast with
+    // `None`, turning the next refresh into a session-only reading whose
+    // counters advance in some fields and regress in others.
+    writer.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+    std::fs::write(
+        session_dir.join("usage.json"),
+        json!({
+            "sessionId": "session-1",
+            "updatedAt": "2026-12-01T23:26:00Z",
+            "session": {
+                "inputTokens": 35_000,
+                "outputTokens": 120,
+                "cachedReadTokens": 5_000,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 30,
+                "totalTokens": 35_120,
+                "modelCalls": 2,
+                "turnCount": 2,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [{
+                "turnNumber": 2,
+                "endedAt": "2026-12-01T23:26:00Z",
+                "turnId": "t2",
+                "inputTokens": 7_000,
+                "outputTokens": 30,
+                "cachedReadTokens": 0,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 0,
+                "totalTokens": 7_030,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let second_ctx = LocalContextRefreshCtx {
+        prior_transcript_stat: record.transcript_stat.as_ref(),
+        ..ctx
+    };
+    let second = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &second_ctx)
+        .expect("session-only refresh");
+    let second_tokens = second
+        .context
+        .tokens
+        .as_value()
+        .expect("session-only patch tokens");
+    assert_eq!(second_tokens.context_window_size, None);
+    assert!(second_tokens.session_usage.is_some());
+
+    let t2 = "2026-12-01T23:26:05Z".parse::<Timestamp>().unwrap();
+    record.apply_local_refresh(GrokAdapter.spec(), second, t2);
+    let after_second = record.context.tokens.as_ref().expect("tokens after second");
+    assert_eq!(after_second.context_window_size, Some(256_000));
+    assert_eq!(
+        after_second.session_usage,
+        Some(crate::agents::AgentSessionUsage {
+            input_tokens: Some(30_000),
+            output_tokens: Some(90),
+            cache_creation_input_tokens: Some(1_000),
+            cache_read_input_tokens: Some(7_000),
+            thinking_tokens: Some(50),
+        })
+    );
+}
+
+#[test]
 fn idle_notification_settles_only_activity_older_than_its_timestamp() {
     use crate::agents::AgentStatus;
     let activity = Timestamp::from_second(1_000).unwrap();
