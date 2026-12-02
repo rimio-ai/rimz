@@ -156,13 +156,15 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 
 ### Grok
 
+- Grok Build 2.0.0 or later (unified channel) is required. Launch and hook installation refuse a detected older version and ask you to run `grok update`; an unreadable or missing version abstains.
 - RimZ installs passive global hooks only. Every permission decision stays in Grok's TUI.
 - A running Grok session reads its hook registry as a snapshot taken at start, so `rimz hooks install` leaves that session calling whatever was registered before. Press `r` in Grok's Hooks tab, or start a new session, to pick up the installed hooks.
 - Permission, plan, diff-review, and question prompts reach `rimz asks` through Grok's `Notification` hook.
 - Errored and cancelled turns end through Grok's `StopFailure` and `StopCancelled` hooks, and child agents resolve from their own session hooks.
 - Launch reminders reach Grok through `--rules`.
 - Idle notifications rest the card only when their timestamp is newer than its last activity.
-- Dollars land at each completed turn, native or locally priced. Mid-turn cost and account quota windows are unavailable.
+- Live tool counts arrive through `PostToolUse` and `PostToolUseFailure`, while historical per-tool counts are absent from `usage.json`.
+- The card shows model, effort, session tokens, and completed-turn dollars (native ticks or locally priced). Live context fill, mid-turn cost, and account quota windows are unavailable.
 
 ### Hermes
 
@@ -483,7 +485,7 @@ The wiring matrix is the mechanism under the six capabilities: nineteen integrat
 | Qwen | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ◐ | ✓ | ✓ | ◐ | ✗ | ✗ |
 | Qoder | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | Kimi | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ◐ | ✗ | ✗ | ✗ | ✓ | ◐ | ◐ | ✓ | ✗ | ✓ | ◐ | ✗ | ✗ |
-| Grok | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ◐ | ✓ | ✗ | ✗ | ✓ | ✓ | ✓ | ◐ | ◐ | ✓ | ✓ | ✗ | ✗ |
+| Grok | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ◐ | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ◐ | ◐ | ✓ | ✓ | ◐ | ✗ |
 | Hermes | ✓ | ◐ | ✗ | ◐ | ✗ | ✗ | ◐ | ✗ | ✗ | ✗ | ◐ | ◐ | ✓ | ✗ | ◐ | ✓ | ✗ | ✗ | ✗ |
 | OMP | ✓ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ◐ | ✓ | ✗ |
 | Muse | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
