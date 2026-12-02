@@ -40,7 +40,7 @@ fn reading_expectations_keep_static_windows_and_direct_metered_accounts() {
         ("copilot", true),
         ("qwen", true),
         ("antigravity", true),
-        ("grok", false),
+        ("grok", true),
         ("amp", false),
     ] {
         let kind = crate::ids::AgentKind::new_unchecked(kind);
@@ -51,6 +51,17 @@ fn reading_expectations_keep_static_windows_and_direct_metered_accounts() {
         );
         assert!(!expects_usage_reading(&kind, None, None), "{kind}");
     }
+    let grok = crate::ids::AgentKind::new_unchecked("grok");
+    assert!(expects_usage_reading(
+        &grok,
+        Some(true),
+        Some("dev@example.com")
+    ));
+    assert!(!expects_usage_reading(
+        &grok,
+        Some(false),
+        Some("dev@example.com")
+    ));
     let qwen = crate::ids::AgentKind::new_unchecked("qwen");
     for provider in [
         "Alibaba Coding Plan (International)",

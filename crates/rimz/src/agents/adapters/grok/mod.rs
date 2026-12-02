@@ -1,5 +1,5 @@
 //! Grok Build 2.0.x unified hooks, `agent-host` sessions, account identity,
-//! and completed-turn spend.
+//! quota probe, and completed-turn spend.
 
 mod account;
 mod install;
@@ -8,6 +8,7 @@ mod payloads;
 mod session;
 mod spend;
 mod transcript;
+mod usage;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -100,7 +101,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
         reports_start_on_resume: true,
         local_session_discovery: LocalSessionDiscovery::FullScan,
         daemon_hooked_sessions: false,
-        direct_account_usage: false,
+        direct_account_usage: true,
         same_pane_session: SamePaneSessionPolicy::KeepPrimary,
         remote_control: RemoteControlCapability {
             pane_sessions: false,
@@ -210,7 +211,7 @@ const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "~/.grok/hooks/rimz.json",
     },
     account_spend: ConcernCoverage::Wired {
-        via: "auth.json identity + completed-turn dollars",
+        via: "auth.json identity + grok usage --json quota + completed-turn dollars",
     },
     tool_stats: ConcernCoverage::Partial {
         via: "PostToolUse + PostToolUseFailure toolName",
@@ -232,9 +233,8 @@ const GROK_USER_COVERAGE: UserCoverage = UserCoverage {
     history: CapabilityLevel::Full {
         note: "past sessions read end to end, with per-turn tokens and dollars in rimz stats",
     },
-    account: CapabilityLevel::Partial {
-        shows: "signed-in identity and dollars from completed turns",
-        limit: "no plan tier or usage window",
+    account: CapabilityLevel::Full {
+        note: "signed-in identity, plan tier, quota window with fill and reset, and completed-turn dollars",
     },
     ask: CapabilityLevel::Full {
         note: "permission, plan, diff-review, and question prompts all reach rimz asks",
@@ -635,6 +635,23 @@ impl crate::agents::capabilities::ContextCapability for GrokAdapter {
 impl crate::agents::capabilities::AccountCapability for GrokAdapter {
     fn probe_account(&self, login_env: &BTreeMap<String, String>) -> super::account::AccountProbe {
         account::probe(login_env)
+    }
+
+    fn account_inputs_stamp(&self, login_env: &BTreeMap<String, String>) -> Option<u64> {
+        account::inputs_stamp(login_env)
+    }
+
+    fn probe_account_usage(
+        &self,
+        login_env: &BTreeMap<String, String>,
+    ) -> crate::agents::AccountUsageProbe {
+        usage::probe(login_env)
+    }
+
+    fn has_quota_surface(&self, _sub_provider: &str) -> bool {
+        // Grok's `sub_provider` is an account display label (team/org/email) on
+        // a single kind-wide quota surface rather than a backing sub-provider.
+        true
     }
 }
 

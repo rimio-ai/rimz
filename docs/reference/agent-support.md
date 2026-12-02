@@ -70,7 +70,7 @@ One row per agent, in tier order. Run `rimz coverage` for the limit behind every
 | Qwen | ● | ◐ | ◐ | ◐ | ● | ● |
 | Qoder | ● | ✗ | ✗ | ✗ | ● | ◐ |
 | Kimi | ● | ◐ | ◐ | ● | ● | ◐ |
-| Grok | ● | ◐ | ● | ◐ | ● | ◐ |
+| Grok | ● | ◐ | ● | ● | ● | ◐ |
 | Hermes | ● | ◐ | ✗ | ✗ | ◐ | ◐ |
 | OMP | ◐ | ◐ | ◐ | ◐ | ◐ | ✗ |
 | Muse | ● | ✗ | ✗ | ✗ | ◐ | ✗ |
@@ -164,7 +164,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Launch reminders reach Grok through `--rules`.
 - Idle notifications rest the card only when their timestamp is newer than its last activity.
 - Live tool counts arrive through `PostToolUse` and `PostToolUseFailure`, while historical per-tool counts are absent from `usage.json`.
-- The card shows model, effort, session tokens, and completed-turn dollars (native ticks or locally priced). Live context fill, mid-turn cost, and account quota windows are unavailable.
+- The card shows model, effort, session tokens, and completed-turn dollars (native ticks or locally priced), and session logins show the plan tier and `lim` quota window from `grok usage --json`. Live context fill and mid-turn cost are unavailable.
 
 ### Hermes
 
