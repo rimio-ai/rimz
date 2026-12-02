@@ -14,7 +14,7 @@
 #      rebases diverged local commits and pushes the result.
 #   3. When the trunk differs from the last installed commit and the change
 #      touches build inputs, runs `cargo xtask install-dev`, `cargo xtask
-#      install-system`, and a best-effort `rimz reload`.
+#      install-system`, `rimz hooks install`, and a best-effort `rimz reload`.
 #
 # A rebase conflict, a rejected push, or a failed install exits nonzero, so the
 # fire ends failed and counts a strike. A failed install is not retried for the
@@ -366,6 +366,7 @@ Resolve the conflicts preserving both upstream and local intent, stage the files
         try:
             run(["cargo", "xtask", "install-dev"])
             run(["cargo", "xtask", "install-system"])
+            run([self.config.rimz_bin, "hooks", "install"])
         except CommandFailed:
             write_atomic(self.failed_record, head)
             raise
