@@ -3714,6 +3714,109 @@ fn qwen_statusline_and_hook_fold_into_snapshot() {
 }
 
 #[test]
+fn grok_statusline_and_hook_fold_into_snapshot() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("grok");
+    assert!(env.agent_hooks_installed("grok"));
+
+    let session_id = "019d0000-0000-7000-8000-000000000001";
+    let statusline = json!({
+        "schema_version": 1,
+        "cwd": env.project_root,
+        "session_id": session_id,
+        "session_name": "Simple ping connectivity check",
+        "prompt_id": "prompt-1",
+        "model": { "id": "grok-4.7", "display_name": "Grok 4.7" },
+        "version": "2.0.6",
+        "cost": { "total_duration_ms": 12450, "total_api_duration_ms": 4200, "total_cost_usd": 0.012 },
+        "context_window": {
+            "context_window_size": 256000,
+            "context_tokens": 20345,
+            "session_input_tokens": 20345,
+            "session_output_tokens": 30,
+            "session_usage": {
+                "input_tokens": 17785,
+                "output_tokens": 30,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 2560
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92,
+            "auto_compact_threshold_percent": 85
+        },
+        "trigger": "state"
+    })
+    .to_string();
+    let out = env.run_statusline_feed("grok", &statusline);
+    assert!(
+        out.status.success(),
+        "Grok statusline stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "unwrapped Grok statusline is neutral"
+    );
+
+    let contexts = env.agent_contexts();
+    assert_eq!(contexts.len(), 1);
+    let context = &contexts[0];
+    assert_eq!(context.agent_id, session_id);
+    assert_eq!(context.context.agent_version.as_deref(), Some("2.0.6"));
+    assert_eq!(
+        context.context.session_preview.as_deref(),
+        Some("Simple ping connectivity check")
+    );
+    assert_eq!(context.context.model_id.as_deref(), Some("grok-4.7"));
+    assert_eq!(
+        context.context.model_display_name.as_deref(),
+        Some("Grok 4.7")
+    );
+    assert!(context.context.cost.is_none());
+    let tokens = context.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.context_window_size, Some(256_000));
+    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(tokens.remaining_percentage, Some(92));
+    assert_eq!(tokens.session_usage, None);
+
+    let hook = json!({
+        "hookEventName": "session_start",
+        "sessionId": session_id,
+        "workspaceRoot": env.project_root,
+        "source": "new"
+    })
+    .to_string();
+    let out = env.run_installed_hook("grok", &hook);
+    assert_hook_succeeded_neutral("grok", out);
+
+    let snapshot = env.snapshot_json();
+    let agents = snapshot["agents"].as_array().expect("agents array");
+    assert_eq!(
+        agents.len(),
+        1,
+        "statusline and hook fold onto one Grok row"
+    );
+    let agent = &agents[0];
+    assert_eq!(agent["kind"], "grok");
+    assert_eq!(agent["agent_id"], session_id);
+    assert_eq!(agent["context"]["agent_version"], "2.0.6");
+    assert_eq!(agent["context"]["model_id"], "grok-4.7");
+    assert_eq!(agent["context"]["model_display_name"], "Grok 4.7");
+    assert_eq!(
+        agent["context"]["session_preview"],
+        "Simple ping connectivity check"
+    );
+    assert_eq!(agent["context"]["tokens"]["context_window_size"], 256_000);
+    assert_eq!(agent["context"]["tokens"]["current_context_tokens"], 20_345);
+    assert_eq!(agent["context"]["tokens"]["used_percentage"], 8);
+    assert_eq!(agent["context"]["tokens"]["remaining_percentage"], 92);
+    assert!(agent["context"]["tokens"]["session_usage"].is_null());
+    assert!(agent["context"]["cost"].is_null());
+}
+
+#[test]
 fn statusline_feed_captures_claude_turn_interruption() {
     let env = Env::new();
     env.record(&env.project_root);

@@ -275,6 +275,7 @@ fn the_alert_clears_on_the_fold_after_the_request_record_lands() {
                     agent_id: "root",
                     model_hint: None,
                     prior_session_name: None,
+                    prior_model_display_name: None,
                     current_transcript_path: path.to_str(),
                     prior_transcript_path: path.to_str(),
                     prior_transcript_stat: record.transcript_stat.as_ref(),

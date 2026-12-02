@@ -877,6 +877,7 @@ fn codex_context_refreshes_are_bounded_to_turn_and_progress_events() {
         agent_id: "sess-1",
         model_hint: Some("gpt-5"),
         prior_session_name: None,
+        prior_model_display_name: None,
         current_transcript_path: None,
         prior_transcript_path: Some(&path),
         prior_transcript_stat: None,
@@ -941,6 +942,7 @@ fn generated_session_title_reaches_activity_description_on_post_tool_refresh() {
         agent_id: "sess-1",
         model_hint: Some("gpt-5"),
         prior_session_name: None,
+        prior_model_display_name: None,
         current_transcript_path: None,
         prior_transcript_path: Some(&transcript_path),
         prior_transcript_stat: Some(&transcript_stat),
@@ -976,6 +978,7 @@ fn generated_session_title_reaches_activity_description_on_post_tool_refresh() {
         prior_permission_settle: None,
         login_env: &std::collections::BTreeMap::new(),
         prior_session_name: Some("Plan database migration"),
+        prior_model_display_name: None,
         prior_model_context_limits_key: refresh.model_context_limits_key.as_ref(),
         ..ctx
     };

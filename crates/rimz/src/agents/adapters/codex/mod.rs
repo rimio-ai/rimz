@@ -1891,6 +1891,9 @@ impl crate::agents::capabilities::ContextCapability for CodexAdapter {
                 prior_session_name: input
                     .prior
                     .and_then(|record| record.context.session_name.as_deref()),
+                prior_model_display_name: input
+                    .prior
+                    .and_then(|record| record.context.model_display_name.as_deref()),
                 current_transcript_path: None,
                 prior_transcript_path: input
                     .prior

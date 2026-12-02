@@ -7,6 +7,7 @@ mod paths;
 mod payloads;
 mod session;
 mod spend;
+mod statusline;
 mod transcript;
 mod usage;
 
@@ -196,19 +197,18 @@ const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
     idle_notification: ConcernCoverage::Wired {
         via: "Notification:idle_prompt",
     },
-    context_usage: ConcernCoverage::Unsupported {
-        reason: "agent-host session files carry no live context fill",
+    context_usage: ConcernCoverage::Wired {
+        via: "statusline context_window payload + session.sqlite window + usage.json session totals",
     },
     realtime_cost: ConcernCoverage::Partial {
         via: "completed-turn native ticks or local model pricing",
         gap: "no trustworthy mid-turn cost",
     },
-    rich_context: ConcernCoverage::Partial {
-        via: "agent-host meta.json + usage.json + session sidecars + session.sqlite",
-        gap: "no provider realtime push outside local session files",
+    rich_context: ConcernCoverage::Wired {
+        via: "statusline push + agent-host meta.json, usage.json, session sidecars, and session.sqlite",
     },
     hook_install: ConcernCoverage::Wired {
-        via: "~/.grok/hooks/rimz.json",
+        via: "~/.grok/hooks/rimz.json + reversible config.toml statusline",
     },
     account_spend: ConcernCoverage::Wired {
         via: "auth.json identity + grok usage --json quota + completed-turn dollars",
@@ -227,8 +227,8 @@ const GROK_USER_COVERAGE: UserCoverage = UserCoverage {
         note: "the card tracks the session from start through every turn to close",
     },
     live: CapabilityLevel::Partial {
-        shows: "model, effort, session tokens, and completed-turn dollars",
-        limit: "no live context fill gauge and dollars land after each turn",
+        shows: "context fill, model, effort, session tokens, and completed-turn dollars",
+        limit: "fill updates at turn boundaries and dollars land after each turn",
     },
     history: CapabilityLevel::Full {
         note: "past sessions read end to end, with per-turn tokens and dollars in rimz stats",
@@ -369,28 +369,72 @@ impl crate::agents::capabilities::CoreCapability for GrokAdapter {
                     r#"{"sessionId":"s1","updatedAt":"2026-12-01T15:11:27Z","turns":[{"turnNumber":1,"endedAt":"2026-12-01T15:11:27Z","turnId":"t1","inputTokens":13789,"outputTokens":27,"cachedReadTokens":2560,"cacheCreationTokens":0,"reasoningTokens":26,"totalTokens":13816,"modelCalls":1,"turnCount":1,"primaryModelId":"grok-4.7","modelUsage":{"grok-4.7":{"inputTokens":13789,"outputTokens":27,"cachedReadTokens":2560,"cacheCreationTokens":0,"reasoningTokens":26,"totalTokens":13816,"modelCalls":1}}}]}"#,
                 ),
             }),
-            context_model: vec![super::ContextModelFixture {
-                effort: "high",
-                producer: super::ContextModelProducer::Local {
-                    agent_id: "s1",
-                    files: vec![
-                        (
-                            "agent-host/projects/work/agent-transcripts/s1/s1.jsonl",
-                            r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>2026-12-01T15:10:00Z</timestamp>\n<user_query>\nhello\n</user_query>"}]}}"#,
-                        ),
-                        (
-                            "agent-host/sessions/s1/meta.json",
-                            r#"{"schemaVersion":1,"sessionId":"s1","title":"Check tests","workspacePaths":["/work"]}"#,
-                        ),
-                        ("agent-host/sessions/s1/grok-session-model", "grok-4.6\n"),
-                        (
-                            "agent-host/sessions/s1/grok-session-effort",
-                            "grok-4.6\nhigh\n",
-                        ),
-                    ],
-                    home_env: &["GROK_HOME"],
+            context_model: vec![
+                // Full 2.0.6 capture shape plus `effort.level` (omitted on grok-4.7)
+                // so conformance pins push model/effort separation alongside local refresh.
+                super::ContextModelFixture {
+                    effort: "high",
+                    producer: super::ContextModelProducer::Push {
+                        source: "grok",
+                        payload: serde_json::json!({
+                            "schema_version": 1,
+                            "cwd": "/workspace/project",
+                            "session_id": "019d0000-0000-7000-8000-000000000001",
+                            "session_name": "Simple ping connectivity check",
+                            "prompt_id": "prompt-1",
+                            "model": { "id": "grok-4.7", "display_name": "Grok 4.7" },
+                            "effort": { "level": "high" },
+                            "workspace": {
+                                "current_dir": "/workspace/project",
+                                "repo_root": "/workspace/project",
+                                "branch": "main",
+                                "repo": { "host": "github.com", "owner": "org", "name": "project" }
+                            },
+                            "version": "2.0.6",
+                            "cost": { "total_duration_ms": 12450, "total_api_duration_ms": 4200, "total_cost_usd": 0.012 },
+                            "context_window": {
+                                "context_window_size": 256000,
+                                "context_tokens": 20345,
+                                "session_input_tokens": 20345,
+                                "session_output_tokens": 30,
+                                "session_usage": {
+                                    "input_tokens": 17785,
+                                    "output_tokens": 30,
+                                    "cache_creation_input_tokens": 0,
+                                    "cache_read_input_tokens": 2560
+                                },
+                                "used_percentage": 8,
+                                "remaining_percentage": 92,
+                                "auto_compact_threshold_percent": 85
+                            },
+                            "turn": { "started_at_ms": 1796137800000_i64 },
+                            "trigger": "state"
+                        }),
+                    },
                 },
-            }],
+                super::ContextModelFixture {
+                    effort: "high",
+                    producer: super::ContextModelProducer::Local {
+                        agent_id: "s1",
+                        files: vec![
+                            (
+                                "agent-host/projects/work/agent-transcripts/s1/s1.jsonl",
+                                r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>2026-12-01T15:10:00Z</timestamp>\n<user_query>\nhello\n</user_query>"}]}}"#,
+                            ),
+                            (
+                                "agent-host/sessions/s1/meta.json",
+                                r#"{"schemaVersion":1,"sessionId":"s1","title":"Check tests","workspacePaths":["/work"]}"#,
+                            ),
+                            ("agent-host/sessions/s1/grok-session-model", "grok-4.6\n"),
+                            (
+                                "agent-host/sessions/s1/grok-session-effort",
+                                "grok-4.6\nhigh\n",
+                            ),
+                        ],
+                        home_env: &["GROK_HOME"],
+                    },
+                },
+            ],
             local_session: Some(session::fixture_observation()),
             ..super::AdapterConformance::default()
         }
@@ -691,6 +735,15 @@ impl crate::agents::capabilities::TranscriptCapability for GrokAdapter {
 }
 
 impl crate::agents::capabilities::ContextCapability for GrokAdapter {
+    fn observe_context(&self, source: &str, payload: &Value) -> Option<super::ContextObservation> {
+        let parsed = statusline::StatuslinePayload::from_value(payload)?;
+        if parsed.is_refresh_interval() {
+            return None;
+        }
+        let session_id = parsed.session_id()?;
+        super::ContextObservation::new(session_id, parsed.into_context(source, Timestamp::now()))
+    }
+
     fn local_context_refresh(
         &self,
         _trigger: RefreshTrigger<'_>,
@@ -799,15 +852,27 @@ fn refresh_resolved_context(
     let stat = ctx.changed_transcript(session::combined_stat(transcript, session_dir)?)?;
     let meta = session_dir.and_then(|dir| session::read_meta(dir, ctx.agent_id));
     let usage = session_dir.and_then(spend::read_usage);
-    let model_id = usage
-        .as_ref()
-        .and_then(spend::latest_model_id)
-        .or_else(|| session_dir.and_then(session::read_model))
-        .or_else(|| ctx.model_hint.map(ToOwned::to_owned));
-    let effort_patch = match session_dir.and_then(session::read_effort_state) {
-        Some(Some(effort)) => FieldPatch::Set(effort),
-        Some(None) => FieldPatch::Clear,
-        None => FieldPatch::Keep,
+    // Only statusline pushes set `model_display_name` for Grok; once live,
+    // keep the push's model and effort so local files from an earlier turn
+    // never overwrite a live switch.
+    let push_model_live = ctx.prior_model_display_name.is_some();
+    let model_id = (!push_model_live)
+        .then(|| {
+            usage
+                .as_ref()
+                .and_then(spend::latest_model_id)
+                .or_else(|| session_dir.and_then(session::read_model))
+                .or_else(|| ctx.model_hint.map(ToOwned::to_owned))
+        })
+        .flatten();
+    let effort_patch = if push_model_live {
+        FieldPatch::Keep
+    } else {
+        match session_dir.and_then(session::read_effort_state) {
+            Some(Some(effort)) => FieldPatch::Set(effort),
+            Some(None) => FieldPatch::Clear,
+            None => FieldPatch::Keep,
+        }
     };
     let context_window_size = session_dir.and_then(session::read_context_window);
     let session_usage = usage

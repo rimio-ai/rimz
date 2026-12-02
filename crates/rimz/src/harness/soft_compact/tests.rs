@@ -118,7 +118,7 @@ fn reminder_requires_a_live_participating_open_turn_above_its_line() {
         }),
         ("no live context reading", {
             let mut a = candidate.clone();
-            a.kind = AgentKind::new_unchecked("grok");
+            a.kind = AgentKind::new_unchecked("qoder");
             a
         }),
         ("no hook context", {

@@ -100,6 +100,7 @@ fn named_login_scopes_spending_and_session_transcripts() {
             agent_id: "shared-session",
             model_hint: None,
             prior_session_name: None,
+            prior_model_display_name: None,
             current_transcript_path: current.and_then(|path| path.to_str()),
             prior_transcript_path: prior.and_then(|path| path.to_str()),
             prior_transcript_stat: None,
@@ -841,6 +842,7 @@ fn local_context_refresh_reads_agent_host_files_wal_window_and_respects_unchange
         agent_id: "session-1",
         model_hint: None,
         prior_session_name: None,
+        prior_model_display_name: None,
         current_transcript_path: Some(&transcript_str),
         prior_transcript_path: Some(&transcript_str),
         prior_transcript_stat: None,
@@ -1066,6 +1068,7 @@ fn local_context_refresh_excludes_inherited_fork_tokens_and_subagent_usage() {
         agent_id,
         model_hint: None,
         prior_session_name: None,
+        prior_model_display_name: None,
         current_transcript_path: None,
         prior_transcript_path: None,
         prior_transcript_stat: None,
@@ -1164,6 +1167,7 @@ fn session_only_local_refresh_preserves_window_and_monotonic_session_totals() {
         agent_id: "session-1",
         model_hint: None,
         prior_session_name: None,
+        prior_model_display_name: None,
         current_transcript_path: None,
         prior_transcript_path: None,
         prior_transcript_stat: None,
@@ -1471,4 +1475,567 @@ fn named_grok_login_ignores_ambient_grok_auth_path_while_default_honors_it() {
         GrokAdapter.account_inputs_stamp(&default_login.env(&clean_ambient)),
         "exported GROK_AUTH_PATH must still enter the default grok account's inputs stamp"
     );
+}
+
+fn grok_2_0_6_statusline_capture() -> Value {
+    json!({
+        "schema_version": 1,
+        "cwd": "/workspace/project",
+        "session_id": "019d0000-0000-7000-8000-000000000001",
+        "session_name": "Simple ping connectivity check",
+        "prompt_id": "prompt-1",
+        "model": { "id": "grok-4.7", "display_name": "Grok 4.7" },
+        "workspace": {
+            "current_dir": "/workspace/project",
+            "repo_root": "/workspace/project",
+            "branch": "main",
+            "repo": { "host": "github.com", "owner": "org", "name": "project" }
+        },
+        "version": "2.0.6",
+        "cost": { "total_duration_ms": 12450, "total_api_duration_ms": 4200, "total_cost_usd": 0.012 },
+        "context_window": {
+            "context_window_size": 256000,
+            "context_tokens": 20345,
+            "session_input_tokens": 20345,
+            "session_output_tokens": 30,
+            "session_usage": {
+                "input_tokens": 17785,
+                "output_tokens": 30,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 2560
+            },
+            "used_percentage": 8,
+            "remaining_percentage": 92,
+            "auto_compact_threshold_percent": 85
+        },
+        "turn": { "started_at_ms": 1796137800000_i64 },
+        "trigger": "state"
+    })
+}
+
+#[test]
+fn statusline_parses_full_2_0_6_capture_gauge_and_skips_session_usage() {
+    let observation = GrokAdapter
+        .observe_context("grok", &grok_2_0_6_statusline_capture())
+        .expect("full 2.0.6 statusline capture must observe context");
+    assert_eq!(
+        observation.agent_id.as_str(),
+        "019d0000-0000-7000-8000-000000000001"
+    );
+    assert!(!observation.provider_at_rest);
+    assert!(!observation.turn_error_observed);
+    let ctx = observation.context;
+    assert_eq!(ctx.source, "grok");
+    assert_eq!(ctx.agent_version.as_deref(), Some("2.0.6"));
+    assert_eq!(
+        ctx.session_preview.as_deref(),
+        Some("Simple ping connectivity check")
+    );
+    assert_eq!(ctx.session_name, None);
+    assert_eq!(ctx.model_id.as_deref(), Some("grok-4.7"));
+    assert_eq!(ctx.model_display_name.as_deref(), Some("Grok 4.7"));
+    assert_eq!(ctx.effort, None);
+    assert_eq!(ctx.cost, None);
+    let tokens = ctx.tokens.expect("tokens");
+    assert_eq!(tokens.context_window_size, Some(256_000));
+    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(tokens.remaining_percentage, Some(92));
+    assert_eq!(tokens.current_usage, None);
+    assert_eq!(
+        tokens.session_usage, None,
+        "statusline push must not map session_usage (usage.json owns session totals)"
+    );
+
+    // A context_window carrying only session_usage yields tokens: None.
+    let session_only = json!({
+        "session_id": "sess-session-only",
+        "context_window": {
+            "session_usage": {
+                "input_tokens": 1000,
+                "output_tokens": 200
+            }
+        },
+        "trigger": "state"
+    });
+    let obs = GrokAdapter
+        .observe_context("grok", &session_only)
+        .expect("session_only payload");
+    assert_eq!(obs.context.tokens, None);
+}
+
+#[test]
+fn statusline_parses_grok_4_7_shape_effort_and_clamped_percentages() {
+    let grok_4_7 = json!({
+        "schema_version": 1,
+        "session_id": "sess-4-7",
+        "model": { "id": "grok-4.7", "display_name": "Grok 4.7" },
+        "version": "2.0.7",
+        "cost": { "total_duration_ms": 9100, "total_api_duration_ms": 3100 },
+        "context_window": {
+            "context_window_size": 256000,
+            "context_tokens": 256000,
+            "used_percentage": 101.6,
+            "remaining_percentage": -2.4,
+            "auto_compact_threshold_percent": 85
+        },
+        "trigger": "state"
+    });
+    let obs = GrokAdapter
+        .observe_context("grok", &grok_4_7)
+        .expect("grok-4.7 payload");
+    assert_eq!(obs.context.model_id.as_deref(), Some("grok-4.7"));
+    assert_eq!(obs.context.effort, None);
+    assert_eq!(obs.context.cost, None);
+    let tokens = obs.context.tokens.expect("tokens");
+    assert_eq!(tokens.used_percentage, Some(100));
+    assert_eq!(tokens.remaining_percentage, Some(0));
+
+    let with_effort = json!({
+        "session_id": "sess-4-6",
+        "model": { "id": "grok-4.6", "display_name": "Grok 4.6" },
+        "effort": { "level": "high" },
+        "trigger": "state"
+    });
+    let obs = GrokAdapter
+        .observe_context("grok", &with_effort)
+        .expect("effort payload");
+    assert_eq!(obs.context.model_id.as_deref(), Some("grok-4.6"));
+    assert_eq!(obs.context.model_display_name.as_deref(), Some("Grok 4.6"));
+    assert_eq!(obs.context.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn statusline_rejects_missing_or_blank_session_id_and_refresh_interval_trigger() {
+    let state_payload = grok_2_0_6_statusline_capture();
+    assert!(
+        GrokAdapter
+            .observe_context("grok", &state_payload)
+            .is_some(),
+        "state trigger must be accepted as the positive control"
+    );
+    let mut refresh_interval = state_payload;
+    refresh_interval["trigger"] = json!("refresh_interval");
+    for payload in [
+        json!("not-an-object"),
+        json!({}),
+        json!({"session_id": ""}),
+        json!({"session_id": "   \t "}),
+        json!({"session_id": 42}),
+        refresh_interval,
+    ] {
+        assert!(
+            GrokAdapter.observe_context("grok", &payload).is_none(),
+            "expected None for {payload}"
+        );
+    }
+}
+
+#[test]
+fn statusline_drops_malformed_optional_fields_tolerantly() {
+    let payload = json!({
+        "session_id": "  sess-tolerant  ",
+        "version": 206,
+        "session_name": false,
+        "model": { "id": 123, "display_name": "Grok 4.7" },
+        "effort": { "level": ["high"] },
+        "context_window": {
+            "context_window_size": "256000",
+            "context_tokens": 12345,
+            "used_percentage": "eight",
+            "remaining_percentage": 95.4,
+            "session_usage": {
+                "input_tokens": -5,
+                "output_tokens": 42,
+                "cache_creation_input_tokens": null,
+                "cache_read_input_tokens": "bad"
+            }
+        },
+        "trigger": 99
+    });
+    let obs = GrokAdapter
+        .observe_context("grok", &payload)
+        .expect("valid session_id survives malformed optional fields");
+    assert_eq!(obs.agent_id.as_str(), "sess-tolerant");
+    assert_eq!(obs.context.agent_version, None);
+    assert_eq!(obs.context.session_preview, None);
+    assert_eq!(obs.context.model_id, None);
+    assert_eq!(obs.context.model_display_name.as_deref(), Some("Grok 4.7"));
+    assert_eq!(obs.context.effort, None);
+    let tokens = obs.context.tokens.expect("partial tokens preserved");
+    assert_eq!(tokens.context_window_size, None);
+    assert_eq!(tokens.current_context_tokens, Some(12_345));
+    assert_eq!(tokens.used_percentage, None);
+    assert_eq!(tokens.remaining_percentage, Some(95));
+    assert_eq!(tokens.session_usage, None);
+}
+
+#[test]
+fn statusline_payloads_carry_no_cost_and_keep_the_turn_end_total() {
+    let prices = crate::agents::PriceBook::fixture();
+    let session_id = "019d0000-0000-7000-8000-000000000001";
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "grok",
+        session_id,
+        crate::agents::AgentContext::new("grok", Timestamp::now()),
+    );
+    record.context.cost = Some(crate::agents::AgentCost {
+        total_cost_usd: Some(0.42),
+        ..crate::agents::AgentCost::default()
+    });
+    let grok_4_7 = json!({
+        "session_id": session_id,
+        "model": { "id": "grok-4.7", "display_name": "Grok 4.7" },
+        "cost": { "total_duration_ms": 12450, "total_api_duration_ms": 4200 },
+        "context_window": { "context_window_size": 256000, "context_tokens": 20345, "used_percentage": 8 },
+        "trigger": "state"
+    });
+    for (label, payload) in [
+        (
+            "full 2.0.6 capture with cost usd",
+            grok_2_0_6_statusline_capture(),
+        ),
+        ("grok-4.7 duration-only cost", grok_4_7),
+    ] {
+        assert!(
+            GrokAdapter
+                .context_cost(&payload, &|| std::sync::Arc::new(prices.clone()))
+                .is_none(),
+            "{label}: statusline prices nothing"
+        );
+        let context = GrokAdapter
+            .observe_context("grok", &payload)
+            .expect(label)
+            .context;
+        assert!(
+            context.cost.is_none(),
+            "{label}: observe_context sets no cost"
+        );
+        record.apply_context_refresh("grok", session_id, context, None, false);
+        assert_eq!(
+            record
+                .context
+                .cost
+                .as_ref()
+                .and_then(|cost| cost.total_cost_usd),
+            Some(0.42),
+            "{label}: statusline push keeps the turn-end session total"
+        );
+    }
+}
+
+#[test]
+fn statusline_live_gauge_and_metadata_survive_changed_stat_local_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let grok_home = dir.path().join(".grok");
+    let session_id = "019d0000-0000-7000-8000-000000000001";
+    let session_dir = grok_home.join("agent-host/sessions").join(session_id);
+    let pricing = dir.path().join("pricing.v1.sqlite");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    crate::agents::PriceBook::write_fixture_cache(&pricing);
+
+    // 1. Land a Grok statusline push with live fill, provider window (256k),
+    // display name, version, and inclusive-style session_usage output_tokens (95)
+    // that must not inflate usage.json's reasoning-split output (70 + 25 thinking).
+    let mut capture = grok_2_0_6_statusline_capture();
+    capture["context_window"]["session_usage"]["output_tokens"] = json!(95);
+    let push = GrokAdapter
+        .observe_context("grok", &capture)
+        .expect("statusline push");
+    let mut record =
+        crate::agents::context::record::AgentContextRecord::new("grok", session_id, push.context);
+
+    // 2. Write local agent-host files with a different sqlite window (200k),
+    // completed-turn native cost ($0.35), and higher session totals.
+    std::fs::write(
+        session_dir.join("meta.json"),
+        json!({
+            "schemaVersion": 1,
+            "sessionId": session_id,
+            "title": "Simple ping connectivity check",
+            "workspacePaths": ["/workspace/project"]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        session_dir.join("usage.json"),
+        json!({
+            "sessionId": session_id,
+            "updatedAt": "2026-12-01T23:25:17Z",
+            "session": {
+                "inputTokens": 30000,
+                "outputTokens": 95,
+                "cachedReadTokens": 5000,
+                "cacheCreationTokens": 1000,
+                "reasoningTokens": 25,
+                "totalTokens": 30095,
+                "modelCalls": 2,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [{
+                "turnNumber": 1,
+                "endedAt": "2026-12-01T23:25:17Z",
+                "turnId": "t1",
+                "inputTokens": 30000,
+                "outputTokens": 95,
+                "cachedReadTokens": 5000,
+                "cacheCreationTokens": 1000,
+                "reasoningTokens": 25,
+                "totalTokens": 30095,
+                "modelCalls": 2,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7",
+                "costUsdTicks": 3_500_000_000_i64,
+                "modelUsage": {
+                    "grok-4.7": {
+                        "inputTokens": 30000,
+                        "outputTokens": 95,
+                        "cachedReadTokens": 5000,
+                        "cacheCreationTokens": 1000,
+                        "reasoningTokens": 25,
+                        "totalTokens": 30095,
+                        "modelCalls": 2,
+                        "costUsdTicks": 3_500_000_000_i64
+                    }
+                }
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let sqlite = rusqlite::Connection::open(session_dir.join("session.sqlite")).unwrap();
+    sqlite
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    sqlite
+        .execute(
+            "INSERT INTO ItemTable (key, value) VALUES ('agentHost:turnModel', ?1)",
+            [r#"{"modelId":"grok-4.7","parameters":[{"id":"context","value":"200k"}]}"#],
+        )
+        .unwrap();
+
+    let login_env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        grok_home.to_string_lossy().into_owned(),
+    )]);
+    let refresh = GrokAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &LocalContextRefreshCtx {
+                open_permission_since: None,
+                prior_permission_settle: None,
+                login_env: &login_env,
+                agent_id: session_id,
+                model_hint: None,
+                prior_session_name: None,
+                prior_model_display_name: None,
+                current_transcript_path: None,
+                prior_transcript_path: None,
+                prior_transcript_stat: None,
+                prior_spend_fold: None,
+                prior_model_context_limits_key: None,
+                shared_pricing_cache_path: &pricing,
+            },
+        )
+        .expect("changed-stat local refresh");
+    record.apply_local_refresh(&GROK_DESCRIPTOR, refresh, Timestamp::now());
+
+    // Live gauge, provider-reported window, display name, version, cost, and merged
+    // session totals all hold.
+    let tokens = record.context.tokens.as_ref().expect("tokens");
+    assert_eq!(tokens.context_window_size, Some(256_000));
+    assert_eq!(tokens.current_context_tokens, Some(20_345));
+    assert_eq!(tokens.used_percentage, Some(8));
+    assert_eq!(tokens.remaining_percentage, Some(92));
+    assert_eq!(
+        record.context.model_display_name.as_deref(),
+        Some("Grok 4.7")
+    );
+    assert_eq!(record.context.agent_version.as_deref(), Some("2.0.6"));
+    assert_eq!(
+        record.context.cost.as_ref().and_then(|c| c.total_cost_usd),
+        Some(0.35)
+    );
+    let session = tokens.session_usage.as_ref().expect("merged session_usage");
+    assert_eq!(session.input_tokens, Some(24_000));
+    assert_eq!(session.output_tokens, Some(70));
+    assert_eq!(session.cache_read_input_tokens, Some(5_000));
+    assert_eq!(session.cache_creation_input_tokens, Some(1_000));
+    assert_eq!(session.thinking_tokens, Some(25));
+}
+
+#[test]
+fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let grok_home = dir.path().join(".grok");
+    let session_id = "019d0000-0000-7000-8000-000000000002";
+    let session_dir = grok_home.join("agent-host/sessions").join(session_id);
+    let pricing = dir.path().join("pricing.v1.sqlite");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    crate::agents::PriceBook::write_fixture_cache(&pricing);
+
+    // Local disk still reflects the previous completed turn on model A (`grok-4.7`)
+    // and its `grok-session-effort` sidecar (`low`).
+    std::fs::write(session_dir.join("grok-session-model"), "grok-4.7\n").unwrap();
+    std::fs::write(session_dir.join("grok-session-effort"), "grok-4.7\nlow\n").unwrap();
+    std::fs::write(
+        session_dir.join("usage.json"),
+        json!({
+            "sessionId": session_id,
+            "updatedAt": "2026-12-01T23:25:17Z",
+            "session": {
+                "inputTokens": 12000,
+                "outputTokens": 60,
+                "cachedReadTokens": 2000,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 10,
+                "totalTokens": 12060,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [{
+                "turnNumber": 1,
+                "endedAt": "2026-12-01T23:25:17Z",
+                "turnId": "t1",
+                "inputTokens": 12000,
+                "outputTokens": 60,
+                "cachedReadTokens": 2000,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 10,
+                "totalTokens": 12060,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7",
+                "costUsdTicks": 1_500_000_000_i64,
+                "modelUsage": {
+                    "grok-4.7": {
+                        "inputTokens": 12000,
+                        "outputTokens": 60,
+                        "cachedReadTokens": 2000,
+                        "cacheCreationTokens": 0,
+                        "reasoningTokens": 10,
+                        "totalTokens": 12060,
+                        "modelCalls": 1,
+                        "costUsdTicks": 1_500_000_000_i64
+                    }
+                }
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let sqlite = rusqlite::Connection::open(session_dir.join("session.sqlite")).unwrap();
+    sqlite
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    sqlite
+        .execute(
+            "INSERT INTO ItemTable (key, value) VALUES ('agentHost:turnModel', ?1)",
+            [r#"{"modelId":"grok-4.7","parameters":[{"id":"context","value":"200k"}]}"#],
+        )
+        .unwrap();
+
+    let login_env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        grok_home.to_string_lossy().into_owned(),
+    )]);
+
+    // 1. User switches to model B (`grok-4.6` / "Grok 4.6" / effort `high`);
+    // statusline push lands with model B and live fill.
+    let push_payload = json!({
+        "schema_version": 1,
+        "session_id": session_id,
+        "model": { "id": "grok-4.6", "display_name": "Grok 4.6" },
+        "effort": { "level": "high" },
+        "version": "2.0.7",
+        "context_window": {
+            "context_window_size": 256000,
+            "context_tokens": 18000,
+            "used_percentage": 7,
+            "remaining_percentage": 93
+        },
+        "trigger": "state"
+    });
+    let push = GrokAdapter
+        .observe_context("grok", &push_payload)
+        .expect("push observation");
+    let mut record =
+        crate::agents::context::record::AgentContextRecord::new("grok", session_id, push.context);
+
+    // 2. Changed-stat local refresh runs (prior_transcript_stat was cleared by push).
+    let refresh = GrokAdapter
+        .local_context_refresh(
+            RefreshTrigger::Hook("UserPromptSubmit"),
+            &LocalContextRefreshCtx {
+                open_permission_since: None,
+                prior_permission_settle: None,
+                login_env: &login_env,
+                agent_id: session_id,
+                model_hint: record.context.model_id.as_deref(),
+                prior_session_name: record.context.session_name.as_deref(),
+                prior_model_display_name: record.context.model_display_name.as_deref(),
+                current_transcript_path: None,
+                prior_transcript_path: None,
+                prior_transcript_stat: None,
+                prior_spend_fold: None,
+                prior_model_context_limits_key: None,
+                shared_pricing_cache_path: &pricing,
+            },
+        )
+        .expect("changed-stat local refresh");
+    record.apply_local_refresh(&GROK_DESCRIPTOR, refresh, Timestamp::now());
+
+    // Push's model_id, display name, effort, and live gauge survive the local refresh,
+    // while local cost and session totals still land.
+    assert_eq!(record.context.model_id.as_deref(), Some("grok-4.6"));
+    assert_eq!(
+        record.context.model_display_name.as_deref(),
+        Some("Grok 4.6")
+    );
+    assert_eq!(record.context.effort.as_deref(), Some("high"));
+    let tokens = record.context.tokens.as_ref().expect("tokens");
+    assert_eq!(tokens.context_window_size, Some(256_000));
+    assert_eq!(tokens.current_context_tokens, Some(18_000));
+    assert_eq!(tokens.used_percentage, Some(7));
+    assert_eq!(tokens.remaining_percentage, Some(93));
+    assert_eq!(
+        record.context.cost.as_ref().and_then(|c| c.total_cost_usd),
+        Some(0.15)
+    );
+    let session = tokens.session_usage.as_ref().expect("local session_usage");
+    assert_eq!(session.output_tokens, Some(50));
+    assert_eq!(session.thinking_tokens, Some(10));
+
+    // 3. No-push session (prior_model_display_name is None) still takes local model and effort.
+    let mut no_push_record = crate::agents::context::record::AgentContextRecord::new(
+        "grok",
+        session_id,
+        crate::agents::AgentContext::new("grok", Timestamp::now()),
+    );
+    let no_push_refresh = GrokAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &LocalContextRefreshCtx {
+                open_permission_since: None,
+                prior_permission_settle: None,
+                login_env: &login_env,
+                agent_id: session_id,
+                model_hint: None,
+                prior_session_name: None,
+                prior_model_display_name: None,
+                current_transcript_path: None,
+                prior_transcript_path: None,
+                prior_transcript_stat: None,
+                prior_spend_fold: None,
+                prior_model_context_limits_key: None,
+                shared_pricing_cache_path: &pricing,
+            },
+        )
+        .expect("no-push local refresh");
+    no_push_record.apply_local_refresh(&GROK_DESCRIPTOR, no_push_refresh, Timestamp::now());
+    assert_eq!(no_push_record.context.model_id.as_deref(), Some("grok-4.7"));
+    assert_eq!(no_push_record.context.effort.as_deref(), Some("low"));
 }

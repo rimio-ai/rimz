@@ -3231,6 +3231,7 @@ mod spend_rows {
                 agent_id: SESSION_ID,
                 model_hint: None,
                 prior_session_name: None,
+                prior_model_display_name: None,
                 current_transcript_path: self.hint.as_deref().and_then(Path::to_str),
                 prior_transcript_path: self
                     .prior

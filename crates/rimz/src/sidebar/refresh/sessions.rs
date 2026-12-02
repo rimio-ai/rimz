@@ -231,6 +231,9 @@ fn refresh_session_transcript_context_core(
         prior_session_name: prior
             .as_ref()
             .and_then(|record| record.context.session_name.as_deref()),
+        prior_model_display_name: prior
+            .as_ref()
+            .and_then(|record| record.context.model_display_name.as_deref()),
         current_transcript_path: None,
         prior_transcript_path: prior
             .as_ref()

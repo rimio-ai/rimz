@@ -211,7 +211,7 @@ impl Fixture {
             .and_then(|spec| spec.capabilities.hook_context)
             .map_or("PostToolUse", |reply| reply.event());
         let session = self.request.agent_id.as_str();
-        serde_json::json!({
+        let mut payload = serde_json::json!({
             "hook_event_name": event,
             "hookEventName": event,
             "session_id": session,
@@ -223,7 +223,20 @@ impl Fixture {
             "tool_input": {"file_path": "src/lib.rs"},
             "tool_response": {},
             "reads_reply": true,
-        })
+        });
+        // `GrokAdapter::recognizes_hook_payload` claims any envelope carrying both
+        // `hookEventName` and `workspaceRoot`, so other kinds would drop it as a
+        // foreign Grok payload if `workspaceRoot` were included unconditionally.
+        if self.request.kind.as_str() == "grok" {
+            let fields = payload.as_object_mut().unwrap();
+            fields.insert("sessionId".to_owned(), serde_json::json!(session));
+            fields.insert(
+                "workspaceRoot".to_owned(),
+                serde_json::json!(self.env.project_root),
+            );
+            fields.insert("toolName".to_owned(), serde_json::json!("Read"));
+        }
+        payload
     }
 
     /// The agent's root hook-context hook, returning its stdout reply.
