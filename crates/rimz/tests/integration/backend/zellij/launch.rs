@@ -1,4 +1,5 @@
-use std::path::Path;
+use std::os::unix::fs::FileTypeExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rimz::ids::{MuxName, PaneId, WorkspaceId};
@@ -6,6 +7,42 @@ use rimz::mux::{MuxBackend, SessionHealth, SidebarPaneOptions, ZellijBackend};
 use tempfile::TempDir;
 
 use super::support::*;
+
+fn session_socket_dir(namespace_root: &Path) -> PathBuf {
+    let base = if cfg!(target_os = "linux") {
+        namespace_root.join("zellij")
+    } else {
+        namespace_root.join(format!("zellij-{}", nix::unistd::Uid::current().as_raw()))
+    };
+    base.join("contract_version_1")
+}
+
+/// Every non-internal Unix socket in this private namespace's `contract_version_1`
+/// directory. Zellij 0.46+ names sockets by a random 12-hex session ID and keeps
+/// `.<id>.lock` files beside them; checking the private directory directly works
+/// across 0.44..=0.46+ without reading Zellij's index.
+fn session_sockets_in(namespace_root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(session_socket_dir(namespace_root)) else {
+        return Vec::new();
+    };
+    let mut sockets: Vec<PathBuf> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            if name.starts_with('.') || name == "web_server_bus" {
+                return None;
+            }
+            let path = entry.path();
+            path.symlink_metadata()
+                .ok()
+                .is_some_and(|meta| meta.file_type().is_socket())
+                .then_some(path)
+        })
+        .collect();
+    sockets.sort();
+    sockets
+}
 
 #[test]
 fn managed_attach_to_a_missing_session_exits_without_creating_a_server() {
@@ -28,13 +65,10 @@ fn managed_attach_to_a_missing_session_exits_without_creating_a_server() {
         "managed attach to a missing session must exit nonzero; output: {}",
         String::from_utf8_lossy(&client.output_bytes()),
     );
+    let sockets = session_sockets_in(room.path());
     assert!(
-        !room
-            .path()
-            .join("zellij/contract_version_1")
-            .join(room.name())
-            .exists(),
-        "managed attach must not create a session socket",
+        sockets.is_empty(),
+        "managed attach must not create a session socket; found {sockets:?}",
     );
     assert_eq!(
         room.backend()
@@ -52,7 +86,6 @@ fn session_liveness_distinguishes_a_live_server_from_its_leftover_socket() {
     use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
     use nix::unistd::Pid;
     use rimz::mux::SessionLiveness;
-    use std::os::unix::fs::FileTypeExt;
     use std::os::unix::net::UnixStream;
 
     require_zellij!();
@@ -63,11 +96,15 @@ fn session_liveness_distinguishes_a_live_server_from_its_leftover_socket() {
     contents.push_str("session_serialization false\n");
     std::fs::write(config, contents).expect("disable session serialization");
     room.create_plain_background(room.path(), "600");
-    let socket = room
-        .path()
-        .join("zellij/contract_version_1")
-        .join(room.name());
-    let connection = UnixStream::connect(&socket).expect("connect to live Zellij socket");
+    let sockets = session_sockets_in(room.path());
+    assert_eq!(
+        sockets.len(),
+        1,
+        "expected one live Zellij session socket in {}; found {sockets:?}",
+        session_socket_dir(room.path()).display(),
+    );
+    let socket = &sockets[0];
+    let connection = UnixStream::connect(socket).expect("connect to live Zellij socket");
     let server = getsockopt(&connection, PeerCredentials).expect("Zellij server credentials");
     drop(connection);
     assert_eq!(
@@ -80,7 +117,7 @@ fn session_liveness_distinguishes_a_live_server_from_its_leftover_socket() {
     kill(Pid::from_raw(server.pid()), Signal::SIGKILL).expect("kill Zellij server");
     poll_until(
         Duration::from_secs(10),
-        || Ok(UnixStream::connect(&socket).err().map(|error| error.kind())),
+        || Ok(UnixStream::connect(socket).err().map(|error| error.kind())),
         |error| *error == Some(std::io::ErrorKind::ConnectionRefused),
         "killed Zellij server stops accepting connections",
     );
