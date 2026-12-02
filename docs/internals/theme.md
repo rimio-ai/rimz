@@ -165,14 +165,15 @@ The sidebar reads glyphs through `Theme::glyph(GlyphRole)`. CLI renderers call `
 
 Sidebar render code writes no shipped glyph by hand, with two exceptions. The spinner frame sequences live in `render/animation.rs`. The Nerd Font elapsed clock draws eighths from its own `NERD_AGE_SLICES` table in `sidebar_pane/render/labels/glyphs.rs` (`elapsed_glyph`), so `[theme.glyphs.nerd_font.clock]` quarter-face overrides do not reach those slices. The `over` override (`GlyphRole::ClockOver`) supplies the ring on the cache-expired line and on a child's quiet clock past the stall window. Card and wait age faces never ring: they use the hour scale (`hour_age_glyph`) and stay full past it.
 
-Three roles carry rules of their own, in two entries:
+Four roles carry rules of their own, in three entries:
 
 - `meter.compaction_wall` (`┤`) is the auto-compaction end-stop (provider-native or RimZ-enforced) in both sets, with no Nerd Font icon. Pixel meters draw the same end-stop in the `CompactionPoint` tone and include its presence and color in `MeterRaster`'s content key.
+- `card.unloaded` resolves to `❄︎` (U+2744 plus U+FE0E so terminals keep text presentation), or Nerd Font U+F2DC. The card measures the resolved glyph's width, user overrides included, before admitting the badge after the handle.
 - `card.message_queued` and `card.typing` resolve to `↧` and `✎`, or Nerd Font v3 U+F10DA and U+F03EB. The card measures each resolved glyph's width, user overrides included, before it admits the message cluster.
 
 Tab and window names are the exception to configured glyphs. `crates/rimz/src/sidebar/produce/tab_status.rs::TabStatus::glyph` appends a fixed status suffix (`!`, `?`, `⏸`, `⢿`, `✓`) to a Zellij tab or tmux window name, whatever the glyph set. `strip_status_glyph_suffix` removes a waiting, attention, paused, working, or done glyph from any built-in or configured set off the end of a name, so the mux backends can match a room tab by its base name.
 
-`nerd_font_probe_glyphs` (eight catalog icons) and `nerd_font_probe_gradient` (a color sweep) back the color and icons questions of `rimz setup` in `cli/first_run.rs` (`Questions::ask_color`, `Questions::ask_icons`); a first plain `rimz` asks neither. Each asks whether the terminal renders its probe, and the review writes `theme.mode` or `theme.glyphs.set` only when the answer differs from the effective default, so the color and glyph halves of `modern` degrade independently. The probe checks only Nerd Font icons. The Unicode set relies on stock fallback fonts instead, and the `glyphs.rs` test `unicode_glyphs_stay_in_fallback_covered_blocks` confines its codepoints to the Unicode blocks those fonts carry, plus a short list of justified exceptions.
+`nerd_font_probe_glyphs` (eight catalog icons) and `nerd_font_probe_gradient` (a color sweep) back the color and icons questions of `rimz setup` in `cli/first_run.rs` (`Questions::ask_color`, `Questions::ask_icons`); a first plain `rimz` asks neither. Each asks whether the terminal renders its probe, and the review writes `theme.mode` or `theme.glyphs.set` only when the answer differs from the effective default, so the color and glyph halves of `modern` degrade independently. The probe checks only Nerd Font icons. The Unicode set relies on stock fallback fonts instead, and the `glyphs/tests.rs` test `unicode_glyphs_stay_in_fallback_covered_blocks` confines its codepoints to the Unicode blocks those fonts carry, plus a short list of justified exceptions.
 
 ## Provider identity
 
@@ -229,7 +230,7 @@ In the sidebar, `Component` in `render/theme/component.rs` is the equivalent for
 
 Two kinds of sidebar color stay off the component layer. Amount-driven tones come from `Theme::heat_tone`, `warm_heat_tone`, and `calm_tone`. Fixed positive, floor, and negative chrome (diff churn, unread banners, spent budget tracks) uses the flat `Theme::good`, `warn`, and `alarm`, where the tier name is the intent. Footer notice chips, leads, separators, overflow tags, and the active degraded alarm resolve through their own `Component` variants. Trunk markers resolve through component roles. The conflict marker and cockpit PR count share `Component::WorktreePrConflict` so a retune moves both.
 
-Message marks have their own component tokens: `MessageQueued` maps the glyph to `cool`, and `Typing` maps the pen to `accent`. The queued count uses `body`. Adding a mark includes its component in `Component::ALL` and its slot in the [theme guide](../guide/theme.md#color-slots).
+Card marks have their own component tokens: `CardUnloaded` maps the unloaded-hibernation badge to `cool`, `MessageQueued` maps the queued glyph to `cool`, and `Typing` maps the pen to `accent`. The queued count uses `body`. Adding a mark includes its component in `Component::ALL` and its slot in the [theme guide](../guide/theme.md#color-slots).
 
 ## Shared value formats
 
