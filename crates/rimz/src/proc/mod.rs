@@ -1325,6 +1325,11 @@ pub(crate) struct ProcessSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProcessSubtreeSample {
+    /// CPU of the descendants plus the waited-child CPU the root and each
+    /// descendant report, in clock ticks. Not monotone: it falls when a
+    /// process exits on macOS (no waited-child counter there) or leaves the
+    /// tree on Linux. Sum the positive rises between samples; never subtract
+    /// one total from another.
     pub(crate) cpu_ticks: u64,
     pub(crate) live_count: u32,
     pub(crate) all_stopped: bool,
