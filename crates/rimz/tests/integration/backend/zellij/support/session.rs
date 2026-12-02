@@ -225,7 +225,10 @@ impl LiveZellijSession {
         super::client::wait_for_human_client_count(self.backend(), self.name(), 0);
     }
 
-    /// Gate on the session action server rather than its earlier listing.
+    /// Gate on the session action server having initialized `session_data` and
+    /// materialized at least one tab. Before `FirstClientConnected` completes
+    /// on a detached birth, Zellij's route loop silently drops actions with
+    /// exit 0 and empty stdout, so status alone is not proof of readiness.
     pub(in crate::backend::zellij) fn wait_until_ready(&self) {
         let deadline = Instant::now() + SPAWN_TIMEOUT;
         loop {
@@ -233,7 +236,9 @@ impl LiveZellijSession {
                 .command()
                 .args(["--session", self.name(), "action", "query-tab-names"])
                 .bounded_output()
-                .is_ok_and(|out| out.status.success());
+                .is_ok_and(|out| {
+                    out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty()
+                });
             if ready {
                 return;
             }
