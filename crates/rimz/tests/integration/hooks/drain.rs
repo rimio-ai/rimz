@@ -4873,3 +4873,197 @@ fn a_recovery_leaves_no_pooled_child_alive() {
         assert_eq!(lifecycle_count(&env, &frame.event_id), 1);
     }
 }
+
+#[test]
+fn nested_claude_burst_is_sampled_at_the_feed_and_unblocks_other_sessions() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+
+    let feed = |payload: &Value, extra_env: &[(&str, &str)]| {
+        let mut command = env.hook_command("claude");
+        command.env("RIMZ_TEST_HOOK_SAMPLE_WINDOW_MS", "60000");
+        for (k, v) in extra_env {
+            command.env(k, v);
+        }
+        let output = env
+            .spawn_payload(command, &payload.to_string())
+            .wait_with_output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+
+    // Give the two agents distinct live PIDs and panes so RimZ tracks them as
+    // separate agent rows rather than session rotation on one process.
+    let peer_pid = std::process::id().to_string();
+    assert_ne!(peer_pid, env.agent_owner_pid().to_string());
+    let burster_env = [("RIMZ_AGENT_ID", "launch-burster"), ("ZELLIJ_PANE_ID", "1")];
+    let peer_env = [
+        ("RIMZ_AGENT_ID", "launch-peer"),
+        ("RIMZ_AGENT_PID", peer_pid.as_str()),
+        ("ZELLIJ_PANE_ID", "2"),
+    ];
+
+    // Hold the drainer lock and bind its socket so `hooks feed` queues without
+    // spawning a drainer, letting us inspect the exact queued ingress frames.
+    let lifetime = WorkspaceLock::acquire(&store.runtime_paths().hook_drainer_lock()).unwrap();
+    let socket =
+        std::os::unix::net::UnixListener::bind(store.runtime_paths().hook_drainer_socket_path())
+            .unwrap();
+
+    // Start a peer agent's turn before the burst so its Stop settles a live row.
+    feed(
+        &json!({"hook_event_name": "SessionStart", "session_id": "peer"}),
+        &peer_env,
+    );
+
+    let nested_read = |id: &str| {
+        json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": "burster",
+            "tool_name": "Read",
+            "tool_use_id": id,
+            "tool_input": {"file_path": "/repo/src/lib.rs"},
+            "tool_response": {"content": "fn main() {}"},
+        })
+    };
+
+    // Five nested Read completions inside the window queue only the first.
+    for i in 0..5 {
+        feed(&nested_read(&format!("repl_{i}")), &burster_env);
+    }
+    let queued = ingress::read_from_offset(store.paths(), 0).unwrap().0;
+    assert_eq!(
+        queued.len(),
+        2,
+        "only peer SessionStart and the first nested Read inside the window are queued"
+    );
+
+    // A shed completion still prints a due deadline rung without queueing.
+    let mut run = rimz::store::run::RunRecord::new(
+        env.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "task".into(),
+        env.project_root.clone(),
+    );
+    run.status = rimz::store::run::RunStatus::Running;
+    run.timeout = Some(Duration::from_secs(1800));
+    run.warn = vec![Duration::from_secs(360), Duration::from_secs(180)];
+    run.deadline_at = Some(Timestamp::now() + Duration::from_secs(299));
+    rimz::harness::run::create(store.paths(), &run).unwrap();
+    let shed_reply = feed(
+        &nested_read("repl_rung"),
+        &[
+            ("RIMZ_AGENT_ID", "launch-burster"),
+            ("ZELLIJ_PANE_ID", "1"),
+            ("RIMZ_RUN_ID", run.run_id.as_str()),
+        ],
+    );
+    let reply: Value = serde_json::from_slice(&shed_reply).expect("shed frame still prints rung");
+    assert!(
+        reply["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .starts_with("<system_reminder>\n4m of 30m left.")
+    );
+    assert_eq!(
+        ingress::read_from_offset(store.paths(), 0).unwrap().0.len(),
+        2,
+        "deadline rung on a shed frame does not queue the frame"
+    );
+
+    // Another session's Stop fed during the burst sits right behind the single sampled frame.
+    let peer_stop = json!({
+        "hook_event_name": "Stop",
+        "session_id": "peer",
+        "last_assistant_message": "done",
+    });
+    feed(&peer_stop, &peer_env);
+    let queued = ingress::read_from_offset(store.paths(), 0).unwrap().0;
+    assert_eq!(queued.len(), 3);
+    assert_eq!(queued[2].0.event.as_deref(), Some("Stop"));
+
+    // A nested Bash completion with backgroundTaskId inside the window is classless:
+    // it is queued and clears the session's sampler.
+    let bg_bash = json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": "burster",
+        "tool_name": "Bash",
+        "tool_use_id": "repl_bg",
+        "tool_input": {"command": "sleep 30", "run_in_background": true},
+        "tool_response": {"stdout": "", "backgroundTaskId": "bg-1"},
+    });
+    feed(&bg_bash, &burster_env);
+    assert_eq!(
+        ingress::read_from_offset(store.paths(), 0).unwrap().0.len(),
+        4,
+        "nested Bash with backgroundTaskId is queued"
+    );
+
+    // Release the mock drainer lock and remove its socket so `drain --once`
+    // starts a real drainer cleanly.
+    drop(socket);
+    drop(lifetime);
+    let _ = std::fs::remove_file(store.runtime_paths().hook_drainer_socket_path());
+    let status = drain_command(&env).arg("--once").status().unwrap();
+    assert!(status.success());
+
+    let snapshot = env.store().snapshot_cached().unwrap();
+    let burster = snapshot
+        .agents
+        .iter()
+        .find(|a| a.agent_id.as_str() == "burster")
+        .expect("burster row");
+    assert_eq!(
+        burster.tool_calls.get("Read").copied(),
+        Some(1),
+        "sampled Read burst applied count is 1"
+    );
+    assert_eq!(
+        burster.tool_calls.get("Bash").copied(),
+        Some(1),
+        "background Bash was applied"
+    );
+    let peer = snapshot
+        .agents
+        .iter()
+        .find(|a| a.agent_id.as_str() == "peer")
+        .expect("peer row");
+    assert_eq!(peer.status, rimz::agents::AgentStatus::Success);
+
+    // Prime the Read class again, then feed a PermissionRequest (classless) and
+    // verify the very next nested Read completion is queued and clears the wait.
+    feed(&nested_read("repl_after_drain"), &burster_env);
+    let perm = json!({
+        "hook_event_name": "PermissionRequest",
+        "session_id": "burster",
+        "tool_name": "Bash",
+    });
+    feed(&perm, &burster_env);
+    let status = drain_command(&env).arg("--once").status().unwrap();
+    assert!(status.success());
+    let snapshot = env.store().snapshot_cached().unwrap();
+    let waiting = snapshot
+        .agents
+        .iter()
+        .find(|a| a.agent_id.as_str() == "burster")
+        .unwrap();
+    assert_eq!(waiting.status, rimz::agents::AgentStatus::Waiting);
+
+    feed(&nested_read("repl_clears_wait"), &burster_env);
+    let status = drain_command(&env).arg("--once").status().unwrap();
+    assert!(status.success());
+    let snapshot = env.store().snapshot_cached().unwrap();
+    let resumed = snapshot
+        .agents
+        .iter()
+        .find(|a| a.agent_id.as_str() == "burster")
+        .unwrap();
+    assert_eq!(
+        resumed.status,
+        rimz::agents::AgentStatus::Running,
+        "first nested completion after PermissionRequest clears the wait"
+    );
+}

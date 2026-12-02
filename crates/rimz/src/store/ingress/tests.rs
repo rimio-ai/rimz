@@ -542,3 +542,126 @@ fn cursor_frame_count_is_optional_on_the_wire() {
         counted
     );
 }
+
+#[test]
+fn sampler_enforces_window_per_class_and_clears_session() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = WorkspaceId::from_project_root(dir.path());
+    let runtime = RuntimePaths::under(workspace_id, dir.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let session = "../hostile/session:id";
+    let window = Duration::from_secs(1);
+    let t0: Timestamp = "2026-06-01T00:00:10Z".parse().unwrap();
+
+    // First frame of class A is admitted; another inside the window is shed.
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post",
+        t0,
+        window
+    ));
+    assert!(!admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post",
+        t0 + Duration::from_millis(999),
+        window,
+    ));
+
+    // A different class inside the same window is admitted independently.
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:pre",
+        t0 + Duration::from_millis(200),
+        window,
+    ));
+    assert!(!admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:pre",
+        t0 + Duration::from_millis(500),
+        window,
+    ));
+
+    // Once the window passes, class A is admitted again.
+    let t1 = t0 + Duration::from_secs(1);
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post",
+        t1,
+        window
+    ));
+    assert!(!admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post",
+        t1 + Duration::from_millis(100),
+        window,
+    ));
+
+    // Clear removes every class of the session; writing one class after clear
+    // must leave other classes absent so their next edge is admitted.
+    clear_sampled(&runtime, &kind, session);
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post",
+        t1 + Duration::from_millis(200),
+        window,
+    ));
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:pre",
+        t1 + Duration::from_millis(250),
+        window,
+    ));
+
+    // Future-dated entry reads as absent and admits.
+    let future = t1 + Duration::from_secs(30);
+    record_sampled(&runtime, &kind, session, "root:post-edit", future);
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post-edit",
+        t1 + Duration::from_secs(2),
+        window,
+    ));
+
+    // Corrupt/unreadable entry reads as absent and admits.
+    let sample_dir = runtime.live_path("hook-sample");
+    let mut corrupted = 0;
+    for entry in fs::read_dir(&sample_dir).unwrap() {
+        let sess_dir = entry.unwrap().path();
+        if sess_dir.is_dir() {
+            for file in fs::read_dir(&sess_dir).unwrap() {
+                fs::write(file.unwrap().path(), b"not json").unwrap();
+                corrupted += 1;
+            }
+        }
+    }
+    assert!(corrupted > 0, "expected sample entry files on disk");
+    assert!(admit_sampled(
+        &runtime,
+        &kind,
+        session,
+        "root:post",
+        t1 + Duration::from_millis(300),
+        window,
+    ));
+}

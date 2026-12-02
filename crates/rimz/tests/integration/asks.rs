@@ -897,6 +897,65 @@ fn claude_resolved_call_releases_the_keyed_ask_on_the_next_tool() {
     assert!(agent.open_ask.is_none());
 }
 
+#[test]
+fn claude_nested_ask_resolved_in_transcript_releases_on_next_nested_tool() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = "sess-claude-nested-rejected";
+    let transcript = claude_transcript(&env, session);
+    let feed = |payload: serde_json::Value| {
+        let mut command = env.hook_command("claude");
+        command.env("RIMZ_TEST_HOOK_SAMPLE_WINDOW_MS", "60000");
+        let output = env
+            .spawn_payload(command, &payload.to_string())
+            .wait_with_output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let status = env
+            .rimz()
+            .args(["hooks", "drain", "--project-root"])
+            .arg(&env.project_root)
+            .arg("--once")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+
+    // Prime the nested PreToolUse class before the nested ask opens.
+    feed(claude_tool_hook(
+        "PreToolUse",
+        session,
+        &transcript,
+        "repl_before",
+        "Read",
+    ));
+    // Nested AskUserQuestion is classless: it opens the ask and clears the sampler.
+    feed(claude_question_hook(
+        session,
+        &transcript,
+        "repl_ask",
+        "Which route?",
+    ));
+    assert_eq!(listed_asks(&env).as_array().map(Vec::len), Some(1));
+
+    // Resolve the ask in the transcript; the next nested Read inside the window
+    // must be queued (because the ask cleared the sampler) and release the ask.
+    append_rejected_tool_result(&transcript, "repl_ask");
+    feed(claude_tool_hook(
+        "PreToolUse",
+        session,
+        &transcript,
+        "repl_after",
+        "Read",
+    ));
+
+    assert_eq!(listed_asks(&env), json!([]));
+    let snapshot = env.store().snapshot_cached().expect("agent snapshot");
+    let agent = &snapshot.agents[0];
+    assert_eq!(agent.status, AgentStatus::Running);
+    assert!(agent.open_ask.is_none());
+}
+
 /// Escape fires no hook, so the transcript's interruption marker is the only
 /// evidence that a keyed ask is gone: the next statusline push must take the
 /// question out of `rimz asks`.

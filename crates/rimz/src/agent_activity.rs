@@ -1,8 +1,9 @@
 //! Per-agent activity liveness heartbeat.
 //!
 //! A latency hint, not store truth. Named or mutating tool observations can enter the durable log;
-//! anonymous progress need not. Hooks touch this heartbeat on every progress-proving event, and
-//! snapshots and message delivery fold the freshest touch onto the row via
+//! anonymous progress need not. Queued hooks touch this heartbeat on every progress-proving event
+//! (sampled nested Claude tool hooks move it at one-second grain per class while a script runs),
+//! and snapshots and message delivery fold the freshest touch onto the row via
 //! `AgentState::apply_activity`. The separate `tool_at` clock records root tool observations and
 //! survives turn-boundary touches, feeding `AgentState::last_tool_at`. Readers of the tool clock
 //! include the cache-timer request anchor in `agents/state.rs` (shared by keepalive, idle

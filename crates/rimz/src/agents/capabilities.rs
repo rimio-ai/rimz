@@ -410,6 +410,17 @@ pub trait HookCapability: CoreCapability {
         None
     }
 
+    /// Sampling class for high-rate tool edges that carry only per-call facts.
+    ///
+    /// `Some(class)` promises that applying this frame after another frame of
+    /// the same class in the same provider session, with no classless frame
+    /// between them, changes nothing but per-call facts. Must return the same
+    /// value for the received payload and the payload [`Self::queued_hook_payload`]
+    /// rewrites, since the feed asks with the first and apply with the second.
+    fn sampled_hook_class(&self, _event_name: &str, _payload: &Value) -> Option<String> {
+        None
+    }
+
     /// Attach additive model context when this native event is the provider's
     /// prompt submit and its reply accepts it.
     fn attach_prompt_context(&self, _decoded: &mut HookOutput, _text: &str) -> bool {

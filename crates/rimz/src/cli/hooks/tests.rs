@@ -7453,3 +7453,56 @@ fn record_lifecycle_seeds_configured_identity_from_frame_env() {
         (Some("gpt-named"), Some("xhigh"))
     );
 }
+
+#[test]
+fn sampled_nested_completions_do_not_build_a_repeated_tool_run() {
+    let (_dir, store) = hooks_test_store();
+    let workspace = hooks_test_workspace(Some("main"));
+    let adapter = rimz::agents::definition_by_kind("claude").unwrap();
+    let apply = |session: &str, tool_use_id: &str| {
+        let payload = serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": session,
+            "tool_name": "Read",
+            "tool_use_id": tool_use_id,
+            "tool_input": {"file_path": "/repo/src/lib.rs"},
+            "tool_response": {},
+        });
+        let mut decoded = decode_hook(adapter, "PostToolUse", &payload);
+        handle_lifecycle_hook(
+            &workspace,
+            &store,
+            adapter,
+            &mut decoded,
+            &payload,
+            rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+            &hooks_test_globals(),
+        )
+        .unwrap();
+    };
+
+    apply("nested-sess", "repl_1");
+    apply("nested-sess", "repl_2");
+    apply("direct-sess", "toolu_1");
+    apply("direct-sess", "toolu_2");
+
+    let mut activity = rimz::agent_activity::read_for_keys(
+        store.runtime_paths(),
+        [("claude", "nested-sess"), ("claude", "direct-sess")],
+    );
+    activity.sort_by(|a, b| a.agent_id.cmp(&b.agent_id));
+    assert_eq!(activity.len(), 2);
+    assert_eq!(activity[0].agent_id.as_str(), "direct-sess");
+    assert_eq!(
+        activity[0]
+            .repeat
+            .as_ref()
+            .map(|r| (r.tool.as_str(), r.count)),
+        Some(("Read", 2))
+    );
+    assert_eq!(activity[1].agent_id.as_str(), "nested-sess");
+    assert_eq!(
+        activity[1].repeat, None,
+        "sampled nested completions must reset rather than build a repeated-call run"
+    );
+}

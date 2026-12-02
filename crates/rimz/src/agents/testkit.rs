@@ -303,6 +303,10 @@ pub(crate) fn assert_queued_post_tool_use_reads_alike(
         adapter.recognizes_hook_payload(&queued)
     );
     assert_eq!(
+        adapter.sampled_hook_class(event, payload),
+        adapter.sampled_hook_class(event, &queued)
+    );
+    assert_eq!(
         crate::agents::payload::is_task_notification_turn(payload),
         crate::agents::payload::is_task_notification_turn(&queued)
     );

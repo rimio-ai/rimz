@@ -1497,3 +1497,150 @@ fn wrong_typed_hook_fields_and_hook_context_observation_contract() {
     );
     assert!(ctx.turn_error_observed);
 }
+
+#[test]
+fn sampled_hook_class_matches_nested_tool_edges_only() {
+    let nested = |event: &str, tool_name: &str, tool_use_id: &str, response: Option<Value>| {
+        let mut payload = json!({
+            "hook_event_name": event,
+            "session_id": "s-root",
+            "tool_name": tool_name,
+            "tool_use_id": tool_use_id,
+            "tool_input": {"file_path": "/repo/src/lib.rs"},
+        });
+        if let Some(response) = response {
+            payload["tool_response"] = response;
+        }
+        payload
+    };
+
+    let read_pre = nested("PreToolUse", "Read", "repl_1", None);
+    let read_post = nested(
+        "PostToolUse",
+        "Read",
+        "repl_1",
+        Some(json!({"content": "fn main() {}"})),
+    );
+    let edit_post = nested(
+        "PostToolUse",
+        "Edit",
+        "repl_2",
+        Some(json!({"filePath": "/repo/src/lib.rs"})),
+    );
+    let bash_plain_post = nested(
+        "PostToolUse",
+        "Bash",
+        "repl_3",
+        Some(json!({"stdout": "ok", "stderr": ""})),
+    );
+    let mut child_read_post = read_post.clone();
+    child_read_post["agent_id"] = json!("sub-1");
+
+    let c_read_pre = ClaudeAdapter.sampled_hook_class("PreToolUse", &read_pre);
+    let c_read_post = ClaudeAdapter.sampled_hook_class("PostToolUse", &read_post);
+    let c_edit_post = ClaudeAdapter.sampled_hook_class("PostToolUse", &edit_post);
+    let c_bash_post = ClaudeAdapter.sampled_hook_class("PostToolUse", &bash_plain_post);
+    let c_child_post = ClaudeAdapter.sampled_hook_class("PostToolUse", &child_read_post);
+
+    assert!(c_read_pre.is_some(), "nested PreToolUse Read has a class");
+    assert!(c_read_post.is_some(), "nested PostToolUse Read has a class");
+    assert_ne!(c_read_pre, c_read_post, "pre and post edges differ");
+    assert_ne!(
+        c_edit_post, c_read_post,
+        "editing completion differs from non-editing completion"
+    );
+    assert_eq!(
+        c_bash_post, c_read_post,
+        "plain Bash shares the non-editing completion class with Read"
+    );
+    assert!(
+        c_child_post.is_some(),
+        "child nested completion has a class"
+    );
+    assert_ne!(c_child_post, c_read_post, "child row differs from root row");
+
+    // Every sampled payload must decode to ToolUsed with no side-effect fields,
+    // and every sampled PostToolUse must keep the same class after queueing.
+    for (event, payload) in [
+        ("PreToolUse", &read_pre),
+        ("PostToolUse", &read_post),
+        ("PostToolUse", &edit_post),
+        ("PostToolUse", &bash_plain_post),
+        ("PostToolUse", &child_read_post),
+    ] {
+        let output = ClaudeAdapter
+            .decode_hook(event, payload, &BTreeMap::new())
+            .unwrap();
+        let obs = output.lifecycle().expect("sampled hook carries lifecycle");
+        assert!(
+            matches!(obs.signal, LifecycleSignal::ToolUsed { .. }),
+            "expected ToolUsed for {event}: {:?}",
+            obs.signal
+        );
+        assert!(obs.background_shells.is_none());
+        assert!(obs.background_scripts.is_none());
+        assert!(!obs.script_ask);
+        if event == "PostToolUse" {
+            crate::agents::testkit::assert_queued_post_tool_use_reads_alike(
+                &ClaudeAdapter,
+                payload,
+            );
+        }
+    }
+
+    // Classless cases that must never be sampled.
+    let direct_read_post = nested("PostToolUse", "Read", "toolu_1", Some(json!({"text": "x"})));
+    let ask_pre = nested("PreToolUse", "AskUserQuestion", "repl_ask", None);
+    let ask_post = nested(
+        "PostToolUse",
+        "AskUserQuestion",
+        "repl_ask",
+        Some(json!({"answers": {"q": "a"}})),
+    );
+    let plan_pre = nested("PreToolUse", "ExitPlanMode", "repl_plan", None);
+    let plan_post = nested("PostToolUse", "ExitPlanMode", "repl_plan", Some(json!({})));
+    let bg_bash_post = nested(
+        "PostToolUse",
+        "Bash",
+        "repl_bg",
+        Some(json!({"stdout": "", "backgroundTaskId": "bg-1"})),
+    );
+    let repl_pre = nested("PreToolUse", "REPL", "repl_inner", None);
+    let repl_post = nested("PostToolUse", "REPL", "repl_inner", Some(json!({})));
+    let stop = json!({"hook_event_name": "Stop", "session_id": "s-root", "tool_use_id": "repl_1"});
+    let perm = json!({
+        "hook_event_name": "PermissionRequest",
+        "session_id": "s-root",
+        "tool_name": "Read",
+        "tool_use_id": "repl_1",
+    });
+
+    for (label, event, payload) in [
+        ("direct toolu_", "PostToolUse", &direct_read_post),
+        ("nested AskUserQuestion pre", "PreToolUse", &ask_pre),
+        ("nested AskUserQuestion post", "PostToolUse", &ask_post),
+        ("nested ExitPlanMode pre", "PreToolUse", &plan_pre),
+        ("nested ExitPlanMode post", "PostToolUse", &plan_post),
+        (
+            "nested Bash with backgroundTaskId",
+            "PostToolUse",
+            &bg_bash_post,
+        ),
+        ("nested REPL pre", "PreToolUse", &repl_pre),
+        ("nested REPL post", "PostToolUse", &repl_post),
+        ("Stop", "Stop", &stop),
+        ("PermissionRequest", "PermissionRequest", &perm),
+    ] {
+        assert_eq!(
+            ClaudeAdapter.sampled_hook_class(event, payload),
+            None,
+            "{label} must not be sampled"
+        );
+        if event == "PostToolUse" {
+            crate::agents::testkit::assert_queued_post_tool_use_reads_alike(
+                &ClaudeAdapter,
+                payload,
+            );
+        }
+    }
+}
