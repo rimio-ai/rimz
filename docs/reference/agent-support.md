@@ -1,6 +1,6 @@
 # Agent support
 
-RimZ has a built-in adapter for seventeen coding agents. Each adapter reads the agent's verified hooks, transcripts, or local files, and turns the available signals into the sidebar card, `rimz asks`, spend figures, and launch argv. The agent CLI runs stock, you answer it in its own UI, and the provider's web, desktop, and mobile apps keep working. This page answers, per agent: what the card shows, which files and flags RimZ touches, and where the gaps are. How the adapter boundary works is [the agent model](../internals/agents/model.md).
+RimZ has a built-in adapter for eighteen coding agents. Each adapter reads the agent's verified hooks, transcripts, or local files, and turns the available signals into the sidebar card, `rimz asks`, spend figures, and launch argv. The agent CLI runs stock, you answer it in its own UI, and the provider's web, desktop, and mobile apps keep working. This page answers, per agent: what the card shows, which files and flags RimZ touches, and where the gaps are. How the adapter boundary works is [the agent model](../internals/agents/model.md).
 
 Each agent sits in a support tier. The tier is how much the author runs it day to day. Every agent in every tier is wired against its documented surface and covered by tests, and an experimental agent can still carry a wide surface, as the [compatibility matrix](#the-compatibility-matrix) shows.
 
@@ -8,7 +8,7 @@ Each agent sits in a support tier. The tier is how much the author runs it day t
 | --- | --- | --- |
 | Supported | Claude Code, Codex | Wired end to end and run constantly. |
 | Alpha | Pi, OpenCode | Close behind the supported pair. |
-| Experimental | Antigravity, Copilot, Droid, Amp, Kiro CLI, Qwen Code, Qoder, Kimi Code, Grok Build, Hermes Agent, OMP, Muse Code, MiniMax Code | Mostly works. Expect the occasional bug and [report it](https://github.com/rimio-ai/rimz/issues). |
+| Experimental | Antigravity, Copilot, Droid, Amp, Kiro CLI, Qwen Code, Qoder, Kimi Code, Grok Build, Hermes Agent, OMP, Muse Code, MiniMax Code, DeepSeek | Mostly works. Expect the occasional bug and [report it](https://github.com/rimio-ai/rimz/issues). |
 
 RimZ tracks each agent's latest release. Where a feature needs a minimum agent version, this page names it next to the feature.
 
@@ -16,7 +16,7 @@ RimZ tracks each agent's latest release. Where a feature needs a minimum agent v
 
 `rimz coverage` prints the capability grid with the limit behind every cell, and `rimz coverage --wiring` adds the [wiring matrix](#the-wiring-matrix) and the [lifecycle hook grid](#the-lifecycle-hook-surface). Every adapter declares its own coverage, and the command renders those declarations. A test holds the [compatibility matrix](#the-compatibility-matrix) on this page to them. The command's output, flags, and JSON shape are in [check adapter coverage](./cli/maintenance.md#check-adapter-coverage).
 
-The terminal grids differ from this page in two ways. Cells print `✓` where this page shows ● or ✓, `!` where it shows ◐, and `✗` for ✗. Rows follow the adapter registry (claude, codex, amp, copilot, kimi, pi, opencode, antigravity, droid, kiro, qwen, grok, hermes, qoder, omp, muse, minimax) instead of tier order, and loaded [process plugins](#third-party-plugins) follow the built-ins.
+The terminal grids differ from this page in two ways. Cells print `✓` where this page shows ● or ✓, `!` where it shows ◐, and `✗` for ✗. Rows follow the adapter registry (claude, codex, amp, copilot, kimi, pi, opencode, antigravity, droid, kiro, qwen, grok, hermes, qoder, omp, muse, minimax, deepseek) instead of tier order, and loaded [process plugins](#third-party-plugins) follow the built-ins.
 
 ## What the marks mean
 
@@ -75,6 +75,7 @@ One row per agent, in tier order. Run `rimz coverage` for the limit behind every
 | OMP | ◐ | ◐ | ◐ | ◐ | ◐ | ✗ |
 | Muse | ● | ✗ | ✗ | ✗ | ◐ | ✗ |
 | MiniMax Code | ◐ | ◐ | ✗ | ✗ | ◐ | ✗ |
+| DeepSeek | ◐ | ◐ | ◐ | ✗ | ◐ | ✗ |
 
 <sub>● full · ◐ partial · ✗ unsupported</sub>
 
@@ -205,6 +206,16 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - If the plugin was disabled in MiniMax, run `mcode plugin enable rimz@local` in the same data-directory environment. RimZ checks installed files, not MiniMax's private disabled-plugin setting.
 - Launch prompts starting with `-` use a separator. Prompts equal to MiniMax subcommands, such as `exec`, still dispatch those commands instead of submitting text.
 
+### DeepSeek
+
+- Runs stock `dsh-tui` (and recognizes `dst` and `node <path>/dsh-tui`) on its native `dsh` backend. Non-interactive subcommands and `--backend` values other than `dsh` (`claude`, `codex`) stay plain process rows, and RimZ refuses non-`dsh` `--backend` flags in profile `args` or `--` launch arguments.
+- No hooks or plugin are installed. Turns, file-editing activity, failures, pending tool approvals, plan reviews, and native questions, model, effort, context fill, and history are read directly from `$DSH_HOME/sessions/` v4 logs (`session.v4.jsonl.zstd` or `session.v4.jsonl`). Sessions stored under `DSH_TUI_SESSION_ROOT` are not read.
+- [`rimz message`](./cli/message.md#when-a-message-lands) refuses DeepSeek until the plugin can confirm delivery. Type in the agent's pane instead.
+- Turn transitions trail dsh's 200 ms log flush window, and a crashed turn stays open on disk until resumed. A fresh pane shows an idle row until its first prompt creates the session directory. `/new`, rewind, and session-tree branches rebind a fresh pane on the new session's first prompt (panes launched with `--resume <id>` stay pinned to that resumed session id instead), while a detached `/fork` leaves the card on the source session until you work in or resume the fork. Resuming a session from disk (`-c`, `--continue`, bare `--resume`, or `/resume`) rebinds through its flushed `session/end-seed` record (except when re-resuming an idle session whose trailing record is already `session/end-seed`); switching back to an earlier session still mounted in the same TUI writes no `session/end-seed` and leaves the card on the later session. Dispatching a background session from the TUI's agent view in the same working directory can move the card to that background session, and two fresh `dsh-tui` panes sharing one working directory can swap bindings.
+- Pending tool approvals, `exit_plan_mode` plan reviews, and `ask_user_question` calls raise Waiting and route you to DeepSeek's pane. Answer there, since `rimz asks` and `rimz answer` do not carry them; opt-in `timed` mode clears Waiting once its pending `tool/result` lands. Compaction and subagent child cards are not tracked.
+- Live details show model, effort, and context fill; fill clears after compaction until the next assistant reply. `rimz agents history` reads live bound sessions end to end, while post-exit history, tokens, dollars, and account probes are unavailable.
+- RimZ passes no permission-mode, model, effort, or compact flags. Prompts launch through `dsh-tui -- <prompt>`, and recorded or store-only sessions resume through `dsh-tui --resume <id>`.
+
 ## Config homes and skills
 
 Each built-in agent resolves a config home. RimZ reads provider settings from it, installs hooks into it, and binds it into the [scoped view](../guide/configuration.md#agent-isolation). Session stores can live elsewhere, as Muse's does.
@@ -228,6 +239,7 @@ Each built-in agent resolves a config home. RimZ reads provider settings from it
 | OMP | `~/.omp/agent` | none, and relocated homes are refused | `<home>/skills` | accepted | none |
 | Muse | `~/.config/muse` | `XDG_CONFIG_HOME` + `/muse` | `<home>/skills` | refused | none |
 | MiniMax Code | `~/.minimax` | nonempty `MINIMAX_DATA_DIR`, then `MAVIS_DATA_DIR` | none | refused | none |
+| DeepSeek | `~/.dsh` | absolute `DSH_HOME`, excluding root and ancestors of `HOME` (including itself) | none | refused | none |
 | Process plugin | none | none | none | refused | none |
 
 Host launches link [RimZ library and pack skills](../guide/configuration.md#skills) into the resolved skill root, including each named Claude account home, without replacing user-owned entries. Discovery prefers the provider root (RimZ-owned links skipped), then the project folder the provider reads under the launch checkout, then the library, then packs. Project skills under the launch checkout are never linked. Because the links land in the provider's own root, Claude, Amp, OMP, and Qoder load a linked library skill over a project skill of the same name, and Codex lists both. Pack conflicts have no winner unless a higher tier supplies the name or an exclusion removes a claimant.
@@ -236,7 +248,7 @@ A named provider account sets the adapter's home override to a separate director
 
 Under `agents.isolation = "scoped"` (Linux), RimZ binds each agent's config home from the launch environment and merges the same library and pack skill chain into the agent's skill root. The scoped view does not hide the rest of the host or move credentials. Codex's `$CODEX_HOME/skills` stays outside the merged view. Antigravity also reads `~/.gemini/antigravity-cli/skills`, `~/.gemini/skills`, and its plugins' `skills/`, which stay outside it too; on a duplicate name the `~/.gemini/antigravity-cli/skills` copy wins and the `~/.gemini/skills` copy loses to both other user roots, and a skill kept only in `~/.agents/skills` never reaches Antigravity.
 
-Project skills live in `<checkout>/.agents/skills`, where the checkout is the Git checkout enclosing the launch directory (a linked worktree's own), else that directory. Every built-in reads that folder itself except Claude (`<checkout>/.claude/skills` only, or the main checkout's in a linked worktree without one), Kiro (`.kiro/skills`), Qoder (`.qoder/skills`), and Hermes (only under a root listed in its `skills.trusted_project_dirs`); plugins read none. The scoped view merges the folder above the library for those four and leaves it native for the rest; a plugin has no skill root, so it gets no view. On the host, a profile list naming a skill found only there refuses those four and plugins, with the fix. No project folder supplies a `rimz-*` skill: RimZ resolves those from the provider root, the library, and packs only. Per-provider sources are in each [adapter reference](../externals/README.md), and the rules in [sandbox internals](../internals/sandbox.md#skill-roots-and-user-only-markers).
+Project skills live in `<checkout>/.agents/skills`, where the checkout is the Git checkout enclosing the launch directory (a linked worktree's own), else that directory. Every built-in reads that folder itself except Claude (`<checkout>/.claude/skills` only, or the main checkout's in a linked worktree without one), Kiro (`.kiro/skills`), Qoder (`.qoder/skills`), and Hermes (only under a root listed in its `skills.trusted_project_dirs`); plugins read none. The scoped view merges the folder above the library for those four and leaves it native for the rest that have a skill root; MiniMax, DeepSeek, and plugins have no skill root, so they get no view. On the host, a profile list naming a skill found only there refuses those four and plugins, with the fix. No project folder supplies a `rimz-*` skill: RimZ resolves those from the provider root, the library, and packs only. Per-provider sources are in each [adapter reference](../externals/README.md), and the rules in [sandbox internals](../internals/sandbox.md#skill-roots-and-user-only-markers).
 
 A profile `skills` list keeps the listed skills model-callable and makes the rest user-only. A `rimz-*` skill whose [MCP tools](./cli/mcp.md) the launch serves is withheld the same way, listed or not, except on host Antigravity and host Pi, which have no switch and keep it callable. Under scoped isolation, an agent marked refused in the table fails the launch when a list is set. On host isolation, Claude makes unlisted skills user-only, Codex hides them (explicit invocation included), and other providers warn and run unrestricted, except that a listed skill found only in a project folder the provider does not read refuses the launch. Invalid names are parse errors. Markdown lists deduplicate names, and project TOML lists reject duplicates. The profile rules are in [configuration: skills](../guide/configuration.md#skills), and mount order and markers in [sandbox internals](../internals/sandbox.md#profile-skill-views).
 
@@ -244,7 +256,7 @@ A profile `skills` list keeps the listed skills model-callable and makes the res
 
 RimZ launches each agent with the provider's own flags. An unsupported typed `model` or system-prompt field fails the launch before any pane opens, naming the field. Unsupported `effort`, `auto-compact`, `fast`, and `code-mode` warn and launch without that setting. Three refusals remain: Hermes and Antigravity refuse effort outside their level lists, naming the levels (Antigravity launches `max` at the model's highest level instead), OpenCode refuses effort outside the chosen model's live variants, and an invalid auto-compact count refuses. Raw profile `args` pass any other provider flag through unchanged, as do CLI arguments after `--`.
 
-Codex rejects `--remote X` or `--remote=X` from either source, because managed panes run embedded with `--no-daemon`. Remove `--remote` to launch. Codex requires 0.163.0 or newer for embedded sessions (`--no-daemon`) and Guardian review on every launch, resume, and fork. RimZ checks the resolved launch binary before opening a pane where possible, otherwise in the exec wrapper. An unreadable version passes without a verdict.
+Codex rejects `--remote X` or `--remote=X` from either source, because managed panes run embedded with `--no-daemon`. Remove `--remote` to launch. DeepSeek rejects `--backend` values other than `dsh` (and empty `--backend`) from either source, because RimZ tracks only its native `dsh` backend; remove `--backend` or pass `--backend dsh`. Codex requires 0.163.0 or newer for embedded sessions (`--no-daemon`) and Guardian review on every launch, resume, and fork. RimZ checks the resolved launch binary before opening a pane where possible, otherwise in the exec wrapper. An unreadable version passes without a verdict.
 
 OpenCode requires 2.0.0 or newer and runs with `--standalone` on every launch and resume. Launch, setup and install, and doctor refuse an older readable version with `opencode upgrade --major`. An unreadable version passes without a verdict. From 2.0.13, RimZ-launched sessions start with the native session tab strip off: RimZ sets `tabs.mode = "off"` over whatever `cli.json` or an exported `OPENCODE_CLI_CONFIG_CONTENT` sets and keeps every other setting. Older releases keep their tabs, and OpenCode started by hand keeps its own setting. Fork is unsupported. Model and effort selection uses a checked [session step](../internals/agents/adapter_opencode.md#model-selection), verified on OpenCode 2.2.0. Plan adds no arguments, so select the plan agent interactively with Shift+Tab. The plan-approval gate in the wiring matrix still works for those interactive turns.
 
@@ -275,6 +287,7 @@ Qwen requires 0.25.1 or newer. Launch refuses an older readable version with `np
 | OMP | `omp --resume` | Unsupported |
 | Muse | Partial: `muse resume`, and the card binds at the first prompt | Unsupported |
 | MiniMax Code | `mcode --session` | Unsupported |
+| DeepSeek | Unsupported | Yes |
 | Process plugin | Unsupported | Unsupported |
 
 ### Permission modes
@@ -380,6 +393,7 @@ Set `allow-routine-rimz = false` to remove the managed file at the next hook ins
 | OMP | `--model <model>` | `--thinking <level>` |
 | Muse | `--model <model>` | `--reasoning-effort <level>` |
 | MiniMax Code | `--model <provider/model[#variant]>` | skipped with a warning |
+| DeepSeek | refused | skipped with a warning |
 | Process plugin | declared by bundle | declared by bundle |
 
 Amp has no model flag. Its `--mode` selects the agent mode, and RimZ passes the `model` value there. The `--max-turns` cap for supervised runs is in [supervised runs](./cli/agents.md#supervised-runs--p).
@@ -431,7 +445,7 @@ The profile fields `system-prompt-file` and `append-system-prompt-files` (and th
 | Droid | ✗ | Droid only appends. Pass its flag through profile `args` |
 | MiniMax Code | ✗ | appends instead: the prompt text and then the launch reminders in one `--append-system-prompt`, the prompt at most 120 KiB, so MiniMax's native prompt stays. Its replacing `--system-prompt` and `--system-prompt-file` flags require raw `args` ([mapping](../internals/agents/adapter_minimax.md#launch-and-resume)) |
 | Antigravity | ✓ | on a fresh launch, an agent file in RimZ's agy plugin selected by `--agent`, holding the prompt and the launch reminders; a resume keeps the prompt its conversation started with ([mapping](../internals/agents/adapter_antigravity.md#the-agent-file)) |
-| Copilot, Amp, Kiro, Kimi, Grok, Qoder, Muse | ✗ | no verified replacement flag |
+| Copilot, Amp, Kiro, Kimi, Grok, Qoder, Muse, DeepSeek | ✗ | no verified replacement flag |
 | Hermes | ✗ | its only system-text input, `HERMES_EPHEMERAL_SYSTEM_PROMPT`, discards the user's personality and `agent.system_prompt` |
 | Process plugin | declared by bundle | the composed file's path in `[launch].system-prompt-file-flag` |
 
@@ -492,6 +506,7 @@ The wiring matrix is the mechanism under the six capabilities: nineteen integrat
 | OMP | ✓ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ◐ | ✓ | ✗ |
 | Muse | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | MiniMax Code | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✗ | ✗ | ◐ | ✓ | ✗ | ✓ | ✗ |
+| DeepSeek | ◐ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ | ◐ | ✓ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ |
 
 <sub>✓ wired (the concern reaches a user-complete state) · ◐ partial (the adapter names the gap) · ✗ unsupported (out of reach of the agent's protocol). `rimz coverage --wiring` prints the gap behind every cell.</sub>
 
@@ -542,10 +557,11 @@ RimZ folds eleven lifecycle signals into every agent's state. The table names th
 | OMP | `session_start` | `before_agent_start` | `agent_end` without `willContinue` | `tool_execution_end` | `tool_call`, or `tool_approval_requested` | ✗ | ✗ | `session_before_compact` | `session_compact`, or failed `auto_compaction_end` | `session_shutdown` | ◐ derived |
 | Muse | `SessionStart` | `UserPromptSubmit` | `Stop` / `StopFailure` / `Interrupt` (interrupted) | Model `PreToolUse` / `PostToolUse` / `PostToolUseFailure` | `PermissionRequest` | ✗ | ✗ | ✗ | ✗ | `SessionEnd` | ◐ derived |
 | MiniMax Code | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | ✗ | ✗ | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
+| DeepSeek | ◐ session header | ◐ `turn/start` | ◐ `turn/end` | ◐ `tool/call` (file edits) | ◐ unresolved `approval/asked`, `ask_user_question`, or `exit_plan_mode` | ✗ | ✗ | ✗ | ✗ | ◐ derived | ◐ derived |
 
 `lost` means the agent's multiplexer session died under it. No agent reports that, because its hooks stop firing at the moment of death, so RimZ derives it from the `rimz exec` launch wrapper for every agent.
 
-Where `ended` is derived from pane liveness (Codex, Antigravity, Amp), RimZ clears the card on the next snapshot tick after the pane is gone, not at the instant the agent exits. Hermes's `ended` also comes from the `rimz exec` wrapper, because Hermes fires its session-finalize hook on `/new` as well as at exit.
+Where `ended` is derived from pane liveness (Codex, Antigravity, Amp, DeepSeek), RimZ clears the card on the next snapshot tick after the pane is gone, not at the instant the agent exits. Hermes's `ended` also comes from the `rimz exec` wrapper, because Hermes fires its session-finalize hook on `/new` as well as at exit.
 
 Codex's `Interrupt` hook ends the turn with an interrupted outcome. RimZ does not install Codex's `SessionEnd` hook, because Codex also fires it when an idle app server unloads while the pane stays open.
 
@@ -572,6 +588,7 @@ Each agent's mapping doc carries its full coverage rationale, install target, re
 | OMP | [adapter_omp.md](../internals/agents/adapter_omp.md) | [omp-reference.md](../externals/agent-adapter/omp-reference.md) |
 | Muse | [adapter_muse.md](../internals/agents/adapter_muse.md) | [muse-reference.md](../externals/agent-adapter/muse-reference.md) |
 | MiniMax Code | [adapter_minimax.md](../internals/agents/adapter_minimax.md) | [minimax-reference.md](../externals/agent-adapter/minimax-reference.md) |
+| DeepSeek | [adapter_deepseek.md](../internals/agents/adapter_deepseek.md) | [deepseek-reference.md](../externals/agent-adapter/deepseek-reference.md) |
 
 ## Agents not yet supported
 

@@ -174,8 +174,8 @@ A `<kind>-<mode>` cell requests one permission posture. RimZ maps it to a mode t
 | --- | --- | --- |
 | `<kind>-ask` | every kind | Ask where supported; Auto for OpenCode, Yolo for Pi |
 | `<kind>-plan` | every kind | native plan mode where the CLI has a flag for it (Claude, Antigravity, Copilot, Droid, Kimi, Qwen, Qoder); conservative tool approval for OMP; Auto for OpenCode, Yolo for Pi; no permission flags otherwise |
-| `<kind>-auto` | built-in kinds except `amp`, `kiro`, `hermes`, and `minimax` | the adapter's automatic-approval flags; no flags for OpenCode (Auto) or Pi (Yolo) |
-| `<kind>-yolo` | built-in kinds except `droid`, `amp`, and `minimax` | the adapter's bypass flags; no flags for Pi (Yolo) |
+| `<kind>-auto` | built-in kinds except `amp`, `kiro`, `hermes`, `minimax`, and `deepseek` | the adapter's automatic-approval flags; no flags for OpenCode (Auto) or Pi (Yolo) |
+| `<kind>-yolo` | built-in kinds except `droid`, `amp`, `minimax`, and `deepseek` | the adapter's bypass flags; no flags for Pi (Yolo) |
 
 On the command line, `--ask` requests Ask and `--yolo` requests Yolo, with the same provider mapping as cells. Either flag replaces a profile's declared mode or a permission-mode cell's posture. Restart, resume, and rebirth replay the recorded mode rather than the profile's, then settle it through the same mapping. With no mode selected, Claude, Codex and OpenCode default to Auto, and Pi maps the Auto default to Yolo. Other kinds keep their existing behavior; supervised `-p` defaults an unset request to Auto. Replacement recognizes the adapter's rendered flag vectors, not alternate spellings in raw profile `args` such as `--permission-mode=plan`. Raw permission markers remaining in the final argv suppress an implicit default and make the recorded mode unknown; an explicit request still renders its flags. Each agent's exact flags, mapping, and requested-versus-granted distinction are in [agent support](../agent-support.md#permission-modes).
 

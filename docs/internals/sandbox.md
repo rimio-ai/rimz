@@ -343,6 +343,7 @@ Each scoped launch overlays at most one user skill root, declared by the adapter
 | Antigravity | `$HOME/.gemini/config/skills` | `Frontmatter` |
 | Amp, OpenCode, Grok | `$HOME/.agents/skills` | `Unsupported` |
 | MiniMax | None | `Unsupported` |
+| DeepSeek | None | `Unsupported` |
 | Plugins | None | `Unsupported` |
 
 A provider marked `Unsupported`, or without a root, refuses every configured list under scoped isolation, whatever skills are installed. `Frontmatter` writes `disable-model-invocation: true` into `SKILL.md` frontmatter. `OpenAiPolicy` writes `policy.allow_implicit_invocation: false` into `agents/openai.yaml`.

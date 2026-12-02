@@ -38,7 +38,9 @@ Piped stdin without `--stdin` is ignored, with a warning on stderr.
 
 ## When a message lands
 
-Every send writes a `queued` record first. The mode decides when RimZ types it into the pane:
+Sends to [DeepSeek](../agent-support.md#deepseek) fail in every mode (exit 1) without typing or writing a message record. Type in the agent's pane until the DeepSeek plugin provides delivery.
+
+An accepted send writes a `queued` record first. The mode decides when RimZ types it into the pane:
 
 | Mode | Flag | Behaviour |
 | --- | --- | --- |
