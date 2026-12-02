@@ -630,29 +630,25 @@ pub fn caller_agent<'a>(
             )
         },
     )?;
-    if agent.ended_at.is_some() {
+    if agent.session_over() {
         bail!("RimZ identified the calling agent but its live session is unavailable");
     }
     Ok(Some(agent))
 }
 
-/// The agent arming a wait: an identified caller with a registered session.
+/// The agent arming a wait: an identified live caller, a provisional launch included.
 pub fn arming_agent<'a>(
     snapshot: &'a SidebarSnapshot,
     caller: Option<&CallerIdentity>,
     kind: WaitKind,
 ) -> Result<&'a AgentState> {
-    let agent = caller_agent(snapshot, caller, kind, Some("armed"))?.with_context(|| {
+    caller_agent(snapshot, caller, kind, Some("armed"))?.with_context(|| {
         format!(
             "arming a {} is only available to an agent RimZ can identify; run this command \
              from an agent pane",
             kind.as_str()
         )
-    })?;
-    if agent.agent_id.is_provisional() {
-        bail!("the calling agent has not registered a real session yet");
-    }
-    Ok(agent)
+    })
 }
 
 /// The agent canceling a wait: an identified caller.
@@ -959,6 +955,13 @@ pub fn pending_rows(
     let now = Timestamp::now();
     let audit = room.store.audit_rows()?;
     let rows = audit.iter().collect::<Vec<_>>();
+    // The caller row may come from a snapshot read before the first hook
+    // adopted it or before a swap; re-resolve it over the fresh Audit rows so
+    // `wait_of` compares against the launch's current holder.
+    let agent = agent.map(|agent| {
+        crate::address::launch_row(rows.iter().copied(), &agent.kind, agent.launch_key())
+            .unwrap_or(agent)
+    });
     let source = RoomSource::read(root, room.sidebar_fresh);
     session_deliveries(&catalog, root, agent, &rows)
         .filter(|(_, task)| WaitKind::of(task.entry()) == kind)
@@ -1100,217 +1103,4 @@ fn home_write_hint(error: anyhow::Error, kind: WaitKind, action: Option<&str>) -
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_managed_account_refusal_names_the_wait_flags_not_a_task_run() {
-        let message = window_refusal(WindowRefusal::ManagedAccount {
-            kind: "qwen".into(),
-        })
-        .to_string();
-        assert_eq!(
-            message,
-            "qwen chooses its account per launch, so the room has no qwen account whose windows \
-             a wait can read; window.* terms do not support qwen"
-        );
-        for wrong in ["before the run", "window triggers", "task"] {
-            assert!(!message.contains(wrong), "{message}");
-        }
-    }
-
-    /// A join's poll reads the history again only once the log's length or modification time
-    /// moved since a read that found no outcome.
-    #[test]
-    fn a_join_rereads_the_history_only_once_the_log_changes() {
-        if super::super::test_homes::reexec_with_private_homes(
-            "harness::schedule::wait::tests::a_join_rereads_the_history_only_once_the_log_changes",
-        ) {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let target = TaskTarget {
-            kind: AgentKind::new_unchecked("claude"),
-            session: "session".into(),
-            handle: "@coder".to_owned(),
-        };
-        let mut canceled = super::super::run_log::LoopRunRecord::new(
-            "shell-b",
-            super::super::run_log::LoopRunResult::Canceled,
-            super::super::run_log::LoopRunMode::Manual,
-            0,
-        );
-        canceled.wakes = Some(target.clone());
-        let mut join = ShellJoin {
-            paths: StatePaths::for_project_root(root.path()).unwrap(),
-            root: root.path().to_owned(),
-            name: "shell-a".to_owned(),
-            armed_at: canceled.at,
-            target,
-            unchanged: None,
-        };
-        super::super::run_log::record_stopped(root.path(), &canceled, Some(TaskKind::WakeUp));
-        assert!(join.ended().is_none(), "another shell's outcome");
-        // The same bytes but for the name, so the log keeps its length and modification time.
-        let log = crate::disk::paths::logs_dir().join("loop-runs.log.jsonl");
-        let modified = std::fs::metadata(&log).unwrap().modified().unwrap();
-        let text = std::fs::read_to_string(&log).unwrap();
-        std::fs::write(&log, text.replace("shell-b", "shell-a")).unwrap();
-        let touch = |at| {
-            std::fs::File::options()
-                .write(true)
-                .open(&log)
-                .unwrap()
-                .set_modified(at)
-                .unwrap();
-        };
-        touch(modified);
-        assert!(join.ended().is_none(), "an unchanged log is read again");
-        touch(modified + Duration::from_secs(1));
-        assert_eq!(
-            join.ended().map(|record| record.task),
-            Some("shell-a".to_owned())
-        );
-    }
-
-    #[test]
-    fn wake_row_reports_watching_when_shell_verdict_is_recorded() {
-        if super::super::test_homes::reexec_with_private_homes(
-            "harness::schedule::wait::tests::wake_row_reports_watching_when_shell_verdict_is_recorded",
-        ) {
-            return;
-        }
-        let root = tempfile::tempdir().unwrap();
-        let paths = StatePaths::for_project_root(root.path()).unwrap();
-        let runtime = RuntimePaths::for_state(&paths).unwrap();
-        let room = RoomSource {
-            runtime: Some(runtime),
-            room_open: false,
-            source: None,
-        };
-        let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
-        let entry = TaskEntry {
-            root: root.path().to_path_buf(),
-            watch: Some(WatchSpec::Command("exit 3".to_owned())),
-            wait: Some(TaskTarget {
-                kind: AgentKind::new_unchecked("claude"),
-                session: "session".into(),
-                handle: "@coder".to_owned(),
-            }),
-            wait_meta: Some(crate::config::WaitMeta {
-                armed_at,
-                delay: None,
-                reader: Some("coder".to_owned()),
-                joined_until: None,
-            }),
-            ..TaskEntry::default()
-        };
-        let within_grace = armed_at + jiff::SignedDuration::from_secs(5);
-        let past_grace = armed_at + jiff::SignedDuration::from_secs(60);
-        let state_at = |now| {
-            WakeRow::new(
-                "shell-wake-state",
-                &entry,
-                ArmState::Live,
-                None,
-                None,
-                &[],
-                &room,
-                now,
-            )
-            .state
-        };
-
-        assert!(state_at(within_grace) == WakeState::Starting);
-        assert!(state_at(past_grace) == WakeState::Lost);
-
-        let output = super::super::signal::wait_output_path(&paths, "shell-wake-state", &entry);
-        for verdict in [
-            crate::harness::signal::WatchVerdict::Exited {
-                code: Some(3),
-                elapsed_ms: 400,
-            },
-            crate::harness::signal::WatchVerdict::TimedOut { elapsed_ms: 2_000 },
-        ] {
-            super::super::signal::publish_wait_verdict(&output, armed_at, &verdict).unwrap();
-            assert!(state_at(past_grace) == WakeState::Watching);
-            assert!(state_at(within_grace) == WakeState::Watching);
-        }
-
-        // A sidecar from an earlier arming is ignored by WatchLiveness.
-        super::super::signal::publish_wait_verdict(
-            &output,
-            armed_at - jiff::SignedDuration::from_secs(5),
-            &crate::harness::signal::WatchVerdict::Exited {
-                code: Some(0),
-                elapsed_ms: 100,
-            },
-        )
-        .unwrap();
-        assert!(state_at(within_grace) == WakeState::Starting);
-        assert!(state_at(past_grace) == WakeState::Lost);
-
-        super::super::signal::publish_wait_verdict(
-            &output,
-            armed_at,
-            &crate::harness::signal::WatchVerdict::Running { elapsed_ms: 100 },
-        )
-        .unwrap();
-        assert!(state_at(past_grace) == WakeState::Lost);
-        std::fs::write(super::super::signal::wait_verdict_path(&output), b"bad").unwrap();
-        assert!(state_at(past_grace) == WakeState::Lost);
-    }
-
-    #[test]
-    fn wake_row_counts_down_to_next_repeating_status_boundary() {
-        let root = tempfile::tempdir().unwrap();
-        let armed_at = Timestamp::from_second(1_700_000_000).unwrap();
-        let entry = TaskEntry {
-            root: root.path().to_path_buf(),
-            watch: Some(WatchSpec::Command("sleep 600".to_owned())),
-            timeout: Some("20m".to_owned()),
-            wait: Some(TaskTarget {
-                kind: AgentKind::new_unchecked("claude"),
-                session: "session".into(),
-                handle: "@coder".to_owned(),
-            }),
-            wait_meta: Some(crate::config::WaitMeta {
-                armed_at,
-                delay: None,
-                reader: Some("coder".to_owned()),
-                joined_until: None,
-            }),
-            ..TaskEntry::default()
-        };
-        let room = RoomSource {
-            runtime: None,
-            room_open: false,
-            source: None,
-        };
-        let tz = jiff::tz::TimeZone::UTC;
-        for (elapsed_secs, expected) in [
-            (0, "watching 0s · status in 20m"),
-            (19 * 60 + 30, "watching 19m · status in 30s"),
-            (20 * 60, "watching 20m · status in 20m"),
-            (47 * 60, "watching 47m · status in 13m"),
-            (60 * 60, "watching 1h · status in 20m"),
-        ] {
-            let now = armed_at + jiff::SignedDuration::from_secs(elapsed_secs);
-            let row = WakeRow::new(
-                "shell-status-row",
-                &entry,
-                ArmState::Live,
-                Some(std::process::id()),
-                None,
-                &[],
-                &room,
-                now,
-            );
-            assert_eq!(
-                row.wait_state(&now.to_zoned_datetime(tz.clone())),
-                expected,
-                "elapsed={elapsed_secs}s"
-            );
-        }
-    }
-}
+mod tests;

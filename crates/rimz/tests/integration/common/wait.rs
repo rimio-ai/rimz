@@ -395,8 +395,54 @@ pub fn publish_claude_5h_resetting_at(env: &Env, used: u8, resets_at: jiff::Time
     });
 }
 
+/// Seeds a fresh provisional launch row (`agent_id = launch_id`, `launch_id = Some(launch_id)`,
+/// `AgentLaunchState::Starting`) for `kind` under `agent_name`, before any provider hook lands,
+/// matching the launch-id shape `Store::begin_agent_launch_batch` writes.
+pub fn seed_provisional_launch(
+    env: &Env,
+    kind: &str,
+    launch_id: &str,
+    agent_name: &str,
+    launch: LaunchParams,
+) {
+    let workspace = env.resolve_workspace(&env.project_root);
+    let kind = AgentKind::new_unchecked(kind);
+    let event = EventEnvelope::agent_launched(
+        workspace.workspace_id,
+        workspace.session_name,
+        &kind,
+        AgentLaunchPayload {
+            system_prompt_digest: None,
+            agent_id: AgentSessionId::from(launch_id),
+            launch_id: Some(AgentSessionId::from(launch_id)),
+            agent_name: agent_name.to_owned(),
+            agent_name_explicit: false,
+            launch,
+            state: AgentLaunchState::Starting,
+            run_id: None,
+            pane_id: None,
+            runtime_owner: None,
+            worktree_path: Some(env.project_root.display().to_string()),
+            worktree_branch: None,
+            prompt: None,
+            description: None,
+        },
+    );
+    env.store().append_event(&event).expect("append launch");
+}
+
 pub fn agent_wait(env: &Env) -> std::process::Command {
     agent_wait_at(env, &env.rimz_bin())
+}
+
+/// A `rimz` command carrying the calling environment of a specific agent launch.
+pub fn agent_wait_for(env: &Env, kind: &str, launch_id: &str, name: &str) -> std::process::Command {
+    let mut command = env.rimz();
+    command
+        .env("RIMZ_AGENT_KIND", kind)
+        .env("RIMZ_AGENT_ID", launch_id)
+        .env("RIMZ_AGENT_NAME", name);
+    command
 }
 
 /// `agent_wait` through `bin`, a wrapper around the RimZ binary.

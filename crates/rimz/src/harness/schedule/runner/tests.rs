@@ -1144,6 +1144,8 @@ fn a_prepared_delivery_resolves_its_holder_when_sent() {
     seen.push(("registered s2".to_owned(), holder("launch_a")));
     seen.push(("older target".to_owned(), holder("s1")));
     let expected = [
+        ("starting", "launch_a", "@coder"),
+        ("fresh", "launch_a", "@coder"),
         ("registered", "s1", "@stored"),
         ("bound", "launch_b", "@coder"),
         ("registered s2", "s2", "@stored"),

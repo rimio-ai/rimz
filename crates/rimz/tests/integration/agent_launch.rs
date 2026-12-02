@@ -14758,30 +14758,7 @@ fn seed_provisional_agent_launch(env: &Env, launch_id: &str, agent_name: &str) {
 
 #[cfg(unix)]
 fn seed_launch(env: &Env, launch_id: &str, agent_name: &str, launch: LaunchParams) {
-    let workspace = env.resolve_workspace(&env.project_root);
-    let kind = AgentKind::new_unchecked("codex");
-    let event = EventEnvelope::agent_launched(
-        workspace.workspace_id,
-        workspace.session_name,
-        &kind,
-        AgentLaunchPayload {
-            system_prompt_digest: None,
-            agent_id: AgentSessionId::from(launch_id),
-            launch_id: None,
-            agent_name: agent_name.to_owned(),
-            agent_name_explicit: false,
-            launch,
-            state: AgentLaunchState::Starting,
-            run_id: None,
-            pane_id: None,
-            runtime_owner: None,
-            worktree_path: Some(env.project_root.display().to_string()),
-            worktree_branch: None,
-            prompt: None,
-            description: None,
-        },
-    );
-    env.store().append_event(&event).expect("append launch");
+    crate::common::wait::seed_provisional_launch(env, "codex", launch_id, agent_name, launch);
 }
 
 #[cfg(unix)]
