@@ -19,6 +19,7 @@ Each page names its upstream sources and the version or commit it was last refre
 | [amp-reference.md](./agent-adapter/amp-reference.md) | Amp CLI | `@ampcode/cli` 0.0.1791849701-g1448da (2026-10-13) | [adapter_amp.md](../internals/agents/adapter_amp.md) |
 | [antigravity-reference.md](./agent-adapter/antigravity-reference.md) | Antigravity CLI | 1.5.14 (tag `1.5.14`, 2026-11-21; transcript and subagent captures: 1.1.2) | [adapter_antigravity.md](../internals/agents/adapter_antigravity.md) |
 | [copilot-reference.md](./agent-adapter/copilot-reference.md) | GitHub Copilot CLI | 1.0.96 (tag `v1.0.96`, 2026-10-12) | [adapter_copilot.md](../internals/agents/adapter_copilot.md) |
+| [deepseek-reference.md](./agent-adapter/deepseek-reference.md) | DeepSeek Harness (`dsh-tui` and `dsh`) | `@deepseek-ai/dsh` `0.2.2-rc.5`, `@deepseek-harness-tui/dsh-tui` `0.20.2` (2026-12-02, installed source and isolated live captures) | None yet |
 | [droid-reference.md](./agent-adapter/droid-reference.md) | Factory Droid CLI | 0.239.1 (JSON-RPC: `@factory/droid-sdk` 0.9.1) | [adapter_droid.md](../internals/agents/adapter_droid.md) |
 | [grok-reference.md](./agent-adapter/grok-reference.md) | Grok Build | 2.0.6 unified (2026-12-01; extracted user guide and live captures) | [adapter_grok.md](../internals/agents/adapter_grok.md) |
 | [hermes-reference.md](./agent-adapter/hermes-reference.md) | Hermes Agent | v0.22.2 (2026-10-15, commit `d923a5eb487a17c0a68801bba9ef0f56c81040a8`) | [adapter_hermes.md](../internals/agents/adapter_hermes.md) |
