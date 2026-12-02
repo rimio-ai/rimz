@@ -313,14 +313,7 @@ fn run_command(mut command: Command, deadline: Duration) -> Read {
 pub(super) fn command(binary: PathBuf, login_home: Option<&str>) -> Command {
     let mut command = base_command(binary, login_home);
     command.args(ARGS);
-    #[expect(
-        unsafe_code,
-        reason = "setsid is async-signal-safe and touches no memory of the forked child"
-    )]
-    // SAFETY: the closure only calls setsid(2), which is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| nix::unistd::setsid().map(drop).map_err(Into::into));
-    }
+    crate::child_process::new_session(&mut command);
     command
 }
 

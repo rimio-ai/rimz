@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::str::FromStr;
@@ -190,8 +189,10 @@ pub fn arm_delivery(
                 .current_dir(&workspace.project_root)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::from(log))
-                .process_group(0);
+                .stderr(Stdio::from(log));
+            // Lead a new session so the watcher and its command have no
+            // controlling terminal and still own a distinct process group.
+            crate::child_process::new_session(&mut command);
             // The watcher runs the agent's own command, which writes where the
             // agent was told its temp files live.
             crate::child_process::spawn_detached_reaped_as_agent(&mut command, "shell-watcher")?;

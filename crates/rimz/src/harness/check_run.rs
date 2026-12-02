@@ -533,16 +533,19 @@ pub(crate) fn run_command(
             terminated = false;
             break (status, false);
         }
-        pending_signals.retain(
-            |signal| match killpg(Pid::from_raw(child.id() as i32), *signal) {
+        pending_signals.retain(|signal| {
+            let group = Pid::from_raw(child.id() as i32);
+            match killpg(group, *signal) {
                 Ok(()) => {
+                    // Wake a stopped command group so the forwarded signal takes effect.
+                    let _ = killpg(group, Signal::SIGCONT);
                     forwarded = true;
                     false
                 }
                 Err(Errno::ESRCH) => true,
                 Err(_) => false,
-            },
-        );
+            }
+        });
         // A shell can exit before its group's TERM handlers, and a hosted leader's start
         // token and PGID are its kill handle. Keep the lock, the original timeout, and the
         // leader unreaped until those members close their output pipes.

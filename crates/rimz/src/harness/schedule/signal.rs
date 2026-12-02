@@ -568,11 +568,13 @@ pub fn stop_watcher(runtime: &RuntimePaths, name: &str) -> std::io::Result<bool>
     if pid <= 0 {
         return Ok(false);
     }
-    match nix::sys::signal::killpg(
-        nix::unistd::Pid::from_raw(pid),
-        nix::sys::signal::Signal::SIGTERM,
-    ) {
-        Ok(()) => Ok(true),
+    let group = nix::unistd::Pid::from_raw(pid);
+    match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM) {
+        Ok(()) => {
+            // Wake stopped group members so the pending SIGTERM is delivered.
+            let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGCONT);
+            Ok(true)
+        }
         Err(nix::errno::Errno::ESRCH) => Ok(true),
         Err(err) => Err(std::io::Error::other(err)),
     }

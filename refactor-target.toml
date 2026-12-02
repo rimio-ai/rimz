@@ -1228,7 +1228,8 @@ path = "crates/rimz/src/child_process.rs"
 # Hook drainer spawning requests its own weighted scope from every spawner (+1).
 # The MCP server reaps the children an earlier image of it left after following a build (+1).
 # Exec fd adoption moves here from sandbox::relay so harness, sandbox, and CLI share it (+1).
-surface-budget = 32
+# Antigravity's usage read and the shell watcher share one pre-exec setsid helper (+1).
+surface-budget = 33
 
 [[module]]
 path = "crates/rimz/src/cli"
