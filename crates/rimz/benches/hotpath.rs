@@ -2128,6 +2128,94 @@ fn trimmed_carryover_fixture(rows: usize) -> FoldFixture {
     }
 }
 
+fn placed_clear_event(
+    workspace_id: &rimz::WorkspaceId,
+    slot: usize,
+    agent_id: &str,
+    prompt: Option<&str>,
+) -> rimz::EventEnvelope {
+    let mut observation = rimz::agents::AgentLifecycleObservation::new(
+        Some(agent_id.into()),
+        rimz::agents::LifecycleSignal::Registered,
+    );
+    observation.pane_id = Some(rimz::ids::PaneId::from_parts(
+        rimz::ids::MuxName::Tmux,
+        format!("%{slot}"),
+    ));
+    observation.runtime_owner = Some(rimz::pane::RuntimeOwner::new(
+        rimz::pane::RuntimeOwnerKind::Agent,
+        agent_id,
+        10_000 + u32::try_from(slot).expect("bench slot fits u32"),
+        Some("bench-start".to_owned()),
+    ));
+    observation.origin = Some(rimz::agents::SessionOrigin::Fresh);
+    if let Some(prompt) = prompt {
+        observation.prompt = rimz::agents::SanitizedPrompt::new(Some(prompt));
+        observation.transcript_path = Some(format!("/history/transcripts/{agent_id}.jsonl"));
+    }
+    rimz::EventEnvelope::agent_lifecycle(
+        workspace_id.clone(),
+        agent_id,
+        "codex",
+        "SessionStart",
+        &observation,
+    )
+}
+
+fn placed_clear_fold_fixture(rows: usize, warm_index: bool) -> FoldFixture {
+    let workspace = BenchWorkspace::new();
+    let store =
+        rimz::Store::open(workspace.paths.clone(), workspace.runtime.clone()).expect("open store");
+    let prompt = "p".repeat(CARRYOVER_PROMPT_BYTES);
+    for slot in 0..rows {
+        let id = format!("history-{slot}");
+        rimz::store::event_log::append(
+            &workspace.paths.events_log,
+            &placed_clear_event(&workspace.paths.workspace_id, slot, &id, Some(&prompt)),
+        )
+        .expect("append placed history");
+    }
+    store
+        .rotate_event_log(1, None)
+        .expect("rotate placed carryover");
+    workspace.seed_fleet(FLEET, FLEET);
+    let mut cursor = rimz::sidebar::consumer::RollupCursor::new();
+    cursor
+        .fold(&workspace.paths)
+        .expect("prime placed carryover cursor");
+    if warm_index {
+        rimz::store::event_log::append(
+            &workspace.paths.events_log,
+            &placed_clear_event(&workspace.paths.workspace_id, 0, "clear-warm-0", None),
+        )
+        .expect("append warmup clear");
+        let (_, merged, _) = cursor.fold(&workspace.paths).expect("warm index fold");
+        assert_eq!(
+            merged
+                .find("codex", &"clear-warm-0".into())
+                .and_then(|row| row.launch_id.as_deref()),
+            Some("history-0"),
+            "warmup clear must link to carried same-instance predecessor"
+        );
+        rimz::store::event_log::append(
+            &workspace.paths.events_log,
+            &placed_clear_event(&workspace.paths.workspace_id, 1, "clear-warm-1", None),
+        )
+        .expect("append timed warm clear");
+    } else {
+        rimz::store::event_log::append(
+            &workspace.paths.events_log,
+            &placed_clear_event(&workspace.paths.workspace_id, 0, "clear-cold-0", None),
+        )
+        .expect("append timed cold clear");
+    }
+    FoldFixture {
+        paths: workspace.paths.clone(),
+        cursor,
+        _workspace: workspace,
+    }
+}
+
 fn spending_fixture(warm: bool) -> SpendingFixture {
     spending_fixture_scaled(SPENDING_FILES, SPENDING_ENTRIES_PER_FILE, warm, false)
 }
@@ -2371,6 +2459,24 @@ fn carryover_fold_rebirth_warm(bencher: Bencher, rows: usize) {
                     .cursor
                     .fold(&fixture.paths)
                     .expect("reborn delta fold"),
+            );
+            fixture
+        });
+}
+
+/// One placed `/clear` successor registration folded over a `HISTORY_CARRYOVER`
+/// placed carryover: `false` times the lazy same-instance index build plus
+/// hydration, `true` times a warm lookup against the cached index.
+#[divan::bench(args = [false, true], sample_count = 20, sample_size = 1, skip_ext_time)]
+fn carryover_fold_placed_clear(bencher: Bencher, warm_index: bool) {
+    bencher
+        .with_inputs(|| placed_clear_fold_fixture(HISTORY_CARRYOVER, warm_index))
+        .bench_local_values(|mut fixture| {
+            divan::black_box(
+                fixture
+                    .cursor
+                    .fold(&fixture.paths)
+                    .expect("placed clear fold"),
             );
             fixture
         });

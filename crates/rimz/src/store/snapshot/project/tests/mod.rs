@@ -1782,13 +1782,14 @@ fn side_registration_removes_preexisting_state_and_launch_index() {
         )]),
         identity: CardIdentityAllocator::default(),
         launch_identity: LaunchIdentityIndex::default(),
+        saw_session_rebirth: false,
     };
     reducer.launch_identity = LaunchIdentityIndex::from_map(&reducer.map);
     assert!(reducer.launch_identity.by_agent.contains_key(&key));
     let EventKind::AgentLifecycle(payload) = side.kind() else {
         panic!("lifecycle")
     };
-    reducer.reduce_lifecycle_event(&side, &payload);
+    reducer.reduce_lifecycle_event(&side, &payload, &|_| &[]);
     assert!(reducer.map.is_empty());
     assert!(reducer.launch_identity.by_agent.is_empty());
     assert!(reducer.launch_identity.by_instance.is_empty());
@@ -2843,4 +2844,138 @@ fn stamped_successor_blocks_mismatched_session_id_link_and_allows_matching_stamp
         Some("hand-root")
     );
     assert_eq!(row_in(&hand_agents, "hand-root").launch_id, None);
+}
+
+#[test]
+fn earlier_unstamped_root_never_inverts_onto_later_unlinked_same_instance_session() {
+    let key = |id: &str| (AgentKind::new_unchecked("codex"), AgentSessionId::from(id));
+    let mut outcomes = Vec::new();
+
+    for (label, late_event, unplaced_root) in [
+        (
+            "late_end",
+            raw_lifecycle_at(
+                "codex",
+                3,
+                json!({
+                    "agent_id": "early-root",
+                    "event_name": "SessionEnd",
+                    "signal": { "signal": "ended" },
+                }),
+            ),
+            false,
+        ),
+        (
+            "reaped_superseded",
+            raw_lifecycle_at(
+                "codex",
+                3,
+                json!({
+                    "agent_id": "early-root",
+                    "event_name": "ReapedSuperseded",
+                    "signal": { "signal": "ended" },
+                }),
+            ),
+            false,
+        ),
+        (
+            "late_placement",
+            raw_lifecycle_at(
+                "codex",
+                3,
+                json!({
+                    "agent_id": "early-root",
+                    "signal": { "signal": "turn_started" },
+                    "pane_id": "tmux:%1",
+                    "runtime_owner": {
+                        "kind": "agent",
+                        "subject_id": "early-root",
+                        "pid": 50,
+                        "process_start": "agent-start",
+                    },
+                }),
+            ),
+            true,
+        ),
+    ] {
+        let mut seed = BTreeMap::new();
+        let mut early = indexed_launch_agent("early-root", "tmux:%1", 50, None);
+        early.registered_at = Some(Timestamp::from_second(epoch().as_second() + 1).unwrap());
+        if unplaced_root {
+            early.pane = None;
+            early.runtime_owner = None;
+        }
+        let mut later = indexed_launch_agent("later-unlinked", "tmux:%1", 50, None);
+        later.registered_at = Some(Timestamp::from_second(epoch().as_second() + 2).unwrap());
+        seed.insert(key("early-root"), early);
+        seed.insert(key("later-unlinked"), later);
+
+        let agents = reduce_agent_states_seeded(seed, &[late_event]);
+        let actual = agents[&key("early-root")]
+            .launch_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned());
+        outcomes.push((label, actual));
+    }
+
+    assert_eq!(
+        outcomes,
+        vec![
+            ("late_end", None),
+            ("reaped_superseded", None),
+            ("late_placement", None),
+        ],
+        "an earlier unstamped root must never invert onto a later unlinked session"
+    );
+
+    // Equal timestamps (same-second tests and compaction continuations) still
+    // link the successor to its predecessor, and a strictly later successor
+    // still links to the earlier root.
+    let same_second = [
+        same_process_registration("root-eq", "card-1", 1, "tmux:%2", 61),
+        same_process_registration("succ-eq", "card-2", 1, "tmux:%2", 61),
+    ];
+    let eq_agents = reduce_agent_states(&same_second);
+    let launch_of = |rows: &[AgentState], id: &str| {
+        rows.iter()
+            .find(|agent| agent.agent_id == id)
+            .unwrap_or_else(|| panic!("row {id} missing from {rows:#?}"))
+            .launch_id
+            .as_deref()
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        launch_of(&eq_agents, "succ-eq").as_deref(),
+        Some("root-eq"),
+        "equal-timestamp successor must still link to its predecessor"
+    );
+    assert_eq!(launch_of(&eq_agents, "root-eq"), None);
+
+    let compaction = [
+        same_process_registration("comp-1", "comp-card-1", 1, "tmux:%3", 62),
+        raw_lifecycle_at(
+            "codex",
+            5,
+            json!({
+                "agent_id": "comp-2",
+                "agent_name": "comp-card-2",
+                "compacted_from": "comp-1",
+                "signal": { "signal": "compaction_ended", "auto": true, "failed": false, "echo": false },
+                "pane_id": "tmux:%3",
+                "runtime_owner": {
+                    "kind": "agent",
+                    "subject_id": "comp-2",
+                    "pid": 62,
+                    "process_start": "agent-start",
+                },
+            }),
+        ),
+    ];
+    let comp_agents = reduce_agent_states(&compaction);
+    assert_eq!(
+        launch_of(&comp_agents, "comp-2").as_deref(),
+        Some("comp-1"),
+        "compaction continuation with inherited registered_at must link"
+    );
+    assert_eq!(launch_of(&comp_agents, "comp-1"), None);
 }

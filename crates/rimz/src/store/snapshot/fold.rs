@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,9 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::project::{
-    AgentIdentityState, FoldEvent, agent_event_key, agent_mut, backfill_agent_identities,
-    decode_events, message_agent_key, reduce_agent_states_seeded_with_identity,
+    AgentIdentityState, FoldEvent, LaunchInstanceKey, agent_event_key, agent_mut,
+    backfill_agent_identities, decode_events, launch_instance_key, message_agent_key,
+    reduce_agent_states_seeded_with_identity, reduce_agent_states_with_same_instance,
     unstamp_for_rebirth,
 };
 use super::{Result, SnapshotErr};
@@ -149,6 +150,7 @@ struct FoldCarryover {
     resume_outcomes: Vec<ResumeOutcome>,
     reborn: OnceLock<Arc<Self>>,
     provisionals: OnceLock<Vec<Arc<AgentState>>>,
+    by_instance: OnceLock<HashMap<LaunchInstanceKey, Vec<Arc<AgentState>>>>,
 }
 
 impl FoldCarryover {
@@ -178,6 +180,7 @@ impl FoldCarryover {
             resume_outcomes: raw.resume_outcomes,
             reborn: OnceLock::new(),
             provisionals: OnceLock::new(),
+            by_instance: OnceLock::new(),
         }
     }
 
@@ -193,10 +196,35 @@ impl FoldCarryover {
         })
     }
 
+    /// Non-provisional, non-subagent rows indexed by `(kind, pane_id, agent_pid)`,
+    /// built once per carryover parse on the first pre-rebirth placed lifecycle
+    /// lookup.
+    fn same_instance(&self, instance: &LaunchInstanceKey) -> &[Arc<AgentState>] {
+        if self.agents.is_empty() {
+            return &[];
+        }
+        self.by_instance
+            .get_or_init(|| {
+                let mut index: HashMap<LaunchInstanceKey, Vec<Arc<AgentState>>> = HashMap::new();
+                for agent in &self.agents {
+                    if !agent.is_provider_subagent()
+                        && !agent.agent_id.is_provisional()
+                        && let Some(key) = launch_instance_key(agent)
+                    {
+                        index.entry(key).or_default().push(Arc::clone(agent));
+                    }
+                }
+                index
+            })
+            .get(instance)
+            .map_or(&[], Vec::as_slice)
+    }
+
     fn stamp_root_lane(&mut self, project_root: Option<&Path>) {
         self.project_root = project_root.map(Path::to_path_buf);
         self.reborn = OnceLock::new();
         self.provisionals = OnceLock::new();
+        self.by_instance = OnceLock::new();
         for agent in &mut self.agents {
             stamp_root_lane(agent);
         }
@@ -223,6 +251,7 @@ impl FoldCarryover {
                 resume_outcomes: self.resume_outcomes.clone(),
                 reborn: OnceLock::new(),
                 provisionals: OnceLock::new(),
+                by_instance: OnceLock::new(),
             })
         }))
     }
@@ -407,7 +436,7 @@ pub(crate) fn agent_rollup_with_carryover(
 /// [`AgentState::normalize_prompt_labels`]'s rules change — a
 /// mismatched cache reads as absent and cold-rebuilds. A reducer that folds
 /// one log to different row values bumps [`super::SNAPSHOT_VERSION`] too.
-const ROLLUP_CACHE_VERSION: u32 = 91;
+const ROLLUP_CACHE_VERSION: u32 = 92;
 
 /// The resumable agent-rollup fold base persisted in `snapshots/rollup.json`:
 /// the raw pre-projection fold map stamped with the log extent folded so far.
@@ -558,19 +587,22 @@ fn fold_delta(
 
     // Hydrate continuing rows at rebirth, plus observed keys, linked predecessors,
     // command or soft-compaction receivers, and the rows of an announced launch at
-    // the announcement's epoch or later, the only rows that can consume it: an
-    // older row would hand the warm fold a handle owner the cold fold never picks.
-    // Stamps persist in raw_agents, not the shared carryover. A carried
-    // reservation an earlier catch-up retired into its session never returns.
+    // the announcement's epoch or later (the only rows that can consume it: an
+    // older row would hand the warm fold a handle owner the cold fold never picks).
+    // Before rebirth, the reducer also hydrates carried same-instance roots on
+    // demand when reducing a root lifecycle event without a launch id so /clear
+    // successors link across a rotation with warm == cold parity. Stamps persist in
+    // raw_agents, not the shared carryover. A carried reservation an earlier
+    // catch-up retired into its session never returns.
     let (before_rebirth, after_rebirth) = events.split_at(rebirth.unwrap_or(0));
     for delta in std::iter::once(before_rebirth)
         .filter(|delta| !delta.is_empty())
         .chain(std::iter::once(after_rebirth))
     {
-        if delta
+        let starts_with_rebirth = delta
             .first()
-            .is_some_and(|event| matches!(event.kind, EventKind::SessionRebirth))
-        {
+            .is_some_and(|event| matches!(event.kind, EventKind::SessionRebirth));
+        if starts_with_rebirth {
             for carried in &carryover.agents {
                 if carried.ended_at.is_none() && !seed.identity.launch_consumed(&carried.agent_id) {
                     seed.agents
@@ -640,8 +672,15 @@ fn fold_delta(
                 }
             }
         }
-        (seed.agents, seed.identity) =
-            reduce_agent_states_seeded_with_identity(seed.agents, seed.identity, delta);
+        let saw_session_rebirth = rebirth_precedes_delta || starts_with_rebirth;
+        let same_instance = |instance: &LaunchInstanceKey| carryover.same_instance(instance);
+        (seed.agents, seed.identity) = reduce_agent_states_with_same_instance(
+            seed.agents,
+            seed.identity,
+            delta,
+            saw_session_rebirth,
+            &same_instance,
+        );
     }
 
     let (map, mut agent_identity) = (seed.agents, seed.identity);

@@ -1055,6 +1055,157 @@ fn follow_follows_hand_started_clear_successor() {
 }
 
 #[test]
+fn follow_follows_clear_successor_across_log_rotation() {
+    use rimz::agents::LifecycleSignal::Registered;
+    let now = jiff::Timestamp::now();
+    let pid = std::process::id();
+    #[cfg(unix)]
+    let other_pid = std::os::unix::process::parent_id();
+    #[cfg(not(unix))]
+    let other_pid = pid.wrapping_add(1);
+    assert_ne!(pid, other_pid);
+    let mut outcomes = Vec::new();
+
+    for (label, kind, launch_id, role, target, stamp_successor, successor_pid) in [
+        (
+            "hand_started_codex",
+            "codex",
+            None,
+            None,
+            "@codex",
+            false,
+            pid,
+        ),
+        (
+            "launched_codex_stamped",
+            "codex",
+            Some("launch-coder"),
+            Some("coder"),
+            "@coder",
+            true,
+            pid,
+        ),
+        (
+            "launched_codex_unstamped",
+            "codex",
+            Some("launch-coder"),
+            Some("coder"),
+            "@coder",
+            false,
+            pid,
+        ),
+        (
+            "different_pid_after_rotation",
+            "codex",
+            None,
+            None,
+            "@codex",
+            false,
+            other_pid,
+        ),
+    ] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (workspace, paths, store) = temp_store_room(&dir, "caller");
+        seed_store_session_with_pid(
+            &store,
+            &workspace,
+            SeedSession {
+                kind,
+                session_id: "sess-1",
+                launch_id,
+                epoch: launch_id.map(|_| 0),
+                role,
+                channel: "caller",
+                pane: "terminal_1",
+            },
+            pid,
+            Registered,
+        );
+        append_role_entry(
+            &paths,
+            kind,
+            "sess-1",
+            role,
+            "caller",
+            "before clear",
+            now + jiff::SignedDuration::from_secs(60),
+        );
+
+        let mut pinned = None;
+        let mut cursor = None;
+        let (_, first_texts) =
+            poll_follow_texts(&workspace, &paths, Some(target), &mut pinned, &mut cursor)
+                .expect("initial follow poll");
+        assert_eq!(first_texts, vec!["before clear"], "{label}");
+
+        // Rotate the event log so sess-1 lives only in agents-carryover.json.
+        assert!(
+            store
+                .rotate_event_log(1, None)
+                .expect("rotate event log")
+                .rotation
+                .is_rotated(),
+            "{label}: event log must rotate"
+        );
+
+        // Register /clear successor via lifecycle hook only (no AgentLaunch and
+        // no SessionEnd for sess-1).
+        let mut obs =
+            rimz::agents::AgentLifecycleObservation::new(Some("sess-2".into()), Registered);
+        obs.agent_pid = Some(successor_pid);
+        obs.pane_id = Some(rimz::ids::PaneId::from_parts(
+            rimz::ids::MuxName::Zellij,
+            "terminal_1",
+        ));
+        obs.origin = Some(rimz::agents::SessionOrigin::Fresh);
+        if stamp_successor {
+            obs.launch_id = launch_id.map(Into::into);
+            obs.agent_name = role.map(str::to_owned);
+        }
+        store
+            .append_event(&rimz::EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                kind,
+                "SessionStart",
+                &obs,
+            ))
+            .expect("append successor registration");
+        append_role_entry(
+            &paths,
+            kind,
+            "sess-2",
+            role,
+            "caller",
+            "after rotated clear",
+            now + jiff::SignedDuration::from_secs(70),
+        );
+
+        let (_, second_texts) =
+            poll_follow_texts(&workspace, &paths, Some(target), &mut pinned, &mut cursor)
+                .expect("follow poll after rotated /clear");
+        outcomes.push((label, second_texts));
+    }
+
+    assert_eq!(
+        outcomes,
+        vec![
+            ("hand_started_codex", vec!["after rotated clear".to_owned()]),
+            (
+                "launched_codex_stamped",
+                vec!["after rotated clear".to_owned()],
+            ),
+            (
+                "launched_codex_unstamped",
+                vec!["after rotated clear".to_owned()],
+            ),
+            ("different_pid_after_rotation", Vec::new()),
+        ],
+        "pinned follow must stay with same-process hand-started and launched agents across rotation + /clear and skip a different process"
+    );
+}
+
+#[test]
 fn follow_does_not_follow_different_process_later_in_same_pane() {
     use rimz::agents::LifecycleSignal::{Ended, Registered};
     let now = jiff::Timestamp::now();
