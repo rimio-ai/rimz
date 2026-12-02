@@ -2009,7 +2009,10 @@ fn missing_readings_follow_the_accounts_quota_surface() {
         ("copilot", None, true, true),
         ("pi", Some("openai"), true, false),
         ("pi", Some("openai-codex"), false, false),
-        ("grok", None, true, false),
+        ("grok", None, true, true),
+        ("grok", Some("dev@example.com"), true, true),
+        ("grok", None, false, false),
+        ("amp", None, true, false),
     ] {
         let mut reports = group(kind, vec![("default", panel(kind))]);
         reports[0].sub_provider = provider.map(str::to_owned);
@@ -2041,6 +2044,40 @@ fn missing_readings_follow_the_accounts_quota_surface() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn grok_named_quota_window_renders_percentage_and_reset_in_overview_and_show() {
+    let now: Timestamp = "2026-12-02T12:00:00Z".parse().unwrap();
+    let reset: Timestamp = "2026-12-03T14:53:24Z".parse().unwrap();
+    let mut grok_panel = panel("grok");
+    grok_panel.plan = Some(rimz::store::snapshot::ProviderPlan {
+        tier: "Free".to_owned(),
+        name: None,
+    });
+    grok_panel.metered = true;
+    grok_panel.windows = vec![RateLimitWindow {
+        scope: Some(rimz::agents::RateLimitWindowScope {
+            id: "quota".to_owned(),
+            label: "lim".to_owned(),
+        }),
+        used_percentage: Some(3),
+        resets_at: Some(reset),
+        duration_mins: None,
+        observed_at: Some(now),
+        ..Default::default()
+    }];
+    let reports = group("grok", vec![("default", grok_panel)]);
+    let text = overview(&reports, now, &BTreeMap::new(), false);
+    assert!(text.contains("lim LEFT"), "{text}");
+    assert!(text.contains("Grok Free"), "{text}");
+    assert!(text.contains("97% · 1d02h"), "{text}");
+
+    let mut out = anstream::StripStream::new(Vec::new());
+    write_pretty(&mut out, &reports, now, &TimeZone::UTC).unwrap();
+    let detail = String::from_utf8(out.into_inner()).unwrap();
+    assert!(detail.contains("lim"), "{detail}");
+    assert!(detail.contains("97% left · resets in 1d02h"), "{detail}");
 }
 
 #[test]

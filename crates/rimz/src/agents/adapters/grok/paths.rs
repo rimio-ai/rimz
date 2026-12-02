@@ -62,6 +62,19 @@ pub(super) fn auth_path(login_env: &BTreeMap<String, String>) -> Option<PathBuf>
         .or_else(|| home(login_env).map(|home| home.join("auth.json")))
 }
 
+pub(super) fn locate_binary(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    if let Some(path) = login_env.get("PATH") {
+        if let Ok(found) = which::which_in("grok", Some(path), ".") {
+            return Some(found);
+        }
+    } else if let Some(found) = crate::agents::locate_binary(&super::GROK_DESCRIPTOR) {
+        return Some(found);
+    }
+    home(login_env)
+        .map(|home| home.join("bin/grok"))
+        .filter(|path| path.is_file())
+}
+
 pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("RIMZ_GROK_HOOKS").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(path));
@@ -345,5 +358,47 @@ mod tests {
             resolve_transcript("missing-session", None, None, &login_env),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_binary_prefers_login_path_then_grok_home_bin() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path_bin = temp.path().join("path-bin");
+        let grok_home = temp.path().join("grok-home");
+        let home_bin = grok_home.join("bin");
+        std::fs::create_dir_all(&path_bin).unwrap();
+        std::fs::create_dir_all(&home_bin).unwrap();
+
+        let path_grok = path_bin.join("grok");
+        let home_grok = home_bin.join("grok");
+        for bin in [&path_grok, &home_grok] {
+            std::fs::write(bin, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), path_bin.to_string_lossy().into_owned()),
+            (
+                "GROK_HOME".to_owned(),
+                grok_home.to_string_lossy().into_owned(),
+            ),
+        ]);
+        assert_eq!(locate_binary(&env), Some(path_grok));
+
+        let empty_path_env = BTreeMap::from([
+            ("PATH".to_owned(), String::new()),
+            (
+                "GROK_HOME".to_owned(),
+                grok_home.to_string_lossy().into_owned(),
+            ),
+        ]);
+        assert_eq!(locate_binary(&empty_path_env), Some(home_grok.clone()));
+
+        std::fs::remove_file(&home_grok).unwrap();
+        std::fs::create_dir(&home_grok).unwrap();
+        assert_eq!(locate_binary(&empty_path_env), None);
     }
 }

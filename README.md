@@ -364,7 +364,7 @@ Every other agent is **experimental**: wired and tested against its documented s
 | Qwen        | Experimental |   ●   |  ◐   |    ◐    |    ◐    |  ●  |     ●     |
 | Qoder       | Experimental |   ●   |  ✗   |    ✗    |    ✗    |  ●  |     ◐     |
 | Kimi        | Experimental |   ●   |  ◐   |    ◐    |    ●    |  ●  |     ◐     |
-| Grok        | Experimental |   ●   |  ◐   |    ●    |    ◐    |  ●  |     ◐     |
+| Grok        | Experimental |   ●   |  ◐   |    ●    |    ●    |  ●  |     ◐     |
 | Hermes      | Experimental |   ●   |  ◐   |    ✗    |    ✗    |  ◐  |     ◐     |
 | OMP         | Experimental |   ◐   |  ◐   |    ◐    |    ◐    |  ◐  |     ✗     |
 | Muse        | Experimental |   ●   |  ✗   |    ✗    |    ✗    |  ◐  |     ✗     |
