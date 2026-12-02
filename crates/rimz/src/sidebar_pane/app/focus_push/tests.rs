@@ -109,6 +109,7 @@ fn pre_push_stops_keep_the_click_sequence_and_stage() {
         )),
         Some(&last),
         None,
+        None,
         |_| panic!("failed request cannot dispatch"),
     );
     assert_eq!(

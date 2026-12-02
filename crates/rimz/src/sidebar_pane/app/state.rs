@@ -113,24 +113,18 @@ pub(super) fn fetch_diagnostics(diagnostics: FetchDiagnostics<'_>) -> Vec<DiagEv
         });
     }
     match (prev_health.alert.as_ref(), next_health.alert.as_ref()) {
-        (prev, Some(next)) if next.is_active() && !prev.is_some_and(|alert| alert.is_active()) => {
+        (None, Some(next)) => {
             events.push(crate::diag::record::DiagEvent::HealthAlert {
                 reason: next.reason.clone(),
                 since_ms: next.since.as_millisecond().max(0) as u64,
                 recovered_after_ms: None,
             });
         }
-        (Some(prev), Some(next)) if prev.is_active() && !next.is_active() => {
-            let recovered_after_ms = next.recovered_at.and_then(|recovered| {
-                recovered
-                    .duration_since(next.since)
-                    .as_millis()
-                    .try_into()
-                    .ok()
-            });
+        (Some(prev), None) => {
+            let recovered_after_ms = now.duration_since(prev.since).as_millis().try_into().ok();
             events.push(crate::diag::record::DiagEvent::HealthAlert {
-                reason: next.reason.clone(),
-                since_ms: next.since.as_millisecond().max(0) as u64,
+                reason: prev.reason.clone(),
+                since_ms: prev.since.as_millisecond().max(0) as u64,
                 recovered_after_ms,
             });
         }

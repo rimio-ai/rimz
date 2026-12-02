@@ -2,7 +2,7 @@
 
 use crate::ids::PaneId;
 use crate::sidebar_pane::commands::{CardDirection, CardReply, CardRequest};
-use crate::sidebar_pane::render::ViewState;
+use crate::sidebar_pane::render::{PaneRefusal, ViewState};
 use crate::sidebar_pane::view::{BodyFilter, card_slots};
 use crate::store::snapshot::SidebarSnapshot;
 
@@ -50,7 +50,7 @@ pub(super) fn reduce(
     request: &CardRequest,
     view: &mut ViewState,
     snapshot: &SidebarSnapshot,
-) -> (InputOutcome, CardReply) {
+) -> (InputOutcome, CardReply, Option<PaneRefusal>) {
     let mut outcome = InputOutcome {
         redraw: std::mem::take(&mut view.toggles.help_visible),
         ..InputOutcome::default()
@@ -87,7 +87,11 @@ pub(super) fn reduce(
                     .collect()
             };
             if choices.is_empty() {
-                return (outcome, request.refused("no visible cards"));
+                return (
+                    outcome,
+                    request.refused("no visible cards"),
+                    Some(PaneRefusal::NoVisibleCards),
+                );
             }
             let selected = roster.rows().iter().position(|row| {
                 row.pane
@@ -111,13 +115,18 @@ pub(super) fn reduce(
         }
         CardRequest::Slot { n } => {
             if !(1..=9).contains(n) {
-                return (outcome, request.refused("slot must be between 1 and 9"));
+                return (
+                    outcome,
+                    request.refused("slot must be between 1 and 9"),
+                    None,
+                );
             }
             let slots = card_slots(snapshot);
             let Some(pane) = slots.get(usize::from(n - 1)) else {
                 return (
                     outcome,
                     request.refused(format!("slot {n} is empty: {} cards", slots.len())),
+                    Some(PaneRefusal::SlotEmpty(*n)),
                 );
             };
             Some((*pane).clone())
@@ -129,26 +138,42 @@ pub(super) fn reduce(
                 .as_ref()
                 .filter(|_| view.baseline_pane.is_none());
             let Some(previous) = left_card.or(view.previous_card.as_ref()) else {
-                return (outcome, request.refused("no previous card"));
+                return (
+                    outcome,
+                    request.refused("no previous card"),
+                    Some(PaneRefusal::NoPreviousCard),
+                );
             };
             if !snapshot.rows().any(|row| {
                 row.pane
                     .as_ref()
                     .is_some_and(|pane| pane.pane_id == *previous)
             }) {
-                return (outcome, request.refused("previous card left the room"));
+                return (
+                    outcome,
+                    request.refused("previous card left the room"),
+                    Some(PaneRefusal::PreviousCardLeft),
+                );
             }
             Some(previous.clone())
         }
         CardRequest::FilterNeedsYou { toggle } => {
             if !*toggle && view.toggles.make_up_filter.filter == Some(BodyFilter::NeedsYou) {
-                return (outcome, request.refused("already showing needs-you"));
+                return (
+                    outcome,
+                    request.refused("already showing needs-you"),
+                    Some(PaneRefusal::NeedsYouAlreadyOn),
+                );
             }
             let mut lens = view.toggles.make_up_filter.clone();
             if *toggle && lens.filter == Some(BodyFilter::NeedsYou) {
                 lens.filter = None;
             } else if BodyFilter::NeedsYou.total(&snapshot.worktree_groups) == 0 {
-                return (outcome, request.refused("nothing needs you"));
+                return (
+                    outcome,
+                    request.refused("nothing needs you"),
+                    Some(PaneRefusal::NothingNeedsYou),
+                );
             } else {
                 lens.filter = Some(BodyFilter::NeedsYou);
             }
@@ -158,7 +183,7 @@ pub(super) fn reduce(
                     .effects
                     .push(InputEffect::SyncFilter(view.toggles.make_up_filter.clone()));
             }
-            return (outcome, CardReply::Done);
+            return (outcome, CardReply::Done, None);
         }
         CardRequest::CloseTarget {} => {
             // The CLI decides who owns the pane from its own hosting read: this view's
@@ -167,9 +192,13 @@ pub(super) fn reduce(
                 let pane = &row.pane.as_ref()?.pane_id;
                 (Some(pane) == view.selected_pane.as_ref()).then_some(pane)
             }) else {
-                return (outcome, request.refused("no highlighted card"));
+                return (
+                    outcome,
+                    request.refused("no highlighted card"),
+                    Some(PaneRefusal::NoCardToClose),
+                );
             };
-            return (outcome, CardReply::CloseTarget { pane: pane.clone() });
+            return (outcome, CardReply::CloseTarget { pane: pane.clone() }, None);
         }
     };
     if let Some(pane) = target {
@@ -189,5 +218,5 @@ pub(super) fn reduce(
         outcome.redraw = true;
         outcome.effects.push(InputEffect::Focus(pane));
     }
-    (outcome, CardReply::Done)
+    (outcome, CardReply::Done, None)
 }

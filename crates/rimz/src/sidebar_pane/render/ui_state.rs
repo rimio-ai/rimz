@@ -1,5 +1,5 @@
 use crate::config::ThemeConfig;
-use crate::diag::record::GateRule;
+use crate::diag::record::{GateRule, SidebarKeyAction};
 use crate::ids::PaneId;
 use crate::sidebar_pane::pets::PetView;
 use crate::sidebar_pane::pixel::meter::MeterPixels;
@@ -144,7 +144,6 @@ impl DrainRate {
 pub(in crate::sidebar_pane) struct ViewState {
     pub(in crate::sidebar_pane) layout_sequence: u64,
     pub(in crate::sidebar_pane) layout_key: Option<LayoutKey>,
-    pub(in crate::sidebar_pane) hook_drainer_alert: Option<Alert>,
     pub(in crate::sidebar_pane) hook_drain_rate: DrainRate,
     pub(in crate::sidebar_pane) selected_index: Option<usize>,
     pub(in crate::sidebar_pane) entry_cursor: Option<EntryCursor>,
@@ -295,8 +294,9 @@ pub(in crate::sidebar_pane) struct ViewState {
     /// The in-pane keys pressed so far toward a longer bound sequence, empty
     /// when none waits. It has no timeout: the next key resolves or cancels it.
     pub(in crate::sidebar_pane) pending_keys: Vec<crate::config::keys::sidebar::SidebarChord>,
-    /// A refusal from the last in-pane key, cleared by the next key.
-    pub(in crate::sidebar_pane) notice: Option<String>,
+    /// The last key action's transient failure or refusal notice, cleared by
+    /// the next key or Esc.
+    pub(in crate::sidebar_pane) notice: Option<PaneNotice>,
     /// Digest of the last skipped-settings list this view dismissed. Only a later
     /// dismissal replaces it, so a list shown again after another stays hidden.
     pub(in crate::sidebar_pane) dismissed_skipped: Option<String>,
@@ -867,17 +867,67 @@ impl LayoutFreeze {
     }
 }
 
-/// A sticky alert pinned to the bottom of the sidebar.
+/// A transient key notice in the bottom chrome, cleared by the next key or Esc.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::sidebar_pane) enum PaneNotice {
+    /// A spawned command or focus action failed (warning severity). The full
+    /// reason lives in the workspace diagnostic log via `DiagEvent::SidebarKeyFailed`.
+    Failed { action: SidebarKeyAction },
+    /// The sidebar itself declined a key or card command (refusal severity).
+    Refused(PaneRefusal),
+}
+
+/// The sidebar's own refusal reasons, each with fixed short chip words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::sidebar_pane) enum PaneRefusal {
+    NoCardToClose,
+    NoWorkPaneHere,
+    NoPreviousCard,
+    PreviousCardLeft,
+    SlotEmpty(u8),
+    NothingNeedsYou,
+    NeedsYouAlreadyOn,
+    NoVisibleCards,
+}
+
+impl PaneRefusal {
+    /// Fixed short chip wording for the footer.
+    pub(in crate::sidebar_pane) fn chip_text(self) -> std::borrow::Cow<'static, str> {
+        use std::borrow::Cow;
+        match self {
+            Self::NoCardToClose => Cow::Borrowed("no card to close"),
+            Self::NoWorkPaneHere => Cow::Borrowed("no work pane here"),
+            Self::NoPreviousCard => Cow::Borrowed("no previous card"),
+            Self::PreviousCardLeft => Cow::Borrowed("previous card left"),
+            Self::SlotEmpty(n) => Cow::Owned(format!("slot {n} empty")),
+            Self::NothingNeedsYou => Cow::Borrowed("nothing needs you"),
+            Self::NeedsYouAlreadyOn => Cow::Borrowed("needs-you already on"),
+            Self::NoVisibleCards => Cow::Borrowed("no visible cards"),
+        }
+    }
+}
+
+impl PaneNotice {
+    /// Short chip words shown on the footer line (full and short forms match).
+    pub(in crate::sidebar_pane) fn chip_text(&self) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Failed { action } => {
+                std::borrow::Cow::Owned(format!("{} failed", action.label()))
+            }
+            Self::Refused(refusal) => refusal.chip_text(),
+        }
+    }
+}
+
+/// An active refresh-loop health alert pinned to the bottom of the sidebar.
 ///
-/// `since` is when the unhealthy episode began, so an active alert can show
-/// `for Ns`. `recovered_at` is `None` while the loop is still unhealthy and
-/// `Some(t)` once it healed — a recovered alert lingers as a dismissable
-/// "last alert" notice rather than vanishing at the recovery observation.
+/// `since` is when the unhealthy episode began, so the alarm can show
+/// `for Ns`. Recovery clears the alert rather than leaving a recovered
+/// indicator behind.
 #[derive(Clone, Debug)]
 pub(in crate::sidebar_pane) struct Alert {
     pub(in crate::sidebar_pane) reason: String,
     pub(in crate::sidebar_pane) since: Timestamp,
-    pub(in crate::sidebar_pane) recovered_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -890,12 +940,7 @@ impl Alert {
         Self {
             reason: reason.into(),
             since,
-            recovered_at: None,
         }
-    }
-
-    pub(in crate::sidebar_pane) fn is_active(&self) -> bool {
-        self.recovered_at.is_none()
     }
 }
 
@@ -1028,5 +1073,31 @@ mod tests {
             0,
             "clock, selection and viewport request",
         );
+    }
+
+    #[test]
+    fn pane_notice_chip_words_cover_every_failed_action_and_refusal() {
+        for (action, expected) in [
+            (SidebarKeyAction::Close, "close failed"),
+            (SidebarKeyAction::Commands, "commands failed"),
+            (SidebarKeyAction::NewAgent, "new agent failed"),
+            (SidebarKeyAction::Repeat, "repeat failed"),
+            (SidebarKeyAction::Reopen, "reopen failed"),
+            (SidebarKeyAction::Focus, "focus failed"),
+        ] {
+            assert_eq!(PaneNotice::Failed { action }.chip_text(), expected);
+        }
+        for (refusal, expected) in [
+            (PaneRefusal::NoCardToClose, "no card to close"),
+            (PaneRefusal::NoWorkPaneHere, "no work pane here"),
+            (PaneRefusal::NoPreviousCard, "no previous card"),
+            (PaneRefusal::PreviousCardLeft, "previous card left"),
+            (PaneRefusal::SlotEmpty(5), "slot 5 empty"),
+            (PaneRefusal::NothingNeedsYou, "nothing needs you"),
+            (PaneRefusal::NeedsYouAlreadyOn, "needs-you already on"),
+            (PaneRefusal::NoVisibleCards, "no visible cards"),
+        ] {
+            assert_eq!(PaneNotice::Refused(refusal).chip_text(), expected);
+        }
     }
 }

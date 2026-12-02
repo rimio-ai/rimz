@@ -1088,7 +1088,6 @@ fn a_republish_never_replays_a_success_over_a_newer_failure() {
     reduce(&views, &mut seen, &mut context, &mut ui, alert_since);
     assert_eq!(context.health.failure_streak, 2);
     let active = context.health.alert.as_ref().expect("outage alert armed");
-    assert!(active.is_active(), "alert armed: {active:?}");
     assert_eq!(active.since, alert_since);
 
     clock.advance(Duration::from_secs(1));
@@ -1106,8 +1105,8 @@ fn a_republish_never_replays_a_success_over_a_newer_failure() {
         .as_ref()
         .expect("outage alert survives republish");
     assert!(
-        alert.is_active() && alert.recovered_at.is_none() && alert.since == alert_since,
-        "republish must keep the active outage alert unrecovered: {alert:?}"
+        alert.since == alert_since,
+        "republish must keep the active outage alert from its first failure: {alert:?}"
     );
     assert!(
         !diagnostics.iter().any(|event| matches!(

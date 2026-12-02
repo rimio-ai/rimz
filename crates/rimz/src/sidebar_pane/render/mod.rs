@@ -6,12 +6,13 @@
 //! pure formatting helpers in `fmt`.
 //!
 //! `draw_to_terminal` takes an optional `Alert` alongside the snapshot; the
-//! fixed renders carry none. The alert is the sticky health line pinned to the
-//! bottom of the sidebar: while the refresh loop is unhealthy it shows the
-//! reason and elapsed time, and after recovery it lingers as a dismissable
-//! "last alert" notice. This is the reload-recovery contract documented in
+//! fixed renders carry none. The alert is the active refresh-loop health line
+//! pinned to the bottom of the sidebar while the loop is unhealthy, showing
+//! its reason and elapsed time until recovery clears it. This is the
+//! reload-recovery contract documented in
 //! [`docs/internals/sidebar/sidebar.md`](../../docs/internals/sidebar/sidebar.md).
-//! Hook-drainer outages use a separate view-local alert without degrading refresh health.
+//! Hook-drainer outages render directly from snapshot facts without degrading
+//! refresh health.
 
 mod animation;
 mod ansi;
@@ -46,8 +47,8 @@ pub(in crate::sidebar_pane) use self::interaction::{FrameInteractions, HitRegion
 pub(in crate::sidebar_pane) use self::sections::agent_card_cost_usd;
 pub(in crate::sidebar_pane) use self::ui_state::cockpit_spend_target;
 pub(in crate::sidebar_pane) use self::ui_state::{
-    Alert, DelegationPages, DelegationPin, EntryCursor, FrameTime, Newborn, PresentationToggles,
-    UiState, ViewState, ViewportIntent, ViewportRequest,
+    Alert, DelegationPages, DelegationPin, EntryCursor, FrameTime, Newborn, PaneNotice,
+    PaneRefusal, PresentationToggles, UiState, ViewState, ViewportIntent, ViewportRequest,
 };
 pub(in crate::sidebar_pane) use self::ui_state::{
     Browse, DashboardTab, FrozenOrder, FrozenRow, GateNotice, LayoutFreeze,

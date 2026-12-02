@@ -83,11 +83,10 @@ fn physical_rows_label_cockpit_providers_chrome_groups_cards_processes_and_paddi
 #[test]
 fn wrapped_alert_continuations_keep_chrome_label_on_painted_rows() {
     let snapshot = snapshot_with(Vec::new());
-    let alert = Alert {
-        reason: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega".to_owned(),
-        since: fixed_now(),
-        recovered_at: None,
-    };
+    let alert = Alert::active(
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega",
+        fixed_now(),
+    );
     let (ui, buffer) = painted(&snapshot, Some(&alert), 26, 30);
     let rows = ui
         .frame_rows(&buffer)
@@ -114,11 +113,7 @@ fn wrapped_alert_continuations_keep_chrome_label_on_painted_rows() {
 fn a_long_alert_paints_as_gutter_rows_within_the_chrome_keeping_every_word() {
     let snapshot = snapshot_with(Vec::new());
     let reason = "alpha beta supercalifragilisticexpialidocious gamma delta epsilon zeta omega";
-    let alert = Alert {
-        reason: reason.to_owned(),
-        since: fixed_now(),
-        recovered_at: None,
-    };
+    let alert = Alert::active(reason, fixed_now());
     let (ui, buffer) = painted(&snapshot, Some(&alert), 26, 30);
     let rows = ui
         .frame_rows(&buffer)

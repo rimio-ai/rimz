@@ -74,31 +74,6 @@ fn render_hook_drainer_alert_counts_other_cards() {
 }
 
 #[test]
-fn render_hook_drainer_alert_lingers_with_the_observed_gap() {
-    let mut snapshot = drainer_snapshot();
-    snapshot.hook_drainer_outage = None;
-    let view = ViewState {
-        hook_drainer_alert: Some(Alert {
-            reason: "hook drainer unreachable".into(),
-            since: fixed_now() - Duration::from_secs(160),
-            recovered_at: Some(fixed_now() - Duration::from_secs(120)),
-        }),
-        ..selected_ui()
-    };
-    let screen =
-        snapshot_to_screen_with_alert_and_ui(&snapshot, None, &view, &UiState::default(), 80, 24);
-    assert!(
-        screen.contains("last alert 2m ago: hook drainer unreachable for 40s · Esc dismiss"),
-        "{screen}"
-    );
-    assert!(
-        screen.contains("Claude") && screen.contains("? for help"),
-        "{screen}"
-    );
-    assert_snapshot("hook_drainer_recovered", screen);
-}
-
-#[test]
 fn render_hook_drainer_alert_uses_name_and_provider_fallbacks_without_a_matching_card() {
     let mut snapshot = drainer_snapshot();
     let outage = snapshot.hook_drainer_outage.as_mut().unwrap();
@@ -117,27 +92,9 @@ fn render_hook_drainer_alert_uses_name_and_provider_fallbacks_without_a_matching
 }
 
 #[test]
-fn render_hook_drainer_alert_coexists_with_lingering_but_not_active_refresh_alerts() {
+fn render_hook_drainer_alert_is_suppressed_by_active_refresh_alert() {
     let snapshot = drainer_snapshot();
-    let mut refresh = Alert {
-        reason: "snapshot failed".into(),
-        since: fixed_now() - Duration::from_secs(20),
-        recovered_at: Some(fixed_now() - Duration::from_secs(8)),
-    };
-    let screen = snapshot_to_screen_with_alert(&snapshot, Some(&refresh), 110, 24);
-    let drainer_row = screen
-        .lines()
-        .position(|line| line.contains("hook drainer unreachable"));
-    assert!(
-        drainer_row.is_some(),
-        "the drainer line must coexist with a recovered refresh alert: {screen}"
-    );
-    let refresh_row = screen
-        .lines()
-        .position(|line| line.contains("last alert 8s ago: snapshot failed"))
-        .unwrap();
-    assert_eq!(drainer_row.unwrap() + 1, refresh_row);
-    refresh.recovered_at = None;
+    let refresh = Alert::active("snapshot failed", fixed_now() - Duration::from_secs(20));
     let screen = snapshot_to_screen_with_alert(&snapshot, Some(&refresh), 110, 24);
     assert!(screen.contains("Sidebar degraded"), "{screen}");
     assert!(!screen.contains("hook drainer unreachable"), "{screen}");
@@ -191,26 +148,15 @@ fn render_hook_drain_lag_shows_its_age_and_rate() {
 #[test]
 fn render_hook_drain_lag_shares_the_drainer_line() {
     let mut snapshot = drain_lag_snapshot();
-    let recovered = ViewState {
-        hook_drainer_alert: Some(Alert {
-            reason: "hook drainer unreachable".into(),
-            since: fixed_now() - Duration::from_secs(160),
-            recovered_at: Some(fixed_now() - Duration::from_secs(120)),
-        }),
-        ..selected_ui()
-    };
-    let screen = drain_lag_screen(&snapshot, &recovered, None);
+    let ui = selected_ui();
+    let screen = drain_lag_screen(&snapshot, &ui, None);
     assert!(screen.contains("hook drain 3m behind"), "{screen}");
-    assert!(
-        !screen.contains("last alert"),
-        "the lag line hides a recovered outage notice: {screen}"
-    );
     let refresh = Alert::active("snapshot failed", fixed_now());
-    let screen = drain_lag_screen(&snapshot, &recovered, Some(&refresh));
+    let screen = drain_lag_screen(&snapshot, &ui, Some(&refresh));
     assert!(screen.contains("Sidebar degraded"), "{screen}");
     assert!(!screen.contains("hook drain"), "{screen}");
     snapshot.hook_drainer_outage = drainer_snapshot().hook_drainer_outage;
-    let screen = drain_lag_screen(&snapshot, &recovered, None);
+    let screen = drain_lag_screen(&snapshot, &ui, None);
     assert!(
         screen.contains("hook drainer unreachable for 40s"),
         "{screen}"
@@ -322,29 +268,15 @@ fn legacy_workflow_snapshot(count: usize) -> SidebarSnapshot {
 #[test]
 fn render_active_alert_shows_banner_below_snapshot() {
     let snapshot = snapshot_with(Vec::new());
-    let alert = Alert {
-        reason: "snapshot failed: store not found".to_owned(),
-        since: fixed_now() - Duration::from_secs(8),
-        recovered_at: None,
-    };
+    let alert = Alert::active(
+        "snapshot failed: store not found",
+        fixed_now() - Duration::from_secs(8),
+    );
 
     assert_snapshot(
         "degraded_banner",
         snapshot_to_screen_with_alert(&snapshot, Some(&alert), 80, 18),
     );
-}
-#[test]
-fn render_recovered_alert_lingers_with_dismiss_hint() {
-    let snapshot = snapshot_with(Vec::new());
-    let alert = Alert {
-        reason: "snapshot failed: store not found".to_owned(),
-        since: fixed_now() - Duration::from_secs(20),
-        recovered_at: Some(fixed_now() - Duration::from_secs(8)),
-    };
-    let rendered = snapshot_to_screen_with_alert(&snapshot, Some(&alert), 80, 18);
-
-    assert!(rendered.contains("last alert"), "{rendered}");
-    assert!(rendered.contains("Esc dismiss"), "{rendered}");
 }
 #[test]
 fn render_no_alert_omits_banner() {

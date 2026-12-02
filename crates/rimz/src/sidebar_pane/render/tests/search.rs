@@ -437,11 +437,7 @@ fn search_line_stays_visible_during_active_alert() {
     let theme = Theme::fixed(false);
     let ui = search_ui("auth");
     let pane_ui = UiState::default();
-    let alert = Alert {
-        reason: "snapshot unavailable".to_owned(),
-        since: fixed_now(),
-        recovered_at: None,
-    };
+    let alert = Alert::active("snapshot unavailable", fixed_now());
     let block = build_bottom_chrome(
         &snapshot,
         Some(&alert),

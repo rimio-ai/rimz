@@ -829,7 +829,7 @@ fn active_alert_suppresses_hidden_pet_animation_cadence() {
         ..Default::default()
     };
     pane_ui.theme(&snapshot.theme);
-    let alert_active = Alert::active("snapshot failed", snapshot.now).is_active();
+    let alert_active = true;
 
     assert!(dashboard_present(&snapshot, false));
     assert!(!dashboard_present(&snapshot, alert_active));

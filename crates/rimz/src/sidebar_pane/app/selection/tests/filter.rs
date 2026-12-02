@@ -991,7 +991,7 @@ fn escape_peels_the_draft_then_the_search_then_the_notice() {
     use ratatui::crossterm::event::KeyCode;
     let snapshot = clickable_block_snapshot(&workspace());
     let mut ui = render::ViewState {
-        notice: Some("sidebar last: no previous card".to_owned()),
+        notice: Some(PaneNotice::Refused(PaneRefusal::NoPreviousCard)),
         toggles: PresentationToggles {
             make_up_filter: BodyLens {
                 query: Some("cla".to_owned()),
@@ -1046,7 +1046,11 @@ fn n_over_an_empty_search_shows_the_walk_refusal() {
     let outcome = search_key(&mut ui, &mut pane_ui, &snapshot, KeyCode::Char('n'));
     assert!(outcome.redraw);
     assert!(outcome.effects.is_empty());
-    assert_eq!(ui.notice.as_deref(), Some("sidebar walk: no visible cards"));
+    assert_eq!(
+        ui.notice,
+        Some(PaneNotice::Refused(PaneRefusal::NoVisibleCards))
+    );
+    assert_eq!(ui.notice.as_ref().unwrap().chip_text(), "no visible cards");
     search_key(&mut ui, &mut pane_ui, &snapshot, KeyCode::Char('j'));
     assert_eq!(ui.notice, None, "the next key clears the notice");
 }

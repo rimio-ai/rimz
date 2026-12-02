@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn hook_drainer_alert_dismissal_and_search_do_not_change_refresh_health() {
+fn hook_drainer_outage_and_search_do_not_change_refresh_health() {
     use crate::store::snapshot::{HookDrainerOutage, HookDrainerOutageAgent};
 
     let mut rig = Rig::new();
@@ -17,20 +17,10 @@ fn hook_drainer_alert_dismissal_and_search_do_not_change_refresh_health() {
         }],
     });
     rig.fold(fetched.clone(), SnapshotSource::Cached);
-    assert!(
-        rig.view().ui().hook_drainer_alert.is_some(),
-        "the outage needs its own alert slot"
-    );
+    assert!(rig.view().ctx().current.hook_drainer_outage.is_some());
     assert!(!rig.state.alert_active());
     rig.input(KeyAction::Cancel);
-    assert!(
-        rig.view()
-            .ui()
-            .hook_drainer_alert
-            .as_ref()
-            .unwrap()
-            .is_active()
-    );
+    assert!(rig.view().ctx().current.hook_drainer_outage.is_some());
     rig.input(KeyAction::Search);
     assert_eq!(rig.view().ui().toggles.search_draft.as_deref(), Some(""));
     rig.view().ui().toggles.search_draft = Some("cod".into());
@@ -40,20 +30,8 @@ fn hook_drainer_alert_dismissal_and_search_do_not_change_refresh_health() {
     rig.view().ui().toggles.search_draft = None;
     fetched.hook_drainer_outage = None;
     rig.fold(fetched, SnapshotSource::Cached);
-    assert!(
-        rig.view()
-            .ui()
-            .hook_drainer_alert
-            .as_ref()
-            .unwrap()
-            .recovered_at
-            .is_some()
-    );
-    let recovered = rig.view().ui().hook_drainer_alert.clone();
-    rig.view().ctx().health.alert = recovered;
-    rig.input(KeyAction::Cancel);
+    assert!(rig.view().ctx().current.hook_drainer_outage.is_none());
     assert!(rig.view().ctx().health.alert.is_none());
-    assert!(rig.view().ui().hook_drainer_alert.is_none());
 }
 
 #[test]
@@ -177,27 +155,48 @@ fn esc_dismisses_the_painted_skipped_notice_until_another_list_arrives() {
 }
 
 #[test]
-fn esc_clears_an_alert_before_the_skipped_notice() {
+fn esc_peels_search_draft_committed_search_notice_and_skipped_in_order() {
+    use crate::diag::record::SidebarKeyAction;
+
     let mut rig = Rig::new();
     rig.fold(
         with_skipped(agent_snapshot(&rig.ws), "aa"),
         SnapshotSource::Produced,
     );
-    let now = rig.view().ctx().current.now;
-    rig.view().ctx().health.alert = Some(render::Alert {
-        reason: "refresh failed".into(),
-        since: now,
-        recovered_at: Some(now),
-    });
+    {
+        let mut guard = rig.view();
+        let ui = guard.ui();
+        ui.toggles.search_draft = Some("cl".into());
+        ui.toggles.make_up_filter.query = Some("c".into());
+        ui.notice = Some(render::PaneNotice::Failed {
+            action: SidebarKeyAction::Reopen,
+        });
+    }
     paint_due(&mut rig);
     assert_eq!(rig.state.pane.ui.skipped_shown.as_deref(), Some("aa"));
+
+    // 1. Search draft clears first.
     press_esc(&mut rig);
-    assert!(rig.view().ctx().health.alert.is_none());
+    assert_eq!(rig.view().ui().toggles.search_draft, None);
     assert_eq!(
-        rig.state.pane.ui.skipped_shown.as_deref(),
-        Some("aa"),
-        "the press aimed at the alert keeps the notice"
+        rig.view().ui().toggles.make_up_filter.query.as_deref(),
+        Some("c")
     );
+    assert!(rig.view().ui().notice.is_some());
+    assert_eq!(rig.state.pane.ui.skipped_shown.as_deref(), Some("aa"));
+
+    // 2. Committed search clears second.
+    press_esc(&mut rig);
+    assert_eq!(rig.view().ui().toggles.make_up_filter.query, None);
+    assert!(rig.view().ui().notice.is_some());
+    assert_eq!(rig.state.pane.ui.skipped_shown.as_deref(), Some("aa"));
+
+    // 3. Pane notice clears third, leaving skipped settings intact.
+    press_esc(&mut rig);
+    assert_eq!(rig.view().ui().notice, None);
+    assert_eq!(rig.state.pane.ui.skipped_shown.as_deref(), Some("aa"));
+
+    // 4. Skipped settings dismisses last.
     press_esc(&mut rig);
     assert_eq!(rig.state.pane.ui.skipped_shown, None);
 }
@@ -210,11 +209,7 @@ fn esc_on_an_active_alert_leaves_the_hidden_skipped_notice() {
         SnapshotSource::Produced,
     );
     let now = rig.view().ctx().current.now;
-    rig.view().ctx().health.alert = Some(render::Alert {
-        reason: "refresh failed".into(),
-        since: now,
-        recovered_at: None,
-    });
+    rig.view().ctx().health.alert = Some(render::Alert::active("refresh failed", now));
     paint_due(&mut rig);
     assert_eq!(
         rig.state.pane.ui.skipped_shown, None,
@@ -1585,20 +1580,24 @@ fn reopen_subagent_spawns_once_while_inflight_and_clears_on_wakeup_pane_or_bound
         "second activation while in flight spawns nothing"
     );
 
-    // Helper completion with error clears mark and sets pane notice.
+    // Helper completion with error clears mark and sets typed pane notice.
+    let reopen_failed = render::PaneNotice::Failed {
+        action: crate::diag::record::SidebarKeyAction::Reopen,
+    };
     rig.state
         .on_wakeup(
             &mut rig.terminal,
             Wakeup::ReopenFinished {
                 id: "child-42".to_owned(),
-                notice: Some("cannot reopen @coder: parent has ended".to_owned()),
+                notice: Some(reopen_failed.clone()),
             },
         )
         .unwrap();
     assert!(!marked(&mut rig));
+    assert_eq!(rig.view().ui().notice, Some(reopen_failed));
     assert_eq!(
-        rig.view().ui().notice.as_deref(),
-        Some("cannot reopen @coder: parent has ended")
+        rig.view().ui().notice.as_ref().unwrap().chip_text(),
+        "reopen failed"
     );
 
     // Re-activating then gaining a live pane clears the mark on paint.
@@ -1730,20 +1729,24 @@ fn clicking_reopenable_launched_peer_spawns_resume_holds_mark_and_ignores_second
         "second activation while in flight spawns nothing"
     );
 
-    // Helper error clears mark and surfaces pane notice.
+    // Helper error clears mark and surfaces typed pane notice.
+    let reopen_failed = render::PaneNotice::Failed {
+        action: crate::diag::record::SidebarKeyAction::Reopen,
+    };
     rig.state
         .on_wakeup(
             &mut rig.terminal,
             Wakeup::ReopenFinished {
                 id: "peer-sess-7".to_owned(),
-                notice: Some("cannot resume @reviewer: conversation missing".to_owned()),
+                notice: Some(reopen_failed.clone()),
             },
         )
         .unwrap();
     assert!(!marked(&mut rig));
+    assert_eq!(rig.view().ui().notice, Some(reopen_failed));
     assert_eq!(
-        rig.view().ui().notice.as_deref(),
-        Some("cannot resume @reviewer: conversation missing")
+        rig.view().ui().notice.as_ref().unwrap().chip_text(),
+        "reopen failed"
     );
 
     // Re-activating then gaining a live pane clears the mark on paint.
@@ -2059,14 +2062,57 @@ fn sustained_failures_keep_the_frame_and_alert_until_completed_production() {
     assert!(!rig.state.pane.should_exit);
     assert!(!rig.state.alert_active());
     assert!(
-        rig.view()
-            .ctx()
-            .health
-            .alert
-            .as_ref()
-            .unwrap()
-            .recovered_at
-            .is_some()
+        rig.view().ctx().health.alert.is_none(),
+        "recovery clears the refresh alert"
+    );
+}
+
+#[test]
+fn spawn_key_effects_carry_their_typed_action_and_target_to_spawn_rimz() {
+    use crate::diag::record::SidebarKeyAction;
+
+    let mut rig = Rig::new();
+    let snapshot = agent_snapshot(&rig.ws);
+    let first_row = snapshot.rows().next().unwrap();
+    let expected_name = first_row.display_name().to_owned();
+    let card = first_row.pane.clone().unwrap().pane_id;
+    rig.fold(snapshot, SnapshotSource::Produced);
+    rig.view().ui().selected_index = Some(0);
+    rig.view().ui().selected_pane = Some(card);
+    let _ = super::super::super::key_spawn::take_spawned();
+    let _ = super::super::super::key_spawn::take_spawned_reports();
+
+    rig.input(KeyAction::Close);
+    rig.input(KeyAction::Palette {
+        action: SidebarKeyAction::Commands,
+        args: &["--mode", "commands"],
+    });
+    rig.input(KeyAction::Palette {
+        action: SidebarKeyAction::NewAgent,
+        args: &["--mode", "new"],
+    });
+    rig.input(KeyAction::Palette {
+        action: SidebarKeyAction::Repeat,
+        args: &["--repeat"],
+    });
+
+    let _ = super::super::super::key_spawn::take_spawned();
+    assert_eq!(
+        super::super::super::key_spawn::take_spawned_reports(),
+        vec![
+            (SidebarKeyAction::Close, Some(expected_name.clone()), None),
+            (
+                SidebarKeyAction::Commands,
+                Some(expected_name.clone()),
+                None
+            ),
+            (
+                SidebarKeyAction::NewAgent,
+                Some(expected_name.clone()),
+                None
+            ),
+            (SidebarKeyAction::Repeat, Some(expected_name), None),
+        ]
     );
 }
 

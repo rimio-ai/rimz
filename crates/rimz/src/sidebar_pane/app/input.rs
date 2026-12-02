@@ -1,5 +1,7 @@
 //! Wakeup codec: the pure mapping between crossterm events, input words, room event envelopes, and the [`Wakeup`] an attachment dispatches. Selection and focus handling stay in [`super`].
 
+use crate::diag::record::SidebarKeyAction;
+use crate::sidebar_pane::render::PaneNotice;
 use crate::sidebar_pane::view::BodyFilter;
 use crate::wakeup::events::SidebarEventEnvelope;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
@@ -19,18 +21,17 @@ pub(in crate::sidebar_pane) enum Wakeup {
     Snapshot,
     FocusFailed {
         pane: crate::ids::PaneId,
-        error: String,
     },
     FocusSuperseded {
         input: crate::ids::FocusNonce,
     },
-    /// A key effect's worker failed; its reason becomes the pane notice.
-    Notice(String),
+    /// A key effect's worker failed; its typed notice becomes the pane notice.
+    Notice(PaneNotice),
     /// A detached `rimz agents resume <id>` worker finished; clears the in-flight mark
-    /// and surfaces any first stderr line as the pane notice.
+    /// and surfaces any failure as a typed pane notice.
     ReopenFinished {
         id: String,
-        notice: Option<String>,
+        notice: Option<PaneNotice>,
     },
     FocusDispatched {
         input: crate::ids::FocusNonce,
@@ -93,7 +94,7 @@ pub(in crate::sidebar_pane) enum KeyAction {
     /// End typing and keep the committed search the draft started from.
     CancelSearch,
     /// Peel the innermost layer: the committed search, then a pane notice,
-    /// then a recovered alert.
+    /// then an active refresh alert or the skipped-settings notice.
     Cancel,
     /// Walk the filtered roster under a committed search, else the inbox of
     /// rows that need you, and focus the target. `SearchPrev` walks back.
@@ -121,9 +122,12 @@ pub(in crate::sidebar_pane) enum KeyAction {
     TabNext,
     /// Close the selected card through `rimz sidebar close --pane`.
     Close,
-    /// Open the palette in a popup, with the `rimz palette` args that pick
-    /// what it opens.
-    Palette(&'static [&'static str]),
+    /// Open the palette in a popup, carrying both its action kind for failure
+    /// reporting and the `rimz palette` args that pick what it opens.
+    Palette {
+        action: SidebarKeyAction,
+        args: &'static [&'static str],
+    },
     /// Focus the work pane the sidebar toggle returns to.
     PaneReturn,
     /// Return the room width target to the configured, unpinned width.
@@ -274,12 +278,22 @@ fn key_action(action: SidebarAction) -> KeyAction {
         SidebarAction::DashboardPrev => KeyAction::TabPrev,
         SidebarAction::DashboardNext => KeyAction::TabNext,
         SidebarAction::CardClose => KeyAction::Close,
-        SidebarAction::PaletteCommands => KeyAction::Palette(&["--mode", "commands"]),
-        SidebarAction::PaletteNewAgent => KeyAction::Palette(&["--mode", "new"]),
-        SidebarAction::PaletteNewAgentWorktree => {
-            KeyAction::Palette(&["--mode", "new", "--new-worktree"])
-        }
-        SidebarAction::PaletteRepeat => KeyAction::Palette(&["--repeat"]),
+        SidebarAction::PaletteCommands => KeyAction::Palette {
+            action: SidebarKeyAction::Commands,
+            args: &["--mode", "commands"],
+        },
+        SidebarAction::PaletteNewAgent => KeyAction::Palette {
+            action: SidebarKeyAction::NewAgent,
+            args: &["--mode", "new"],
+        },
+        SidebarAction::PaletteNewAgentWorktree => KeyAction::Palette {
+            action: SidebarKeyAction::NewAgent,
+            args: &["--mode", "new", "--new-worktree"],
+        },
+        SidebarAction::PaletteRepeat => KeyAction::Palette {
+            action: SidebarKeyAction::Repeat,
+            args: &["--repeat"],
+        },
         SidebarAction::PaneReturn => KeyAction::PaneReturn,
         SidebarAction::WidthReset => KeyAction::WidthReset,
         SidebarAction::ViewRedraw => KeyAction::Redraw,

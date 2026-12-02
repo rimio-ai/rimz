@@ -2435,19 +2435,28 @@ fn slot_and_last_keys_select_through_the_reducer_and_refuse_into_the_notice() {
     let outcome = handle_key(KeyAction::Slot(9), &mut ui, &mut pane_ui, &snapshot);
     assert!(outcome.effects.is_empty());
     assert_eq!(
-        ui.notice.as_deref(),
-        Some("sidebar slot: slot 9 is empty: 2 cards")
+        ui.notice,
+        Some(PaneNotice::Refused(PaneRefusal::SlotEmpty(9)))
     );
+    assert_eq!(ui.notice.as_ref().unwrap().chip_text(), "slot 9 empty");
 
     // Tab with no previous card, then with one that left the room.
     let outcome = handle_key(KeyAction::LastCard, &mut ui, &mut pane_ui, &snapshot);
     assert!(outcome.effects.is_empty());
-    assert_eq!(ui.notice.as_deref(), Some("sidebar last: no previous card"));
+    assert_eq!(
+        ui.notice,
+        Some(PaneNotice::Refused(PaneRefusal::NoPreviousCard))
+    );
+    assert_eq!(ui.notice.as_ref().unwrap().chip_text(), "no previous card");
     ui.previous_card = Some(PaneId::from_parts(MuxName::Zellij, "terminal_gone"));
     handle_key(KeyAction::LastCard, &mut ui, &mut pane_ui, &snapshot);
     assert_eq!(
-        ui.notice.as_deref(),
-        Some("sidebar last: previous card left the room")
+        ui.notice,
+        Some(PaneNotice::Refused(PaneRefusal::PreviousCardLeft))
+    );
+    assert_eq!(
+        ui.notice.as_ref().unwrap().chip_text(),
+        "previous card left"
     );
     let other = PaneId::from_parts(MuxName::Zellij, "terminal_1");
     ui.previous_card = Some(other.clone());
@@ -3200,9 +3209,10 @@ fn effect_keys_carry_the_selected_rows_pane_or_their_own_effect() {
     let close = handle_key(KeyAction::Close, &mut ui, &mut pane_ui, &snapshot);
     assert!(close.effects.is_empty(), "no row is selected");
     assert_eq!(
-        ui.notice.as_deref(),
-        Some("sidebar close: no highlighted card")
+        ui.notice,
+        Some(PaneNotice::Refused(PaneRefusal::NoCardToClose))
     );
+    assert_eq!(ui.notice.as_ref().unwrap().chip_text(), "no card to close");
     ui.selected_index = Some(1);
     ui.selected_pane = Some(pane_of(&snapshot, 1));
     let row_pane = pane_of(&snapshot, 1);
@@ -3210,10 +3220,20 @@ fn effect_keys_carry_the_selected_rows_pane_or_their_own_effect() {
         handle_key(KeyAction::Close, &mut ui, &mut pane_ui, &snapshot).effects,
         vec![InputEffect::Close(row_pane.clone())]
     );
-    for args in [&["--mode", "commands"][..], &["--repeat"]] {
+    for (action, args) in [
+        (SidebarKeyAction::Commands, &["--mode", "commands"][..]),
+        (SidebarKeyAction::Repeat, &["--repeat"][..]),
+    ] {
         assert_eq!(
-            handle_key(KeyAction::Palette(args), &mut ui, &mut pane_ui, &snapshot).effects,
+            handle_key(
+                KeyAction::Palette { action, args },
+                &mut ui,
+                &mut pane_ui,
+                &snapshot,
+            )
+            .effects,
             vec![InputEffect::Palette {
+                action,
                 args: args.iter().map(|&arg| arg.to_owned()).collect(),
                 from_pane: Some(row_pane.clone()),
             }]
@@ -3236,9 +3256,10 @@ fn effect_keys_carry_the_selected_rows_pane_or_their_own_effect() {
         "the return pane is read once per press"
     );
     assert_eq!(
-        ui.notice.as_deref(),
-        Some("pane return: no work pane in this tab")
+        ui.notice,
+        Some(PaneNotice::Refused(PaneRefusal::NoWorkPaneHere))
     );
+    assert_eq!(ui.notice.as_ref().unwrap().chip_text(), "no work pane here");
     let redraw = handle_key(KeyAction::Redraw, &mut ui, &mut pane_ui, &snapshot);
     assert_eq!(redraw.effects, vec![InputEffect::Repaint]);
     assert!(redraw.redraw, "a repaint paints at once");

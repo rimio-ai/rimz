@@ -91,37 +91,16 @@ pub(super) fn hairline_rule(theme: &Theme, width: usize) -> Line<'static> {
     )
 }
 
-pub(super) fn alert_lines(
-    theme: &Theme,
-    alert: &Alert,
-    keys: &SidebarKeymap,
-    now: Timestamp,
-) -> Vec<Line<'static>> {
-    if alert.is_active() {
-        let elapsed = age_short(alert.since, now);
-        vec![Line::styled(
-            format!(
-                "{} Sidebar degraded for {elapsed}: {}",
-                theme.glyph(GlyphRole::ChromeAlert),
-                alert.reason
-            ),
-            theme.alarm(Modifier::BOLD),
-        )]
-    } else {
-        let elapsed = alert
-            .recovered_at
-            .map(|recovered_at| age_short(recovered_at, now))
-            .unwrap_or_else(|| "0s".to_owned());
-        vec![Line::styled(
-            format!(
-                "{} last alert {elapsed} ago: {}{}",
-                theme.glyph(GlyphRole::ChromeAlert),
-                alert.reason,
-                dismiss_hint(theme, keys)
-            ),
-            theme.warn(Modifier::DIM),
-        )]
-    }
+pub(super) fn alert_lines(theme: &Theme, alert: &Alert, now: Timestamp) -> Vec<Line<'static>> {
+    let elapsed = age_short(alert.since, now);
+    vec![Line::styled(
+        format!(
+            "{} Sidebar degraded for {elapsed}: {}",
+            theme.glyph(GlyphRole::ChromeAlert),
+            alert.reason
+        ),
+        theme.alarm(Modifier::BOLD),
+    )]
 }
 
 /// The ` · Esc dismiss` tail of a dismissible notice, from the key bound to
@@ -150,12 +129,18 @@ pub(super) fn skipped_settings_line(
     )
 }
 
-/// A refusal from the last in-pane key, in the bottom chrome until the next key.
-pub(super) fn pane_notice_line(theme: &Theme, notice: &str, keys: &SidebarKeymap) -> Line<'static> {
+/// A failure or refusal from the last key action, in the bottom chrome until
+/// the next key or Esc.
+pub(super) fn pane_notice_line(
+    theme: &Theme,
+    notice: &super::ui_state::PaneNotice,
+    keys: &SidebarKeymap,
+) -> Line<'static> {
     Line::styled(
         format!(
-            "{} {notice}{}",
+            "{} {}{}",
             theme.glyph(GlyphRole::ChromeAlert),
+            notice.chip_text(),
             dismiss_hint(theme, keys)
         ),
         theme.styled(Component::PaneNotice, Modifier::DIM),
@@ -261,21 +246,7 @@ pub(super) fn hook_drainer_alert_lines(
             theme.styled(Component::HookDrainLag, Modifier::BOLD),
         )];
     }
-    let Some(alert) = &view.hook_drainer_alert else {
-        return Vec::new();
-    };
-    let Some(recovered_at) = alert.recovered_at else {
-        return Vec::new();
-    };
-    let recovered = Alert {
-        reason: format!(
-            "{} for {}",
-            alert.reason,
-            age_short(alert.since, recovered_at)
-        ),
-        ..alert.clone()
-    };
-    alert_lines(theme, &recovered, &snapshot.keys, snapshot.now)
+    Vec::new()
 }
 
 fn hook_drainer_card_label(snapshot: &SidebarSnapshot, outage: &HookDrainerOutageAgent) -> String {
