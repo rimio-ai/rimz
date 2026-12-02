@@ -53,7 +53,8 @@ pub struct WaitRoom<'a> {
 pub struct WaitRequest {
     pub label: Option<String>,
     pub trigger: WaitTrigger,
-    /// One still-running notice after this long; never a stop.
+    /// Repeating status interval for a shell, or one still-not-met notice for a watch; never a
+    /// stop.
     pub check_in: Option<Duration>,
     /// How long until the wait ends unmet: a shell's command is killed, and a watch wakes its
     /// agent once naming the timeout.
@@ -89,7 +90,7 @@ pub struct WaitArmed {
     /// Set when an identical condition wait already existed and nothing was armed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub existing: Option<bool>,
-    /// The still-running notice a watched trigger sends, if any.
+    /// The status or check-in interval recorded on the row, if any.
     #[serde(skip)]
     pub check_in: Option<Duration>,
     /// The armed task's entry; none when an identical wait already existed.

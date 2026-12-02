@@ -134,10 +134,10 @@ Every signal name, by who produces it. The families in the second column are [re
 | `team.idle`, `team.waiting`, `team.failed`, `team.ended` | `team` | `lifecycle` | The agent lifecycle hook, when a team member's transition changes its cohort |
 | `team.stage` ([payload](./teams.md#the-teamstage-signal)) | `team` | `team` | A team stage flip, and the [re-wake](./teams.md#the-owners-notice) of the stage owner when it is resumed |
 | `workflow.moved`, `workflow.waiting`, `workflow.failed`, `workflow.ended` ([payload](./workflow.md#run-signals)) | `workflow` | `lifecycle` | A published change of a [workflow](./workflow.md) run that moves it, makes it need you, or ends it |
-| `shell.<task-name>` | `shell` | `watch` | The watcher of a [`rimz shell`](./shell.md), at a check-in and its final outcome. A watcher an older RimZ started sends `wait.<task-name>` instead, which RimZ still accepts. |
+| `shell.<task-name>` | `shell` | `watch` | The watcher of a [`rimz shell`](./shell.md) at its final outcome, or the host tick at a repeating shell status or lost-watcher outcome. A watcher an older RimZ started sends `wait.<task-name>` instead, which RimZ still accepts. |
 | `agent.started`, `agent.idle`, `agent.waiting`, `agent.failed`, `agent.ended` | `agent` | none | Derived from a lifecycle record. No signal line: the lifecycle line is its trace. |
 
-A `shell.<task-name>` delivery that RimZ sends because the watcher itself died, and a [`rimz watch`](./watch.md) check-in (`watch.<task-name>`), go only to their own row: neither writes a signal line or fires a subscriber. A shell's exit code travels only in the delivered message, never in the payload. What each built-in signal's payload carries, and when it fires, is in [the loop reference](./loop.md#built-in-signals) and [the signal vocabulary](../../internals/harness/loops.md#the-signal-vocabulary).
+A `shell.<task-name>` delivery that the host tick sends (a repeating shell status, a recovered exit, or a lost watcher), and a [`rimz watch`](./watch.md) check-in (`watch.<task-name>`), go only to their own row: neither writes a signal line or fires a subscriber. A shell's exit code travels only in the delivered message, never in the payload. What each built-in signal's payload carries, and when it fires, is in [the loop reference](./loop.md#built-in-signals) and [the signal vocabulary](../../internals/harness/loops.md#the-signal-vocabulary).
 
 ## Emit a signal
 

@@ -104,8 +104,8 @@ struct ShellArgs {
     on: Option<String>,
     #[command(flatten)]
     options: WaitOptions,
-    /// Send one still-running message after this long; never stops the command. Default 30m,
-    /// or none while cache keepalive pings the agent.
+    /// Send a repeating status message every this long while the command runs; never stops the
+    /// command. Default 20m.
     #[arg(long = "check-in", value_name = "DURATION", value_parser = super::supervised::parse_timeout)]
     check_in: Option<Duration>,
     /// Kill the command, every process of it, once this long has passed; its outcome reads timed
@@ -126,8 +126,7 @@ struct ShellArgs {
 struct WatchArgs {
     #[command(flatten)]
     options: WaitOptions,
-    /// Send one still-not-met message after this long; never stops the watch. Default 30m, or
-    /// none while cache keepalive pings the agent.
+    /// Send one still-not-met message after this long; never stops the watch. Default 30m.
     #[arg(long = "check-in", value_name = "DURATION", value_parser = super::supervised::parse_timeout)]
     check_in: Option<Duration>,
     /// Stop watching once this long has passed with the condition unmet; one wake names the

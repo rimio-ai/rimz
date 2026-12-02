@@ -47,7 +47,7 @@ pub enum SubscriptionLifetime {
 }
 
 pub enum DeliveryTrigger {
-    /// `check_in` is a self watch's one still-running notice, due that long after it arms.
+    /// `check_in` is a self watch's one still-not-met notice, due that long after it arms.
     Condition {
         expr: crate::harness::when::WhenExpr,
         hold: Option<Duration>,

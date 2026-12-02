@@ -440,9 +440,8 @@ pub struct Shell {
     pub input: Option<Map<String, Value>>,
     /// Wake only on this outcome (default either; `fail` for a server left running).
     pub on: Option<On>,
-    /// One still-running notice after this long, whatever `on` says (never a stop); 30m when
-    /// absent, or none while cache keepalive pings you. Set one longer than the command should
-    /// take when it could hang.
+    /// Repeating status interval while the command runs, whatever `on` says (never a stop); 20m
+    /// when absent.
     pub check_in: Option<String>,
     /// Directory to run in; relative paths read against, and omitting defaults to, the caller's
     /// base (an agent's session start directory, or a script body's base).
@@ -473,8 +472,7 @@ pub struct Watch {
     /// What you will do on waking, one line, cut past 60 characters; the wake carries only what
     /// fired.
     pub label: Option<String>,
-    /// One still-not-met notice after this long (never a stop); 30m when absent, or none while
-    /// cache keepalive pings you.
+    /// One still-not-met notice after this long (never a stop); 30m when absent.
     pub check_in: Option<String>,
     /// Directory to arm in, whose branch bare forge terms read; relative paths read against, and
     /// omitting defaults to, the caller's base (an agent's session start directory, or a script
