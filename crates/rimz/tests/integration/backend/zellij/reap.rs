@@ -63,10 +63,19 @@ fn supervised_remote_wrapper_distinguishes_session_loss_from_detach() {
     );
 
     let detached = LiveZellijSession::new("remote-detach");
+    // RimZ rooms start locked and `rimz attach` passes `--default-mode locked`
+    // (honored on existing sessions from Zellij 0.46.0). Pin `default_mode
+    // "locked"` on the plain session so both pre-0.46 and 0.46+ attach in
+    // locked mode, then unlock with Ctrl+g before detaching.
+    let config_path = detached.path().join(".config/zellij/config.kdl");
+    let mut config = std::fs::read_to_string(&config_path).expect("read zellij config.kdl");
+    config.push_str("default_mode \"locked\"\n");
+    std::fs::write(&config_path, config).expect("write zellij config.kdl");
     detached.create_plain_background(cwd.path(), "600");
     let mut detached_client = AttachedClient::attach_remote_wrapper(&detached, 120, 40);
     wait_for_client_count(detached.path(), detached.name(), 1, &mut detached_client);
 
+    detached_client.send(b"\x07");
     detached_client.press_detach();
     let detached_status = wait_for_client_exit(&mut detached_client, "explicit detach");
     assert!(
