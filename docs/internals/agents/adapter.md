@@ -120,7 +120,7 @@ Kind-wide hook reasons come from `crates/rimz/src/agents/mod.rs::not_tracked_hoo
 
 `crates/rimz/src/agents/skill_links.rs::plan` takes the shared `SkillChain`: host launches request the full chain, uninstall and account-link reconciliation request none, and `rimz packs install`, `update`, `remove`, `exclude`, `include`, `customize`, and `reset` prune obsolete owned links without adding new ones. Overlap between the provider root and either the library or packs directory disables reconciliation to avoid self-links. [Configuration](../../guide/configuration.md#skills) owns precedence and user-visible cleanup rules.
 
-An adapter therefore reads top to bottom as a list of `impl` blocks. Grok is a compact example ([`adapters/grok/mod.rs`](../../../crates/rimz/src/agents/adapters/grok/mod.rs)): a spec, a `decode_hook`, a managed install source, a transcript parser, a local context refresh, an account probe, a spend parser, short launch and session impls, and an empty `RuntimeControlCapability`.
+An adapter therefore reads top to bottom as a list of `impl` blocks. Grok is a compact example ([`adapters/grok/mod.rs`](../../../crates/rimz/src/agents/adapters/grok/mod.rs)): a spec, a `decode_hook`, a managed install integration, a transcript parser, a statusline observer and local context refresh, an account probe, a spend parser, short launch and session impls, and an empty `RuntimeControlCapability`.
 
 ## The hook path
 
@@ -226,10 +226,10 @@ An adapter declares one `managed_integration`, and that single interface drives 
 | Integration | Adapters |
 | --- | --- |
 | A `ManagedSource` is the integration | Claude, Droid, Qwen, Amp, Pi |
-| A thin wrapper around a `ManagedSource` adds an install blocker, a version floor, or a hooks-disabled check | Qoder, Grok, Kiro, OMP |
-| The adapter owns a TOML or YAML rewrite, a multi-file transaction, or a native plugin package, using a `ManagedSource` for one file where it fits | Codex, Copilot, Kimi, Antigravity, Hermes, Muse, MiniMax, OpenCode |
+| A thin wrapper around a `ManagedSource` adds an install blocker, a version floor, or a hooks-disabled check | Qoder, Kiro, OMP |
+| The adapter owns a TOML or YAML rewrite, a multi-file transaction, or a native plugin package, using a `ManagedSource` for one file where it fits | Codex, Copilot, Grok, Kimi, Antigravity, Hermes, Muse, MiniMax, OpenCode |
 
-Copilot and Antigravity report their per-file rows in order through the shared [`install_report.rs`](../../../crates/rimz/src/agents/adapters/install_report.rs). Kiro's wrapper refuses a Kiro CLI older than 2.31.0 and reclaims an unmarked file from an older RimZ install. MiniMax owns one real native package directory and publishes its manifest last, and detection compares all embedded file bytes. Its hook runner scrubs the launch environment, so the feed restores the verified owner's environment before resolving RimZ paths ([adapter_minimax.md](./adapter_minimax.md)).
+Copilot, Antigravity, and Grok report their per-file rows in order through the shared [`install_report.rs`](../../../crates/rimz/src/agents/adapters/install_report.rs). Kiro's wrapper refuses a Kiro CLI older than 2.31.0 and reclaims an unmarked file from an older RimZ install. MiniMax owns one real native package directory and publishes its manifest last, and detection compares all embedded file bytes. Its hook runner scrubs the launch environment, so the feed restores the verified owner's environment before resolving RimZ paths ([adapter_minimax.md](./adapter_minimax.md)).
 
 An adapter whose install is refused on this machine or in the login's provider home reports it through `install_blocker` before any file is touched: OpenCode, Grok (its managed-hooks policy and 2.0.0 version floor), Hermes, Kimi, Qoder, Kiro, and Muse implement one. Detected installs (`rimz start`, `rimz setup`, bare `rimz hooks install`) skip a blocked adapter, while an install that names it still refuses. A successful version probe behind a blocker is reused per binary file per process, so detection, preview, and install cost one spawn unless the binary changes. A failed probe stays retryable.
 
@@ -251,7 +251,7 @@ Four `ContextCapability` methods feed the gauge:
 
 | Method | Runs | Implemented by |
 | --- | --- | --- |
-| `observe_context(source, payload)` | inline, on a payload pushed to RimZ: a statusline's stdin (`rimz statusline`) or a hook envelope | Claude, Antigravity, Qwen, Copilot, Pi, OMP, OpenCode, and the plugin adapter |
+| `observe_context(source, payload)` | inline, on a payload pushed to RimZ: a statusline's stdin (`rimz statusline`) or a hook envelope | Claude, Antigravity, Qwen, Copilot, Grok, Pi, OMP, OpenCode, and the plugin adapter |
 | `local_context_refresh(trigger, ctx)` | inline, on a hook (`RefreshTrigger::Hook`), a producer tick (`Tick`), or transcript growth (`Watch`), for a cheap local read | Antigravity, Claude, Codex, Copilot, Droid, Grok, Kimi, Kiro |
 | `context_refresh_spawn` with `refresh_session_context` | in the detached `rimz agents refresh-context` helper, for a source that needs network, a subprocess, or a broker connection | Codex (its app-server) |
 | `merge_session_context` | under the sidecar record lock, folding a rich reading from that helper onto the stored record | Codex |
