@@ -2,7 +2,7 @@
 
 > Read [model.md](./model.md) for the provider-neutral agent model and [adapter.md](./adapter.md) for the integration layer every adapter implements. Accounts and balances are in [providers.md](./providers.md), spend and pricing in [spending.md](./spending.md), and the raw upstream protocol is in [grok-reference.md](../../externals/agent-adapter/grok-reference.md).
 
-RimZ launches the stock `grok` TUI (minimum release `2.0.0`, upgrade fix ``run `grok update` ``), installs passive hooks in `${GROK_HOME:-~/.grok}/hooks/rimz.json`, and reads Grok Build 2.0.x unified session state under `${GROK_HOME:-~/.grok}/agent-host/`: per-session metadata, usage, fork lineage, sidecars, and read-only `session.sqlite` under `sessions/<id>/`, subagent markers under `grok-task-depths/<id>`, and conversation transcripts at `projects/<slug>/agent-transcripts/<id>/<id>.jsonl`. The adapter makes no network request. Its mapping is checked against Grok Build 2.0.6 unified, the surface [grok-reference.md](../../externals/agent-adapter/grok-reference.md) records. ACP and remote control are outside the adapter.
+RimZ launches the stock `grok` TUI (minimum release `2.0.0`, upgrade fix ``run `grok update` ``), installs passive hooks in `${GROK_HOME:-~/.grok}/hooks/rimz.json`, and reads Grok Build 2.0.x unified session state under `${GROK_HOME:-~/.grok}/agent-host/`: per-session metadata, usage, fork lineage, sidecars, and read-only `session.sqlite` under `sessions/<id>/`, subagent markers under `grok-task-depths/<id>`, and conversation transcripts at `projects/<slug>/agent-transcripts/<id>/<id>.jsonl`. Account identity and session reads stay local; the quota probe runs `grok usage --json` only for a usable session login when `RIMZ_OAUTH_USAGE_OFFLINE` is off. Its mapping is checked against Grok Build 2.0.6 unified, the surface [grok-reference.md](../../externals/agent-adapter/grok-reference.md) records. ACP and remote control are outside the adapter.
 
 The adapter lives in [`crates/rimz/src/agents/adapters/grok/`](../../../crates/rimz/src/agents/adapters/grok/mod.rs), one concern per file:
 
@@ -10,12 +10,13 @@ The adapter lives in [`crates/rimz/src/agents/adapters/grok/`](../../../crates/r
 | --- | --- |
 | [`mod.rs`](../../../crates/rimz/src/agents/adapters/grok/mod.rs) | the `AgentSpec` (`GROK_DESCRIPTOR`), the `2.0.0` launch version floor, the hook catalog (`GROK_HOOKS`), hook decoding (`decode_hook`, `lifecycle_signal`, `notification_ask`), resume discovery, local context refresh, and spending/transcript capability wiring |
 | [`install.rs`](../../../crates/rimz/src/agents/adapters/grok/install.rs) | the managed hook source, the managed-hooks policy check, and the `2.0.0` CLI version floor on install and preview |
-| [`paths.rs`](../../../crates/rimz/src/agents/adapters/grok/paths.rs) | the Grok home, `agent-host` roots (`sessions`, `projects`), session ID validation, auth and hooks paths, and unified root transcript validation and lazy resolution |
+| [`paths.rs`](../../../crates/rimz/src/agents/adapters/grok/paths.rs) | the Grok home, `agent-host` roots (`sessions`, `projects`), session ID validation, auth and hooks paths, binary lookup (`locate_binary`), and unified root transcript validation and lazy resolution |
 | [`payloads.rs`](../../../crates/rimz/src/agents/adapters/grok/payloads.rs) | the tolerant camelCase hook payload (`HookPayload`) |
 | [`session.rs`](../../../crates/rimz/src/agents/adapters/grok/session.rs) | `meta.json`, `grok-session-model`, `grok-session-effort`, `grok-fork`, and `grok-task-depths` readers, fail-fast read-only `session.sqlite` context-window reads, the composite stat gate (`combined_stat`), and `FullScan` local-session discovery (`discover`) |
 | [`transcript.rs`](../../../crates/rimz/src/agents/adapters/grok/transcript.rs) | unified `agent-transcripts` JSONL parsing (`parse_messages`, `parse_assistant_suffix`, `last_assistant_message`) and `<timestamp>` / `<user_query>` extraction |
 | [`spend.rs`](../../../crates/rimz/src/agents/adapters/grok/spend.rs) | completed-turn spend and per-turn history pairing (`session_turns`) from `agent-host/sessions/<id>/usage.json`, fork ancestor exclusion, anchored rewrite-safe cursors, and dedup keys |
-| [`account.rs`](../../../crates/rimz/src/agents/adapters/grok/account.rs) | the secret-free projection of `auth.json` |
+| [`account.rs`](../../../crates/rimz/src/agents/adapters/grok/account.rs) | the secret-free projection of `auth.json` (`probe`, `select_session`) and metadata-only inputs stamp (`inputs_stamp`) |
+| [`usage.rs`](../../../crates/rimz/src/agents/adapters/grok/usage.rs) | direct account quota probe via `grok usage --json` (`probe`, `classify_output`) |
 
 ## Hooks and lifecycle
 
@@ -167,23 +168,23 @@ Local context refresh (`crates/rimz/src/agents/adapters/grok/mod.rs::refresh_res
 
 ## Account and balance
 
-The probe reads `$GROK_AUTH_PATH`, else `${GROK_HOME:-~/.grok}/auth.json`, as metadata (`crates/rimz/src/agents/adapters/grok/account.rs::probe`). Those variables, the API-key variables, and `GROK_DISABLE_API_KEY_AUTH` all come from the login env, which is the env the launched Grok sees. Deserialization keeps only whether `key` and `refresh_token` exist, never their values.
+The probe reads `$GROK_AUTH_PATH`, else `${GROK_HOME:-~/.grok}/auth.json`, as metadata (`crates/rimz/src/agents/adapters/grok/account.rs::probe`). Those variables, the API-key variables, and `GROK_DISABLE_API_KEY_AUTH` all come from the login env, which is the env the launched Grok sees. Deserialization keeps only whether `key` and `refresh_token` exist, never their values. `crates/rimz/src/agents/adapters/grok/account.rs::inputs_stamp` hashes the resolved auth path and its `std::fs::metadata` (presence, file flag, byte length, and mtime) together with the presence of `XAI_API_KEY` and `GROK_CODE_XAI_API_KEY` and the enabled or disabled class of `GROK_DISABLE_API_KEY_AUTH`, reading no file contents and hashing no raw secrets.
 
 The file maps record names to records. A record is usable when its `key` is nonempty, its `auth_mode` is usable, and it is unexpired (by `expires_at`, else 30 days after `create_time`) or carries a `refresh_token`:
 
-| `auth_mode` | Usable | Plan label | Metered |
+| `auth_mode` | Usable | Local plan label | Metered |
 | --- | --- | --- | --- |
-| `oidc` | yes | Session | yes |
-| `external` | yes | External | yes |
+| `oidc` | yes | none (tier comes from `grok usage --json`) | yes |
+| `external` | yes | none (tier comes from `grok usage --json`) | yes |
 | `api_key` | unless API-key login is disabled | API key | no |
 | `web_login` (alias `grok`) | never | | |
 | any other | never | | |
 
-A session record beats an API-key record, then the newest `create_time` wins, then the record name in sort order. The winner's account id is `user_id`, else `principal_id`, `team_id`, or `organization_id`, and its label is the team name, else the organization name, email, display name, principal type, or record name. The scope is kind-wide.
+A usable `cursor::session` session record beats other session records, then other session records beat stored `api_key` records, with ties broken by newest `create_time` and then record name in sort order (`crates/rimz/src/agents/adapters/grok/account.rs::read_selected_record`). An unusable `cursor::session` record (such as expired without a refresh token) does not block the next candidate. The winner's account id is `user_id`, else `principal_id`, `team_id`, or `organization_id`, and its display label (`sub_provider`) is the team name, else the organization name, email, display name, principal type, or record name. Session logins leave `plan` unset so the tier comes only from `grok usage --json` through `merge_usage_plan`, and stamp a versioned SHA-256 `account_key` over the record name and account id (never a token) under kind-wide scope. Because `sub_provider` carries that display label on one kind-wide quota surface, `crates/rimz/src/agents/adapters/grok/mod.rs::GrokAdapter::has_quota_surface` returns `true`.
 
 With no usable record, a nonempty `XAI_API_KEY` or `GROK_CODE_XAI_API_KEY` reports an unmetered API-key login, and otherwise the probe reports logged out. A truthy `GROK_DISABLE_API_KEY_AUTH` disables API-key login entirely, as upstream does: stored `api_key` records stop counting and the environment key is ignored. Empty, `0`, `false`, `off`, and `no` (case-insensitive, trimmed) leave API-key login on, and every other value turns it off. An `auth.json` that cannot be read (other than missing) or parsed makes the account unavailable. Layered config authentication restrictions and team pins are not projected.
 
-The adapter reports no billing or quota window.
+`crates/rimz/src/agents/adapters/grok/usage.rs::probe` reads account plan and quota through `grok usage --json` (`direct_account_usage: true`). Before spawning, it checks `crates/rimz/src/agents/credits.rs::oauth_usage_offline` (returning `Failed` with default identity when offline), then `crates/rimz/src/agents/adapters/grok/account.rs::select_session` (returning `NoCredentials` when logged out or API-key-only, and `Failed` when `auth.json` is unreadable or malformed, never spawning on `GROK_AUTH_PROVIDER_COMMAND` alone), and then `crates/rimz/src/agents/adapters/grok/paths.rs::locate_binary` (`login_env`'s `PATH`, else `crates/rimz/src/agents/locate.rs::locate_binary` when `PATH` is absent, then `<config_home>/bin/grok` when it is a file). The subprocess strips ambient Grok auth variables before applying `login_env`, removes RimZ MCP launch variables (`ENV_SERVE`, `ENV_CWD`), closes stdin, and runs under a 10-second process-group deadline (`crates/rimz/src/proc/bounded.rs::run_bounded_output`). Exit 0 with `Usage limits are managed by your team.` settles as an empty `Found` snapshot. Otherwise exit 0 requires JSON `status: "ok"`, maps trimmed `plan` to `AccountUsageSnapshot.plan`, and maps `usedPercent` (through `clamp_pct`) plus `resetsAt` (RFC 3339, with `resetsAtMs` fallback) to one duration-less `WindowSource::Authoritative` window with named scope `quota` (`lim`), leaving `period`, `payAsYouGo`, and `partialFailure` unmapped in any shape. Non-zero exit whose stderr starts with `Error: Not signed in.` returns `NoCredentials`; any other non-zero exit, non-ok status, empty or invalid JSON, missing binary, or timeout returns `Failed` without storing command output. The probe stamps the same secret-free `account_key` and `auth.json` mtime `credentials_stamp` on `AccountUsageIdentity` so cached readings never cross accounts.
 
 ## Cost
 
@@ -210,7 +211,7 @@ Two cases would count a turn twice, and spend guards both:
 
 - No live context fill reading. No disk file under `agent-host/sessions/` records live context occupancy (`current_context_tokens`), so `GROK_COVERAGE.context_usage` is `Unsupported` and Grok skips mid-turn smart-compaction reminders (`SoftCompactSkip::NoLiveContextReading`). Live fill exists only on Grok's `[ui.status_line]` stdin payload, which RimZ does not wire.
 - Cost lands only at a completed turn. `usage.json` updates when a turn finishes, never mid-turn.
-- No quota or billing window. The adapter makes no network request and does not invoke `grok usage --json`, so the provider block carries spend without budget bars.
+- The quota window has no duration. `period` (`null` on a Free login, `"weekly"` on a Premium one) is not mapped, so the `lim` row shows fill and reset without pace and stays out of 5h and 7d policy.
 - Historical per-tool counts are unavailable. `PostToolUse` and `PostToolUseFailure` populate live `AgentState::tool_calls` (with Grok's snake_case wire tool names plus unmapped PascalCase names such as `GetDynamicTools`), while `usage.json` carries no historical per-tool breakdown (`GROK_COVERAGE.tool_stats` is `Partial`).
 - Opt-in shared leader daemon misattribution. Default interactive TUIs run per-window daemons (`daemon-<pid>.sock`) whose hooks inherit that pane's environment and `grok` TUI ancestor, so the adapter keeps pane-owned `Agent` ingress (`daemon_hooked_sessions: false`). When a user opts into a shared leader (`--leader`, `GROK_SHARED_DAEMON=1`, `cli.use_leader`, or a remote `features.shared_daemon` rollout) and a second window joins it, hooks carry the leader starter's pane environment and ancestor chain and can be misattributed to the starter's pane.
 - Folder trust, Plan launches, and additional 2.0.x launch flags (`--system-prompt-file`, `--permission-mode plan`, `--no-subagents`, `--disable-web-search`, `--disallowed-tools`, `--allow`, TUI `MessageKeys`, and MCP server handover) are unwired.
