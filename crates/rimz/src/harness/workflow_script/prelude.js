@@ -155,10 +155,9 @@
   const NativePromise = Promise
   const nativeResolve = NativePromise.resolve
   const nativeReject = NativePromise.reject
-  const nativeAll = NativePromise.all
   const { then } = NativePromise.prototype
   const NativeArray = Array
-  const { from: arrayFrom, isArray } = NativeArray
+  const { isArray } = NativeArray
   const { shift: arrayShift } = NativeArray.prototype
   const NativeMap = Map
   const { get: mapGet, has: mapHas, set: mapSet } = NativeMap.prototype
@@ -188,26 +187,55 @@
       return { ok: false, error }
     }
   }
-  const runAll = async promises => {
-    const settled = await apply(nativeAll, NativePromise, [promises])
-    const values = []
-    for (let index = 0; index < settled.length; index++) {
-      if (!settled[index].ok) throw settled[index].error
-      values[index] = settled[index].value
-    }
-    return values
-  }
-  globalThis.pipeline = (items, ...stages) => runAll(apply(arrayFrom, NativeArray, [
-    items,
-    (item, index) => settle(async () => {
-      let value = item
-      for (let stage = 0; stage < stages.length; stage++) {
-        value = await stages[stage](value, item, index)
+  const runAll = promises => {
+    const count = promises.length
+    if (count === 0) return apply(nativeResolve, NativePromise, [[]])
+    return new NativePromise((resolve, reject) => {
+      const settled = []
+      let left = count
+      for (let index = 0; index < count; index++) {
+        apply(then, promises[index], [outcome => {
+          settled[index] = outcome
+          if (--left === 0) {
+            const values = []
+            for (let pos = 0; pos < count; pos++) {
+              if (!settled[pos].ok) {
+                reject(settled[pos].error)
+                return
+              }
+              values[pos] = settled[pos].value
+            }
+            resolve(values)
+          }
+        }])
       }
-      return value
-    }),
-  ]))
-  globalThis.parallel = tasks => runAll(apply(arrayFrom, NativeArray, [tasks, settle]))
+    })
+  }
+  globalThis.pipeline = (items, ...stages) => {
+    const own = []
+    for (let index = 0; index < items.length; index++) own[index] = items[index]
+    const promises = []
+    for (let index = 0; index < own.length; index++) {
+      const item = own[index]
+      promises[index] = settle(async () => {
+        let value = item
+        for (let stage = 0; stage < stages.length; stage++) {
+          value = await stages[stage](value, item, index)
+        }
+        return value
+      })
+    }
+    return runAll(promises)
+  }
+  globalThis.parallel = tasks => {
+    const own = []
+    for (let index = 0; index < tasks.length; index++) own[index] = tasks[index]
+    const promises = []
+    for (let index = 0; index < own.length; index++) {
+      promises[index] = settle(own[index])
+    }
+    return runAll(promises)
+  }
 
   const catchableSet = new NativeSet(catchable)
   const catchableList = oxford(catchable)

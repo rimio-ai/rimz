@@ -4142,6 +4142,32 @@ fn dag_runs_in_dependency_order_propagates_failures_and_refuses_bad_input() {
 }
 
 #[test]
+fn parallel_pipeline_and_dag_ignore_replaced_array_iterator() {
+    let body = "Array.prototype[Symbol.iterator] = function* () { yield 7 }\n\
+                const par = await parallel([async () => 1, async () => 2])\n\
+                const pipe = await pipeline([1, 2], async x => x + 1)\n\
+                const graph = await dag(\n\
+                  [{ id: 'a' }, { id: 'b', after: ['a'] }],\n\
+                  async (item, deps) => item.id === 'a' ? 10 : deps[0] + 5,\n\
+                )\n\
+                const empty = await parallel([])\n\
+                let threw = null\n\
+                try { await parallel([async () => 1, async () => { throw 'boom' }]) }\n\
+                catch (e) { threw = e }\n\
+                return { par, pipe, graph, empty, threw }";
+    assert_eq!(
+        ran(body),
+        returned(json!({
+            "par": [1, 2],
+            "pipe": [2, 3],
+            "graph": [10, 15],
+            "empty": [],
+            "threw": "boom",
+        }))
+    );
+}
+
+#[test]
 fn describe_formats_failures_errors_and_primitives_without_making_a_call() {
     let shell_failure = answered(
         "try { await shell({ command: 'false' }) }\n\
