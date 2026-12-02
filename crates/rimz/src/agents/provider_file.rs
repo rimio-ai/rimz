@@ -4,16 +4,21 @@ use std::path::{Path, PathBuf};
 
 use crate::disk::atomic;
 
+/// Atomically replace the resolved target of `path` at `mode` with fsync, for
+/// user or provider settings.
 pub(super) fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> atomic::Result<()> {
     atomic::write_bytes_atomically_mode(&resolve_write_path(path)?, bytes, mode)
 }
 
+/// Atomically replace the resolved target of `path` with fsync, for user or
+/// provider settings.
 pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
     atomic::write_bytes_atomically(&resolve_write_path(path)?, bytes)
 }
 
 /// Atomically replace the resolved target of `path` without fsync, for
-/// re-renderable provider artifacts outside the durable-record table.
+/// re-renderable provider artifacts outside the durable-record table and for
+/// bulk upkeep.
 pub(super) fn write_cache_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
     atomic::write_cache_bytes_atomically(&resolve_write_path(path)?, bytes)
 }
