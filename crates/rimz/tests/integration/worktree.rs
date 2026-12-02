@@ -2400,7 +2400,10 @@ fn worktree_remove_reports_live_queue_failure_after_removal() {
             "branch deleted: demo was at {tip}; restore with `git branch demo {tip}`"
         )))
         .stderr(contains("archiving messages for removed worktree channel"))
-        .stderr(contains("messages.jsonl"));
+        .stderr(contains(format!(
+            "cannot access {}: Is a directory",
+            queue_file.display()
+        )));
 
     assert!(!path.exists(), "removal completes before the queue failure");
     assert!(!branch_exists(&env.project_root, "demo"));
