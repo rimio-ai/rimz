@@ -24,6 +24,7 @@ How the gates and the test runner behave in practice: what each command shows an
 - The `rimz` CLI spinner has no heartbeat: it draws only when stderr is a terminal outside an agent. An agent therefore runs a long `rimz` command under `rimz shell`. `xtask/src/spinner.rs` is a separate copy of `crates/rimz/src/cli/spinner.rs`, so that xtask stays independent of the runtime crate.
 - An agent tool sandbox can deny Unix socket binds. `PermissionDenied` from `UnixListener::bind` in `agents::spending::service` tests is one known symptom. When a failure occurs only under that sandbox, rerun the affected tests unsandboxed (`cargo xtask test 'agents::spending::service'`). xtask still supplies its disposable roots.
 - Inside an agent tool sandbox, `cargo xtask gate` runs no tests: `loop-tests` cannot write the uv cache (`Read-only file system`), nextest's Cargo metadata fails on sccache (`sccache: error: Operation not permitted`), and the run can hang after its report. Run the gate unsandboxed from the start.
+- To verify a test runs and does not self-skip as `uid=0` (matching CI's root container), archive the workspace test binaries outside `unshare` and run `cargo-nextest` inside `cargo xtask sandbox` so `cargo` never runs as root: `cargo xtask test-archive --archive-file "$TMPDIR/tests.tar.zst"`, then `cargo xtask sandbox -- env RIMZ_TEST_SKIP_LOG="$TMPDIR/skips.log" unshare -r cargo-nextest nextest run --archive-file "$TMPDIR/tests.tar.zst" --no-tests=fail -E 'test(=<name>)'`, and confirm `"$TMPDIR/skips.log"` is absent or empty.
 
 ### Self-skips
 
