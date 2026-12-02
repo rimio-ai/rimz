@@ -132,6 +132,8 @@ armed shell-noble-canyon: shell: true → @coder#probe (check-in 20m)
 
 That shell is a real one: its outcome comes back to the agent as a message, and a pending shell or watch shows on the card. Run `a shell cancel <name>` or `a watch cancel <name>` before a check that reads the card's shape. The script's header lists its other steps: `start` alone registers a session without a turn, `window` gives the meter a window size without a reading, and `compact=N` feeds a finished compaction that leaves `N` tokens. Set `SESSION` to feed more steps into the same session later. A SessionStart alone leaves the card in its fresh state, with no subagents or waits line. Feed a whole turn before you check either.
 
+Read the messages the agent received with `a message list --system` (waits and signals are system traffic and stay hidden without `--system`; add `--limit 0` to show all rows) and `a message show <id>` for the full text and delivery timeline. A delivered prompt reads `sent` when RimZ types it into the pane and ends `timed_out` once reconciliation runs out of unconfirmed retries, because the stub never starts a turn to acknowledge it.
+
 Other agent states take a hand-fed hook through `a hooks feed --source claude`:
 
 - To raise an ask, feed a `PermissionRequest` event whose `tool_name` is an ordinary tool such as `Bash`. A `Notification` event changes nothing on the card.
