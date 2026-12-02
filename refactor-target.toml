@@ -574,7 +574,8 @@ upward-dependencies = [
 # message delivery and idle compaction (+2).
 # TranscriptCapability::session_turns lets adapters override per-turn history pairing (Grok order join) (+1).
 # pane_title::card_handle shares the card handle precedence rule across snapshot cards and unloaded hold builders (+1).
-surface-budget = 1467
+# HookCapability::sampled_hook_class lets the hook frontend and lifecycle apply classify nested tool hooks (+1).
+surface-budget = 1468
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -5126,7 +5127,8 @@ path = "crates/rimz/src/store"
 # `store::runtime::{StragglerLiveness, straggler_liveness, straggler_liveness_with, is_live_straggler, same_owner_process}` share the straggler predicate and same-PID process matching across stop, focus, resume, and hosting callers (+5).
 # `Store::record_room_bin_with_host_ns` separates live-session PID-namespace verification from room-binary recording (+1).
 # RuntimeDropReason and AuditRows::runtime_drop_reason share snapshot exclusions with the strand wake read (+2).
-surface-budget = 697
+# store::ingress::{admit_sampled, record_sampled, clear_sampled} maintain the per-session hook-feed sampler cache (+3).
+surface-budget = 700
 
 [[verdict]]
 kind = "item"

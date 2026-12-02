@@ -3303,3 +3303,86 @@ fn continue_is_owed_only_to_a_self_request_and_not_to_a_person_peer_or_unresolve
     );
     assert_eq!(records_of(&fixture).len(), 1);
 }
+
+#[test]
+fn claude_nested_completion_inside_sample_window_still_delivers_armed_reminder() {
+    let fixture = Fixture::new("claude");
+    let nested_read = |id: &str| {
+        serde_json::json!({
+            "hook_event_name": "PostToolUse",
+            "session_id": fixture.request.agent_id.as_str(),
+            "cwd": fixture.env.project_root,
+            "tool_name": "Read",
+            "tool_use_id": id,
+            "tool_input": {"file_path": "src/lib.rs"},
+            "tool_response": {},
+        })
+    };
+    let feed = |payload: &serde_json::Value| {
+        let mut command = fixture.env.hook_command("claude");
+        command.env("RIMZ_TEST_HOOK_SAMPLE_WINDOW_MS", "60000");
+        let output = fixture
+            .env
+            .spawn_payload(command, &payload.to_string())
+            .wait_with_output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let status = fixture
+            .env
+            .rimz()
+            .args(["hooks", "drain", "--project-root"])
+            .arg(&fixture.env.project_root)
+            .arg("--once")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    // Prime the sampling window with a first nested Read completion.
+    assert!(feed(&nested_read("repl_1")).is_empty());
+
+    // Arm the smart-compaction reminder and send a second nested Read inside the
+    // window: it must not be shed, must print the reminder, and must record the claim.
+    fixture.arm_rung_one(None);
+    let reply = feed(&nested_read("repl_2"));
+    assert!(
+        reply.contains(REMINDER_LINE),
+        "expected reminder in {reply}"
+    );
+    assert!(
+        fixture.env.read_events().iter().any(|event| {
+            event.method == SOFT_COMPACT_CLAIMED_METHOD
+                && serde_json::from_str::<serde_json::Value>(event.params.get())
+                    .ok()
+                    .and_then(|v| v["agent_id"].as_str().map(str::to_owned))
+                    .as_deref()
+                    == Some(fixture.request.agent_id.as_str())
+        }),
+        "reminder claim on a nested completion must be queued and recorded"
+    );
+
+    // A third nested Read inside the window with no reminder armed is shed.
+    let read_count = || {
+        fixture
+            .env
+            .store()
+            .snapshot_cached()
+            .unwrap()
+            .agents
+            .iter()
+            .find(|a| a.agent_id == fixture.request.agent_id)
+            .unwrap()
+            .tool_calls
+            .get("Read")
+            .copied()
+            .unwrap_or(0)
+    };
+    let before = read_count();
+    assert!(feed(&nested_read("repl_3")).is_empty());
+    let after = read_count();
+    assert_eq!(
+        after, before,
+        "third nested Read inside window must be shed"
+    );
+}

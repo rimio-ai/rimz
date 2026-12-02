@@ -53,6 +53,8 @@ pub(super) const FOCUSED_PANE_BIND_TIMEOUT: std::time::Duration =
 /// wait for the drainer before they return neutral on a miss; a first prompt's
 /// Environment block is built here in the frontend.
 const REPLY_WAIT: std::time::Duration = std::time::Duration::from_millis(1_200);
+/// Sampling window for high-rate nested tool hooks, per session and class.
+const HOOK_SAMPLE_WINDOW: std::time::Duration = std::time::Duration::from_secs(1);
 const APPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Frames one stream apply child applies before it is closed: it bounds how long a child keeps
 /// state it loaded once, such as the plugin registry.
@@ -632,6 +634,10 @@ fn reply_wait() -> std::time::Duration {
     test_duration("RIMZ_TEST_HOOK_REPLY_WAIT_MS", REPLY_WAIT)
 }
 
+fn hook_sample_window() -> std::time::Duration {
+    test_duration("RIMZ_TEST_HOOK_SAMPLE_WINDOW_MS", HOOK_SAMPLE_WINDOW)
+}
+
 /// A product duration, replaced under `testkit` by the milliseconds in `name`.
 fn test_duration(name: &str, default: std::time::Duration) -> std::time::Duration {
     #[cfg(feature = "testkit")]
@@ -1090,17 +1096,48 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         &store.paths().workspace_id,
         &project_root,
     ));
+    let reminder = claim_reminder(&store, agent, ingress_owner.kind, &event_name, &payload);
+    let sampled_class = agent.sampled_hook_class(&event_name, &payload);
+    let session = payload_session(&payload)
+        .map(str::trim)
+        .filter(|session| !session.is_empty());
+    let now = jiff::Timestamp::now();
+    let kind = agent.spec().kind_id();
+    if let (Some(class), Some(session)) = (sampled_class.as_deref(), session) {
+        if reminder.is_some() {
+            ingress::record_sampled(store.runtime_paths(), &kind, session, class, now);
+        } else if !ingress::admit_sampled(
+            store.runtime_paths(),
+            &kind,
+            session,
+            class,
+            now,
+            hook_sample_window(),
+        ) {
+            let context = attach_context(
+                &store,
+                agent,
+                ingress_owner.kind,
+                &event_name,
+                &payload,
+                None,
+            );
+            if context != rimz::agents::HookReply::Silent {
+                reply = context;
+            }
+            return emit_reply(&reply);
+        }
+    }
     let queued = agent
         .queued_hook_payload(&event_name, &payload)
         .and_then(|queued| serde_json::to_string(&queued).ok());
-    let reminder = claim_reminder(&store, agent, ingress_owner.kind, &event_name, &payload);
     let frame = HookIngress {
         soft_compact_claim: reminder.clone(),
         boot_id: rimz::proc::boot_id(),
         schema_version: "1".to_owned(),
         event_id: EventId::new(),
-        ts: jiff::Timestamp::now(),
-        source: agent.spec().kind_id(),
+        ts: now,
+        source: kind.clone(),
         event: Some(event_name.clone()),
         payload: queued.unwrap_or(buf),
         cwd: match Path::new(".").canonicalize() {
@@ -1144,6 +1181,11 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
                     hook_drain::with_frame_env(&frame, hook_drain::FrameAttempt::First, || {
                         process_frame(&store, &frame, &[])
                     })?;
+                if sampled_class.is_none()
+                    && let Some(session) = session
+                {
+                    ingress::clear_sampled(store.runtime_paths(), &kind, session);
+                }
                 if inline != rimz::agents::HookReply::Silent {
                     reply = inline;
                 }
@@ -1186,6 +1228,11 @@ fn run_feed_inner(source: String, event: Option<String>, globals: &GlobalFlags) 
         let lock = SharedAppendLock::acquire(&store.paths().hook_ingress_lock)?;
         ingress::append(store.paths(), &frame, &lock)?
     };
+    if sampled_class.is_none()
+        && let Some(session) = session
+    {
+        ingress::clear_sampled(store.runtime_paths(), &kind, session);
+    }
     spend_side_conversation_claim(
         &store,
         agent,

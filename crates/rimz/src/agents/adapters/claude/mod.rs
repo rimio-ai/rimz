@@ -1204,6 +1204,53 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
         queued_post_tool_use(event_name, payload, payloads::read_tool_response)
     }
 
+    fn sampled_hook_class(&self, event_name: &str, payload: &Value) -> Option<String> {
+        let edge = match event_name {
+            "PreToolUse" => "pre",
+            "PostToolUse" => {
+                if self.spec().tool_effect(payload) == ToolEffect::Editing {
+                    "post-edit"
+                } else {
+                    "post"
+                }
+            }
+            _ => return None,
+        };
+        if !optional_payload_string(payload, &["tool_use_id"])
+            .is_some_and(|id| id.starts_with("repl_"))
+        {
+            return None;
+        }
+        let tool_name = payload.get("tool_name").and_then(Value::as_str);
+        if self.spec().blocking_tool_kind(tool_name).is_some() || tool_name == Some(SCRIPT_TOOL) {
+            return None;
+        }
+        if event_name == "PostToolUse"
+            && let Some(response) = payload.get("tool_response").filter(|v| !v.is_null())
+        {
+            let kept = payloads::read_tool_response(tool_name.unwrap_or(""), response)?;
+            if !kept.as_object().is_some_and(serde_json::Map::is_empty) {
+                return None;
+            }
+        }
+        let agent_id = payload
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let session_id = payload
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        match (agent_id, session_id) {
+            (Some(child), Some(session)) if child != session => {
+                Some(format!("child:{child}:{edge}"))
+            }
+            _ => Some(format!("root:{edge}")),
+        }
+    }
+
     fn decode_hook(
         &self,
         event_name: &str,
@@ -2056,12 +2103,13 @@ fn claude_background_shells(hook: &ClaudeHook, now: Timestamp) -> Option<Backgro
 /// pending `code` task proves none runs; one that still lists a script leaves
 /// the list alone, since its task id matches no `tool_use_id`. The commands a
 /// script runs fire their own `Bash` hooks, which report nothing here.
+const SCRIPT_TOOL: &str = "REPL";
+
 fn claude_background_scripts(
     payload: &Value,
     hook: &ClaudeHook,
     now: Timestamp,
 ) -> Option<BackgroundScriptReport> {
-    const SCRIPT_TOOL: &str = "REPL";
     let tool_use_id =
         || optional_payload_string(payload, &["tool_use_id"]).filter(|id| !id.is_empty());
     match hook {

@@ -287,10 +287,14 @@ pub(super) fn handle_lifecycle_frame(
     let tool_call = match signal {
         Some(LifecycleSignal::ToolUsed {
             name: Some(name), ..
-        }) if !name.trim().is_empty() => agent
-            .spec()
-            .tool_signature(payload)
-            .map(|digest| (name.trim(), digest)),
+        }) if !name.trim().is_empty()
+            && agent.sampled_hook_class(&event_name, payload).is_none() =>
+        {
+            agent
+                .spec()
+                .tool_signature(payload)
+                .map(|digest| (name.trim(), digest))
+        }
         _ => None,
     };
     let tool_run = tool_call

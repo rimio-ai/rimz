@@ -370,5 +370,8 @@ fn io_error(path: &Path, source: io::Error) -> EventLogErr {
     }
 }
 
+mod sampler;
 #[cfg(test)]
 mod tests;
+
+pub use sampler::{admit_sampled, clear_sampled, record_sampled};

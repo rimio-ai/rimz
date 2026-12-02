@@ -340,7 +340,7 @@ Run `rimz doctor` for the outage and reconnect error: the incident stays Investi
 
 ### The "drain behind" notice
 
-`⚠ drain 3m behind` means hook updates reach the room but wait to be applied: the oldest waiting update arrived 3 minutes ago, and cards show what the last applied update said until the drainer catches up. A burst of tool calls, such as thousands of file reads in a few minutes, is the usual cause, and the chip clears by itself once the oldest waiting update is under 30 seconds old.
+`⚠ drain 3m behind` means hook updates reach the room but wait to be applied: the oldest waiting update arrived 3 minutes ago, and cards show what the last applied update said until the drainer catches up. Heavy room-wide hook traffic from many active agents at once, or a slow apply step, is the usual cause, and the chip clears by itself once the oldest waiting update is under 30 seconds old.
 
 `⚠ drain 3m stuck` means two readings at least 5 seconds apart applied zero frames: run `rimz doctor` for the worst lag and pending backlog. `Esc` does not dismiss this chip.
 
