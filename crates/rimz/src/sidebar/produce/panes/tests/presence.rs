@@ -1630,3 +1630,120 @@ fn client_samples_are_stamped_when_the_read_starts_and_withheld_frames_ignore_th
         "a withheld frame keeps its work pane"
     );
 }
+
+#[test]
+fn forced_zellij_production_over_fresh_cache_with_clients_spawns_no_mux_commands() {
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, PaneTopologyPane, TopologyClientView, TopologyClients, ZellijPaneId,
+        pane_topology_cache_path,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = crate::RuntimePaths::under(
+        crate::WorkspaceId::from_project_root(dir.path()),
+        dir.path(),
+    )
+    .unwrap();
+    runtime.ensure_dirs().unwrap();
+    let now = unix_now_ms();
+    let prior_ms = now.saturating_sub(1_000);
+    crate::sidebar::cache::write_presence_stamp(&runtime, MuxName::Zellij, Some("s"));
+
+    let in_tab = |raw: &str, command: &str| crate::pane::PaneRef {
+        view_id: Some("tab_0".to_owned()),
+        ..pane(raw, Some(command), Some("/repo"))
+    };
+    let s = in_tab("terminal_0", "rimz-sidebar");
+    let a = in_tab("terminal_1", "zsh");
+    let b = in_tab("terminal_2", "zsh");
+    let (own_id, id_a, id_b) = (s.pane_id.clone(), a.pane_id.clone(), b.pane_id.clone());
+    let client = MuxClientId::Zellij(1);
+    let mut prior = crate::sidebar::frame::assemble_frame(vec![s, a, b], prior_ms, "s");
+    prior.client_views = vec![ClientPaneView {
+        client_id: client.clone(),
+        pane_id: id_a.clone(),
+    }];
+    prior.viewed_panes = vec![id_a.clone()];
+    prior.focused_pane = Some(id_a);
+    prior.client_view_fresh = true;
+    atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &prior).unwrap();
+
+    let topo_pane = |id: u64, command: &str| PaneTopologyPane {
+        id,
+        is_plugin: false,
+        is_fullscreen: false,
+        is_suppressed: false,
+        is_floating: false,
+        exited: false,
+        is_held: false,
+        tab_position: 0,
+        tab_viewed: true,
+        stable_tab_id: Some(0),
+        tab_name: None,
+        pane_x: Some(id * 40),
+        pane_columns: Some(40),
+        title: Some(format!("pane-{id}")),
+        pane_command: Some(command.to_owned()),
+        pane_cwd: Some("/repo".to_owned()),
+        pane_pid: None,
+        terminal_command: Some(command.to_owned()),
+    };
+    let cache = PaneTopologyCache {
+        session_name: "s".to_owned(),
+        produced_at_ms: now,
+        writer: None,
+        focused_pane: None,
+        clients: Some(TopologyClients {
+            human_clients: None,
+            viewed_panes: None,
+            views: vec![TopologyClientView {
+                client_id: 1,
+                pane_id: ZellijPaneId::Terminal(2),
+            }],
+        }),
+        clients_withheld: false,
+        panes: vec![
+            topo_pane(0, "rimz-sidebar"),
+            topo_pane(1, "zsh"),
+            topo_pane(2, "zsh"),
+        ],
+    };
+    atomic::write_temp_then_rename_cache(&pane_topology_cache_path(&runtime), &cache).unwrap();
+
+    let mut producer = PaneProducer::seeded(&runtime, "s");
+    let forks_before = crate::proc::testkit::spawn_count();
+    let produced = producer
+        .tick_with(
+            &runtime,
+            MuxName::Zellij,
+            "s",
+            Some(now),
+            Some(&own_id),
+            &crate::diag::DiagSink::disabled(),
+            &mut |ctx, prior| ctx.produce(prior),
+            &|_, _| panic!("forced Zellij production must not call sample_presence"),
+            &|_| None,
+        )
+        .expect("forced production over fresh cache succeeds");
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - forks_before,
+        0,
+        "forced Zellij production over a fresh cache carrying clients must not fork"
+    );
+
+    let expected_views = vec![ClientPaneView {
+        client_id: client,
+        pane_id: id_b.clone(),
+    }];
+    assert_eq!(produced.focused_pane, Some(id_b.clone()));
+    assert_eq!(produced.viewed_panes, vec![id_b.clone()]);
+    assert_eq!(produced.client_views, expected_views);
+    assert!(produced.client_view_fresh);
+
+    let published: PaneFrame =
+        serde_json::from_slice(&std::fs::read(runtime.pane_frame_path()).unwrap()).unwrap();
+    assert_eq!(published.focused_pane, Some(id_b.clone()));
+    assert_eq!(published.viewed_panes, vec![id_b]);
+    assert_eq!(published.client_views, expected_views);
+    assert!(published.client_view_fresh);
+}

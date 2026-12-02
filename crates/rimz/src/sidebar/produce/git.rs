@@ -33,10 +33,11 @@ pub(in crate::sidebar::produce) fn project_group_roots(
     let cache_path = runtime.group_roots_path();
     let cache: Option<WorktreeRootsCache> = atomic::read_json_cache(&cache_path);
     let now_ms = unix_now_ms();
-    // The freshness floor mirrors the pane cache's: a session boundary sends
-    // its wakeup with `--min-pane-cache-ms`, and an enumeration older than
-    // that instant is refused even inside the TTL — a brand-new checkout
-    // groups correctly on its first agent's first snapshot.
+    // The freshness floor is `ProduceOptions::min_roots_cache_ms` on the host,
+    // which a session boundary sets and a focus move leaves unset, and the
+    // pane floor on a one-shot read. An enumeration older than that instant is
+    // refused even inside the TTL — a brand-new checkout groups correctly on
+    // its first agent's first snapshot.
     let floor_ok =
         |w: &&WorktreeRootsCache| min_refreshed_at_ms.is_none_or(|min| w.refreshed_at_ms >= min);
     if let Some(cached) = cache

@@ -104,7 +104,7 @@ pub fn fresh_pane_focused(
         })
 }
 
-/// Whether the host may reuse a retained frame: publication age at most `ttl`, with `observed_at_ms` at or after the freshness floor. Lifecycle and resize floors bypass even [`EVENT_PANE_TTL`]; saturating age treats a future clock stamp as age zero.
+/// Whether the host may reuse a retained frame: publication age at most `ttl`, with `observed_at_ms` at or after the freshness floor. A request's floor rejects an older observation even inside [`EVENT_PANE_TTL`]; saturating age treats a future clock stamp as age zero.
 pub(crate) fn snapshot_cache_is_fresh(
     cache: &PaneFrame,
     now_ms: u64,

@@ -342,6 +342,7 @@ impl ProducerWaitRig {
             session_name: session.clone(),
             exclude: None,
             min_pane_cache_ms: None,
+            min_roots_cache_ms: None,
             hibernated_panes: HashSet::new(),
             agent_panes: HashSet::new(),
             diag: crate::diag::DiagSink::disabled(),
