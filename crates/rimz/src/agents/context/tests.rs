@@ -271,6 +271,222 @@ fn local_token_patches_preserve_established_and_replace_current_usage() {
     assert_eq!(cleared.context_window_size, None);
     assert_eq!(cleared.current_usage, None);
     assert!(cleared.session_usage.is_some());
+
+    let mut session_only = AgentContext {
+        tokens: Some(AgentTokenUsage {
+            context_window_size: Some(200_000),
+            used_percentage: Some(25),
+            current_context_tokens: Some(50_000),
+            ..AgentTokenUsage::default()
+        }),
+        ..AgentContext::default()
+    };
+    LocalContextPatch {
+        tokens: LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+            session_usage: Some(AgentSessionUsage {
+                input_tokens: Some(10),
+                cache_read_input_tokens: Some(90),
+                ..AgentSessionUsage::default()
+            }),
+            ..AgentTokenUsage::default()
+        })),
+        ..LocalContextPatch::default()
+    }
+    .apply(&mut session_only, definition);
+    let merged = session_only.tokens.as_ref().unwrap();
+    assert_eq!(merged.context_window_size, Some(200_000));
+    assert_eq!(merged.used_percentage, Some(25));
+    assert_eq!(merged.current_context_tokens, Some(50_000));
+    assert_eq!(
+        merged
+            .session_usage
+            .as_ref()
+            .and_then(AgentSessionUsage::cache_hit_percent),
+        Some(90)
+    );
+}
+
+#[test]
+fn local_refresh_derives_monotonic_session_usage_from_spend_fold() {
+    use crate::agents::{LocalContextRefresh, LocalSpendFold};
+
+    let definition = crate::agents::spec_by_kind("antigravity").unwrap();
+    let fold = |input, output, cache_write, cache_read| LocalSpendFold {
+        input,
+        output,
+        cache_write,
+        cache_read,
+        ..LocalSpendFold::default()
+    };
+    let usage = |input, output, cache_write, cache_read| AgentSessionUsage {
+        input_tokens: Some(input),
+        output_tokens: Some(output),
+        cache_creation_input_tokens: Some(cache_write),
+        cache_read_input_tokens: Some(cache_read),
+        thinking_tokens: None,
+    };
+    let session_of = |record: &record::AgentContextRecord| {
+        record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.session_usage.clone())
+    };
+    let apply = |record: &mut record::AgentContextRecord,
+                 tokens: LocalTokenPatch,
+                 spend_fold: FieldPatch<LocalSpendFold>| {
+        record.apply_local_refresh(
+            definition,
+            LocalContextRefresh {
+                context: LocalContextPatch {
+                    tokens,
+                    ..LocalContextPatch::default()
+                },
+                spend_fold,
+                ..LocalContextRefresh::default()
+            },
+            Timestamp::UNIX_EPOCH,
+        );
+    };
+
+    let mut sequenced =
+        record::AgentContextRecord::new("antigravity", "sess-1", AgentContext::default());
+    apply(
+        &mut sequenced,
+        LocalTokenPatch::Keep,
+        FieldPatch::Set(fold(120, 30, 20, 300)),
+    );
+    let after_set = session_of(&sequenced);
+    apply(&mut sequenced, LocalTokenPatch::Keep, FieldPatch::Keep);
+    let after_keep = session_of(&sequenced);
+    apply(
+        &mut sequenced,
+        LocalTokenPatch::Keep,
+        FieldPatch::Set(fold(40, 50, 10, 100)),
+    );
+    let after_shrink = session_of(&sequenced);
+    apply(
+        &mut sequenced,
+        LocalTokenPatch::Keep,
+        FieldPatch::Set(LocalSpendFold::default()),
+    );
+    let after_zero_reset = session_of(&sequenced);
+    apply(&mut sequenced, LocalTokenPatch::Keep, FieldPatch::Clear);
+    let after_clear = session_of(&sequenced);
+
+    let mut empty =
+        record::AgentContextRecord::new("antigravity", "sess-2", AgentContext::default());
+    apply(&mut empty, LocalTokenPatch::Keep, FieldPatch::Keep);
+    let absent_fold_tokens = empty.context.tokens.clone();
+    apply(
+        &mut empty,
+        LocalTokenPatch::Keep,
+        FieldPatch::Set(LocalSpendFold::default()),
+    );
+    let zero_fold_tokens = empty.context.tokens.clone();
+
+    let adapter_session = AgentSessionUsage {
+        input_tokens: Some(90),
+        output_tokens: Some(15),
+        cache_creation_input_tokens: Some(5),
+        cache_read_input_tokens: Some(200),
+        thinking_tokens: Some(7),
+    };
+    let mut foldless = record::AgentContextRecord::new(
+        "droid",
+        "sess-3",
+        AgentContext {
+            tokens: Some(AgentTokenUsage {
+                session_usage: Some(adapter_session.clone()),
+                ..AgentTokenUsage::default()
+            }),
+            ..AgentContext::default()
+        },
+    );
+    apply(&mut foldless, LocalTokenPatch::Keep, FieldPatch::Keep);
+    let foldless_after_keep = session_of(&foldless);
+
+    let mut established = record::AgentContextRecord::new(
+        "claude",
+        "sess-4",
+        AgentContext {
+            tokens: Some(AgentTokenUsage {
+                context_window_size: Some(200_000),
+                used_percentage: Some(25),
+                current_context_tokens: Some(50_000),
+                ..AgentTokenUsage::default()
+            }),
+            ..AgentContext::default()
+        },
+    );
+    apply(
+        &mut established,
+        LocalTokenPatch::Keep,
+        FieldPatch::Set(fold(10, 0, 0, 90)),
+    );
+    let established_window = established.context.tokens.as_ref().map(|tokens| {
+        (
+            tokens.context_window_size,
+            tokens.used_percentage,
+            tokens.current_context_tokens,
+        )
+    });
+    let established_hit = session_of(&established).and_then(|session| session.cache_hit_percent());
+
+    let mut preserved = record::AgentContextRecord::new(
+        "codex",
+        "sess-5",
+        AgentContext {
+            tokens: Some(AgentTokenUsage {
+                session_usage: Some(usage(100, 20, 0, 400)),
+                ..AgentTokenUsage::default()
+            }),
+            ..AgentContext::default()
+        },
+    );
+    apply(
+        &mut preserved,
+        LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
+            context_window_size: Some(200_000),
+            current_usage: Some(AgentCurrentUsage {
+                input_tokens: Some(15),
+                output_tokens: Some(5),
+                ..AgentCurrentUsage::default()
+            }),
+            ..AgentTokenUsage::default()
+        })),
+        FieldPatch::Set(LocalSpendFold::default()),
+    );
+    let preserved_session = session_of(&preserved);
+
+    assert_eq!(
+        (
+            after_set,
+            after_keep,
+            after_shrink,
+            after_zero_reset,
+            after_clear,
+            absent_fold_tokens,
+            zero_fold_tokens,
+            foldless_after_keep,
+            established_window,
+            established_hit,
+            preserved_session,
+        ),
+        (
+            Some(usage(120, 30, 20, 300)),
+            Some(usage(120, 30, 20, 300)),
+            Some(usage(120, 50, 20, 300)),
+            Some(usage(120, 50, 20, 300)),
+            Some(usage(120, 50, 20, 300)),
+            None,
+            None,
+            Some(adapter_session),
+            Some((Some(200_000), Some(25), Some(50_000))),
+            Some(90),
+            Some(usage(100, 20, 0, 400)),
+        )
+    );
 }
 
 #[test]

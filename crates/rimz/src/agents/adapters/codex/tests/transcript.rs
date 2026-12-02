@@ -2051,18 +2051,34 @@ fn refresh_transcript_context_backfills_unchanged_legacy_fold() {
 
     let refresh = refresh_path(&path, Some(&stat), Some(&legacy), &pricing_cache_path)
         .expect("unchanged legacy fold bypasses the stat gate for one cold backfill");
-    let usage = refresh
+    assert_eq!(
+        refresh
+            .context
+            .tokens
+            .as_value()
+            .and_then(|tokens| tokens.session_usage.as_ref()),
+        None,
+        "adapter patch leaves session totals to the shared fold derive"
+    );
+    let ts = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "codex",
+        "session",
+        AgentContext::new("codex", ts),
+    );
+    record.apply_local_refresh(CodexAdapter.spec(), refresh, ts);
+    let usage = record
         .context
         .tokens
-        .as_value()
+        .as_ref()
         .and_then(|tokens| tokens.session_usage.as_ref())
-        .expect("backfill publishes session usage");
+        .expect("backfill derives session usage through apply_local_refresh");
 
     assert_eq!(usage.input_tokens, Some(60));
     assert_eq!(usage.output_tokens, Some(10));
     assert_eq!(usage.cache_read_input_tokens, Some(40));
     assert_eq!(usage.cache_hit_percent(), Some(40));
-    let rebuilt = refresh.spend_fold.into_set().unwrap();
+    let rebuilt = record.spend_fold.unwrap();
     assert!(
         !live_fold_needs_token_counter_backfill(&rebuilt),
         "the rebuilt fold becomes stat-gateable again"
@@ -2595,12 +2611,28 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
         )
     };
 
+    let expected_totals = crate::agents::AgentSessionUsage {
+        input_tokens: Some(10_000),
+        output_tokens: Some(1_000),
+        cache_creation_input_tokens: Some(0),
+        cache_read_input_tokens: Some(0),
+        thinking_tokens: None,
+    };
+    let record_totals = |record: &crate::agents::context::record::AgentContextRecord| {
+        record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.session_usage.clone())
+    };
+
     let refresh_a = refresh(None, &record).unwrap();
     record.apply_local_refresh(CodexAdapter.spec(), refresh_a, ts);
     assert_eq!(record.transcript_path.as_deref(), path_a.to_str());
     let fold_a = record.spend_fold.as_ref().unwrap();
     assert!(fold_a.cursor.offset > 0);
     assert!((fold_a.total_usd - 0.012).abs() < 1e-9);
+    assert_eq!(record_totals(&record), Some(expected_totals.clone()));
 
     // Switch from A to an unreadable B; a directory at B stats cleanly via
     // metadata() while both tail and spend reads fail deterministically with
@@ -2616,6 +2648,11 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
     let reset = record.spend_fold.as_ref().unwrap();
     assert_eq!(reset.cursor.offset, 0);
     assert_eq!(reset.total_usd, 0.0);
+    assert_eq!(
+        record_totals(&record),
+        Some(expected_totals.clone()),
+        "fold reset keeps prior cumulative session totals"
+    );
 
     // Once B becomes readable on the next tick, it folds from byte 0 with only
     // B's cost.
@@ -2626,9 +2663,15 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
     assert!(record.transcript_stat.is_some());
     let fold_b = record.spend_fold.as_ref().unwrap();
     assert!(fold_b.cursor.offset > 0);
+    assert_eq!((fold_b.input, fold_b.output), (1_000, 500));
     assert!(
         (fold_b.total_usd - 0.002).abs() < 1e-9,
         "expected only B's cost ($0.002), got {}",
         fold_b.total_usd
+    );
+    assert_eq!(
+        record_totals(&record),
+        Some(expected_totals),
+        "smaller replacement fold never lowers session totals"
     );
 }

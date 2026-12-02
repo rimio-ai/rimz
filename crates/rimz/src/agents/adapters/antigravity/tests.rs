@@ -3285,7 +3285,7 @@ mod spend_rows {
                 }),
                 ..crate::agents::LocalContextPatch::default()
             },
-            "cost only, as a session total; the statusline keeps model, tokens, and settle"
+            "cost only in the patch: the shared step derives session totals from the fold"
         );
         assert_eq!(
             refresh.transcript_path.as_deref(),
@@ -3317,6 +3317,74 @@ mod spend_rows {
         assert!(
             (turn_end - three).abs() < 1e-12,
             "the turn-end total agrees with the live fold"
+        );
+    }
+
+    #[test]
+    fn live_refresh_derives_session_totals_and_cache_hit_that_survive_statusline_push() {
+        let mut live = LiveCost::new();
+        let home = live.dir.path().join(".gemini/antigravity-cli");
+        write_transcript(&home, SESSION_ID);
+
+        let refresh = live
+            .refresh(crate::agents::RefreshTrigger::Tick)
+            .expect("fixture transcript refreshes");
+        let ts = Timestamp::from_second(1_700_000_000).unwrap();
+        let mut record = crate::agents::context::record::AgentContextRecord::new(
+            "antigravity",
+            SESSION_ID,
+            crate::agents::AgentContext::new("antigravity", ts),
+        );
+        record.apply_local_refresh(AntigravityAdapter.spec(), refresh, ts);
+
+        let expected = crate::agents::AgentSessionUsage {
+            input_tokens: Some(1_200),
+            output_tokens: Some(34),
+            cache_creation_input_tokens: Some(0),
+            cache_read_input_tokens: Some(300),
+            thinking_tokens: None,
+        };
+        let derived = record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.session_usage.as_ref());
+        assert_eq!(derived, Some(&expected));
+        assert_eq!(
+            derived.and_then(crate::agents::AgentSessionUsage::cache_hit_percent),
+            Some(20)
+        );
+
+        let mut payload: Value =
+            serde_json::from_str(include_str!("tests/fixtures/statusline_full.json")).unwrap();
+        payload["conversation_id"] = json!(SESSION_ID);
+        let statusline = AntigravityAdapter
+            .observe_context("antigravity", &payload)
+            .expect("statusline payload decodes")
+            .context;
+        assert_eq!(
+            statusline
+                .tokens
+                .as_ref()
+                .and_then(|tokens| tokens.session_usage.as_ref()),
+            None,
+            "statusline payload carries no session totals of its own"
+        );
+        record.apply_context_refresh("antigravity", SESSION_ID, statusline, None, false);
+
+        let after_push = record
+            .context
+            .tokens
+            .as_ref()
+            .expect("statusline tokens survive alongside derived session totals");
+        assert_eq!(after_push.context_window_size, Some(1_048_576));
+        assert_eq!(after_push.session_usage.as_ref(), Some(&expected));
+        assert_eq!(
+            after_push
+                .session_usage
+                .as_ref()
+                .and_then(crate::agents::AgentSessionUsage::cache_hit_percent),
+            Some(20)
         );
     }
 
