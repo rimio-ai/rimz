@@ -99,8 +99,7 @@ Each of these prints `error: ` and the message, exits 1, and starts nothing. An 
 | `--check-in must be less than 24h` | `24h` or more for `--check-in`. |
 | `arming a shell is only available to an agent RimZ can identify; run this command from an agent pane` | Run from a user shell, or from a process RimZ cannot trace to an agent. |
 | `nothing was armed: RimZ could not find the calling agent's live session from this process` | The caller's identity is set but no live session is visible, for example when a command sandbox hides the agent's process. The error names the kind and the launch id, or the pane for a legacy caller. |
-| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended. |
-| `the calling agent has not registered a real session yet` | The agent has not reported its provider session yet. |
+| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended or its launch failed. |
 
 ### Inside a provider's command sandbox
 
@@ -161,7 +160,7 @@ The header is `<home-relative project root> · whole room · N shells` (`1 shell
 
 The start and cancel receipts' `pending` arrays are this same list.
 
-When the caller's identity is set but no live session is visible, `list` refuses with exit 1 and `RimZ could not find the calling agent's live session from this process`, naming the kind and the launch id, or the legacy pane. It does not fall back to the whole-room view. An identified agent whose session has ended gets `RimZ identified the calling agent but its live session is unavailable`. When `list` cannot probe a watcher's lock because the RimZ home is read-only, it refuses with exit 1 and the original cause, and pending shells stay unchanged. Each of these three refusals gives the [sandbox remedy](#inside-a-providers-command-sandbox).
+When the caller's identity is set but no live session is visible, `list` refuses with exit 1 and `RimZ could not find the calling agent's live session from this process`, naming the kind and the launch id, or the legacy pane. It does not fall back to the whole-room view. An identified agent whose session has ended or whose launch failed gets `RimZ identified the calling agent but its live session is unavailable`. When `list` cannot probe a watcher's lock because the RimZ home is read-only, it refuses with exit 1 and the original cause, and pending shells stay unchanged. The first and the last of these refusals give the [sandbox remedy](#inside-a-providers-command-sandbox).
 
 ## Cancel a shell
 
@@ -181,12 +180,12 @@ Cancel removes each selected row, writes a `canceled` record to its [loop histor
 | `canceling a shell requires an agent RimZ can identify; run this command from an agent pane` | Run from a user shell. |
 | ``no pending shell named `<name>`; see `rimz shell list` `` | The name is not one of your shells. A watch's name is refused here too: cancel it with [`rimz watch cancel`](./watch.md#cancel-a-watch). |
 | `nothing was canceled: RimZ could not find the calling agent's live session from this process` | The caller's identity is set but no live session is visible. The error names the kind and the launch id, or the legacy pane, and gives the [sandbox remedy](#inside-a-providers-command-sandbox). |
-| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended. |
+| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended or its launch failed. |
 | `nothing was canceled: this command cannot write the RimZ home` | The RimZ home is read-only. The original cause and the sandbox remedy follow. |
 
 ## The delivered message
 
-A shell's outcome arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. Repeating status messages deliver the same way. When the shell delivers its final outcome, or a `join` takes it, RimZ cancels every parked status message for that arming, and any in-flight status fire that reaches delivery after the shell retires or records its terminal verdict drops silently. A final outcome that `--on` filters out delivers nothing, so a parked status message still lands then. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
+A shell's outcome arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A wake for an agent still starting is never a steer: it lands once the agent is idle, or at the end of the turn it is running. Repeating status messages deliver the same way. When the shell delivers its final outcome, or a `join` takes it, RimZ cancels every parked status message for that arming, and any in-flight status fire that reaches delivery after the shell retires or records its terminal verdict drops silently. A final outcome that `--on` filters out delivers nothing, so a parked status message still lands then. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
 
 The body names the command, the verdict, and any non-empty output file with its estimated tokens and line count, and puts the shell's name in brackets at the end of the verdict line. A label follows the command as ` · <label>`. Command output is never inlined:
 

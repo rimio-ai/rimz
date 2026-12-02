@@ -88,8 +88,7 @@ Each of these prints `error: ` and the message, exits 1, and arms nothing. An in
 | `--check-in must be less than 24h` | `24h` or more for `--check-in`. |
 | `arming a watch is only available to an agent RimZ can identify; run this command from an agent pane` | Run from a user shell, or from a process RimZ cannot trace to an agent. |
 | `nothing was armed: RimZ could not find the calling agent's live session from this process` | The caller's identity is set but no live session is visible, for example when a command sandbox hides the agent's process. The error names the kind and the launch id, or the pane for a legacy caller, and gives the [sandbox remedy](./shell.md#inside-a-providers-command-sandbox). |
-| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended. |
-| `the calling agent has not registered a real session yet` | The agent has not reported its provider session yet. |
+| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended or its launch failed. |
 
 ## List your watches
 
@@ -161,12 +160,12 @@ Cancel removes each selected row. If RimZ cannot write the watch's home-wide sta
 | `canceling a watch requires an agent RimZ can identify; run this command from an agent pane` | Run from a user shell. |
 | ``no pending watch named `<name>`; see `rimz watch list` `` | The name is not in the caller's watch list. A shell's name is refused here too: cancel it with [`rimz shell cancel`](./shell.md#cancel-a-shell). |
 | `nothing was canceled: RimZ could not find the calling agent's live session from this process` | The caller's identity is set but no live session is visible. The error names the kind and the launch id, or the legacy pane, and gives the [sandbox remedy](./shell.md#inside-a-providers-command-sandbox). |
-| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended. |
+| `RimZ identified the calling agent but its live session is unavailable` | The calling agent's session has ended or its launch failed. |
 | `nothing was canceled: this command cannot write the RimZ home` | The RimZ home is read-only. The original cause and the sandbox remedy follow. |
 
 ## The delivered message
 
-A watch arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A check-in is delivered the same way, and when the watch fires, RimZ cancels a check-in still parked. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
+A watch arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A wake for an agent still starting is never a steer: it lands once the agent is idle, or at the end of the turn it is running. A check-in is delivered the same way, and when the watch fires, RimZ cancels a check-in still parked. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
 
 The body names the expression and any label, then `fired after <ELAPSED>` with the watch's name in brackets, then each key's reading on its own line:
 
