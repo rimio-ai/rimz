@@ -99,6 +99,9 @@ pub(super) fn run(secs: u64, json: bool, all: bool, globals: &GlobalFlags) -> Re
             &proc_snapshot,
             &children,
             &workspace.session_name,
+            backend
+                .server_socket_name(&workspace.session_name)
+                .as_deref(),
             rimz::proc::own_uid(),
         )
     {

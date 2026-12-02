@@ -22,6 +22,7 @@ mod presence;
 mod raw_pane;
 mod reap;
 mod session;
+mod session_index;
 mod sidebar;
 pub(in crate::mux) mod socket;
 mod tab_owner;
@@ -72,6 +73,10 @@ pub const MIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 44, 2);
 /// Zellij 0.45's non-focusing pane spawn preserves a background target
 /// without moving any attached client.
 const MIN_NO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 45, 0);
+
+/// Zellij 0.46 names session sockets and `session_info` cache folders by a
+/// 12-character random session ID rather than the display name.
+pub(super) const MIN_SESSION_ID_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
 /// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -577,6 +582,7 @@ impl ZellijBackend {
         if let Some(dir) = &self.socket_dir {
             spec = spec.env("ZELLIJ_SOCKET_DIR", dir.to_string_lossy());
         }
+        socket::normalize_socket_dir(&mut spec);
         spec
     }
 

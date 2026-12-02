@@ -1,6 +1,6 @@
 //! Hermetic process namespace for live Zellij integration tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use portable_pty::CommandBuilder;
@@ -112,6 +112,16 @@ impl ZellijNamespace {
 impl Default for ZellijNamespace {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Zellij's platform cache directory for a child with `xdg_cache_home` and
+/// `home`, matching `mux::zellij::session_index::zellij_cache_dir_for`.
+pub fn zellij_cache_dir(xdg_cache_home: &Path, home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Caches/org.Zellij-Contributors.Zellij")
+    } else {
+        xdg_cache_home.join("zellij")
     }
 }
 

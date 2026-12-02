@@ -33,10 +33,11 @@ enum RequiredDomainCheck {
     Mux(MuxName),
 }
 
-fn names_session(cmdline: &str, session_name: &str) -> bool {
+fn names_session(cmdline: &str, session_name: &str, server_socket_name: Option<&str>) -> bool {
+    let server_socket_name = server_socket_name.filter(|name| !name.is_empty());
     cmdline
         .split(|c: char| c.is_whitespace() || c == '/')
-        .any(|token| token == session_name)
+        .any(|token| token == session_name || server_socket_name == Some(token))
 }
 
 /// What a process sweep may kill beyond the room's respawnable sidebar and
@@ -57,10 +58,11 @@ pub(crate) enum SweepScope {
 fn classify_sweep_target(
     cmdline: &str,
     session_name: &str,
+    server_socket_name: Option<&str>,
     workspace_id: &str,
     scope: SweepScope,
 ) -> Option<RequiredDomainCheck> {
-    if !names_session(cmdline, session_name) {
+    if !names_session(cmdline, session_name, server_socket_name) {
         return None;
     }
     let mux_server = cmdline.contains("--server");
@@ -76,14 +78,21 @@ fn classify_sweep_target(
     })
 }
 
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy)]
+struct SweepTarget<'a> {
+    workspace_id: &'a str,
+    session_name: &'a str,
+    server_socket_name: Option<&'a str>,
+}
+
 /// Pick ordered `(pid, domain guard)` verdicts for this user's matching
 /// processes, minus this process and its ancestors.
 #[cfg(any(unix, test))]
 fn select_sweep_targets(
     procs: &[ProcInfo],
     my_uid: u32,
-    session_name: &str,
-    workspace_id: &str,
+    target: SweepTarget<'_>,
     protected: &HashSet<u32>,
     scope: SweepScope,
     hook_identity: impl Fn(u32) -> Option<(Vec<std::ffi::OsString>, String)>,
@@ -93,32 +102,38 @@ fn select_sweep_targets(
         .filter(|proc| proc.real_uid == my_uid)
         .filter(|proc| !protected.contains(&proc.pid))
         .filter_map(|proc| {
-            classify_sweep_target(&proc.cmdline, session_name, workspace_id, scope)
-                .or_else(|| {
-                    // Hooks can outlive their pane and publish caches. Only an
-                    // explicit teardown may reap them, not reload's liveness probe.
-                    if scope != SweepScope::Teardown
-                        || !["hooks feed", "hooks drain", "hooks apply"]
-                            .iter()
-                            .any(|command| proc.cmdline.contains(command))
-                    {
-                        return None;
-                    }
-                    let (argv, pin) = hook_identity(proc.pid)?;
-                    let [program, command, subcommand, ..] = argv.as_slice() else {
-                        return None;
-                    };
-                    (std::path::Path::new(program)
-                        .file_name()
-                        .is_some_and(|name| name == "rimz")
-                        && command == "hooks"
-                        && ["feed", "drain", "apply"]
-                            .iter()
-                            .any(|name| subcommand == name)
-                        && pin == workspace_id)
-                        .then_some(RequiredDomainCheck::World)
-                })
-                .map(|check| (proc.pid, check))
+            classify_sweep_target(
+                &proc.cmdline,
+                target.session_name,
+                target.server_socket_name,
+                target.workspace_id,
+                scope,
+            )
+            .or_else(|| {
+                // Hooks can outlive their pane and publish caches. Only an
+                // explicit teardown may reap them, not reload's liveness probe.
+                if scope != SweepScope::Teardown
+                    || !["hooks feed", "hooks drain", "hooks apply"]
+                        .iter()
+                        .any(|command| proc.cmdline.contains(command))
+                {
+                    return None;
+                }
+                let (argv, pin) = hook_identity(proc.pid)?;
+                let [program, command, subcommand, ..] = argv.as_slice() else {
+                    return None;
+                };
+                (std::path::Path::new(program)
+                    .file_name()
+                    .is_some_and(|name| name == "rimz")
+                    && command == "hooks"
+                    && ["feed", "drain", "apply"]
+                        .iter()
+                        .any(|name| subcommand == name)
+                    && pin == target.workspace_id)
+                    .then_some(RequiredDomainCheck::World)
+            })
+            .map(|check| (proc.pid, check))
         })
         .collect()
 }
@@ -149,6 +164,7 @@ pub(crate) fn protected_pids(procs: &[ProcInfo], self_pid: u32) -> HashSet<u32> 
 pub(crate) fn sweep_orphan_processes(
     workspace_id: &str,
     session_name: &str,
+    server_socket_name: Option<&str>,
     scope: SweepScope,
 ) -> KillOutcome {
     if let Ok(workspace) = crate::ids::WorkspaceId::parse(workspace_id)
@@ -162,8 +178,11 @@ pub(crate) fn sweep_orphan_processes(
     let targets = select_sweep_targets(
         &procs,
         current_uid(),
-        session_name,
-        workspace_id,
+        SweepTarget {
+            workspace_id,
+            session_name,
+            server_socket_name,
+        },
         &protected,
         scope,
         |pid| {
@@ -189,6 +208,7 @@ pub(crate) fn sweep_orphan_processes(
 pub(crate) fn sweep_orphan_processes(
     _workspace_id: &str,
     _session_name: &str,
+    _server_socket_name: Option<&str>,
     _scope: SweepScope,
 ) -> KillOutcome {
     KillOutcome::default()
@@ -337,7 +357,7 @@ pub(crate) fn is_sidebar_serve(cmdline: &str, workspace_id: &str, session_name: 
     while let Some(word) = words.next() {
         serve_command |= word == "sidebar" && words.peek() == Some(&"serve");
     }
-    serve_command && names_session(cmdline, session_name) && cmdline.contains(workspace_id)
+    serve_command && names_session(cmdline, session_name, None) && cmdline.contains(workspace_id)
 }
 
 /// The normalized pane a sidebar process paints, from its inherited mux env var
@@ -474,6 +494,14 @@ mod tests {
     const SESSION: &str = "rimz-home-user-workspace-project-rimz-rimz";
     const WS: &str = "ws_f89e49906df0621ad2765112";
 
+    fn session_target(server_socket_name: Option<&str>) -> SweepTarget<'_> {
+        SweepTarget {
+            workspace_id: WS,
+            session_name: SESSION,
+            server_socket_name,
+        }
+    }
+
     #[test]
     fn sweep_selects_only_scoped_orphans() {
         let me = 1000;
@@ -539,8 +567,7 @@ mod tests {
             select_sweep_targets(
                 &procs,
                 me,
-                SESSION,
-                WS,
+                session_target(None),
                 &protected,
                 SweepScope::Teardown,
                 |_| None
@@ -560,8 +587,7 @@ mod tests {
             select_sweep_targets(
                 &procs,
                 me,
-                SESSION,
-                WS,
+                session_target(None),
                 &protected,
                 SweepScope::LivenessProbe,
                 |_| None
@@ -600,8 +626,7 @@ mod tests {
         let got = select_sweep_targets(
             &procs,
             me,
-            SESSION,
-            WS,
+            session_target(None),
             &protected,
             SweepScope::Teardown,
             |_| None,
@@ -678,8 +703,7 @@ mod tests {
             select_sweep_targets(
                 &procs,
                 1000,
-                SESSION,
-                WS,
+                session_target(None),
                 &protected,
                 SweepScope::Teardown,
                 hook_identity
@@ -691,8 +715,7 @@ mod tests {
             select_sweep_targets(
                 &procs,
                 1000,
-                SESSION,
-                WS,
+                session_target(None),
                 &protected,
                 SweepScope::LivenessProbe,
                 hook_identity
@@ -720,8 +743,7 @@ mod tests {
             select_sweep_targets(
                 &procs,
                 1000,
-                SESSION,
-                WS,
+                session_target(None),
                 &HashSet::new(),
                 SweepScope::Teardown,
                 identity
@@ -735,8 +757,7 @@ mod tests {
             select_sweep_targets(
                 &procs,
                 1000,
-                SESSION,
-                WS,
+                session_target(None),
                 &HashSet::new(),
                 SweepScope::LivenessProbe,
                 identity
@@ -806,11 +827,11 @@ mod tests {
             let server = format!("zellij --server /run/zellij/contract_version_1/{name}");
             let sidebar = format!("rimz sidebar serve --workspace-id {WS} --session-name {name}");
             assert_eq!(
-                classify_sweep_target(&server, "repo-abcd", WS, SweepScope::Teardown),
+                classify_sweep_target(&server, "repo-abcd", None, WS, SweepScope::Teardown),
                 None
             );
             assert_eq!(
-                classify_sweep_target(&sidebar, "repo-abcd", WS, SweepScope::Teardown),
+                classify_sweep_target(&sidebar, "repo-abcd", None, WS, SweepScope::Teardown),
                 None
             );
             assert!(!is_sidebar_serve(&sidebar, WS, "repo-abcd"));
@@ -818,10 +839,35 @@ mod tests {
         for suffix in ["", " ", "/", "\t"] {
             let server = format!("zellij --server /run/zellij/repo-abcd{suffix}");
             assert_eq!(
-                classify_sweep_target(&server, "repo-abcd", WS, SweepScope::Teardown),
+                classify_sweep_target(&server, "repo-abcd", None, WS, SweepScope::Teardown),
                 Some(RequiredDomainCheck::Mux(MuxName::Zellij))
             );
         }
+    }
+
+    #[test]
+    fn teardown_sweep_recognizes_046_id_server_without_widening_liveness_probe() {
+        let server = "zellij --server /run/user/1000/zellij/contract_version_1/ee17a3f16811";
+        let other = "zellij --server /run/user/1000/zellij/contract_version_1/deadbeef1234";
+        let procs = vec![proc(10, 1, 1000, server), proc(11, 1, 1000, other)];
+        let target = session_target(Some("ee17a3f16811"));
+        let none = HashSet::new();
+        assert_eq!(
+            select_sweep_targets(&procs, 1000, target, &none, SweepScope::Teardown, |_| None),
+            vec![(10, RequiredDomainCheck::Mux(MuxName::Zellij))]
+        );
+        assert!(
+            select_sweep_targets(
+                &procs,
+                1000,
+                target,
+                &none,
+                SweepScope::LivenessProbe,
+                |_| None
+            )
+            .is_empty(),
+            "liveness probe must still spare the 0.46 server"
+        );
     }
 
     #[test]
@@ -833,7 +879,7 @@ mod tests {
         );
 
         assert_eq!(
-            classify_sweep_target(&host, session, WS, SweepScope::Teardown),
+            classify_sweep_target(&host, session, None, WS, SweepScope::Teardown),
             Some(RequiredDomainCheck::World),
             "teardown kills the host with the room's other daemons"
         );

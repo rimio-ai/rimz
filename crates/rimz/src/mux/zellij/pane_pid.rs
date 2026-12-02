@@ -15,15 +15,18 @@ pub struct ZellijPaneResolver<'a> {
 }
 
 impl<'a> ZellijPaneResolver<'a> {
-    /// `None` when the session's `zellij --server <session>` process is not in
-    /// `procs`.
+    /// `None` when the session's `zellij --server <socket>` process is not in
+    /// `procs`. Pure over its inputs: callers supply any non-display
+    /// `server_socket_name` (such as Zellij 0.46+'s session ID from
+    /// [`MuxBackend::server_socket_name`](crate::mux::MuxBackend::server_socket_name)).
     pub fn new(
         procs: &'a [crate::proc::ProcInfo],
         children: &HashMap<u32, Vec<u32>>,
         session_name: &str,
+        server_socket_name: Option<&str>,
         own_uid: Option<u32>,
     ) -> Option<Self> {
-        let server_pid = zellij_server_pid(procs, session_name, own_uid)?;
+        let server_pid = zellij_server_pid(procs, session_name, server_socket_name, own_uid)?;
         let forest = descendants(children, server_pid);
         let parent_of: HashMap<u32, u32> = procs.iter().map(|p| (p.pid, p.ppid)).collect();
         Some(Self {
@@ -102,33 +105,45 @@ fn unique_candidate_roots(candidates: &[(u32, u32)]) -> Vec<u32> {
 
 /// The pid of the session's Zellij server: the same-uid process whose cmdline
 /// is `zellij --server <socket>` with the socket's file name equal to the
-/// session name. The uid gate keeps a same-named session of another user from
-/// being walked.
+/// session name or its 0.46+ session ID. The uid gate keeps a same-named
+/// session of another user from being walked.
 pub(in crate::mux) fn zellij_server_pid(
     procs: &[crate::proc::ProcInfo],
     session_name: &str,
+    session_id: Option<&str>,
     own_uid: Option<u32>,
 ) -> Option<u32> {
     let own_uid = own_uid?;
     procs
         .iter()
-        .find(|p| p.real_uid == own_uid && cmdline_is_session_server(&p.cmdline, session_name))
+        .find(|p| {
+            p.real_uid == own_uid && cmdline_is_session_server(&p.cmdline, session_name, session_id)
+        })
         .map(|p| p.pid)
 }
 
-/// Whether a cmdline runs the Zellij server for `session_name` — exactly
-/// `<path>/zellij --server <socket>` with `basename(socket) == session_name`.
-fn cmdline_is_session_server(cmdline: &str, session_name: &str) -> bool {
+/// Whether a cmdline runs the Zellij server for `session_name` —
+/// `<path>/zellij --server <socket>` with `basename(socket)` equal to
+/// `session_name` or its 0.46+ `session_id`.
+fn cmdline_is_session_server(cmdline: &str, session_name: &str, session_id: Option<&str>) -> bool {
     let mut tokens = cmdline.split_whitespace();
-    let file_name = |token: Option<&str>, name: &str| {
-        token
-            .map(Path::new)
-            .and_then(Path::file_name)
-            .is_some_and(|file| file == name)
+    let is_zellij = tokens
+        .next()
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .is_some_and(|file| file == "zellij");
+    if !is_zellij || tokens.next() != Some("--server") {
+        return false;
+    }
+    let Some(socket_name) = tokens
+        .next()
+        .map(Path::new)
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+    else {
+        return false;
     };
-    file_name(tokens.next(), "zellij")
-        && tokens.next() == Some("--server")
-        && file_name(tokens.next(), session_name)
+    socket_name == session_name || session_id.is_some_and(|id| !id.is_empty() && socket_name == id)
 }
 
 /// Every descendant of `root` in the ppid→children map — the session server's
@@ -235,7 +250,7 @@ mod tests {
             (310, PathBuf::from("/repo/feature")),
         ]);
         let mut resolver =
-            ZellijPaneResolver::new(&procs, &children_of(&procs), SESSION, Some(1000))
+            ZellijPaneResolver::new(&procs, &children_of(&procs), SESSION, None, Some(1000))
                 .expect("server exists");
 
         assert_eq!(
@@ -266,12 +281,62 @@ mod tests {
         ];
 
         assert!(
-            ZellijPaneResolver::new(&procs, &children_of(&procs), SESSION, Some(1000)).is_none()
+            ZellijPaneResolver::new(&procs, &children_of(&procs), SESSION, None, Some(1000))
+                .is_none()
         );
         let no_uid_procs = vec![server(100, SESSION), proc_info(300, 100, "htop")];
         assert!(
-            ZellijPaneResolver::new(&no_uid_procs, &children_of(&no_uid_procs), SESSION, None,)
-                .is_none()
+            ZellijPaneResolver::new(
+                &no_uid_procs,
+                &children_of(&no_uid_procs),
+                SESSION,
+                None,
+                None,
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn resolver_recognizes_046_id_server_and_rejects_other_ids() {
+        let procs = vec![
+            server(100, "ee17a3f16811"),
+            proc_info(200, 100, "zsh"),
+            proc_info(300, 200, "codex"),
+        ];
+        let mut resolver = ZellijPaneResolver::new(
+            &procs,
+            &children_of(&procs),
+            SESSION,
+            Some("ee17a3f16811"),
+            Some(1000),
+        )
+        .expect("0.46 ID-named server matches");
+        assert_eq!(resolver.resolve("codex", None, &|_| None), Some(200));
+
+        assert!(
+            ZellijPaneResolver::new(
+                &procs,
+                &children_of(&procs),
+                SESSION,
+                Some("deadbeef1234"),
+                Some(1000),
+            )
+            .is_none(),
+            "another session's ID must not match"
+        );
+
+        let legacy = vec![server(100, SESSION), proc_info(200, 100, "codex")];
+        assert!(
+            ZellijPaneResolver::new(
+                &legacy,
+                &children_of(&legacy),
+                SESSION,
+                Some("ee17a3f16811"),
+                Some(1000),
+            )
+            .is_some(),
+            "pre-0.46 name-named server still matches"
         );
     }
 }

@@ -90,13 +90,18 @@ pub(super) fn session_listing(spec: &CommandSpec, timeout: Duration) -> Result<S
     }
 }
 
-/// Remove Zellij's serialized-session cache for `name` under `cache_root`, across
-/// every `contract_version_*` child so it survives a Zellij contract bump.
+/// Remove Zellij's serialized-session cache for `name` (and its 0.46+
+/// `session_id`, when distinct) under `zellij_cache_dir`, across every
+/// `contract_version_*` child so it survives a Zellij contract bump.
 /// Returns the paths removed; a missing cache removes nothing. Pure over its
-/// `cache_root` argument so it is testable against a tempdir.
-pub(super) fn purge_zellij_session_cache_in(cache_root: &Path, name: &str) -> Vec<PathBuf> {
+/// `zellij_cache_dir` argument so it is testable against a tempdir.
+pub(super) fn purge_zellij_session_cache_in(
+    zellij_cache_dir: &Path,
+    name: &str,
+    session_id: Option<&str>,
+) -> Vec<PathBuf> {
     let mut removed = Vec::new();
-    for entry in zellij_session_cache_paths_in(cache_root, name) {
+    for entry in zellij_session_cache_paths_in(zellij_cache_dir, name, session_id) {
         if remove_path(&entry) {
             removed.push(entry);
         }
@@ -104,13 +109,19 @@ pub(super) fn purge_zellij_session_cache_in(cache_root: &Path, name: &str) -> Ve
     removed
 }
 
-/// Zellij's serialized-session cache paths for `name`, across every
+/// Zellij's serialized-session cache paths for `name` (and its 0.46+
+/// `session_id`, when distinct) under `zellij_cache_dir`, across every
 /// `contract_version_*` child.
-pub(super) fn zellij_session_cache_paths_in(cache_root: &Path, name: &str) -> Vec<PathBuf> {
+pub(super) fn zellij_session_cache_paths_in(
+    zellij_cache_dir: &Path,
+    name: &str,
+    session_id: Option<&str>,
+) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    let Ok(versions) = fs::read_dir(cache_root.join("zellij")) else {
+    let Ok(versions) = fs::read_dir(zellij_cache_dir) else {
         return paths;
     };
+    let id = session_id.filter(|id| !id.is_empty() && *id != name);
     for version in versions.flatten() {
         if !version
             .file_name()
@@ -119,9 +130,12 @@ pub(super) fn zellij_session_cache_paths_in(cache_root: &Path, name: &str) -> Ve
         {
             continue;
         }
-        let entry = version.path().join("session_info").join(name);
-        if entry.exists() {
-            paths.push(entry);
+        let session_info = version.path().join("session_info");
+        for key in std::iter::once(name).chain(id) {
+            let entry = session_info.join(key);
+            if entry.exists() {
+                paths.push(entry);
+            }
         }
     }
     paths
@@ -533,7 +547,7 @@ mod tests {
         }
         fs::create_dir_all(root.join("zellij").join("permissions")).expect("mkdir");
 
-        let mut removed = purge_zellij_session_cache_in(root, SESSION);
+        let mut removed = purge_zellij_session_cache_in(&root.join("zellij"), SESSION, None);
         removed.sort();
         assert_eq!(
             removed.len(),
@@ -548,8 +562,46 @@ mod tests {
         );
 
         // A second run finds nothing to remove and does not error.
-        assert!(purge_zellij_session_cache_in(root, SESSION).is_empty());
+        assert!(purge_zellij_session_cache_in(&root.join("zellij"), SESSION, None).is_empty());
         // An absent cache root is a no-op.
-        assert!(purge_zellij_session_cache_in(&root.join("missing"), SESSION).is_empty());
+        assert!(purge_zellij_session_cache_in(&root.join("missing"), SESSION, None).is_empty());
+    }
+
+    #[test]
+    fn cache_purge_and_paths_cover_046_session_id_and_legacy_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let zellij_cache = dir.path().join("org.Zellij-Contributors.Zellij");
+        let v1 = zellij_cache.join("contract_version_1/session_info");
+        let v2 = zellij_cache.join("contract_version_2/session_info");
+        fs::create_dir_all(&v1).expect("mkdir v1");
+        fs::create_dir_all(&v2).expect("mkdir v2");
+
+        let id_entry = v1.join("ee17a3f16811");
+        let legacy_entry = v2.join(SESSION);
+        let unrelated = v1.join("aabbccddeeff");
+        fs::create_dir_all(&id_entry).expect("mkdir id entry");
+        fs::write(id_entry.join("session-layout.kdl"), b"layout").expect("write id layout");
+        fs::write(&legacy_entry, b"serialized").expect("write legacy");
+        fs::write(&unrelated, b"other").expect("write other");
+
+        let mut paths = zellij_session_cache_paths_in(&zellij_cache, SESSION, Some("ee17a3f16811"));
+        paths.sort();
+        let mut expected = vec![id_entry.clone(), legacy_entry.clone()];
+        expected.sort();
+        assert_eq!(paths, expected);
+
+        // When session_id equals the session name (legacy NULL-id row), never duplicate.
+        assert_eq!(
+            zellij_session_cache_paths_in(&zellij_cache, SESSION, Some(SESSION)),
+            vec![legacy_entry.clone()]
+        );
+
+        let mut removed =
+            purge_zellij_session_cache_in(&zellij_cache, SESSION, Some("ee17a3f16811"));
+        removed.sort();
+        assert_eq!(removed, expected);
+        assert!(!id_entry.exists());
+        assert!(!legacy_entry.exists());
+        assert!(unrelated.exists(), "unrelated session cache must survive");
     }
 }

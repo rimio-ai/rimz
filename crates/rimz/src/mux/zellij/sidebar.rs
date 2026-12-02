@@ -12,7 +12,7 @@ use super::raw_pane::{
     nested_work_pane_ids, parse_new_pane_id, repairable_nested_work_pane_ids, sidebar_dock_verdict,
     tab_view_cols, wrong_tab_mounted_sidebar_pane,
 };
-use super::socket::{socket_headroom_with_xdg_override, stderr_reports_socket_overflow};
+use super::socket::stderr_reports_socket_overflow;
 use super::{
     MOUNT_POLL_STEP, MOUNT_POLL_TIMEOUT, RECONCILE_LIST_TIMEOUT, SIDEBAR_LAYOUT_TIMEOUT,
     TOPOLOGY_CACHE_POLL_STEP, ZellijBackend,
@@ -108,6 +108,7 @@ impl ZellijBackend {
         if let Some(term) = birth_term(std::env::var("TERM").ok().as_deref()) {
             spec = spec.env("TERM", term);
         }
+        super::socket::normalize_socket_dir(&mut spec);
         spec
     }
 
@@ -163,10 +164,7 @@ impl ZellijBackend {
                 return Ok(false);
             }
             if stderr_reports_socket_overflow(&stderr) {
-                let headroom = socket_headroom_with_xdg_override(
-                    &opts.session_name,
-                    self.runtime_dir.as_deref(),
-                );
+                let headroom = self.socket_headroom_for_spec(&spec, &opts.session_name);
                 if headroom.len < headroom.limit {
                     return Err(MuxErr::SocketPathReportedTooLong { stderr });
                 }

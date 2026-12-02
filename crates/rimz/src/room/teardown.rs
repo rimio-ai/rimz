@@ -118,6 +118,10 @@ pub fn teardown_room(
         &crate::disk::paths::rimz_home(),
     );
     let roster = crate::store::live_roster::read(&paths.live_roster);
+    // Snapshot any non-display server-socket name (such as Zellij 0.46+'s
+    // random session ID) before `kill_session` drops its index row, so a
+    // lingering server process still matches during the orphan sweep below.
+    let server_socket_name = backend.server_socket_name(session_name);
     // Delete the session first, so the only server matching this exact name in
     // the sweep below is the corpse — never a freshly-born replacement.
     let kill_error = backend
@@ -130,6 +134,7 @@ pub fn teardown_room(
     let processes_swept = crate::mux::recovery::sweep_orphan_processes(
         workspace_id.as_str(),
         session_name,
+        server_socket_name.as_deref(),
         crate::mux::recovery::SweepScope::Teardown,
     )
     .signalled;
