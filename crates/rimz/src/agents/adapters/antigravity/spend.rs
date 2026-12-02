@@ -50,7 +50,8 @@ pub(super) fn sources(provider_home: &Path) -> Vec<SpendingSource> {
 /// token counters, folded from the bytes written since the last refresh. The patch sets
 /// cost and `spend_fold` while leaving model, current-window tokens, and settle to the
 /// statusline; `AgentContextRecord::apply_local_refresh` derives `session_usage` from the
-/// stored fold. A transcript with no new bytes costs one stat.
+/// stored fold. A transcript with no new bytes costs one stat, while `ctx` names this path
+/// as the prior one.
 pub(super) fn refresh(
     path: &Path,
     ctx: &LocalContextRefreshCtx<'_>,
@@ -77,11 +78,11 @@ pub(super) fn refresh(
     }
     fold.absorb(&parsed.entries);
     fold.cursor = parsed.cursor;
-    // A transcript cut shorter folds again from byte zero, and its total can come out
-    // below the figure shown. That money was spent, so the fresh fold carries the prior
-    // totals as its floor, and rows written after the cut add to them.
-    if let Some(prior) = prior_fold.filter(|prior| fold.total_usd < prior.total_usd) {
-        fold.total_usd = prior.total_usd;
+    // A transcript cut shorter folds again from byte zero, and its totals can come out
+    // below the figures shown. Those tokens were spent, so the fresh fold carries the
+    // prior totals as its floor, and rows written after the cut add to them.
+    if let Some(prior) = prior_fold.filter(|_| !resumed) {
+        fold.total_usd = fold.total_usd.max(prior.total_usd);
         fold.input = fold.input.max(prior.input);
         fold.output = fold.output.max(prior.output);
         fold.cache_write = fold.cache_write.max(prior.cache_write);

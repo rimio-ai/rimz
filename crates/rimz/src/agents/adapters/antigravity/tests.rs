@@ -3502,6 +3502,41 @@ mod spend_rows {
     }
 
     #[test]
+    fn a_shrunk_unpriced_transcript_keeps_its_token_counters() {
+        use crate::agents::RefreshTrigger;
+        let counters = |refresh: &crate::agents::LocalContextRefresh| {
+            let crate::agents::FieldPatch::Set(fold) = &refresh.spend_fold else {
+                panic!("the fold is stored: {:?}", refresh.spend_fold);
+            };
+            (fold.input, fold.cache_read, fold.output)
+        };
+        let mut live = LiveCost::new();
+        // No price for this model, so the fold counts tokens at $0.
+        let rows = [
+            token_row(1, "unpriced-model", 100, 0, 10),
+            token_row(3, "unpriced-model", 50, 100, 5),
+        ];
+        live.write(&rows);
+        let refresh = live.refresh(RefreshTrigger::Tick).expect("counted");
+        assert_eq!(cost_of(&refresh), None);
+        assert_eq!(counters(&refresh), (150, 100, 15));
+
+        live.write(&rows[..1]);
+        let refresh = live
+            .refresh(RefreshTrigger::Watch)
+            .expect("a new stat lands");
+        assert_eq!(
+            counters(&refresh),
+            (150, 100, 15),
+            "the counted tokens stand"
+        );
+
+        live.write(&[rows[0].clone(), token_row(5, "unpriced-model", 10, 0, 1)]);
+        let refresh = live.refresh(RefreshTrigger::Watch).expect("grown");
+        assert_eq!(counters(&refresh), (160, 100, 16));
+    }
+
+    #[test]
     fn spend_sources_are_the_full_transcripts_under_the_login_home() {
         let dir = tempfile::tempdir().unwrap();
         let provider_home = dir.path().join(".gemini/antigravity-cli");
