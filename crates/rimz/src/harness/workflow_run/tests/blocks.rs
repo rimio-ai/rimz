@@ -638,50 +638,37 @@ fn a_launch_waits_while_a_stop_of_launches_is_owed_and_the_advance_returns() {
     assert_eq!(h.fake.live().len(), 2);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_called_script_the_run_cannot_read_fails_its_call_invalid() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses mode 000, so the fixture cannot deny the read.
-    }
     let h = Harness::new();
     // Apart from the run's own directory, which the run copies whole.
     let dir = h.workflow("called", "return 1");
+    let linked = dir.join("linked");
     let flow = h.workflow(
         "flow",
         &format!(
-            "const out = []\n\
-             for (const value of ['{}', '{}']) {{ try {{ await workflow({{ source: 'path', value }}) }} catch (e) {{ out.push([e.cause, e.reason]) }} }}\n\
-             return out",
-            dir.join("linked").display(),
-            dir.join("closed").display()
+            "try {{ await workflow({{ source: 'path', value: '{}' }}); return null }} \
+             catch (e) {{ return [e.cause, e.reason] }}",
+            linked.display()
         ),
     );
-    let mode = |path: &std::path::Path, mode: u32| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    std::fs::create_dir_all(dir.join("linked")).unwrap();
-    std::fs::write(dir.join("linked/secret.js"), module("return 1")).unwrap();
-    std::os::unix::fs::symlink("secret.js", dir.join("linked/workflow.js")).unwrap();
-    mode(&dir.join("linked/secret.js"), 0o000);
-    std::fs::create_dir_all(dir.join("closed")).unwrap();
-    std::fs::write(dir.join("closed/workflow.js"), module("return 1")).unwrap();
-    mode(&dir.join("closed"), 0o000);
+    // A dangling symlink inside a workflow directory fails `copy_tree`'s `canonicalize` with
+    // `NotFound` even as root, reaching the `NotFound | PermissionDenied` refusal arm.
+    std::fs::create_dir_all(&linked).unwrap();
+    let broken = linked.join("workflow.js");
+    std::os::unix::fs::symlink("missing.js", &broken).unwrap();
     let ran = caught(|| start(&h.state, &h.room, h.input(Origin::Path(flow))));
-    mode(&dir.join("linked/secret.js"), 0o600);
-    mode(&dir.join("closed"), 0o700);
     assert!(ran.is_some());
     let done = h.done();
-    let calls = done.as_array().unwrap();
-    assert_eq!(calls.len(), 2, "{done}");
-    for call in calls {
-        assert_eq!(call[0], json!("invalid"), "{done}");
-        assert!(
-            call[1].as_str().unwrap().contains("Permission denied"),
-            "{done}"
-        );
-    }
+    let call = done.as_array().unwrap();
+    assert_eq!(call.len(), 2, "{done}");
+    assert_eq!(call[0], json!("invalid"), "{done}");
+    let reason = call[1].as_str().unwrap();
+    assert!(
+        reason.starts_with(&format!("reading {}: ", broken.display())),
+        "{done}"
+    );
 }
 
 #[test]

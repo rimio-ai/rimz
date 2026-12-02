@@ -8382,16 +8382,15 @@ fn stray_file_or_unreadable_workflow_tree_never_blocks_shared_launches() {
         .expect("stray workflows/foo/agents file must not block shared launch");
 
     #[cfg(unix)]
-    if !nix::unistd::getuid().is_root() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let blocked = home.path().join("workflows/bar/agents");
-        std::fs::create_dir_all(&blocked).unwrap();
-        std::fs::write(home.path().join("workflows/bar/workflow.js"), "").unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    {
+        let bar = home.path().join("workflows/bar");
+        std::fs::create_dir_all(&bar).unwrap();
+        std::fs::write(bar.join("workflow.js"), "").unwrap();
+        // A symlink loop makes `metadata(&tree_dir)` fail with ELOOP even as root.
+        let blocked = bar.join("agents");
+        std::os::unix::fs::symlink("agents", &blocked).unwrap();
         let machine =
             MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
-        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let err = machine
             .notices
@@ -8413,32 +8412,33 @@ fn stray_file_or_unreadable_workflow_tree_never_blocks_shared_launches() {
         let launch = effective_launch(&machine, project.path());
         resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
             .expect("unreadable workflow agents/ dir must not block shared launch");
-
-        let workflows_dir = home.path().join("workflows");
-        std::fs::set_permissions(&workflows_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let machine =
-            MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
-        std::fs::set_permissions(&workflows_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        let err = machine
-            .notices
-            .definition_errors
-            .iter()
-            .find(|error| error.path == workflows_dir)
-            .unwrap_or_else(|| {
-                panic!(
-                    "expected read error for {}; errors: {:?}",
-                    workflows_dir.display(),
-                    machine.notices.definition_errors
-                )
-            });
-        assert_ne!(
-            err.cause,
-            crate::config::definitions::DefinitionCause::PackProblem,
-            "home workflows/ dir error must not be tagged PackProblem"
-        );
-        let launch = effective_launch(&machine, project.path());
-        resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
-            .expect("unreadable home workflows/ dir must not block shared launch");
     }
+
+    // A regular file at `workflows/` makes `read_dir` fail with ENOTDIR even as root.
+    let workflows_dir = home.path().join("workflows");
+    std::fs::remove_dir_all(&workflows_dir).unwrap();
+    std::fs::write(&workflows_dir, "not a directory").unwrap();
+    let machine =
+        MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path()).unwrap();
+
+    let err = machine
+        .notices
+        .definition_errors
+        .iter()
+        .find(|error| error.path == workflows_dir)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected read error for {}; errors: {:?}",
+                workflows_dir.display(),
+                machine.notices.definition_errors
+            )
+        });
+    assert_ne!(
+        err.cause,
+        crate::config::definitions::DefinitionCause::PackProblem,
+        "home workflows/ dir error must not be tagged PackProblem"
+    );
+    let launch = effective_launch(&machine, project.path());
+    resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
+        .expect("unreadable home workflows/ dir must not block shared launch");
 }

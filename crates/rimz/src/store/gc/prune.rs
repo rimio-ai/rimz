@@ -513,13 +513,19 @@ mod tests {
             let bad = workspaces.join("bad-abcd");
             let bad_runtime = runtime.join("bad-abcd");
             let locked_root = if locked_state { &bad } else { &bad_runtime };
-            let locked = locked_root.join("tmp/pkg");
-            fs::create_dir_all(&locked).unwrap();
-            fs::write(locked.join("file"), b"cached").unwrap();
+            let locked = bad.join("tmp/pkg");
             let events_log = crate::StatePaths::history_paths(&bad).events_log;
             fs::create_dir_all(events_log.parent().unwrap()).unwrap();
             fs::write(&events_log, b"").unwrap();
-            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            if locked_state {
+                // State entries require `is_dir()`, so only mode 555 fails (root bypasses it).
+                fs::create_dir_all(&locked).unwrap();
+                fs::write(locked.join("file"), b"cached").unwrap();
+                fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            } else {
+                fs::remove_dir_all(&bad_runtime).unwrap();
+                fs::write(&bad_runtime, b"not a directory").unwrap();
+            }
 
             let result = prune_dead_workspaces_under(
                 &workspaces,
@@ -527,9 +533,10 @@ mod tests {
                 &temp.path().join("empty"),
                 false,
             );
-            // Root bypasses the mode bits; restore any survivor before assertions or tempdir drop.
-            let survived = locked.exists();
-            if survived {
+            let survived = !locked_state || locked.exists();
+            if !locked_state {
+                assert!(bad_runtime.is_file());
+            } else if survived {
                 fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
             }
             let report = result.expect("one failed removal must not abort the prune");
