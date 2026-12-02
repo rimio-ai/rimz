@@ -3608,6 +3608,68 @@ fn drain_lag_rows_count_only_while_investigative() {
 }
 
 #[test]
+fn sidebar_key_and_upload_failures_render_in_default_diagnostics() {
+    use crate::cli::doctor::model::DiagIncident;
+
+    let mut report = report_fixture();
+    report.diagnostics = Some(Diagnostics::Ready {
+        path: "/tmp/diagnostics".into(),
+        incidents: vec![
+            DiagIncident {
+                kind: "sidebar_key_failed".into(),
+                source_severity: rimz::diag::record::DiagSeverity::Warn,
+                state: DoctorState::Investigate,
+                impact: DoctorImpact::Warn,
+                first_at_ms: 100,
+                last_at_ms: 100,
+                record_count: 1,
+                distinct_observer_count: 0,
+                observer_ids: Vec::new(),
+                sink_suppressed: 0,
+                dropped_messages: 0,
+                drain_lag: None,
+                summary: "sidebar key failed: reopen @coder: parent ended".into(),
+                build: None,
+                stale_build: false,
+                evidence_refs: Vec::new(),
+            },
+            DiagIncident {
+                kind: "upload_failed".into(),
+                source_severity: rimz::diag::record::DiagSeverity::Warn,
+                state: DoctorState::Investigate,
+                impact: DoctorImpact::Warn,
+                first_at_ms: 200,
+                last_at_ms: 200,
+                record_count: 1,
+                distinct_observer_count: 0,
+                observer_ids: Vec::new(),
+                sink_suppressed: 0,
+                dropped_messages: 0,
+                drain_lag: None,
+                summary: "upload failed: 5 B is over the 4 B upload limit (paste_max)".into(),
+                build: None,
+                stale_build: false,
+                evidence_refs: Vec::new(),
+            },
+        ],
+    });
+    let out = strip(|w| {
+        let mut tally = Tally::default();
+        render_diagnostics(w, &report, &mut tally)?;
+        render_tally(w, &tally)
+    });
+    for part in [
+        "sidebar_key_failed",
+        "sidebar key failed: reopen @coder: parent ended",
+        "upload_failed",
+        "upload failed: 5 B is over the 4 B upload limit (paste_max)",
+        "2 warnings in DIAGNOSTICS",
+    ] {
+        assert!(out.contains(part), "missing {part}: {out}");
+    }
+}
+
+#[test]
 fn last_incident_section_renders_cause_agents_and_forensics() {
     let mut report = report_fixture();
     report.last_incident = Some(LastIncident {

@@ -40,7 +40,7 @@ pub(super) struct RoomArgs {
 }
 
 pub(super) fn ingest(args: RoomArgs) -> Result<()> {
-    let (store, workspace_id) = room_store(args)?;
+    let (store, workspace_id, _) = room_store(args)?;
     let runtime = store.runtime_paths();
     let client = link_client_id();
     runtime
@@ -413,24 +413,27 @@ fn remove_stats_if_owned(path: &Path, client: &str) {
 
 /// The room a host-side helper serves, resolved from `--session` or `--dir`;
 /// refuses when the room has no store.
-pub(super) fn room_store(args: RoomArgs) -> Result<(rimz::Store, WorkspaceId)> {
-    let (project_root, workspace_id) = match (args.session, args.dir) {
+pub(super) fn room_store(args: RoomArgs) -> Result<(rimz::Store, WorkspaceId, String)> {
+    let (project_root, workspace_id, fallback_session) = match (args.session, args.dir) {
         (Some(session), None) => {
             let room = workspace_record_for_session(&session)?
                 .with_context(|| format!("no RimZ workspace record for session `{session}`"))?;
-            (room.project_root, room.workspace_id)
+            (room.project_root, room.workspace_id, room.session_name)
         }
         (None, Some(dir)) => {
             let room = rimz::WorkspaceResolver::resolve(&dir, None)
                 .with_context(|| format!("resolving remote room dir {}", dir.display()))?;
-            (room.project_root, room.workspace_id)
+            (room.project_root, room.workspace_id, room.session_name)
         }
         _ => bail!("give exactly one of --session or --dir"),
     };
     let state = rimz::StatePaths::for_project_root(&project_root)?;
     let store = crate::cli::open_existing_store_at(state)?
         .with_context(|| crate::cli::no_room(format_args!("at {}", project_root.display())))?;
-    Ok((store, workspace_id))
+    let session_name = rimz::workspace::record::read(&store.paths().workspace_record)
+        .map(|record| record.session_name)
+        .unwrap_or(fallback_session);
+    Ok((store, workspace_id, session_name))
 }
 
 fn link_client_id() -> String {

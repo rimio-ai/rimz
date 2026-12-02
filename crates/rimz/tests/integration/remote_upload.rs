@@ -167,6 +167,27 @@ fn upload_receiver_refuses_a_transfer_over_the_limit_before_reading_a_byte() {
         Some("5 B is over the 4 B upload limit (paste_max)")
     );
     assert!(upload_units(&state).is_empty(), "nothing was written");
+    let diag = rimz::diag::DiagSink::under(
+        state.root.clone(),
+        env.workspace_id.clone(),
+        "test-session",
+        None,
+    )
+    .log_path()
+    .expect("diag log path");
+    let records = std::fs::read_to_string(&diag).expect("upload failure writes diag log");
+    let events: Vec<rimz::diag::record::DiagEnvelope> = records
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("diag record json"))
+        .collect();
+    assert!(
+        events.iter().any(|record| matches!(
+            &record.event,
+            rimz::diag::record::DiagEvent::UploadFailed { reason }
+                if reason == "5 B is over the 4 B upload limit (paste_max)"
+        )),
+        "expected upload_failed record: {events:?}"
+    );
 }
 
 #[test]
@@ -184,6 +205,18 @@ fn upload_receiver_drops_a_short_transfer_without_a_trace() {
         upload_units(&state)
     );
     assert!(lane(&env).is_none(), "a cut transfer leaves no row");
+    let diag = rimz::diag::DiagSink::under(
+        state.root.clone(),
+        env.workspace_id.clone(),
+        "test-session",
+        None,
+    )
+    .log_path()
+    .expect("diag log path");
+    assert!(
+        !diag.exists(),
+        "a cut transfer appends no upload_failed diagnostic record"
+    );
 }
 
 #[test]

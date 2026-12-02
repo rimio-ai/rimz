@@ -3911,6 +3911,52 @@ fn doctor_clear_dismisses_recent_hook_lag() {
     );
 }
 
+#[test]
+fn doctor_lists_sidebar_key_and_upload_failures_by_default() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let now = rimz::utils::time::unix_now_ms();
+    write_diag_event(
+        &env,
+        now - 20_000,
+        None,
+        DiagEvent::SidebarKeyFailed {
+            action: rimz::diag::record::SidebarKeyAction::Reopen,
+            target: Some("@coder".into()),
+            error: "cannot reopen @coder: parent ended".into(),
+        },
+    );
+    write_diag_event(
+        &env,
+        now - 10_000,
+        None,
+        DiagEvent::UploadFailed {
+            reason: "5 B is over the 4 B upload limit (paste_max)".into(),
+        },
+    );
+    let output = env.rimz().arg("doctor").output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in [
+        "sidebar_key_failed",
+        "sidebar key failed: reopen @coder: cannot reopen @coder: parent ended",
+        "upload_failed",
+        "upload failed: 5 B is over the 4 B upload limit (paste_max)",
+    ] {
+        assert!(text.contains(part), "missing {part}:\n{text}");
+    }
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let incidents = report["diagnostics"]["incidents"].as_array().unwrap();
+    assert_eq!(incidents.len(), 2, "{incidents:?}");
+    for kind in ["sidebar_key_failed", "upload_failed"] {
+        let row = incidents
+            .iter()
+            .find(|item| item["kind"] == kind)
+            .unwrap_or_else(|| panic!("missing {kind}: {incidents:?}"));
+        assert_eq!(row["state"], "investigate");
+        assert_eq!(row["impact"], "warn");
+    }
+}
+
 fn write_machine_config(env: &Env, text: &str) -> PathBuf {
     let dir = env.rimz_home();
     std::fs::create_dir_all(&dir).expect("mkdir config");

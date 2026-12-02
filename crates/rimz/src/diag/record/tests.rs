@@ -1675,3 +1675,76 @@ fn lost_terminal_input_is_its_own_host_unavailable_cause_on_the_wire() {
         .identity_key()
     );
 }
+
+#[test]
+fn sidebar_key_failures_round_trip_with_action_target_and_chip_summary() {
+    for (action_wire, action, target, expected_summary) in [
+        (
+            "reopen",
+            SidebarKeyAction::Reopen,
+            Some("@coder"),
+            "sidebar key failed: reopen @coder: parent ended",
+        ),
+        (
+            "new_agent",
+            SidebarKeyAction::NewAgent,
+            None,
+            "sidebar key failed: new agent: no client attached",
+        ),
+        (
+            "focus",
+            SidebarKeyAction::Focus,
+            Some("zsh"),
+            "sidebar key failed: focus zsh: target disappeared",
+        ),
+    ] {
+        let error = expected_summary.rsplit_once(": ").unwrap().1;
+        let mut wire = serde_json::json!({
+            "kind": "sidebar_key_failed",
+            "action": action_wire,
+            "error": error,
+        });
+        if let Some(target) = target {
+            wire["target"] = target.into();
+        }
+        let decoded = serde_json::from_value::<DiagEvent>(wire.clone()).expect("decode key fail");
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+        assert_eq!(decoded.severity(), DiagSeverity::Warn);
+        assert_eq!(decoded.kind_name(), "sidebar_key_failed");
+        assert_eq!(decoded.family(), "sidebar_key_failed");
+        assert_eq!(decoded.summary(), expected_summary);
+        assert!(matches!(
+            &decoded,
+            DiagEvent::SidebarKeyFailed { action: got, .. } if *got == action
+        ));
+        let mut other_error = wire.clone();
+        other_error["error"] = "different error".into();
+        let other = serde_json::from_value::<DiagEvent>(other_error).unwrap();
+        assert_ne!(decoded.identity_key(), other.identity_key());
+        let mut other_target = wire;
+        other_target["target"] = "@other".into();
+        let other = serde_json::from_value::<DiagEvent>(other_target).unwrap();
+        assert_ne!(decoded.identity_key(), other.identity_key());
+    }
+}
+
+#[test]
+fn upload_failures_round_trip_as_warnings_with_upload_failed_summary() {
+    let wire = serde_json::json!({
+        "kind": "upload_failed",
+        "reason": "5 B is over the 4 B upload limit (paste_max)",
+    });
+    let decoded = serde_json::from_value::<DiagEvent>(wire.clone()).expect("decode upload fail");
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+    assert_eq!(decoded.severity(), DiagSeverity::Warn);
+    assert_eq!(decoded.kind_name(), "upload_failed");
+    assert_eq!(decoded.family(), "upload_failed");
+    assert_eq!(
+        decoded.summary(),
+        "upload failed: 5 B is over the 4 B upload limit (paste_max)"
+    );
+    let other = DiagEvent::UploadFailed {
+        reason: "disk full".into(),
+    };
+    assert_ne!(decoded.identity_key(), other.identity_key());
+}
