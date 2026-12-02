@@ -1,6 +1,6 @@
 # Bundled Agent Logos
 
-This directory vendors one SVG identity mark for each of RimZ's seventeen built-in agent kinds. The marks are trademarks of their respective owners. The lobe-icons MIT notice is reproduced verbatim in [LICENSE](./LICENSE); the official-site assets listed below have separate upstream provenance.
+This directory vendors one SVG identity mark for each of RimZ's eighteen built-in agent kinds. The marks are trademarks of their respective owners. The lobe-icons and `@deepseek-harness-tui/dsh-tui` MIT notices are reproduced verbatim in [LICENSE](./LICENSE); the official-site assets listed below have separate upstream provenance.
 
 Every SVG has a square view box, a transparent background, no root width or height, and a small margin around the mark. The sidebar sizes and centres each mark by the part that paints, so the margin's size and centring do not change how a mark draws. Monochrome geometry uses `currentColor`; branded colours and gradients are retained. Kimi and Qoder retain their tintable geometry alongside their coloured accents. Shared processing removes root layout styles and normalizes the view box without changing path coordinates.
 
@@ -23,7 +23,7 @@ Every SVG has a square view box, a transparent background, no root width or heig
 | omp | [OMP homepage](https://omp.sh/) | 2026-11-13 | Extracted the inline navigation pi symbol without its wordmark; converted OKLCH stops to sRGB hex and made the gradient's bounding-box coordinates explicit percentages; square crop. | OMP's own homepage, linked to Oh My Pi. |
 | muse | [muse-color.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/muse-color.svg) | 2026-11-13 | Centered square crop; blue gradient retained. | [Meta Muse's own SVG](https://muse.ai/images/hatch/muse-logo.svg) and [Meta Muse Code](https://dev.meta.ai/docs/muse-code). |
 | minimax | [minimax-color.svg](https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/minimax-color.svg) | 2026-11-13 | Centered square crop; pink/orange gradient retained. | [MiniMax's homepage](https://www.minimax.io/) and [MiniMax Code](https://github.com/MiniMax-AI/minimax-code). |
-| deepseek | `@deepseek-harness-tui/dsh-tui` 0.20.2 (`assets/plugin-icon.svg`, MIT) | 2026-12-02 | Removed the light-blue rounded-square tile so the pixel whale sits on a transparent ground; square 192×192 view box and palette retained. | Installed `@deepseek-harness-tui/dsh-tui` package icon. |
+| deepseek | `@deepseek-harness-tui/dsh-tui` 0.20.2 (`assets/plugin-icon.svg`, [MIT](./LICENSE)) | 2026-12-02 | Removed the light-blue rounded-square tile so the pixel whale sits on a transparent ground; square 192×192 view box and palette retained. | Installed `@deepseek-harness-tui/dsh-tui` package icon. |
 
 Two source substitutions avoid ambiguous identities. Lobe-icons' `copilot-color.svg` is explicitly [Microsoft Copilot](https://github.com/lobehub/lobe-icons/blob/master/src/Copilot/index.mdx), so GitHub Copilot uses GitHub's own symbol instead. Lobe-icons' `hermesagent.svg` is a portrait that could not be corroborated on Nous Research's current homepage or repository; Hermes therefore uses the homepage's wing, rather than claiming the portrait belongs to a different product.
 

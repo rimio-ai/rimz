@@ -1,8 +1,8 @@
 # The adapter layer
 
-Seventeen built-in coding agents report to RimZ through one seam. Code outside `crates/rimz/src/agents/` resolves an [`AgentDefinition`](../../../crates/rimz/src/agents/definition.rs) and calls its methods, and it never names a provider module or a concrete adapter type. This page owns that seam: what an adapter is, the contracts it implements, the path a native hook event takes from the agent's process to the durable store, where context readings come from, and how each adapter declares what it supports.
+Eighteen built-in coding agents report to RimZ through one seam. Code outside `crates/rimz/src/agents/` resolves an [`AgentDefinition`](../../../crates/rimz/src/agents/definition.rs) and calls its methods, and it never names a provider module or a concrete adapter type. This page owns that seam: what an adapter is, the contracts it implements, the path a native hook event takes from the agent's process to the durable store, where context readings come from, and how each adapter declares what it supports.
 
-Read [model.md](./model.md) first. It defines the [`AgentLifecycleObservation`](../../../crates/rimz/src/agents/observation.rs) an adapter produces and the rollup that consumes it, and this page covers the producing side. What each native event means for one agent is on that agent's page ([adapter_claude.md](./adapter_claude.md), [adapter_codex.md](./adapter_codex.md), and fifteen siblings). Accounts and spend are in [providers.md](./providers.md), and the third-party process-plugin wire is in [plugin.md](./plugin.md).
+Read [model.md](./model.md) first. It defines the [`AgentLifecycleObservation`](../../../crates/rimz/src/agents/observation.rs) an adapter produces and the rollup that consumes it, and this page covers the producing side. What each native event means for one agent is on that agent's page ([adapter_claude.md](./adapter_claude.md), [adapter_codex.md](./adapter_codex.md), and sixteen siblings). Accounts and spend are in [providers.md](./providers.md), and the third-party process-plugin wire is in [plugin.md](./plugin.md).
 
 ## The one rule
 
@@ -33,7 +33,7 @@ A new adapter that needs one of those behaviours has to be added at that site. A
 
 ## The registry
 
-[`registry::BUILTINS`](../../../crates/rimz/src/agents/registry.rs) holds one `AgentDefinition` per compiled-in adapter, in display order: `claude`, `codex`, `amp`, `copilot`, `kimi`, `pi`, `opencode`, `antigravity`, `droid`, `kiro`, `qwen`, `grok`, `hermes`, `qoder`, `omp`, `muse`, `minimax`. `all_definitions()` chains that slice with the validated machine-tier [process plugins](./plugin.md), and every lookup goes through it:
+[`registry::BUILTINS`](../../../crates/rimz/src/agents/registry.rs) holds one `AgentDefinition` per compiled-in adapter, in display order: `claude`, `codex`, `amp`, `copilot`, `kimi`, `pi`, `opencode`, `antigravity`, `droid`, `kiro`, `qwen`, `grok`, `hermes`, `qoder`, `omp`, `muse`, `minimax`, `deepseek`. `all_definitions()` chains that slice with the validated machine-tier [process plugins](./plugin.md), and every lookup goes through it:
 
 | Function | Answers |
 | --- | --- |
@@ -252,7 +252,7 @@ Four `ContextCapability` methods feed the gauge:
 | Method | Runs | Implemented by |
 | --- | --- | --- |
 | `observe_context(source, payload)` | inline, on a payload pushed to RimZ: a statusline's stdin (`rimz statusline`) or a hook envelope | Claude, Antigravity, Qwen, Copilot, Grok, Pi, OMP, OpenCode, and the plugin adapter |
-| `local_context_refresh(trigger, ctx)` | inline, on a hook (`RefreshTrigger::Hook`), a producer tick (`Tick`), or transcript growth (`Watch`), for a cheap local read | Antigravity, Claude, Codex, Copilot, Droid, Grok, Kimi, Kiro |
+| `local_context_refresh(trigger, ctx)` | inline, on a hook (`RefreshTrigger::Hook`), a producer tick (`Tick`), or transcript growth (`Watch`), for a cheap local read | Antigravity, Claude, Codex, Copilot, DeepSeek, Droid, Grok, Kimi, Kiro |
 | `context_refresh_spawn` with `refresh_session_context` | in the detached `rimz agents refresh-context` helper, for a source that needs network, a subprocess, or a broker connection | Codex (its app-server) |
 | `merge_session_context` | under the sidecar record lock, folding a rich reading from that helper onto the stored record | Codex |
 
@@ -262,7 +262,7 @@ A local refresh returns explicit keep, set, clear, and token-merge patches. The 
 
 The detached helper keeps network and subprocess work off the agent's turn. `context_refresh_spawn` returns argv for `rimz agents refresh-context`, the caller spawns it with nulled stdio and never waits, and `refresh_session_context` is the body of that helper. Codex's app-server builds its observation directly, without `observe_context`.
 
-The unchanged-source gate on a local refresh is shared. The adapter resolves its source path and the stat that stands for it: usually `TranscriptStat::from_path`, and for Grok one composite stat over the optional transcript and its `agent-host/sessions/<id>/` companions (`meta.json`, `usage.json`, `grok-session-model`, `grok-session-effort`, `session.sqlite`, and `session.sqlite-wal`). It passes that stat to [`LocalContextRefreshCtx::changed_transcript`](../../../crates/rimz/src/agents/mod.rs), which returns it only when it differs from the stat the sidecar recorded and otherwise ends the refresh before any read. Copilot, Grok, Kimi, and Kiro gate there alone. Four adapters widen or keep their own gate because they sometimes must re-read a file whose stat is unchanged: Antigravity gates through `changed_transcript` while its path matches the sidecar's and its fold holds no unpriced rows, but passes the gate when its stored fold holds unpriced rows so a changed price book replays from byte zero; Claude when its spend fold resets (a truncated file, or a stored fold older than the dedup window); Codex when a live fold still needs token-counter backfill, holds unpriced rows under an older price book fingerprint, or an open permission has no stored settle that answers it; and Droid, whose telemetry read compares a composite settings-plus-transcript stat.
+The unchanged-source gate on a local refresh is shared. The adapter resolves its source path and the stat that stands for it: usually `TranscriptStat::from_path`, and for Grok one composite stat over the optional transcript and its `agent-host/sessions/<id>/` companions (`meta.json`, `usage.json`, `grok-session-model`, `grok-session-effort`, `session.sqlite`, and `session.sqlite-wal`). It passes that stat to [`LocalContextRefreshCtx::changed_transcript`](../../../crates/rimz/src/agents/mod.rs), which returns it only when it differs from the stat the sidecar recorded and otherwise ends the refresh before any read. Copilot, DeepSeek, Grok, Kimi, and Kiro gate there alone. Four adapters widen or keep their own gate because they sometimes must re-read a file whose stat is unchanged: Antigravity gates through `changed_transcript` while its path matches the sidecar's and its fold holds no unpriced rows, but passes the gate when its stored fold holds unpriced rows so a changed price book replays from byte zero; Claude when its spend fold resets (a truncated file, or a stored fold older than the dedup window); Codex when a live fold still needs token-counter backfill, holds unpriced rows under an older price book fingerprint, or an open permission has no stored settle that answers it; and Droid, whose telemetry read compares a composite settings-plus-transcript stat.
 
 ### Reading rules
 
@@ -274,7 +274,7 @@ A transcript tail is read through the provider-agnostic [`read_transcript_tail`]
 - Forgiving. Decode as lossy UTF-8. Any IO or parse failure yields empty fields.
 - Zero is not unknown. Report an explicit zero for a fresh session only when the whole file was read and holds no usage. A bounded tail with no usage, or a transcript that cannot be read, stays `None`: no reading, so the fold carries the last known value rather than resetting it.
 
-Two adapters depart from the transcript-tail read. Grok refreshes context from its `agent-host/sessions/<id>/` sidecars, `usage.json`, and read-only `session.sqlite` behind its composite stat gate (`crates/rimz/src/agents/adapters/grok/session.rs::combined_stat`), and Copilot picks the newest telemetry record by timestamp rather than by scan order (`crates/rimz/src/agents/adapters/copilot/otel.rs::latest_chat_usage`).
+Three adapters depart from the transcript-tail read. Grok refreshes context from its `agent-host/sessions/<id>/` sidecars, `usage.json`, and read-only `session.sqlite` behind its composite stat gate (`crates/rimz/src/agents/adapters/grok/session.rs::combined_stat`), Copilot picks the newest telemetry record by timestamp rather than by scan order (`crates/rimz/src/agents/adapters/copilot/otel.rs::latest_chat_usage`), and DeepSeek decodes its multi-frame Zstandard v4 session log through its own reader (`crates/rimz/src/agents/adapters/deepseek/log.rs::read_session_log`) rather than raw byte seeks in `transcript_fs.rs`.
 
 ## Declared coverage
 
@@ -388,5 +388,5 @@ Adding a [`LifecycleSignal`](../../../crates/rimz/src/agents/lifecycle.rs) varia
 - [plugin.md](./plugin.md): the third-party process-plugin manifest, wire, and probes.
 - [agent-adapters.md](../../contributing/agent-adapters.md): the step-by-step integration playbook and deliverables checklist.
 - [agent-support.md](../../reference/agent-support.md): the published capability, wiring, and lifecycle-hook matrices.
-- [adapter_claude.md](./adapter_claude.md) and its sixteen siblings: per-kind native mappings.
+- [adapter_claude.md](./adapter_claude.md) and its seventeen siblings: per-kind native mappings.
 - [claude-reference.md](../../externals/agent-adapter/claude-reference.md) and its siblings: the raw upstream protocols adapters read, pinned to source URLs.
