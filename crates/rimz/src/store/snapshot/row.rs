@@ -580,6 +580,11 @@ pub struct AgentCard {
     /// and subagent nesting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<String>,
+    /// The agent is held in the unloaded hibernation stage (`Stage::Unloaded`),
+    /// copied from `Hibernation::is_unloaded`. False for swap-frozen,
+    /// unloading, and waking agents.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unloaded: bool,
     /// The launch team copied from the rollup. Row sorting treats it as the
     /// cohort key ahead of `launch_group`; a finished pod receipt leads with
     /// the name when every stamped member shares it.
@@ -753,6 +758,7 @@ impl Default for AgentCard {
             fast: false,
             auto_compact: None,
             handle: None,
+            unloaded: false,
             team: None,
             launch_group: None,
             launch_ordinal: None,
@@ -1157,6 +1163,10 @@ impl AgentCard {
                     let profile = agent.profile.as_deref()?;
                     Some(crate::config::display_profile_name(profile).to_owned())
                 }),
+            unloaded: agent
+                .hibernation
+                .as_ref()
+                .is_some_and(crate::agents::state::Hibernation::is_unloaded),
             team: agent.team.clone(),
             launch_group: agent.launch_group.clone(),
             launch_ordinal: agent.launch_ordinal,
