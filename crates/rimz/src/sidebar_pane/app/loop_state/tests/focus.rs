@@ -270,21 +270,22 @@ fn focus_failure_follows_its_source_view_after_rerouting() {
         .0;
     click_child(&mut rig, &first);
     sample(&rig, true);
-    rig.state
-        .on_focus_failed(first, "target disappeared".into());
+    rig.state.on_focus_failed(first);
     let mut views = rig.views.lock();
-    let source = views.retained(source).unwrap();
     assert!(
-        source.pending_input_focus.is_none(),
+        views
+            .retained(source)
+            .unwrap()
+            .pending_input_focus
+            .is_none(),
         "the failed jump no longer keeps the source view's input focus pending"
     );
+    assert!(views.retained(source).unwrap().health.alert.is_none());
     assert_eq!(
-        source
-            .health
-            .alert
-            .as_ref()
-            .map(|alert| alert.reason.as_str()),
-        Some("focus failed: parent-at-click: target disappeared")
+        views.retained_state(source).unwrap().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
     );
 }
 
@@ -350,13 +351,7 @@ fn failed_child_jump_restores_the_cursor_derived_from_the_original_child_focus()
         .unwrap();
     click_child(&mut rig, &target);
     rig.state
-        .on_wakeup(
-            &mut rig.terminal,
-            Wakeup::FocusFailed {
-                pane: target,
-                error: "target disappeared".to_owned(),
-            },
-        )
+        .on_wakeup(&mut rig.terminal, Wakeup::FocusFailed { pane: target })
         .unwrap();
     let entered = rig
         .state
@@ -514,7 +509,7 @@ fn stale_sibling_focus_failure_preserves_the_latest_pick_and_rollback() {
         },
     ));
     let placement = rig.view().ui().pending_jump().cloned();
-    rig.state.on_focus_failed(first, "stale sibling".into());
+    rig.state.on_focus_failed(first);
     assert_eq!(
         rig.view().ui().browse,
         browse,
@@ -523,35 +518,92 @@ fn stale_sibling_focus_failure_preserves_the_latest_pick_and_rollback() {
     assert_eq!(rig.view().ui().selected_pane, selected);
     assert_eq!(rig.view().ui().pending_jump(), placement.as_ref());
     assert!(rig.view().ctx().health.alert.is_none());
-    rig.state.on_focus_failed(second, "latest failure".into());
+    assert!(rig.view().ui().notice.is_none());
+    rig.state.on_focus_failed(second);
     assert_eq!(rig.view().ui().baseline_pane, Some(baseline));
     assert!(rig.view().ui().browse.is_none());
+    assert!(rig.view().ctx().health.alert.is_none());
     assert_eq!(
-        rig.view().ctx().health.alert.as_ref().unwrap().reason,
-        "focus failed: parent-at-click: latest failure"
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
     );
 }
 
 #[test]
-fn failed_child_focus_after_card_departure_uses_the_clicked_label() {
+fn failed_child_focus_after_card_departure_sets_focus_failed_notice() {
     let (mut rig, baseline, [first, _]) = child_focus_rig();
     click_child(&mut rig, &first);
     let parent = rig.view().ui().selected_pane.clone().unwrap();
     rig.event(SidebarEvent::PaneClosed { pane_id: parent });
     assert!(rig.view().ctx().current.row_owning_pane(&first).is_none());
-    rig.state
-        .on_focus_failed(first, "target disappeared".into());
+    rig.state.on_focus_failed(first);
     assert_eq!(rig.view().ui().baseline_pane, Some(baseline));
     assert!(rig.view().ui().browse.is_none());
+    assert!(rig.view().ctx().health.alert.is_none());
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
+    );
+}
+
+#[test]
+fn child_entry_focus_rollback_label_names_child_not_parent() {
+    let (mut rig, _, [first, second]) = child_focus_rig();
+    let mut snapshot = rig.view().ctx().current.clone();
+    let row = &mut std::sync::Arc::make_mut(
+        &mut std::sync::Arc::make_mut(&mut snapshot.worktree_groups)[0].rows,
+    )[1];
+    row.as_agent_mut().unwrap().sub_agents[1].petname = Some("scout".into());
+    rig.fold(snapshot, SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, Instant::now())
+        .unwrap();
+
+    click_child(&mut rig, &first);
     assert_eq!(
         rig.view()
             .ctx()
-            .health
-            .alert
+            .focus_rollback
             .as_ref()
-            .expect("departure still reports focus failure")
-            .reason,
-        "focus failed: parent-at-click: target disappeared"
+            .map(|rb| rb.label.as_str()),
+        Some("child-0"),
+        "child focus without petname names the child entry, not the parent card"
+    );
+
+    click_child(&mut rig, &second);
+    assert_eq!(
+        rig.view()
+            .ctx()
+            .focus_rollback
+            .as_ref()
+            .map(|rb| rb.label.as_str()),
+        Some("@scout"),
+        "child focus with petname names @petname, not the parent card"
+    );
+
+    rig.state.pane.click_guard = None;
+    let parent_row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input(
+            [Wakeup::MouseClick {
+                column: 1,
+                row: parent_row,
+            }],
+            &mut rig.terminal,
+        )
+        .unwrap();
+    assert_eq!(
+        rig.view()
+            .ctx()
+            .focus_rollback
+            .as_ref()
+            .map(|rb| rb.label.as_str()),
+        Some("parent-at-click"),
+        "parent card focus still names the parent card"
     );
 }
 
@@ -575,7 +627,7 @@ fn picked_focus_rig() -> (Rig, PaneId, PaneId) {
 }
 
 #[test]
-fn focus_failure_rolls_back_and_paints_a_recovered_notice_even_after_intent_adoption() {
+fn focus_failure_rolls_back_and_paints_a_notice_even_after_intent_adoption() {
     for adopted in [false, true] {
         let (mut rig, baseline, picked) = picked_focus_rig();
         if adopted {
@@ -602,13 +654,7 @@ fn focus_failure_rolls_back_and_paints_a_recovered_notice_even_after_intent_adop
             ));
         }
         rig.state
-            .on_wakeup(
-                &mut rig.terminal,
-                Wakeup::FocusFailed {
-                    pane: picked,
-                    error: "target disappeared".into(),
-                },
-            )
+            .on_wakeup(&mut rig.terminal, Wakeup::FocusFailed { pane: picked })
             .unwrap();
         rig.state
             .paint_now(&mut rig.terminal, Instant::now())
@@ -619,15 +665,13 @@ fn focus_failure_rolls_back_and_paints_a_recovered_notice_even_after_intent_adop
             "failed focus restores the pulled baseline"
         );
         assert!(rig.view().ui().browse.is_none());
-        let alert = rig
-            .view()
-            .ctx()
-            .health
-            .alert
-            .clone()
-            .expect("focus failure notice");
-        assert_eq!(alert.reason, "focus failed: zsh: target disappeared");
-        assert!(!alert.is_active());
+        assert!(rig.view().ctx().health.alert.is_none());
+        assert_eq!(
+            rig.view().ui().notice,
+            Some(render::PaneNotice::Failed {
+                action: crate::diag::record::SidebarKeyAction::Focus,
+            })
+        );
         let theme = {
             let pane = &mut rig.state.pane;
             let mut guard = rig.state.views.rig(&pane.config.own_pane, pane.clock.now());
@@ -638,28 +682,25 @@ fn focus_failure_rolls_back_and_paints_a_recovered_notice_even_after_intent_adop
             let pane = &mut rig.state.pane;
             let mut guard = rig.state.views.rig(&pane.config.own_pane, pane.clock.now());
             let (ui, context) = guard.pair();
-            render::compose_lines(&context.current, Some(&alert), ui, &pane.ui, &theme, 80, 24)
+            render::compose_lines(&context.current, None, ui, &pane.ui, &theme, 80, 24)
         };
-        assert!(frame.lines.iter().any(|line| {
-            line.to_string()
-                .contains("focus failed: zsh: target disappeared")
-        }));
+        assert!(
+            frame
+                .lines
+                .iter()
+                .any(|line| { line.to_string().contains("focus failed") })
+        );
     }
     let (mut rig, baseline, picked) = picked_focus_rig();
     rig.state
         .apply_input([Wakeup::Key(KeyAction::Up)], &mut rig.terminal)
         .unwrap();
     rig.state
-        .on_wakeup(
-            &mut rig.terminal,
-            Wakeup::FocusFailed {
-                pane: picked,
-                error: "late failure".into(),
-            },
-        )
+        .on_wakeup(&mut rig.terminal, Wakeup::FocusFailed { pane: picked })
         .unwrap();
     assert_eq!(rig.view().ui().selected_pane, Some(baseline));
     assert!(rig.view().ctx().health.alert.is_none());
+    assert!(rig.view().ui().notice.is_none());
 }
 
 #[test]
@@ -678,11 +719,21 @@ fn focus_worker_reports_request_and_dispatch_errors_but_not_superseded_dispatch(
     );
     let lease = peers.arm(target.clone(), Instant::now());
     let requested = Some(fenced_request(&rig, &expected, moved));
-    finish_focus_request(&target, Some(&tx), requested, Some(&lease), None, |_| {
-        panic!("failed request must not dispatch")
-    });
-    assert!(
-        matches!(rx.try_recv(), Ok(Wakeup::FocusFailed { pane, error }) if pane == target && !error.is_empty())
+    let outcome = finish_focus_request(
+        &target,
+        Some(&tx),
+        requested,
+        Some(&lease),
+        None,
+        None,
+        |_| panic!("failed request must not dispatch"),
+    );
+    assert!(outcome.2.is_some());
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Wakeup::FocusFailed {
+            pane: target.clone()
+        })
     );
     assert!(
         !lease.is_current(),
@@ -692,14 +743,26 @@ fn focus_worker_reports_request_and_dispatch_errors_but_not_superseded_dispatch(
         let failed = dispatched.is_err();
         let requested = Some(fenced_request(&rig, &expected, expected.clone()));
         let lease = peers.arm(target.clone(), Instant::now());
-        finish_focus_request(&target, Some(&tx), requested, Some(&lease), None, |_| {
-            assert!(lease.is_current(), "lease lasts through dispatch");
-            dispatched.map_err(Into::into)
-        });
+        let outcome = finish_focus_request(
+            &target,
+            Some(&tx),
+            requested,
+            Some(&lease),
+            None,
+            None,
+            |_| {
+                assert!(lease.is_current(), "lease lasts through dispatch");
+                dispatched.map_err(Into::into)
+            },
+        );
         assert!(!lease.is_current(), "dispatch return releases the lease");
         if failed {
-            assert!(
-                matches!(rx.try_recv(), Ok(Wakeup::FocusFailed { pane, error }) if pane == target && !error.is_empty())
+            assert!(outcome.2.is_some());
+            assert_eq!(
+                rx.try_recv(),
+                Ok(Wakeup::FocusFailed {
+                    pane: target.clone()
+                })
             );
         } else {
             assert!(
@@ -709,8 +772,75 @@ fn focus_worker_reports_request_and_dispatch_errors_but_not_superseded_dispatch(
         }
     }
     let lease = peers.arm(target.clone(), Instant::now());
-    finish_focus_request(&target, None, None, Some(&lease), None, |_| unreachable!());
+    finish_focus_request(
+        &target,
+        None,
+        None,
+        Some(&lease),
+        None,
+        None,
+        |_| unreachable!(),
+    );
     assert!(!lease.is_current());
+
+    // User focus failure appends R1 even when wake is None (dropped wakeup);
+    // superseded and successful dispatches append nothing.
+    let dir = tempfile::tempdir().unwrap();
+    let diag =
+        crate::diag::DiagSink::under(dir.path().to_path_buf(), rig.ws.clone(), "rimz-test", None);
+    let key_diag = super::super::super::focus::FocusKeyDiag {
+        diag: diag.clone(),
+        target: Some("zsh".into()),
+    };
+    let nonce = crate::ids::FocusNonce::new();
+    finish_focus_request(
+        &target,
+        None,
+        Some(Ok(nonce)),
+        None,
+        None,
+        Some(&key_diag),
+        |_| Ok(false),
+    );
+    finish_focus_request(
+        &target,
+        None,
+        Some(Ok(nonce)),
+        None,
+        None,
+        Some(&key_diag),
+        |_| Ok(true),
+    );
+    finish_focus_request(
+        &target,
+        None,
+        Some(Ok(nonce)),
+        None,
+        None,
+        Some(&key_diag),
+        |_| {
+            Err(super::super::super::focus::FocusFailure::Refused(
+                "no pane hosts the agent now".into(),
+            ))
+        },
+    );
+    let log = std::fs::read_to_string(diag.log_path().unwrap()).expect("focus diag log");
+    let events: Vec<_> = log
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<crate::diag::record::DiagEnvelope>(line)
+                .unwrap()
+                .event
+        })
+        .collect();
+    assert_eq!(
+        events,
+        vec![crate::diag::record::DiagEvent::SidebarKeyFailed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+            target: Some("zsh".into()),
+            error: "no pane hosts the agent now".into(),
+        }]
+    );
 }
 
 fn assert_failed_dispatch_restores_baseline(mux: MuxName) {
@@ -817,17 +947,25 @@ fn assert_failed_dispatch_restores_baseline(mux: MuxName) {
         MuxName::Tmux => MuxName::Zellij,
     });
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    finish_focus_request(&picked, Some(&tx), Some(Ok(nonce)), None, None, |nonce| {
-        dispatch_action(
-            rejecting_backend.as_ref(),
-            &rig.runtime,
-            "rimz-test",
-            &picked,
-            nonce,
-            Default::default(),
-        )
-        .map_err(Into::into)
-    });
+    finish_focus_request(
+        &picked,
+        Some(&tx),
+        Some(Ok(nonce)),
+        None,
+        None,
+        None,
+        |nonce| {
+            dispatch_action(
+                rejecting_backend.as_ref(),
+                &rig.runtime,
+                "rimz-test",
+                &picked,
+                nonce,
+                Default::default(),
+            )
+            .map_err(Into::into)
+        },
+    );
     assert!(
         crate::mux::focus_anchor::load(&rig.runtime).is_none(),
         "failed dispatch removed its request"
@@ -843,9 +981,13 @@ fn assert_failed_dispatch_restores_baseline(mux: MuxName) {
         Some(baseline.to_string()),
         "failed dispatch restores the pre-jump working-pane baseline while native focus stays on the sidebar"
     );
-    let alert = rig.view().ctx().health.alert.clone().unwrap();
-    assert!(alert.reason.starts_with("focus failed: zsh:"));
-    assert!(!alert.is_active());
+    assert!(rig.view().ctx().health.alert.is_none());
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
+    );
     rig.shared_fold(
         native,
         Arc::new(super::super::super::fetch::FoldInputs {
@@ -2938,6 +3080,75 @@ fn pane_return_focuses_the_work_pane_the_room_frame_lists_beside_the_sidebar() {
     assert_eq!(applied.effects, focus, "a resolved pane return");
 }
 
+#[test]
+fn failed_return_focus_on_unowned_pane_sets_focus_failed_notice() {
+    use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+    let mut rig = Rig::new();
+    let mut snapshot = process_snapshot(&rig.ws, 1);
+    let unlisted = pane("terminal_88", "tab_0").pane_id;
+    let mut view = own_view();
+    view.working_pane_ids.push(unlisted.clone());
+    view.sibling_count = 2;
+    snapshot.own_view = Some(view);
+    let own = rig.state.pane.config.own_pane.clone();
+    let mut fold = super::super::super::fixtures::fold(snapshot.clone(), Some(&own), Vec::new());
+    let frame = Arc::make_mut(fold.frame.as_mut().unwrap());
+    let tab = frame
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.panes.iter().any(|pane| pane.pane_id == own))
+        .unwrap();
+    tab.work_pane = Some(unlisted.clone());
+    rig.views.lock().fold = Some(Arc::new(fold));
+    rig.view().ctx().current = snapshot;
+    assert!(
+        rig.view()
+            .ctx()
+            .current
+            .row_owning_pane(&unlisted)
+            .is_none(),
+        "precondition: no row owns the return pane"
+    );
+
+    let press = Wakeup::Press {
+        code: KeyCode::Char('q'),
+        mods: KeyModifiers::NONE,
+    };
+    let applied = rig.state.apply_input([press], &mut rig.terminal).unwrap();
+    assert_eq!(applied.effects, vec![InputEffect::Return(unlisted.clone())]);
+    assert_eq!(
+        rig.view().ctx().pending_input_focus.as_ref(),
+        Some(&unlisted)
+    );
+    assert!(rig.view().ctx().focus_rollback.is_none());
+
+    rig.state.pane.dirty = false;
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusFailed {
+                pane: unlisted.clone(),
+            },
+        )
+        .unwrap();
+    assert!(rig.view().ctx().pending_input_focus.is_none());
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+        "failed q focus on an unowned return pane must surface focus failed"
+    );
+    assert!(rig.state.pane.dirty, "notice must schedule a repaint");
+
+    // A failure for a pane no longer pending must not set a notice.
+    rig.view().ui().notice = None;
+    rig.state
+        .on_wakeup(&mut rig.terminal, Wakeup::FocusFailed { pane: unlisted })
+        .unwrap();
+    assert!(rig.view().ui().notice.is_none());
+}
+
 fn card_agent(kind: &str, session: &str) -> crate::sidebar_pane::app::focus::CardAgent {
     crate::sidebar_pane::app::focus::CardAgent {
         kind: crate::ids::AgentKind::new_unchecked(kind),
@@ -2979,10 +3190,11 @@ fn a_card_focus_dispatches_only_to_the_pane_the_lookup_puts_its_agent_in() {
         crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
         let (tx, rx) = std::sync::mpsc::sync_channel(4);
         let dispatched = std::cell::Cell::new(false);
-        finish_focus_request(
+        let outcome = finish_focus_request(
             &target,
             Some(&tx),
             Some(Ok(anchor.nonce)),
+            None,
             None,
             None,
             |nonce| {
@@ -3006,11 +3218,11 @@ fn a_card_focus_dispatches_only_to_the_pane_the_lookup_puts_its_agent_in() {
             continue;
         };
         assert!(!dispatched.get(), "a refusal dispatches nothing: {reason}");
+        assert_eq!(outcome.2.as_deref(), Some(reason));
         assert_eq!(
             rx.try_recv(),
             Ok(Wakeup::FocusFailed {
                 pane: target.clone(),
-                error: reason.to_owned(),
             })
         );
         assert!(rx.try_recv().is_err(), "a refusal reports once");
@@ -3032,6 +3244,7 @@ fn a_card_focus_dispatches_only_to_the_pane_the_lookup_puts_its_agent_in() {
         Some(Ok(anchor.nonce)),
         None,
         Some(input),
+        None,
         |nonce| {
             vet_card_focus(Some(&agent), &target, nonce, &rig.runtime, None, |_| {
                 Ok(CardHosting::Nowhere)
@@ -3052,12 +3265,13 @@ fn a_card_focus_dispatches_only_to_the_pane_the_lookup_puts_its_agent_in() {
     std::fs::create_dir_all(&lock).unwrap();
     crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
     let (tx, rx) = std::sync::mpsc::sync_channel(4);
-    finish_focus_request(
+    let outcome = finish_focus_request(
         &target,
         Some(&tx),
         Some(Ok(anchor.nonce)),
         None,
         Some(input),
+        None,
         |nonce| {
             vet_card_focus(Some(&agent), &target, nonce, &rig.runtime, None, |_| {
                 Ok(CardHosting::Nowhere)
@@ -3066,12 +3280,15 @@ fn a_card_focus_dispatches_only_to_the_pane_the_lookup_puts_its_agent_in() {
         },
     );
     assert_eq!(
+        outcome.2.as_deref(),
+        Some("no pane hosts the agent now"),
+        "a refusal whose own intent could not be cleared still says why"
+    );
+    assert_eq!(
         rx.try_recv(),
         Ok(Wakeup::FocusFailed {
             pane: target.clone(),
-            error: "no pane hosts the agent now".to_owned(),
         }),
-        "a refusal whose own intent could not be cleared still says why"
     );
     assert_eq!(
         crate::mux::focus_anchor::load(&rig.runtime),
@@ -3246,30 +3463,16 @@ fn an_awaited_entry_with_no_card_of_its_own_carries_its_holders_agent() {
 #[test]
 fn a_refused_card_focus_rolls_the_selection_back_with_the_refusal_notice() {
     let (mut rig, baseline, picked) = picked_focus_rig();
-    let label = rig
-        .view()
-        .ctx()
-        .focus_rollback
-        .as_ref()
-        .unwrap()
-        .label
-        .clone();
     rig.state
-        .on_wakeup(
-            &mut rig.terminal,
-            Wakeup::FocusFailed {
-                pane: picked,
-                error: "no pane hosts the agent now".to_owned(),
-            },
-        )
+        .on_wakeup(&mut rig.terminal, Wakeup::FocusFailed { pane: picked })
         .unwrap();
     assert_eq!(rig.view().ui().selected_pane, Some(baseline));
-    let alert = rig.view().ctx().health.alert.clone().expect("a notice");
-    assert!(
-        format!("{alert:?}").contains(&format!(
-            "focus failed: {label}: no pane hosts the agent now"
-        )),
-        "{alert:?}"
+    assert!(rig.view().ctx().health.alert.is_none());
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
     );
 }
 
@@ -3964,6 +4167,7 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
             generation: 1,
             deadline_ms: Some(crate::utils::time::unix_now_ms() + 5_000),
         }),
+        None,
         None,
         None,
         None,

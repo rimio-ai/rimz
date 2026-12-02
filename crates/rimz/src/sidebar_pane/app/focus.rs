@@ -17,6 +17,13 @@ pub(super) struct FocusRepairDispatch {
     pub(super) deadline_ms: Option<u64>,
 }
 
+/// Diagnostic sink and card/pane label carried for a user-initiated focus so a
+/// failure appends `sidebar_key_failed` even if the wakeup channel drops.
+pub(super) struct FocusKeyDiag {
+    pub(super) diag: crate::diag::DiagSink,
+    pub(super) target: Option<String>,
+}
+
 pub(super) struct FocusRequestOutcome {
     pub(super) requested: Option<std::result::Result<FocusNonce, FocusActionError>>,
     pub(super) observed: Vec<crate::pane::ClientPaneView>,
@@ -175,6 +182,7 @@ struct FocusJob {
     wake: Option<SyncSender<Wakeup>>,
     input: Option<FocusNonce>,
     agent: Option<CardAgent>,
+    key_diag: Option<FocusKeyDiag>,
 }
 
 enum FocusWorkerMsg {
@@ -359,6 +367,7 @@ pub(super) fn spawn_pane_focus(
     wake: Option<SyncSender<Wakeup>>,
     input: Option<FocusNonce>,
     agent: Option<CardAgent>,
+    key_diag: Option<FocusKeyDiag>,
     worker: Option<&FocusWorkerHandle>,
 ) {
     let session_name = session_name.to_owned();
@@ -382,6 +391,7 @@ pub(super) fn spawn_pane_focus(
             wake,
             input,
             agent,
+            key_diag,
         };
         if let Some(worker) = worker {
             worker.enqueue(job);
@@ -412,6 +422,7 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
         wake,
         input,
         agent,
+        key_diag,
     } = job;
     crate::harness::hibernate::spawn_wake(&runtime, &pane_id, requested_at_ms);
     let backend = crate::mux::backend_for(pane_id.mux());
@@ -518,6 +529,7 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
         requested,
         peers.as_ref(),
         input,
+        key_diag.as_ref(),
         dispatch,
     );
     if let Some(generation) = repair_generation {
@@ -597,6 +609,7 @@ pub(super) fn finish_focus_request(
     requested: Option<std::result::Result<FocusNonce, FocusActionError>>,
     peers: Option<&FocusPeers>,
     input: Option<FocusNonce>,
+    key_diag: Option<&FocusKeyDiag>,
     dispatch: impl FnOnce(FocusNonce) -> std::result::Result<bool, FocusFailure>,
 ) -> (Option<FocusNonce>, &'static str, Option<String>) {
     let (nonce, dispatched) = match requested {
@@ -641,11 +654,17 @@ pub(super) fn finish_focus_request(
         }
         Err(error) => {
             let error = error.to_string();
+            if let Some(key_diag) = key_diag {
+                key_diag
+                    .diag
+                    .emit(crate::diag::record::DiagEvent::SidebarKeyFailed {
+                        action: crate::diag::record::SidebarKeyAction::Focus,
+                        target: key_diag.target.clone(),
+                        error: error.clone(),
+                    });
+            }
             if let Some(wake) = wake {
-                let _ = wake.try_send(Wakeup::FocusFailed {
-                    pane: pane.clone(),
-                    error: error.clone(),
-                });
+                let _ = wake.try_send(Wakeup::FocusFailed { pane: pane.clone() });
             }
             (nonce, "failed", Some(error))
         }

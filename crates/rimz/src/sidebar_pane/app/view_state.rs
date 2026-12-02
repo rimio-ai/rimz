@@ -410,17 +410,20 @@ impl ViewContext {
         }
     }
 
-    /// Undo this view's optimistic jump to `target`, returning the jump's label; `None` when
-    /// this view did not dispatch it.
+    /// Undo this view's optimistic jump to `target` and record the failed-focus
+    /// notice; returns `false` when this view did not dispatch it.
     pub(super) fn roll_back_focus(
         &mut self,
         state: &mut ViewState,
         target: &PaneId,
         now: Instant,
-    ) -> Option<String> {
-        let rollback = self
+    ) -> bool {
+        let Some(rollback) = self
             .focus_rollback
-            .take_if(|request| request.target == *target)?;
+            .take_if(|request| request.target == *target)
+        else {
+            return false;
+        };
         state.baseline_pane = rollback.baseline;
         state.current_card = rollback.current_card;
         state.previous_card = rollback.previous_card;
@@ -428,29 +431,16 @@ impl ViewContext {
         state.entry_focus = rollback.entry_focus;
         state.entry_cursor = state.entry_focus.clone().map(render::EntryCursor::SubAgent);
         state.browse = None;
+        state.notice = Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        });
         state.request(ViewportIntent::DropJump);
         self.focus_landing = None;
         // Dispatch removed the failed intent. Fence older retained cuts from reviving it,
         // but do not fence the pulled baseline that the failed jump must restore.
         self.observed_anchor = Some((now, None));
         self.retired_anchor = None;
-        Some(rollback.label)
-    }
-
-    pub(super) fn alert_focus_failure(&mut self, label: &str, error: &str, now: Timestamp) {
-        if self
-            .health
-            .alert
-            .as_ref()
-            .is_some_and(render::Alert::is_active)
-        {
-            return;
-        }
-        self.health.alert = Some(render::Alert {
-            reason: format!("focus failed: {label}: {error}"),
-            since: now,
-            recovered_at: Some(now),
-        });
+        true
     }
 
     pub(super) fn fuse_pulled(
@@ -536,24 +526,7 @@ impl ViewContext {
         self.gate = next_gate;
         self.health = state.health;
         let previous = std::mem::replace(&mut self.current, state.snapshot);
-        if fetch_was_ok {
-            if let Some(outage) = &self.current.hook_drainer_outage {
-                ui.hook_drainer_alert = Some(render::Alert::active(
-                    "hook drainer unreachable",
-                    outage.since,
-                ));
-            } else if let Some(alert) = &mut ui.hook_drainer_alert
-                && alert.is_active()
-            {
-                alert.recovered_at = Some(self.current.now);
-            }
-        }
-        if self
-            .health
-            .alert
-            .as_ref()
-            .is_some_and(render::Alert::is_active)
-        {
+        if self.health.alert.is_some() {
             ui.toggles.search_draft = None;
         }
         (previous, rejected, diagnostics)

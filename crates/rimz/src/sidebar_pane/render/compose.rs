@@ -556,7 +556,7 @@ pub(super) fn shown_skipped<'a>(
     alert: Option<&Alert>,
     view: &ViewState,
 ) -> Option<&'a SkippedSettings> {
-    if alert.is_some_and(Alert::is_active) {
+    if alert.is_some() {
         return None;
     }
     snapshot
@@ -572,7 +572,7 @@ fn plan_bottom_chrome<'a>(
     ui: &UiState,
 ) -> BottomPlan<'a> {
     let skipped_notice = shown_skipped(snapshot, alert, view);
-    let alert_active = alert.is_some_and(Alert::is_active);
+    let alert_active = alert.is_some();
     let dashboard = dashboard_present(snapshot, alert_active).then(|| dashboard_mode(snapshot));
     let owns_store = dashboard.is_some_and(|mode| mode.owns_store(!snapshot.providers.is_empty()));
     let folded_footer = owns_store
@@ -659,7 +659,7 @@ pub(super) fn build_bottom_chrome(
         let notice = skipped_settings_line(theme, skipped.count, &snapshot.keys);
         bottom.extend_inert(notice_rows(vec![notice], inner));
     }
-    if !alert.is_some_and(Alert::is_active) {
+    if alert.is_none() {
         let notices = snapshot
             .throttle_notices
             .iter()
@@ -682,7 +682,7 @@ pub(super) fn build_bottom_chrome(
             bottom.extend_inert(footer.into_iter().map(pad_chrome));
         }
     }
-    if !alert.is_some_and(Alert::is_active) {
+    if alert.is_none() {
         bottom.extend_inert(notice_rows(
             hook_drainer_alert_lines(theme, snapshot, view),
             inner,
@@ -691,10 +691,7 @@ pub(super) fn build_bottom_chrome(
     if plan.alert
         && let Some(alert) = alert
     {
-        bottom.extend_inert(notice_rows(
-            alert_lines(theme, alert, &snapshot.keys, snapshot.now),
-            inner,
-        ));
+        bottom.extend_inert(notice_rows(alert_lines(theme, alert, snapshot.now), inner));
     }
     if let Some(notice) = &view.notice {
         bottom.extend_inert(notice_rows(

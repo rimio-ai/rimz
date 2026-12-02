@@ -47,7 +47,7 @@ use super::clock::LoopClock;
 use super::fetch::{
     FetchHandle, FetchPhase, FetchRequest, FetchUpdate, SnapshotSource, WorkspaceFold,
 };
-use super::focus::{CardAgent, FocusRepairDispatch, spawn_pane_focus};
+use super::focus::{CardAgent, FocusKeyDiag, FocusRepairDispatch, spawn_pane_focus};
 #[cfg(test)]
 use super::focus::{finish_focus_request, request_focus_until};
 use super::focus_push::{FocusPeers, FocusPush};
@@ -1064,8 +1064,8 @@ impl LoopState {
         wakeup: Wakeup,
     ) -> Result<()> {
         match wakeup {
-            Wakeup::FocusFailed { pane, error } => {
-                self.on_focus_failed(pane, error);
+            Wakeup::FocusFailed { pane } => {
+                self.on_focus_failed(pane);
                 Ok(())
             }
             Wakeup::FocusSuperseded { input } => {
@@ -1139,21 +1139,21 @@ impl LoopState {
         }
     }
 
-    fn on_focus_failed(&mut self, pane: PaneId, error: String) {
-        if !self.fail_rerouted_focus(&pane, &error) {
-            self.fold_transition(|state, v, prepared| {
-                state.on_focus_failed(v, prepared, pane, error)
-            });
+    fn on_focus_failed(&mut self, pane: PaneId) {
+        if !self.fail_rerouted_focus(&pane) {
+            self.fold_transition(|state, v, prepared| state.on_focus_failed(v, prepared, pane));
         }
     }
 
     /// A client swap between dispatch and failure routes this pane away from the view that
-    /// clicked; the rollback and its alert stay with that view, whose selection follows at its next fold.
-    fn fail_rerouted_focus(&mut self, pane: &PaneId, error: &str) -> bool {
+    /// clicked; the rollback and its notice stay with that view, whose selection follows at
+    /// its next fold.
+    fn fail_rerouted_focus(&mut self, pane: &PaneId) -> bool {
         let dispatched_here = self.inspect_view(|_, view| {
             view.focus_rollback
                 .as_ref()
                 .is_some_and(|rollback| rollback.target == *pane)
+                || view.pending_input_focus.as_ref() == Some(pane)
         });
         if dispatched_here {
             return false;
@@ -1162,14 +1162,20 @@ impl LoopState {
         let Some((state, context)) = views.dispatched(pane) else {
             return false;
         };
-        if context.pending_input_focus.as_ref() == Some(pane) {
+        let pending_matched = context.pending_input_focus.as_ref() == Some(pane);
+        if pending_matched {
             context.pending_input_focus = None;
         }
-        let Some(label) = context.roll_back_focus(state, pane, self.pane.clock.now()) else {
-            return false;
-        };
-        context.alert_focus_failure(&label, error, self.pane.clock.timestamp());
-        true
+        if context.roll_back_focus(state, pane, self.pane.clock.now()) {
+            return true;
+        }
+        if pending_matched {
+            state.notice = Some(render::PaneNotice::Failed {
+                action: crate::diag::record::SidebarKeyAction::Focus,
+            });
+            return true;
+        }
+        false
     }
 
     pub(super) fn apply_latest_snapshot(&mut self, update: FetchUpdate) -> bool {
@@ -1613,6 +1619,7 @@ impl LoopState {
             None,
             None,
             None,
+            None,
         );
         true
     }
@@ -1898,18 +1905,26 @@ impl LoopState {
                         .as_ref()
                         .and_then(FocusPeers::clicked)
                         .unwrap_or_else(|| self.pane.clock.now());
-                    let (placement, order, (input, agent)) =
+                    let (placement, order, (input, agent, label)) =
                         self.views.with(&mut self.pane, Route::READ, |state, v| {
+                            let rollback = v.context.focus_rollback.as_ref().map(|rollback| {
+                                (
+                                    rollback.input,
+                                    rollback.agent.clone(),
+                                    rollback.label.clone(),
+                                )
+                            });
+                            let (input, agent, label) = match rollback {
+                                Some((input, agent, label)) => (Some(input), agent, Some(label)),
+                                None => (None, None, None),
+                            };
                             (
                                 state.focus_placement(v.state, v.context, &pane),
                                 v.state.last_order.clone(),
-                                v.context
-                                    .focus_rollback
-                                    .as_ref()
-                                    .map(|rollback| (rollback.input, rollback.agent.clone()))
-                                    .unzip(),
+                                (input, agent, label),
                             )
                         });
+                    let target = label.or_else(|| Some(pane.to_string()));
                     spawn_pane_focus(
                         &self.pane.clock,
                         clicked,
@@ -1923,7 +1938,11 @@ impl LoopState {
                         peers,
                         self.pane.wake.clone(),
                         input,
-                        agent.flatten(),
+                        agent,
+                        Some(FocusKeyDiag {
+                            diag: self.pane.diag.clone(),
+                            target,
+                        }),
                         Some(&self.pane.focus),
                     );
                 }
@@ -1950,19 +1969,25 @@ impl LoopState {
                 }
                 InputEffect::Reload => (self.pane.request_reload)(),
                 InputEffect::Close(pane) => {
+                    let target = Some(self.pane_card_label(&pane));
                     let room = &self.pane.config.room.session_name;
                     let argv = key_spawn::close_argv(&pane, room, self.pane.config.room.mux);
-                    self.spawn_rimz(argv, None);
+                    self.spawn_rimz(
+                        argv,
+                        crate::diag::record::SidebarKeyAction::Close,
+                        target,
+                        None,
+                    );
                 }
                 InputEffect::ReopenSubAgent(id) => {
-                    let already = self.views.with(&mut self.pane, Route::READ, |state, v| {
+                    let target = self.views.with(&mut self.pane, Route::READ, |state, v| {
                         if v.state.reopening.contains_key(&id) {
-                            return true;
+                            return None;
                         }
                         state.dirty = true;
-                        false
+                        Some(reopen_target_label(&v.context.current, &id))
                     });
-                    if !already {
+                    if let Some(target) = target {
                         let until_ms = self
                             .pane
                             .clock
@@ -1973,10 +1998,20 @@ impl LoopState {
                             .lock()
                             .note_reopening(&id, Some(until_ms));
                         let argv = key_spawn::reopen_argv(&id);
-                        self.spawn_rimz(argv, Some(id));
+                        self.spawn_rimz(
+                            argv,
+                            crate::diag::record::SidebarKeyAction::Reopen,
+                            Some(target),
+                            Some(id),
+                        );
                     }
                 }
-                InputEffect::Palette { args, from_pane } => {
+                InputEffect::Palette {
+                    action,
+                    args,
+                    from_pane,
+                } => {
+                    let target = from_pane.as_ref().map(|pane| self.pane_card_label(pane));
                     let own = &self.pane.config.own_pane;
                     let client = match self.views.registry.lock().sole_viewer(own) {
                         Some(MuxClientId::Tmux(name)) => Some(name.clone()),
@@ -1989,7 +2024,7 @@ impl LoopState {
                         from_pane.as_ref(),
                         client.as_deref(),
                     );
-                    self.spawn_rimz(argv, None);
+                    self.spawn_rimz(argv, action, target, None);
                 }
                 InputEffect::WidthReset => self.pane.width_control.reset(),
                 InputEffect::Repaint | InputEffect::DismissAlert => {}
@@ -2004,10 +2039,36 @@ impl LoopState {
         super::views::toggle_back(fold.frame.as_deref()?, &self.pane.config.own_pane)
     }
 
+    /// Display name of the card owning `pane`, falling back to the raw pane id.
+    fn pane_card_label(&self, pane: &PaneId) -> String {
+        self.inspect_view(|_, view| {
+            view.current
+                .row_owning_pane(pane)
+                .map(|row| row.display_name().to_owned())
+        })
+        .unwrap_or_else(|| pane.to_string())
+    }
+
     /// Run a key's `rimz` command off the loop; play clocks run none.
-    fn spawn_rimz(&self, argv: Vec<String>, reopen_id: Option<String>) {
+    fn spawn_rimz(
+        &self,
+        argv: Vec<String>,
+        action: crate::diag::record::SidebarKeyAction,
+        target: Option<String>,
+        reopen_id: Option<String>,
+    ) {
         if self.pane.clock.effects_enabled() {
-            key_spawn::spawn_rimz(&self.pane.runtime, argv, self.pane.wake.clone(), reopen_id);
+            key_spawn::spawn_rimz(
+                &self.pane.runtime,
+                argv,
+                self.pane.wake.clone(),
+                key_spawn::SpawnReport {
+                    action,
+                    target,
+                    diag: self.pane.diag.clone(),
+                    reopen_id,
+                },
+            );
         }
     }
 
@@ -2517,7 +2578,7 @@ impl LoopState {
             &mut self.pane.ui,
             &source.view,
             &source.snapshot,
-            source.alert.as_ref().is_some_and(render::Alert::is_active),
+            source.alert.is_some(),
             PaintKind::Mirror(&grant),
             self.pane.clock.now(),
         );
@@ -3076,18 +3137,20 @@ impl PaneState {
         v: &mut ViewBorrow<'_>,
         prepared: &FoldPreparation,
         pane: PaneId,
-        error: String,
     ) {
-        if v.context.pending_input_focus.as_ref() == Some(&pane) {
+        let pending_matched = v.context.pending_input_focus.as_ref() == Some(&pane);
+        if pending_matched {
             v.context.pending_input_focus = None;
         }
-        let Some(label) = v.context.roll_back_focus(v.state, &pane, self.clock.now()) else {
-            return;
-        };
-        self.fold_fused_now(v, prepared);
-        v.context
-            .alert_focus_failure(&label, &error, self.clock.timestamp());
-        self.dirty = true;
+        if v.context.roll_back_focus(v.state, &pane, self.clock.now()) {
+            self.fold_fused_now(v, prepared);
+            self.dirty = true;
+        } else if pending_matched {
+            v.state.notice = Some(render::PaneNotice::Failed {
+                action: crate::diag::record::SidebarKeyAction::Focus,
+            });
+            self.dirty = true;
+        }
     }
 
     /// Reduce one delivery, then feed the drain rate from the committed
@@ -3329,8 +3392,12 @@ impl PaneState {
                     if answer.is_some() {
                         continue;
                     }
-                    let (mut applied, reply) = match v.command_refusal {
-                        Some(reason) => (InputOutcome::default(), command.request.refused(reason)),
+                    let (mut applied, reply, refusal) = match v.command_refusal {
+                        Some(reason) => (
+                            InputOutcome::default(),
+                            command.request.refused(reason),
+                            None,
+                        ),
                         None => super::card_commands::reduce(
                             &command.request,
                             v.state,
@@ -3339,16 +3406,10 @@ impl PaneState {
                     };
                     *answer = Some(reply.clone());
                     drop(answer);
-                    if let crate::sidebar_pane::CardReply::Refused { reason } = &reply
+                    if let Some(refusal) = refusal
                         && v.target.shared_id().is_some()
-                        && !alert_active
                     {
-                        let now = self.clock.timestamp_at(now);
-                        v.context.health.alert = Some(render::Alert {
-                            reason: reason.clone(),
-                            since: now,
-                            recovered_at: Some(now),
-                        });
+                        v.state.notice = Some(render::PaneNotice::Refused(refusal));
                         applied.redraw = true;
                     }
                     applied.effects.push(InputEffect::CardReply(command, reply));
@@ -3426,7 +3487,7 @@ impl PaneState {
                         previous_card: previous_card.clone(),
                         older_cards: older_cards.clone(),
                         entry_focus: v.state.entry_focus.clone(),
-                        label: row.display_name().to_owned(),
+                        label: row_pane_label(row, pane),
                         agent: matches!(effect, InputEffect::Focus(_))
                             .then(|| CardAgent::in_row(row, pane))
                             .flatten(),
@@ -3439,11 +3500,7 @@ impl PaneState {
             }
             if applied.effects.contains(&InputEffect::DismissAlert) {
                 let refresh = v.context.health.alert.take();
-                let drainer = v
-                    .state
-                    .hook_drainer_alert
-                    .take_if(|alert| !alert.is_active());
-                if refresh.is_none() && drainer.is_none() {
+                if refresh.is_none() {
                     // The last rung: dismiss the notice this pane last drew, if any.
                     if let Some(digest) = &self.ui.skipped_shown {
                         v.state.dismissed_skipped = Some(digest.clone());
@@ -3566,13 +3623,7 @@ impl PaneState {
             v.context.commit_fetch(update, v.state, &v.departed, now);
         self.fold_effects.diagnostics.extend(diagnostics);
         self.ui.gate_notice = v.context.gate.rule.map(|rule| render::GateNotice { rule });
-        if let Some(alert) = v
-            .context
-            .health
-            .alert
-            .as_ref()
-            .filter(|alert| alert.is_active())
-        {
+        if let Some(alert) = v.context.health.alert.as_ref() {
             self.fold_effects.degraded = Some(alert.reason.clone());
         }
         self.dirty |= searching && v.state.toggles.search_draft.is_none();
@@ -4148,10 +4199,54 @@ fn viewer_modes(
 }
 
 fn alert_active(view: &ViewContext) -> bool {
-    view.health
-        .alert
+    view.health.alert.is_some()
+}
+
+/// Human label for a subagent entry (`@petname` when minted, else its name).
+fn sub_agent_label(child: &crate::store::snapshot::SidebarSubAgent) -> String {
+    child
+        .petname
         .as_ref()
-        .is_some_and(render::Alert::is_active)
+        .map(|name| format!("@{name}"))
+        .unwrap_or_else(|| child.name.clone())
+}
+
+/// Human label for a focused pane within `row`: the card's display name for
+/// the row's own pane, the matching subagent's label for a child entry, or
+/// the raw pane id when neither matches.
+fn row_pane_label(row: &crate::store::snapshot::SidebarRow, pane: &PaneId) -> String {
+    if row.pane.as_ref().is_some_and(|own| own.pane_id == *pane) {
+        return row.display_name().to_owned();
+    }
+    row.sub_agents()
+        .iter()
+        .find(|child| child.pane.as_ref() == Some(pane))
+        .map(sub_agent_label)
+        .unwrap_or_else(|| pane.to_string())
+}
+
+/// Human label for a reopen target (`@petname`, profile/team name, or raw id)
+/// carried into `DiagEvent::SidebarKeyFailed`.
+fn reopen_target_label(snapshot: &SidebarSnapshot, id: &str) -> String {
+    for row in snapshot.rows() {
+        for child in row.sub_agents() {
+            if child.id == id {
+                return sub_agent_label(child);
+            }
+        }
+        if let Some(card) = row.as_agent() {
+            for entry in &card.launched {
+                if entry.reopen_session.as_deref() == Some(id) {
+                    let name = match &entry.starts {
+                        crate::store::snapshot::BookingStarts::Profile(name)
+                        | crate::store::snapshot::BookingStarts::Team(name) => name,
+                    };
+                    return format!("@{name}");
+                }
+            }
+        }
+    }
+    id.to_owned()
 }
 
 fn parked(

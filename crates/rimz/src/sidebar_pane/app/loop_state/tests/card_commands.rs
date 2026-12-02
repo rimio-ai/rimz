@@ -717,6 +717,7 @@ fn successful_focus_dispatch_reports_the_input_and_request_identity() {
         Some(Ok(nonce)),
         None,
         Some(input),
+        None,
         |_| Ok(true),
     );
     assert_eq!(
@@ -761,6 +762,7 @@ fn superseded_focus_worker_reports_the_input_identity() {
         Some(Ok(crate::ids::FocusNonce::new())),
         None,
         Some(input),
+        None,
         |_| Ok(false),
     );
     assert_eq!(receive.try_recv(), Ok(Wakeup::FocusSuperseded { input }));
@@ -877,20 +879,32 @@ fn card_empty_filter_writes_nothing_and_no_history_notice_preserves_active_fault
         command(&mut rig, CardRequest::Last),
         CardReply::Refused { .. }
     ));
-    let notice = rig
-        .view()
-        .ctx()
-        .health
-        .alert
-        .clone()
-        .expect("resolved no-op notice");
-    assert!(notice.reason.contains("no previous card"));
-    assert!(notice.recovered_at.is_some());
-    rig.view().ctx().health.alert = Some(render::Alert {
-        reason: "pane read failed".into(),
-        since: Timestamp::UNIX_EPOCH,
-        recovered_at: None,
-    });
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Refused(
+            render::PaneRefusal::NoPreviousCard
+        ))
+    );
+    assert!(rig.view().ctx().health.alert.is_none());
+    rig.view().ui().toggles.make_up_filter.filter = Some(BodyFilter::NeedsYou);
+    assert!(matches!(
+        command(&mut rig, CardRequest::FilterNeedsYou { toggle: false }),
+        CardReply::Refused { .. }
+    ));
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Refused(
+            render::PaneRefusal::NeedsYouAlreadyOn
+        ))
+    );
+    assert_eq!(
+        rig.view().ui().notice.as_ref().unwrap().chip_text(),
+        "needs-you already on"
+    );
+    rig.view().ctx().health.alert = Some(render::Alert::active(
+        "pane read failed",
+        Timestamp::UNIX_EPOCH,
+    ));
     command(&mut rig, CardRequest::Last);
     assert_eq!(
         rig.view().ctx().health.alert.as_ref().unwrap().reason,
@@ -922,10 +936,12 @@ fn card_failed_jump_restores_previous_card_with_the_baseline() {
             Some(second.clone()),
         );
         assert_eq!(view.previous_card, Some(first.clone()));
-        assert!(
-            context
-                .roll_back_focus(view, &second, Instant::now())
-                .is_some()
+        assert!(context.roll_back_focus(view, &second, Instant::now()));
+        assert_eq!(
+            view.notice,
+            Some(render::PaneNotice::Failed {
+                action: crate::diag::record::SidebarKeyAction::Focus,
+            })
         );
         assert_eq!(view.current_card, Some(first.clone()));
         assert_eq!(view.baseline_pane, Some(first));

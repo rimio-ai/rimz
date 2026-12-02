@@ -283,12 +283,10 @@ fn lagging_view_keeps_success_before_failure() {
             },
         );
         rig.state.on_snapshot();
-        assert!(rig.state.inspect_view(|_, view| {
-            view.health
-                .alert
-                .as_ref()
-                .is_some_and(|alert| alert.is_active())
-        }));
+        assert!(
+            rig.state
+                .inspect_view(|_, view| view.health.alert.is_some())
+        );
     }
 }
 

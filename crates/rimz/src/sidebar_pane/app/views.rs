@@ -964,7 +964,8 @@ impl Views {
             let dispatched = context
                 .focus_rollback
                 .as_ref()
-                .is_some_and(|rollback| rollback.target == *target);
+                .is_some_and(|rollback| rollback.target == *target)
+                || context.pending_input_focus.as_ref() == Some(target);
             dispatched.then_some((state, context))
         })
     }
@@ -991,6 +992,11 @@ impl Views {
 
     pub(super) fn retained(&mut self, id: ViewId) -> Option<&mut ViewContext> {
         self.entries.get_mut(&id)?.context.as_mut()
+    }
+
+    #[cfg(test)]
+    pub(super) fn retained_state(&self, id: ViewId) -> Option<&ViewState> {
+        Some(&self.entries.get(&id)?.state)
     }
 
     pub(super) fn peek(&self, pane: &PaneId) -> Option<(&ViewState, &ViewContext)> {

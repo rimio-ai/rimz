@@ -197,7 +197,6 @@ mod tests {
             (
                 Wakeup::FocusFailed {
                     pane: crate::PaneId::from_parts(crate::MuxName::Zellij, "1"),
-                    error: "gone".into(),
                 },
                 Counter::WakeFocus,
             ),

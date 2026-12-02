@@ -34,9 +34,7 @@ fn fetch_failed(reason: &str, committed: &SidebarSnapshot, health: &Health) -> R
 }
 
 fn active_alert(health: &Health) -> &Alert {
-    let alert = health.alert.as_ref().expect("active alert");
-    assert!(alert.is_active());
-    alert
+    health.alert.as_ref().expect("active alert")
 }
 
 fn diagnostic_events(sink: &crate::diag::DiagSink) -> Vec<DiagEvent> {
@@ -671,14 +669,15 @@ fn compute_next_state_keeps_frame_and_tracks_refresh_health() {
 
     let recovered =
         compute_next_state(Ok(snapshot(&ws)), &previous, &armed, jiff::Timestamp::now());
-    let alert = recovered.health.alert.expect("recovered alert lingers");
-    assert!(!alert.is_active());
-    assert!(alert.recovered_at.is_some());
+    assert!(
+        recovered.health.alert.is_none(),
+        "recovery clears the refresh alert rather than keeping a recovered indicator"
+    );
     assert_eq!(recovered.health.failure_streak, 0);
 }
 
 #[test]
-fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
+fn hook_drainer_outage_leaves_refresh_health_and_search_draft_alone() {
     use crate::store::snapshot::{HookDrainerOutage, HookDrainerOutageAgent};
 
     for source in [SnapshotSource::Cached, SnapshotSource::Produced] {
@@ -707,14 +706,7 @@ fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
         let (_, rejected, diagnostics) =
             context.commit_fetch(update(fetched.clone()), &mut ui, &[], fetched.now);
         assert!(!rejected);
-        assert!(
-            ui.hook_drainer_alert.as_ref().is_some_and(Alert::is_active),
-            "a committed outage must activate the separate drainer alert"
-        );
-        assert_eq!(
-            ui.hook_drainer_alert.as_ref().unwrap().since,
-            fixed_time(1_700_000_000)
-        );
+        assert!(context.current.hook_drainer_outage.is_some());
         assert!(context.health.alert.is_none());
         assert_eq!(ui.toggles.search_draft.as_deref(), Some("cod"));
         assert!(
@@ -723,37 +715,11 @@ fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
                 .any(|event| matches!(event, DiagEvent::HealthAlert { .. }))
         );
 
-        context.commit_fetch(
-            FetchUpdate::Failed {
-                error: "unreadable".into(),
-            },
-            &mut ui,
-            &[],
-            fetched.now,
-        );
-        assert!(ui.hook_drainer_alert.as_ref().unwrap().is_active());
-
         fetched.hook_drainer_outage = None;
         fetched.now += jiff::SignedDuration::from_secs(10);
-        context.commit_fetch(
-            update(fetched.clone()),
-            &mut ui,
-            &[],
-            fetched.now + std::time::Duration::from_secs(60),
-        );
-        let recovered = ui.hook_drainer_alert.as_ref().unwrap();
-        assert_eq!(
-            recovered.recovered_at,
-            Some(fetched.now),
-            "recovery uses the snapshot clock"
-        );
-        fetched.now += jiff::SignedDuration::from_secs(10);
-        context.commit_fetch(update(fetched.clone()), &mut ui, &[], fetched.now);
-        assert_eq!(
-            ui.hook_drainer_alert.as_ref().unwrap().recovered_at,
-            Some(fixed_time(1_700_000_050)),
-            "later folds preserve the lingering episode"
-        );
+        context.commit_fetch(update(fetched), &mut ui, &[], fixed_time(1_700_000_050));
+        assert!(context.current.hook_drainer_outage.is_none());
+        assert!(context.health.alert.is_none());
     }
 }
 
@@ -824,7 +790,7 @@ fn interim_success_does_not_recover_health_and_final_failure_advances_once() {
     });
     let health = h.inspect_view(|_, view| view.health.clone());
     assert_eq!(health.failure_streak, ALERT_AFTER_FAILURES);
-    assert!(health.alert.as_ref().is_some_and(Alert::is_active));
+    assert!(health.alert.is_some());
 
     h.fail("produce failed");
 
@@ -1885,7 +1851,7 @@ fn published_fast_success_keeps_refresh_alert_active() {
     let health = h.inspect_view(|_, view| view.health.clone());
     assert_eq!(health.failure_streak, ALERT_AFTER_FAILURES);
     assert!(
-        health.alert.as_ref().is_some_and(|alert| alert.is_active()),
+        health.alert.is_some(),
         "only a produced success may mark producer health recovered"
     );
 }
@@ -2012,5 +1978,59 @@ fn diagnostics_record_fetch_and_gate_transitions() {
             held_ms: 3_000,
             via_escape_hatch: true,
         }
+    ));
+}
+
+#[test]
+fn diagnostics_record_health_alert_activation_and_recovery_when_alert_clears() {
+    let ws = workspace();
+    let snap = row_snapshot(&ws, AgentStatus::Running, false);
+    let since = fixed_time(1_700_000_000);
+    let armed = Health {
+        failure_streak: ALERT_AFTER_FAILURES,
+        alert: Some(Alert::active("snapshot failed: store not found", since)),
+    };
+    let activated = fetch_diagnostics(FetchDiagnostics {
+        prev_snapshot: &snap,
+        incoming_panes_produced_at_ms: snap.panes_produced_at_ms,
+        next_snapshot: &snap,
+        prev_health: &Health::default(),
+        next_health: &armed,
+        prev_gate: &GateState::default(),
+        next_gate: &GateState::default(),
+        fetch_failure: None,
+        rejected: false,
+        released_via_escape_hatch: false,
+        now: since,
+    });
+    assert!(matches!(
+        activated.as_slice(),
+        [DiagEvent::HealthAlert {
+            reason,
+            recovered_after_ms: None,
+            ..
+        }] if reason == "snapshot failed: store not found"
+    ));
+
+    let recovered = fetch_diagnostics(FetchDiagnostics {
+        prev_snapshot: &snap,
+        incoming_panes_produced_at_ms: snap.panes_produced_at_ms,
+        next_snapshot: &snap,
+        prev_health: &armed,
+        next_health: &Health::default(),
+        prev_gate: &GateState::default(),
+        next_gate: &GateState::default(),
+        fetch_failure: None,
+        rejected: false,
+        released_via_escape_hatch: false,
+        now: fixed_time(1_700_000_004),
+    });
+    assert!(matches!(
+        recovered.as_slice(),
+        [DiagEvent::HealthAlert {
+            reason,
+            recovered_after_ms: Some(4_000),
+            ..
+        }] if reason == "snapshot failed: store not found"
     ));
 }

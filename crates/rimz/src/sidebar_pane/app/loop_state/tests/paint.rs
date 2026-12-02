@@ -440,16 +440,19 @@ fn ctrl_l_clears_the_pane_and_repaints_an_unchanged_frame_whole() {
 
 #[test]
 fn a_spawn_failure_notice_reaches_the_pane_notice() {
+    use crate::diag::record::SidebarKeyAction;
+
     let mut rig = Rig::new();
+    let notice = render::PaneNotice::Failed {
+        action: SidebarKeyAction::Commands,
+    };
     rig.state
-        .on_wakeup(
-            &mut rig.terminal,
-            Wakeup::Notice("no client attached".into()),
-        )
+        .on_wakeup(&mut rig.terminal, Wakeup::Notice(notice.clone()))
         .unwrap();
+    assert_eq!(rig.view().ui().notice, Some(notice));
     assert_eq!(
-        rig.view().ui().notice.as_deref(),
-        Some("no client attached")
+        rig.view().ui().notice.as_ref().unwrap().chip_text(),
+        "commands failed"
     );
     assert!(rig.state.pane.dirty, "the notice paints");
 }

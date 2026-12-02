@@ -2,18 +2,20 @@
 //! the transient motion/click browse layer above it, the key/mouse handlers that
 //! act on it, and the typed effects they return to the serve loop.
 
+use crate::diag::record::SidebarKeyAction;
 use crate::ids::PaneId;
 use crate::mux::WidthAdjust;
 use crate::store::snapshot::{SidebarRow, SidebarSnapshot, lead_unread_row, triage_key};
 
 use crate::sidebar_pane::render::{
     BodyFilter, Browse, DashboardTab, DelegationPages, DelegationPin, EntryCursor, HitTarget,
-    UiState, ViewState, ViewportIntent, active_dashboard_tab, dashboard_has_tab, dashboard_rail,
-    dashboard_tab_of_kind, dashboard_tabbed, selected_agent_kind, selected_sub_provider,
+    PaneNotice, PaneRefusal, UiState, ViewState, ViewportIntent, active_dashboard_tab,
+    dashboard_has_tab, dashboard_rail, dashboard_tab_of_kind, dashboard_tabbed,
+    selected_agent_kind, selected_sub_provider,
 };
 use crate::sidebar_pane::view::{BodyLens, VisibleRoster};
 
-use crate::sidebar_pane::commands::{CardDirection, CardReply, CardRequest};
+use crate::sidebar_pane::commands::{CardDirection, CardRequest};
 
 use super::input::KeyAction;
 
@@ -54,9 +56,11 @@ pub(super) enum InputEffect {
     Close(PaneId),
     /// Run `rimz agents resume <id>` for a paneless reopenable child on a worker.
     ReopenSubAgent(String),
-    /// Open the palette popup: `args` picks its mode, `from_pane` the card it
-    /// starts on. The loop adds the room and the tmux client.
+    /// Open the palette popup: `action` names the failure chip/record, `args`
+    /// picks its mode, `from_pane` the card it starts on. The loop adds the
+    /// room and the tmux client.
     Palette {
+        action: SidebarKeyAction,
         args: Vec<String>,
         from_pane: Option<PaneId>,
     },
@@ -516,15 +520,16 @@ fn key_outcome(
         KeyAction::TabNext => cycle_dashboard_tab(view, snapshot, 1),
         KeyAction::Close => match selected_row_pane(view) {
             Some(pane) => effect(InputEffect::Close(pane)),
-            None => notice(view, "sidebar close: no highlighted card"),
+            None => refuse(view, PaneRefusal::NoCardToClose),
         },
-        KeyAction::Palette(args) => effect(InputEffect::Palette {
+        KeyAction::Palette { action, args } => effect(InputEffect::Palette {
+            action,
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
             from_pane: selected_row_pane(view),
         }),
         KeyAction::PaneReturn => match ui.return_pane.take() {
             Some(pane) => effect(InputEffect::Return(pane)),
-            None => notice(view, "pane return: no work pane in this tab"),
+            None => refuse(view, PaneRefusal::NoWorkPaneHere),
         },
         KeyAction::WidthReset => effect(InputEffect::WidthReset),
         KeyAction::Redraw => InputOutcome {
@@ -547,9 +552,9 @@ fn effect(effect: InputEffect) -> InputOutcome {
     }
 }
 
-/// Show `reason` as the pane notice.
-fn notice(view: &mut ViewState, reason: &str) -> InputOutcome {
-    view.notice = Some(reason.to_owned());
+/// Show `refusal` as the pane notice.
+fn refuse(view: &mut ViewState, refusal: PaneRefusal) -> InputOutcome {
+    view.notice = Some(PaneNotice::Refused(refusal));
     InputOutcome::redraw()
 }
 
@@ -560,9 +565,9 @@ fn card_key(
     snapshot: &SidebarSnapshot,
     request: CardRequest,
 ) -> InputOutcome {
-    let (mut outcome, reply) = super::card_commands::reduce(&request, view, snapshot);
-    if let CardReply::Refused { reason } = reply {
-        view.notice = Some(reason);
+    let (mut outcome, _reply, refusal) = super::card_commands::reduce(&request, view, snapshot);
+    if let Some(refusal) = refusal {
+        view.notice = Some(PaneNotice::Refused(refusal));
         outcome.redraw = true;
     }
     outcome
