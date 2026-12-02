@@ -4064,6 +4064,187 @@ fn shell_and_watch_refuse_each_others_flags_and_list_when_bare() {
     assert_eq!(wait_ok(&env, &["watch"]), wait_ok(&env, &["watch", "list"]));
 }
 
+#[test]
+fn armed_shell_runs_in_watchers_new_session_without_controlling_terminal() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    register_calling_agent(&env);
+    let pid_file = env.project_root.join("cmd.pid");
+    let command = format!(
+        "printf '%s' \"$$\" > '{}'; exec sleep 600",
+        pid_file.display()
+    );
+    let receipt: serde_json::Value =
+        serde_json::from_str(&wait_ok(&env, &["shell", "--json", "--", &command])).unwrap();
+    let name = receipt["name"].as_str().unwrap();
+
+    struct CancelOnDrop<'a> {
+        env: &'a Env,
+        name: String,
+    }
+    impl Drop for CancelOnDrop<'_> {
+        fn drop(&mut self) {
+            let _ = agent_wait(self.env)
+                .args(["shell", "cancel", &self.name])
+                .output();
+        }
+    }
+    let _cleanup = CancelOnDrop {
+        env: &env,
+        name: name.to_owned(),
+    };
+
+    let mut watcher_pid = 0u32;
+    let mut cmd_pid = 0u32;
+    wait_until(&env, "watcher and shell command did not start", || {
+        let Some(info) =
+            rimz::harness::schedule::signal::watcher_info(env.store().runtime_paths(), name)
+                .unwrap()
+        else {
+            return false;
+        };
+        let Ok(raw) = std::fs::read_to_string(&pid_file) else {
+            return false;
+        };
+        let Ok(pid) = raw.trim().parse::<u32>() else {
+            return false;
+        };
+        watcher_pid = info.pid;
+        cmd_pid = pid;
+        true
+    });
+
+    let armer_sid = nix::unistd::getsid(None).unwrap();
+    let cmd_sid = nix::unistd::getsid(Some(nix::unistd::Pid::from_raw(
+        i32::try_from(cmd_pid).unwrap(),
+    )))
+    .unwrap();
+    let watcher_sid = nix::unistd::getsid(Some(nix::unistd::Pid::from_raw(
+        i32::try_from(watcher_pid).unwrap(),
+    )))
+    .unwrap();
+    assert_eq!(
+        watcher_sid.as_raw(),
+        i32::try_from(watcher_pid).unwrap(),
+        "watcher must lead its own session"
+    );
+    assert_eq!(
+        cmd_sid, watcher_sid,
+        "shell command without --timeout must share the watcher's session"
+    );
+    assert_ne!(
+        cmd_sid, armer_sid,
+        "shell command must not share the arming process's session"
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{cmd_pid}/stat")).unwrap();
+        let tty_nr: i32 = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(4)
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(tty_nr, 0, "shell command must have no controlling terminal");
+    }
+}
+
+#[test]
+fn cancel_frees_stopped_shell_with_and_without_timeout() {
+    struct KillGroupsOnDrop(Vec<i32>);
+    impl Drop for KillGroupsOnDrop {
+        fn drop(&mut self) {
+            for &pgid in &self.0 {
+                let group = nix::unistd::Pid::from_raw(pgid);
+                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGCONT);
+                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
+            }
+        }
+    }
+
+    for timeout in [None, Some("5m")] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        register_calling_agent(&env);
+        let pid_file = env.project_root.join("stopped.pid");
+        let command = format!(
+            "printf '%s' \"$$\" > '{}'; exec sleep 600",
+            pid_file.display()
+        );
+        let mut args = vec!["shell", "--json"];
+        if let Some(timeout) = timeout {
+            args.extend(["--timeout", timeout]);
+        }
+        args.extend(["--", &command]);
+        let receipt: serde_json::Value = serde_json::from_str(&wait_ok(&env, &args)).unwrap();
+        let name = receipt["name"].as_str().unwrap();
+
+        let mut watcher_pid = 0u32;
+        let mut cmd_pid = 0u32;
+        wait_until(&env, "watcher and command did not start", || {
+            let Some(info) =
+                rimz::harness::schedule::signal::watcher_info(env.store().runtime_paths(), name)
+                    .unwrap()
+            else {
+                return false;
+            };
+            let Ok(raw) = std::fs::read_to_string(&pid_file) else {
+                return false;
+            };
+            let Ok(pid) = raw.trim().parse::<u32>() else {
+                return false;
+            };
+            watcher_pid = info.pid;
+            cmd_pid = pid;
+            true
+        });
+
+        let watcher_pgid = i32::try_from(watcher_pid).unwrap();
+        let cmd_pgid = i32::try_from(cmd_pid).unwrap();
+        let mut cleanup = KillGroupsOnDrop(vec![watcher_pgid]);
+        // Without --timeout the command shares the watcher's group; with --timeout it leads its own.
+        let stop_group = if timeout.is_some() {
+            cleanup.0.push(cmd_pgid);
+            cmd_pgid
+        } else {
+            watcher_pgid
+        };
+        nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(stop_group),
+            nix::sys::signal::Signal::SIGSTOP,
+        )
+        .unwrap();
+        wait_until(&env, "command did not stop on SIGSTOP", || {
+            let output = std::process::Command::new("ps")
+                .args(["-o", "state=", "-p", &cmd_pid.to_string()])
+                .output()
+                .ok();
+            output.is_some_and(|out| String::from_utf8_lossy(&out.stdout).trim().starts_with('T'))
+        });
+
+        wait_ok(&env, &["shell", "cancel", name]);
+
+        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < exit_deadline
+            && (rimz::proc::process_is_live(watcher_pid, None)
+                || rimz::proc::process_is_live(cmd_pid, None))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert!(
+            !rimz::proc::process_is_live(watcher_pid, None),
+            "timeout={timeout:?}: watcher {watcher_pid} still alive after cancel"
+        );
+        assert!(
+            !rimz::proc::process_is_live(cmd_pid, None),
+            "timeout={timeout:?}: stopped command {cmd_pid} still alive after cancel"
+        );
+    }
+}
+
 /// Liveness bound for every poll in this file. A watched wait delivers
 /// through three detached process starts, so a tighter bound measures the
 /// scheduler under load; a poll returns the moment its condition holds.

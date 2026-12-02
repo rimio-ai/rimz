@@ -840,6 +840,22 @@ fn scope_argv(properties: &[&str]) -> Vec<String> {
     argv
 }
 
+/// Place `command` in a new session before exec so the child leads its own
+/// session and process group with no controlling terminal.
+#[cfg(unix)]
+pub(crate) fn new_session(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+
+    #[expect(
+        unsafe_code,
+        reason = "setsid is async-signal-safe and touches no memory of the forked child"
+    )]
+    // SAFETY: the closure only calls setsid(2), which is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| nix::unistd::setsid().map(drop).map_err(Into::into));
+    }
+}
+
 /// [`spawn_detached_reaped`] without the temp restore, for a child that runs
 /// the agent's own command and so keeps the agent's temp unit.
 pub(crate) fn spawn_detached_reaped_as_agent(
