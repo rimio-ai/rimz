@@ -35,6 +35,17 @@ fn remote(rtt: Option<u32>, loss: u16, freshness: SidebarLinkFreshness) -> Sideb
     }
 }
 
+fn footer_with_theme(snapshot: &SidebarSnapshot, theme: &Theme, width: usize) -> Line<'static> {
+    let parts = super::super::chrome::footer_parts(
+        snapshot,
+        None,
+        &ViewState::default(),
+        &UiState::default(),
+        theme,
+    );
+    super::super::chrome::footer_line(parts, width)
+}
+
 fn footer(snapshot: &SidebarSnapshot, width: usize, nerd: bool) -> Line<'static> {
     let mut config = snapshot.theme.clone();
     config.glyphs = toml::from_str(if nerd {
@@ -44,7 +55,7 @@ fn footer(snapshot: &SidebarSnapshot, width: usize, nerd: bool) -> Line<'static>
     })
     .unwrap();
     let theme = Theme::fixed_for_theme(true, &config);
-    super::super::chrome::footer_lines(snapshot, &theme, width).remove(0)
+    footer_with_theme(snapshot, &theme, width)
 }
 
 fn expected(width: usize, left: &str, help: &str) -> String {
@@ -92,6 +103,7 @@ fn healthy_anchor_presence_and_one_stall_drop_at_exact_widths() {
     let full = "⇄ 236ms  ⧗ stall mem 34%";
     let bare = "⇄  ⧗ stall mem 34%";
     let glyph = "⇄  ⧗ mem 34%";
+    let glyph_only = "⇄  ⧗";
     let mut cases = Vec::new();
     for (width, after, before) in [
         (
@@ -104,14 +116,12 @@ fn healthy_anchor_presence_and_one_stall_drop_at_exact_widths() {
         (20, (bare, ""), (bare, "?")),
         (17, (glyph, "?"), (bare, "")),
         (14, (glyph, ""), (glyph, "?")),
+        (11, (glyph_only, "?"), (glyph, "")),
+        (6, (glyph_only, ""), (glyph_only, "?")),
     ] {
         transition(&mut cases, &snapshot, width, after, before);
     }
-    for (width, wanted) in [
-        (10, "⇄  ⧗ mem 3"),
-        (11, "⇄  ⧗ mem 34"),
-        (12, "⇄  ⧗ mem 34%"),
-    ] {
+    for (width, wanted) in [(2, "⇄ "), (3, "⇄  "), (4, glyph_only)] {
         cases.push((
             footer(&snapshot, width, false).to_string(),
             wanted.to_owned(),
@@ -129,6 +139,7 @@ fn bad_anchor_survives_item_collapse_and_right_edge_clip() {
     let named = "⇄ 620ms 12%  ⧗ stall mem 34% +cpu";
     let numbered = "⇄ 620ms 12%  ⧗ stall mem 34% +1";
     let glyph = "⇄ 620ms 12%  ⧗ mem 34% +1";
+    let glyph_only = "⇄ 620ms 12%  ⧗";
     let mut cases = Vec::new();
     for (width, after, before) in [
         (49, (full, "?"), (full, "? for help")),
@@ -138,13 +149,15 @@ fn bad_anchor_survives_item_collapse_and_right_edge_clip() {
         (32, (numbered, ""), (named, "")),
         (30, (glyph, "?"), (numbered, "")),
         (27, (glyph, ""), (glyph, "?")),
+        (24, (glyph_only, "?"), (glyph, "")),
+        (16, (glyph_only, ""), (glyph_only, "?")),
     ] {
         transition(&mut cases, &snapshot, width, after, before);
     }
     for (width, wanted) in [
-        (23, "⇄ 620ms 12%  ⧗ mem 34% "),
-        (24, "⇄ 620ms 12%  ⧗ mem 34% +"),
-        (25, glyph),
+        (12, "⇄ 620ms 12% "),
+        (13, "⇄ 620ms 12%  "),
+        (14, glyph_only),
     ] {
         cases.push((
             footer(&snapshot, width, false).to_string(),
@@ -224,11 +237,9 @@ fn local_two_and_three_stalls_keep_named_then_numeric_overflow() {
         let glyph = format!("⧗ mem 34% +{}", items.len() - 1);
         transition(&mut cases, &snapshot, 17, (&glyph, "?"), (&numbered, ""));
         transition(&mut cases, &snapshot, 14, (&glyph, ""), (&glyph, "?"));
-        for (width, wanted) in [
-            (10, "⧗ mem 34% "),
-            (11, "⧗ mem 34% +"),
-            (12, glyph.as_str()),
-        ] {
+        transition(&mut cases, &snapshot, 11, ("⧗", "?"), (&glyph, ""));
+        transition(&mut cases, &snapshot, 3, ("⧗", ""), ("⧗", "?"));
+        for (width, wanted) in [(0, ""), (1, "⧗")] {
             cases.push((
                 footer(&snapshot, width, false).to_string(),
                 wanted.to_owned(),
@@ -244,20 +255,19 @@ fn stale_anchor_and_fading_marker_survive_until_the_final_clip() {
     snapshot.link = Some(remote(Some(236), 0, SidebarLinkFreshness::Stale));
     let full = "⇄ stale  ⧗ stall mem 6%↓";
     let glyph = "⇄ stale  ⧗ mem 6%↓";
+    let glyph_only = "⇄ stale  ⧗";
     let mut cases = Vec::new();
     for (width, after, before) in [
         (35, (full, "?"), (full, "? for help")),
         (26, (full, ""), (full, "?")),
         (23, (glyph, "?"), (full, "")),
         (20, (glyph, ""), (glyph, "?")),
+        (17, (glyph_only, "?"), (glyph, "")),
+        (12, (glyph_only, ""), (glyph_only, "?")),
     ] {
         transition(&mut cases, &snapshot, width, after, before);
     }
-    for (width, wanted) in [
-        (16, "⇄ stale  ⧗ mem 6"),
-        (17, "⇄ stale  ⧗ mem 6%"),
-        (18, glyph),
-    ] {
+    for (width, wanted) in [(8, "⇄ stale "), (9, "⇄ stale  "), (10, glyph_only)] {
         cases.push((
             footer(&snapshot, width, false).to_string(),
             wanted.to_owned(),
@@ -335,8 +345,8 @@ fn stall_roles_keep_caution_body_muted_and_faint_with_no_color_weights() {
     let mut wanted = Vec::new();
     for no_color in [false, true] {
         let theme = Theme::fixed_for_theme(no_color, &snapshot.theme);
-        let full = super::super::chrome::footer_lines(&snapshot, &theme, 60).remove(0);
-        let narrow = super::super::chrome::footer_lines(&snapshot, &theme, 25).remove(0);
+        let full = footer_with_theme(&snapshot, &theme, 60);
+        let narrow = footer_with_theme(&snapshot, &theme, 25);
         for (line, text, color, weight) in [
             (&full, "⧗ stall", 1, Modifier::BOLD),
             (&full, "mem ", 4, Modifier::empty()),
@@ -387,7 +397,7 @@ fn stall_roles_keep_caution_body_muted_and_faint_with_no_color_weights() {
         }
         snapshot.stall[0].phase = Fading;
         snapshot.stall[0].percent = 6;
-        let faded = super::super::chrome::footer_lines(&snapshot, &theme, 60).remove(0);
+        let faded = footer_with_theme(&snapshot, &theme, 60);
         actual.push(
             faded
                 .spans

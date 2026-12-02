@@ -3,25 +3,31 @@ use crate::ids::LinkTier;
 use ratatui::style::Color;
 
 fn footer_text(snapshot: &SidebarSnapshot, width: usize) -> String {
-    crate::sidebar_pane::render::chrome::footer_lines(
+    let theme = crate::sidebar_pane::render::theme::Theme::fixed(true);
+    let parts = crate::sidebar_pane::render::chrome::footer_parts(
         snapshot,
-        &crate::sidebar_pane::render::theme::Theme::fixed(true),
-        width,
-    )[0]
-    .spans
-    .iter()
-    .map(|span| span.content.as_ref())
-    .collect()
+        None,
+        &ViewState::default(),
+        &UiState::default(),
+        &theme,
+    );
+    crate::sidebar_pane::render::chrome::footer_line(parts, width)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
 }
 
 fn footer_spans(snapshot: &SidebarSnapshot, width: usize) -> Vec<ratatui::text::Span<'static>> {
-    crate::sidebar_pane::render::chrome::footer_lines(
+    let theme = crate::sidebar_pane::render::theme::Theme::fixed(false);
+    let parts = crate::sidebar_pane::render::chrome::footer_parts(
         snapshot,
-        &crate::sidebar_pane::render::theme::Theme::fixed(false),
-        width,
-    )[0]
-    .spans
-    .clone()
+        None,
+        &ViewState::default(),
+        &UiState::default(),
+        &theme,
+    );
+    crate::sidebar_pane::render::chrome::footer_line(parts, width).spans
 }
 
 fn with_presence(presence: Option<crate::store::snapshot::SidebarPresence>) -> SidebarSnapshot {

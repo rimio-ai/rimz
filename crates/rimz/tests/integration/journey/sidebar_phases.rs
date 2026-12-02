@@ -269,10 +269,10 @@ fn phase9_degraded_loop_shows_banner_not_first_run_hint() {
     }
     let room = RoomHarness::launch_degraded(&env, MuxName::Tmux);
 
-    let screen = room.wait_for(|s| s.contains("Sidebar degraded"), SETTLE);
+    let screen = room.wait_for(|s| s.contains("sidebar degraded"), SETTLE);
     assert!(
-        screen.contains("Sidebar degraded"),
-        "a failed produce should surface a degraded banner:\n{screen}"
+        screen.contains("sidebar degraded"),
+        "a failed produce should surface a degraded alarm:\n{screen}"
     );
     assert!(
         !screen.contains("rimz hooks install") && !screen.contains("run claude or codex"),

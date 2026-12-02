@@ -20,8 +20,8 @@ fn with_upload(upload: SidebarUpload) -> SidebarSnapshot {
     snapshot
 }
 
-fn row_text(upload: &SidebarUpload, width: usize) -> String {
-    upload_line(&Theme::fixed(true), upload, width, None)
+fn row_text(received: u64, total: u64, width: usize) -> String {
+    upload_line(&Theme::fixed(true), received, total, width, None)
         .spans
         .iter()
         .map(|span| span.content.as_ref())
@@ -43,21 +43,25 @@ fn the_upload_row_sits_directly_above_the_footer_in_both_placements() {
         ("bare store", Vec::new()),
         ("dashboard", two_provider_panels()),
     ] {
-        let short_failure = SidebarUpload::Failed {
-            reason: "disk full".to_owned(),
-        };
-        for upload in [running(1, 2), short_failure] {
-            let mut snapshot = with_upload(upload.clone());
-            snapshot.providers = providers.clone();
-            let (lines, _) = bottom_chrome_texts(&snapshot, None);
-            let needle = match upload {
-                SidebarUpload::Running { .. } => "(⌃V cancel)",
-                SidebarUpload::Failed { .. } => "upload failed",
-            };
-            let (above, below) = around(&lines, needle);
-            assert!(above.trim().is_empty(), "{name}: {lines:?}");
-            assert!(below.contains("? for help"), "{name}: {lines:?}");
-        }
+        let mut snapshot = with_upload(running(1, 2));
+        snapshot.providers = providers.clone();
+        let (lines, _) = bottom_chrome_texts(&snapshot, None);
+        let (above, below) = around(&lines, "(⌃V cancel)");
+        assert!(above.trim().is_empty(), "{name}: {lines:?}");
+        assert!(below.contains("? for help"), "{name}: {lines:?}");
+
+        let mut failed_snapshot = with_upload(failed());
+        failed_snapshot.providers = providers;
+        let (failed_lines, _) = bottom_chrome_texts(&failed_snapshot, None);
+        assert!(
+            !failed_lines.iter().any(|line| line.contains('↑')),
+            "{name}: failed upload draws as a footer chip, not an upload row: {failed_lines:?}"
+        );
+        let footer = failed_lines.last().unwrap();
+        assert!(
+            footer.contains("⚠ upload failed") && footer.contains("? for help"),
+            "{name}: {failed_lines:?}"
+        );
     }
 }
 
@@ -66,7 +70,12 @@ fn the_upload_row_is_absent_under_an_active_alert_and_without_a_record() {
     let alert = Alert::active("unreadable", fixed_now());
     for snapshot in [with_upload(running(1, 2)), with_upload(failed())] {
         let (lines, _) = bottom_chrome_texts(&snapshot, Some(&alert));
-        assert!(!lines.iter().any(|line| line.contains('↑')), "{lines:?}");
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains('↑') || line.contains("upload failed")),
+            "{lines:?}"
+        );
     }
     let (lines, _) = bottom_chrome_texts(&snapshot_with(Vec::new()), None);
     assert!(!lines.iter().any(|line| line.contains('↑')), "{lines:?}");
@@ -75,24 +84,19 @@ fn the_upload_row_is_absent_under_an_active_alert_and_without_a_record() {
 #[test]
 fn the_text_bar_fills_to_the_received_share() {
     assert_eq!(
-        [running(0, 8), running(1, 2), running(8, 8)].map(|upload| row_text(&upload, 22)),
+        [(0, 8), (1, 2), (8, 8)].map(|(received, total)| row_text(received, total, 22)),
         [
             "↑ ▱▱▱▱▱▱▱▱ (⌃V cancel)",
             "↑ ▰▰▰▰▱▱▱▱ (⌃V cancel)",
             "↑ ▰▰▰▰▰▰▰▰ (⌃V cancel)",
         ]
     );
-    assert_eq!(
-        row_text(&failed(), 60),
-        "↑ upload failed: 5 B is over the 4 B upload limit (paste_max)"
-    );
 }
 
 #[test]
 fn narrow_widths_drop_the_hint_before_the_bar() {
-    let upload = running(1, 2);
     assert_eq!(
-        [19, 18, 17, 3, 2, 1].map(|width| row_text(&upload, width)),
+        [19, 18, 17, 3, 2, 1].map(|width| row_text(1, 2, width)),
         [
             "↑ ▰▰▰▱▱ (⌃V cancel)",
             "↑ ▰▰▱▱ (⌃V cancel)",
@@ -107,11 +111,10 @@ fn narrow_widths_drop_the_hint_before_the_bar() {
 #[test]
 fn the_pixel_bar_takes_the_text_bars_cells() {
     let theme = truecolor_sidebar_theme();
-    let upload = running(1, 3);
-    let text = upload_line(&theme, &upload, 30, None);
+    let text = upload_line(&theme, 1, 3, 30, None);
     let mut pixels = MeterPixels::new(0x120000);
     pixels.begin_frame();
-    let drawn = upload_line(&theme, &upload, 30, Some(&mut pixels));
+    let drawn = upload_line(&theme, 1, 3, 30, Some(&mut pixels));
     let bar_columns = |line: &Line<'_>, placeholder: bool| {
         let (mut columns, mut column) = (Vec::new(), 0);
         for span in &line.spans {

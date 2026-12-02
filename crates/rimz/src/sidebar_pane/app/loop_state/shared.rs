@@ -165,7 +165,7 @@ impl ViewAccess {
             view: state.hidden_mirror(),
             snapshot: context.current.clone(),
             alert: context.health.alert.clone(),
-            gate_notice: context.gate.rule.map(|rule| render::GateNotice { rule }),
+            gate_held: context.gate.rule.is_some(),
             nonce: context.last_folded_focus_intent,
             #[cfg(feature = "testkit")]
             revision: _revision,

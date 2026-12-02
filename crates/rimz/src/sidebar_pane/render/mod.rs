@@ -51,7 +51,7 @@ pub(in crate::sidebar_pane) use self::ui_state::{
     PaneRefusal, PresentationToggles, UiState, ViewState, ViewportIntent, ViewportRequest,
 };
 pub(in crate::sidebar_pane) use self::ui_state::{
-    Browse, DashboardTab, FrozenOrder, FrozenRow, GateNotice, LayoutFreeze,
+    Browse, DashboardTab, FrozenOrder, FrozenRow, LayoutFreeze,
 };
 pub(in crate::sidebar_pane) use crate::sidebar_pane::view::BodyFilter;
 use odometer::CLICK_PHASES;

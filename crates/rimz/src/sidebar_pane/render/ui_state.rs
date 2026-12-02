@@ -1,5 +1,5 @@
 use crate::config::ThemeConfig;
-use crate::diag::record::{GateRule, SidebarKeyAction};
+use crate::diag::record::SidebarKeyAction;
 use crate::ids::PaneId;
 use crate::sidebar_pane::pets::PetView;
 use crate::sidebar_pane::pixel::meter::MeterPixels;
@@ -57,10 +57,10 @@ pub(in crate::sidebar_pane) struct UiState {
     /// it holds a slot, so each block keeps its logo's rows.
     pub(in crate::sidebar_pane) logo_reserve: Option<crate::sidebar_pane::pixel::logo::LogoReserve>,
     pub(in crate::sidebar_pane) card_heights: super::heights::CardHeights,
-    /// Renderer-local status for a successful fetch that the regression gate is
-    /// holding behind the last good frame. It is display-only evidence for the
-    /// bottom chrome; the durable record is `gate_hold`/`gate_release`.
-    pub(in crate::sidebar_pane) gate_notice: Option<GateNotice>,
+    /// Whether the regression gate is holding a successful fetch behind the
+    /// last good frame. Display-only evidence for the footer chip; the durable
+    /// record is `gate_hold`/`gate_release`.
+    pub(in crate::sidebar_pane) gate_held: bool,
     /// The distinct non-normal modes of the clients viewing this pane, in
     /// `RoomMode` order, set at each routed composition and empty in a mirror.
     pub(in crate::sidebar_pane) room_modes: Vec<crate::pane::RoomMode>,
@@ -98,21 +98,23 @@ impl FrameTime {
     }
 }
 
-/// The hook drainer's whole frames per second, derived from the cursor's frame
-/// count on successive committed folds and read at the snapshot clock.
+/// Whether the hook drainer stalled (applied zero frames) over the latest
+/// sampling window, derived from the cursor's frame count on successive
+/// committed folds and read at the snapshot clock.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::sidebar_pane) struct DrainRate {
     pub(in crate::sidebar_pane) sample: Option<(u64, Timestamp)>,
-    pub(in crate::sidebar_pane) fps: Option<u64>,
+    pub(in crate::sidebar_pane) stalled: Option<bool>,
 }
 
 impl DrainRate {
-    /// The shortest stretch between two samples the rate is taken over.
+    /// The shortest stretch between two samples before deciding whether the
+    /// drainer has stalled.
     const WINDOW: jiff::SignedDuration = jiff::SignedDuration::from_secs(5);
 
     /// Fold one committed lag fact at its snapshot clock. A lost lag or count,
     /// or a count lower than the last sample (a truncation reset it), starts
-    /// the rate over.
+    /// sampling over.
     pub(in crate::sidebar_pane) fn observe(
         &mut self,
         lag: Option<&crate::store::snapshot::HookDrainLag>,
@@ -125,17 +127,15 @@ impl DrainRate {
         let Some((earlier, at)) = self.sample.filter(|(earlier, _)| *earlier <= count) else {
             *self = Self {
                 sample: Some((count, now)),
-                fps: None,
+                stalled: None,
             };
             return;
         };
-        let elapsed = now.duration_since(at);
-        if elapsed < Self::WINDOW {
+        if now.duration_since(at) < Self::WINDOW {
             return;
         }
-        let fps = (count - earlier) as f64 / elapsed.as_secs_f64();
         self.sample = Some((count, now));
-        self.fps = Some(fps.round() as u64);
+        self.stalled = Some(count == earlier);
     }
 }
 
@@ -919,20 +919,15 @@ impl PaneNotice {
     }
 }
 
-/// An active refresh-loop health alert pinned to the bottom of the sidebar.
+/// An active refresh-loop health alert owning the left of the footer line.
 ///
 /// `since` is when the unhealthy episode began, so the alarm can show
-/// `for Ns`. Recovery clears the alert rather than leaving a recovered
-/// indicator behind.
+/// `sidebar degraded Ns`. Recovery clears the alert rather than leaving a
+/// recovered indicator behind.
 #[derive(Clone, Debug)]
 pub(in crate::sidebar_pane) struct Alert {
     pub(in crate::sidebar_pane) reason: String,
     pub(in crate::sidebar_pane) since: Timestamp,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::sidebar_pane) struct GateNotice {
-    pub(in crate::sidebar_pane) rule: GateRule,
 }
 
 impl Alert {

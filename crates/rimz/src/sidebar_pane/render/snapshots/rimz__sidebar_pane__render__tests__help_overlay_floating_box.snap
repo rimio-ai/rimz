@@ -13,25 +13,24 @@ expression: screen
 ▌⣾ codex                                                                       ▐
 ▌  task-0                                                                      ▐
 ▌  ▢ ──────────────────────────────────────────────────────────────  0.0%      ▐
-▌  ▤ 0                                                                         ▐
-▎⣾ codex                           ╭ help ─────────────────────────────────────╮
-▎  task-1                          │ keys                                      │
-▎  ▢ ──────────────────────────────│   /    search         ✕ Esc   clear       │
-▎⣾ codex                           │ ↕ j/k  cards/entries  ↕ J/K   worktrees   │
-▎  task-2                          │ ↕ gg/G ends           ↕ ^f/^b page        │
-▎  ▢ ──────────────────────────────│ ⏎ 1-9  direct         ↕ ^d/^u half page   │
-                                   │ ␣ n/N  next/prev      ↕ H/M/L screen      │
- ⑂ beta                            │ ⏎ Tab  last card      ⏎ Enter focus/open  │
- ⣾ codex                           │ ✉ m    read/unread    ✉ U     read all    │
-   task-3                          │ ↔ ←/→  account tabs   ⟳ R     reload      │
-   ▢ ──────────────────────────────│   zi   inactive fold  ↕ </>   width       │
- ⣾ codex                           │   za   card fold        zR/zM all groups  │
-   task-4                          │   dd   close            :     commands    │
-   ▢ ──────────────────────────────│   o/O  new agent        .     repeat      │
- ⣾ codex                           │ ⏎ q    return         ↕ =     reset width │
-   task-5                          │   ^l   redraw                             │
-   ▢ ──────────────────────────────│                                           │
-                                   │ filter                                    │
+▌  ▤ 0                             ╭ help ─────────────────────────────────────╮
+▎⣾ codex                           │ keys                                      │
+▎  task-1                          │   /    search         ✕ Esc   clear       │
+▎  ▢ ──────────────────────────────│ ↕ j/k  cards/entries  ↕ J/K   worktrees   │
+▎⣾ codex                           │ ↕ gg/G ends           ↕ ^f/^b page        │
+▎  task-2                          │ ⏎ 1-9  direct         ↕ ^d/^u half page   │
+▎  ▢ ──────────────────────────────│ ␣ n/N  next/prev      ↕ H/M/L screen      │
+                                   │ ⏎ Tab  last card      ⏎ Enter focus/open  │
+ ⑂ beta                            │ ✉ m    read/unread    ✉ U     read all    │
+ ⣾ codex                           │ ↔ ←/→  account tabs   ⟳ R     reload      │
+   task-3                          │   zi   inactive fold  ↕ </>   width       │
+   ▢ ──────────────────────────────│   za   card fold        zR/zM all groups  │
+ ⣾ codex                           │   dd   close            :     commands    │
+   task-4                          │   o/O  new agent        .     repeat      │
+   ▢ ──────────────────────────────│ ⏎ q    return         ↕ =     reset width │
+ ⣾ codex                           │   ^l   redraw                             │
+   task-5                          │                                           │
+   ▢ ──────────────────────────────│ filter                                    │
                                    │ ? f?   waiting        ! f!    attention   │
                                    │ ⏸︎ fp   paused         ✓ fd    done        │
                                    │ ⢿ fw   working        ○ fi    idle        │
@@ -40,6 +39,7 @@ expression: screen
                                    │                                           │
                                    │ ▐ alt p sidebar                           │
                                    │   alt g zoom                              │
+                                   │ ⚠ notices   rimz doctor                   │
                                    ╰──────────── any key to close ─────────────╯
  ──────────────────────────────────────────────────────────────────────────────
   W: ◎ 0  ◇ 0 ↘ 0 ↗ 0 ◌ 0                                                 $0.00

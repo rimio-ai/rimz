@@ -12408,11 +12408,6 @@ key = "sidebar_pane::render::ui_state::DashboardTab"
 reason = "Field type of PresentationToggles::dashboard_tab, so it follows the field to pane reach rather than going private (pass 24c; owner moved in pass 33e)."
 
 [[verdict]]
-kind = "item"
-key = "sidebar_pane::render::ui_state::GateNotice"
-reason = "Field type of UiState::gate_notice, so it follows the field to pane reach rather than going private (pass 24c)."
-
-[[verdict]]
 kind = "guard"
 key = "$0.root_class!=RootClass::Repo"
 reason = "Three sites turn one workspace-root fact into two different outcomes: cli/gc.rs:324 reports WorktreeSweepStatus::Skipped, cli/worktree.rs:117 and cli/agents_cmd/resume.rs:183 bail with their own message (pass 24c)."
