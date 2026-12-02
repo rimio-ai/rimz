@@ -326,7 +326,7 @@ Typing viewers are a separate Linux projection: tmux's `client_flags` must inclu
 | Fresh, and empty, plugin-only, dead, or distinct, plugin sample not withheld | Cleared |
 | Unavailable, plugin sample not withheld | May hold the prior live value only when the live pane-ID set is unchanged |
 | Zellij plugin sample withheld (`clients_withheld: true`) | Admit the host sample only when it names a pane absent from the prior frame's pane-ID set, or the prior focused pane is no longer live; otherwise keep the live prior with `FocusOrigin::Prior`, even for an empty or unavailable sample |
-| Realtime `FocusChanged` between pulls | Updated |
+| Realtime `FocusChanged` | Triggers a pane-frame production (`FetchRequest::fresh_pane_frame`) that re-assembles `PaneFrame.focused_pane` from the mux sample; renderer fusion overlays `SidebarSnapshot.focused_pane` until a frame observed after the event lands ([state.md → Fusion rules](./sidebar/state.md#fusion-rules), [the pane frame](./sidebar/state.md#the-pane-frame)) |
 
 The attached-client sample is the only runtime authority for focus. Hidden tabs carry no RimZ focus state, and the view's `ViewState::baseline_pane` is only a local highlight and restoration hint. `PaneRef` and pane topology carry no focus bit: `rimz pane list` reports identity and process context without an active mark, hook recovery uses a fresh unique client view to choose among plural candidates, and `rimz sidebar focus --toggle` requires the same unambiguous view. Upstream roster focus marks never enter RimZ's model, diagnostics, binding, or repair decisions.
 
