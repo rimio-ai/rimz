@@ -187,8 +187,11 @@ pub struct FileCacheEntry {
 pub struct SpendCursor {
     #[serde(default, rename = "o", skip_serializing_if = "is_zero")]
     pub offset: u64,
-    /// CRC-32 of up to 4 KiB before the offset. Absent on legacy cursors and
-    /// adapters without rewrite detection; a mismatched anchor forces a cold read.
+    /// CRC-32 of up to 4 KiB before the offset, or a non-zero constant (such as
+    /// `Some(1)`) for a whole-file [`SpendUpdate::Replace`] parser that opts into
+    /// `resume` across same-size or shorter rewrites. Absent on legacy cursors
+    /// and adapters without rewrite detection; a mismatched anchor forces a cold
+    /// read.
     #[serde(default, rename = "a", skip_serializing_if = "Option::is_none")]
     pub anchor: Option<u32>,
     #[serde(default, rename = "s", skip_serializing_if = "Option::is_none")]
