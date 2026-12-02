@@ -1364,3 +1364,184 @@ fn a_turn_error_marker_keeps_the_model_it_landed_on_across_every_writer() {
     .apply(&mut record.context, definition);
     assert_eq!(stamp(&record).as_deref(), Some("claude-fable-5-5"));
 }
+
+#[test]
+fn model_yields_to_rich_lets_statusline_own_the_model_once_pushed() {
+    let agy = crate::agents::spec_by_kind("antigravity").unwrap();
+    let droid = crate::agents::spec_by_kind("droid").unwrap();
+    let t = |secs: i64| Timestamp::from_second(1_700_000_000 + secs).unwrap();
+    let statusline = |model: &str, effort: &str, at: Timestamp| AgentContext {
+        model_id: Some(model.to_owned()),
+        model_display_name: Some(model.to_owned()),
+        effort: Some(effort.to_owned()),
+        ..AgentContext::new("antigravity", at)
+    };
+    let agy_refresh =
+        |model: &str, effort: Option<&str>, usd: f64| crate::agents::LocalContextRefresh {
+            context: LocalContextPatch {
+                model_id: FieldPatch::Set(model.to_owned()),
+                model_display_name: FieldPatch::Clear,
+                effort: effort.map_or(FieldPatch::Clear, |e| FieldPatch::Set(e.to_owned())),
+                cost: FieldPatch::Set(AgentCost {
+                    total_cost_usd: Some(usd),
+                    ..AgentCost::default()
+                }),
+                model_yields_to_rich: true,
+                ..LocalContextPatch::default()
+            },
+            ..Default::default()
+        };
+
+    // Case 1: push then agy local refresh keeps pushed model and takes cost;
+    // the mark survives later pushes, local refreshes, and serde round-trips.
+    let mut pushed_first = record::AgentContextRecord::new(
+        "antigravity",
+        "sess-pushed",
+        AgentContext::new("antigravity", t(0)),
+    );
+    pushed_first.apply_context_refresh(
+        "antigravity",
+        "sess-pushed",
+        statusline("Gemini 4 Hydrogen", "high", t(10)),
+        None,
+        false,
+    );
+    assert_eq!(pushed_first.rich_observed_at, Some(t(10)));
+    pushed_first.apply_context_refresh(
+        "antigravity",
+        "sess-pushed",
+        statusline("Gemini 4 Hydrogen", "xhigh", t(15)),
+        None,
+        false,
+    );
+    assert_eq!(pushed_first.rich_observed_at, Some(t(15)));
+
+    pushed_first.apply_local_refresh(agy, agy_refresh("gemini-4-neon", Some("low"), 0.25), t(20));
+    let wire = serde_json::to_value(&pushed_first).unwrap();
+    let mut reloaded: record::AgentContextRecord = serde_json::from_value(wire).unwrap();
+    reloaded.apply_local_refresh(agy, agy_refresh("gemini-4-argon", None, 0.50), t(25));
+    assert_eq!(
+        (
+            reloaded.rich_observed_at,
+            reloaded.context.model_id.as_deref(),
+            reloaded.context.model_display_name.as_deref(),
+            reloaded.context.effort.as_deref(),
+            reloaded
+                .context
+                .cost
+                .as_ref()
+                .and_then(|c| c.total_cost_usd),
+        ),
+        (
+            Some(t(15)),
+            Some("Gemini 4 Hydrogen"),
+            Some("Gemini 4 Hydrogen"),
+            Some("xhigh"),
+            Some(0.50),
+        ),
+        "statusline owns model after any push while transcript cost still applies"
+    );
+
+    // Case 2: agy local refresh before any push applies model; a later push replaces it,
+    // and subsequent local refreshes yield model to the push while updating cost.
+    let mut local_first = record::AgentContextRecord::new(
+        "antigravity",
+        "sess-local",
+        AgentContext::new("antigravity", t(0)),
+    );
+    local_first.apply_local_refresh(
+        agy,
+        agy_refresh("gemini-4-hydrogen", Some("high"), 0.10),
+        t(5),
+    );
+    assert_eq!(
+        (
+            local_first.rich_observed_at,
+            local_first.context.model_id.as_deref(),
+            local_first.context.model_display_name.as_deref(),
+            local_first.context.effort.as_deref(),
+            local_first
+                .context
+                .cost
+                .as_ref()
+                .and_then(|c| c.total_cost_usd),
+        ),
+        (
+            None,
+            Some("gemini-4-hydrogen"),
+            None,
+            Some("high"),
+            Some(0.10)
+        ),
+        "before any statusline push, transcript model and effort apply"
+    );
+    local_first.apply_context_refresh(
+        "antigravity",
+        "sess-local",
+        statusline("Gemini 4 Neon", "medium", t(10)),
+        None,
+        false,
+    );
+    local_first.apply_local_refresh(
+        agy,
+        agy_refresh("gemini-4-hydrogen", Some("low"), 0.30),
+        t(15),
+    );
+    assert_eq!(
+        (
+            local_first.context.model_id.as_deref(),
+            local_first.context.model_display_name.as_deref(),
+            local_first.context.effort.as_deref(),
+            local_first
+                .context
+                .cost
+                .as_ref()
+                .and_then(|c| c.total_cost_usd),
+        ),
+        (
+            Some("Gemini 4 Neon"),
+            Some("Gemini 4 Neon"),
+            Some("medium"),
+            Some(0.30),
+        ),
+        "statusline push replaces earlier transcript model and owns it thereafter"
+    );
+
+    // Case 3: another provider's local refresh (model_yields_to_rich = false) is unaffected.
+    let mut other =
+        record::AgentContextRecord::new("droid", "sess-droid", AgentContext::new("droid", t(0)));
+    other.apply_context_refresh(
+        "droid",
+        "sess-droid",
+        AgentContext {
+            model_id: Some("old-model".to_owned()),
+            model_display_name: Some("Old Model".to_owned()),
+            effort: Some("low".to_owned()),
+            ..AgentContext::new("droid", t(10))
+        },
+        None,
+        false,
+    );
+    other.apply_local_refresh(
+        droid,
+        crate::agents::LocalContextRefresh {
+            context: LocalContextPatch {
+                model_id: FieldPatch::Set("new-model".to_owned()),
+                model_display_name: FieldPatch::Clear,
+                effort: FieldPatch::Set("high".to_owned()),
+                ..LocalContextPatch::default()
+            },
+            ..Default::default()
+        },
+        t(20),
+    );
+    assert_eq!(
+        (
+            other.context.model_id.as_deref(),
+            other.context.model_display_name.as_deref(),
+            other.context.effort.as_deref(),
+        ),
+        (Some("new-model"), None, Some("high")),
+        "other providers without model_yields_to_rich keep applying local model patches"
+    );
+}
