@@ -52,56 +52,59 @@ fn fold_request_maps_each_event_kind() {
                 event_method: None,
                 agent_signal: None,
             },
-            Some(FetchMode::Normal),
+            Some((FetchMode::Normal, false, false)),
         ),
-        (SidebarEvent::PanesChanged, Some(FetchMode::FreshPanes)),
+        (
+            SidebarEvent::PanesChanged,
+            Some((FetchMode::FreshPanes, true, true)),
+        ),
         (
             SidebarEvent::StoreDelta {
                 event_method: Some(crate::store::event::AGENT_LIFECYCLE_METHOD.to_owned()),
                 agent_signal: Some(LifecycleSignal::Registered.tag().to_owned()),
             },
-            Some(FetchMode::FreshPanes),
+            Some((FetchMode::FreshPanes, true, true)),
         ),
         (
             SidebarEvent::StoreDelta {
                 event_method: Some(crate::store::event::AGENT_LIFECYCLE_METHOD.to_owned()),
                 agent_signal: Some(LifecycleSignal::Ended.tag().to_owned()),
             },
-            Some(FetchMode::FreshPanes),
+            Some((FetchMode::FreshPanes, true, true)),
         ),
         (
             SidebarEvent::PaneOpened {
                 pane_id: pane.clone(),
                 command: Some("sh".into()),
             },
-            Some(FetchMode::FreshPanes),
+            Some((FetchMode::FreshPanes, true, true)),
         ),
         (
             SidebarEvent::PaneOpened {
                 pane_id: pane.clone(),
                 command: None,
             },
-            Some(FetchMode::FreshPanes),
+            Some((FetchMode::FreshPanes, true, true)),
         ),
         (
             SidebarEvent::PaneClosed {
                 pane_id: pane.clone(),
             },
-            Some(FetchMode::FreshPanes),
+            Some((FetchMode::FreshPanes, true, true)),
         ),
         (
             SidebarEvent::CommandChanged {
                 pane_id: pane.clone(),
                 command: "vim".into(),
             },
-            Some(FetchMode::FreshPanes),
+            Some((FetchMode::FreshPanes, true, true)),
         ),
         (
             SidebarEvent::FocusChanged {
                 focused: vec![pane.clone()],
                 unfocused: Vec::new(),
             },
-            Some(FetchMode::Normal),
+            Some((FetchMode::FreshPanes, true, false)),
         ),
         (SidebarEvent::WidthTargetChanged, None),
         (SidebarEvent::BodyFilterChanged, None),
@@ -130,10 +133,17 @@ fn fold_request_maps_each_event_kind() {
             },
             None,
         ),
-        (SidebarEvent::Reload, Some(FetchMode::Normal)),
+        (
+            SidebarEvent::Reload,
+            Some((FetchMode::Normal, false, false)),
+        ),
     ] {
         assert_eq!(
-            fold_request(&event).map(FetchRequest::mode),
+            fold_request(&event).map(|request| (
+                request.mode(),
+                request.floors_panes(),
+                request.floors_roots()
+            )),
             expected,
             "{event:?}"
         );

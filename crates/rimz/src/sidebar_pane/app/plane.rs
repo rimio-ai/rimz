@@ -125,8 +125,10 @@ fn fold_request(event: &SidebarEvent) -> Option<FetchRequest> {
         | SidebarEvent::FocusIntent { .. }
         | SidebarEvent::CardClosing { .. }
         | SidebarEvent::CardClosingCleared { .. } => None,
-        // The cycle folds the focus into the frame's per-tab work-pane memory.
-        SidebarEvent::FocusChanged { .. } => Some(FetchRequest::default()),
+        // Force a pane-frame production so the published focus register follows
+        // the move without re-enumerating worktree roots; the same cycle folds
+        // the event into the frame's per-tab work-pane memory.
+        SidebarEvent::FocusChanged { .. } => Some(FetchRequest::fresh_pane_frame()),
         event if event.is_overlay() => None,
         _ => Some(FetchRequest::default()),
     }

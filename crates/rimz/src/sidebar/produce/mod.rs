@@ -60,8 +60,9 @@ pub enum ProduceErr {
 
 pub(crate) type Result<T> = std::result::Result<T, ProduceErr>;
 
-/// The host's session and lifecycle/resize freshness floor.
-/// `min_pane_cache_ms` rejects an older retained pane observation or root enumeration.
+/// The host's session and freshness floors.
+/// `min_pane_cache_ms` rejects an older retained pane observation;
+/// `min_roots_cache_ms` rejects an older worktree-roots enumeration.
 #[derive(Clone, Debug)]
 pub struct ProduceOptions {
     pub mux: MuxName,
@@ -69,6 +70,7 @@ pub struct ProduceOptions {
     /// The frame-validation witness pane, not a workspace row exclusion.
     pub exclude: Option<PaneId>,
     pub min_pane_cache_ms: Option<u64>,
+    pub min_roots_cache_ms: Option<u64>,
     pub hibernated_panes: HashSet<PaneId>,
     /// Every agent-bound pane from the fast fold, including unrendered live panes.
     pub agent_panes: HashSet<PaneId>,
@@ -202,10 +204,16 @@ pub(crate) struct ProducedWorkspaceSnapshot {
     pub(crate) inputs: HostInputs,
 }
 
-/// Assemble the producer inputs and run the shared enrichment spine. This owns the root enumeration; heavy refreshes live in [`crate::sidebar::refresh`].
+/// Assemble the producer inputs and run the shared enrichment spine. This owns the root
+/// enumeration; heavy refreshes live in [`crate::sidebar::refresh`].
 ///
-/// - Group roots: a repo room's worktree checkouts — cached under `WORKTREE_ROOTS_TTL`, refused below the session-boundary freshness floor (`min_pane_cache_ms`) so a new checkout's first agent re-enumerates immediately. Directory rooms get git roots from each git-backed row's resolved worktree during the row fold.
-/// - The per-machine config loads once (best-effort — a read failure falls back to defaults, so display preference is enrichment, never a precondition).
+/// - Group roots: a repo room's worktree checkouts, cached under `WORKTREE_ROOTS_TTL` and refused
+///   below the session-boundary freshness floor (`min_roots_cache_ms`) so a new checkout's first
+///   agent re-enumerates immediately while a pane-frame-only focus refresh leaves roots on their
+///   TTL. Directory rooms get git roots from each git-backed row's resolved worktree during the
+///   row fold.
+/// - The per-machine config loads once (best-effort; a read failure falls back to defaults, so
+///   display preference is enrichment, never a precondition).
 pub(crate) fn produce_workspace_snapshot(
     cursor: &mut RollupCursor,
     state: &StatePaths,
@@ -293,7 +301,7 @@ fn apply_probed_projection(
     crate::sidebar::agent_projection::publish_if_changed(runtime, &projection, projection_state);
     retained.projection = Arc::new(projection);
     let store = Store::open_existing(state.clone(), runtime.clone());
-    let roots = producer_roots(&snapshot, runtime, opts.min_pane_cache_ms);
+    let roots = producer_roots(&snapshot, runtime, opts.min_roots_cache_ms);
     let agent_projection = crate::sidebar::agent_projection::project_published(
         &retained.projection,
         &retained.projection.inputs,
@@ -649,10 +657,10 @@ fn enrich_with_refresh(
 fn producer_roots(
     snapshot: &SidebarSnapshot,
     runtime: &RuntimePaths,
-    min_pane_cache_ms: Option<u64>,
+    min_roots_cache_ms: Option<u64>,
 ) -> Option<(Vec<PathBuf>, BTreeMap<PathBuf, String>)> {
     snapshot.project_root.clone().map(|root| {
-        git::project_group_roots(&root, snapshot.root_class, runtime, min_pane_cache_ms)
+        git::project_group_roots(&root, snapshot.root_class, runtime, min_roots_cache_ms)
     })
 }
 

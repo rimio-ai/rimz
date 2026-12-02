@@ -994,6 +994,7 @@ impl FetchWorker {
             session_name: self.config.session_name.clone(),
             exclude: sink.witness(),
             min_pane_cache_ms: request.min_pane_cache_ms,
+            min_roots_cache_ms: request.min_roots_cache_ms,
             hibernated_panes,
             agent_panes,
             diag: self.diag.clone(),
@@ -1324,12 +1325,14 @@ fn notification_panes(notification: &Notification) -> Vec<PaneId> {
 }
 
 /// One request to the fetch worker. The mode distinguishes topology freshness
-/// from manual recovery. A producing lane ignores pane caches older than a
-/// supplied `min_pane_cache_ms` floor.
+/// from manual recovery. A producing lane ignores retained pane frames observed
+/// before `min_pane_cache_ms` and worktree-root enumerations older than
+/// `min_roots_cache_ms`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct FetchRequest {
     mode: FetchMode,
     min_pane_cache_ms: Option<u64>,
+    min_roots_cache_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1360,16 +1363,29 @@ impl FetchMode {
 
 impl FetchRequest {
     pub(super) fn fresh_panes() -> Self {
+        let now = crate::utils::time::unix_now_ms();
+        Self {
+            mode: FetchMode::FreshPanes,
+            min_pane_cache_ms: Some(now),
+            min_roots_cache_ms: Some(now),
+        }
+    }
+
+    /// Force a pane-frame production without flooring worktree roots.
+    pub(super) fn fresh_pane_frame() -> Self {
         Self {
             mode: FetchMode::FreshPanes,
             min_pane_cache_ms: Some(crate::utils::time::unix_now_ms()),
+            min_roots_cache_ms: None,
         }
     }
 
     pub(super) fn hard_refresh() -> Self {
+        let now = crate::utils::time::unix_now_ms();
         Self {
             mode: FetchMode::HardRefresh,
-            min_pane_cache_ms: Some(crate::utils::time::unix_now_ms()),
+            min_pane_cache_ms: Some(now),
+            min_roots_cache_ms: Some(now),
         }
     }
 
@@ -1383,9 +1399,20 @@ impl FetchRequest {
         self.mode
     }
 
+    #[cfg(test)]
+    pub(super) fn floors_panes(self) -> bool {
+        self.min_pane_cache_ms.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn floors_roots(self) -> bool {
+        self.min_roots_cache_ms.is_some()
+    }
+
     pub(super) fn merge(&mut self, other: Self) {
         self.mode = self.mode.strongest(other.mode);
         self.min_pane_cache_ms = self.min_pane_cache_ms.max(other.min_pane_cache_ms);
+        self.min_roots_cache_ms = self.min_roots_cache_ms.max(other.min_roots_cache_ms);
     }
 }
 

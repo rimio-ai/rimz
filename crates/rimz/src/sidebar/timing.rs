@@ -159,9 +159,10 @@ pub(super) const GIT_ACTIVITY_WINDOW: Duration = Duration::from_secs(60);
 
 /// How long the producer trusts the cached `git worktree list` enumeration.
 /// The set changes only on `git worktree add/remove`, so a coarse TTL keeps
-/// the fork off the per-tick path; a session boundary forces re-enumeration
-/// through the same `min_pane_cache_ms` floor the pane cache honours, so a new
-/// worktree's first agent groups correctly on its first snapshot.
+/// the fork off the per-tick path; a session boundary or topology change forces
+/// re-enumeration through `min_roots_cache_ms` (`min_pane_cache_ms` on one-shot
+/// inspect), so a new worktree's first agent groups correctly on its first
+/// snapshot. A focus move leaves roots on this TTL.
 pub(super) const WORKTREE_ROOTS_TTL: Duration = Duration::from_secs(60);
 
 /// The first retry delay after a failed account probe, also the floor for

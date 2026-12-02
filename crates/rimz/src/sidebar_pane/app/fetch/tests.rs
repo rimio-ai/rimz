@@ -1732,10 +1732,22 @@ struct NoOutcomeWithin5s;
 const SINGLE_SINK_PANE: &str = "sidebar_0";
 
 fn single_sink(host_data: Arc<Mutex<HostData>>, wake: SyncSender<Wakeup>) -> (ResultSink, Replay) {
+    sink_for_pane(
+        host_data,
+        wake,
+        PaneId::from_parts(MuxName::Zellij, SINGLE_SINK_PANE),
+    )
+}
+
+fn sink_for_pane(
+    host_data: Arc<Mutex<HostData>>,
+    wake: SyncSender<Wakeup>,
+    own_pane: PaneId,
+) -> (ResultSink, Replay) {
     let subscriber = Subscriber {
         mirror_offer: Arc::default(),
         instance_id: SidebarInstanceId::new(),
-        own_pane: PaneId::from_parts(MuxName::Zellij, SINGLE_SINK_PANE),
+        own_pane,
         tick_seconds: 1,
         completion: Arc::default(),
         wake,
@@ -1773,7 +1785,25 @@ fn run_cycle(
     request: FetchRequest,
     host_data: Arc<Mutex<HostData>>,
 ) -> Vec<FetchUpdate> {
-    let (mut sink, reader) = single_sink(host_data, wake_channel().0);
+    run_cycle_for_pane(
+        worker,
+        state,
+        request,
+        host_data,
+        PaneId::from_parts(MuxName::Zellij, SINGLE_SINK_PANE),
+    )
+}
+
+/// Runs one cycle with `own_pane` as the sink's witness, for a production over a real topology
+/// cache, which cannot list the synthetic [`SINGLE_SINK_PANE`].
+fn run_cycle_for_pane(
+    worker: &mut FetchWorker,
+    state: &StatePaths,
+    request: FetchRequest,
+    host_data: Arc<Mutex<HostData>>,
+    own_pane: PaneId,
+) -> Vec<FetchUpdate> {
+    let (mut sink, reader) = sink_for_pane(host_data, wake_channel().0, own_pane);
     reader.cursor.lock().unwrap().revision = reader.views.lock().revision;
     worker.run_cycle(
         state,
@@ -4370,6 +4400,7 @@ fn focus_events_reach_the_work_pane_in_the_cycle_they_request() {
     let walk = [focus(10, &b, &a), focus(11, &s, &b)];
     for events in [&walk[..], &walk[1..]] {
         let fixture = FetchFixture::new();
+        let now = crate::utils::time::unix_now_ms();
         let mut sidebar = pane("terminal_0", "tab_1");
         sidebar.command = Some("rimz-sidebar".into());
         let frame = crate::sidebar::frame::assemble_frame(
@@ -4378,8 +4409,19 @@ fn focus_events_reach_the_work_pane_in_the_cycle_they_request() {
                 pane("terminal_1", "tab_1"),
                 pane("terminal_2", "tab_1"),
             ],
-            crate::utils::time::unix_now_ms(),
+            now.saturating_sub(1_000),
             "rimz-test",
+        );
+        write_zellij_focus_topology(
+            &fixture.runtime,
+            "rimz-test",
+            now,
+            0,
+            vec![
+                zellij_topology_pane(0, "rimz-sidebar", "/tmp/project"),
+                zellij_topology_pane(1, "zsh", "/tmp/project"),
+                zellij_topology_pane(2, "zsh", "/tmp/project"),
+            ],
         );
         fixture.host_data.lock().unwrap().inputs = Some(HostInputs::from_frame(frame));
         let mut worker = fixture.worker();
@@ -4398,7 +4440,13 @@ fn focus_events_reach_the_work_pane_in_the_cycle_they_request() {
         let request = requested
             .try_recv()
             .expect("a focus event requests a cycle");
-        fixture.run_with(request, &mut worker);
+        run_cycle_for_pane(
+            &mut worker,
+            &fixture.state,
+            request,
+            fixture.host_data.clone(),
+            s.clone(),
+        );
 
         let fold = views.lock().fold.clone().unwrap();
         let folded = fold.frame.as_ref().unwrap();
@@ -4418,4 +4466,488 @@ fn focus_events_reach_the_work_pane_in_the_cycle_they_request() {
             "the frame file"
         );
     }
+}
+
+fn zellij_topology_pane(
+    id: u64,
+    command: &str,
+    cwd: &str,
+) -> crate::mux::zellij::pane_topology::PaneTopologyPane {
+    crate::mux::zellij::pane_topology::PaneTopologyPane {
+        id,
+        is_plugin: false,
+        is_fullscreen: false,
+        is_suppressed: false,
+        is_floating: false,
+        exited: false,
+        is_held: false,
+        tab_position: 0,
+        tab_viewed: true,
+        stable_tab_id: Some(0),
+        tab_name: None,
+        pane_x: Some(id * 40),
+        pane_columns: Some(40),
+        title: Some(format!("pane-{id}")),
+        pane_command: Some(command.to_owned()),
+        pane_cwd: Some(cwd.to_owned()),
+        pane_pid: None,
+        terminal_command: Some(command.to_owned()),
+    }
+}
+
+fn write_zellij_focus_topology(
+    runtime: &RuntimePaths,
+    session: &str,
+    produced_at_ms: u64,
+    client_pane: u64,
+    panes: Vec<crate::mux::zellij::pane_topology::PaneTopologyPane>,
+) {
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, TopologyClientView, TopologyClients, ZellijPaneId,
+        pane_topology_cache_path,
+    };
+    let cache = PaneTopologyCache {
+        session_name: session.to_owned(),
+        produced_at_ms,
+        writer: None,
+        focused_pane: None,
+        clients: Some(TopologyClients {
+            human_clients: None,
+            viewed_panes: None,
+            views: vec![TopologyClientView {
+                client_id: 1,
+                pane_id: ZellijPaneId::Terminal(client_pane),
+            }],
+        }),
+        clients_withheld: false,
+        panes,
+    };
+    std::fs::write(
+        pane_topology_cache_path(runtime),
+        serde_json::to_vec(&cache).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn focus_event_publishes_new_focus_register_within_event_ttl() {
+    use crate::ids::MuxClientId;
+    use crate::pane::ClientPaneView;
+    use crate::sidebar::cache::{PresenceStamp, presence_stamp_path, read_snapshot_cache};
+    use crate::wakeup::events::{SidebarEvent, SidebarEventEnvelope};
+
+    let fixture = FetchFixture::new();
+    let now = crate::utils::time::unix_now_ms();
+    let prior_ms = now.saturating_sub(1_000);
+    let session = "rimz-test";
+    std::fs::write(
+        presence_stamp_path(&fixture.runtime),
+        serde_json::to_vec(&PresenceStamp {
+            written_at_ms: now,
+            mux: Some(MuxName::Zellij),
+            session_name: Some(session.to_owned()),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut sidebar = pane("terminal_0", "tab_0");
+    sidebar.command = Some("rimz-sidebar".into());
+    let pane_a = pane("terminal_1", "tab_0");
+    let pane_b = pane("terminal_2", "tab_0");
+    let (s, a, b) = (
+        sidebar.pane_id.clone(),
+        pane_a.pane_id.clone(),
+        pane_b.pane_id.clone(),
+    );
+    let c = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let client_1 = MuxClientId::Zellij(1);
+    let mut prior =
+        crate::sidebar::frame::assemble_frame(vec![sidebar, pane_a, pane_b], prior_ms, session);
+    prior.focused_pane = Some(a.clone());
+    prior.viewed_panes = vec![a.clone()];
+    prior.client_views = vec![ClientPaneView {
+        client_id: client_1.clone(),
+        pane_id: a.clone(),
+    }];
+    prior.client_view_fresh = true;
+    std::fs::write(
+        fixture.runtime.pane_frame_path(),
+        serde_json::to_vec(&prior).unwrap(),
+    )
+    .unwrap();
+    fixture.host_data.lock().unwrap().inputs = Some(HostInputs::from_frame(prior));
+    let mut worker = fixture.worker();
+
+    // Mux topology now shows client 1 moved from terminal_1 to terminal_2,
+    // stamped before the event so the second request's floor always exceeds
+    // the frame this cycle retains.
+    write_zellij_focus_topology(
+        &fixture.runtime,
+        session,
+        now.saturating_sub(500),
+        2,
+        vec![
+            zellij_topology_pane(0, "rimz-sidebar", "/tmp"),
+            zellij_topology_pane(1, "zsh", "/tmp"),
+            zellij_topology_pane(2, "zsh", "/tmp"),
+        ],
+    );
+
+    let views = fixture.host_data.lock().unwrap().views.clone();
+    let (requests, requested) = std::sync::mpsc::channel();
+    let ingress = super::super::plane::RoomEvents::new(
+        &fixture.runtime,
+        views.clone(),
+        Arc::default(),
+        Subscribers::default(),
+        requests,
+    );
+    ingress.dispatch(SidebarEventEnvelope::new(
+        fixture.workspace_id.clone(),
+        Some(session.to_owned()),
+        now,
+        SidebarEvent::FocusChanged {
+            focused: vec![b.clone()],
+            unfocused: vec![a.clone()],
+        },
+    ));
+    let request = requested
+        .try_recv()
+        .expect("FocusChanged requests a fetch cycle");
+
+    let forks_before = crate::proc::testkit::spawn_count();
+    let updates = run_cycle_for_pane(
+        &mut worker,
+        &fixture.state,
+        request,
+        fixture.host_data.clone(),
+        s.clone(),
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - forks_before,
+        0,
+        "forced focus production over fresh Zellij cache forks nothing"
+    );
+    assert!(
+        updates.iter().all(FetchUpdate::is_success),
+        "cycle must succeed without failing production"
+    );
+
+    let expected_views = vec![ClientPaneView {
+        client_id: client_1.clone(),
+        pane_id: b.clone(),
+    }];
+    let published = read_snapshot_cache(&fixture.runtime.pane_frame_path(), session)
+        .expect("published pane frame");
+    assert_eq!(published.focused_pane, Some(b.clone()));
+    assert_eq!(published.viewed_panes, vec![b.clone()]);
+    assert_eq!(published.client_views, expected_views);
+    assert!(published.client_view_fresh);
+    assert_eq!(published.work_panes().collect::<Vec<_>>(), [&b]);
+
+    let fold = views.lock().fold.clone().unwrap();
+    let folded = fold.frame.as_ref().unwrap();
+    assert_eq!(folded.focused_pane, Some(b.clone()));
+    assert_eq!(folded.work_panes().collect::<Vec<_>>(), [&b]);
+
+    // A FocusChanged naming a pane the retained frame lacks still lands via
+    // replay_pending_focus in the same cycle while updating the focus register.
+    let later = crate::utils::time::unix_now_ms().saturating_add(1);
+    write_zellij_focus_topology(
+        &fixture.runtime,
+        session,
+        later,
+        0,
+        vec![
+            zellij_topology_pane(0, "rimz-sidebar", "/tmp"),
+            zellij_topology_pane(1, "zsh", "/tmp"),
+            zellij_topology_pane(2, "zsh", "/tmp"),
+            zellij_topology_pane(3, "zsh", "/tmp"),
+        ],
+    );
+    ingress.dispatch(SidebarEventEnvelope::new(
+        fixture.workspace_id.clone(),
+        Some(session.to_owned()),
+        later,
+        SidebarEvent::FocusChanged {
+            focused: vec![s.clone()],
+            unfocused: vec![c.clone()],
+        },
+    ));
+    let unheld_request = requested
+        .try_recv()
+        .expect("unheld FocusChanged requests a cycle");
+    let updates = run_cycle_for_pane(
+        &mut worker,
+        &fixture.state,
+        unheld_request,
+        fixture.host_data.clone(),
+        s.clone(),
+    );
+    assert!(updates.iter().all(FetchUpdate::is_success));
+    let published = read_snapshot_cache(&fixture.runtime.pane_frame_path(), session)
+        .expect("republished pane frame");
+    assert_eq!(published.focused_pane, Some(s.clone()));
+    assert_eq!(published.viewed_panes, vec![s.clone()]);
+    assert_eq!(
+        published.client_views,
+        vec![ClientPaneView {
+            client_id: client_1,
+            pane_id: s,
+        }]
+    );
+    assert_eq!(
+        published.work_panes().collect::<Vec<_>>(),
+        [&c],
+        "unheld FocusChanged replays onto the newly produced frame"
+    );
+}
+
+#[test]
+fn focus_request_preserves_fresh_worktree_roots_while_merged_fresh_panes_floors_them() {
+    use crate::ids::MuxClientId;
+    use crate::pane::ClientPaneView;
+    use crate::sidebar::cache::{PresenceStamp, presence_stamp_path, read_snapshot_cache};
+    use crate::wakeup::events::{SidebarEvent, SidebarEventEnvelope};
+
+    let repo_dir = tempfile::tempdir().unwrap();
+    let repo = std::fs::canonicalize(repo_dir.path()).unwrap();
+    let init = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["init", "-q"])
+        .status()
+        .expect("run git init");
+    assert!(init.success(), "git init must succeed");
+
+    let fixture = FetchFixture::new();
+    let session = "rimz-test";
+    let record = crate::workspace::record::WorkspaceRecord {
+        layout: 2,
+        workspace_id: fixture.workspace_id.clone(),
+        project_root: repo.clone(),
+        worktree_root: None,
+        session_name: session.to_owned(),
+        root_class: crate::workspace::RootClass::Repo,
+        rimz_bin: None,
+        rimz_build: None,
+        pins: Default::default(),
+        remote_control_off: Default::default(),
+        agent_shell: None,
+        terminal_path: None,
+        skipped: Vec::new(),
+        updated_at: jiff::Timestamp::now(),
+    };
+    std::fs::write(
+        &fixture.state.workspace_record,
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+
+    let now = crate::utils::time::unix_now_ms();
+    let prior_ms = now.saturating_sub(1_000);
+    std::fs::write(
+        presence_stamp_path(&fixture.runtime),
+        serde_json::to_vec(&PresenceStamp {
+            written_at_ms: now,
+            mux: Some(MuxName::Zellij),
+            session_name: Some(session.to_owned()),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let sentinel_root = repo.join("cached-sentinel");
+    std::fs::write(
+        fixture.runtime.group_roots_path(),
+        serde_json::to_vec(&serde_json::json!({
+            "refreshed_at_ms": prior_ms,
+            "roots": [sentinel_root],
+            "marker_names": {}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let roots_bytes_before = std::fs::read(fixture.runtime.group_roots_path()).unwrap();
+
+    let repo_str = repo.to_string_lossy().into_owned();
+    let mut sidebar = pane("terminal_0", "tab_0");
+    sidebar.command = Some("rimz-sidebar".into());
+    sidebar.cwd = Some(repo_str.clone());
+    let mut pane_a = pane("terminal_1", "tab_0");
+    pane_a.cwd = Some(repo_str.clone());
+    let mut pane_b = pane("terminal_2", "tab_0");
+    pane_b.cwd = Some(repo_str.clone());
+    let (s, a, b) = (
+        sidebar.pane_id.clone(),
+        pane_a.pane_id.clone(),
+        pane_b.pane_id.clone(),
+    );
+    let client_1 = MuxClientId::Zellij(1);
+    let mut prior =
+        crate::sidebar::frame::assemble_frame(vec![sidebar, pane_a, pane_b], prior_ms, session);
+    prior.focused_pane = Some(a.clone());
+    prior.viewed_panes = vec![a.clone()];
+    prior.client_views = vec![ClientPaneView {
+        client_id: client_1,
+        pane_id: a.clone(),
+    }];
+    prior.client_view_fresh = true;
+    std::fs::write(
+        fixture.runtime.pane_frame_path(),
+        serde_json::to_vec(&prior).unwrap(),
+    )
+    .unwrap();
+    fixture.host_data.lock().unwrap().inputs = Some(HostInputs::from_frame(prior));
+    let mut worker = fixture.worker();
+
+    write_zellij_focus_topology(
+        &fixture.runtime,
+        session,
+        now,
+        2,
+        vec![
+            zellij_topology_pane(0, "rimz-sidebar", &repo_str),
+            zellij_topology_pane(1, "zsh", &repo_str),
+            zellij_topology_pane(2, "zsh", &repo_str),
+        ],
+    );
+
+    let views = fixture.host_data.lock().unwrap().views.clone();
+    let (requests, requested) = std::sync::mpsc::channel();
+    let ingress = super::super::plane::RoomEvents::new(
+        &fixture.runtime,
+        views,
+        Arc::default(),
+        Subscribers::default(),
+        requests,
+    );
+    ingress.dispatch(SidebarEventEnvelope::new(
+        fixture.workspace_id.clone(),
+        Some(session.to_owned()),
+        now,
+        SidebarEvent::FocusChanged {
+            focused: vec![b.clone()],
+            unfocused: vec![a.clone()],
+        },
+    ));
+    let focus_request = requested.try_recv().expect("FocusChanged requests a cycle");
+
+    let forks_before = crate::proc::testkit::spawn_count();
+    let updates = run_cycle_for_pane(
+        &mut worker,
+        &fixture.state,
+        focus_request,
+        fixture.host_data.clone(),
+        s.clone(),
+    );
+    assert!(updates.iter().all(FetchUpdate::is_success));
+    let published = read_snapshot_cache(&fixture.runtime.pane_frame_path(), session)
+        .expect("published pane frame");
+    assert_eq!(
+        published.focused_pane,
+        Some(b.clone()),
+        "focus cycle must run a topology production"
+    );
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - forks_before,
+        0,
+        "focus production must not fork git worktree list or mux commands"
+    );
+    assert_eq!(
+        std::fs::read(fixture.runtime.group_roots_path()).unwrap(),
+        roots_bytes_before,
+        "focus production must leave fresh group-roots.json untouched"
+    );
+
+    // Merging a focus request with a fresh-panes request still floors the
+    // worktree-roots lane and re-enumerates roots.
+    ingress.dispatch(SidebarEventEnvelope::new(
+        fixture.workspace_id.clone(),
+        Some(session.to_owned()),
+        now + 1,
+        SidebarEvent::PanesChanged,
+    ));
+    let panes_request = requested
+        .try_recv()
+        .expect("PanesChanged requests fresh panes");
+    let mut focus_then_panes = focus_request;
+    focus_then_panes.merge(panes_request);
+
+    let forks_before = crate::proc::testkit::spawn_count();
+    let updates = run_cycle_for_pane(
+        &mut worker,
+        &fixture.state,
+        focus_then_panes,
+        fixture.host_data.clone(),
+        s,
+    );
+    assert!(updates.iter().all(FetchUpdate::is_success));
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - forks_before,
+        1,
+        "merged fresh-panes request must re-enumerate worktree roots via git"
+    );
+    let updated_roots: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fixture.runtime.group_roots_path()).unwrap())
+            .unwrap();
+    assert!(
+        updated_roots["refreshed_at_ms"]
+            .as_u64()
+            .is_some_and(|at| at >= now)
+    );
+    assert_eq!(
+        updated_roots["roots"],
+        serde_json::json!([repo.to_string_lossy().into_owned()])
+    );
+}
+
+#[test]
+fn fetch_request_merge_keeps_strongest_mode_and_each_floor() {
+    let normal = FetchRequest::default();
+    let focus = FetchRequest {
+        mode: FetchMode::FreshPanes,
+        min_pane_cache_ms: Some(100),
+        min_roots_cache_ms: None,
+    };
+    let fresh_panes = FetchRequest {
+        mode: FetchMode::FreshPanes,
+        min_pane_cache_ms: Some(80),
+        min_roots_cache_ms: Some(80),
+    };
+    let hard = FetchRequest {
+        mode: FetchMode::HardRefresh,
+        min_pane_cache_ms: Some(90),
+        min_roots_cache_ms: Some(90),
+    };
+
+    let merge = |mut left: FetchRequest, right: FetchRequest| {
+        left.merge(right);
+        (left.mode, left.min_pane_cache_ms, left.min_roots_cache_ms)
+    };
+    assert_eq!(
+        merge(focus, normal),
+        (FetchMode::FreshPanes, Some(100), None)
+    );
+    assert_eq!(
+        merge(normal, focus),
+        (FetchMode::FreshPanes, Some(100), None)
+    );
+    assert_eq!(
+        merge(focus, fresh_panes),
+        (FetchMode::FreshPanes, Some(100), Some(80))
+    );
+    assert_eq!(
+        merge(fresh_panes, focus),
+        (FetchMode::FreshPanes, Some(100), Some(80))
+    );
+    assert_eq!(
+        merge(focus, hard),
+        (FetchMode::HardRefresh, Some(100), Some(90))
+    );
+    assert_eq!(
+        merge(hard, focus),
+        (FetchMode::HardRefresh, Some(100), Some(90))
+    );
 }
