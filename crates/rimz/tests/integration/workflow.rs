@@ -371,17 +371,14 @@ fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one()
     );
 
     // B2: an unreadable embedded tree reaches both `agents validate` and `workflow validate`.
+    // A self-referential symlink fails `metadata()` with `ELOOP` even as root.
     #[cfg(unix)]
-    if !nix::unistd::getuid().is_root() {
-        use std::os::unix::fs::PermissionsExt;
-
+    {
         install(&env, "locked", "return 1");
         let locked_agents = env.rimz_home().join("workflows/locked/agents");
-        fs::create_dir_all(&locked_agents).unwrap();
-        fs::set_permissions(&locked_agents, fs::Permissions::from_mode(0o000)).unwrap();
+        std::os::unix::fs::symlink("agents", &locked_agents).unwrap();
         let agents_val = command(&env, &["agents", "validate"]);
         let workflow_val = command(&env, &["workflow", "validate", "locked"]);
-        fs::set_permissions(&locked_agents, fs::Permissions::from_mode(0o700)).unwrap();
         let agents_said = text(&agents_val);
         let workflow_said = text(&workflow_val);
         assert!(

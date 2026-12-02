@@ -1530,19 +1530,12 @@ fn sandbox_ssh_config_captures_regular_targets_without_writes() {
 }
 
 #[test]
-fn sandbox_ssh_config_skips_unreadable_sources() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        crate::common::skip("mode 000 files remain readable as root");
-        return;
-    }
+fn sandbox_ssh_config_skips_unusable_sources() {
     let env = Env::new();
     let source = env.home_root.join("ssh_config");
     std::fs::write(&source, "Include *.conf\n").unwrap();
-    let entry = env.home_root.join("unreadable.conf");
-    std::fs::write(&entry, "Host unreadable\n").unwrap();
-    std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let entry = env.home_root.join("unusable.conf");
+    std::fs::create_dir(&entry).unwrap();
     let readable = env.home_root.join("readable.conf");
     std::fs::write(&readable, "Host readable\n").unwrap();
     let plan = ssh_config_plan(&env, &source);
@@ -1584,9 +1577,9 @@ fn sandbox_ssh_config_skips_unreadable_sources() {
             entry.display()
         )
     );
-    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
     let plan = ssh_config_plan(&env, &source);
-    std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(plan.copies.is_empty());
 }
 
@@ -3757,19 +3750,13 @@ fn sandbox_unusable_unlisted_skill_is_omitted_with_warning() {
 
 #[test]
 fn sandbox_unreadable_unlisted_skill_is_omitted_with_warning() {
-    use std::os::unix::fs::PermissionsExt;
-
     let env = Env::new();
     let root = env.home_root.join(".claude/skills");
     std::fs::create_dir_all(root.join("bad/scripts")).unwrap();
     std::fs::write(root.join("bad/SKILL.md"), "body\n").unwrap();
+    // A self-referential symlink fails `canonicalize()` with `ELOOP` even as root.
     let unreadable = root.join("bad/scripts/run.sh");
-    std::fs::write(&unreadable, "echo original\n").unwrap();
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&unreadable).is_ok() {
-        crate::common::skip("mode 000 files remain readable");
-        return;
-    }
+    std::os::unix::fs::symlink("run.sh", &unreadable).unwrap();
     let vars = environment(&env);
     let prepared = skill_prepare(
         &env,
