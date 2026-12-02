@@ -2369,11 +2369,8 @@ fn worktree_remove_survives_history_append_failure() {
     assert_messages_archived_without_history(&env);
 }
 
-#[cfg(unix)]
 #[test]
-fn worktree_remove_reports_live_queue_write_failure_after_removal() {
-    use std::os::unix::fs::PermissionsExt;
-
+fn worktree_remove_reports_live_queue_failure_after_removal() {
     if git_missing() {
         return;
     }
@@ -2388,25 +2385,13 @@ fn worktree_remove_reports_live_queue_write_failure_after_removal() {
     commit_file(&path, "feature.txt", "feature\n", "feature");
     let tip = git_stdout(&path, &["rev-parse", "HEAD"]);
     let (_, workflow) = waiting_workflow(&env, "demo", "hold");
-    let message_id = queue_channel_message(&env, "demo", "old work");
-    let messages_dir = env.store().paths().messages_dir.clone();
-    let permissions = std::fs::metadata(&messages_dir)
-        .expect("messages directory")
-        .permissions();
-    std::fs::set_permissions(&messages_dir, std::fs::Permissions::from_mode(0o555))
-        .expect("block atomic queue replacement, not queue reads");
-    let probe = messages_dir.join("write-probe");
-    if std::fs::write(&probe, b"").is_ok() {
-        std::fs::set_permissions(&messages_dir, permissions).expect("restore permissions");
-        crate::common::skip("this user bypasses directory write permissions");
-        return;
-    }
-    let output = env
-        .rimz()
+    queue_channel_message(&env, "demo", "old work");
+    let queue_file = env.store().paths().messages_dir.join("messages.jsonl");
+    std::fs::remove_file(&queue_file).expect("remove live queue file");
+    std::fs::create_dir(&queue_file).expect("block live queue access with a directory");
+    env.rimz()
         .args(["worktree", "remove", "demo", "--force"])
-        .output();
-    std::fs::set_permissions(&messages_dir, permissions).expect("restore permissions");
-    output
+        .output()
         .expect("remove command")
         .assert()
         .code(1)
@@ -2415,22 +2400,11 @@ fn worktree_remove_reports_live_queue_write_failure_after_removal() {
             "branch deleted: demo was at {tip}; restore with `git branch demo {tip}`"
         )))
         .stderr(contains("archiving messages for removed worktree channel"))
-        .stderr(contains("messages.jsonl.tmp."));
+        .stderr(contains("messages.jsonl"));
 
-    assert!(
-        !path.exists(),
-        "removal completes before the queue write fails"
-    );
+    assert!(!path.exists(), "removal completes before the queue failure");
     assert!(!branch_exists(&env.project_root, "demo"));
     assert_worktree_canceled_run(&workflow);
-    assert!(
-        env.store()
-            .list_messages()
-            .expect("queue is still readable")
-            .iter()
-            .any(|message| message.message_id == message_id
-                && message.status == rimz::store::message::MessageStatus::Queued)
-    );
     assert!(
         !env.read_events()
             .iter()

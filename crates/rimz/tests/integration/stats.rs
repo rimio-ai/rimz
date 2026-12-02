@@ -75,14 +75,7 @@ fn stats_rebuild_reports_changes_kept_days_and_no_manual_assist() {
 }
 
 #[test]
-#[cfg(unix)]
 fn stats_rebuild_refuses_incomplete_discovery_without_republishing() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        crate::common::skip("mode 000 files remain readable as root");
-        return;
-    }
     let env = Env::new();
     let today = jiff::Timestamp::now()
         .to_zoned_datetime(jiff::tz::TimeZone::UTC)
@@ -104,14 +97,14 @@ fn stats_rebuild_refuses_incomplete_discovery_without_republishing() {
         .join("cache/providers/provider-spending.json");
     let before = std::fs::read(&publication).unwrap();
     let root = env.home_root.join(".claude/projects");
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o0)).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::write(&root, b"not a directory").unwrap();
     let requested = env.rimz().args(["stats", "--rebuild"]).output().unwrap();
     let unattended = env
         .rimz()
         .args(["stats", "--rebuild", "--unattended"])
         .output()
         .unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         requested.status.code(),
         Some(1),
@@ -140,22 +133,37 @@ fn stats_rebuild_refuses_incomplete_discovery_without_republishing() {
 }
 
 #[test]
-#[cfg(unix)]
 fn stats_rebuild_warns_and_fails_when_an_account_is_deferred() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        crate::common::skip("mode 000 files remain readable as root");
-        return;
-    }
     let env = Env::new();
-    let (day, kept) = seed_rebuild_history(&env);
-    let unreadable = env
-        .home_root
-        .join(".claude/projects/repo/12345678-1234-4234-8234-123456789abc.jsonl");
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o0)).unwrap();
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    let day = today.checked_sub(jiff::Span::new().days(20)).unwrap();
+    let kept = day.checked_sub(jiff::Span::new().days(1)).unwrap();
+    let chats = env.home_root.join(".qwen/projects/repo/chats");
+    std::fs::create_dir_all(&chats).unwrap();
+    let transcript = |date: jiff::civil::Date, id: &str| {
+        json!({
+            "uuid": id,
+            "sessionId": id,
+            "timestamp": format!("{date}T12:00:00Z"),
+            "type": "assistant",
+            "model": "qwen3-coder-plus",
+            "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 10}
+        })
+        .to_string()
+    };
+    let unreadable = chats.join("s1.jsonl");
+    std::fs::write(&unreadable, transcript(day, "original")).unwrap();
+    let gone = chats.join("s2.jsonl");
+    std::fs::write(&gone, transcript(kept, "gone")).unwrap();
+    env.rimz().args(["stats", "--json"]).assert().success();
+    std::fs::remove_file(&gone).unwrap();
+    // Invalid UTF-8 fails `fs::read_to_string` in `parse_qwen_spend` even as root while
+    // discovery still completes because the path stays a regular file.
+    std::fs::write(&unreadable, b"\xff").unwrap();
+
     let output = env.rimz().args(["stats", "--rebuild"]).output().unwrap();
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -165,7 +173,7 @@ fn stats_rebuild_warns_and_fails_when_an_account_is_deferred() {
     assert!(stdout.contains("No saved day changed"), "{stdout}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("could not read claude@default transcripts"),
+        stderr.contains("could not read qwen@default transcripts"),
         "{stderr}"
     );
     assert!(

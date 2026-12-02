@@ -3,10 +3,9 @@
 # self-skip fails the run. A capability CI can provide is installed in
 # ci/Dockerfile instead of being listed here; each entry says why it cannot.
 
-# GitHub container jobs run as root, which bypasses the permission bits and
-# the signal protection these three tests rely on.
-mode 000 files remain readable
-pid 1 is not signal-protected from this user
+# GitHub container jobs run as root, which bypasses the directory write bit that
+# `packs/migration.rs::identical_cleanup_reports_removal_failures_after_receipts_and_prune`
+# needs to let `packs reset --identical` read the file before failing its unlink.
 this user bypasses directory write permissions
 
 # The CI image carries bubblewrap, but the unprivileged job container denies
