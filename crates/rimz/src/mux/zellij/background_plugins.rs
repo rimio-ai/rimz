@@ -7,10 +7,20 @@ use kdl::{KdlDocument, KdlNode};
 
 use crate::mux::CommandSpec;
 
-const DEFAULT_BACKGROUND_PLUGINS: [&str; 1] = ["zellij:link"];
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DefaultBackgroundPlugins {
+    /// Zellij 0.44.2 through 0.45.x built-in default: `zellij:link`.
+    Link,
+    /// Zellij 0.46.0+ built-in default: `"zellij:bars" { role "link"; }`.
+    BarsLink,
+}
 
-pub(super) fn resolve(spec: &CommandSpec, cwd: &Path) -> Option<KdlDocument> {
-    resolve_with(cwd, |key| {
+pub(super) fn resolve(
+    spec: &CommandSpec,
+    cwd: &Path,
+    defaults: DefaultBackgroundPlugins,
+) -> Option<KdlDocument> {
+    resolve_with(cwd, defaults, |key| {
         effective_env(spec, key, |key| std::env::var_os(key))
     })
 }
@@ -29,7 +39,11 @@ fn effective_env(
     inherited(key)
 }
 
-fn resolve_with(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<KdlDocument> {
+fn resolve_with(
+    cwd: &Path,
+    defaults: DefaultBackgroundPlugins,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Option<KdlDocument> {
     let explicit = env("ZELLIJ_CONFIG_FILE");
     let path = if let Some(path) = &explicit {
         cwd.join(path)
@@ -57,14 +71,14 @@ fn resolve_with(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<Kd
             .find(|path| path.exists())
         });
         let Some(directory) = directory else {
-            return Some(from_config(&KdlDocument::new()));
+            return Some(from_config(&KdlDocument::new(), defaults));
         };
         cwd.join(directory).join("config.kdl")
     };
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && explicit.is_none() => {
-            return Some(from_config(&KdlDocument::new()));
+            return Some(from_config(&KdlDocument::new(), defaults));
         }
         Err(error) => {
             tracing::debug!(path = %path.display(), %error, "reading Zellij background plugins failed; keeping the pipe load route");
@@ -72,7 +86,7 @@ fn resolve_with(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<Kd
         }
     };
     match raw.parse::<KdlDocument>() {
-        Ok(config) => Some(from_config(&config)),
+        Ok(config) => Some(from_config(&config, defaults)),
         Err(error) => {
             tracing::debug!(path = %path.display(), %error, "parsing Zellij background plugins failed; keeping the pipe load route");
             None
@@ -80,13 +94,26 @@ fn resolve_with(cwd: &Path, env: impl Fn(&str) -> Option<OsString>) -> Option<Kd
     }
 }
 
-pub(super) fn from_config(config: &KdlDocument) -> KdlDocument {
+pub(super) fn from_config(config: &KdlDocument, defaults: DefaultBackgroundPlugins) -> KdlDocument {
     if let Some(block) = config.get("load_plugins") {
         return block.children().cloned().unwrap_or_default();
     }
     let mut plugins = KdlDocument::new();
-    for location in DEFAULT_BACKGROUND_PLUGINS {
-        plugins.nodes_mut().push(KdlNode::new(location));
+    match defaults {
+        DefaultBackgroundPlugins::Link => {
+            plugins.nodes_mut().push(KdlNode::new("zellij:link"));
+        }
+        DefaultBackgroundPlugins::BarsLink => {
+            let mut node = KdlNode::new("zellij:bars");
+            node.name_mut()
+                .set_repr(kdl::KdlValue::String("zellij:bars".to_owned()).to_string());
+            let mut children = KdlDocument::new();
+            let mut role = KdlNode::new("role");
+            role.push("link");
+            children.nodes_mut().push(role);
+            node.set_children(children);
+            plugins.nodes_mut().push(node);
+        }
     }
     plugins
 }
