@@ -539,7 +539,7 @@ fn local_context_fold_counts_content_block_rows_once() {
     let first = refresh(&path, None, None).unwrap();
     assert_eq!(
         session_tokens(&first),
-        &crate::agents::AgentSessionUsage {
+        crate::agents::AgentSessionUsage {
             input_tokens: Some(17),
             output_tokens: Some(8),
             cache_creation_input_tokens: Some(22),
@@ -560,7 +560,7 @@ fn local_context_fold_counts_content_block_rows_once() {
 
     assert_eq!(
         session_tokens(&resumed),
-        &crate::agents::AgentSessionUsage {
+        crate::agents::AgentSessionUsage {
             input_tokens: Some(20),
             output_tokens: Some(10),
             cache_creation_input_tokens: Some(22),
@@ -621,12 +621,13 @@ fn refresh<'a>(
 
 fn session_tokens(
     refresh: &crate::agents::LocalContextRefresh,
-) -> &crate::agents::AgentSessionUsage {
-    refresh
+) -> crate::agents::AgentSessionUsage {
+    let mut record = AgentContextRecord::new("claude", "session-1", Default::default());
+    record.apply_local_refresh(ClaudeAdapter.spec(), refresh.clone(), Timestamp::UNIX_EPOCH);
+    record
         .context
         .tokens
-        .as_value()
-        .and_then(|tokens| tokens.session_usage.as_ref())
+        .and_then(|tokens| tokens.session_usage)
         .unwrap()
 }
 
@@ -637,6 +638,10 @@ fn local_context_fold_is_resumable_and_leaves_cost_statusline_owned() {
     std::fs::write(&path, format!("{}\n", usage_line("one", 10, 5, 20, 70))).unwrap();
 
     let first = refresh(&path, None, None).unwrap();
+    assert!(matches!(
+        first.context.tokens,
+        crate::agents::LocalTokenPatch::Keep
+    ));
     let first_usage = session_tokens(&first);
     assert_eq!(first_usage.cache_hit_percent(), Some(70));
     assert!(matches!(first.context.cost, FieldPatch::Keep));
@@ -653,10 +658,14 @@ fn local_context_fold_is_resumable_and_leaves_cost_statusline_owned() {
     )
     .unwrap();
     let resumed = refresh(&path, Some(&first_stat), Some(&first_fold)).unwrap();
+    assert!(matches!(
+        resumed.context.tokens,
+        crate::agents::LocalTokenPatch::Keep
+    ));
     let usage = session_tokens(&resumed);
     assert_eq!(
         usage,
-        &crate::agents::AgentSessionUsage {
+        crate::agents::AgentSessionUsage {
             input_tokens: Some(20),
             output_tokens: Some(10),
             cache_creation_input_tokens: Some(20),
@@ -674,27 +683,65 @@ fn empty_fold_keeps_an_established_current_window() {
     let path = dir.path().join("session-1.jsonl");
     std::fs::write(&path, "{\"type\":\"user\"}\n").unwrap();
 
-    let refresh = refresh(&path, None, None).unwrap();
+    let empty = refresh(&path, None, None).unwrap();
     assert!(matches!(
-        refresh.context.tokens,
+        empty.context.tokens,
         crate::agents::LocalTokenPatch::Keep
     ));
 
-    let mut context = crate::agents::AgentContext {
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(25),
-            current_context_tokens: Some(50_000),
-            ..AgentTokenUsage::default()
-        }),
-        ..Default::default()
-    };
-    refresh.context.apply(&mut context, ClaudeAdapter.spec());
+    let mut record = AgentContextRecord::new(
+        "claude",
+        "session-1",
+        crate::agents::AgentContext {
+            tokens: Some(AgentTokenUsage {
+                context_window_size: Some(200_000),
+                used_percentage: Some(25),
+                current_context_tokens: Some(50_000),
+                ..AgentTokenUsage::default()
+            }),
+            ..Default::default()
+        },
+    );
+    record.apply_local_refresh(ClaudeAdapter.spec(), empty, Timestamp::UNIX_EPOCH);
 
-    let tokens = context.tokens.unwrap();
+    let tokens = record.context.tokens.as_ref().unwrap();
     assert_eq!(tokens.context_window_size, Some(200_000));
     assert_eq!(tokens.used_percentage, Some(25));
     assert_eq!(tokens.current_context_tokens, Some(50_000));
+    assert_eq!(tokens.session_usage, None);
+
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap(),
+        "{}",
+        usage_line("one", 10, 0, 0, 90)
+    )
+    .unwrap();
+    let folded = refresh(
+        &path,
+        record.transcript_stat.as_ref(),
+        record.spend_fold.as_ref(),
+    )
+    .unwrap();
+    assert!(matches!(
+        folded.context.tokens,
+        crate::agents::LocalTokenPatch::Keep
+    ));
+    record.apply_local_refresh(ClaudeAdapter.spec(), folded, Timestamp::UNIX_EPOCH);
+
+    let tokens = record.context.tokens.as_ref().unwrap();
+    assert_eq!(tokens.context_window_size, Some(200_000));
+    assert_eq!(tokens.used_percentage, Some(25));
+    assert_eq!(tokens.current_context_tokens, Some(50_000));
+    assert_eq!(
+        tokens
+            .session_usage
+            .as_ref()
+            .and_then(crate::agents::AgentSessionUsage::cache_hit_percent),
+        Some(90)
+    );
 }
 
 #[test]
@@ -768,41 +815,6 @@ fn a_failed_read_is_reread_on_the_next_tick() {
     assert!(
         reread.is_some_and(|reread| reread.context.recorded_request_at.as_set().is_some()),
         "the request line on disk at the failed read is read on the next tick"
-    );
-}
-
-#[test]
-fn session_only_refresh_preserves_an_established_current_window() {
-    let refresh = crate::agents::LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-        session_usage: Some(crate::agents::AgentSessionUsage {
-            input_tokens: Some(10),
-            cache_read_input_tokens: Some(90),
-            ..Default::default()
-        }),
-        ..Default::default()
-    }));
-    let mut context = crate::agents::AgentContext {
-        tokens: Some(AgentTokenUsage {
-            context_window_size: Some(200_000),
-            used_percentage: Some(25),
-            current_context_tokens: Some(50_000),
-            ..AgentTokenUsage::default()
-        }),
-        ..Default::default()
-    };
-    crate::agents::LocalContextPatch {
-        tokens: refresh,
-        ..Default::default()
-    }
-    .apply(&mut context, ClaudeAdapter.spec());
-
-    let tokens = context.tokens.unwrap();
-    assert_eq!(tokens.used_percentage, Some(25));
-    assert_eq!(
-        tokens
-            .session_usage
-            .and_then(|usage| usage.cache_hit_percent()),
-        Some(90)
     );
 }
 

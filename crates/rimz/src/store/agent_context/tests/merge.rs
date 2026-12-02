@@ -190,6 +190,42 @@ fn merge_local_context_preserves_prior_fields_by_case() {
             refresh: fallback_window_refresh,
             assert: assert_exact_window,
         },
+        MergeCase {
+            name: "spend fold derives session usage on local merge",
+            prior: |at| {
+                AgentContextRecord::new(
+                    "antigravity",
+                    "sess-1",
+                    AgentContext::new("antigravity", at),
+                )
+            },
+            refresh: || {
+                let mut spend_fold = LocalSpendFold::default();
+                spend_fold.input = 1_200;
+                spend_fold.output = 34;
+                spend_fold.cache_read = 300;
+                LocalContextRefresh {
+                    spend_fold: FieldPatch::Set(spend_fold),
+                    ..LocalContextRefresh::default()
+                }
+            },
+            assert: |record, _, _| {
+                assert_eq!(
+                    record
+                        .context
+                        .tokens
+                        .as_ref()
+                        .and_then(|tokens| tokens.session_usage.as_ref()),
+                    Some(&AgentSessionUsage {
+                        input_tokens: Some(1_200),
+                        output_tokens: Some(34),
+                        cache_creation_input_tokens: Some(0),
+                        cache_read_input_tokens: Some(300),
+                        thinking_tokens: None,
+                    })
+                );
+            },
+        },
     ] {
         let (_dir, runtime) = runtime();
         let prior_at = Timestamp::from_second(1_700_000_000).unwrap();
@@ -294,9 +330,15 @@ fn foldless_local_refresh_preserves_prior_spend_fold() {
     )
     .unwrap();
 
+    let merged = read_one(&runtime, "codex", "sess-1").unwrap();
+    assert_eq!(merged.spend_fold, prior.spend_fold);
     assert_eq!(
-        read_one(&runtime, "codex", "sess-1").unwrap().spend_fold,
-        prior.spend_fold
+        merged
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.session_usage.as_ref()),
+        None
     );
 }
 

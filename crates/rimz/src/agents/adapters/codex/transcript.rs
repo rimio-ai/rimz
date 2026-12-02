@@ -97,7 +97,7 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
             None => (FieldPatch::Clear, FieldPatch::Clear),
         }
     };
-    let (mut tokens, model_id) = transcript_enrichment(&usage, ctx.model_hint, ctx.login_env);
+    let (tokens, model_id) = transcript_enrichment(&usage, ctx.model_hint, ctx.login_env);
     let (fast, cost, spend_fold) = if spend_read_error {
         (
             FieldPatch::Keep,
@@ -109,11 +109,6 @@ pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<Lo
             },
         )
     } else {
-        if let Some(session_usage) = spend_fold.session_usage() {
-            tokens
-                .get_or_insert_with(AgentTokenUsage::default)
-                .session_usage = Some(session_usage);
-        }
         let cost = (spend_fold.total_usd > 0.0).then_some(AgentCost {
             total_cost_usd: Some(spend_fold.total_usd),
             ..AgentCost::default()

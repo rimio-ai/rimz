@@ -310,6 +310,17 @@ impl AgentContextRecord {
         refresh.context.apply(&mut self.context, definition);
         self.context.observed_at = observed_at;
         refresh.spend_fold.apply(&mut self.spend_fold);
+        if let Some(session_usage) = self
+            .spend_fold
+            .as_ref()
+            .and_then(LocalSpendFold::session_usage)
+        {
+            let tokens = self
+                .context
+                .tokens
+                .get_or_insert_with(AgentTokenUsage::default);
+            super::merge_session_usage(&mut tokens.session_usage, Some(session_usage));
+        }
         self.transcript_path = refresh.transcript_path;
         self.transcript_stat = refresh.transcript_stat;
         self.model_context_limits_key = refresh.model_context_limits_key;

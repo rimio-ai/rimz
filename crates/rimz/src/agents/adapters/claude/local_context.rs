@@ -14,8 +14,8 @@ use super::{
 use crate::agents::pricing;
 use crate::agents::spending::SpendUpdate;
 use crate::agents::{
-    AgentTokenUsage, FieldPatch, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx,
-    LocalSpendFold, LocalTokenPatch, TranscriptStat, TurnSettle, TurnSettleOutcome,
+    FieldPatch, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalSpendFold,
+    TranscriptStat, TurnSettle, TurnSettleOutcome,
 };
 
 pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
@@ -64,17 +64,6 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     }
     fold.absorb(&parsed.entries);
     fold.cursor = parsed.cursor;
-    let tokens = if read_ok {
-        fold.session_usage()
-            .map_or(LocalTokenPatch::Keep, |session_usage| {
-                LocalTokenPatch::PreserveEstablished(Some(AgentTokenUsage {
-                    session_usage: Some(session_usage),
-                    ..AgentTokenUsage::default()
-                }))
-            })
-    } else {
-        LocalTokenPatch::Keep
-    };
     let transcript_tail = read_transcript_tail_with_status(&path);
     let usage = transcript_tail
         .as_ref()
@@ -95,7 +84,6 @@ pub(super) fn refresh(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRe
     Some(LocalContextRefresh {
         context: LocalContextPatch {
             fast: usage.fast.map_or(FieldPatch::Keep, FieldPatch::Set),
-            tokens,
             post_compaction_tokens: match usage.source {
                 TranscriptUsageSource::Boundary => usage
                     .total_tokens

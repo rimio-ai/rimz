@@ -46,9 +46,11 @@ pub(super) fn sources(provider_home: &Path) -> Vec<SpendingSource> {
     )
 }
 
-/// The card's live cost: the conversation's cumulative list-price total, folded from the
-/// bytes written since the last refresh. It patches cost only, since the statusline owns
-/// model, tokens, and settle, and a transcript with no new bytes costs one stat.
+/// The card's live cost and spend fold: the conversation's cumulative list-price total and
+/// token counters, folded from the bytes written since the last refresh. The patch sets
+/// cost and `spend_fold` while leaving model, current-window tokens, and settle to the
+/// statusline; `AgentContextRecord::apply_local_refresh` derives `session_usage` from the
+/// stored fold. A transcript with no new bytes costs one stat.
 pub(super) fn refresh(
     path: &Path,
     ctx: &LocalContextRefreshCtx<'_>,
