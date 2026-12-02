@@ -59,7 +59,7 @@ Hermes follows the same watched/unattended rule: from your own shell, launch `ri
 | `antigravity` | `~/.gemini/config/plugins/rimz/{plugin.json,hooks.json,mcp_config.json}`, `~/.gemini/antigravity-cli/settings.json` | Whole agy plugin directory, `mcp_config.json` holding RimZ's MCP server; wraps the statusline; strips any leftover saved `mcp(rimz_tools/*)` rule from `permissions.allow` |
 | `copilot` | `${COPILOT_HOME:-~/.copilot}/hooks/rimz.json`, `${COPILOT_HOME:-~/.copilot}/settings.json` | Whole hook file; wraps the statusline |
 | `droid` | `~/.factory/settings.json` | Merge |
-| `grok` | `${GROK_HOME:-~/.grok}/hooks/rimz.json` | Merge |
+| `grok` | `${GROK_HOME:-~/.grok}/hooks/rimz.json` | Merge; needs Grok Build 2.0.0 or later |
 | `hermes` | `${HERMES_HOME:-~/.hermes}/config.yaml` | Merge under `hooks`; needs Hermes Agent 0.22.2 or later |
 | `kimi` | `${KIMI_CODE_HOME:-~/.kimi-code}/config.toml` | Merge into `[[hooks]]` |
 | `kiro` | `${KIRO_HOME:-~/.kiro}/hooks/rimz.json` | Whole file; needs Kiro CLI 2.31.0 or later |
@@ -101,7 +101,7 @@ $ rimz hooks install --dry-run grok
     @@ no changes @@
 ```
 
-A file install would create diffs from `/dev/null` under an `@@ new file @@` header. RimZ builds every preview before printing any, so when one agent fails (an unmarked whole-file hook integration, a Kiro CLI below 2.31.0, or Grok's `allow_managed_hooks_only` policy without RimZ's handler in `/etc/grok`), the dry run prints only the error and exits 1.
+A file install would create diffs from `/dev/null` under an `@@ new file @@` header. RimZ builds every preview before printing any, so when one agent fails (an unmarked whole-file hook integration, a Kiro CLI below 2.31.0, a Grok Build CLI below 2.0.0, or Grok's `allow_managed_hooks_only` policy without RimZ's handler in `/etc/grok`), the dry run prints only the error and exits 1.
 
 To inspect Codex's hook merge and rules file as separate diffs:
 
@@ -132,7 +132,7 @@ Both commands exit 0 on success and 1 on any of these:
 | --- | --- |
 | `install` with no `AGENT` finds no agent | `no supported coding agents detected on PATH (KINDS) - install an agent and rerun, or name one: rimz hooks install <agent>` |
 | `AGENT` is not a known kind | ``unknown agent integration `NAME` `` |
-| The named kind cannot take RimZ hooks (a plugin agent, a Kiro CLI below 2.31.0, a Hermes Agent below 0.22.2 or a Hermes `config.yaml` RimZ cannot edit safely, or Grok's `allow_managed_hooks_only` policy engaged with no `rimz hooks feed --source grok` handler in `/etc/grok/managed_config.toml` or `/etc/grok/requirements.toml`) | `install failed for AGENT: REASON` |
+| The named kind cannot take RimZ hooks (a plugin agent, a Kiro CLI below 2.31.0, a Hermes Agent below 0.22.2 or a Hermes `config.yaml` RimZ cannot edit safely, a Grok Build CLI below 2.0.0, or Grok's `allow_managed_hooks_only` policy engaged with no `rimz hooks feed --source grok` handler in `/etc/grok/managed_config.toml` or `/etc/grok/requirements.toml`) | `install failed for AGENT: REASON` |
 | A whole-file path holds a file without the marker | `install failed for AGENT: refusing to overwrite an unmarked user plugin at PATH; move it aside or remove it to let RimZ manage this file` (`extension` for Pi and OMP, `hook file` for Copilot and Kiro). OpenCode prints `refusing an unmarked user plugin at PATH; …`, or `PATH must be a real file, not a symlink or directory; move it aside` |
 | Claude's settings `env` is not an object, or its `CLAUDE_CODE_PLUGIN_DIRS` is not a string | ``install failed for claude: settings `env` is not an object; cannot list `DIR` in `env.CLAUDE_CODE_PLUGIN_DIRS`; refusing to install`` or ``install failed for claude: settings `env.CLAUDE_CODE_PLUGIN_DIRS` is not a string; cannot list `DIR` in it; refusing to install`` |
 | `uninstall` with no `AGENT` finds the machine's accounts config invalid | `only the providers' own homes were unhooked; fix the accounts config and rerun`, after unhooking those homes |

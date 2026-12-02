@@ -69,14 +69,16 @@ Grok Build 2.0.x documentation distinguishes two runtime routes: the **daemon ro
 On the daemon route, a running session executes through a supervised Node `agent-host` process tree (2.0.6 capture):
 
 ```text
-grok -> sh grok-agent-host-supervisor -> node xai-grok-agent-host.cjs -> sh -c -> <hook command>
+grok -> sh grok-agent-host-supervisor -> node xai-grok-agent-host.cjs -> [sh -c ->] <hook command>
 ```
 
-Launcher environment variables (including `RIMZ_*`) survive into hook commands, and the `grok` process remains an ancestor PID of spawned hooks (2.0.6 capture). Daemon socket paths depend on how the daemon starts (2.0.6 `grok agent-host run --help`, `grok agent-host status --help`, 2.0.6 capture):
+A literal executable hook path runs directly as a child of `node` without `sh -c`, while a shell command string runs through `sh -c` (`10-hooks.md`, 2.0.6 capture). By default, every interactive TUI starts its own per-window daemon (`$GROK_HOME/agent-host/daemon-<pid>.sock`, logged as `mode: "own"`, `source: "default"`, `reason: "off"`), so hooks inherit that window's environment (including `TMUX_PANE` and `RIMZ_*`) and keep that window's `grok` TUI PID in their ancestor chain (2.0.6 capture). If the TUI is killed abruptly (`SIGKILL`), the surviving daemon still dispatches `SessionEnd` and `Stop` (`reason: "shutdown"`) with ancestors reparented to PID 1 before exiting (2.0.6 capture).
 
-- Per-window TUI daemon: `$GROK_HOME/agent-host/daemon-<pid>.sock` (with `daemon-<pid>.sock.lock`).
+Shared-leader mode is opt-in through `--leader`, `--no-leader`, `--leader-socket <PATH>`, `features.shared_daemon` (env `GROK_SHARED_DAEMON`, which a remote rollout can also enable when unset), and `cli.use_leader` (2.0.6 `grok agent --help`, `26-config-reference.md`, 2.0.6 capture). When a second window joins a shared leader, it spawns no daemon of its own and its hooks run from the leader's `node`, carrying the leader starter's environment and pane variables (such as the starter's `TMUX_PANE`) and the leader's ancestor chain rather than the joining TUI PID (2.0.6 capture). With `GROK_SHARED_DAEMON=1`, Grok refuses to join a leader whose environment differs in unrecognized extra variables (`reason: "unsuitable_environment"`, `environment_kinds: ["other"]`) or a hand-started leader without environment provenance (`reason: "unsuitable_unknown"`), falling back to a per-window daemon; a differing `TMUX_PANE` alone does not prevent the join (2.0.6 capture). Daemon socket paths depend on how the daemon starts (2.0.6 `grok agent-host run --help`, `grok agent-host status --help`, 2.0.6 capture):
+
+- Per-window TUI daemon (default): `$GROK_HOME/agent-host/daemon-<pid>.sock` (with `daemon-<pid>.sock.lock`).
 - Foreground `grok agent-host run`: `$GROK_HOME/agent-host/daemon.sock` (or `$GROK_HOME/daemon/run/<profile>/daemon.sock` under `strict` and custom sandbox profiles, or `daemon-<digest>.sock` in a private `grok-<uid>` directory when the path exceeds Unix socket length limits). On Windows, the configured socket path holds a file naming the daemon's named pipe.
-- Shared leader (`--leader-socket <PATH>`): listens beside the leader socket at `<PATH>.daemon`.
+- Shared leader (`grok agent leader` or auto-spawned `agent-host-<ver> agent leader`): listens at `$GROK_HOME/agent-host/daemon.sock` and `$GROK_HOME/agent-host/daemon.sock.leader.sock` (even though help text names `~/.grok/leader.sock` as the default); `--leader-socket <PATH>` listens beside `<PATH>` at `<PATH>.daemon` (2.0.6 capture).
 
 | Mode | Invocation | Surface |
 | --- | --- | --- |
@@ -85,7 +87,7 @@ Launcher environment variables (including `RIMZ_*`) survive into hook commands, 
 | ACP stdio | `grok agent [opts] stdio` | JSON-RPC 2.0 over stdin and stdout |
 | ACP WebSocket server | `grok agent [opts] serve [--bind <addr>] [--secret <token>]` | JSON-RPC 2.0 over WebSocket (`--bind` defaults to `127.0.0.1:2419`, secret auto-generated or `GROK_AGENT_SECRET`) |
 | ACP WebSocket relay | `grok agent [opts] headless --grok-ws-url <url>` | Headless agent connected through a WebSocket relay |
-| Shared leader | `grok agent --leader`, `grok agent leader` | Shared backend over `$GROK_HOME/leader.sock` (refused under any non-`off` sandbox profile) |
+| Shared leader | `grok agent --leader`, `grok agent leader` | Shared backend over `$GROK_HOME/agent-host/daemon.sock` and `daemon.sock.leader.sock` (refused under any non-`off` sandbox profile) |
 | Foreground daemon | `grok agent-host run`, `grok agent-host status` | Run or probe the `agent-host` daemon directly (alias `grok ah`) |
 
 ### Top-level CLI flags
@@ -162,13 +164,17 @@ ${GROK_HOME:-~/.grok}/
   active_sessions.json
   agent-host/
     daemon.sock
+    daemon.sock.leader.sock
     daemon-<pid>.sock
     data.sqlite
+    grok-task-depths/
+      <child-session-id>
     sessions/
       <session-id>/
         meta.json
         usage.json
         session.sqlite
+        grok-fork
         grok-session-model
         grok-session-effort
         grok-session-tally
@@ -177,11 +183,17 @@ ${GROK_HOME:-~/.grok}/
         grok-sandbox-profile
         grok-system-prompt
         grok-title-refresh
+        grok-task-ends/
+          <toolUseId>.json
     projects/
       <workspace-slug>/
         agent-transcripts/
           <session-id>/
             <session-id>.jsonl
+            subagents/
+              <child-session-id>/
+                <child-session-id>.jsonl
+              <child-session-id>.jsonl
 ```
 
 `data.sqlite` is the daemon-wide SQLite store (tables `ItemTable` and `cursorDiskKV`). The `<workspace-slug>` directory under `projects/` encodes the workspace path with leading `/` removed and path separators replaced by `-` (for example, `home-user-workspace-project`).
@@ -208,9 +220,9 @@ ${GROK_HOME:-~/.grok}/
 | --- | --- |
 | `schemaVersion` | Integer schema revision (observed `1`) |
 | `sessionId` | Session UUID |
-| `origin` | Session origin string (observed `"host-native"`) |
-| `createdAtMs`, `updatedAtMs` | Creation and last-update timestamps in Unix milliseconds |
-| `title` | Current session title |
+| `origin` | Session origin string (observed `"host-native"`, and `"migrated-from-renderer-cas"` on a forked session, 2.0.6 capture) |
+| `createdAtMs`, `updatedAtMs` | Creation and last-update timestamps in Unix milliseconds (`updatedAtMs` rewrites on every turn, 2.0.6 capture) |
+| `title` | Current session title (absent on subagent child sessions, 2.0.6 capture) |
 | `isArchived` | Boolean archive flag |
 | `workspacePaths` | Array of workspace directory paths associated with the session |
 | `latestRootBlobIdHex` | 64-character hex blob ID pointing to the latest state root in `session.sqlite` |
@@ -275,12 +287,17 @@ ${GROK_HOME:-~/.grok}/
 }
 ```
 
-Token accounting in `usage.json` differs from headless JSON and status-line output:
+Token accounting and lifecycle semantics in `usage.json` differ from headless JSON and status-line output:
 
+- `usage.json` is rewritten whole at the end of each turn: `turns[]` grows in turn order, prior rows stay as written, `turnId` matches that turn's hook `promptId`, and `session.*` equals the sum of all turn rows (2.0.6 capture).
 - In `usage.json`, `inputTokens` **includes** `cachedReadTokens` and `cacheCreationTokens`, so `totalTokens = inputTokens + outputTokens` (verified in 2.0.6 `usage.json`: `20345 + 30 = 20375` with `cachedReadTokens = 2560`).
 - In `grok -p --output-format json`, `streaming-json` `end`, and `[ui.status_line]` `context_window.session_usage`, `input_tokens` is **uncached input only**, and total input is `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (`14-headless-mode.md`, `25-status-line.md`).
 - `outputTokens` includes `reasoningTokens`.
-- When cost is reported, `costUsdTicks` uses 10,000,000,000 ticks per USD (`1e10`, `17-sessions.md`), and optional `costIsPartial` and `usageIsIncomplete` mark incomplete rows (2.0.6 `grok usage <session-id>` probe). Absence of cost means unreported, never free.
+- When cost is reported, `costUsdTicks` uses 10,000,000,000 ticks per USD (`1e10`, `17-sessions.md`), and optional `costIsPartial` and `usageIsIncomplete` mark incomplete rows (2.0.6 `grok usage <session-id>` probe). Cursor-managed `grok-4.7` turns omit `costUsdTicks`, `costIsPartial`, and `usageIsIncomplete` entirely (2.0.6 capture). Absence of cost means unreported, never free.
+- Subagent child sessions keep only `meta.json` and `session.sqlite` under `$GROK_HOME/agent-host/sessions/<child-id>/` with no `usage.json`, and are marked by `$GROK_HOME/agent-host/grok-task-depths/<child-id>` holding the decimal depth (such as `1`) until the session is deleted. The child's tokens land inside the parent's `usage.json` as an extra turn row with a synthetic `turnId` (`usage:<child-id>:...`) and a repeated `turnNumber`, included in the parent's `session.*` totals (2.0.6 capture).
+- Forking (`-r <id> --fork-session`) copies the ancestor's entire `usage.json` (every prior turn row, including rewound turns, with identical `turnId` and `endedAt`, and cumulative `session.*` totals) into the forked session directory and writes `$GROK_HOME/agent-host/sessions/<fork-id>/grok-fork` containing the plain-text parent session UUID (`meta.json` carries no parent field, 2.0.6 capture).
+- `/compact` appends an all-zero row to `usage.json` (`inputTokens`, `outputTokens`, `totalTokens`, and `modelCalls` all `0`, incrementing `session.turnCount`, with `turnId` matching the `PreCompact`/`PostCompact` `promptId`) without counting compaction tokens, and `grok-session-tally`'s `compactions` counter updates on the following turn (2.0.6 capture).
+- `/rewind` leaves `usage.json` untouched (retaining the rewound turn's spent tokens) and fires no hook (2.0.6 capture).
 - `grok usage <session-id>` prints `Error: Session '<id>' not found.` when the ID is missing (2.0.6 probe). Passing `[turn]` returns the same envelope containing only that turn row.
 
 ### Sidecar files and `session.sqlite`
@@ -289,50 +306,57 @@ Each `$GROK_HOME/agent-host/sessions/<session-id>/` directory also carries plain
 
 | File | Format and content |
 | --- | --- |
-| `grok-session-model` | Plain text holding the active model ID (for example `grok-4.7`) |
-| `grok-session-effort` | Two-line plain text: line 1 is the model ID, line 2 is the active effort level (empty when the model has no effort levels, such as `grok-4.7\n`) |
-| `grok-session-tally` | JSON `{"toolCalls": N, "compactions": M}` |
+| `grok-fork` | Plain text holding the parent session UUID with no trailing newline (mode `0600`), written when a session is forked (`meta.json` carries no parent field, 2.0.6 capture) |
+| `grok-session-model` | Plain text holding the active model ID (for example `grok-4.7`), written once at session open (2.0.6 capture) |
+| `grok-session-effort` | Two-line plain text rewritten each turn: line 1 is the model ID, line 2 is the active effort level (empty when the model has no effort levels, such as `grok-4.7\n`, 2.0.6 capture) |
+| `grok-session-tally` | JSON `{"toolCalls": N, "compactions": M}` (`compactions` updates on the turn following `/compact`, 2.0.6 capture) |
 | `grok-last-active-at` | Plain text RFC 3339 timestamp with nanosecond precision (locked via `grok-last-active-at.lock`) |
 | `grok-last-turn-summary` | Plain text short summary of the latest turn |
 | `grok-sandbox-profile` | Plain text effective sandbox profile (for example `off`) |
 | `grok-system-prompt` | Persisted system prompt text |
 | `grok-title-refresh` | JSON integer counter for title refresh state |
+| `grok-task-ends/<toolUseId>.json` | Per-subagent summary JSON `{"tool_calls": N, "turns": M, "duration_ms": D}` in the parent session directory; `<toolUseId>` can contain a literal newline (2.0.6 capture) |
 | `session.sqlite` | SQLite database (WAL mode) with tables `ItemTable` and `cursorDiskKV` |
 
-Observed `ItemTable` keys in `session.sqlite` are `agentHost:sessionManifest`, `agentHost:owningClientInstanceId`, `agentHost:listingProjection`, and `agentHost:turnModel` (2.0.6 capture). `agentHost:turnModel` stores the daemon's turn-model parameter list, which can retain a default `reasoning_effort` parameter even on models without effort levels (read `grok-session-effort` or `[ui.status_line]` `effort.level` for the effective effort):
+Observed `ItemTable` keys in `session.sqlite` are `agentHost:sessionManifest`, `agentHost:owningClientInstanceId`, `agentHost:listingProjection`, and `agentHost:turnModel` (2.0.6 capture). While the daemon is live, `session.sqlite` holds uncheckpointed tables in `session.sqlite-wal`: opening `file:<path>?mode=ro` reads `ItemTable` and `cursorDiskKV` cleanly with no lock error, whereas `immutable=1` skips the WAL and fails with `no such table: ItemTable` (2.0.6 capture). `agentHost:turnModel` stores the daemon's turn-model parameter list (including `"id": "context"` such as `"256k"`), which can retain a default `reasoning_effort` parameter even on models without effort levels and on child sessions can carry an effort suffix in `modelId` (such as `"grok-4.7-medium"` while `usage.json` keys `modelUsage` by `"grok-4.7"`):
 
 ```json
 {"modelId":"grok-4.7","parameters":[{"id":"context","value":"256k"},{"id":"reasoning_effort","value":"medium"},{"id":"fast","value":"false"}]}
 ```
 
-`cursorDiskKV` stores content-addressed session state blobs referenced from `meta.json`'s `latestRootBlobIdHex`.
+`cursorDiskKV` stores content-addressed session state blobs referenced from `meta.json`'s `latestRootBlobIdHex`. No file in the session directory outside `session.sqlite` holds the context window, and no file on disk holds live context occupancy (2.0.6 capture).
 
 ### Transcripts (`agent-transcripts`)
 
-Session transcripts are append-only JSONL files at `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<session-id>/<session-id>.jsonl` (2.0.6 capture). Hooks export this exact path in `transcriptPath` (`transcript_path`).
+Root session transcripts live at `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<session-id>/<session-id>.jsonl` (2.0.6 capture). Hooks export this exact path in `transcriptPath` (`transcript_path`) once created. Subagent children write two transcript files under the parent's transcript directory (2.0.6 capture):
 
-Each line is a JSON object with `role` (`"user"` or `"assistant"`) and `message.content` containing an array of content blocks (2.0.6 capture, synthetic prompt text):
+- `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<parent-id>/subagents/<child-id>/<child-id>.jsonl`: same `{role, message:{content}}` line shape with `tool_use.id`, exported as `transcriptPath` on child hooks.
+- `$GROK_HOME/agent-host/projects/<workspace-slug>/agent-transcripts/<parent-id>/subagents/<child-id>.jsonl`: omits `id` on `tool_use` blocks and ends with `{"type":"turn_ended","status":"success"}`.
+
+Transcripts are not strictly append-only across `/rewind`: immediately after `/rewind` the file stays as written, and on the following turn Grok truncates and rewrites it shorter with the rewound turn's lines removed and the new turn appended (2.0.6 capture). `/compact` appends no record to the transcript, and forking copies the ancestor's post-rewind transcript before appending the fork's new turns (2.0.6 capture).
+
+Each line is a JSON object with `role` (`"user"` or `"assistant"`) and `message.content` containing an array of `text` and `tool_use` content blocks; observed 2.0.6 daemon-route transcripts contain no `tool_result`, thinking/reasoning blocks, or per-record timestamps outside the user text's `<timestamp>` tag (2.0.6 capture, synthetic prompt text):
 
 ```json
 {"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 1, 2026, 9:10 AM (UTC-6)</timestamp>\n<user_query>\nCheck the failing test\n</user_query>"}]}}
 {"role":"assistant","message":{"content":[{"type":"text","text":"Reading the test file."},{"type":"tool_use","id":"call_1","name":"Read","input":{"path":"src/lib.rs"}}]}}
 ```
 
-2.0.6 formats `<timestamp>` with `Intl.DateTimeFormat` local time and UTC offset (falling back to ISO-8601 only on formatter error). Transcript `tool_use` blocks use Cursor PascalCase tool names (`Read`, `StrReplace`, `Write`, `Shell`, `Grep`, `Glob`, `Task`, `AskQuestion`), whereas daemon-route hook payloads carry Grok snake_case wire tool names (`read_file`, `search_replace`, `write`, `run_terminal_command`, `grep`, `list_dir`). Whether daemon-route transcripts also emit `tool_result`, reasoning, compaction, or rewind records was not captured in 2.0.6.
+2.0.6 formats `<timestamp>` with `Intl.DateTimeFormat` local time and UTC offset (falling back to ISO-8601 only on formatter error). Transcript `tool_use` blocks use PascalCase tool names (`Read`, `StrReplace`, `Write`, `Shell`, `Grep`, `Glob`, `GetDynamicTools`, `CallDynamicTool`; observed subagent spawns record as `GetDynamicTools` followed by `CallDynamicTool` rather than `Task`, 2.0.6 capture), whereas daemon-route hook payloads carry Grok snake_case wire tool names (`read_file`, `search_replace`, `write`, `run_terminal_command`, `grep`, `list_dir`, `spawn_subagent`) plus unmapped PascalCase names such as `GetDynamicTools` (2.0.6 capture). Observed `tool_use.id` and hook `toolUseId` (`tool_use_id`) values contain a literal newline (for example `call-<id>-0\nfc_<id>_0`, 2.0.6 capture).
 
 ### Active sessions registry
 
-`$GROK_HOME/active_sessions.json` (locked via `active_sessions.lock`) holds a JSON array of currently open session rows (2.0.6 capture):
+`$GROK_HOME/active_sessions.json` (locked via `active_sessions.lock`) holds a JSON array of currently open interactive TUI session rows (2.0.6 capture):
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `session_id` | string | Session UUID |
-| `pid` | integer | Process ID of the owning `grok` process |
-| `pid_start` | integer | OS process start time (kernel start ticks on Linux) |
+| `pid` | integer | Process ID of the owning `grok` TUI process (even when joined to a shared leader) |
+| `pid_start` | integer | OS process start time (`/proc/<pid>/stat` field 22 on Linux, 2.0.6 capture) |
 | `cwd` | string | Session working directory |
 | `opened_at` | string | RFC 3339 timestamp with nanosecond precision |
 
-If a new session finds malformed JSON in `active_sessions.json`, Grok backs up the original as `active_sessions.json.corrupt`, salvages valid rows, and disables age-based worktree GC while the corrupt backup exists (`17-sessions.md`).
+A row is written when the TUI opens (before the first prompt) and removed on `/exit`. After `SIGKILL`, the row remains stale until the next TUI launch prunes it. Headless `grok -p` runs and subagent children never get a row (2.0.6 capture). If a new session finds malformed JSON in `active_sessions.json`, Grok backs up the original as `active_sessions.json.corrupt`, salvages valid rows, and disables age-based worktree GC while the corrupt backup exists (`17-sessions.md`).
 
 ## Hooks
 
@@ -407,7 +431,7 @@ A matcher tests one event-specific field. An omitted, empty, or `*` matcher matc
 | `StopCancelled` | `reason` |
 | `Stop`, `UserPromptSubmit` | Ignored (always fires) |
 
-On the daemon route, hook payloads carry Grok snake_case tool names (`read_file`, `list_dir`, `grep`, `search_replace`, `write`, `run_terminal_command`), and shell-route `hashline_*` (line-hash edit) tools never fire (`10-hooks.md`, 2.0.6 capture). MCP calls match both `server__tool` and `mcp__server__tool`. Matchers expand common Claude and Cursor aliases (`10-hooks.md`):
+On the daemon route, hook payloads carry Grok snake_case wire tool names (`read_file`, `list_dir`, `grep`, `search_replace`, `write`, `run_terminal_command`, `spawn_subagent`) plus unmapped PascalCase names such as `GetDynamicTools` (with `read_file`'s `toolInput` using `target_file` rather than `path`), and shell-route `hashline_*` (line-hash edit) tools never fire (`10-hooks.md`, 2.0.6 capture). MCP calls match both `server__tool` and `mcp__server__tool`. Matchers expand common Claude and Cursor aliases (`10-hooks.md`):
 
 | Matcher alias | Matched Grok wire tools |
 | --- | --- |
@@ -454,11 +478,11 @@ Every hook receives one JSON line terminated by a newline on stdin. On 2.0.6, th
 | `sessionId` / `session_id` | always | Session UUID |
 | `cwd`, `workspaceRoot` | always | Working directory and workspace root |
 | `timestamp` | always | RFC 3339 dispatch timestamp |
-| `transcriptPath` / `transcript_path` | optional | Path to `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` |
-| `promptId` | optional | Turn identifier. Absent on session-scoped events (`SessionStart`, `idle_prompt` `Notification`, session-end `Stop`) and tool events |
+| `transcriptPath` / `transcript_path` | optional | Path to `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl` (or `<parent>/subagents/<child>/<child>.jsonl` in a child). Omitted on `SessionStart` with `source: "new"`, on a new session's first `UserPromptSubmit`, and on a child session's `UserPromptSubmit` (2.0.6 capture) |
+| `promptId` | optional | Turn identifier (matches `usage.json` `turnId`). Absent on session-scoped events (`SessionStart`, `idle_prompt` `Notification`, session-end `Stop`) and tool events |
 | `permissionMode` / `permission_mode` | optional | Emits `default`, `auto`, `plan`, or `bypassPermissions`. Never emits `acceptEdits` or `dontAsk` (`10-hooks.md`) |
 
-Additional top-level snake_case duplicates emitted alongside camelCase fields are `tool_name`, `tool_input`, `tool_use_id`, `tool_response` (copy of `toolResult`), `duration_ms`, `is_interrupt`, `stop_hook_active`, `last_assistant_message`, `error_details`, and `notification_type`. Nested entries inside `backgroundTasks` and `sessionCrons` stay camelCase on the wire (`10-hooks.md`).
+Additional top-level snake_case duplicates emitted alongside camelCase fields are `tool_name`, `tool_input`, `tool_use_id`, `tool_response` (copy of `toolResult`), `duration_ms`, `is_interrupt`, `stop_hook_active`, `last_assistant_message`, `error_details`, and `notification_type`. Observed `toolUseId` (`tool_use_id`) values contain a literal newline (`\n`, such as `call-<id>-0\nfc_<id>_0`, 2.0.6 capture). Nested entries inside `backgroundTasks` and `sessionCrons` stay camelCase on the wire (`10-hooks.md`).
 
 Truncation caps (`10-hooks.md`):
 
@@ -468,12 +492,12 @@ Truncation caps (`10-hooks.md`):
 
 ### Event catalog
 
-Grok defines 15 canonical hook events plus `SubagentEnd` as an alias for `SubagentStop` (`10-hooks.md`). Where `10-hooks.md` does not enumerate every event-specific wire JSON key, the table names the documented fields and matcher targets only.
+Grok defines 15 canonical hook events plus `SubagentEnd` as an alias for `SubagentStop` (`10-hooks.md`). Where `10-hooks.md` does not enumerate every event-specific wire JSON key, the table names documented and 2.0.6-captured fields and matcher targets.
 
-| Event | Fires | Documented event-specific fields |
+| Event | Fires | Documented and captured event-specific fields |
 | --- | --- | --- |
-| `SessionStart` | Root session starts (never for subagents or compaction) | `source`: `new` (includes `/new` and `/clear`) or `load` (`--resume`, `--continue`, `/resume`). Claude matchers `startup`, `resume`, `clear`, `compact` never match |
-| `UserPromptSubmit` | Prompt enters a turn | Prompt payload (wire key not named in `10-hooks.md`), optional `subagentType` in a child |
+| `SessionStart` | Root session starts (never for subagents or compaction) | `source`: `new` (includes `/new` and `/clear`, omits `transcriptPath`, 2.0.6 capture) or `load` (`--resume`, `--continue`, `/resume`; forked sessions carry `source: "load"` and `modelId`, 2.0.6 capture). Claude matchers `startup`, `resume`, `clear`, `compact` never match |
+| `UserPromptSubmit` | Prompt enters a turn | `prompt`, `promptId`, optional `subagentType` in a child. Omits `transcriptPath` on a new session's first prompt and on child prompts (2.0.6 capture) |
 | `PreToolUse` | Before a tool executes | `toolName`, `toolUseId`, `toolInput`, `toolInputTruncated`, optional `subagentType` |
 | `PostToolUse` | After a tool executes (including non-zero shell exits) | Pre-tool fields plus `toolResult` (`tool_response`), `toolResultTruncated`, `durationMs` (`duration_ms`), `isBackgrounded` |
 | `PostToolUseFailure` | Tool dispatch fails or MCP tool returns an error | Tool fields plus `error`, `durationMs`, `isInterrupt` (`is_interrupt`) |
@@ -482,10 +506,10 @@ Grok defines 15 canonical hook events plus `SubagentEnd` as an alias for `Subage
 | `Stop` | Turn completes, or session tears down | `reason`, `stopHookActive` (`stop_hook_active`), `lastAssistantMessage` (`last_assistant_message`), `backgroundTasks`, `sessionCrons` |
 | `StopFailure` | Turn ends on an API error (replaces `Stop`) | `error`, `errorDetails` (`error_details`), `lastAssistantMessage` (rendered error text), optional `subagentType` |
 | `StopCancelled` | Turn ends without completing (replaces `Stop`) | `reason`, `cancelledBy`, `cancelTrigger`, `reasonDetails`, `lastAssistantMessage`, optional `subagentType` |
-| `SubagentStart` | Parent spawns a child | Matches on `subagentType` (full 2.0.6 daemon payload keys not enumerated in `10-hooks.md`) |
-| `SubagentStop` | Child's turn ends (fires inside the child) | `phase` (`"gate"`), `subagentType`, `stopHookActive`, `lastAssistantMessage` |
-| `PreCompact`, `PostCompact` | Before or after compaction | Matches on compaction trigger (`manual` or `auto`) |
-| `SessionEnd` | Session terminates | Matches on end reason, carries `subagentType` in a child session |
+| `SubagentStart` | Parent spawns a child | Fires in the parent session with `subagentId` (child session UUID), `subagentType`, `description`, `promptId`, and parent `transcriptPath` (2.0.6 capture) |
+| `SubagentStop` | Child's turn ends (fires inside the child) | `phase` (`"gate"`), `subagentId`, `subagentType`, `stopHookActive`, `lastAssistantMessage`, `promptId`, and child `transcriptPath` (2.0.6 capture) |
+| `PreCompact`, `PostCompact` | Before or after compaction | `source` (`manual` or `auto`) and `promptId` matching the zero-usage `usage.json` row (2.0.6 capture) |
+| `SessionEnd` | Session terminates | `reason` (observed `"shutdown"`), carries `subagentType` in a child session (2.0.6 capture) |
 
 Hooks that fire inside a subagent session include `subagentType` (absent in root sessions), so a root-session busy/idle observer exits early whenever `subagentType` is present (`10-hooks.md`).
 
@@ -927,5 +951,6 @@ Observed disagreements between the extracted 2.0.6 user guide and the 2.0.6 unif
 | Headless `streaming-json` SIGINT | `14-headless-mode.md` states both an `error` closing line and an `end` line with `stopReason: "cancelled"` on SIGINT/SIGTERM | Treat either terminal record as cancellation |
 | Project `.grok/config.toml` allowlist | `05-configuration.md` omits `[mcp] max_output_bytes` in one paragraph and includes it in another, and `12-project-rules.md` omits `[env]` and `[mcp] max_output_bytes` | `26-config-reference.md` lists the combined five sections: `[mcp_servers]`, `[plugins]`, `[permission]`, `[env]`, `[mcp] max_output_bytes` |
 | `[compat.codex]` | `26-config-reference.md` describes Codex hooks/skills as scanning when present | `05-configuration.md` states Codex cells are reserved and inert, and `grok inspect --json` emits only `codex.sessions` |
+| Shared leader socket | `grok help` and `--leader-socket` describe `~/.grok/leader.sock` as the default | `grok agent leader` listens at `$GROK_HOME/agent-host/daemon.sock` and `$GROK_HOME/agent-host/daemon.sock.leader.sock`; explicit `--leader-socket <PATH>` listens beside `<PATH>` at `<PATH>.daemon` (`2.0.6 capture`) |
 
 This page describes upstream interfaces only. RimZ's installation, adapter mappings, and unsupported surfaces belong in [adapter_grok.md](../../internals/agents/adapter_grok.md).

@@ -405,7 +405,7 @@ Each adapter page maps its native surfaces onto these types, and this table is t
 | OpenCode | selected OpenCode SQLite database's `credential` table (oauth → metered, key → unmetered, external → unknown) | the OAuth usage query over the backing token ([adapter_opencode.md](./adapter_opencode.md#account-and-balance)) |
 | Qwen | effective JSONC model and provider plus credential source → Alibaba scoped, or direct API unmetered | Alibaba API-key usage → scoped 5h, 7d, and mo windows with integer request amounts, display and `Bound` launch only ([adapter_qwen.md](./adapter_qwen.md#account-and-balance)) |
 | Qoder | none | no integrated login, quota, or Credits source ([adapter_qoder.md](./adapter_qoder.md#account-cost-and-history)) |
-| Grok | `${GROK_HOME:-~/.grok}/auth.json` metadata → session metered, API key unmetered | none. Spend comes from `turn_completed` ([adapter_grok.md](./adapter_grok.md#account-and-balance)) |
+| Grok | `${GROK_HOME:-~/.grok}/auth.json` metadata → session metered, API key unmetered | none. Spend comes from `agent-host/sessions/<id>/usage.json` ([adapter_grok.md](./adapter_grok.md#account-and-balance)) |
 | Amp | `AMP_API_KEY` or `secrets.json` presence → pay-per-use, no identity ([adapter_amp.md](./adapter_amp.md#account-and-balance)) | none |
 | OMP | unknown, since the credential SQLite store is not read | extension response-header windows only. Main-session spend reconciles at turn end ([adapter_omp.md](./adapter_omp.md#account-and-balance)) |
 | Muse | none integrated ([adapter_muse.md](./adapter_muse.md#context-account-and-cost)) | none |
