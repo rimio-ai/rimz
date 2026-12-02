@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use crate::config::keys::{
@@ -6,31 +7,86 @@ use crate::config::keys::{
 };
 use serde_json::{Value, json};
 
+struct GlobalBind {
+    key: KeyChord,
+    step: Value,
+    changes_mode: bool,
+}
+
+impl GlobalBind {
+    fn bind(&self, scroll_exit: bool) -> Value {
+        let mut steps = Vec::with_capacity(3);
+        if scroll_exit {
+            steps.push(json!({"action": ["ScrollToBottom"]}));
+        }
+        if !self.changes_mode {
+            steps.push(json!({"mode": "locked"}));
+        }
+        steps.push(self.step.clone());
+        json!({"key": key_label(self.key), "steps": steps})
+    }
+}
+
 pub(super) fn encode(keymap: &RoomKeymap, session: &str, root: &Path) -> String {
     let rimz = keymap.style.is_some();
     let prefix = keymap.style.map(|style| style.prefix);
     let mut commands = Vec::new();
     let mut modes = Vec::new();
+    let mut global_binds = Vec::new();
     for (&mode, bindings) in &keymap.modes {
-        let binds: Vec<_> = bindings
+        let mut binds: Vec<_> = bindings
             .iter()
             .map(|(&key, action)| {
-                let mut steps = vec![step(action, prefix, session, root, &mut commands)];
+                let action_step = step(action, prefix, session, root, &mut commands);
+                if rimz && mode == KeyMode::Normal {
+                    global_binds.push(GlobalBind {
+                        key,
+                        step: action_step.clone(),
+                        changes_mode: changes_mode(action),
+                    });
+                }
+                let mut steps = vec![action_step];
                 if returns_to_normal(mode, action) {
                     steps.push(json!({"mode":"locked"}));
                 }
                 json!({"key": key_label(key), "steps": steps})
             })
             .collect();
+        // `KeyMode::Normal` sorts first, so the whole normal layer is collected by now.
+        if rimz && mode != KeyMode::Normal {
+            binds.extend(
+                global_binds
+                    .iter()
+                    .filter(|bind| !bindings.contains_key(&bind.key))
+                    .map(|bind| bind.bind(false)),
+            );
+        }
         modes.push(json!({"mode": mode_word(mode), "clear": rimz, "binds": binds}));
         if !rimz {
             modes.push(json!({"mode":"normal", "clear":false, "binds":binds}));
         }
     }
-    match keymap.style.map(|style| style.scrollback) {
-        Some(KeyScrollback::Vi) => modes.extend(scroll_modes()),
-        Some(KeyScrollback::Native) => modes.extend(native_scroll_modes()),
-        None => {}
+    let scroll_trio = match keymap.style.map(|style| style.scrollback) {
+        Some(KeyScrollback::Vi) => scroll_modes(),
+        Some(KeyScrollback::Native) => native_scroll_modes(),
+        None => Vec::new(),
+    };
+    if !scroll_trio.is_empty() {
+        let global_keys: HashSet<String> = global_binds
+            .iter()
+            .map(|bind| key_label(bind.key))
+            .collect();
+        for mut mode in scroll_trio {
+            if let Some(binds) = mode["binds"].as_array_mut() {
+                binds.retain(|bind| {
+                    bind["key"]
+                        .as_str()
+                        .is_none_or(|key| !global_keys.contains(key))
+                });
+                binds.extend(global_binds.iter().map(|bind| bind.bind(true)));
+            }
+            modes.push(mode);
+        }
     }
     json!({
         "report_modes": rimz,
@@ -43,13 +99,15 @@ pub(super) fn encode(keymap: &RoomKeymap, session: &str, root: &Path) -> String 
     .replace(',', "%2C")
 }
 
+fn changes_mode(action: &KeyAction) -> bool {
+    matches!(action, KeyAction::Named(name) if name.changes_mode())
+}
+
 /// Prefix mode is one-shot; pane, tab, resize, and move stay entered only after
 /// a motion. A mode action names its own next mode.
 fn returns_to_normal(mode: KeyMode, action: &KeyAction) -> bool {
-    let (changes_mode, motion) = match action {
-        KeyAction::Named(name) => (name.changes_mode(), name.is_motion()),
-        KeyAction::Run { .. } => (false, false),
-    };
+    let changes_mode = changes_mode(action);
+    let motion = matches!(action, KeyAction::Named(name) if name.is_motion());
     match mode {
         KeyMode::Normal => false,
         KeyMode::Prefix => !changes_mode,
