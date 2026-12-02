@@ -59,7 +59,7 @@ Hermes follows the same watched/unattended rule: from your own shell, launch `ri
 | `antigravity` | `~/.gemini/config/plugins/rimz/{plugin.json,hooks.json,mcp_config.json}`, `~/.gemini/antigravity-cli/settings.json` | Whole agy plugin directory, `mcp_config.json` holding RimZ's MCP server; wraps the statusline; strips any leftover saved `mcp(rimz_tools/*)` rule from `permissions.allow` |
 | `copilot` | `${COPILOT_HOME:-~/.copilot}/hooks/rimz.json`, `${COPILOT_HOME:-~/.copilot}/settings.json` | Whole hook file; wraps the statusline |
 | `droid` | `~/.factory/settings.json` | Merge |
-| `grok` | `${GROK_HOME:-~/.grok}/hooks/rimz.json` | Merge; needs Grok Build 2.0.0 or later |
+| `grok` | `${GROK_HOME:-~/.grok}/hooks/rimz.json`, `${GROK_HOME:-~/.grok}/config.toml` | Merge; wraps `[ui.status_line]` in `config.toml`; needs Grok Build 2.0.0 or later |
 | `hermes` | `${HERMES_HOME:-~/.hermes}/config.yaml` | Merge under `hooks`; needs Hermes Agent 0.22.2 or later |
 | `kimi` | `${KIMI_CODE_HOME:-~/.kimi-code}/config.toml` | Merge into `[[hooks]]` |
 | `kiro` | `${KIRO_HOME:-~/.kiro}/hooks/rimz.json` | Whole file; needs Kiro CLI 2.31.0 or later |
@@ -85,7 +85,7 @@ Antigravity's hooks live in an agy plugin, `~/.gemini/config/plugins/rimz/`, own
 
 Claude's mod folder sits under the RimZ home (`$RIMZ_HOME/mods/claude/`, `~/.rimz/mods/claude/` by default) and holds `.claude-plugin/plugin.json`, `hooks/hooks.json`, and the hooks module `hooks/rimz.ts`. Every Claude account, named or the provider's own home, lists the same folder. Install writes only the files whose content differs from this build's, then appends the folder to `env.CLAUDE_CODE_PLUGIN_DIRS` (a `:`-separated list; your own entries stay first) and leaves the variable alone when the folder is already listed. A settings `env` that is not an object, or a `CLAUDE_CODE_PLUGIN_DIRS` that is not a string, refuses the install and leaves the file as it was. A mod file that is missing or differs, or a settings file without the entry, shows Claude's hooks as out of date in `rimz doctor`, and `rimz start` offers the refresh. Files Claude itself writes into the folder at load, such as `.claude-plugin/types/`, are not RimZ's and are not compared.
 
-Where the table says the statusline is wrapped, install puts RimZ's command in place of yours and runs yours inside it, so the sidebar reads live context and your statusline still shows. Uninstall restores the original value. Antigravity keeps the displaced `statusLine` value in `~/.rimz/antigravity-statusline.json` and deletes that file on uninstall, or on an install that finds no `statusLine` to wrap.
+Where the table says the statusline is wrapped, install puts RimZ's command in place of yours and runs yours inside it, so the sidebar reads live context and your statusline still shows. Uninstall restores the original value. Antigravity keeps the displaced `statusLine` value in `~/.rimz/antigravity-statusline.json` and deletes that file on uninstall, or on an install that finds no `statusLine` to wrap. Grok keeps any displaced `[ui.status_line]` table in `~/.rimz/grok-statusline.toml` when `config.toml` resolves to `~/.grok/config.toml`, or in `rimz-statusline.toml` beside the resolved `config.toml` otherwise, and deletes that file on uninstall or when reinstall finds no active wrap.
 
 Codex's `rules/rimz.rules` grants the [routine command prefixes](../agent-support.md#permission-modes), allowing matching commands to run unsandboxed without Guardian review. Existing hook installs get a consent row for the new file at the next `rimz start`. With machine-only `[agents] allow-routine-rimz = false`, install removes a marked rules file instead; the consent row says `removes file`. An unmarked file is left alone even during an explicit install and does not trigger a start-time refresh; your own rules still apply. `rimz hooks uninstall` and `rimz uninstall` remove only marked rules files. Named Codex accounts share `rules/`, including standalone accounts and Codex's own `default.rules` amendments.
 
@@ -96,8 +96,12 @@ Codex's `rules/rimz.rules` grants the [routine command prefixes](../agent-suppor
 ```console
 $ rimz hooks install --dry-run grok
   grok  13 hooks → ~/.grok/hooks/rimz.json  updates existing config
+        config → ~/.grok/config.toml        updates existing config
     --- /home/me/.grok/hooks/rimz.json
     +++ /home/me/.grok/hooks/rimz.json
+    @@ no changes @@
+    --- /home/me/.grok/config.toml
+    +++ /home/me/.grok/config.toml
     @@ no changes @@
 ```
 
