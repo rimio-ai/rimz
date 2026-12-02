@@ -56,6 +56,7 @@ fn native_wire_keeps_stock_modes_and_pins_complete_commands() {
             ]
         ])
     );
+    assert_eq!(wire["modes"].as_array().unwrap().len(), 2);
     for (index, mode) in ["locked", "normal"].into_iter().enumerate() {
         assert_eq!(wire["modes"][index]["mode"], mode);
         assert_eq!(wire["modes"][index]["clear"], false);
@@ -297,9 +298,41 @@ fn scroll_trio(wire: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn expected_scroll_global_binds(wire: &Value) -> Vec<Value> {
+    mode_binds(wire, "locked")
+        .iter()
+        .map(|bind| {
+            let step = &bind["steps"][0];
+            let mut steps = vec![json!({"action": ["ScrollToBottom"]})];
+            if step.get("mode").is_none() {
+                steps.push(json!({"mode": "locked"}));
+            }
+            steps.push(step.clone());
+            json!({"key": bind["key"], "steps": steps})
+        })
+        .collect()
+}
+
+fn with_scroll_globals(base: Vec<Value>, globals: &[Value]) -> Vec<Value> {
+    base.into_iter()
+        .map(|mut mode| {
+            mode["binds"]
+                .as_array_mut()
+                .unwrap()
+                .extend(globals.iter().cloned());
+            mode
+        })
+        .collect()
+}
+
 #[test]
 fn vi_scrollback_installs_the_rimz_scroll_tables() {
-    assert_eq!(scroll_trio(&wire("[room]\nstyle='rimz'")), scroll_modes());
+    let wire = wire("[room]\nstyle='rimz'");
+    let globals = expected_scroll_global_binds(&wire);
+    assert_eq!(
+        scroll_trio(&wire),
+        with_scroll_globals(scroll_modes(), &globals)
+    );
 }
 
 #[test]
@@ -346,13 +379,17 @@ fn native_scrollback_installs_zellij_stock_keys_exiting_to_locked() {
          w => SearchToggleOption Wrap\no => SearchToggleOption WholeWord\n{exits}"
     );
     let entersearch = "Enter => mode search\nEsc => mode scroll\nCtrl c => mode scroll";
+    let globals = expected_scroll_global_binds(&wire);
     assert_eq!(
         scroll_trio(&wire),
-        [
-            json!({"mode":"scroll","clear":true,"binds":rows(&scroll)}),
-            json!({"mode":"entersearch","clear":true,"binds":rows(entersearch)}),
-            json!({"mode":"search","clear":true,"binds":rows(&search)}),
-        ]
+        with_scroll_globals(
+            vec![
+                json!({"mode":"scroll","clear":true,"binds":rows(&scroll)}),
+                json!({"mode":"entersearch","clear":true,"binds":rows(entersearch)}),
+                json!({"mode":"search","clear":true,"binds":rows(&search)}),
+            ],
+            &globals,
+        )
     );
 }
 
@@ -508,4 +545,220 @@ fn rimz_wire_clears_every_enterable_mode_exits_prefix_and_keeps_literal_run_argu
             )
         );
     }
+}
+
+fn mode_binds<'a>(wire: &'a Value, mode: &str) -> &'a [Value] {
+    wire["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["mode"] == mode)
+        .unwrap_or_else(|| panic!("missing mode {mode}"))["binds"]
+        .as_array()
+        .unwrap()
+}
+
+fn key_occurrences(wire: &Value, mode: &str, key: &str) -> Vec<Value> {
+    mode_binds(wire, mode)
+        .iter()
+        .filter(|bind| bind["key"] == key)
+        .map(|bind| bind["steps"].clone())
+        .collect()
+}
+
+#[test]
+fn global_chords_propagate_to_sticky_modes_with_mode_precedence_and_locked_prefix() {
+    let wire = wire(concat!(
+        "[room]\nstyle='rimz'\n",
+        "[keys.bind.normal]\n",
+        "'Alt+m'='mode.move'\n",
+        "[keys.bind.pane]\n",
+        "'Alt+j'='pane.focus.down'\n",
+    ));
+    let locked_x = steps(&wire, "locked", "Alt x");
+    let locked_t = steps(&wire, "locked", "Alt t");
+    let locked_j = steps(&wire, "locked", "Alt j");
+    let mut errors = Vec::new();
+    for mode in ["tmux", "pane", "tab", "resize", "move"] {
+        // Non-colliding normal actions carry a leading locked step and reuse locked's step.
+        let want_x = json!([{"mode": "locked"}, locked_x[0]]);
+        let got_x = key_occurrences(&wire, mode, "Alt x");
+        if got_x != vec![want_x.clone()] {
+            errors.push(format!("{mode} Alt x: got {got_x:?}, want [{want_x}]"));
+        }
+        let want_t = json!([{"mode": "locked"}, locked_t[0]]);
+        let got_t = key_occurrences(&wire, mode, "Alt t");
+        if got_t != vec![want_t.clone()] {
+            errors.push(format!("{mode} Alt t: got {got_t:?}, want [{want_t}]"));
+        }
+        // Mode-switching normal actions carry no leading locked step.
+        let want_m = json!([{"mode": "move"}]);
+        let got_m = key_occurrences(&wire, mode, "Alt m");
+        if got_m != vec![want_m.clone()] {
+            errors.push(format!("{mode} Alt m: got {got_m:?}, want [{want_m}]"));
+        }
+        // Sticky mode precedence: `tmux` binds `Alt p` itself (`palette.commands`); other sticky
+        // modes inherit `Alt p` -> `mode.prefix` with no leading locked step.
+        let got_p = key_occurrences(&wire, mode, "Alt p");
+        let want_p = if mode == "tmux" {
+            json!([{"palette": "commands"}, {"mode": "locked"}])
+        } else {
+            json!([{"mode": "tmux"}])
+        };
+        if got_p != vec![want_p.clone()] {
+            errors.push(format!("{mode} Alt p: got {got_p:?}, want [{want_p}]"));
+        }
+        // Sticky mode precedence on a user collision in `pane`.
+        let got_j = key_occurrences(&wire, mode, "Alt j");
+        let want_j = if mode == "pane" {
+            json!([{"action": ["MoveFocus", "Down"]}])
+        } else {
+            json!([{"mode": "locked"}, locked_j[0]])
+        };
+        if got_j != vec![want_j.clone()] {
+            errors.push(format!("{mode} Alt j: got {got_j:?}, want [{want_j}]"));
+        }
+    }
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn global_chords_win_in_scroll_trio_with_scroll_to_bottom_exit_and_no_duplicates() {
+    let mut errors = Vec::new();
+    // Bundled collision: `tmux` keymap prefix `Ctrl+b` replaces native scroll/search `Ctrl b`.
+    let tmux = wire("[room]\nstyle='rimz'\n[keys]\nkeymap='tmux'\n");
+    let tmux_j = steps(&tmux, "locked", "Alt j");
+    for mode in ["scroll", "entersearch", "search"] {
+        let got_prefix = key_occurrences(&tmux, mode, "Ctrl b");
+        let want_prefix = json!([{"action": ["ScrollToBottom"]}, {"mode": "tmux"}]);
+        if got_prefix != vec![want_prefix.clone()] {
+            errors.push(format!(
+                "tmux {mode} Ctrl b: got {got_prefix:?}, want [{want_prefix}]"
+            ));
+        }
+        let got_j = key_occurrences(&tmux, mode, "Alt j");
+        let want_j = json!([{"action": ["ScrollToBottom"]}, {"mode": "locked"}, tmux_j[0]]);
+        if got_j != vec![want_j.clone()] {
+            errors.push(format!("tmux {mode} Alt j: got {got_j:?}, want [{want_j}]"));
+        }
+    }
+    // Non-colliding native scroll key stays intact.
+    for mode in ["scroll", "search"] {
+        let got_f = key_occurrences(&tmux, mode, "Ctrl f");
+        let want_f = json!([{"action": ["PageScrollDown"]}]);
+        if got_f != vec![want_f.clone()] {
+            errors.push(format!(
+                "tmux {mode} Ctrl f: got {got_f:?}, want [{want_f}]"
+            ));
+        }
+    }
+
+    // Vi scrollback collision (`Ctrl+d`), a removed normal key (`Alt+x = "none"`), and a mode
+    // bind (`Alt+m`).
+    let vi = wire(concat!(
+        "[room]\nstyle='rimz'\n",
+        "[keys.bind.normal]\n",
+        "'Ctrl+d'='card.close'\n",
+        "'Alt+x'='none'\n",
+        "'Alt+m'='mode.move'\n",
+    ));
+    let vi_d = steps(&vi, "locked", "Ctrl d");
+    for mode in ["scroll", "entersearch", "search"] {
+        let got_d = key_occurrences(&vi, mode, "Ctrl d");
+        let want_d = json!([{"action": ["ScrollToBottom"]}, {"mode": "locked"}, vi_d[0]]);
+        if got_d != vec![want_d.clone()] {
+            errors.push(format!("vi {mode} Ctrl d: got {got_d:?}, want [{want_d}]"));
+        }
+        let got_m = key_occurrences(&vi, mode, "Alt m");
+        let want_m = json!([{"action": ["ScrollToBottom"]}, {"mode": "move"}]);
+        if got_m != vec![want_m.clone()] {
+            errors.push(format!("vi {mode} Alt m: got {got_m:?}, want [{want_m}]"));
+        }
+        let got_x = key_occurrences(&vi, mode, "Alt x");
+        if !got_x.is_empty() {
+            errors.push(format!("vi {mode} Alt x should be absent, got {got_x:?}"));
+        }
+    }
+
+    // Entersearch collision (`Ctrl+c` under native scrollback).
+    let native_c = wire(concat!(
+        "[room]\nstyle='rimz'\n",
+        "[keys]\nkeymap='tmux'\n",
+        "[keys.bind.normal]\n'Ctrl+c'='tab.new'\n",
+    ));
+    for mode in ["scroll", "entersearch", "search"] {
+        let got_c = key_occurrences(&native_c, mode, "Ctrl c");
+        let want_c = json!([
+            {"action": ["ScrollToBottom"]},
+            {"mode": "locked"},
+            {"action": ["NewTab"]}
+        ]);
+        if got_c != vec![want_c.clone()] {
+            errors.push(format!(
+                "native {mode} Ctrl c: got {got_c:?}, want [{want_c}]"
+            ));
+        }
+    }
+    assert_eq!(errors, Vec::<String>::new());
+}
+
+#[test]
+fn every_bundled_keymap_binds_each_normal_key_once_per_mode_and_reuses_its_step() {
+    use std::collections::BTreeSet;
+
+    let mut errors = Vec::new();
+    for keymap_name in ["rimz", "tmux", "zellij", "vim"] {
+        let config: MachineConfig = toml::from_str(&format!(
+            "[room]\nstyle='rimz'\n[keys]\nkeymap='{keymap_name}'\n"
+        ))
+        .unwrap();
+        for scrollback in [KeyScrollback::Vi, KeyScrollback::Native] {
+            let mut keymap = config.room_keymap();
+            keymap.style.as_mut().unwrap().scrollback = scrollback;
+            let encoded = encode(&keymap, "room", Path::new("/project"));
+            let wire: Value =
+                serde_json::from_str(&encoded.replace("%2C", ",").replace("%25", "%")).unwrap();
+            let normal_keys: BTreeSet<&str> = mode_binds(&wire, "locked")
+                .iter()
+                .map(|bind| bind["key"].as_str().unwrap())
+                .collect();
+            for mode in wire["modes"].as_array().unwrap() {
+                let name = mode["mode"].as_str().unwrap();
+                let binds = mode["binds"].as_array().unwrap();
+                let mut seen = BTreeSet::new();
+                for bind in binds {
+                    let key = bind["key"].as_str().unwrap();
+                    if !seen.insert(key) {
+                        errors.push(format!(
+                            "{keymap_name} {scrollback:?} {name}: duplicate key {key:?}"
+                        ));
+                    }
+                }
+                for &key in &normal_keys {
+                    if !seen.contains(key) {
+                        errors.push(format!(
+                            "{keymap_name} {scrollback:?} {name}: missing normal key {key:?}"
+                        ));
+                    }
+                }
+            }
+            // A propagated bind ends with the locked bind's own step, so it shares that
+            // step's `commands` entry instead of adding one per mode.
+            for mode in ["scroll", "entersearch", "search"] {
+                for locked in mode_binds(&wire, "locked") {
+                    let key = locked["key"].as_str().unwrap();
+                    let propagated = key_occurrences(&wire, mode, key);
+                    let last = propagated
+                        .first()
+                        .and_then(|steps| steps.as_array()?.last());
+                    if last != Some(&locked["steps"][0]) {
+                        errors.push(format!(
+                            "{keymap_name} {scrollback:?} {mode} {key:?}: last step {last:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(errors, Vec::<String>::new());
 }

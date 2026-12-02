@@ -334,3 +334,140 @@ fn guarded_keys_split_close_and_swap_work_panes_and_never_the_sidebar() {
     assert_eq!(tab_ids(room.path(), room.name()).len(), 2);
     assert_no_permission_prompt(&client);
 }
+
+/// Normal-layer chords pressed in scroll mode or a sticky mode run their action,
+/// return the client to locked, and reset scrollback when leaving scroll mode.
+#[test]
+fn global_chords_act_from_scroll_and_sticky_modes_and_return_to_locked() {
+    require_zellij!();
+    let KeysRoom {
+        room,
+        _cwd,
+        _stub_dir,
+        first,
+        log,
+        mut client,
+        ..
+    } = keys_room("scroll-chords");
+    let wait_screen = |client: &AttachedClient, needle: &str, context: &str| {
+        poll_until(
+            SPAWN_TIMEOUT,
+            || Ok(client.screen()),
+            |screen| screen.contains(needle),
+            context,
+        )
+    };
+    let count_log = |needle: &str| -> usize {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
+    };
+
+    // Produce enough output in the work pane to scroll up from the bottom.
+    client.press_alt_once_until('l', &pane(first.id), "first work pane");
+    client.assert_input_reaches(&pane(first.id), "first work pane");
+    client.send_line(
+        "printf '%s_TOP\\n' MARK; i=1; while [ $i -le 80 ]; do echo line_$i; i=$((i+1)); done; printf '%s_END\\n' MARK",
+    );
+    wait_screen(&client, "MARK_END", "scrollback output printed");
+
+    // Enter scroll mode and jump to the top of scrollback.
+    press(&mut client, &[b"\x1bp", b"["]);
+    wait_screen(&client, "SCROLL", "client in scroll mode");
+    press(&mut client, &[b"g"]);
+    wait_screen(&client, "MARK_TOP", "scrolled to top of scrollback");
+
+    // A normal-layer command chord (`Alt+j`) runs its action, resets scrollback, and returns
+    // to locked.
+    let before_walks = count_log("sidebar walk next");
+    press(&mut client, &[b"\x1bj"]);
+    poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(count_log("sidebar walk next")),
+        |&count| count == before_walks + 1,
+        "Alt+j from scroll mode runs `sidebar walk next`",
+    );
+    let screen = poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(client.screen()),
+        |screen| screen.contains("LOCKED") && screen.contains("MARK_END"),
+        "Alt+j from scroll mode returns to locked at the bottom of scrollback",
+    );
+    assert!(!screen.contains("SCROLL"), "left scroll mode: {screen}");
+
+    // Prefix chord (`Alt+p`) from scroll mode leaves scroll and enters prefix mode.
+    press(&mut client, &[b"\x1bp", b"["]);
+    wait_screen(&client, "SCROLL", "client re-entered scroll mode");
+    press(&mut client, &[b"g"]);
+    wait_screen(&client, "MARK_TOP", "scrolled back to top");
+    press(&mut client, &[b"\x1bp"]);
+    poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(client.screen()),
+        |screen| screen.contains("TMUX") && screen.contains("MARK_END"),
+        "prefix chord from scroll enters tmux mode at the bottom of scrollback",
+    );
+    press(&mut client, &[b"\x1b"]);
+    wait_screen(&client, "LOCKED", "Esc returns to locked");
+
+    // Global chord from a sticky mode (`move`) runs and returns to locked.
+    press(&mut client, &[b"\x1bm"]);
+    wait_screen(&client, "MOVE", "client in move mode");
+    let before_walks = count_log("sidebar walk next");
+    press(&mut client, &[b"\x1bj"]);
+    poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(count_log("sidebar walk next")),
+        |&count| count == before_walks + 1,
+        "Alt+j from move mode runs `sidebar walk next`",
+    );
+    wait_screen(&client, "LOCKED", "Alt+j from move mode returns to locked");
+
+    // Native action (`Alt+t` -> `tab.new`) from scroll mode opens a tab and returns to locked.
+    press(&mut client, &[b"\x1bp", b"["]);
+    wait_screen(&client, "SCROLL", "client in scroll mode before Alt+t");
+    press(&mut client, &[b"\x1bt"]);
+    poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(tab_ids(room.path(), room.name())),
+        |tabs| tabs.len() == 2,
+        "Alt+t from scroll mode opens a second tab",
+    );
+    let screen = wait_screen(
+        &client,
+        "LOCKED",
+        "Alt+t from scroll mode returns to locked",
+    );
+    assert!(!screen.contains("SCROLL"), "left scroll mode: {screen}");
+
+    // Focused-pane chord (`Alt+x` -> `card.close`) from scroll mode passes the pane it was
+    // pressed in as `--from-pane` and returns to locked.
+    let [_, pressed] = work_panes_after(room.path(), room.name(), 2, "the new tab's pane")[..]
+    else {
+        unreachable!("two work panes were awaited");
+    };
+    client.wait_until_focused(&pane(pressed.id), "focus in the new tab's pane");
+    let from_pane = format!("--from-pane zellij:terminal_{} ", pressed.id);
+    press(&mut client, &[b"\x1bp", b"["]);
+    wait_screen(&client, "SCROLL", "client in scroll mode before Alt+x");
+    press(&mut client, &[b"\x1bx"]);
+    poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(std::fs::read_to_string(&log).unwrap_or_default()),
+        |logged| {
+            logged.lines().any(|line| {
+                line.contains("sidebar close") && format!("{line} ").contains(&from_pane)
+            })
+        },
+        "Alt+x from scroll mode runs `sidebar close --from-pane`",
+    );
+    let screen = wait_screen(
+        &client,
+        "LOCKED",
+        "Alt+x from scroll mode returns to locked",
+    );
+    assert!(!screen.contains("SCROLL"), "left scroll mode: {screen}");
+    assert_no_permission_prompt(&client);
+}

@@ -664,6 +664,221 @@
               "mode": "locked"
             }
           ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
         }
       ],
       "clear": true,
@@ -870,6 +1085,229 @@
                 "MoveFocus",
                 "Down"
               ]
+            }
+          ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "mode": "tmux"
             }
           ]
         }
@@ -1086,6 +1524,229 @@
               ]
             }
           ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "mode": "tmux"
+            }
+          ]
         }
       ],
       "clear": true,
@@ -1194,6 +1855,229 @@
                 "Resize",
                 "Increase Down"
               ]
+            }
+          ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "mode": "tmux"
             }
           ]
         }
@@ -1320,6 +2204,229 @@
                   "Down"
                 ]
               }
+            }
+          ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "mode": "tmux"
             }
           ]
         }
@@ -1534,6 +2641,329 @@
               "mode": "locked"
             }
           ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "tmux"
+            }
+          ]
         }
       ],
       "clear": true,
@@ -1562,6 +2992,329 @@
           "steps": [
             {
               "mode": "scroll"
+            }
+          ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "tmux"
             }
           ]
         }
@@ -1802,6 +3555,329 @@
             },
             {
               "mode": "locked"
+            }
+          ]
+        },
+        {
+          "key": "Alt 0",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 0
+            }
+          ]
+        },
+        {
+          "key": "Alt 1",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 1
+            }
+          ]
+        },
+        {
+          "key": "Alt 2",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 2
+            }
+          ]
+        },
+        {
+          "key": "Alt 3",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 3
+            }
+          ]
+        },
+        {
+          "key": "Alt 4",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 4
+            }
+          ]
+        },
+        {
+          "key": "Alt 5",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 5
+            }
+          ]
+        },
+        {
+          "key": "Alt 6",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 6
+            }
+          ]
+        },
+        {
+          "key": "Alt 7",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 7
+            }
+          ]
+        },
+        {
+          "key": "Alt 8",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 8
+            }
+          ]
+        },
+        {
+          "key": "Alt 9",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 9
+            }
+          ]
+        },
+        {
+          "key": "Alt ;",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 10
+            }
+          ]
+        },
+        {
+          "key": "Alt ?",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 11
+            }
+          ]
+        },
+        {
+          "key": "Alt J",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 12
+            }
+          ]
+        },
+        {
+          "key": "Alt K",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 13
+            }
+          ]
+        },
+        {
+          "key": "Alt h",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Left"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt j",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 14
+            }
+          ]
+        },
+        {
+          "key": "Alt k",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "run": 15
+            }
+          ]
+        },
+        {
+          "key": "Alt l",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "action": [
+                "MoveFocus",
+                "Right"
+              ]
+            }
+          ]
+        },
+        {
+          "key": "Alt n",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "locked"
+            },
+            {
+              "palette": "new"
+            }
+          ]
+        },
+        {
+          "key": "Ctrl g",
+          "steps": [
+            {
+              "action": [
+                "ScrollToBottom"
+              ]
+            },
+            {
+              "mode": "tmux"
             }
           ]
         }
