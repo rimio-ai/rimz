@@ -1445,6 +1445,24 @@ fn diagnostic_classification_covers_retained_and_reason_sensitive_events() {
             model::DoctorState::Contained,
             model::DoctorImpact::Info,
         ),
+        (
+            serde_json::json!({
+                "kind": "sidebar_key_failed",
+                "action": "reopen",
+                "target": "@coder",
+                "error": "parent ended"
+            }),
+            model::DoctorState::Investigate,
+            model::DoctorImpact::Warn,
+        ),
+        (
+            serde_json::json!({
+                "kind": "upload_failed",
+                "reason": "5 B is over the 4 B upload limit (paste_max)"
+            }),
+            model::DoctorState::Investigate,
+            model::DoctorImpact::Warn,
+        ),
     ] {
         let event = serde_json::from_value::<DiagEvent>(wire);
         assert!(event.is_ok(), "hook diagnostic must decode: {event:?}");

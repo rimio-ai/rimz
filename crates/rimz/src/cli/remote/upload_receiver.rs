@@ -25,7 +25,9 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const SCHEMA_MISMATCH_EXIT: i32 = 2;
 
 pub(super) fn run(args: RoomArgs) -> Result<()> {
-    let (store, _) = room_store(args)?;
+    let (store, workspace_id, session_name) = room_store(args)?;
+    let diag =
+        rimz::diag::DiagSink::under(store.paths().root.clone(), workspace_id, session_name, None);
     let runtime = store.runtime_paths();
     runtime
         .ensure_dirs()
@@ -49,6 +51,7 @@ pub(super) fn run(args: RoomArgs) -> Result<()> {
         path: rimz::remote::upload::lane_path(runtime),
         id: transfer_id(),
         total: header.total(),
+        diag,
     };
     if header.total() > header.limit {
         let reason = format!(
@@ -161,6 +164,7 @@ struct Lane<'a> {
     path: PathBuf,
     id: String,
     total: u64,
+    diag: rimz::diag::DiagSink,
 }
 
 impl Lane<'_> {
@@ -174,8 +178,12 @@ impl Lane<'_> {
         self.write(&record);
     }
 
-    /// Replies the failure, holds its row for the sidebar, then removes it.
+    /// Records the failure in diagnostics, replies, holds its row for the
+    /// sidebar, then removes it.
     fn fail(&self, reason: String) -> Result<()> {
+        self.diag.emit(rimz::diag::record::DiagEvent::UploadFailed {
+            reason: reason.clone(),
+        });
         let record = UploadLane::failed(
             self.id.clone(),
             self.total,

@@ -808,6 +808,47 @@ pub enum DiagEvent {
         health_failure_streak: u32,
         dropped_msgs: u32,
     },
+    /// A sidebar key action (`dd` close, `:`, `o`/`O`, `.`, reopen, or focus)
+    /// failed: the footer shows only `<action> failed`, while doctor surfaces
+    /// the target and first error line from this record.
+    SidebarKeyFailed {
+        action: SidebarKeyAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        error: String,
+    },
+    /// A remote paste or file upload through `rimz remote upload` failed on the
+    /// host: the sidebar shows `upload failed` for `UPLOAD_FAILED_HOLD`, while
+    /// doctor surfaces the full reason from this record.
+    UploadFailed {
+        reason: String,
+    },
+}
+
+/// The sidebar key action behind a [`DiagEvent::SidebarKeyFailed`] record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarKeyAction {
+    Close,
+    Commands,
+    NewAgent,
+    Repeat,
+    Reopen,
+    Focus,
+}
+
+impl SidebarKeyAction {
+    /// Human action words shared by diagnostic summaries and footer chips.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Close => "close",
+            Self::Commands => "commands",
+            Self::NewAgent => "new agent",
+            Self::Repeat => "repeat",
+            Self::Reopen => "reopen",
+            Self::Focus => "focus",
+        }
+    }
 }
 
 impl DiagEvent {
@@ -889,7 +930,9 @@ impl DiagEvent {
             | Self::RowConflict { .. }
             | Self::DuplicatePaneId { .. }
             | Self::ForeignSessionPane { .. }
-            | Self::LiveRosterHeld { .. } => DiagSeverity::Warn,
+            | Self::LiveRosterHeld { .. }
+            | Self::SidebarKeyFailed { .. }
+            | Self::UploadFailed { .. } => DiagSeverity::Warn,
             Self::HostedCarryDropped {
                 reason:
                     HostedCarryDropReason::StartRegressed
@@ -1031,6 +1074,8 @@ impl DiagEvent {
             Self::SelfCloseRejected { .. } => "self_close_rejected",
             Self::RendererExit { .. } => "renderer_exit",
             Self::FrameAnomaly { .. } => "frame_anomaly",
+            Self::SidebarKeyFailed { .. } => "sidebar_key_failed",
+            Self::UploadFailed { .. } => "upload_failed",
         }
     }
 
@@ -1370,6 +1415,17 @@ impl DiagEvent {
                 format!("{}:{reason}", self.kind_name())
             }
             Self::RendererExit { cause } => format!("{}:{}", self.kind_name(), cause.as_str()),
+            Self::SidebarKeyFailed {
+                action,
+                target,
+                error,
+            } => format!(
+                "{}:{}:{}:{error}",
+                self.kind_name(),
+                action.label(),
+                target.as_deref().unwrap_or("")
+            ),
+            Self::UploadFailed { reason } => format!("{}:{reason}", self.kind_name()),
         }
     }
 
@@ -2110,6 +2166,17 @@ impl DiagEvent {
                     .unwrap_or_default();
                 format!("observed {}{subject}", anomaly.key())
             }
+            Self::SidebarKeyFailed {
+                action,
+                target,
+                error,
+            } => match target {
+                Some(target) => {
+                    format!("sidebar key failed: {} {target}: {error}", action.label())
+                }
+                None => format!("sidebar key failed: {}: {error}", action.label()),
+            },
+            Self::UploadFailed { reason } => format!("upload failed: {reason}"),
         }
     }
 }

@@ -1495,6 +1495,8 @@ fn classify_diagnostic(
         | DiagEvent::RendererExit {
             cause: RendererExitCause::DegradedGaveUp,
         }
+        | DiagEvent::SidebarKeyFailed { .. }
+        | DiagEvent::UploadFailed { .. }
         | DiagEvent::FrameAnomaly { .. } => model::DoctorState::Investigate,
     };
     let impact = if state == model::DoctorState::Investigate {
