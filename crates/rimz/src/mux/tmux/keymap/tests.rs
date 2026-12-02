@@ -405,7 +405,7 @@ fn tab_close_runs_the_close_of_the_pressed_pane_tab_in_every_bundled_keymap_and_
 
 #[test]
 fn send_prefix_focus_next_and_arrow_keys_compile() {
-    for (prefix, sent) in [("Ctrl+b", "C-b"), ("Alt+w", "M-w"), ("Alt+;", "M-\\;")] {
+    for (prefix, sent) in [("Ctrl+b", "C-b"), ("Alt+w", "M-w"), ("Alt+;", "M-;")] {
         let commands = commands(
             &format!(
                 "[room]\nstyle='rimz'\n[keys]\nprefix='{prefix}'\n[keys.bind.prefix]\n\
@@ -415,7 +415,16 @@ fn send_prefix_focus_next_and_arrow_keys_compile() {
             "",
             None,
         );
-        assert_eq!(bind(&commands, "rimz-prefix", "b"), ["send-keys", sent]);
+        assert_eq!(
+            bind(&commands, "rimz-prefix", "b"),
+            [
+                "if-shell",
+                "-F",
+                "#{pane_in_mode}",
+                "",
+                &format!("'send-keys' '{sent}'")
+            ]
+        );
         assert_eq!(
             bind(&commands, "rimz-prefix", "o"),
             ["select-pane", "-t", ":.+"]
@@ -570,4 +579,156 @@ fn named_commands_do_not_depend_on_the_session_start_directory() {
             }
         }
     }
+}
+
+fn table_binds(commands: &[Vec<String>], table: &str) -> Vec<(String, Vec<String>)> {
+    commands
+        .iter()
+        .filter(|cmd| cmd[0] == "bind-key" && cmd[2] == table)
+        .map(|cmd| (cmd[3].clone(), cmd[4..].to_vec()))
+        .collect()
+}
+
+fn server_option<'a>(commands: &'a [Vec<String>], name: &str) -> Option<&'a [String]> {
+    commands
+        .iter()
+        .find(|cmd| cmd[0] == "set-option" && cmd.get(2).map(String::as_str) == Some(name))
+        .map(Vec::as_slice)
+}
+
+#[test]
+fn rimz_binds_every_normal_key_into_both_copy_tables_and_records_copy_marker() {
+    let custom = concat!(
+        "[room]\nstyle='rimz'\n",
+        "[keys.bind.normal]\n",
+        "'Alt+?'='card.reopen'\n",
+        "'Alt+x'='none'\n",
+        "'Alt+y'={run=\"rimz message @coder 'hi ;'\"}\n",
+    );
+    let configs = [
+        "[room]\nstyle='rimz'\n[keys]\nkeymap='rimz'\n",
+        "[room]\nstyle='rimz'\n[keys]\nkeymap='tmux'\n",
+        "[room]\nstyle='rimz'\n[keys]\nkeymap='zellij'\n",
+        "[room]\nstyle='rimz'\n[keys]\nkeymap='vim'\n",
+        custom,
+    ];
+    let mut mismatches = Vec::new();
+    for config in configs {
+        let cmds = commands_with(config, &[("mode-keys", "emacs")]);
+        let root = table_binds(&cmds, "root");
+        let root_keys: Vec<_> = root.iter().map(|(key, _)| key.as_str()).collect();
+        let expected_marker = root_keys.join(" ");
+        for copy_table in ["copy-mode", "copy-mode-vi"] {
+            let copy = table_binds(&cmds, copy_table);
+            if copy != root {
+                mismatches.push(format!(
+                    "{config} {copy_table}: got {copy:?}, want {root:?}"
+                ));
+            }
+        }
+        let copy_marker = server_option(&cmds, "@rimz_copy_keys").map(<[String]>::to_vec);
+        let want_marker = Some(words(&[
+            "set-option",
+            "-s",
+            "@rimz_copy_keys",
+            &expected_marker,
+        ]));
+        if copy_marker != want_marker {
+            mismatches.push(format!(
+                "{config} @rimz_copy_keys: got {copy_marker:?}, want {want_marker:?}"
+            ));
+        }
+        let root_marker = server_option(&cmds, "@rimz_keys").map(<[String]>::to_vec);
+        let want_root = Some(words(&["set-option", "-s", "@rimz_keys", &expected_marker]));
+        if root_marker != want_root {
+            mismatches.push(format!(
+                "{config} @rimz_keys: got {root_marker:?}, want {want_root:?}"
+            ));
+        }
+    }
+    assert_eq!(mismatches, Vec::<String>::new());
+}
+
+#[test]
+fn copy_key_marker_unbinds_on_next_apply_and_native_leaves_copy_tables_untouched() {
+    let copy_unbinds = |cmds: &[Vec<String>]| -> Vec<Vec<String>> {
+        cmds.iter()
+            .filter(|cmd| {
+                cmd[0] == "unbind-key"
+                    && matches!(
+                        cmd.get(2).map(String::as_str),
+                        Some("copy-mode" | "copy-mode-vi")
+                    )
+            })
+            .cloned()
+            .collect()
+    };
+
+    // A server that only ever saw `@rimz_keys`: native style unbinds nothing from the copy
+    // tables, binds nothing there, and writes no copy marker.
+    let native_upgrade = commands_with("", &[("@rimz_keys", "M-x M-p"), ("mode-keys", "emacs")]);
+    assert_eq!(copy_unbinds(&native_upgrade), Vec::<Vec<String>>::new());
+    assert_eq!(table_binds(&native_upgrade, "copy-mode"), vec![]);
+    assert_eq!(table_binds(&native_upgrade, "copy-mode-vi"), vec![]);
+    assert_eq!(server_option(&native_upgrade, "@rimz_copy_keys"), None);
+
+    // The next rimz apply unbinds the recorded `@rimz_copy_keys` from both copy tables before
+    // it binds the new set.
+    let rimz_reapply = commands_with(
+        "[room]\nstyle='rimz'\n[keys.bind.normal]\n'Alt+x'='none'\n",
+        &[
+            ("@rimz_keys", "M-x M-p"),
+            ("@rimz_copy_keys", "M-x M-S-X C-b"),
+            ("mode-keys", "emacs"),
+        ],
+    );
+    assert_eq!(
+        copy_unbinds(&rimz_reapply),
+        [
+            words(&["unbind-key", "-T", "copy-mode", "M-x"]),
+            words(&["unbind-key", "-T", "copy-mode-vi", "M-x"]),
+            words(&["unbind-key", "-T", "copy-mode", "M-S-X"]),
+            words(&["unbind-key", "-T", "copy-mode-vi", "M-S-X"]),
+            words(&["unbind-key", "-T", "copy-mode", "C-b"]),
+            words(&["unbind-key", "-T", "copy-mode-vi", "C-b"]),
+        ]
+    );
+    assert!(
+        !table_binds(&rimz_reapply, "copy-mode")
+            .iter()
+            .any(|(key, _)| key == "M-x"),
+        "unbound normal key must not re-enter copy-mode"
+    );
+    assert!(
+        !table_binds(&rimz_reapply, "copy-mode-vi")
+            .iter()
+            .any(|(key, _)| key == "M-x"),
+        "unbound normal key must not re-enter copy-mode-vi"
+    );
+
+    // Switching from rimz to native unbinds `@rimz_copy_keys` from both copy tables,
+    // binds nothing into them, and unsets `@rimz_copy_keys`.
+    let to_native = commands_with(
+        "",
+        &[
+            ("@rimz_keys", "M-x M-p"),
+            ("@rimz_copy_keys", "M-x M-p"),
+            ("mode-keys", "emacs"),
+        ],
+    );
+    assert_eq!(
+        copy_unbinds(&to_native),
+        [
+            words(&["unbind-key", "-T", "copy-mode", "M-x"]),
+            words(&["unbind-key", "-T", "copy-mode-vi", "M-x"]),
+            words(&["unbind-key", "-T", "copy-mode", "M-p"]),
+            words(&["unbind-key", "-T", "copy-mode-vi", "M-p"]),
+        ]
+    );
+    assert_eq!(table_binds(&to_native, "copy-mode"), vec![]);
+    assert_eq!(table_binds(&to_native, "copy-mode-vi"), vec![]);
+    assert_eq!(
+        server_option(&to_native, "@rimz_copy_keys"),
+        Some(words(&["set-option", "-su", "@rimz_copy_keys"]).as_slice())
+    );
 }

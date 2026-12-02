@@ -40,20 +40,51 @@ fn apply_removes_owned_keys_restores_mode_keys_and_preserves_foreign_bindings() 
         bin,
     );
     let root = server.list_keys("root");
+    let copy_emacs = server.list_keys("copy-mode");
+    let copy_vi = server.list_keys("copy-mode-vi");
     assert!(!has_key(&root, "M-e"));
-    for key in ["M-J", "M-S-J", "M-;", "M-?"] {
+    for key in ["M-J", "M-S-J", "M-;", "M-?", "M-x", "M-p"] {
         assert!(has_key(&root, key), "{root}");
+        assert!(has_key(&copy_emacs, key), "copy-mode {key}: {copy_emacs}");
+        assert!(has_key(&copy_vi, key), "copy-mode-vi {key}: {copy_vi}");
     }
+    assert!(
+        !has_key(&copy_emacs, "User240") && !has_key(&copy_vi, "User240"),
+        "foreign User240 must stay out of copy tables"
+    );
     assert_eq!(server.show_option(&["-gw"], "mode-keys"), "vi");
     assert!(has_key(&server.list_keys("rimz-prefix"), "r"));
     apply(&server, "[room]\nstyle='rimz'\n[keys]\nkeymap='tmux'", bin);
     assert_eq!(server.show_option(&["-gw"], "mode-keys"), "emacs");
     assert!(has_key(&server.list_keys("rimz-prefix"), "%"));
+    for table in ["copy-mode", "copy-mode-vi"] {
+        let keys = server.list_keys(table);
+        assert!(has_key(&keys, "C-b"), "{table} C-b: {keys}");
+        assert!(!has_key(&keys, "M-x"), "{table} M-x removed: {keys}");
+    }
     apply(&server, "[sidebar]\nfocus_key='Alt+y'", bin);
     let root = server.list_keys("root");
-    for key in ["M-x", "M-j", "M-;", "M-?", "M-S-J"] {
-        assert!(!has_key(&root, key), "{root}");
+    let copy_emacs = server.list_keys("copy-mode");
+    let copy_vi = server.list_keys("copy-mode-vi");
+    for key in ["M-x", "M-j", "M-;", "M-?", "M-S-J", "C-b", "M-y", "M-g"] {
+        if !matches!(key, "M-y" | "M-g") {
+            assert!(!has_key(&root, key), "{root}");
+        }
+        assert!(
+            !has_key(&copy_emacs, key),
+            "native copy-mode must not keep {key}: {copy_emacs}"
+        );
+        assert!(
+            !has_key(&copy_vi, key),
+            "native copy-mode-vi must not keep {key}: {copy_vi}"
+        );
     }
+    assert!(
+        !server
+            .stdout(&["show-options", "-s"])
+            .contains("@rimz_copy_keys"),
+        "native style must unset @rimz_copy_keys"
+    );
     for key in ["M-y", "M-g", "S-Enter", "M-Enter", "User240"] {
         assert!(has_key(&root, key), "{root}");
     }
@@ -114,6 +145,131 @@ fn pty_prefix_resize_unbound_and_copy_mode_follow_the_compiled_tables() {
         "#{client_key_table}|#{pane_mode}",
         "root|copy-mode",
     );
+}
+
+#[test]
+fn pty_global_chords_and_prefix_fire_from_copy_mode_under_vi_and_emacs_tables() {
+    use std::os::unix::fs::PermissionsExt;
+
+    require_tmux!();
+    let server = TmuxServer::new();
+    server.ensure_with_shell("keys");
+    let pressed = server._tempdir.path().join("pressed");
+    let bin = server._tempdir.path().join("rimz-stub");
+    std::fs::write(
+        &bin,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            pressed.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let wait_pressed = |expected: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = std::fs::read_to_string(&pressed).unwrap_or_default();
+            if output == expected {
+                std::fs::remove_file(&pressed).unwrap();
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "expected stub argv {expected:?}, got {output:?}"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Vi copy table (`rimz` keymap): `Alt+x` wins over stock `M-x` jump-to-mark and
+    // passes the copy-mode pane id; `Alt+p` enters `rimz-prefix` from copy mode.
+    server.output(&["set-option", "-gw", "mode-keys", "emacs"]);
+    apply(&server, "[room]\nstyle='rimz'", &bin);
+    let mut client = AttachedTmuxClient::attach(&server.socket, "keys", 120, 40);
+    wait_for(&server, "#{client_key_table}", "root");
+    let copy_pane = server.display("keys", "#{pane_id}");
+    client.send(b"\x1bp");
+    wait_for(&server, "#{client_key_table}", "rimz-prefix");
+    client.send(b"[");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "root|copy-mode",
+    );
+    // tmux 3.5 reads an Alt chord written right behind another key as Esc and the key.
+    thread::sleep(Duration::from_millis(300));
+    client.send(b"\x1bx");
+    wait_pressed(&format!(
+        "--mux\ntmux\nsidebar\nclose\n--from-pane\ntmux:{copy_pane}\n--session-name\nkeys\n"
+    ));
+    assert_eq!(server.display(&copy_pane, "#{pane_mode}"), "copy-mode");
+    thread::sleep(Duration::from_millis(300));
+    client.send(b"\x1bp");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "rimz-prefix|copy-mode",
+    );
+    client.send(b"z");
+    wait_pressed("--mux\ntmux\npane\nzoom\n--session-name\nkeys\n");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "root|copy-mode",
+    );
+
+    // Emacs copy table (`tmux` keymap, restoring `mode-keys emacs`): `Alt+1` wins over
+    // stock `M-1` repeat-count, and `Ctrl+b` enters `rimz-prefix` over stock `C-b`.
+    client.send(b"q");
+    wait_for(&server, "#{client_key_table}|#{pane_mode}", "root|");
+    apply(&server, "[room]\nstyle='rimz'\n[keys]\nkeymap='tmux'", &bin);
+    assert_eq!(server.show_option(&["-gw"], "mode-keys"), "emacs");
+    client.send(b"\x02");
+    wait_for(&server, "#{client_key_table}", "rimz-prefix");
+    client.send(b"[");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "root|copy-mode",
+    );
+    thread::sleep(Duration::from_millis(300));
+    client.send(b"\x1b1");
+    wait_pressed("--mux\ntmux\ntab\nterminal\n1\n--session-name\nkeys\n");
+    // The prefix pressed twice (`pane.send_prefix`) sends nothing into a pane in copy mode,
+    // where `send-keys` would run the copy table's prefix bind and re-enter `rimz-prefix`:
+    // the `c` after it is no prefix key, so the window count below stays at two.
+    client.send(b"\x02");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "rimz-prefix|copy-mode",
+    );
+    client.send(b"\x02");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "root|copy-mode",
+    );
+    client.send(b"c");
+    client.send(b"\x02");
+    wait_for(
+        &server,
+        "#{client_key_table}|#{pane_mode}",
+        "rimz-prefix|copy-mode",
+    );
+    client.send(b"c");
+    poll(
+        "a new window opened via prefix from emacs copy mode",
+        || {
+            server
+                .stdout(&["list-windows", "-t", "keys", "-F", "#{window_id}"])
+                .lines()
+                .count()
+                == 2
+        },
+    );
+    wait_for(&server, "#{client_key_table}", "root");
 }
 
 #[test]
