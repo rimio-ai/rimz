@@ -716,8 +716,8 @@ fn closed_days_keep_deleted_sessions_with_a_shared_transcript_filename() {
     let dir = TempDir::new().unwrap();
     let mut a = Fixture::new(dir.path(), "a");
     a.adapter = crate::agents::definition_by_kind("grok").unwrap();
-    let deleted = a.home.join("sessions/deleted/updates.jsonl");
-    let present = a.home.join("sessions/present/updates.jsonl");
+    let deleted = a.home.join("agent-host/sessions/deleted/usage.json");
+    let present = a.home.join("agent-host/sessions/present/usage.json");
     std::fs::create_dir_all(present.parent().unwrap()).unwrap();
     std::fs::write(&present, "").unwrap();
     a.seed(vec![

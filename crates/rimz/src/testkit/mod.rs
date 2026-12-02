@@ -188,16 +188,24 @@ pub struct ChangedSessionRefreshFixture {
     session_id: String,
     transcript: std::path::PathBuf,
     pricing: std::path::PathBuf,
+    login_env: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl ChangedSessionRefreshFixture {
     pub fn refresh(&self) -> Option<crate::agents::LocalContextRefresh> {
         let transcript = self.transcript.to_str()?;
-        let login_env = crate::agents::ambient_env();
+        let ambient;
+        let login_env = match &self.login_env {
+            Some(env) => env,
+            None => {
+                ambient = crate::agents::ambient_env();
+                &ambient
+            }
+        };
         let ctx = crate::agents::LocalContextRefreshCtx {
             open_permission_since: None,
             prior_permission_settle: None,
-            login_env: &login_env,
+            login_env,
             agent_id: &self.session_id,
             model_hint: None,
             prior_session_name: None,
@@ -233,6 +241,7 @@ pub fn changed_kimi_session_fixture(
         session_id: "s1".to_owned(),
         transcript,
         pricing: root.join("prices.json"),
+        login_env: None,
     }
 }
 
@@ -240,30 +249,105 @@ pub fn changed_grok_session_fixture(
     root: &std::path::Path,
     records: usize,
 ) -> ChangedSessionRefreshFixture {
-    let transcript = root.join("grok/s1/updates.jsonl");
+    let grok_home = root.join("grok");
+    let agent_host = grok_home.join("agent-host");
+    let transcript = agent_host.join("projects/work/agent-transcripts/s1/s1.jsonl");
+    let session_dir = agent_host.join("sessions/s1");
     std::fs::create_dir_all(transcript.parent().expect("fixture parent")).expect("fixture dirs");
+    std::fs::create_dir_all(&session_dir).expect("session fixture dir");
+
     let mut body = String::new();
+    let mut turns = Vec::with_capacity(records);
     for index in 0..records {
-        body.push_str(&serde_json::json!({
-            "timestamp": 1_770_000_000_u64 + index as u64,
-            "method": "session/update",
-            "params": { "update": { "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "prompt" }, "_meta": { "promptIndex": index } } }
-        }).to_string());
+        body.push_str(
+            &serde_json::json!({
+                "role": "user",
+                "message": {
+                    "content": [{
+                        "type": "text",
+                        "text": format!("<timestamp>2026-12-01T15:10:{:02}Z</timestamp>\n<user_query>\nprompt {index}\n</user_query>", index % 60)
+                    }]
+                }
+            })
+            .to_string(),
+        );
         body.push('\n');
-        body.push_str(&serde_json::json!({
-            "timestamp": 1_770_000_001_u64 + index as u64,
-            "method": "_x.ai/session/update",
-            "params": { "sessionId": "s1", "update": { "sessionUpdate": "turn_completed", "prompt_id": format!("p{index}"), "stop_reason": "end_turn", "usage": { "inputTokens": 1000, "cachedReadTokens": 300, "outputTokens": 100, "costUsdTicks": 10_000_000 } } }
-        }).to_string());
+        body.push_str(
+            &serde_json::json!({
+                "role": "assistant",
+                "message": {
+                    "content": [{ "type": "text", "text": format!("done {index}") }]
+                }
+            })
+            .to_string(),
+        );
         body.push('\n');
+        turns.push(serde_json::json!({
+            "turnNumber": index + 1,
+            "endedAt": "2026-12-01T15:11:27Z",
+            "turnId": format!("t{index}"),
+            "inputTokens": 1000,
+            "outputTokens": 100,
+            "cachedReadTokens": 300,
+            "cacheCreationTokens": 0,
+            "reasoningTokens": 20,
+            "totalTokens": 1100,
+            "modelCalls": 1,
+            "turnCount": 1,
+            "costUsdTicks": 10_000_000,
+            "primaryModelId": "grok-4.7",
+            "modelUsage": {
+                "grok-4.7": {
+                    "inputTokens": 1000,
+                    "outputTokens": 100,
+                    "cachedReadTokens": 300,
+                    "cacheCreationTokens": 0,
+                    "reasoningTokens": 20,
+                    "totalTokens": 1100,
+                    "modelCalls": 1
+                }
+            }
+        }));
     }
-    std::fs::write(&transcript, body).expect("Grok fixture");
+    std::fs::write(&transcript, body).expect("Grok transcript fixture");
+    std::fs::write(
+        session_dir.join("meta.json"),
+        serde_json::json!({
+            "schemaVersion": 1,
+            "sessionId": "s1",
+            "title": "Bench session",
+            "workspacePaths": ["/work"],
+            "createdAtMs": 1_770_000_000_000_u64,
+            "updatedAtMs": 1_770_000_001_000_u64,
+            "isArchived": false
+        })
+        .to_string(),
+    )
+    .expect("Grok meta fixture");
+    std::fs::write(session_dir.join("grok-session-model"), "grok-4.7\n")
+        .expect("Grok model fixture");
+    std::fs::write(session_dir.join("grok-session-effort"), "grok-4.7\nhigh\n")
+        .expect("Grok effort fixture");
+    std::fs::write(
+        session_dir.join("usage.json"),
+        serde_json::json!({
+            "sessionId": "s1",
+            "updatedAt": "2026-12-01T15:11:27Z",
+            "turns": turns,
+        })
+        .to_string(),
+    )
+    .expect("Grok usage fixture");
     ChangedSessionRefreshFixture {
         adapter: crate::agents::find_definition("grok")
             .expect("Grok fixture adapter is registered"),
         session_id: "s1".to_owned(),
         transcript,
         pricing: root.join("prices.json"),
+        login_env: Some(std::collections::BTreeMap::from([(
+            "GROK_HOME".to_owned(),
+            grok_home.to_string_lossy().into_owned(),
+        )])),
     }
 }
 
@@ -298,6 +382,7 @@ pub fn changed_droid_session_fixture(
         session_id: "s1".to_owned(),
         transcript,
         pricing: root.join("prices.json"),
+        login_env: None,
     }
 }
 

@@ -236,6 +236,12 @@ fn parse_and_render_cover_design_examples_and_traps() {
             "Claude Opus 4.8",
         ),
         ("grok-4.5", Some("Grok"), Some("Grok"), "Grok 4.5"),
+        ("grok-4.6", Some("Grok"), Some("Grok"), "Grok 4.6"),
+        ("grok-4.6", None, Some("Grok"), "Grok 4.6"),
+        ("grok-4.7", Some("Grok"), Some("Grok"), "Grok 4.7"),
+        ("grok-4.7", None, Some("Grok"), "Grok 4.7"),
+        ("grok-4.7-fast", Some("Grok"), Some("Grok"), "Grok 4.7"),
+        ("grok-4.7-fast", None, Some("Grok"), "Grok 4.7"),
         (
             "gemini-3.8-flash-lite",
             Some("Gemini"),

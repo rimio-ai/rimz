@@ -8,10 +8,10 @@ use rimz::agents::{AgentLifecycleObservation, LaunchParams};
 use rimz::store::event::EventEnvelope;
 use sha2::{Digest, Sha256};
 
-use crate::common::{Env, tmux_pane};
+use crate::common::{Env, hermetic_providers, tmux_pane};
 
 #[test]
-fn grok_tracking_reason_reads_the_rerooted_policy_files() {
+fn grok_full_scan_omits_untracked_hint_while_rerooted_policy_blocks_install() {
     let env = Env::new();
     env.record(&env.project_root);
     let policy = env.grok_policy_root().join("etc/grok/requirements.toml");
@@ -19,17 +19,35 @@ fn grok_tracking_reason_reads_the_rerooted_policy_files() {
     std::fs::write(&policy, "allow_managed_hooks_only = true\n").unwrap();
     let panes = [tmux_pane("%7", "grok", &env.project_root)];
     let blocked = env.snapshot_json_with_panes(&panes);
+    // Grok uses FullScan local session discovery, so panes without hooks do not
+    // enter `untracked_kinds`; the rerooted policy still blocks hook install.
+    assert!(
+        blocked["untracked_kinds"].get("grok").is_none(),
+        "{blocked}"
+    );
+    let refused = hermetic_providers(&env, &mut env.rimz())
+        .args(["hooks", "install", "grok"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("allow_managed_hooks_only"), "{stderr}");
+    assert!(stderr.contains(&policy.display().to_string()), "{stderr}");
+
     std::fs::remove_file(&policy).unwrap();
-    let missing = env.snapshot_json_with_panes(&panes);
-    assert_eq!(
-        [
-            &blocked["untracked_kinds"]["grok"]["reason"],
-            &missing["untracked_kinds"]["grok"]["reason"]
-        ],
-        [
-            &serde_json::json!("hooks_blocked"),
-            &serde_json::json!("hooks_missing")
-        ],
+    let unblocked = env.snapshot_json_with_panes(&panes);
+    assert!(
+        unblocked["untracked_kinds"].get("grok").is_none(),
+        "{unblocked}"
+    );
+    let installed = hermetic_providers(&env, &mut env.rimz())
+        .args(["hooks", "install", "grok"])
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
     );
 }
 

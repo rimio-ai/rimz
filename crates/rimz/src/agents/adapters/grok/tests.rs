@@ -20,9 +20,23 @@ fn named_login_scopes_spending_and_session_transcripts() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     let named = temp.path().join("work");
-    let native_file = home.join(".grok/sessions/project/shared-session/updates.jsonl");
-    let named_file = named.join("sessions/project/shared-session/updates.jsonl");
-    for path in [&native_file, &named_file] {
+    let native_usage = home.join(".grok/agent-host/sessions/shared-session/usage.json");
+    let named_usage = named.join("agent-host/sessions/shared-session/usage.json");
+    let native_transcript = home.join(
+        ".grok/agent-host/projects/proj/agent-transcripts/shared-session/shared-session.jsonl",
+    );
+    let named_transcript = named
+        .join("agent-host/projects/proj/agent-transcripts/shared-session/shared-session.jsonl");
+    let subagent_transcript = named.join(
+        "agent-host/projects/proj/agent-transcripts/shared-session/subagents/child-1/child-1.jsonl",
+    );
+    for path in [
+        &native_usage,
+        &named_usage,
+        &native_transcript,
+        &named_transcript,
+        &subagent_transcript,
+    ] {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "").unwrap();
     }
@@ -30,22 +44,55 @@ fn named_login_scopes_spending_and_session_transcripts() {
     let login_env = crate::agents::ProviderLogin::named(
         crate::ids::AgentKind::new_unchecked("grok"),
         "work".parse().unwrap(),
-        named,
+        named.clone(),
     )
     .unwrap()
     .env(&ambient);
-    let files = GrokAdapter
+    let spend_files = GrokAdapter
         .spending_sources(&login_env)
         .into_iter()
         .flat_map(|source| source.complete_files())
         .collect::<Vec<_>>();
-    assert_eq!(files, vec![named_file.clone()]);
+    assert_eq!(spend_files, vec![named_usage.clone()]);
+    // `transcript_files` excludes `subagents/` children.
     assert_eq!(
-        GrokAdapter.session_transcript("shared-session", Some(&native_file), &login_env),
-        Some(named_file.clone()),
+        GrokAdapter.transcript_files(&login_env),
+        vec![named_transcript.clone()]
     );
-    let pricing = temp.path().join("pricing.json");
-    for (current, prior) in [(Some(&named_file), None), (None, Some(&named_file))] {
+    let canonical_named = named_transcript.canonicalize().unwrap();
+    assert_eq!(
+        GrokAdapter.session_transcript("shared-session", Some(&native_transcript), &login_env),
+        Some(canonical_named.clone()),
+    );
+    assert_eq!(
+        GrokAdapter.session_spend_transcripts(
+            "shared-session",
+            Some(&named_transcript),
+            &login_env
+        ),
+        vec![named_usage.clone()],
+    );
+    assert_eq!(
+        GrokAdapter.session_spend_transcripts("missing-usage", Some(&named_transcript), &login_env),
+        Vec::<PathBuf>::new(),
+    );
+    let fallback_transcript = named
+        .join("agent-host/projects/proj/agent-transcripts/transcript-only/transcript-only.jsonl");
+    std::fs::create_dir_all(fallback_transcript.parent().unwrap()).unwrap();
+    std::fs::write(&fallback_transcript, "").unwrap();
+    assert_eq!(
+        GrokAdapter.session_spend_transcripts(
+            "transcript-only",
+            Some(&fallback_transcript),
+            &login_env
+        ),
+        vec![fallback_transcript.canonicalize().unwrap()],
+    );
+    let pricing = temp.path().join("pricing.v1.sqlite");
+    for (current, prior) in [
+        (Some(&named_transcript), None),
+        (None, Some(&named_transcript)),
+    ] {
         let ctx = LocalContextRefreshCtx {
             open_permission_since: None,
             prior_permission_settle: None,
@@ -65,7 +112,7 @@ fn named_login_scopes_spending_and_session_transcripts() {
                 .local_context_refresh(RefreshTrigger::Tick, &ctx)
                 .unwrap()
                 .transcript_path,
-            Some(named_file.to_string_lossy().into_owned()),
+            Some(canonical_named.to_string_lossy().into_owned()),
         );
     }
 }
@@ -156,11 +203,28 @@ fn login_flag_disables_stored_and_environment_api_keys() {
 
 #[test]
 fn native_hook_envelope_recognition_is_owned_by_grok() {
-    let envelope = json!({"hookEventName":"session_start", "workspaceRoot":"/project"});
+    let dual_key_2_0_6 = json!({
+        "hookEventName": "post_tool_use",
+        "hook_event_name": "PostToolUse",
+        "sessionId": "cbbb9a59-92f4-4e85-9565-14744f7c009d",
+        "session_id": "cbbb9a59-92f4-4e85-9565-14744f7c009d",
+        "cwd": "/workspace/project",
+        "workspaceRoot": "/workspace/project",
+        "timestamp": "2026-12-01T23:25:42.137939725+00:00",
+        "permissionMode": "auto",
+        "permission_mode": "auto",
+        "toolName": "read_file",
+        "tool_name": "read_file",
+        "toolUseId": "call-1\nline-2",
+        "tool_use_id": "call-1\nline-2"
+    });
     for definition in crate::agents::registry::all_definitions() {
         let is_grok = definition.spec().kind == "grok";
-        assert_eq!(definition.recognizes_hook_payload(&envelope), is_grok);
-        assert_eq!(definition.is_foreign_hook_payload(&envelope), !is_grok);
+        assert_eq!(definition.recognizes_hook_payload(&dual_key_2_0_6), is_grok);
+        assert_eq!(
+            definition.is_foreign_hook_payload(&dual_key_2_0_6),
+            !is_grok
+        );
         for payload in [
             json!({"hookEventName":"session_start"}),
             json!({"workspaceRoot":"/project"}),
@@ -170,6 +234,55 @@ fn native_hook_envelope_recognition_is_owned_by_grok() {
             assert!(!definition.is_foreign_hook_payload(&payload));
         }
     }
+
+    // Dual-key 2.0.6 envelopes decode cleanly under Grok without duplicate-field errors.
+    let decoded = GrokAdapter
+        .decode_hook("PostToolUse", &dual_key_2_0_6, &BTreeMap::new())
+        .unwrap();
+    let obs = decoded.lifecycle().expect("dual-key PostToolUse decodes");
+    assert_eq!(
+        obs.agent_id.as_deref(),
+        Some("cbbb9a59-92f4-4e85-9565-14744f7c009d")
+    );
+    assert_eq!(
+        obs.signal,
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: Some("read_file".to_owned()),
+            native_key: Some("call-1\nline-2".to_owned()),
+            turn_id: None,
+        }
+    );
+
+    let dual_stop = json!({
+        "hookEventName": "stop",
+        "hook_event_name": "Stop",
+        "sessionId": "cbbb9a59-92f4-4e85-9565-14744f7c009d",
+        "session_id": "cbbb9a59-92f4-4e85-9565-14744f7c009d",
+        "cwd": "/workspace/project",
+        "workspaceRoot": "/workspace/project",
+        "timestamp": "2026-12-01T23:25:17.422011059+00:00",
+        "promptId": "7ac3d6cf-58f0-4206-9b4f-12915a8c35a0",
+        "permissionMode": "auto",
+        "permission_mode": "auto",
+        "reason": "end_turn",
+        "stopHookActive": false,
+        "stop_hook_active": false,
+        "lastAssistantMessage": "ok",
+        "last_assistant_message": "ok"
+    });
+    let stop_decoded = GrokAdapter
+        .decode_hook("Stop", &dual_stop, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(stop_decoded.final_message(), Some("ok"));
+    assert_eq!(
+        stop_decoded.lifecycle().map(|obs| &obs.signal),
+        Some(&LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("7ac3d6cf-58f0-4206-9b4f-12915a8c35a0".to_owned()),
+        })
+    );
 }
 
 #[test]
@@ -549,12 +662,17 @@ fn launch_appends_reminders_through_rules_and_compacts_with_guidance() {
 }
 
 #[test]
-fn lifecycle_classifies_tool_effects_and_compaction_source() {
+fn lifecycle_classifies_tool_effects_names_and_compaction_source() {
     let adapter = GrokAdapter;
     for (tool, effect) in [
-        ("apply_patch", ToolEffect::Editing),
+        ("search_replace", ToolEffect::Editing),
+        ("StrReplace", ToolEffect::Editing),
+        ("Delete", ToolEffect::Editing),
         ("run_terminal_command", ToolEffect::Mutating),
-        ("read", ToolEffect::Observed),
+        ("Shell", ToolEffect::Mutating),
+        ("Execute", ToolEffect::Mutating),
+        ("read_file", ToolEffect::Observed),
+        ("GetDynamicTools", ToolEffect::Observed),
     ] {
         let observation = hook_lifecycle(
             &adapter,
@@ -565,7 +683,7 @@ fn lifecycle_classifies_tool_effects_and_compaction_source() {
             observation.signal,
             LifecycleSignal::ToolUsed {
                 effect,
-                name: None,
+                name: Some(tool.to_owned()),
                 native_key: None,
                 turn_id: None,
             }
@@ -575,11 +693,11 @@ fn lifecycle_classifies_tool_effects_and_compaction_source() {
         hook_signal(
             &adapter,
             "PostToolUseFailure",
-            &json!({"sessionId":"s1","toolName":"apply_patch","error":"denied"})
+            &json!({"sessionId":"s1","toolName":"search_replace","error":"denied"})
         ),
         LifecycleSignal::ToolUsed {
             effect: ToolEffect::Observed,
-            name: None,
+            name: Some("search_replace".to_owned()),
             native_key: None,
             turn_id: None,
         }
@@ -629,80 +747,324 @@ fn managed_catalog_is_passive_and_excludes_pre_tool_use() {
 }
 
 #[test]
-fn completed_usage_preserves_occupancy_and_estimates_missing_cost() {
+fn local_context_refresh_reads_agent_host_files_wal_window_and_respects_unchanged_stat() {
     let dir = tempfile::tempdir().unwrap();
-    let session = dir.path().join("session-1");
-    let updates = session.join("updates.jsonl");
+    let grok_home = dir.path().join(".grok");
+    let session_dir = grok_home.join("agent-host/sessions/session-1");
+    let transcript =
+        grok_home.join("agent-host/projects/work/agent-transcripts/session-1/session-1.jsonl");
     let pricing = dir.path().join("pricing.v1.sqlite");
-    std::fs::create_dir(&session).unwrap();
-    let lines = [
-        json!({
-            "timestamp": 1_700_000_000_u64,
-            "method": "session/update",
-            "params": {
-                "sessionId": "session-1",
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {"type": "text", "text": "ping"},
-                    "_meta": {"promptIndex": 0}
-                }
-            }
-        }),
-        json!({
-            "timestamp": 1_700_000_001_u64,
-            "method": "session/update",
-            "params": {
-                "sessionId": "session-1",
-                "update": {
-                    "sessionUpdate": "agent_thought_chunk",
-                    "content": {"type": "text", "text": "thinking"}
-                },
-                "_meta": {"totalTokens": 4_000}
-            }
-        }),
-        json!({
-            "timestamp": 1_700_000_002_u64,
-            "method": "_x.ai/session/update",
-            "params": {
-                "sessionId": "session-1",
-                "update": {
-                    "sessionUpdate": "turn_completed",
-                    "prompt_id": "prompt-1",
-                    "stop_reason": "end_turn",
-                    "usage": {
-                        "inputTokens": 17_869,
-                        "modelCalls": 2,
-                        "cachedReadTokens": 0,
-                        "outputTokens": 32,
-                        "totalTokens": 17_901,
-                        "modelUsage": {
-                            "grok-4.5-build-free": {
-                                "inputTokens": 17_869,
-                                "cachedReadTokens": 0,
-                                "outputTokens": 32,
-                                "totalTokens": 17_901
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-    ]
-    .map(|row| row.to_string())
-    .join("\n");
-    std::fs::write(&updates, format!("{lines}\n")).unwrap();
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+
     std::fs::write(
-        session.join("signals.json"),
-        r#"{"contextTokensUsed":3000,"contextWindowTokens":10000}"#,
+        &transcript,
+        r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>2026-12-01T15:10:00Z</timestamp>\n<user_query>\nping\n</user_query>"}]}}"#,
     )
     .unwrap();
+    std::fs::write(
+        session_dir.join("meta.json"),
+        r#"{"schemaVersion":1,"sessionId":"session-1","title":"Ping check","workspacePaths":["/work"]}"#,
+    )
+    .unwrap();
+    std::fs::write(session_dir.join("grok-session-model"), "grok-4.7\n").unwrap();
+    std::fs::write(session_dir.join("grok-session-effort"), "grok-4.7\n").unwrap();
+    std::fs::write(
+        session_dir.join("usage.json"),
+        json!({
+            "sessionId": "session-1",
+            "updatedAt": "2026-12-01T23:25:17Z",
+            "session": {
+                "inputTokens": 28268,
+                "outputTokens": 91,
+                "cachedReadTokens": 7168,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 54,
+                "totalTokens": 28359,
+                "modelCalls": 2,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [{
+                "turnNumber": 1,
+                "endedAt": "2026-12-01T23:25:17Z",
+                "turnId": "t1",
+                "inputTokens": 28268,
+                "outputTokens": 91,
+                "cachedReadTokens": 7168,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 54,
+                "totalTokens": 28359,
+                "modelCalls": 2,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7",
+                "modelUsage": {
+                    "grok-4.7": {
+                        "inputTokens": 28268,
+                        "outputTokens": 91,
+                        "cachedReadTokens": 7168,
+                        "cacheCreationTokens": 0,
+                        "reasoningTokens": 54,
+                        "totalTokens": 28359,
+                        "modelCalls": 2
+                    }
+                }
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Open WAL writer on session.sqlite so `agentHost:turnModel` lives in WAL.
+    let writer = rusqlite::Connection::open(session_dir.join("session.sqlite")).unwrap();
+    writer.pragma_update(None, "journal_mode", "WAL").unwrap();
+    writer
+        .execute_batch("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);")
+        .unwrap();
+    writer
+        .execute(
+            "INSERT INTO ItemTable (key, value) VALUES ('agentHost:turnModel', ?1)",
+            [r#"{"modelId":"grok-4.7","parameters":[{"id":"context","value":"256k"}]}"#],
+        )
+        .unwrap();
+
     crate::agents::PriceBook::write_fixture_cache(&pricing);
+    let login_env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        grok_home.to_string_lossy().into_owned(),
+    )]);
+    let transcript_str = transcript.to_string_lossy().into_owned();
     let ctx = LocalContextRefreshCtx {
         open_permission_since: None,
         prior_permission_settle: None,
-        login_env: &std::collections::BTreeMap::new(),
+        login_env: &login_env,
         agent_id: "session-1",
-        model_hint: Some("grok-4.5"),
+        model_hint: None,
+        prior_session_name: None,
+        current_transcript_path: Some(&transcript_str),
+        prior_transcript_path: Some(&transcript_str),
+        prior_transcript_stat: None,
+        prior_spend_fold: None,
+        prior_model_context_limits_key: None,
+        shared_pricing_cache_path: &pricing,
+    };
+
+    let first = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx)
+        .expect("initial refresh");
+    assert_eq!(first.context.settle, FieldPatch::Keep);
+    assert_eq!(
+        first.context.model_id,
+        FieldPatch::Set("grok-4.7".to_owned())
+    );
+    assert_eq!(first.context.effort, FieldPatch::Clear);
+    assert_eq!(
+        first.context.session_preview,
+        FieldPatch::Set("Ping check".to_owned())
+    );
+    let tokens = first.context.tokens.clone().into_value().unwrap();
+    assert_eq!(tokens.context_window_size, Some(256_000));
+    assert_eq!(tokens.current_context_tokens, None);
+    assert_eq!(tokens.used_percentage, None);
+    let su = tokens.session_usage.expect("session_usage populated");
+    assert_eq!(su.input_tokens, Some(21_100));
+    assert_eq!(su.cache_read_input_tokens, Some(7_168));
+    assert_eq!(su.displayed_output_tokens(), 91);
+    assert!(
+        first
+            .context
+            .cost
+            .as_set()
+            .and_then(|cost| cost.total_cost_usd)
+            .is_some_and(|cost| cost > 0.0)
+    );
+
+    // Repeating with the returned `transcript_stat` on unchanged files must return None
+    // so `observed_at` stays untouched.
+    let prior_stat = first.transcript_stat.expect("stat returned");
+    let mut record = crate::agents::context::record::AgentContextRecord::new(
+        "grok",
+        "s1",
+        crate::agents::AgentContext::default(),
+    );
+    let t1 = "2026-12-01T23:25:20Z".parse::<Timestamp>().unwrap();
+    record.apply_local_refresh(GrokAdapter.spec(), first, t1);
+    let second_ctx = LocalContextRefreshCtx {
+        prior_transcript_stat: Some(&prior_stat),
+        ..ctx
+    };
+    assert!(
+        GrokAdapter
+            .local_context_refresh(RefreshTrigger::Tick, &second_ctx)
+            .is_none()
+    );
+    assert_eq!(record.context.observed_at, t1);
+
+    // Updating SQLite WAL changes the composite stat and triggers a fresh read.
+    writer
+        .execute(
+            "UPDATE ItemTable SET value = ?1 WHERE key = 'agentHost:turnModel'",
+            [r#"{"modelId":"grok-4.7","parameters":[{"id":"context","value":"512k"}]}"#],
+        )
+        .unwrap();
+    let refreshed = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &second_ctx)
+        .expect("WAL update must invalidate composite stat");
+    assert_eq!(
+        refreshed
+            .context
+            .tokens
+            .into_value()
+            .and_then(|t| t.context_window_size),
+        Some(512_000)
+    );
+}
+
+#[test]
+fn local_context_refresh_excludes_inherited_fork_tokens_and_subagent_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let grok_home = dir.path().join(".grok");
+    let parent_dir = grok_home.join("agent-host/sessions/parent-1");
+    let fork_dir = grok_home.join("agent-host/sessions/fork-1");
+    let child_dir = grok_home.join("agent-host/sessions/child-1");
+    let depths_dir = grok_home.join("agent-host/grok-task-depths");
+    let pricing = dir.path().join("pricing.v1.sqlite");
+    for d in [&parent_dir, &fork_dir, &child_dir, &depths_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    crate::agents::PriceBook::write_fixture_cache(&pricing);
+
+    let ancestor_turn = json!({
+        "turnNumber": 1,
+        "endedAt": "2026-12-01T23:25:17Z",
+        "turnId": "t-ancestor",
+        "inputTokens": 50_000,
+        "outputTokens": 100,
+        "cachedReadTokens": 10_000,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 40,
+        "totalTokens": 50_100,
+        "modelCalls": 1,
+        "turnCount": 1,
+        "primaryModelId": "grok-4.7",
+        "costUsdTicks": 5_000_000_000_i64,
+        "modelUsage": {
+            "grok-4.7": {
+                "inputTokens": 50_000,
+                "outputTokens": 100,
+                "cachedReadTokens": 10_000,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 40,
+                "totalTokens": 50_100,
+                "modelCalls": 1,
+                "costUsdTicks": 5_000_000_000_i64
+            }
+        }
+    });
+    let fork_own_turn = json!({
+        "turnNumber": 2,
+        "endedAt": "2026-12-01T23:30:34Z",
+        "turnId": "t-fork-own",
+        "inputTokens": 14_000,
+        "outputTokens": 60,
+        "cachedReadTokens": 4_000,
+        "cacheCreationTokens": 1_000,
+        "reasoningTokens": 20,
+        "totalTokens": 14_060,
+        "modelCalls": 1,
+        "turnCount": 1,
+        "primaryModelId": "grok-4.7",
+        "costUsdTicks": 2_000_000_000_i64,
+        "modelUsage": {
+            "grok-4.7": {
+                "inputTokens": 14_000,
+                "outputTokens": 60,
+                "cachedReadTokens": 4_000,
+                "cacheCreationTokens": 1_000,
+                "reasoningTokens": 20,
+                "totalTokens": 14_060,
+                "modelCalls": 1,
+                "costUsdTicks": 2_000_000_000_i64
+            }
+        }
+    });
+    std::fs::write(
+        parent_dir.join("usage.json"),
+        json!({
+            "sessionId": "parent-1",
+            "updatedAt": "2026-12-01T23:25:17Z",
+            "session": {
+                "inputTokens": 50_000,
+                "outputTokens": 100,
+                "cachedReadTokens": 10_000,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 40,
+                "totalTokens": 50_100,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [ancestor_turn.clone()]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        fork_dir.join("usage.json"),
+        json!({
+            "sessionId": "fork-1",
+            "updatedAt": "2026-12-01T23:30:34Z",
+            "session": {
+                "inputTokens": 64_000,
+                "outputTokens": 160,
+                "cachedReadTokens": 14_000,
+                "cacheCreationTokens": 1_000,
+                "reasoningTokens": 60,
+                "totalTokens": 64_160,
+                "modelCalls": 2,
+                "turnCount": 2,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [ancestor_turn, fork_own_turn.clone()]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(fork_dir.join("grok-fork"), "parent-1\n").unwrap();
+
+    std::fs::write(
+        child_dir.join("usage.json"),
+        json!({
+            "sessionId": "child-1",
+            "updatedAt": "2026-12-01T23:26:00Z",
+            "session": {
+                "inputTokens": 8_000,
+                "outputTokens": 40,
+                "cachedReadTokens": 0,
+                "cacheCreationTokens": 0,
+                "reasoningTokens": 0,
+                "totalTokens": 8_040,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7"
+            },
+            "turns": [fork_own_turn]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(depths_dir.join("child-1"), "1").unwrap();
+
+    let login_env = BTreeMap::from([(
+        "GROK_HOME".to_owned(),
+        grok_home.to_string_lossy().into_owned(),
+    )]);
+    let ctx_for = |agent_id| LocalContextRefreshCtx {
+        open_permission_since: None,
+        prior_permission_settle: None,
+        login_env: &login_env,
+        agent_id,
+        model_hint: None,
         prior_session_name: None,
         current_transcript_path: None,
         prior_transcript_path: None,
@@ -712,33 +1074,41 @@ fn completed_usage_preserves_occupancy_and_estimates_missing_cost() {
         shared_pricing_cache_path: &pricing,
     };
 
-    let refresh = refresh_resolved_context(&updates, &ctx).unwrap();
-    assert_eq!(refresh.context.settle, FieldPatch::Keep);
-    let tokens = refresh.context.tokens.clone().into_value().unwrap();
-    assert_eq!(tokens.current_context_tokens, Some(4_000));
-    assert_eq!(tokens.used_percentage, Some(40));
-    assert!(tokens.current_usage.is_none());
-    assert!(
-        refresh
+    let fork_refresh = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx_for("fork-1"))
+        .expect("fork refresh");
+    let fork_usage = fork_refresh
+        .context
+        .tokens
+        .into_value()
+        .and_then(|t| t.session_usage)
+        .expect("fork session_usage");
+    assert_eq!(fork_usage.input_tokens, Some(9_000));
+    assert_eq!(fork_usage.cache_read_input_tokens, Some(4_000));
+    assert_eq!(fork_usage.cache_creation_input_tokens, Some(1_000));
+    assert_eq!(fork_usage.output_tokens, Some(40));
+    assert_eq!(fork_usage.thinking_tokens, Some(20));
+    assert_eq!(
+        fork_refresh
             .context
             .cost
             .as_set()
-            .and_then(|cost| cost.total_cost_usd)
-            .is_some_and(|cost| cost > 0.0)
+            .and_then(|c| c.total_cost_usd),
+        Some(0.2)
     );
 
-    let mut context = crate::agents::AgentContext::default();
-    refresh.context.apply(&mut context, GrokAdapter.spec());
-    let rewind = json!({
-        "method":"_x.ai/session/update",
-        "params":{"update":{"sessionUpdate":"rewind_marker", "target_prompt_index":0}}
-    });
-    std::fs::write(&updates, format!("{lines}\n{rewind}\n")).unwrap();
-    let refresh = refresh_resolved_context(&updates, &ctx).unwrap();
-    refresh.context.apply(&mut context, GrokAdapter.spec());
-    let tokens = context.tokens.unwrap();
-    assert_eq!(tokens.current_context_tokens, None);
-    assert_eq!(tokens.used_percentage, None);
+    let child_refresh = GrokAdapter
+        .local_context_refresh(RefreshTrigger::Tick, &ctx_for("child-1"))
+        .expect("child refresh");
+    assert!(
+        child_refresh
+            .context
+            .tokens
+            .into_value()
+            .and_then(|t| t.session_usage)
+            .is_none()
+    );
+    assert_eq!(child_refresh.context.cost, FieldPatch::Keep);
 }
 
 #[test]
@@ -825,7 +1195,7 @@ fn tool_failures_do_not_contribute_turn_errors() {
         hook_output(
             &GrokAdapter,
             "PostToolUseFailure",
-            &json!({"sessionId":"s1","toolName":"apply_patch","error":"denied"})
+            &json!({"sessionId":"s1","toolName":"search_replace","error":"denied"})
         )
         .turn_error()
         .is_none()
@@ -833,10 +1203,28 @@ fn tool_failures_do_not_contribute_turn_errors() {
 }
 
 #[test]
-fn decode_hook_reads_transcript_paths_from_passed_login_env() {
+fn decode_hook_reads_transcript_paths_and_session_metadata_from_passed_login_env() {
     let homes = crate::agents::testkit::AccountHomes::new("GROK_HOME");
-    let named_file = homes.write_pair("sessions/project/sess-1/updates.jsonl", "", "");
+    let named_file = homes.write_pair(
+        "agent-host/projects/project/agent-transcripts/sess-1/sess-1.jsonl",
+        "",
+        "",
+    );
     let expected = named_file.canonicalize().unwrap();
+    let named_session_dir =
+        PathBuf::from(homes.named_env.get("GROK_HOME").unwrap()).join("agent-host/sessions/sess-1");
+    std::fs::create_dir_all(&named_session_dir).unwrap();
+    std::fs::write(
+        named_session_dir.join("meta.json"),
+        r#"{"schemaVersion":1,"sessionId":"sess-1","title":"Named title","workspacePaths":["/work"]}"#,
+    )
+    .unwrap();
+    std::fs::write(named_session_dir.join("grok-session-model"), "grok-4.6\n").unwrap();
+    std::fs::write(
+        named_session_dir.join("grok-session-effort"),
+        "grok-4.6\nhigh\n",
+    )
+    .unwrap();
 
     for payload in [
         json!({ "sessionId": "sess-1", "source": "new", "transcriptPath": named_file }),
@@ -845,11 +1233,14 @@ fn decode_hook_reads_transcript_paths_from_passed_login_env() {
         let decoded = GrokAdapter
             .decode_hook("SessionStart", &payload, &homes.named_env)
             .unwrap();
+        let obs = decoded.lifecycle().unwrap();
         assert_eq!(
-            decoded
-                .lifecycle()
-                .and_then(|obs| obs.transcript_path.as_deref()),
+            obs.transcript_path.as_deref(),
             Some(expected.to_string_lossy().as_ref())
         );
+        assert_eq!(obs.launch.model.as_deref(), Some("grok-4.6"));
+        assert_eq!(obs.launch.effort.as_deref(), Some("high"));
+        assert_eq!(obs.description.as_deref(), Some("Named title"));
+        assert_eq!(obs.origin, Some(SessionOrigin::Fresh));
     }
 }

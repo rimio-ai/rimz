@@ -1,5 +1,6 @@
 //! Additive global Grok Build hook installation, refused while Grok's managed
-//! policy keeps the hooks from running.
+//! policy keeps the hooks from running or when the installed `grok` binary is
+//! older than the 2.0.0 unified floor.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +43,7 @@ impl ManagedIntegration for GrokManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallReport> {
-        refuse_under_policy(env)?;
+        refuse_install(env)?;
         MANAGED_SOURCE.install(env)
     }
 
@@ -51,7 +52,7 @@ impl ManagedIntegration for GrokManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Result<HookInstallPreview> {
-        refuse_under_policy(env)?;
+        refuse_install(env)?;
         MANAGED_SOURCE.preview(env)
     }
 
@@ -72,7 +73,7 @@ impl ManagedIntegration for GrokManagedIntegration {
         env: &BTreeMap<String, String>,
         _options: crate::agents::HookInstallOptions,
     ) -> Vec<PathBuf> {
-        if policy_blocker(env).is_some() {
+        if self.install_blocker(env).is_some() {
             return Vec::new();
         }
         MANAGED_SOURCE.outdated_files(env)
@@ -83,17 +84,13 @@ impl ManagedIntegration for GrokManagedIntegration {
         descriptor: &AgentSpec,
         env: &BTreeMap<String, String>,
     ) -> Vec<PathBuf> {
-        let mut paths = MANAGED_SOURCE.wiring_input_paths(descriptor, env);
-        paths.extend(POLICY_FILES.map(|name| machine_path(SYSTEM_DIR).join(name)));
-        if let Some(home) = super::GrokAdapter.config_home(env) {
-            paths.extend(POLICY_FILES.map(|name| home.join(name)));
-        }
-        paths.push(machine_path(CLAUDE_MANAGED_SETTINGS));
-        paths
+        MANAGED_SOURCE.wiring_input_paths(descriptor, env)
     }
 
     fn install_blocker(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
-        policy_blocker(login_env).map(|reason| format!("{reason}; {POLICY_FIX}"))
+        policy_blocker(login_env)
+            .map(|reason| format!("{reason}; {POLICY_FIX}"))
+            .or_else(|| version_blocker(login_env))
     }
 
     fn hooks_disabled(&self, env: &BTreeMap<String, String>) -> Option<HookPreflightErr> {
@@ -104,7 +101,7 @@ impl ManagedIntegration for GrokManagedIntegration {
     }
 }
 
-fn refuse_under_policy(env: &BTreeMap<String, String>) -> Result<()> {
+fn refuse_install(env: &BTreeMap<String, String>) -> Result<()> {
     match GrokManagedIntegration.install_blocker(env) {
         Some(reason) => Err(AgentErr::Install {
             agent: "grok",
@@ -112,6 +109,32 @@ fn refuse_under_policy(env: &BTreeMap<String, String>) -> Result<()> {
         }),
         None => Ok(()),
     }
+}
+
+fn version_blocker(login_env: &BTreeMap<String, String>) -> Option<String> {
+    let binary = locate_grok_binary(login_env)?;
+    version_blocker_at(&binary)
+}
+
+fn version_blocker_at(path: &Path) -> Option<String> {
+    let agent = crate::agents::find_definition("grok")?;
+    crate::agents::version::check_launch_version_floor(agent, path)
+        .err()
+        .map(|error| error.to_string())
+}
+
+fn locate_grok_binary(login_env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    if let Some(path) = login_env.get("PATH") {
+        if let Ok(found) = which::which_in("grok", Some(path), ".") {
+            return Some(found);
+        }
+    } else if let Some(found) = crate::agents::locate_binary(&super::GROK_DESCRIPTOR) {
+        return Some(found);
+    }
+    super::GrokAdapter
+        .config_home(login_env)
+        .map(|home| home.join("bin/grok"))
+        .filter(|path| path.is_file())
 }
 
 const POLICY_FIX: &str = "an administrator adds `rimz hooks feed --source grok` as command hooks in /etc/grok/managed_config.toml or /etc/grok/requirements.toml";
@@ -216,21 +239,74 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wiring_inputs_include_all_rerooted_policy_layers() {
+    fn wiring_inputs_stay_empty_under_full_scan_discovery() {
         use crate::agents::capabilities::CoreCapability;
 
         let env = BTreeMap::from([("GROK_HOME".to_owned(), "/fixture/grok".to_owned())]);
-        assert_eq!(
-            GrokManagedIntegration.wiring_input_paths(super::super::GrokAdapter.spec(), &env),
-            vec![
-                PathBuf::from("/fixture/grok/hooks/rimz.json"),
-                machine_path(SYSTEM_DIR).join("managed_config.toml"),
-                machine_path(SYSTEM_DIR).join("requirements.toml"),
-                PathBuf::from("/fixture/grok/managed_config.toml"),
-                PathBuf::from("/fixture/grok/requirements.toml"),
-                machine_path(CLAUDE_MANAGED_SETTINGS),
-            ]
+        assert!(
+            GrokManagedIntegration
+                .wiring_input_paths(super::super::GrokAdapter.spec(), &env)
+                .is_empty()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_enforces_2_0_0_floor_and_keeps_hooks_disabled_file_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        let home = dir.path().join("grok-home");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let shim = bin_dir.join("grok");
+        let write_shim = |body: &str| {
+            std::fs::write(&shim, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let env = BTreeMap::from([
+            ("PATH".to_owned(), bin_dir.to_string_lossy().into_owned()),
+            ("GROK_HOME".to_owned(), home.to_string_lossy().into_owned()),
+        ]);
+
+        // Pre-unified 1.0.52 is refused at install_blocker, preview, and install.
+        write_shim("echo 'grok 1.0.52'");
+        let blocker = GrokManagedIntegration
+            .install_blocker(&env)
+            .expect("1.0.52 must be blocked");
+        assert!(blocker.contains("1.0.52"), "{blocker}");
+        assert!(blocker.contains("2.0.0"), "{blocker}");
+        assert!(blocker.contains("run `grok update`"), "{blocker}");
+        assert!(
+            GrokManagedIntegration
+                .preview(&env, Default::default())
+                .is_err()
+        );
+        assert!(
+            GrokManagedIntegration
+                .install(&env, Default::default())
+                .is_err()
+        );
+        // `hooks_disabled` stays strictly file-only and ignores CLI version.
+        assert!(GrokManagedIntegration.hooks_disabled(&env).is_none());
+
+        // Unified 2.0.6 banner passes.
+        write_shim("echo 'grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]'");
+        assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
+        assert!(
+            GrokManagedIntegration
+                .preview(&env, Default::default())
+                .is_ok()
+        );
+
+        // Unparseable version output abstains.
+        write_shim("echo 'custom dev build'");
+        assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
+
+        // Missing binary abstains.
+        std::fs::remove_file(&shim).unwrap();
+        assert_eq!(GrokManagedIntegration.install_blocker(&env), None);
     }
 
     #[test]

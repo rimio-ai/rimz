@@ -1613,14 +1613,13 @@ fn wiring_inputs_cover_every_provider_file_used_for_admission() {
         let kind = adapter.spec().kind;
         let paths = adapter.wiring_input_paths(&login_env);
         match kind {
-            "claude" | "kiro" => assert!(
+            "claude" | "grok" | "kiro" => assert!(
                 paths.is_empty(),
                 "{kind} local discovery needs no provider wiring input"
             ),
             "antigravity" => assert_eq!(paths.len(), 7, "Antigravity plugin, hooks and settings"),
             "codex" => assert_eq!(paths.len(), 1, "Codex model config input"),
             "copilot" => assert_eq!(paths.len(), 2, "Copilot hook and settings inputs"),
-            "grok" => assert_eq!(paths.len(), 6, "Grok hooks and managed-policy inputs"),
             "hermes" => assert_eq!(paths.len(), 2, "Hermes hooks and trust inputs"),
             _ if adapter.spec().capabilities.local_session_discovery
                 == LocalSessionDiscovery::Unsupported

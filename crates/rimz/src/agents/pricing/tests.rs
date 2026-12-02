@@ -816,3 +816,43 @@ fn books_are_thread_shareable_and_clones_share_the_result_memo() {
     let book = book();
     assert!(Arc::ptr_eq(&book.fuzzy_cache, &book.clone().fuzzy_cache));
 }
+
+#[test]
+fn grok_4_7_and_4_6_lookup_and_fast_variant_pricing() {
+    let fixture = PriceBook::fixture();
+    let grok_4_7 = fixture.price("grok-4.7").expect("grok-4.7 in fixture");
+    assert_eq!(grok_4_7.input, 2e-6);
+    assert_eq!(grok_4_7.output, 6e-6);
+    assert_eq!(grok_4_7.cache_read, 5e-7);
+    assert_eq!(grok_4_7.cache_create, 2.5e-6);
+    assert_eq!(grok_4_7.long_context_threshold, Some(200_000));
+    assert_eq!(grok_4_7.max_input_tokens, Some(500_000));
+    assert_eq!(fixture.price("grok-4.7-fast"), Some(grok_4_7));
+    assert!(fixture.price("grok-4.6").is_none());
+
+    let seeded = r#"{
+        "grok-4.6": {
+            "input_cost_per_token": 2e-6,
+            "output_cost_per_token": 6e-6,
+            "cache_creation_input_token_cost": 2.5e-6,
+            "cache_read_input_token_cost": 5e-7,
+            "long_context_threshold": 200000,
+            "max_input_tokens": 500000
+        },
+        "grok-4.7": {
+            "input_cost_per_token": 2e-6,
+            "output_cost_per_token": 6e-6,
+            "cache_creation_input_token_cost": 2.5e-6,
+            "cache_read_input_token_cost": 5e-7,
+            "long_context_threshold": 200000,
+            "max_input_tokens": 500000
+        }
+    }"#;
+    for book in books(seeded) {
+        let p46 = book.price("grok-4.6").expect("grok-4.6");
+        let p47 = book.price("grok-4.7").expect("grok-4.7");
+        assert_eq!(p46.input, 2e-6);
+        assert_eq!(p47.output, 6e-6);
+        assert_eq!(book.price("grok-4.7-fast"), Some(p47));
+    }
+}

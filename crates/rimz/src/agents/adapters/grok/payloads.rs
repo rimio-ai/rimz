@@ -1,4 +1,8 @@
 //! Tolerant Grok Build hook payloads.
+//!
+//! Grok 2.0.x emits both camelCase and snake_case keys in the same JSON
+//! envelope. Keep `rename_all = "camelCase"` with no serde aliases so serde
+//! ignores the snake_case duplicates instead of rejecting duplicate fields.
 
 use serde::Deserialize;
 
@@ -9,7 +13,7 @@ pub(super) struct HookPayload {
     pub session_id: Option<String>,
     pub cwd: Option<String>,
     pub workspace_root: Option<String>,
-    /// RFC3339 on the hook wire. Persisted update rows use numeric Unix seconds.
+    /// RFC 3339 dispatch timestamp on the hook wire.
     pub timestamp: Option<String>,
     pub transcript_path: Option<String>,
     pub prompt_id: Option<String>,

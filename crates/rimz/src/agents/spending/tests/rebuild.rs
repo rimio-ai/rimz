@@ -393,7 +393,7 @@ fn spend_parsers_distinguish_read_failures_from_empty_input() {
         ("codex", format!("rollout-{SESSION}.jsonl")),
         ("copilot", format!("{SESSION}/events.jsonl")),
         ("droid", format!("{SESSION}.settings.json")),
-        ("grok", format!("{SESSION}/updates.jsonl")),
+        ("grok", format!("{SESSION}/usage.json")),
         ("kimi", format!("{SESSION}/wire.jsonl")),
         ("omp", format!("session_{SESSION}.jsonl")),
         ("pi", format!("{SESSION}.jsonl")),

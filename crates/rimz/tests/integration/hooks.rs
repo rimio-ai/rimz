@@ -2493,28 +2493,40 @@ fn duplicate_session_end_is_idempotent_beyond_audit_end_stamps() {
 
 #[test]
 fn grok_load_uses_the_sessions_fork_lineage() {
-    for (kind, parent, source, expected) in [
-        ("fork", Some("parent"), "load", Some("forked")),
-        ("worktree", Some("parent"), "load", Some("forked")),
-        ("headless", Some("parent"), "load", Some("forked")),
-        ("fork", None, "load", None),
-        ("fork", Some(""), "load", None),
-        ("interactive", Some("parent"), "load", None),
-        ("interactive", None, "new", Some("fresh")),
+    for (fork_parent, include_transcript, source, expected) in [
+        (Some("parent\n"), true, "load", Some("forked")),
+        (Some("parent\n"), false, "load", Some("forked")),
+        (None, true, "load", None),
+        (Some(""), true, "load", None),
+        (Some("   \n"), true, "load", None),
+        (Some("parent\n"), false, "new", Some("fresh")),
+        (None, false, "new", Some("fresh")),
     ] {
         let env = Env::new();
         env.record(&env.project_root);
-        let session = env.home_root.join(".grok/sessions/lineage");
+        let agent_host = env.home_root.join(".grok/agent-host");
+        let session = agent_host.join("sessions/lineage");
         std::fs::create_dir_all(&session).unwrap();
-        let transcript = session.join("updates.jsonl");
-        std::fs::write(&transcript, "").unwrap();
-        std::fs::write(
-            session.join("summary.json"),
-            json!({"info":{"id":"lineage"}, "session_kind":kind, "parent_session_id":parent})
-                .to_string(),
-        )
-        .unwrap();
-        let payload = json!({"hookEventName":"session_start", "sessionId":"lineage", "source":source, "transcriptPath":transcript});
+        if let Some(parent) = fork_parent {
+            std::fs::write(session.join("grok-fork"), parent).unwrap();
+        }
+        let mut payload = json!({
+            "hookEventName": "session_start",
+            "hook_event_name": "SessionStart",
+            "sessionId": "lineage",
+            "session_id": "lineage",
+            "source": source,
+            "workspaceRoot": env.project_root,
+            "cwd": env.project_root,
+        });
+        if include_transcript {
+            let transcript =
+                agent_host.join("projects/work/agent-transcripts/lineage/lineage.jsonl");
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, "").unwrap();
+            payload["transcriptPath"] = json!(transcript);
+            payload["transcript_path"] = json!(transcript);
+        }
         let output = env
             .spawn_payload(env.hook_command("grok"), &payload.to_string())
             .wait_with_output()
@@ -2525,9 +2537,42 @@ fn grok_load_uses_the_sessions_fork_lineage() {
         assert_eq!(
             snapshot["agents"][0]["origin"].as_str(),
             expected,
-            "{kind}/{parent:?}/{source}"
+            "{fork_parent:?}/{include_transcript}/{source}"
         );
     }
+}
+
+#[test]
+fn grok_version_floor_refuses_legacy_1_x_install_and_accepts_unified_2_0() {
+    let env = Env::new();
+    let bin = crate::common::provider_bin(&env);
+    crate::common::write_path_shim(&bin, "grok", "echo 'grok 1.0.52'");
+    let refused = crate::common::hermetic_providers(&env, &mut env.rimz())
+        .args(["hooks", "install", "grok"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("1.0.52"), "{stderr}");
+    assert!(stderr.contains("2.0.0"), "{stderr}");
+    assert!(stderr.contains("grok update"), "{stderr}");
+    assert!(!env.agent_config_path("grok").exists());
+
+    crate::common::write_path_shim(
+        &bin,
+        "grok",
+        "echo 'grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]'",
+    );
+    let installed = crate::common::hermetic_providers(&env, &mut env.rimz())
+        .args(["hooks", "install", "grok"])
+        .output()
+        .unwrap();
+    assert!(
+        installed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    assert!(env.agent_hooks_installed("grok"));
 }
 
 #[test]

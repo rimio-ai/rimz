@@ -1,20 +1,22 @@
-//! Grok Build hooks, durable sessions, account identity, and completed-turn spend.
+//! Grok Build 2.0.x unified hooks, `agent-host` sessions, account identity,
+//! and completed-turn spend.
 
 mod account;
 mod install;
 mod paths;
 mod payloads;
+mod session;
 mod spend;
 mod transcript;
 
-use crate::agents::capabilities::*;
-use crate::agents::payload::decode_or_default;
 use std::collections::BTreeMap;
-
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde_json::Value;
+
+use crate::agents::capabilities::*;
+use crate::agents::payload::decode_or_default;
 
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
@@ -26,9 +28,9 @@ use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
 use super::{
     AgentLifecycleObservation, AgentTokenUsage, AgentTurnError, FieldPatch, HookOutput,
-    HookRouting, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalTokenPatch,
-    RefreshTrigger, Result, SanitizedPrompt, SessionOrigin, TranscriptMessage, TurnErrorClass,
-    non_empty_trimmed,
+    HookRouting, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx,
+    LocalSessionObservation, LocalTokenPatch, RefreshTrigger, Result, SanitizedPrompt,
+    SessionOrigin, TranscriptMessage, TurnErrorClass, non_empty_trimmed,
 };
 use crate::ids::AgentSessionId;
 
@@ -51,13 +53,39 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
         input_key: None,
         mutating: &[
             "search_replace",
+            "write",
+            "edit_notebook",
             "hashline_edit",
             "apply_patch",
-            "write",
+            "Write",
+            "StrReplace",
+            "MultiStrReplace",
+            "EditNotebook",
+            "ApplyPatch",
+            "MultiEdit",
+            "Delete",
             "run_terminal_command",
             "run_terminal_cmd",
+            "Shell",
+            "Execute",
+            "WriteShellStdin",
+            "AwaitShell",
+            "CopyToBox",
         ],
-        editing: &["search_replace", "hashline_edit", "apply_patch", "write"],
+        editing: &[
+            "search_replace",
+            "write",
+            "edit_notebook",
+            "hashline_edit",
+            "apply_patch",
+            "Write",
+            "StrReplace",
+            "MultiStrReplace",
+            "EditNotebook",
+            "ApplyPatch",
+            "MultiEdit",
+            "Delete",
+        ],
         blocking: &[],
     },
     capabilities: Capabilities {
@@ -70,7 +98,7 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
         lifecycle_reports_fill: false,
         registers_lazily: false,
         reports_start_on_resume: true,
-        local_session_discovery: LocalSessionDiscovery::Unsupported,
+        local_session_discovery: LocalSessionDiscovery::FullScan,
         daemon_hooked_sessions: false,
         direct_account_usage: false,
         same_pane_session: SamePaneSessionPolicy::KeepPrimary,
@@ -167,15 +195,15 @@ const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
     idle_notification: ConcernCoverage::Wired {
         via: "Notification:idle_prompt",
     },
-    context_usage: ConcernCoverage::Wired {
-        via: "updates.jsonl + signals.json",
+    context_usage: ConcernCoverage::Unsupported {
+        reason: "agent-host session files carry no live context fill",
     },
     realtime_cost: ConcernCoverage::Partial {
         via: "completed-turn native ticks or local model pricing",
         gap: "no trustworthy mid-turn cost",
     },
     rich_context: ConcernCoverage::Partial {
-        via: "summary.json + signals.json + updates.jsonl",
+        via: "agent-host meta.json + usage.json + session sidecars + session.sqlite",
         gap: "no provider realtime push outside local session files",
     },
     hook_install: ConcernCoverage::Wired {
@@ -184,8 +212,9 @@ const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
     account_spend: ConcernCoverage::Wired {
         via: "auth.json identity + completed-turn dollars",
     },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not integrated for this adapter",
+    tool_stats: ConcernCoverage::Partial {
+        via: "PostToolUse + PostToolUseFailure toolName",
+        gap: "usage.json carries no historical per-tool breakdown",
     },
     remote_control: ConcernCoverage::Unsupported {
         reason: "ACP and remote control are outside the stock TUI adapter",
@@ -197,8 +226,8 @@ const GROK_USER_COVERAGE: UserCoverage = UserCoverage {
         note: "the card tracks the session from start through every turn to close",
     },
     live: CapabilityLevel::Partial {
-        shows: "context fill and token counts throughout the turn",
-        limit: "the dollar figure lands at each completed turn rather than mid-turn",
+        shows: "model, effort, session tokens, and completed-turn dollars",
+        limit: "no live context fill gauge and dollars land after each turn",
     },
     history: CapabilityLevel::Full {
         note: "past sessions read end to end, with per-turn tokens and dollars in rimz stats",
@@ -256,63 +285,49 @@ const RIMZ_HOOK_COMMAND: &str = "rimz hooks feed --source grok";
 const RIMZ_HOOK_MARKER: &str = "rimz hooks feed --source grok";
 
 const GROK_HOOKS: &[HookEventSpec] = &[
-    HookEventSpec::lifecycle( "SessionStart", r#"{"sessionId":"s1"}"#).progress(),
-    HookEventSpec::lifecycle(
-        "UserPromptSubmit",
-        r#"{"sessionId":"s1","prompt":"hello"}"#
-    )
-    .progress(),
+    HookEventSpec::lifecycle("SessionStart", r#"{"sessionId":"s1"}"#).progress(),
+    HookEventSpec::lifecycle("UserPromptSubmit", r#"{"sessionId":"s1","prompt":"hello"}"#)
+        .progress(),
     HookEventSpec::lifecycle(
         "PostToolUse",
-        r#"{"sessionId":"s1","toolName":"apply_patch"}"#
+        r#"{"sessionId":"s1","toolName":"search_replace"}"#,
     )
     .progress(),
     HookEventSpec::lifecycle(
         "PostToolUseFailure",
-        r#"{"sessionId":"s1","toolName":"apply_patch","error":"failed"}"#
+        r#"{"sessionId":"s1","toolName":"search_replace","error":"failed"}"#,
     )
     .progress(),
     HookEventSpec::blocking(
         "Notification",
         r#"{"sessionId":"s1","notificationType":"permission_prompt","message":"Tool permission requested"}"#,
-        AskKind::Permission
+        AskKind::Permission,
     )
     .with_lifecycle_fallback(),
     HookEventSpec::lifecycle(
         "StopFailure",
-        r#"{"sessionId":"s1","error":"server_error","errorDetails":"HTTP 500"}"#
+        r#"{"sessionId":"s1","error":"server_error","errorDetails":"HTTP 500"}"#,
     )
     .progress(),
     HookEventSpec::lifecycle(
         "StopCancelled",
-        r#"{"sessionId":"s1","reason":"user_interrupt","cancelledBy":"user"}"#
+        r#"{"sessionId":"s1","reason":"user_interrupt","cancelledBy":"user"}"#,
     )
     .progress(),
-    HookEventSpec::lifecycle(
-        "Stop",
-        r#"{"sessionId":"s1","reason":"end_turn"}"#
-    )
-    .progress(),
+    HookEventSpec::lifecycle("Stop", r#"{"sessionId":"s1","reason":"end_turn"}"#).progress(),
     HookEventSpec::lifecycle(
         "SubagentStart",
-        r#"{"sessionId":"s1","subagentId":"child"}"#
+        r#"{"sessionId":"s1","subagentId":"child"}"#,
     )
     .progress(),
     HookEventSpec::lifecycle(
         "SubagentStop",
-        r#"{"sessionId":"child","subagentId":"child","subagentType":"explore"}"#
+        r#"{"sessionId":"child","subagentId":"child","subagentType":"explore"}"#,
     )
     .progress(),
-    HookEventSpec::lifecycle(
-        "PreCompact",
-        r#"{"sessionId":"s1","source":"auto"}"#
-    ),
-    HookEventSpec::lifecycle(
-        "PostCompact",
-        r#"{"sessionId":"s1","source":"auto"}"#
-    )
-    .progress(),
-    HookEventSpec::lifecycle( "SessionEnd", r#"{"sessionId":"s1"}"#).session_ended(),
+    HookEventSpec::lifecycle("PreCompact", r#"{"sessionId":"s1","source":"auto"}"#),
+    HookEventSpec::lifecycle("PostCompact", r#"{"sessionId":"s1","source":"auto"}"#).progress(),
+    HookEventSpec::lifecycle("SessionEnd", r#"{"sessionId":"s1"}"#).session_ended(),
 ];
 
 const KNOWN_EVENTS: &[&str] = &[
@@ -347,10 +362,9 @@ impl crate::agents::capabilities::CoreCapability for GrokAdapter {
             classification: tests::classification_corpus(),
             spend: Some(super::SpendFixture {
                 session_id: "s1",
-                file_name: "updates.jsonl",
+                file_name: "agent-host/sessions/s1/usage.json",
                 body: super::SpendFixtureBody::Jsonl(
-                    r#"{"timestamp":1700000000,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"},"_meta":{"promptIndex":0}}}}
-{"timestamp":1700000001,"method":"_x.ai/session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"turn_completed","prompt_id":"p1","stop_reason":"end_turn","usage":{"inputTokens":100,"cachedReadTokens":20,"outputTokens":10,"costUsdTicks":1000000000}}}}"#,
+                    r#"{"sessionId":"s1","updatedAt":"2026-12-01T15:11:27Z","turns":[{"turnNumber":1,"endedAt":"2026-12-01T15:11:27Z","turnId":"t1","inputTokens":13789,"outputTokens":27,"cachedReadTokens":2560,"cacheCreationTokens":0,"reasoningTokens":26,"totalTokens":13816,"modelCalls":1,"turnCount":1,"primaryModelId":"grok-4.7","modelUsage":{"grok-4.7":{"inputTokens":13789,"outputTokens":27,"cachedReadTokens":2560,"cacheCreationTokens":0,"reasoningTokens":26,"totalTokens":13816,"modelCalls":1}}}]}"#,
                 ),
             }),
             context_model: vec![super::ContextModelFixture {
@@ -359,17 +373,23 @@ impl crate::agents::capabilities::CoreCapability for GrokAdapter {
                     agent_id: "s1",
                     files: vec![
                         (
-                            "sessions/%2Fwork/s1/updates.jsonl",
-                            r#"{"timestamp":1700000000,"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hello"},"_meta":{"promptIndex":0}}}}"#,
+                            "agent-host/projects/work/agent-transcripts/s1/s1.jsonl",
+                            r#"{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>2026-12-01T15:10:00Z</timestamp>\n<user_query>\nhello\n</user_query>"}]}}"#,
                         ),
                         (
-                            "sessions/%2Fwork/s1/summary.json",
-                            r#"{"info":{"id":"s1"},"current_model_id":"grok-4","reasoning_effort":"high"}"#,
+                            "agent-host/sessions/s1/meta.json",
+                            r#"{"schemaVersion":1,"sessionId":"s1","title":"Check tests","workspacePaths":["/work"]}"#,
+                        ),
+                        ("agent-host/sessions/s1/grok-session-model", "grok-4.6\n"),
+                        (
+                            "agent-host/sessions/s1/grok-session-effort",
+                            "grok-4.6\nhigh\n",
                         ),
                     ],
                     home_env: &["GROK_HOME"],
                 },
             }],
+            local_session: Some(session::fixture_observation()),
             ..super::AdapterConformance::default()
         }
     }
@@ -389,6 +409,14 @@ impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
             env.get("GROK_HOME").map(std::ffi::OsStr::new),
             env.get("HOME").map(std::ffi::OsStr::new),
         )
+    }
+
+    fn min_version(&self) -> Option<super::version::CliVersion> {
+        Some(super::version::CliVersion::new(2, 0, 0))
+    }
+
+    fn version_upgrade_fix(&self) -> Option<&'static str> {
+        Some("run `grok update`")
     }
 
     fn append_system_text_channel(&self) -> Option<SystemTextChannel> {
@@ -486,56 +514,38 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
             })
             .flatten();
         observation.transcript_path = root_id.as_deref().and_then(|session_id| {
-            parsed
-                .transcript_path
-                .as_deref()
-                .and_then(|path| paths::validate_transcript(Path::new(path), session_id, login_env))
-                .or_else(|| {
-                    paths::transcript_for_session(session_id, self.transcript_files(login_env))
-                })
-                .map(|path| path.to_string_lossy().into_owned())
+            paths::resolve_transcript(
+                session_id,
+                parsed.transcript_path.as_deref().map(Path::new),
+                None,
+                login_env,
+            )
+            .map(|path| path.to_string_lossy().into_owned())
         });
         if canonical == "SessionStart" {
-            let summary = observation
-                .transcript_path
+            let session_dir = root_id
                 .as_deref()
-                .and_then(|path| transcript::read_summary(Path::new(path)))
-                .filter(|summary| {
-                    summary
-                        .info
-                        .id
-                        .as_deref()
-                        .is_none_or(|summary_id| Some(summary_id) == root_id.as_deref())
-                });
+                .and_then(|session_id| paths::session_dir(session_id, login_env));
+            let meta = session_dir
+                .as_deref()
+                .zip(root_id.as_deref())
+                .and_then(|(dir, session_id)| session::read_meta(dir, session_id));
+            let fork_parent = session_dir.as_deref().and_then(session::read_fork_parent);
             observation.origin = match parsed.source.as_deref() {
                 Some("new") => Some(SessionOrigin::Fresh),
-                Some("load")
-                    if summary.as_ref().is_some_and(|summary| {
-                        summary
-                            .parent_session_id
-                            .as_deref()
-                            .is_some_and(|parent| !parent.is_empty())
-                            && matches!(
-                                summary.session_kind.as_deref(),
-                                Some("fork" | "worktree" | "headless")
-                            )
-                    }) =>
-                {
-                    Some(SessionOrigin::Forked)
-                }
+                Some("load") if fork_parent.is_some() => Some(SessionOrigin::Forked),
                 _ => None,
             };
-            observation.worktree_path = observation
-                .worktree_path
-                .or_else(|| summary.as_ref().and_then(|value| value.info.cwd.clone()));
-            observation.launch.model = summary
-                .as_ref()
-                .and_then(|value| value.current_model_id.clone())
+            observation.worktree_path = observation.worktree_path.or_else(|| {
+                meta.as_ref()
+                    .and_then(session::SessionMeta::primary_workspace)
+            });
+            observation.launch.model = session_dir
+                .as_deref()
+                .and_then(session::read_model)
                 .or_else(|| parsed.model_id.clone());
-            observation.launch.effort = summary
-                .as_ref()
-                .and_then(|value| value.reasoning_effort.clone());
-            observation.description = summary.as_ref().and_then(transcript::Summary::title);
+            observation.launch.effort = session_dir.as_deref().and_then(session::read_effort);
+            observation.description = meta.as_ref().and_then(session::SessionMeta::title);
         }
         let root_turn_end = matches!(canonical.as_str(), "Stop" | "StopFailure" | "StopCancelled")
             && parsed.subagent_type.is_none();
@@ -570,6 +580,14 @@ impl crate::agents::capabilities::InstallationCapability for GrokAdapter {
 }
 
 impl crate::agents::capabilities::SessionCapability for GrokAdapter {
+    fn discover_local_sessions(
+        &self,
+        workspaces: &[&Path],
+        login_env: &BTreeMap<String, String>,
+    ) -> Vec<LocalSessionObservation> {
+        session::discover(workspaces, login_env)
+    }
+
     fn resumed_session_id_from_cmdline(&self, cmdline: &str) -> Option<AgentSessionId> {
         resumed_session_id(cmdline)
     }
@@ -583,6 +601,18 @@ impl crate::agents::capabilities::TranscriptCapability for GrokAdapter {
     fn stream_assistant_messages(&self, new_lines: &str) -> Vec<String> {
         transcript::parse_assistant_suffix(new_lines)
     }
+
+    fn session_turns(
+        &self,
+        path: &Path,
+        messages: &[TranscriptMessage],
+        entries: &[super::spending::CachedEntry],
+        session_id: &str,
+        session_open: bool,
+        prices: &super::PriceBook,
+    ) -> Vec<super::turns::TurnRecord> {
+        spend::session_turns(path, messages, entries, session_id, session_open, prices)
+    }
 }
 
 impl crate::agents::capabilities::ContextCapability for GrokAdapter {
@@ -591,14 +621,14 @@ impl crate::agents::capabilities::ContextCapability for GrokAdapter {
         _trigger: RefreshTrigger<'_>,
         ctx: &LocalContextRefreshCtx<'_>,
     ) -> Option<LocalContextRefresh> {
-        let path = paths::resolve_transcript(
+        let transcript = paths::resolve_transcript(
             ctx.agent_id,
             ctx.current_transcript_path.map(Path::new),
             ctx.prior_transcript_path.map(Path::new),
             ctx.login_env,
-            self.transcript_files(ctx.login_env),
-        )?;
-        refresh_resolved_context(&path, ctx)
+        );
+        let session_dir = paths::session_dir(ctx.agent_id, ctx.login_env);
+        refresh_resolved_context(transcript.as_deref(), session_dir.as_deref(), ctx)
     }
 }
 
@@ -614,8 +644,23 @@ impl crate::agents::capabilities::SpendingCapability for GrokAdapter {
         login_env: &BTreeMap<String, String>,
     ) -> Vec<crate::agents::spending::SpendingSource> {
         paths::sessions_root(login_env)
-            .map(|root| crate::agents::spending::SpendingSource::tree(root, "**/updates.jsonl"))
+            .map(|root| crate::agents::spending::SpendingSource::tree(root, "*/usage.json"))
             .unwrap_or_default()
+    }
+
+    fn transcript_files(&self, login_env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+        let mut files = paths::projects_root(login_env)
+            .map(|root| {
+                crate::agents::spending::SpendingSource::tree(root, "*/agent-transcripts/*/*.jsonl")
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|source| source.complete_files())
+            .filter(|path| paths::is_root_transcript_path(path))
+            .collect::<Vec<_>>();
+        files.sort();
+        files.dedup();
+        files
     }
 
     fn session_transcript(
@@ -624,13 +669,24 @@ impl crate::agents::capabilities::SpendingCapability for GrokAdapter {
         prior_path: Option<&Path>,
         login_env: &BTreeMap<String, String>,
     ) -> Option<PathBuf> {
-        paths::resolve_transcript(
-            session_id,
-            None,
-            prior_path,
-            login_env,
-            self.transcript_files(login_env),
-        )
+        paths::resolve_transcript(session_id, None, prior_path, login_env)
+    }
+
+    fn session_spend_transcripts(
+        &self,
+        session_id: &str,
+        prior_path: Option<&Path>,
+        login_env: &BTreeMap<String, String>,
+    ) -> Vec<PathBuf> {
+        if let Some(usage_path) = paths::session_dir(session_id, login_env)
+            .map(|dir| dir.join("usage.json"))
+            .filter(|path| path.is_file())
+        {
+            return vec![usage_path];
+        }
+        self.session_transcript(session_id, prior_path, login_env)
+            .into_iter()
+            .collect()
     }
 
     fn parse_spend(
@@ -644,62 +700,55 @@ impl crate::agents::capabilities::SpendingCapability for GrokAdapter {
 }
 
 fn refresh_resolved_context(
-    path: &Path,
+    transcript: Option<&Path>,
+    session_dir: Option<&Path>,
     ctx: &LocalContextRefreshCtx<'_>,
 ) -> Option<LocalContextRefresh> {
-    let stat = ctx.changed_transcript(transcript::combined_stat(path)?)?;
-    let folded = transcript::read(path).ok()?;
-    let summary = transcript::read_summary(path).filter(|summary| {
-        summary
-            .info
-            .id
-            .as_deref()
-            .is_none_or(|summary_id| summary_id == ctx.agent_id)
-    });
-    let signals = transcript::read_signals(path);
-    let context_window_size = signals
-        .map(|value| value.context_window_tokens)
-        .filter(|value| *value > 0);
-    let current_context_tokens = folded.latest_context_tokens().or_else(|| {
-        (!folded.saw_rewind).then(|| signals.map_or(0, |value| value.context_tokens_used))
-    });
-    let tokens = Some(AgentTokenUsage {
-        context_window_size,
-        used_percentage: current_context_tokens
-            .zip(context_window_size)
-            .map(|(used, window)| {
-                ((used as f64 / window as f64) * 100.0)
-                    .round()
-                    .clamp(0.0, 100.0) as u8
-            }),
-        remaining_percentage: None,
-        current_context_tokens,
-        current_usage: None,
-        session_usage: None,
-    });
-    let model_id = summary
+    let stat = ctx.changed_transcript(session::combined_stat(transcript, session_dir)?)?;
+    let meta = session_dir.and_then(|dir| session::read_meta(dir, ctx.agent_id));
+    let usage = session_dir.and_then(spend::read_usage);
+    let model_id = usage
         .as_ref()
-        .and_then(|value| value.current_model_id.clone())
+        .and_then(spend::latest_model_id)
+        .or_else(|| session_dir.and_then(session::read_model))
         .or_else(|| ctx.model_hint.map(ToOwned::to_owned));
+    let effort_patch = match session_dir.and_then(session::read_effort_state) {
+        Some(Some(effort)) => FieldPatch::Set(effort),
+        Some(None) => FieldPatch::Clear,
+        None => FieldPatch::Keep,
+    };
+    let context_window_size = session_dir.and_then(session::read_context_window);
+    let session_usage = usage
+        .as_ref()
+        .and_then(|usage| spend::session_usage(session_dir, usage, ctx.agent_id));
+    let tokens =
+        (context_window_size.is_some() || session_usage.is_some()).then_some(AgentTokenUsage {
+            context_window_size,
+            used_percentage: None,
+            remaining_percentage: None,
+            current_context_tokens: None,
+            current_usage: None,
+            session_usage,
+        });
     let prices = super::pricing::cached_book(ctx.shared_pricing_cache_path);
-    let cost = spend::cost_from_folded(path, &folded, ctx.agent_id, &prices);
+    let cost = session_dir
+        .zip(usage.as_ref())
+        .and_then(|(dir, usage)| spend::cost_from_usage(dir, usage, ctx.agent_id, &prices));
     Some(LocalContextRefresh {
         context: LocalContextPatch {
-            session_preview: summary
+            session_preview: meta
                 .as_ref()
-                .and_then(transcript::Summary::title)
+                .and_then(session::SessionMeta::title)
                 .map_or(FieldPatch::Keep, FieldPatch::Set),
             model_display_name: FieldPatch::Keep,
             model_id: model_id.map_or(FieldPatch::Keep, FieldPatch::Set),
-            effort: summary
-                .and_then(|value| value.reasoning_effort)
-                .map_or(FieldPatch::Keep, FieldPatch::Set),
+            effort: effort_patch,
             tokens: LocalTokenPatch::PreserveEstablished(tokens),
             cost: cost.map_or(FieldPatch::Keep, FieldPatch::Set),
             settle: FieldPatch::Keep,
             ..LocalContextPatch::authoritative_current()
         },
-        transcript_path: Some(path.to_string_lossy().into_owned()),
+        transcript_path: transcript.map(|path| path.to_string_lossy().into_owned()),
         transcript_stat: Some(stat),
         ..LocalContextRefresh::default()
     })
@@ -754,17 +803,19 @@ fn lifecycle_signal(
         "SessionStart" => LifecycleSignal::Registered,
         "UserPromptSubmit" => LifecycleSignal::TurnStarted { turn_id: turn_id() },
         "PostToolUse" => {
-            let tool = payload.tool_name.as_deref();
+            let tool = payload.tool_name.as_deref().and_then(non_empty_trimmed);
             LifecycleSignal::ToolUsed {
-                effect: tool.map_or(ToolEffect::Observed, |tool| spec.tools.effect(tool)),
-                name: None,
+                effect: tool
+                    .as_deref()
+                    .map_or(ToolEffect::Observed, |tool| spec.tools.effect(tool)),
+                name: tool,
                 native_key: payload.tool_use_id.clone(),
                 turn_id: None,
             }
         }
         "PostToolUseFailure" => LifecycleSignal::ToolUsed {
             effect: ToolEffect::Observed,
-            name: None,
+            name: payload.tool_name.as_deref().and_then(non_empty_trimmed),
             native_key: payload.tool_use_id.clone(),
             turn_id: None,
         },

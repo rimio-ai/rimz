@@ -152,12 +152,12 @@ fn namespace_tracks_sorted_canonical_source_declarations() {
             .unwrap()
             .fingerprint();
     let grok_a =
-        super::super::SpendingSourceTree::new("/home/a/.grok/sessions", "**/updates.jsonl")
+        super::super::SpendingSourceTree::new("/home/a/.grok/agent-host/sessions", "*/usage.json")
             .map(|tree| super::super::SpendingSource::group(vec![tree]))
             .unwrap()
             .fingerprint();
     let grok_b =
-        super::super::SpendingSourceTree::new("/home/b/.grok/sessions", "**/updates.jsonl")
+        super::super::SpendingSourceTree::new("/home/b/.grok/agent-host/sessions", "*/usage.json")
             .map(|tree| super::super::SpendingSource::group(vec![tree]))
             .unwrap()
             .fingerprint();
