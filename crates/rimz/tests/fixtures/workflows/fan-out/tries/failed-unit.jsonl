@@ -1,0 +1,3 @@
+{"failure":{"cause":"died","reason":"worker died"}}
+{"result":{"report":"b ok","handle":"b-slot-b"}}
+{"result":{"report":"c ok","handle":"c-slot-a"}}

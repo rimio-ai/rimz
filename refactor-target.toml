@@ -6642,7 +6642,9 @@ allowed-dependencies = [
 # `schema_refusal`, the one schema check, which `rimz agents --schema` shares (+1).
 # `timeout`, the one launch `timeout` grammar, which each CLI `--timeout` of a launch option
 # parses with (+1).
-surface-budget = 46
+# `Cause::catchable`, the one list of catchable causes that `answers` and the script prelude read
+# (+1).
+surface-budget = 47
 
 [[module]]
 path = "crates/rimz/src/mcp"

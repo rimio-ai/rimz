@@ -703,6 +703,17 @@ impl Cause {
             Self::Steps => "steps",
         }
     }
+
+    /// The causes a call can fail with and a workflow script can catch.
+    pub(in crate::harness) const fn catchable() -> &'static [Self] {
+        &[
+            Self::Exit,
+            Self::Died,
+            Self::Timeout,
+            Self::Capacity,
+            Self::Invalid,
+        ]
+    }
 }
 
 impl Block for Agent {

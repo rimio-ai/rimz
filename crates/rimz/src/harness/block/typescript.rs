@@ -5,10 +5,11 @@
 use serde_json::{Map, Value};
 
 use super::{
-    Agent, Block, BlockName, Failure, Now, Schedule, Shell, Sleep, Team, Watch, Workflow, schema,
+    Agent, Block, BlockName, Cause, Failure, Now, Schedule, Shell, Sleep, Team, Watch, Workflow,
+    schema,
 };
 
-const GLOBALS: &str = "\
+const GLOBALS_HEAD: &str = "\
 // The globals of a RimZ workflow script, printed by `rimz workflow types`.
 //
 // A workflow script is an ES module:
@@ -47,6 +48,71 @@ declare function pipeline<T>(
  * settle, then throws the first failure in list order.
  */
 declare function parallel(tasks: (() => unknown)[]): Promise<any[]>;
+";
+
+const GLOBALS_TAIL: &str = "\
+/**
+ * Returns a `.catch(...)` handler that calls `handler(failure)` for a block `Failure` whose
+ * `cause` is among `causes` (one catchable cause or a list of one or more), and rethrows anything
+ * else unchanged (failures of other causes and plain script errors included). Throws at the call
+ * for an unknown cause, an empty list, or a non-function `handler`. Throws if `handler` returns or
+ * resolves to the failure itself. It makes no call.
+ */
+declare function onCause<T>(
+  causes: CallCause | readonly CallCause[],
+  handler: (failure: Failure) => T,
+): (failure: unknown) => T;
+
+/**
+ * Returns a limiter `withSlot(fn)` over `slots`: a positive whole number of anonymous slots (`0`
+ * to `slots - 1`) or a list of one or more distinct slot names. Each `withSlot(fn)` waits for a
+ * free slot (taken in list order), calls `fn(slot)`, and hands the slot straight to the longest
+ * waiter when `fn` settles, a throw included. Throws at the call for any other `slots`. It makes
+ * no call.
+ */
+declare function pool(slots: number): <T>(fn: (slot: number) => T | Promise<T>) => Promise<T>;
+declare function pool<S extends string>(
+  slots: readonly S[],
+): <T>(fn: (slot: S) => T | Promise<T>) => Promise<T>;
+
+/**
+ * Runs each item's `lane(item, deps)` once every item named in its `after` list has settled,
+ * passing their results in `after` order, and gives the results in item order. Lanes with no
+ * dependencies start in item order. A lane that throws fails its dependents with the same value
+ * (the first failed dependency in `after` order) without running them. Like `parallel`, waits for
+ * every lane to settle, then throws the first failure in item order. `id` defaults to
+ * `item => item.id` and `after` to `item => item.after ?? []`. Throws before any lane runs for a
+ * non-text or duplicate id, a non-list `after`, an unknown dependency id, or a cycle.
+ */
+declare function dag<T>(
+  items: readonly T[],
+  lane: (item: T, deps: any[]) => unknown,
+  options?: { id?: (item: T) => string; after?: (item: T) => readonly string[] },
+): Promise<any[]>;
+
+/**
+ * Runs the executable file `path` inside the workflow's directory as a `shell` call
+ * (`\"$RIMZ_WORKFLOW_FILES\"/<path>` followed by each word, shell-quoted (a plain word stays bare)
+ * and joined by single spaces; RimZ names no runner, so the file must be executable and name its
+ * own runner on its first line) and parses the stdout the result carries (the last 64 KiB of
+ * stdout) as one JSON object whose `outcome` is text and among `options.outcomes`. Fails as a
+ * `shell` `Failure` of cause `invalid` at the call's step when stdout is not such an object; a
+ * failed command (`exit`, `timeout`, and the rest) passes through unchanged. `outcomes` does not
+ * enter the `shell` call or its digest. Throws before any call is numbered for a one-file
+ * workflow, a path that leaves the workflow directory, non-text or non-finite words, missing or
+ * malformed `outcomes`, or a `command` in `options`.
+ */
+declare function check<O extends string = string>(
+  path: string,
+  words: readonly (string | number)[],
+  options: {
+    outcomes: readonly O[];
+    input?: Record<string, unknown>;
+    timeout?: string;
+    label?: string;
+    cwd?: string;
+  },
+): Promise<{ outcome: O; [key: string]: any }>;
 
 /**
  * The milliseconds of a duration in the grammar `timeout` takes (`90s`, `30m`, `2h`, `3d`);
@@ -112,10 +178,15 @@ interface CasesResult {
 ";
 
 /// The declarations of every global a workflow script reaches: `args`, `file`, `brief`,
-/// `pipeline`, `parallel`, `ms`, `reads`, `phase`, `log`, `describe`, `cases`, the eight blocks
-/// (with `shell.json`) and their objects and results, and the failure a call throws.
+/// `pipeline`, `parallel`, `onCause`, `pool`, `dag`, `check`, `ms`, `reads`, `phase`, `log`,
+/// `describe`, `cases`, the eight blocks and their objects and results, and the failure a call
+/// throws.
 pub fn typescript() -> String {
-    let mut out = String::from(GLOBALS);
+    let mut out = String::from(GLOBALS_HEAD);
+    out.push('\n');
+    declare_call_cause(&mut out);
+    out.push('\n');
+    out.push_str(GLOBALS_TAIL);
     declare_block::<Agent>(&mut out);
     declare_block::<Team>(&mut out);
     declare_block::<Shell>(&mut out);
@@ -129,6 +200,15 @@ pub fn typescript() -> String {
     doc(&mut out, &failure, "");
     interface(&mut out, "Failure", &failure, " extends Error");
     out
+}
+
+fn declare_call_cause(out: &mut String) {
+    let causes: Vec<String> = Cause::catchable()
+        .iter()
+        .map(|cause| format!("\"{}\"", cause.as_str()))
+        .collect();
+    out.push_str("/** A cause a call can fail with and `onCause` can catch. */\n");
+    out.push_str(&format!("type CallCause = {};\n", causes.join(" | ")));
 }
 
 /// A block's function, its object without the fields a script may not pass, and its result.
@@ -171,19 +251,6 @@ fn declare_block<B: Block>(out: &mut String) {
     out.push_str(&format!(
         "declare function {name}(block: {object}): Promise<{result}>;\n"
     ));
-    if B::NAME == BlockName::Shell {
-        out.push_str(
-            "declare namespace shell {\n\
-             \x20 /**\n\
-             \x20  * Runs the same `shell` call (same object, digest, and answer line) and parses the whole of\n\
-             \x20  * the stdout the result carries as one JSON value. A command result keeps the last 64 KiB\n\
-             \x20  * of stdout; stdout that is not one JSON value fails with a `shell` `Failure` of cause\n\
-             \x20  * `invalid` carrying the parser message and log path.\n\
-             \x20  */\n\
-             \x20 function json(block: Shell): Promise<any>;\n\
-             }\n",
-        );
-    }
     out.push('\n');
     interface(out, &object, &object_schema, "");
     if result != "any" {

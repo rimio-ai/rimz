@@ -22,11 +22,14 @@ export const meta = {
   description: "Carries a finished team's PR to merge, then rules on what the team left",
 }
 
-// Every script under checks/ prints one JSON answer, and a nonzero exit throws.
-const check = async (script, timeout, input) => JSON.parse(
-  (await shell({ command: 'uv run --script "$RIMZ_WORKFLOW_FILES"/checks/' + script, timeout, input })).stdout)
-// The same, where the run goes on however the script ended.
-const attempt = (script, timeout, input) => check(script, timeout, input).catch(failure => failure)
+// Run a check where a failed check becomes a failed outcome so the run goes on.
+const attempt = (path, words, options) =>
+  check(path, words, options).catch(
+    onCause(['exit', 'died', 'timeout', 'invalid'], failure => ({
+      outcome: 'failed',
+      failure: describe(failure),
+    })),
+  )
 
 // What an agent is told of a failure: a block's failure carries its own fields (a command's
 // log path stands for its output), and any other error its message.
@@ -56,16 +59,19 @@ const FORGE = [
 
 async function land() {
   // Close the team. Whatever it answers, the send sees a team still busy and asks for a sweep.
-  await attempt('team.py close', '5m')
+  await attempt('checks/team.py', ['close'], { outcomes: ['closed', 'busy'], timeout: '5m' })
 
-  const sent = await attempt('send.py', '20m')
+  const sent = await attempt('checks/send.py', [], { outcomes: ['sent', 'sweep'], timeout: '20m' })
   if (sent.outcome !== 'sent') {
     // The sweeper's leftovers, the AGENTS.md cleanup when the branch touched one, then the
     // send. A check that cannot tell costs a cleanup.
     await turn('sweeper', 'sweep', '3h')
-    const touched = await attempt('agentsmd.py', '5m')
+    const touched = await attempt('checks/agentsmd.py', [], {
+      outcomes: ['none', 'touched'],
+      timeout: '5m',
+    })
     if (touched.outcome !== 'none') await turn('prompter', 'agentsmd', '2h')
-    await attempt('send.py resend', '10m')
+    await attempt('checks/send.py', ['resend'], { outcomes: ['sent', 'sweep'], timeout: '10m' })
   }
 
   // Six repairs: a rebase, a CI fix, or a PR made ready, then the send. Whatever the resend
@@ -77,7 +83,7 @@ async function land() {
     if (pr.outcome === 'closed') return { pr: 'closed' }
     if (n > 6) throw new Error('the PR is still out after six repairs')
     await turn('fixer', 'fix', '3h', { watch: pr })
-    await attempt('send.py resend', '10m')
+    await attempt('checks/send.py', ['resend'], { outcomes: ['sent', 'sweep'], timeout: '10m' })
   }
 
   await shell({ command: 'cargo clean', timeout: '10m' }).catch(failure => failure)
@@ -85,7 +91,10 @@ async function land() {
   // Triage runs only when the team notes hold something to rule on. One small read of the
   // text outside any notes entry settles an unsure sift, and a read that fails costs a triage
   // rather than a lost note. A sift that exits without answering ends this round.
-  let notes = await check('notes.py sift', '5m')
+  let notes = await check('checks/notes.py', ['sift'], {
+    outcomes: ['none', 'needed', 'unsure'],
+    timeout: '5m',
+  })
   if (notes.outcome === 'unsure') {
     notes = await agent({
       profile: 'haiku', stay: false, timeout: '10m', prompt: brief('checks/notes-read.md'),
@@ -100,7 +109,7 @@ async function land() {
   // what was settled and what was left in the triage report.
   await agent({ profile: 'triager', timeout: '7d', prompt: brief('prompts/triage.md') })
     .catch(failure => failure)
-  await check('notes.py after', '10m')
+  await check('checks/notes.py', ['after'], { outcomes: ['done'], timeout: '10m' })
   return { pr: 'merged' }
 }
 

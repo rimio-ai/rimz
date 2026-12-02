@@ -289,3 +289,44 @@ fn shell_under_workflow_cwd_runs_in_the_base_and_joins_its_own_cwd() {
         outside_leaf.canonicalize().unwrap()
     );
 }
+
+#[test]
+fn a_sealed_executable_check_runs_from_the_sealed_copy() {
+    let h = Harness::new();
+    let dir = h.workflow(
+        "sealed-check",
+        "return await check('checks/probe.sh', ['hello world', 42], { outcomes: ['ok'] })",
+    );
+    let checks = dir.join("checks");
+    std::fs::create_dir_all(&checks).unwrap();
+    let probe = checks.join("probe.sh");
+    std::fs::write(
+        &probe,
+        "#!/bin/sh\nprintf '{\"outcome\":\"ok\",\"arg1\":\"%s\",\"arg2\":\"%s\",\"self\":\"%s\"}\\n' \"$1\" \"$2\" \"$0\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    h.start(Origin::Path(dir.clone()));
+    // Remove the source directory before running the host to prove execution uses the sealed copy.
+    std::fs::remove_dir_all(&dir).unwrap();
+    h.run_hosts();
+    let sealed_probe = h
+        .state
+        .workflow_run(&h.id)
+        .files(1)
+        .join("root/workflow/checks/probe.sh");
+    assert_eq!(
+        h.done(),
+        json!({
+            "outcome": "ok",
+            "arg1": "hello world",
+            "arg2": "42",
+            "self": sealed_probe.display().to_string(),
+        })
+    );
+}

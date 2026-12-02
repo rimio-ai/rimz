@@ -10,7 +10,7 @@
 // file.
 //
 // Every call here is a tool the starting agent already holds, with the same fields: agent and
-// shell. Around them are pipeline, brief, and args.
+// shell. Around them are pipeline, onCause, brief, and args.
 export const meta = {
   name: 'review-change',
   description: 'Three reviews of a finished change, merged, then fixed until the gate passes',
@@ -51,14 +51,11 @@ export default async function () {
   for (let n = 1; n <= 3; n++) {
     await agent({ profile: 'opus', stay: false, timeout: '1h',
                   prompt: brief('prompts/fix.md', { blocking: result.blocking, red }) })
-    try {
-      await shell({ command: 'cargo xtask check', timeout: '30m' })
-      return result
-    } catch (failure) {
-      // A red gate is an answer. Anything else, a timeout say, ends the run.
-      if (failure.cause !== 'exit') throw failure
-      red = { code: failure.code, log: failure.output }
-    }
+    // A red gate is an answer. Anything else, a timeout say, ends the run.
+    red = await shell({ command: 'cargo xtask check', timeout: '30m' })
+      .then(() => null)
+      .catch(onCause('exit', failure => ({ code: failure.code, log: failure.output })))
+    if (!red) return result
   }
   throw new Error('the gate is still red after three fixes')
 }
