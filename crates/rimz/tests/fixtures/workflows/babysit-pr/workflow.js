@@ -32,8 +32,8 @@ async function merged() {
 }
 
 // none, needed (every entry has a shape the triage agent handles), or unsure.
-const notes = async () => JSON.parse((await shell({
-  command: 'uv run --script "$RIMZ_WORKFLOW_FILES"/checks/notes.py', timeout: '5m' })).stdout)
+const notes = () =>
+  check('checks/notes.py', [], { outcomes: ['none', 'needed', 'unsure'], timeout: '5m' })
 
 export default async function () {
   await merged()

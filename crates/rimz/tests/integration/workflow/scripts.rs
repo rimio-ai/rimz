@@ -1,4 +1,4 @@
-//! `rimz workflow try`: the five example workflows walked over answers written by hand, and the
+//! `rimz workflow try`: the example workflows walked over answers written by hand, and the
 //! refusals and caps of the script engine in the real binary.
 
 use super::*;
@@ -59,16 +59,16 @@ fn land_repairs_a_red_gate_and_lands() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
-            "2 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
+            "2 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
             "3 now",
             "4 watch FORGE (timeout 259200s)",
             "5 agent fixer",
-            "6 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py resend",
+            "6 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py resend",
             "7 now",
             "8 watch FORGE (timeout 259200s)",
             "9 shell cargo clean",
-            "10 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
+            "10 shell \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
         ]
     );
     assert_eq!(end, r#"returns {"pr":"merged"}"#);
@@ -82,8 +82,8 @@ fn land_holds_a_green_pr_then_reads_the_forge_again_before_the_fixer_goes() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
-            "2 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
+            "2 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
             "3 now",
             "4 watch FORGE (timeout 259200s)",
             "5 now",
@@ -91,11 +91,11 @@ fn land_holds_a_green_pr_then_reads_the_forge_again_before_the_fixer_goes() {
             "7 now",
             "8 watch FORGE (timeout 257340s)",
             "9 agent fixer",
-            "10 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py resend",
+            "10 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py resend",
             "11 now",
             "12 watch FORGE (timeout 259200s)",
             "13 shell cargo clean",
-            "14 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
+            "14 shell \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
         ]
     );
     assert_eq!(end, r#"returns {"pr":"merged"}"#);
@@ -109,8 +109,8 @@ fn land_sends_no_fixer_to_a_pr_merged_mid_hold() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
-            "2 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
+            "2 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
             "3 now",
             "4 watch FORGE (timeout 259200s)",
             "5 now",
@@ -118,7 +118,7 @@ fn land_sends_no_fixer_to_a_pr_merged_mid_hold() {
             "7 now",
             "8 watch FORGE (timeout 258480s)",
             "9 shell cargo clean",
-            "10 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
+            "10 shell \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
         ]
     );
     assert_eq!(end, r#"returns {"pr":"merged"}"#);
@@ -131,8 +131,8 @@ fn land_repairs_a_pr_whose_hold_broke_on_a_red_ci() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
-            "2 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/team.py close",
+            "2 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py",
             "3 now",
             "4 watch FORGE (timeout 259200s)",
             "5 now",
@@ -140,11 +140,11 @@ fn land_repairs_a_pr_whose_hold_broke_on_a_red_ci() {
             "7 now",
             "8 watch FORGE (timeout 258660s)",
             "9 agent fixer",
-            "10 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/send.py resend",
+            "10 shell \"$RIMZ_WORKFLOW_FILES\"/checks/send.py resend",
             "11 now",
             "12 watch FORGE (timeout 259200s)",
             "13 shell cargo clean",
-            "14 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
+            "14 shell \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py sift",
         ]
     );
     assert_eq!(end, r#"returns {"pr":"merged"}"#);
@@ -163,14 +163,14 @@ fn ralph_replans_out_of_an_item() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
-            "2 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py start",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
+            "2 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py start",
             "3 agent opus",
-            "4 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py gate",
+            "4 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py gate",
             "5 agent judge",
-            "6 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
+            "6 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
             "7 agent fable",
-            "8 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
+            "8 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
             "9 agent judge",
             "10 agent opus",
         ]
@@ -191,21 +191,21 @@ fn ralph_sweeps_a_change_request_then_waits_for_the_merge() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
-            "2 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py start",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
+            "2 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py start",
             "3 agent opus",
-            "4 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py gate",
-            "5 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py changed",
+            "4 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py gate",
+            "5 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py changed",
             "6 agent judge",
-            "7 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py pr",
+            "7 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py pr",
             "8 now",
             "9 watch PR (timeout 604800s)",
-            "10 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py trouble",
+            "10 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py trouble",
             "11 agent opus",
             "12 now",
             "13 watch PR (timeout 604800s)",
-            "14 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py advance",
-            "15 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
+            "14 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py advance",
+            "15 shell \"$RIMZ_WORKFLOW_FILES\"/checks/ralph.py todo",
             "16 agent judge",
             "17 agent opus",
         ]
@@ -230,13 +230,13 @@ fn steward_halts_one_lane_and_the_other_goes_on() {
     assert_eq!(
         calls,
         [
-            "1 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py lanes",
+            "1 shell \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py lanes",
             "2 agent opus",
             "3 agent opus",
             "4 agent judge",
-            "5 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py gate",
-            "6 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py halt",
-            "7 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py due",
+            "5 shell \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py gate",
+            "6 shell \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py halt",
+            "7 shell \"$RIMZ_WORKFLOW_FILES\"/checks/steward.py due",
             "8 agent opus",
         ]
     );
@@ -331,10 +331,10 @@ fn babysit_pr_validates_then_sweeps_a_red_pr_and_triages_its_notes() {
             "3 agent sweeper",
             "4 now",
             "5 watch PR (timeout 172800s)",
-            "6 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py",
+            "6 shell \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py",
             "7 agent haiku",
             "8 agent yagni",
-            "9 shell uv run --script \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py",
+            "9 shell \"$RIMZ_WORKFLOW_FILES\"/checks/notes.py",
         ]
     );
     assert_eq!(end, r#"returns {"notes":"ruled","pr":"merged"}"#);
@@ -353,6 +353,38 @@ fn babysit_pr_rules_a_merged_pr_with_no_open_notes() {
     let (calls, end) = walk("babysit-pr", None, "merged");
     assert_eq!(calls.len(), 3, "{calls:?}");
     assert_eq!(end, r#"returns {"notes":"ruled","pr":"merged"}"#);
+}
+
+#[test]
+fn fan_out_runs_dependent_units_across_a_slot_pool() {
+    let (calls, end) = walk("fan-out", None, "clean");
+    assert_eq!(
+        calls,
+        [
+            "1 agent opus (a-slot-a)",
+            "2 agent opus (b-slot-b)",
+            "3 agent opus (c-slot-a)",
+            "4 agent opus (d-slot-a)",
+        ]
+    );
+    assert_eq!(
+        end,
+        r#"returns [{"deps":[],"id":"a","report":"a ok","slot":"slot-a"},{"deps":[],"id":"b","report":"b ok","slot":"slot-b"},{"deps":[],"id":"c","report":"c ok","slot":"slot-a"},{"deps":["a","c"],"id":"d","report":"d ok","slot":"slot-a"}]"#
+    );
+}
+
+#[test]
+fn fan_out_skips_dependents_of_a_failed_unit_and_finishes_the_rest() {
+    let (calls, end) = walk("fan-out", None, "failed-unit");
+    assert_eq!(
+        calls,
+        [
+            "1 agent opus (a-slot-a)",
+            "2 agent opus (b-slot-b)",
+            "3 agent opus (c-slot-a)",
+        ]
+    );
+    assert_eq!(end, "fails at call 1 (agent): died: worker died");
 }
 
 fn try_script(env: &Env, text: &str) -> std::process::Output {
@@ -510,7 +542,12 @@ fn types_prints_the_declarations_of_a_scripts_globals() {
     assert!(
         stdout.starts_with(
             "// The globals of a RimZ workflow script, printed by `rimz workflow types`.\n"
-        ) && stdout.contains("declare function shell(block: Shell): Promise<ShellResult>;\n"),
+        ) && stdout.contains("declare function shell(block: Shell): Promise<ShellResult>;\n")
+            && stdout.contains("declare function onCause<T>(")
+            && stdout.contains("declare function pool(slots: number):")
+            && stdout.contains("declare function dag<T>(")
+            && stdout.contains("declare function check<O extends string = string>(")
+            && !stdout.contains("declare namespace shell"),
         "{stdout}"
     );
 }

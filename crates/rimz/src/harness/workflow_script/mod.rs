@@ -8,9 +8,10 @@
 //! time zone, no randomness, no timers but the `sleep` block, no weak references, static relative
 //! imports confined to the workflow's directory, and no host access but the blocks, `file`,
 //! `brief`, and `args`.
-//! Its `ms`, `reads`, and `describe` are pure, so they make no call, `shell.json` parses a
-//! `shell` call's stdout as JSON, `phase` and `log` only mark the pass for display, and `cases`
-//! calls only `watch` and `now`. A `workflow` call runs the body of
+//! Its `ms`, `reads`, `describe`, `onCause`, `pool`, and `dag` are pure, so they make no call,
+//! `check` runs an executable workflow file as a `shell` call and validates its JSON stdout and
+//! `outcome`, `phase` and `log` only mark the pass for display, and `cases` calls only `watch` and
+//! `now`. A `workflow` call runs the body of
 //! the script it names in the same context, at once, its calls numbered in the run beside the
 //! caller's and its return or throw settling the call.
 
@@ -273,13 +274,11 @@ pub fn answers(text: &str) -> Result<Vec<Outcome>, String> {
             }
             let outcome = serde_json::from_value(value).map_err(at)?;
             if let Outcome::Failure(failure) = &outcome
-                && matches!(
-                    failure.cause,
-                    Cause::Replay | Cause::Stuck | Cause::Launches | Cause::Steps
-                )
+                && !Cause::catchable().contains(&failure.cause)
             {
+                let allowed = format_causes(Cause::catchable());
                 return Err(format!(
-                    "line {}: a call cannot fail with `{}`: a call fails with `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+                    "line {}: a call cannot fail with `{}`: a call fails with {allowed}",
                     index + 1,
                     failure.cause.as_str()
                 ));
@@ -287,6 +286,18 @@ pub fn answers(text: &str) -> Result<Vec<Outcome>, String> {
             Ok(outcome)
         })
         .collect()
+}
+
+fn format_causes(causes: &[Cause]) -> String {
+    let quoted: Vec<String> = causes
+        .iter()
+        .map(|cause| format!("`{}`", cause.as_str()))
+        .collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [head @ .., last] => format!("{}, or {last}", head.join(", ")),
+    }
 }
 
 fn pass_failure(cause: Cause, reason: String, step: Option<u64>) -> Failure {

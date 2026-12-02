@@ -63,8 +63,8 @@ const told = failure => ({
   ...failure, stdout: undefined, reason: failure.reason ?? failure.message })
 
 // A fact about the work, from ralph.py.
-const ralph = async (entry, input, timeout = '10m') => JSON.parse(
-  (await shell({ command: 'uv run --script "$RIMZ_WORKFLOW_FILES"/checks/ralph.py ' + entry, input, timeout })).stdout)
+const ralph = (entry, outcomes, input, timeout = '10m') =>
+  check('checks/ralph.py', [entry], { outcomes, input, timeout })
 
 // A judge: an agent that answers one of the words it is given. Its prompt sits under checks/.
 const judge = (name, words, data, timeout = '2h') => agent({
@@ -78,7 +78,10 @@ const CLAIM = { type: 'object', required: ['outcome'],
                               question: { type: 'string' } } }
 const worker = (name, timeout, data, profile = 'opus') =>
   agent({ profile, stay: false, timeout, schema: CLAIM, prompt: promptFor('prompts/' + name, data) })
-    .catch(failure => failure)
+    .catch(onCause(['died', 'timeout', 'capacity', 'invalid'], failure => ({
+      outcome: 'failed',
+      failure: describe(failure),
+    })))
 
 // Four attempts at one piece of work: a plan item, or a review's fixes. Each attempt reads why
 // the last one was sent back. A judge rules where the gate cannot: it answers a worker's
@@ -92,7 +95,12 @@ async function build(input) {
     // A question goes straight to the judge.
     const gate = attempt.outcome === 'blocked'
       ? { outcome: 'triage', question: attempt.question }
-      : await ralph('gate', { ...input, attempt, try: n, tries: 4 }, '1d')
+      : await ralph(
+          'gate',
+          ['landed', 'retry', 'triage'],
+          { ...input, attempt, try: n, tries: 4 },
+          '1d',
+        )
     if (gate.outcome === 'landed') return {}
     why = gate
     if (gate.outcome !== 'triage') continue
@@ -104,12 +112,12 @@ async function build(input) {
     if (ruling.outcome === 'skip') break
     why = ruling
     if (ruling.outcome === 'accept') {
-      const settled = await ralph('accept', input)
+      const settled = await ralph('accept', ['landed', 'retry'], input)
       if (settled.outcome === 'landed') return {}
       why = settled
     }
   }
-  await ralph('aside', input)
+  await ralph('aside', ['aside'], input)
   return { aside: true }
 }
 
@@ -130,7 +138,7 @@ async function review(m) {
 // look reads the forge. False when the goal opens no pull request.
 async function shipped(m) {
   for (let look = 1; look <= 4; look++) {
-    const pr = await ralph('pr', { milestone: m })
+    const pr = await ralph('pr', ['open', 'none', 'off'], { milestone: m })
     if (pr.outcome === 'open') return true
     if (pr.outcome === 'off') return false
     if (look < 4) await worker('ship', '2h', { milestone: m })
@@ -161,7 +169,11 @@ async function merged(m) {
     const pr = await cases(PR, { timeout: '7d' })
     if (pr.outcome === 'merged') return
     if (pr.outcome === 'closed') throw new Stop('the pull request was closed')
-    const trouble = await ralph('trouble', { milestone: m, watch: pr })
+    const trouble = await ralph(
+      'trouble',
+      ['sweep', 'answered', 'report'],
+      { milestone: m, watch: pr },
+    )
     if (trouble.outcome === 'report') {
       throw new Stop('the same trouble came back after two sweeps')
     }
@@ -173,20 +185,20 @@ async function merged(m) {
 
 // Answers { replan } when the plan must change before the work goes on.
 async function milestone(m) {
-  const start = await ralph('start', { milestone: m }, '1d')
+  const start = await ralph('start', ['pass', 'replan'], { milestone: m }, '1d')
   if (start.outcome === 'replan') return { replan: start }
   for (const item of m.items) {
     const built = await build({ milestone: m, item })
     if (built.replan) return built
   }
   // A milestone with nothing to review or ship is finished.
-  if ((await ralph('changed', { milestone: m })).outcome === 'none') return {}
+  if ((await ralph('changed', ['some', 'none'], { milestone: m })).outcome === 'none') return {}
   const reviewed = await review(m)
   if (reviewed.replan) return reviewed
   // A goal that opens no pull request skips the watch and the advance.
   if (!await shipped(m)) return {}
   await merged(m)
-  await ralph('advance', { milestone: m })
+  await ralph('advance', ['advanced'], { milestone: m })
   return {}
 }
 
@@ -205,7 +217,7 @@ async function plan(brief) {
 // at the plan in one pass.
 async function buildAll(brief) {
   planning: for (let look = 1; look <= 40; look++) {
-    const todo = await ralph('todo')
+    const todo = await ralph('todo', ['unplanned', 'ready', 'built'])
     if (brief || todo.outcome === 'unplanned') { brief = await plan(brief); continue }
     if (todo.outcome === 'built') return
     for (const m of todo.milestones) {

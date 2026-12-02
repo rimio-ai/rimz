@@ -59,7 +59,7 @@ impl Heap {
     }
 
     /// Whether `more` bytes fit under the cap; a refusal is recorded.
-    fn admit(&self, more: usize) -> bool {
+    pub(super) fn admit(&self, more: usize) -> bool {
         let fits = self
             .used
             .get()

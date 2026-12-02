@@ -16,8 +16,8 @@ use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::{Declarations, Exports, ModuleDef};
 use rquickjs::promise::PromiseState;
 use rquickjs::{
-    CatchResultExt as _, CaughtError, Context, Ctx, Exception, Function, Module, Object,
-    Persistent, Promise, Runtime, Value as JsValue,
+    Array, CatchResultExt as _, CaughtError, Context, Ctx, Exception, Function, IntoJs as _,
+    Module, Object, Persistent, Promise, Runtime, String as JsString, Value as JsValue,
 };
 use serde_json::Value;
 
@@ -42,8 +42,8 @@ const DEPTH: usize = 8;
 
 /// The per-body names bound in every module of a body via its engine-made bindings module.
 const PER_BODY: &[&str] = &[
-    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "sleep", "cases", "file",
-    "brief", "phase", "args",
+    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "sleep", "cases", "check",
+    "file", "brief", "phase", "args",
 ];
 
 /// Internal specifier for a body's engine-made bindings module.
@@ -84,12 +84,12 @@ struct State {
     halt: Option<Failure>,
     /// Rejected promises nothing handles yet, with their reasons, in the order they were rejected.
     unhandled: Vec<(Persistent<JsValue<'static>>, Persistent<JsValue<'static>>)>,
-    /// Prelude helpers: failure error maker, per-body `cases` and `brief` makers, `shell.json`
-    /// parser wrapper, promise link, default-export runners.
+    /// Prelude helpers: failure error maker, per-body `cases`, `brief`, and `check` makers,
+    /// promise link, default-export runners.
     fail: Option<Persistent<Function<'static>>>,
     cases_of: Option<Persistent<Function<'static>>>,
     brief_of: Option<Persistent<Function<'static>>>,
-    shell_json: Option<Persistent<Function<'static>>>,
+    check_of: Option<Persistent<Function<'static>>>,
     link: Option<Persistent<Function<'static>>>,
     invoke: Option<Persistent<Function<'static>>>,
     after_eval: Option<Persistent<Function<'static>>>,
@@ -569,7 +569,7 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
                 state.fail.take(),
                 state.cases_of.take(),
                 state.brief_of.take(),
-                state.shell_json.take(),
+                state.check_of.take(),
                 state.link.take(),
                 state.invoke.take(),
                 state.after_eval.take(),
@@ -880,14 +880,23 @@ impl Engine<'_> {
     }
 }
 
+/// Read a thrown script value as a block `Failure` (own enumerable JSON fields with a `block`
+/// that parse as `Failure`), or `None` when the engine would treat it as a plain throw.
+fn thrown_failure<'js>(ctx: &Ctx<'js>, value: JsValue<'js>) -> Option<Failure> {
+    let Ok(Value::Object(fields)) = json_of(ctx, value) else {
+        return None;
+    };
+    if !fields.contains_key("block") {
+        return None;
+    }
+    serde_json::from_value::<Failure>(Value::Object(fields)).ok()
+}
+
 fn thrown_end_for<'js>(ctx: &Ctx<'js>, state: &RefCell<State>, value: JsValue<'js>) -> End {
     let error = value
         .as_object()
         .and_then(|object| Exception::from_object(object.clone()));
-    if let Ok(Value::Object(fields)) = json_of(ctx, value.clone())
-        && fields.contains_key("block")
-        && let Ok(mut failure) = serde_json::from_value::<Failure>(Value::Object(fields))
-    {
+    if let Some(mut failure) = thrown_failure(ctx, value.clone()) {
         let calls = state.borrow().calls.len() as u64;
         if failure.step.is_some_and(|step| step == 0 || step > calls) {
             failure.step = None;
@@ -1423,8 +1432,8 @@ fn resolve_relative(importing_rel: &str, specifier: &str) -> Result<String, Reso
 }
 
 /// The true globals shared by every body in the context: `ms`, `reads`, `log`, and the prelude's
-/// `pipeline`, `parallel`, and `describe` (plus its determinism guards). Per-body names stay off
-/// `globalThis`.
+/// `pipeline`, `parallel`, `onCause`, `pool`, `dag`, and `describe` (plus its determinism guards).
+/// Per-body names stay off `globalThis`.
 fn install<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
@@ -1457,12 +1466,25 @@ fn install<'js>(
             },
         )?
     })?;
-    let made = ctx.eval_with_options::<Object, _>(PRELUDE, options(PRELUDE_NAME))?;
+    let init = ctx.eval_with_options::<Function, _>(PRELUDE, options(PRELUDE_NAME))?;
+    let catchable: Vec<&'static str> = Cause::catchable()
+        .iter()
+        .map(|cause| cause.as_str())
+        .collect();
+    let failure_cause =
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, value: JsValue<'js>| match thrown_failure(&ctx, value) {
+                Some(failure) => failure.cause.as_str().into_js(&ctx),
+                None => Ok(JsValue::new_undefined(ctx.clone())),
+            },
+        )?;
+    let made: Object = init.call((catchable, failure_cause))?;
     let mut state = state.borrow_mut();
     state.fail = Some(Persistent::save(ctx, made.get::<_, Function>("fail")?));
     state.cases_of = Some(Persistent::save(ctx, made.get::<_, Function>("casesOf")?));
     state.brief_of = Some(Persistent::save(ctx, made.get::<_, Function>("briefOf")?));
-    state.shell_json = Some(Persistent::save(ctx, made.get::<_, Function>("shellJson")?));
+    state.check_of = Some(Persistent::save(ctx, made.get::<_, Function>("checkOf")?));
     state.link = Some(Persistent::save(ctx, made.get::<_, Function>("link")?));
     state.invoke = Some(Persistent::save(ctx, made.get::<_, Function>("invoke")?));
     state.after_eval = Some(Persistent::save(ctx, made.get::<_, Function>("afterEval")?));
@@ -1470,7 +1492,7 @@ fn install<'js>(
 }
 
 /// The per-body bindings object exported by one body's engine-made bindings module: the eight
-/// blocks (with `shell.json`), `cases`, `file`, `brief`, `phase`, and `args`.
+/// blocks, `cases`, `check`, `file`, `brief`, `phase`, and `args`.
 fn body_bindings<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
@@ -1481,28 +1503,14 @@ fn body_bindings<'js>(
 ) -> rquickjs::Result<Object<'js>> {
     let bindings = Object::new(ctx.clone())?;
     for (name, function) in blocks(ctx, state, heap, parent)? {
-        if name == BlockName::Shell.as_str() {
-            let json = {
-                let (state, heap) = (Rc::clone(state), Rc::clone(heap));
-                Function::new(
-                    ctx.clone(),
-                    move |ctx: Ctx<'js>, object: Opt<JsValue<'js>>| {
-                        call_shell_json(&ctx, &state, &heap, object.0, parent)
-                    },
-                )?
-            };
-            function
-                .as_object()
-                .ok_or(rquickjs::Error::Unknown)?
-                .set("json", json)?;
-        }
         bindings.set(name, function)?;
     }
-    let (cases_of, brief_of) = {
+    let (cases_of, brief_of, check_of) = {
         let held = state.borrow();
         (
             held.cases_of.clone().ok_or(rquickjs::Error::Unknown)?,
             held.brief_of.clone().ok_or(rquickjs::Error::Unknown)?,
+            held.check_of.clone().ok_or(rquickjs::Error::Unknown)?,
         )
     };
     let cases = cases_of.restore(ctx)?.call::<_, Function>((
@@ -1510,6 +1518,19 @@ fn body_bindings<'js>(
         bindings.get::<_, JsValue>("now")?,
     ))?;
     bindings.set("cases", cases)?;
+    let has_dir = dir.is_some();
+    let run_check = {
+        let (state, heap) = (Rc::clone(state), Rc::clone(heap));
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, path: JsString<'js>, words: Array<'js>, options: Object<'js>| {
+                let command = check_command(&ctx, &heap, has_dir, path, words)?;
+                call_check(&ctx, &state, &heap, command, options, parent)
+            },
+        )?
+    };
+    let check = check_of.restore(ctx)?.call::<_, Function>((run_check,))?;
+    bindings.set("check", check)?;
     let read = file(ctx, dir)?;
     let brief = brief_of
         .restore(ctx)?
@@ -1614,28 +1635,78 @@ fn call<'js, B: Block>(
     Ok(call_numbered::<B>(ctx, state, heap, object, parent)?.0)
 }
 
-/// `shell.json(object)`: makes the `shell` call and parses its stdout as one JSON value when it
-/// resolves, failing with a `shell` `Failure` of cause `invalid` at the call's step number when
-/// stdout does not parse.
-fn call_shell_json<'js>(
+/// Make the numbered `shell` call behind `check(path, words, options)`. Returns `{ promise, step }`
+/// (omitting `step` when the call was not numbered) so the prelude's `checkOf` can attach the
+/// call's step number to an `invalid` stdout failure.
+fn call_check<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
     heap: &Rc<Heap>,
-    object: Option<JsValue<'js>>,
+    command: String,
+    options: Object<'js>,
     parent: Option<u64>,
-) -> rquickjs::Result<Promise<'js>> {
-    let (promise, number) = call_numbered::<Shell>(ctx, state, heap, object, parent)?;
-    let Some(step) = number else {
-        return Ok(promise);
+) -> rquickjs::Result<Object<'js>> {
+    options.set("command", command)?;
+    let (promise, number) =
+        call_numbered::<Shell>(ctx, state, heap, Some(options.into_value()), parent)?;
+    let out = Object::new(ctx.clone())?;
+    out.set("promise", promise)?;
+    if let Some(step) = number {
+        out.set("step", step)?;
+    }
+    Ok(out)
+}
+
+/// Build `"$RIMZ_WORKFLOW_FILES"/<path> <words...>` quoted by `shlex`, refusing a one-file
+/// workflow, a path that leaves the workflow's directory (on the path text alone), and a path or
+/// word that holds a NUL or an unpaired surrogate. It reads one word at a time and tests the
+/// command against the room `heap` has left before the word joins it, so many references to one
+/// large string cannot pass the memory cap on the host. `State::keep` counts the command it keeps.
+fn check_command<'js>(
+    ctx: &Ctx<'js>,
+    heap: &Heap,
+    has_dir: bool,
+    path: JsString<'js>,
+    words: Array<'js>,
+) -> rquickjs::Result<String> {
+    let refuse = |sentence: &str| Exception::throw_message(ctx, sentence);
+    // The engine writes an unpaired surrogate as bytes that are not UTF-8, which `to_string`
+    // checks for and `rquickjs::CString::as_str` does not.
+    let text = |value: JsString<'js>, what: &str| {
+        value.to_string().map_err(|error| match error {
+            rquickjs::Error::Utf8(_) => {
+                refuse(&format!("`check`: {what} contains an unpaired surrogate"))
+            }
+            other => other,
+        })
     };
-    let shell_json = state
-        .borrow()
-        .shell_json
-        .clone()
-        .ok_or(rquickjs::Error::Unknown)?;
-    shell_json
-        .restore(ctx)?
-        .call::<_, Promise<'js>>((promise, step))
+    if !has_dir {
+        return Err(refuse(
+            "a workflow that is one file has no directory for `check` to run a file from",
+        ));
+    }
+    let path = text(path, "path")?;
+    if !path_stays_inside(&path) {
+        return Err(refuse(&format!(
+            "`check('{path}')` leaves the workflow's directory: \
+             name a file inside it, such as `checks/gate.py`"
+        )));
+    }
+    let quoted_path =
+        shlex::try_quote(&path).map_err(|_| refuse("`check`: path contains a NUL character"))?;
+    let mut command = format!("\"$RIMZ_WORKFLOW_FILES\"/{quoted_path}");
+    for (index, word) in words.iter::<JsString<'js>>().enumerate() {
+        let what = format!("word {}", index + 1);
+        let word = text(word?, &what)?;
+        let quoted = shlex::try_quote(&word)
+            .map_err(|_| refuse(&format!("`check`: {what} contains a NUL character")))?;
+        if !heap.admit(command.len() + 1 + quoted.len()) {
+            return Err(rquickjs::Error::Allocation);
+        }
+        command.push(' ');
+        command.push_str(&quoted);
+    }
+    Ok(command)
 }
 
 fn call_numbered<'js, B: Block>(
@@ -1989,6 +2060,14 @@ fn first_frame<'n>(
         .map(|(_, display, line)| (display, line))
 }
 
+/// Whether `path` names a relative path inside the workflow's directory on the text alone.
+fn path_stays_inside(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}
+
 /// The text of `path` inside `dir`, or why it is refused.
 fn read_in(dir: &Path, path: &str) -> Result<String, String> {
     let leaves = || {
@@ -1996,14 +2075,10 @@ fn read_in(dir: &Path, path: &str) -> Result<String, String> {
             "`file('{path}')` leaves the workflow's directory: name a file inside it, such as `prompts/fix.md`"
         )
     };
-    let relative = Path::new(path);
-    if path.is_empty()
-        || !relative
-            .components()
-            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
-    {
+    if !path_stays_inside(path) {
         return Err(leaves());
     }
+    let relative = Path::new(path);
     let unread = |error: std::io::Error| format!("`file('{path}')`: {error}");
     let root: PathBuf = dir.canonicalize().map_err(unread)?;
     let full = root.join(relative).canonicalize().map_err(unread)?;

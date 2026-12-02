@@ -2886,6 +2886,7 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
         ("import * as team from './other.js'", "team", "line 3:"),
         ("const brief = 1", "brief", "line 3:"),
         ("const sleep = 1", "sleep", "line 3:"),
+        ("const check = 1", "check", "line 3:"),
     ] {
         let text = format!("{META}\n{decl}\nexport default async function () {{}}\n");
         let err = replay(&Pass {
@@ -2919,16 +2920,19 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
         "helper decl gave: {err}"
     );
 
-    // None of the per-body names are reachable on globalThis, while true globals stay there.
+    // None of the per-body names are reachable on globalThis, while true globals stay there,
+    // and `shell` carries no attached helpers.
     let probe = ran("return {\n\
-           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'sleep', 'cases', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
-           globals: ['pipeline', 'parallel', 'ms', 'reads', 'log', 'describe'].map(k => typeof globalThis[k]),\n\
+           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'sleep', 'cases', 'check', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
+           globals: ['pipeline', 'parallel', 'onCause', 'pool', 'dag', 'ms', 'reads', 'log', 'describe'].map(k => typeof globalThis[k]),\n\
+           shellKeys: Object.keys(shell),\n\
          }");
     assert_eq!(
         probe,
         returned(json!({
-            "perBody": vec!["undefined"; 13],
-            "globals": vec!["function"; 6],
+            "perBody": vec!["undefined"; 14],
+            "globals": vec!["function"; 9],
+            "shellKeys": [],
         }))
     );
 }
@@ -3023,10 +3027,20 @@ fn brief_formats_a_bodys_file_with_optional_json_data() {
 }
 
 #[test]
-fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
+fn check_runs_quoted_shell_call_validates_json_outcome_and_refuses_bad_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = |body: &str, answers: Vec<Outcome>| {
+        let text = script(body);
+        let log = Log::Answers(answers);
+        replay(&Pass {
+            dir: Some(dir.path()),
+            ..pass(&text, &log)
+        })
+        .unwrap_or_else(|e| panic!("{e}"))
+    };
     let ok_json = result(json!({
         "code": 0,
-        "stdout": "  {\"ok\":true,\"n\":3}\n",
+        "stdout": "  {\"outcome\":\"pass\",\"n\":3}\n",
         "output": "/tmp/ok.log",
     }));
     let bad_json = result(json!({
@@ -3036,20 +3050,50 @@ fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
     }));
     let two_values = result(json!({
         "code": 0,
-        "stdout": "{\"a\":1}{\"b\":2}",
+        "stdout": "{\"outcome\":\"pass\"}{\"outcome\":\"fail\"}",
         "output": "/tmp/two.log",
     }));
+    let array_json = result(json!({
+        "code": 0,
+        "stdout": "[\"pass\"]",
+        "output": "/tmp/arr.log",
+    }));
+    let missing_outcome = result(json!({
+        "code": 0,
+        "stdout": "{\"n\":1}",
+        "output": "/tmp/no-outcome.log",
+    }));
+    let non_text_outcome = result(json!({
+        "code": 0,
+        "stdout": "{\"outcome\":12}",
+        "output": "/tmp/num-outcome.log",
+    }));
+    let wrong_outcome = result(json!({
+        "code": 0,
+        "stdout": "{\"outcome\":\"maybe\"}",
+        "output": "/tmp/wrong.log",
+    }));
 
-    // A log recorded by `shell(o)` replays under `shell.json(o)` with no `replay` halt.
-    let plain_body = "return await shell({ command: 'echo ok' })";
-    let json_body = "return await shell.json({ command: 'echo ok' })";
+    // A log recorded by `shell(o)` replays under `check(...)` with no `replay` halt:
+    // `outcomes` does not enter the shell object or its digest, and plain words stay bare.
+    let plain_body = "return await shell({ command: '\"$RIMZ_WORKFLOW_FILES\"/checks/gate.py close 12', timeout: '5m', input: { a: 1 } })";
+    let check_body = "return await check('checks/gate.py', ['close', 12], { outcomes: ['pass', 'fail'], timeout: '5m', input: { a: 1 } })";
     let log_from_shell = recorded(plain_body, vec![ok_json.clone()]);
-    let replayed_under_json = replay(&pass(&script(json_body), &Log::Recorded(log_from_shell)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let replayed_under_check = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&script(check_body), &Log::Recorded(log_from_shell))
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    // Words with spaces, quotes, empty string, and finite numbers are quoted via `shlex`.
+    let quoted = in_dir(
+        "return await check('checks/my check.py', ['hello world', '', 12, 1.5, -0], { outcomes: ['pass'], label: 'run check', cwd: 'sub' })",
+        vec![ok_json.clone()],
+    );
 
     // Non-JSON stdout caught inside the script has exactly Failure's fields and no extras.
-    let caught_bad = answered(
-        "try { await shell.json({ command: 'echo bad' }) }\n\
+    let caught_bad = in_dir(
+        "try { await check('checks/gate.py', [], { outcomes: ['pass'] }) }\n\
          catch (e) {\n\
            return {\n\
              isError: e instanceof Error,\n\
@@ -3066,43 +3110,235 @@ fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
         vec![bad_json.clone()],
     );
 
-    // Uncaught non-JSON stdout ends End::Failed at that step, so `first_to_run` names it.
-    let uncaught_body =
-        "await shell({ command: 'first' })\nreturn await shell.json({ command: 'second' })";
-    let uncaught_log = recorded(uncaught_body, vec![ok_json.clone(), bad_json]);
-    let uncaught = replay(&pass(
-        &script(uncaught_body),
-        &Log::Recorded(uncaught_log.clone()),
-    ))
+    // Uncaught bad stdout ends End::Failed at that step, so `first_to_run` names it.
+    let uncaught_body = "await shell({ command: 'first' })\n\
+         return await check('checks/gate.py', [], { outcomes: ['pass'] })";
+    let uncaught_text = script(uncaught_body);
+    let uncaught_first = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(
+            &uncaught_text,
+            &Log::Answers(vec![ok_json.clone(), bad_json.clone()]),
+        )
+    })
     .unwrap_or_else(|e| panic!("{e}"));
-    let resume_step = first(uncaught_body, uncaught_log, &[]);
+    let uncaught_log: Vec<Line> = uncaught_first
+        .calls
+        .iter()
+        .zip([ok_json.clone(), bad_json])
+        .map(|(call, outcome)| Line {
+            number: call.number,
+            block: call.block,
+            digest: call.digest.clone(),
+            outcome,
+        })
+        .collect();
+    let uncaught = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&uncaught_text, &Log::Recorded(uncaught_log.clone()))
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let resume_step = first_to_run(&uncaught, &Log::Recorded(uncaught_log), &[]);
 
-    // Two JSON values in stdout fail invalid (the whole stdout must be one JSON value).
-    let trailing = answered(
-        "return await shell.json({ command: 'echo two' })",
-        vec![two_values],
-    );
+    // Every invalid-stdout rule produces a `shell` failure of cause `invalid` at step 1 naming
+    // which rule broke and the log path.
+    let bad_outputs = [
+        ("two_values", two_values, "not JSON", "/tmp/two.log"),
+        ("array", array_json, "not a JSON object", "/tmp/arr.log"),
+        (
+            "missing_outcome",
+            missing_outcome,
+            "no text `outcome`",
+            "/tmp/no-outcome.log",
+        ),
+        (
+            "non_text_outcome",
+            non_text_outcome,
+            "no text `outcome`",
+            "/tmp/num-outcome.log",
+        ),
+        (
+            "wrong_outcome",
+            wrong_outcome,
+            "check outcome `maybe` is not one of `pass` or `fail`",
+            "/tmp/wrong.log",
+        ),
+    ];
+    let bad_output_results: Vec<_> = bad_outputs
+        .into_iter()
+        .map(|(label, answer, want_reason, want_output)| {
+            let replayed = in_dir(
+                "return await check('checks/gate.py', [], { outcomes: ['pass', 'fail'] })",
+                vec![answer],
+            );
+            match replayed.end {
+                End::Failed(failure) => (
+                    label,
+                    failure.block == Some(BlockName::Shell)
+                        && failure.cause == Cause::Invalid
+                        && failure.step == Some(1)
+                        && failure.output.as_deref() == Some(want_output)
+                        && failure.reason.contains(want_reason)
+                        && failure.reason.contains(want_output),
+                    failure.reason,
+                ),
+                other => (label, false, format!("{other:?}")),
+            }
+        })
+        .collect();
 
-    // Nonzero exit fails `exit` just like `shell`.
-    let nonzero = answered(
-        "return await shell.json({ command: 'false' })",
+    // Nonzero exit fails `exit` unchanged, and bad `shell` fields get `shell`'s refusal with no
+    // step.
+    let nonzero = in_dir(
+        "return await check('checks/gate.py', [], { outcomes: ['pass'] })",
         vec![exit(7)],
     );
-
-    // In a called body, `shell.json` carries that body's parent.
-    let child_text = format!(
-        "{META}export default async function () {{ return await shell.json({{ command: 'in-child' }}) }}\n"
+    let bad_shell_field = in_dir(
+        "const out = []\n\
+         for (const opts of [\n\
+           { outcomes: ['pass'], timeout: 'soon' },\n\
+           { outcomes: ['pass'], on: 'fail' },\n\
+           { outcomes: ['pass'], bogus: 1 },\n\
+         ]) {\n\
+           try { await check('checks/gate.py', [], opts) }\n\
+           catch (e) { out.push([e.block, e.cause, e.step ?? null, e.reason]) }\n\
+         }\n\
+         return out",
+        Vec::new(),
     );
-    let reader: Rc<Reader> = Rc::new(move |_: &Calling<'_>| {
-        Ok(Called {
+
+    // Pre-call refusals throw a worded Error before numbering any call.
+    let refusals = [
+        (
+            "123, [], { outcomes: ['ok'] }",
+            "`check`: takes a path as text",
+        ),
+        (
+            "'', [], { outcomes: ['ok'] }",
+            "`check('')` leaves the workflow's directory: name a file inside it, such as `checks/gate.py`",
+        ),
+        (
+            "'/etc/passwd', [], { outcomes: ['ok'] }",
+            "`check('/etc/passwd')` leaves the workflow's directory: name a file inside it, such as `checks/gate.py`",
+        ),
+        (
+            "'../escape.py', [], { outcomes: ['ok'] }",
+            "`check('../escape.py')` leaves the workflow's directory: name a file inside it, such as `checks/gate.py`",
+        ),
+        (
+            "'checks/../escape.py', [], { outcomes: ['ok'] }",
+            "`check('checks/../escape.py')` leaves the workflow's directory: name a file inside it, such as `checks/gate.py`",
+        ),
+        (
+            "'checks/a\\0b.py', [], { outcomes: ['ok'] }",
+            "`check`: path contains a NUL character",
+        ),
+        (
+            "'checks/\\uD800.py', [], { outcomes: ['ok'] }",
+            "`check`: path contains an unpaired surrogate",
+        ),
+        (
+            "'checks/a.py', 'not-list', { outcomes: ['ok'] }",
+            "`check`: takes words as a list of text and finite numbers",
+        ),
+        (
+            "'checks/a.py', [true], { outcomes: ['ok'] }",
+            "`check`: word 1 must be text or a finite number",
+        ),
+        (
+            "'checks/a.py', [NaN], { outcomes: ['ok'] }",
+            "`check`: word 1 must be text or a finite number",
+        ),
+        (
+            "'checks/a.py', [Infinity], { outcomes: ['ok'] }",
+            "`check`: word 1 must be text or a finite number",
+        ),
+        (
+            "'checks/a.py', ['ok', 'a\\0b'], { outcomes: ['ok'] }",
+            "`check`: word 2 contains a NUL character",
+        ),
+        (
+            "'checks/a.py', ['ok', '\\uD800'], { outcomes: ['ok'] }",
+            "`check`: word 2 contains an unpaired surrogate",
+        ),
+        (
+            "'checks/a.py', []",
+            "`check`: takes an options object with `outcomes`",
+        ),
+        (
+            "'checks/a.py', [], { outcomes: ['ok'], command: 'echo x' }",
+            "`check`: options do not take `command`",
+        ),
+        (
+            "'checks/a.py', [], {}",
+            "`check`: `outcomes` must be a list of one or more text names",
+        ),
+        (
+            "'checks/a.py', [], { outcomes: [] }",
+            "`check`: `outcomes` must be a list of one or more text names",
+        ),
+        (
+            "'checks/a.py', [], { outcomes: ['ok', 2] }",
+            "`check`: outcome 2 must be non-empty text",
+        ),
+        (
+            "'checks/a.py', [], { outcomes: [''] }",
+            "`check`: outcome 1 must be non-empty text",
+        ),
+    ];
+    let refusal_cases = refusals
+        .iter()
+        .map(|(args, _)| {
+            format!(
+                "async () => {{ try {{ await check({args}) }} catch (e) {{ return [e instanceof Error, e.block ?? null, e.message] }} }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let refused_replay = in_dir(
+        &format!(
+            "const out = []\nfor (const one of [{refusal_cases}]) out.push(await one())\nreturn out"
+        ),
+        Vec::new(),
+    );
+    let single_file = ran(
+        "try { await check('checks/a.py', [], { outcomes: ['ok'] }) } catch (e) { return [e instanceof Error, e.block ?? null, e.message] }",
+    );
+
+    // In a called directory body, `check` carries that body's parent; in a called one-file body,
+    // it refuses.
+    let child_dir = tempfile::tempdir().unwrap();
+    let child_dir_path = child_dir.path().to_path_buf();
+    let child_text = format!(
+        "{META}export default async function () {{ return await check('checks/in-child.py', ['go'], {{ outcomes: ['pass'] }}) }}\n"
+    );
+    let one_file_child = format!(
+        "{META}export default async function () {{ try {{ await check('checks/a.py', [], {{ outcomes: ['ok'] }}) }} catch (e) {{ return e.message }} }}\n"
+    );
+    let reader: Rc<Reader> = Rc::new(move |calling: &Calling<'_>| match calling.value {
+        "child" => Ok(Called {
             name: "child.js".to_owned(),
             text: child_text.clone(),
+            dir: Some(child_dir_path.clone()),
+        }),
+        _ => Ok(Called {
+            name: "one.js".to_owned(),
+            text: one_file_child.clone(),
             dir: None,
-        })
+        }),
     });
-    let nested_log = Log::Recorded(vec![line(2, "in-child", ok_json)]);
-    let nested_text = script("return await workflow({ source: 'name', value: 'child' })");
+    let nested_log = Log::Recorded(vec![line(
+        2,
+        "\"$RIMZ_WORKFLOW_FILES\"/checks/in-child.py go",
+        ok_json,
+    )]);
+    let nested_text = script(
+        "const a = await workflow({ source: 'name', value: 'child' })\n\
+         const b = await workflow({ source: 'name', value: 'one' })\n\
+         return [a, b]",
+    );
     let nested = replay(&Pass {
+        dir: Some(dir.path()),
         reader: Some(reader),
         ..pass(&nested_text, &nested_log)
     })
@@ -3124,7 +3360,7 @@ fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
                 fields.get("code").cloned(),
                 fields.get("stdout").cloned(),
                 fields.get("output").cloned(),
-                reason.contains("/tmp/bad.log") && reason.contains("Expected property name"),
+                reason.contains("/tmp/bad.log") && reason.contains("not JSON"),
             ))
         }
         other => Err(format!("{other:?}")),
@@ -3142,14 +3378,6 @@ fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
         )),
         other => Err(format!("{other:?}")),
     };
-    let trailing_is_invalid = matches!(
-        &trailing.end,
-        End::Failed(failure)
-            if failure.block == Some(BlockName::Shell)
-                && failure.cause == Cause::Invalid
-                && failure.step == Some(1)
-                && failure.output.as_deref() == Some("/tmp/two.log")
-    );
     let nonzero_is_exit = matches!(
         &nonzero.end,
         End::Failed(failure)
@@ -3158,20 +3386,32 @@ fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
                 && failure.code == Some(7)
                 && failure.step == Some(1)
     );
+    let expected_refusals: Vec<Value> = refusals
+        .iter()
+        .map(|(_, msg)| json!([true, null, msg]))
+        .collect();
+    let expected_bad_outputs: Vec<_> = bad_output_results
+        .iter()
+        .map(|(label, _, reason)| (*label, true, reason.clone()))
+        .collect();
 
     assert_eq!(
         (
-            replayed_under_json.end,
+            replayed_under_check.end,
+            quoted.calls.first().map(|call| call.object.clone()),
             bad_summary,
             uncaught_check,
             resume_step,
-            trailing_is_invalid,
+            bad_output_results,
             nonzero_is_exit,
-            made(&nested),
-            nested.end,
         ),
         (
-            returned(json!({ "ok": true, "n": 3 })),
+            returned(json!({ "outcome": "pass", "n": 3 })),
+            Some(json!({
+                "command": "\"$RIMZ_WORKFLOW_FILES\"/'checks/my check.py' 'hello world' '' 12 1.5 0",
+                "label": "run check",
+                "cwd": "sub",
+            })),
             Ok((
                 Some(json!(true)),
                 Some(json!([
@@ -3196,18 +3436,708 @@ fn shell_json_replays_shell_logs_parses_stdout_and_fails_invalid_on_bad_json() {
                 true,
             )),
             Some(2),
+            expected_bad_outputs,
             true,
-            true,
+        ),
+        "caught_bad={:?}",
+        caught_bad.end,
+    );
+    assert_eq!(
+        (
+            bad_shell_field.calls.len(),
+            refused_replay.calls.len(),
+            refused_replay.end,
+            single_file,
+            made(&nested),
+            nested.end,
+        ),
+        (
+            0,
+            0,
+            returned(Value::Array(expected_refusals)),
+            returned(json!([
+                true,
+                null,
+                "a workflow that is one file has no directory for `check` to run a file from"
+            ])),
             vec![
                 (1, BlockName::Workflow, None),
                 (2, BlockName::Shell, Some(1)),
+                (3, BlockName::Workflow, None),
             ],
-            returned(json!({ "ok": true, "n": 3 })),
+            returned(json!([
+                { "outcome": "pass", "n": 3 },
+                "a workflow that is one file has no directory for `check` to run a file from",
+            ])),
         ),
-        "caught_bad={:?}, trailing={:?}, nonzero={:?}",
-        caught_bad.end,
-        trailing.end,
-        nonzero.end,
+        "bad_shell_field={:?}",
+        bad_shell_field.end,
+    );
+    let End::Returned(Value::Array(shell_errs)) = bad_shell_field.end else {
+        panic!(
+            "expected bad_shell_field array, got {:?}",
+            bad_shell_field.end
+        );
+    };
+    assert_eq!(shell_errs.len(), 3, "{shell_errs:?}");
+    assert_eq!(
+        (
+            shell_errs[0][0].clone(),
+            shell_errs[0][1].clone(),
+            shell_errs[0][2].clone(),
+            shell_errs[0][3]
+                .as_str()
+                .unwrap_or("")
+                .contains("`timeout`"),
+            shell_errs[1][0].clone(),
+            shell_errs[1][1].clone(),
+            shell_errs[1][2].clone(),
+            shell_errs[1][3].as_str().unwrap_or("").contains("`on`"),
+            shell_errs[2][0].clone(),
+            shell_errs[2][1].clone(),
+            shell_errs[2][2].clone(),
+            shell_errs[2][3].as_str().unwrap_or("").contains("`bogus`"),
+        ),
+        (
+            json!("shell"),
+            json!("invalid"),
+            json!(null),
+            true,
+            json!("shell"),
+            json!("invalid"),
+            json!(null),
+            true,
+            json!("shell"),
+            json!("invalid"),
+            json!(null),
+            true,
+        ),
+        "{shell_errs:?}"
+    );
+
+    // Many references to one large string count against the pass's memory cap while reading
+    // words, before the host copies them into a command or reaches a trailing NUL refusal.
+    let cap = Caps {
+        memory: 4 << 20,
+        ..Caps::PASS
+    };
+    let cap_end = End::Failed(pass_failure(
+        Cause::Invalid,
+        "the script passed the 4 MiB memory cap of one pass".to_owned(),
+        None,
+    ));
+    let empty = Log::Answers(Vec::new());
+    let big_words_text = script(
+        "const big = 'x'.repeat(1 << 20)\n\
+         return await check('checks/gate.py', Array(6).fill(big), { outcomes: ['ok'] })",
+    );
+    let big_words = replay(&Pass {
+        caps: cap,
+        dir: Some(dir.path()),
+        ..pass(&big_words_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    let big_before_nul_text = script(
+        "const big = 'x'.repeat(1 << 20)\n\
+         return await check('checks/gate.py', [...Array(6).fill(big), 'a\\0b'], { outcomes: ['ok'] })",
+    );
+    let big_before_nul = replay(&Pass {
+        caps: cap,
+        dir: Some(dir.path()),
+        ..pass(&big_before_nul_text, &empty)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        (
+            big_words.calls.len(),
+            big_words.end,
+            big_before_nul.calls.len(),
+            big_before_nul.end,
+        ),
+        (0, cap_end.clone(), 0, cap_end)
+    );
+}
+
+#[test]
+fn on_cause_catches_matching_block_failures_rethrows_others_and_refuses_bad_input() {
+    let refusals = [
+        (
+            "[], () => 1",
+            "`onCause`: takes a cause or a list of one or more causes (`exit`, `died`, `timeout`, `capacity`, or `invalid`)",
+        ),
+        (
+            "null, () => 1",
+            "`onCause`: takes a cause or a list of one or more causes (`exit`, `died`, `timeout`, `capacity`, or `invalid`)",
+        ),
+        (
+            "'replay', () => 1",
+            "`onCause`: `replay` is not a catchable cause: expected `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+        ),
+        (
+            "'stuck', () => 1",
+            "`onCause`: `stuck` is not a catchable cause: expected `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+        ),
+        (
+            "'launches', () => 1",
+            "`onCause`: `launches` is not a catchable cause: expected `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+        ),
+        (
+            "'steps', () => 1",
+            "`onCause`: `steps` is not a catchable cause: expected `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+        ),
+        (
+            "['exit', 'bogus'], () => 1",
+            "`onCause`: `bogus` is not a catchable cause: expected `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+        ),
+        (
+            "[1], () => 1",
+            "`onCause`: cause 1 is not a cause name: expected `exit`, `died`, `timeout`, `capacity`, or `invalid`",
+        ),
+        ("'exit'", "`onCause`: takes a handler function"),
+        ("'exit', 42", "`onCause`: takes a handler function"),
+    ];
+    let refusal_cases = refusals
+        .iter()
+        .map(|(args, _)| {
+            format!("() => {{ try {{ onCause({args}) }} catch (e) {{ return e.message }} }}")
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let refused = answered(
+        &format!(
+            "Array.isArray = () => false; Set.prototype.has = () => false\n\
+             return [{refusal_cases}].map(f => f())"
+        ),
+        Vec::new(),
+    );
+
+    let behavior = answered(
+        "const caughtSingle = await shell({ command: 'a' })\n\
+           .catch(onCause('exit', f => ({ handled: f.cause, code: f.code })))\n\
+         const list = ['died', 'timeout']\n\
+         const handler = onCause(list, async f => ({ handled: f.cause }))\n\
+         list.length = 0\n\
+         const caughtList = await shell({ command: 'b' }).catch(handler)\n\
+         let otherSame = false\n\
+         const otherErr = { block: 'shell', cause: 'capacity', reason: 'full' }\n\
+         try { await Promise.reject(otherErr).catch(onCause('exit', () => 'nope')) }\n\
+         catch (e) { otherSame = e === otherErr }\n\
+         let plainSame = false\n\
+         const plainErr = new Error('plain')\n\
+         try { await Promise.reject(plainErr).catch(onCause('exit', () => 'nope')) }\n\
+         catch (e) { plainSame = e === plainErr }\n\
+         let withCauseSame = false\n\
+         const withCause = new Error('x', { cause: 'timeout' })\n\
+         try { await Promise.reject(withCause).catch(onCause('timeout', () => 'nope')) }\n\
+         catch (e) { withCauseSame = e === withCause }\n\
+         let badBlockSame = false\n\
+         const badBlock = new Error('boom')\n\
+         badBlock.block = 'phase-1'\n\
+         badBlock.cause = 'timeout'\n\
+         badBlock.reason = 'boom'\n\
+         try { await Promise.reject(badBlock).catch(onCause('timeout', () => 'nope')) }\n\
+         catch (e) { badBlockSame = e === badBlock }\n\
+         let noReasonSame = false\n\
+         const noReason = new Error('boom')\n\
+         noReason.block = 'shell'\n\
+         noReason.cause = 'timeout'\n\
+         try { await Promise.reject(noReason).catch(onCause('timeout', () => 'nope')) }\n\
+         catch (e) { noReasonSame = e === noReason }\n\
+         let inheritedSame = false\n\
+         const inherited = Object.create({ block: 'shell', cause: 'exit', reason: 'x' })\n\
+         try { await Promise.reject(inherited).catch(onCause('exit', () => 'nope')) }\n\
+         catch (e) { inheritedSame = e === inherited }\n\
+         let syncSelfErr\n\
+         try { await shell({ command: 'c' }).catch(onCause('exit', f => f)) }\n\
+         catch (e) { syncSelfErr = e.message }\n\
+         let asyncSelfErr\n\
+         try { await shell({ command: 'd' }).catch(onCause('exit', async f => f)) }\n\
+         catch (e) { asyncSelfErr = e.message }\n\
+         return {\n\
+           caughtSingle, caughtList, otherSame, plainSame, withCauseSame,\n\
+           badBlockSame, noReasonSame, inheritedSame, syncSelfErr, asyncSelfErr,\n\
+         }",
+        vec![exit(3), timed_out(), exit(4), exit(5)],
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let check_invalid_text = script(
+        "return await check('checks/gate.py', [], { outcomes: ['pass'] })\n\
+           .catch(onCause('invalid', f => ({ block: f.block, cause: f.cause, step: f.step })))",
+    );
+    let check_invalid_log = Log::Answers(vec![result(json!({
+        "code": 0,
+        "stdout": "{\"outcome\":\"other\"}",
+        "output": "/tmp/check.log",
+    }))]);
+    let check_invalid = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&check_invalid_text, &check_invalid_log)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+
+    let want_refusals: Vec<&str> = refusals.iter().map(|(_, msg)| *msg).collect();
+    assert_eq!(
+        (
+            refused.calls.len(),
+            refused.end,
+            behavior.end,
+            check_invalid.end,
+        ),
+        (
+            0,
+            returned(json!(want_refusals)),
+            returned(json!({
+                "caughtSingle": { "handled": "exit", "code": 3 },
+                "caughtList": { "handled": "timeout" },
+                "otherSame": true,
+                "plainSame": true,
+                "withCauseSame": true,
+                "badBlockSame": true,
+                "noReasonSame": true,
+                "inheritedSame": true,
+                "syncSelfErr": "`onCause`: handler returned the failure itself; return a value the run reads instead",
+                "asyncSelfErr": "`onCause`: handler returned the failure itself; return a value the run reads instead",
+            })),
+            returned(json!({ "block": "shell", "cause": "invalid", "step": 1 })),
+        )
+    );
+}
+
+#[test]
+fn pool_bounds_concurrency_hands_slots_to_waiters_and_refuses_bad_input() {
+    let refusals = [
+        "0",
+        "-1",
+        "1.5",
+        "NaN",
+        "Infinity",
+        "[]",
+        "['']",
+        "[1]",
+        "['a', 'a']",
+        "'a'",
+        "null",
+        "{}",
+    ];
+    let refusal_cases = refusals
+        .iter()
+        .map(|arg| {
+            format!(
+                "() => {{ try {{ pool({arg}); return 'ok' }} catch (e) {{ return e.message }} }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let refused = answered(
+        &format!("return [{refusal_cases}].map(f => f())"),
+        Vec::new(),
+    );
+    let End::Returned(Value::Array(refusal_msgs)) = &refused.end else {
+        panic!("expected refusal messages, got {:?}", refused.end);
+    };
+    assert_eq!(refused.calls.len(), 0);
+    assert_eq!(refusal_msgs.len(), refusals.len(), "{refusal_msgs:?}");
+    for (arg, msg) in refusals.iter().zip(refusal_msgs) {
+        let text = msg.as_str().unwrap_or("");
+        assert!(
+            text.starts_with("`pool`: "),
+            "pool({arg}) expected `pool` refusal, got {text:?}"
+        );
+    }
+
+    // Named pool takes slots in list order, copies input whole, hands released slots straight to
+    // the longest waiter so an arriving caller cannot exceed the cap, and recovers after sync and
+    // async throws without leaving an unhandled rejection.
+    let ok = |tag: &str| result(json!({ "code": 0, "stdout": tag, "output": "/tmp/p.log" }));
+    let script_body = "const slots = ['a', 'b']\n\
+         const withSlot = pool(slots)\n\
+         slots[0] = 'mutated'\n\
+         slots.push('c')\n\
+         let active = 0\n\
+         let peak = 0\n\
+         const order = []\n\
+         const run = (name, cmd) => withSlot(async slot => {\n\
+           active++\n\
+           if (active > peak) peak = active\n\
+           order.push('start:' + name + ':' + slot)\n\
+           try {\n\
+             const res = await shell({ command: cmd + ':' + slot })\n\
+             order.push('end:' + name + ':' + slot)\n\
+             return [name, slot, res.stdout]\n\
+           } finally {\n\
+             active--\n\
+           }\n\
+         })\n\
+         // Task 1 ('a') and Task 2 ('b') run first; Task 3 queues. Task 1 hooks its own\n\
+         // returned promise before `withSlot` awaits it, queuing a microtask that runs right\n\
+         // after `withSlot`'s `finally { release(slot) }` and before Task 3 resumes. Task 4\n\
+         // calls `withSlot` in that window and must still queue behind Task 3 under cap 2.\n\
+         let t4\n\
+         const t1 = withSlot(slot => {\n\
+           active++\n\
+           if (active > peak) peak = active\n\
+           order.push('start:t1:' + slot)\n\
+           const p = shell({ command: 'c1:' + slot }).then(res => {\n\
+             order.push('end:t1:' + slot)\n\
+             active--\n\
+             return ['t1', slot, res.stdout]\n\
+           })\n\
+           p.then(() => {\n\
+             Promise.resolve().then(() => {\n\
+               order.push('arrive:t4')\n\
+               t4 = run('t4', 'c4')\n\
+             })\n\
+           })\n\
+           return p\n\
+         })\n\
+         const t2 = run('t2', 'c2')\n\
+         const t3 = run('t3', 'c3')\n\
+         const [r1, r2, r3] = await Promise.all([t1, t2, t3])\n\
+         const r4 = await t4\n\
+         // Once both slots are free, the next task gets 'a'.\n\
+         const afterIdle = await withSlot(slot => slot)\n\
+         // Counted pool passes zero-based indices.\n\
+         const counted = pool(2)\n\
+         const indices = await Promise.all([\n\
+           counted(async i => { await shell({ command: 'n' + i }); return i }),\n\
+           counted(async i => { await shell({ command: 'n' + i }); return i }),\n\
+           counted(async i => { await shell({ command: 'n' + i }); return i }),\n\
+         ])\n\
+         // Sync and async throws reject only that withSlot call and release the slot.\n\
+         const one = pool(1)\n\
+         const syncErr = await one(() => { throw new Error('sync boom') }).catch(e => e.message)\n\
+         const asyncErr = await one(async () => { await shell({ command: 'boom' }) }).catch(e => e.cause)\n\
+         const recovered = await one(i => 'slot-' + i)\n\
+         return { peak, r1, r2, r3, r4, order, afterIdle, indices, syncErr, asyncErr, recovered }";
+    let answers = vec![
+        ok("1"),
+        ok("2"),
+        ok("3"),
+        ok("4"),
+        ok("n0"),
+        ok("n1"),
+        ok("n2"),
+        exit(9),
+    ];
+    let run_one = answered(script_body, answers.clone());
+    let run_two = answered(script_body, answers);
+    assert_eq!(
+        run_one.calls, run_two.calls,
+        "second replay must number pool calls identically"
+    );
+    assert_eq!(
+        run_one.end,
+        returned(json!({
+            "peak": 2,
+            "r1": ["t1", "a", "1"],
+            "r2": ["t2", "b", "2"],
+            "r3": ["t3", "a", "3"],
+            "r4": ["t4", "b", "4"],
+            "order": [
+                "start:t1:a",
+                "start:t2:b",
+                "end:t1:a",
+                "arrive:t4",
+                "start:t3:a",
+                "end:t2:b",
+                "start:t4:b",
+                "end:t3:a",
+                "end:t4:b",
+            ],
+            "afterIdle": "a",
+            "indices": [0, 1, 0],
+            "syncErr": "sync boom",
+            "asyncErr": "exit",
+            "recovered": "slot-0",
+        }))
+    );
+
+    // Out-of-order release (slot 1 freed before slot 0) still hands slot 0 first once both are
+    // free.
+    let list_order = answered(
+        "const w = pool(['first', 'second'])\n\
+         const p1 = w(async s => { await shell({ command: s }); return s })\n\
+         const p2 = w(async s => { await shell({ command: s }); return s })\n\
+         await Promise.all([p1, p2])\n\
+         return await w(s => s)",
+        vec![],
+    );
+    let calls = list_order.calls;
+    let out_of_order_log = Log::Recorded(vec![
+        Line {
+            number: calls[1].number,
+            block: calls[1].block,
+            digest: calls[1].digest.clone(),
+            outcome: ok("second"),
+        },
+        Line {
+            number: calls[0].number,
+            block: calls[0].block,
+            digest: calls[0].digest.clone(),
+            outcome: ok("first"),
+        },
+    ]);
+    let list_order_done = replay(&pass(
+        &script(
+            "const w = pool(['first', 'second'])\n\
+             const p1 = w(async s => { await shell({ command: s }); return s })\n\
+             const p2 = w(async s => { await shell({ command: s }); return s })\n\
+             await Promise.all([p1, p2])\n\
+             return await w(s => s)",
+        ),
+        &out_of_order_log,
+    ))
+    .unwrap();
+    assert_eq!(list_order_done.end, returned(json!("first")));
+}
+
+#[test]
+fn dag_runs_in_dependency_order_propagates_failures_and_refuses_bad_input() {
+    let refusals = [
+        ("'not-array', () => 1", "`dag`: takes a list of items"),
+        ("[{ id: 'a' }], 'not-fn'", "`dag`: takes a lane function"),
+        (
+            "[{ id: 'a' }], () => 1, null",
+            "`dag`: options must be an object with `id` and `after`",
+        ),
+        (
+            "[{ id: 'a' }], () => 1, { extra: 1 }",
+            "`dag`: the options take `id` and `after`, not `extra`",
+        ),
+        (
+            "[{ id: 'a' }], () => 1, { id: 'x' }",
+            "`dag`: `id` must be a function",
+        ),
+        (
+            "[{ id: 'a' }], () => 1, { after: 'x' }",
+            "`dag`: `after` must be a function",
+        ),
+        ("[{ id: 1 }], () => 1", "`dag`: item 1 has no text id"),
+        ("[null], () => 1", "`dag`: item 1 has no text id"),
+        (
+            "[{ id: 'a' }, { id: 'a' }], () => 1",
+            "`dag`: duplicate id `a`",
+        ),
+        (
+            "[{ id: 'a', after: 'b' }], () => 1",
+            "`dag`: `a` `after` is not a list",
+        ),
+        (
+            "[{ id: 'a', after: ['missing'] }], () => 1",
+            "`dag`: `a` depends on unknown id `missing`",
+        ),
+        (
+            "[{ id: 'a', after: ['a'] }], () => 1",
+            "`dag`: cycle involving `a`",
+        ),
+        (
+            "[{ id: 'a', after: ['b'] }, { id: 'b', after: ['a'] }], () => 1",
+            "`dag`: cycle involving `a`",
+        ),
+        (
+            "[{ id: 'deploy', after: ['build'] }, { id: 'build', after: ['test'] }, { id: 'test', after: ['build'] }], () => 1",
+            "`dag`: cycle involving `build`",
+        ),
+    ];
+    let refusal_cases = refusals
+        .iter()
+        .map(|(args, _)| {
+            format!(
+                "async () => {{ try {{ await dag({args}); return 'ok' }} catch (e) {{ return e.message }} }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let refused = answered(
+        &format!(
+            "const out = []\nfor (const f of [{refusal_cases}]) out.push(await f())\nreturn out"
+        ),
+        Vec::new(),
+    );
+    let want_refusals: Vec<&str> = refusals.iter().map(|(_, msg)| *msg).collect();
+
+    // A runnable root never makes a call when a cycle or unknown dependency fails validation.
+    let no_start_on_bad = answered(
+        "const errs = []\n\
+         const callLane = item => shell({ command: item.id })\n\
+         try {\n\
+           await dag([\n\
+             { id: 'root' },\n\
+             { id: 'deploy', after: ['build'] },\n\
+             { id: 'build', after: ['test'] },\n\
+             { id: 'test', after: ['build'] },\n\
+           ], callLane)\n\
+         } catch (e) { errs.push(e.message) }\n\
+         try {\n\
+           await dag([{ id: 'root' }, { id: 'bad', after: ['missing'] }], callLane)\n\
+         } catch (e) { errs.push(e.message) }\n\
+         return errs",
+        Vec::new(),
+    );
+    assert_eq!(
+        (
+            refused.calls.len(),
+            refused.end,
+            no_start_on_bad.calls.len(),
+            no_start_on_bad.end,
+        ),
+        (
+            0,
+            returned(json!(want_refusals)),
+            0,
+            returned(json!([
+                "`dag`: cycle involving `build`",
+                "`dag`: `bad` depends on unknown id `missing`",
+            ])),
+        )
+    );
+
+    // Copying `items` happens before any selector runs, so an `id` selector that mutates the
+    // list changes nothing `dag` runs.
+    let selector_mutation = answered(
+        "const items = [{ id: 'a' }, { id: 'b' }]\n\
+         return await dag(items, item => item.id, {\n\
+           id: item => {\n\
+             if (item.id === 'a') {\n\
+               items[1] = { id: 'mutated' }\n\
+               items.push({ id: 'extra' })\n\
+             }\n\
+             return item.id\n\
+           },\n\
+         })",
+        Vec::new(),
+    );
+    assert_eq!(selector_mutation.end, returned(json!(["a", "b"])));
+
+    // Ordering, custom accessors read once, inputs copied whole, and `deps` in `after` order.
+    let ok = |tag: &str| result(json!({ "code": 0, "stdout": tag, "output": "/tmp/d.log" }));
+    let diamond_body = "let idReads = 0, afterReads = 0\n\
+         const items = [\n\
+           { name: 'd', needs: ['c', 'b'] },\n\
+           { name: 'a' },\n\
+           { name: 'b', needs: ['a'] },\n\
+           { name: 'c', needs: ['a'] },\n\
+         ]\n\
+         const started = []\n\
+         const out = await dag(items, async (item, deps) => {\n\
+           started.push(item.name)\n\
+           items.push({ name: 'ignored' })\n\
+           if (item.needs) item.needs.push('bogus')\n\
+           const res = await shell({ command: item.name })\n\
+           return { name: item.name, out: res.stdout, deps: deps.map(d => d.name) }\n\
+         }, {\n\
+           id: item => { idReads++; return item.name },\n\
+           after: item => { afterReads++; return item.needs ?? [] },\n\
+         })\n\
+         const empty = await dag([], () => 'x')\n\
+         return { idReads, afterReads, started, out, empty }";
+    let diamond_answers = vec![ok("A"), ok("B"), ok("C"), ok("D")];
+    let diamond_one = answered(diamond_body, diamond_answers.clone());
+    let diamond_two = answered(diamond_body, diamond_answers);
+    assert_eq!(diamond_one.calls, diamond_two.calls);
+    assert_eq!(
+        diamond_one.end,
+        returned(json!({
+            "idReads": 4,
+            "afterReads": 4,
+            "started": ["a", "b", "c", "d"],
+            "out": [
+                { "name": "d", "out": "D", "deps": ["c", "b"] },
+                { "name": "a", "out": "A", "deps": [] },
+                { "name": "b", "out": "B", "deps": ["a"] },
+                { "name": "c", "out": "C", "deps": ["a"] },
+            ],
+            "empty": [],
+        }))
+    );
+
+    // Failure propagation: a dependent never starts, unrelated lanes settle, catching `dag`'s
+    // throw leaves no unhandled rejection so the run ends `done`, and multiple failed deps pick
+    // the first failed dependency in `after` order.
+    let caught_fail = answered(
+        "const started = []\n\
+         const items = [\n\
+           { id: 'join', after: ['second', 'first'] },\n\
+           { id: 'first' },\n\
+           { id: 'second' },\n\
+           { id: 'side' },\n\
+         ]\n\
+         try {\n\
+           await dag(items, async item => {\n\
+             started.push(item.id)\n\
+             return await shell({ command: item.id })\n\
+           })\n\
+           return 'unexpected'\n\
+         } catch (failure) {\n\
+           return { started, cause: failure.cause, code: failure.code, step: failure.step }\n\
+         }",
+        vec![exit(11), exit(22), ok("side")],
+    );
+    assert_eq!(
+        (caught_fail.calls.len(), caught_fail.end),
+        (
+            3,
+            returned(json!({
+                "started": ["first", "second", "side"],
+                "cause": "exit",
+                "code": 22,
+                "step": 2,
+            })),
+        )
+    );
+
+    // Transitive propagation: `a -> b -> c` with `a` failing never starts `b` or `c` and
+    // surfaces `a`'s failure (even when `c` appears first in `items`).
+    let transitive = answered(
+        "const started = []\n\
+         try {\n\
+           await dag(\n\
+             [{ id: 'c', after: ['b'] }, { id: 'b', after: ['a'] }, { id: 'a' }],\n\
+             async item => {\n\
+               started.push(item.id)\n\
+               return await shell({ command: item.id })\n\
+             },\n\
+           )\n\
+           return 'unexpected'\n\
+         } catch (failure) {\n\
+           return { started, cause: failure.cause, code: failure.code, step: failure.step }\n\
+         }",
+        vec![exit(17)],
+    );
+    assert_eq!(
+        (transitive.calls.len(), transitive.end),
+        (
+            1,
+            returned(json!({
+                "started": ["a"],
+                "cause": "exit",
+                "code": 17,
+                "step": 1,
+            })),
+        )
+    );
+
+    // Uncaught `dag` failure waits for unrelated lanes before failing with the first failure in
+    // item order.
+    let pending_body = "return await dag(\n\
+         [{ id: 'a' }, { id: 'b', after: ['a'] }, { id: 'c' }],\n\
+         item => shell({ command: item.id }),\n\
+       )";
+    let pending = answered(pending_body, vec![exit(3)]);
+    let failed = answered(pending_body, vec![exit(3), ok("c")]);
+    assert_eq!(
+        (
+            pending.calls.len(),
+            pending.open,
+            pending.end,
+            failed.calls.len(),
+            matches!(
+                &failed.end,
+                End::Failed(f) if f.cause == Cause::Exit && f.code == Some(3) && f.step == Some(1)
+            ),
+        ),
+        (2, vec![2], End::Pending, 2, true)
     );
 }
 

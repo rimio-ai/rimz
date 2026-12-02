@@ -1,13 +1,13 @@
 // Runs once in each fresh context, after the engine's globals and before any module loads. It
 // takes away what would let a replay take another path than the pass it replays (the clock, the
-// time zone, randomness, the weak collections), and adds `pipeline`, `parallel`, and `describe`.
-// It gives the engine the function that makes a call's failure the `Error` the script catches,
-// the makers of each body's `cases` and `brief`, the `shell.json` parser wrapper, the runner of
-// a module's default export, and the link from a called body's promise to what settles its call.
-// Everything it calls once the script has run is taken here first, so a script that replaces
-// `Reflect`, `Error`, `Object`, `Promise`, `JSON`, a block, or a prototype's method changes
-// nothing it does.
-(() => {
+// time zone, randomness, the weak collections), and adds `pipeline`, `parallel`, `onCause`,
+// `pool`, `dag`, and `describe`. It gives the engine the function that makes a call's failure the
+// `Error` the script catches, the makers of each body's `cases`, `brief`, and `check`, the runner
+// of a module's default export, and the link from a called body's promise to what settles its
+// call. Everything it calls once the script has run is taken here first, so a script that replaces
+// `Reflect`, `Error`, `Object`, `Promise`, `JSON`, `Map`, `Set`, a block, or a prototype's method
+// changes nothing it does.
+((catchable, failureCause) => {
   const { apply, construct } = Reflect
   const NativeError = Error
   const fail = sentence => { throw new NativeError(sentence) }
@@ -159,6 +159,27 @@
   const { then } = NativePromise.prototype
   const NativeArray = Array
   const { from: arrayFrom, isArray } = NativeArray
+  const { shift: arrayShift } = NativeArray.prototype
+  const NativeMap = Map
+  const { get: mapGet, has: mapHas, set: mapSet } = NativeMap.prototype
+  const NativeSet = Set
+  const { add: setAdd, has: setHas } = NativeSet.prototype
+  const { isFinite: isFiniteNumber, isSafeInteger } = Number
+  const { assign, defineProperty, keys } = Object
+  const { hasOwnProperty } = Object.prototype
+  const NativeString = String
+  const NativeJson = JSON
+  const { parse: jsonParse, stringify: jsonStringify } = NativeJson
+
+  const oxford = items => {
+    if (items.length === 1) return '`' + items[0] + '`'
+    if (items.length === 2) return '`' + items[0] + '` or `' + items[1] + '`'
+    let out = ''
+    for (let index = 0; index < items.length - 1; index++) {
+      out += '`' + items[index] + '`, '
+    }
+    return out + 'or `' + items[items.length - 1] + '`'
+  }
 
   const settle = async task => {
     try {
@@ -187,6 +208,239 @@
     }),
   ]))
   globalThis.parallel = tasks => runAll(apply(arrayFrom, NativeArray, [tasks, settle]))
+
+  const catchableSet = new NativeSet(catchable)
+  const catchableList = oxford(catchable)
+  const failOnCause = sentence => fail('`onCause`: ' + sentence)
+  globalThis.onCause = (causes, handler) => {
+    const list = typeof causes === 'string' ? [causes] : causes
+    if (!isArray(list) || list.length === 0) {
+      failOnCause('takes a cause or a list of one or more causes (' + catchableList + ')')
+    }
+    const wanted = new NativeSet()
+    for (let index = 0; index < list.length; index++) {
+      const name = list[index]
+      if (typeof name !== 'string') {
+        failOnCause('cause ' + (index + 1) + ' is not a cause name: expected ' + catchableList)
+      }
+      if (!apply(setHas, catchableSet, [name])) {
+        failOnCause('`' + name + '` is not a catchable cause: expected ' + catchableList)
+      }
+      apply(setAdd, wanted, [name])
+    }
+    if (typeof handler !== 'function') {
+      failOnCause('takes a handler function')
+    }
+    return failure => {
+      const cause = failureCause(failure)
+      if (cause === undefined || !apply(setHas, wanted, [cause])) {
+        throw failure
+      }
+      const checkNotSame = value => {
+        if (value === failure) {
+          failOnCause(
+            'handler returned the failure itself; return a value the run reads instead',
+          )
+        }
+        return value
+      }
+      const out = handler(failure)
+      if (
+        out !== null &&
+        (typeof out === 'object' || typeof out === 'function') &&
+        typeof out.then === 'function'
+      ) {
+        return apply(then, apply(nativeResolve, NativePromise, [out]), [checkNotSame])
+      }
+      return checkNotSame(out)
+    }
+  }
+
+  const failPool = sentence => fail('`pool`: ' + sentence)
+  globalThis.pool = slots => {
+    let cap
+    let names = null
+    if (typeof slots === 'number') {
+      if (!isSafeInteger(slots) || slots < 1) {
+        failPool('takes a positive whole number or a list of one or more distinct slot names')
+      }
+      cap = slots
+    } else if (isArray(slots)) {
+      if (slots.length === 0) {
+        failPool('takes a positive whole number or a list of one or more distinct slot names')
+      }
+      const seen = new NativeSet()
+      names = []
+      for (let index = 0; index < slots.length; index++) {
+        const name = slots[index]
+        if (typeof name !== 'string' || name.length === 0) {
+          failPool('slot ' + (index + 1) + ' must be a non-empty text name')
+        }
+        if (apply(setHas, seen, [name])) {
+          failPool('duplicate slot name `' + name + '`')
+        }
+        apply(setAdd, seen, [name])
+        names[index] = name
+      }
+      cap = names.length
+    } else {
+      failPool('takes a positive whole number or a list of one or more distinct slot names')
+    }
+
+    const busy = []
+    const waiters = []
+    const takeFree = () => {
+      for (let index = 0; index < cap; index++) {
+        if (!busy[index]) {
+          busy[index] = true
+          return index
+        }
+      }
+      return -1
+    }
+    const release = slotIndex => {
+      if (waiters.length > 0) {
+        apply(arrayShift, waiters, [])(slotIndex)
+      } else {
+        busy[slotIndex] = false
+      }
+    }
+
+    return async fn => {
+      if (typeof fn !== 'function') failPool('`withSlot` takes a function')
+      let slotIndex = takeFree()
+      if (slotIndex === -1) {
+        slotIndex = await new NativePromise(resolve => {
+          waiters[waiters.length] = resolve
+        })
+      }
+      const slot = names === null ? slotIndex : names[slotIndex]
+      try {
+        return await fn(slot)
+      } finally {
+        release(slotIndex)
+      }
+    }
+  }
+
+  const failDag = sentence => fail('`dag`: ' + sentence)
+  globalThis.dag = async (items, lane, options = {}) => {
+    if (!isArray(items)) failDag('takes a list of items')
+    if (typeof lane !== 'function') failDag('takes a lane function')
+    if (typeof options !== 'object' || options === null || isArray(options)) {
+      failDag('options must be an object with `id` and `after`')
+    }
+    const optionKeys = keys(options)
+    for (let index = 0; index < optionKeys.length; index++) {
+      const key = optionKeys[index]
+      if (key !== 'id' && key !== 'after') {
+        failDag('the options take `id` and `after`, not `' + key + '`')
+      }
+    }
+    const getId = options.id === undefined
+      ? item => (item == null ? undefined : item.id)
+      : options.id
+    const getAfter = options.after === undefined
+      ? item => (item == null ? [] : (item.after ?? []))
+      : options.after
+    if (typeof getId !== 'function') failDag('`id` must be a function')
+    if (typeof getAfter !== 'function') failDag('`after` must be a function')
+
+    const count = items.length
+    const ownItems = []
+    for (let index = 0; index < count; index++) ownItems[index] = items[index]
+    const ids = []
+    const indexById = new NativeMap()
+    const afterLists = []
+    for (let index = 0; index < count; index++) {
+      const item = ownItems[index]
+      const itemId = getId(item)
+      if (typeof itemId !== 'string' || itemId.length === 0) {
+        failDag('item ' + (index + 1) + ' has no text id')
+      }
+      if (apply(mapHas, indexById, [itemId])) {
+        failDag('duplicate id `' + itemId + '`')
+      }
+      apply(mapSet, indexById, [itemId, index])
+      ids[index] = itemId
+      const rawAfter = getAfter(item)
+      if (!isArray(rawAfter)) {
+        failDag('`' + itemId + '` `after` is not a list')
+      }
+      const copy = []
+      for (let dep = 0; dep < rawAfter.length; dep++) copy[dep] = rawAfter[dep]
+      afterLists[index] = copy
+    }
+
+    const depsOf = []
+    const dependents = []
+    const inDegree = []
+    for (let index = 0; index < count; index++) {
+      dependents[index] = []
+      inDegree[index] = 0
+    }
+    for (let index = 0; index < count; index++) {
+      const raw = afterLists[index]
+      const resolved = []
+      for (let dep = 0; dep < raw.length; dep++) {
+        const depId = raw[dep]
+        if (typeof depId !== 'string' || !apply(mapHas, indexById, [depId])) {
+          failDag('`' + ids[index] + '` depends on unknown id `' + NativeString(depId) + '`')
+        }
+        const target = apply(mapGet, indexById, [depId])
+        resolved[dep] = target
+        dependents[target][dependents[target].length] = index
+        inDegree[index]++
+      }
+      depsOf[index] = resolved
+    }
+
+    const ready = []
+    for (let index = 0; index < count; index++) {
+      if (inDegree[index] === 0) ready[ready.length] = index
+    }
+    for (let head = 0; head < ready.length; head++) {
+      const nextList = dependents[ready[head]]
+      for (let pos = 0; pos < nextList.length; pos++) {
+        const nextNode = nextList[pos]
+        inDegree[nextNode]--
+        if (inDegree[nextNode] === 0) ready[ready.length] = nextNode
+      }
+    }
+    if (ready.length < count) {
+      let cur = 0
+      while (inDegree[cur] === 0) cur++
+      const seen = new NativeSet()
+      while (!apply(setHas, seen, [cur])) {
+        apply(setAdd, seen, [cur])
+        const deps = depsOf[cur]
+        for (let dep = 0; dep < deps.length; dep++) {
+          if (inDegree[deps[dep]] > 0) {
+            cur = deps[dep]
+            break
+          }
+        }
+      }
+      failDag('cycle involving `' + ids[cur] + '`')
+    }
+
+    const records = []
+    for (let pos = 0; pos < ready.length; pos++) {
+      const index = ready[pos]
+      const item = ownItems[index]
+      const deps = depsOf[index]
+      records[index] = settle(async () => {
+        const depValues = []
+        for (let dep = 0; dep < deps.length; dep++) {
+          const outcome = await records[deps[dep]]
+          if (!outcome.ok) throw outcome.error
+          depValues[dep] = outcome.value
+        }
+        return await lane(item, depValues)
+      })
+    }
+    return runAll(records)
+  }
 
   // `cases` decides on `watch` and `reads` alone, so a case reads true just when a watch would
   // fire on it. Its own checks throw before any call, worded as `ms` and `reads` word theirs.
@@ -323,11 +577,6 @@
       return apply(fn, undefined, [])
     }])
 
-  const { assign, defineProperty, keys } = Object
-  const { hasOwnProperty } = Object.prototype
-  const NativeString = String
-  const NativeJson = JSON
-  const { parse: jsonParse, stringify: jsonStringify } = NativeJson
   const makeFailure = fields => assign(new NativeError(fields.reason), fields)
 
   globalThis.describe = value => {
@@ -364,48 +613,114 @@
     return text + '\n\n' + formatted
   }
 
-  const shellJson = (promise, step) =>
-    apply(then, promise, [result => {
-      const output = result && typeof result.output === 'string' ? result.output : undefined
-      const code = result && typeof result.code === 'number' ? result.code : undefined
-      const suffix = output ? ` (output: ${output})` : ''
-      if (typeof result !== 'object' || result === null || typeof result.stdout !== 'string') {
-        const fields = {
-          block: 'shell',
-          cause: 'invalid',
-          reason: `shell stdout is not text${suffix}`,
-          step,
-        }
-        if (code !== undefined) fields.code = code
-        if (output !== undefined) fields.output = output
-        throw makeFailure(fields)
+  const failCheck = sentence => fail('`check`: ' + sentence)
+  const checkOf = runCheck => async (path, words, options) => {
+    if (typeof path !== 'string') {
+      failCheck('takes a path as text')
+    }
+    if (!isArray(words)) {
+      failCheck('takes words as a list of text and finite numbers')
+    }
+    const wordList = []
+    for (let index = 0; index < words.length; index++) {
+      const word = words[index]
+      if (typeof word === 'string') {
+        wordList[index] = word
+      } else if (typeof word === 'number' && isFiniteNumber(word)) {
+        wordList[index] = NativeString(word)
+      } else {
+        failCheck('word ' + (index + 1) + ' must be text or a finite number')
       }
-      try {
-        return apply(jsonParse, NativeJson, [result.stdout])
-      } catch (error) {
-        const detail = error && typeof error.message === 'string'
-          ? error.message
-          : NativeString(error)
-        const fields = {
-          block: 'shell',
-          cause: 'invalid',
-          reason: `shell stdout is not JSON: ${detail}${suffix}`,
-          step,
-        }
-        if (code !== undefined) fields.code = code
-        fields.stdout = result.stdout
-        if (output !== undefined) fields.output = output
-        throw makeFailure(fields)
+    }
+    if (typeof options !== 'object' || options === null || isArray(options)) {
+      failCheck('takes an options object with `outcomes`')
+    }
+    if (apply(hasOwnProperty, options, ['command'])) {
+      failCheck('options do not take `command`')
+    }
+    const rawOutcomes = apply(hasOwnProperty, options, ['outcomes']) ? options.outcomes : undefined
+    if (!isArray(rawOutcomes) || rawOutcomes.length === 0) {
+      failCheck('`outcomes` must be a list of one or more text names')
+    }
+    const outcomes = []
+    for (let index = 0; index < rawOutcomes.length; index++) {
+      const name = rawOutcomes[index]
+      if (typeof name !== 'string' || name.length === 0) {
+        failCheck('outcome ' + (index + 1) + ' must be non-empty text')
       }
-    }])
+      outcomes[index] = name
+    }
+    const shellOptions = {}
+    const names = keys(options)
+    for (let index = 0; index < names.length; index++) {
+      const key = names[index]
+      if (key !== 'outcomes') {
+        defineProperty(shellOptions, key, {
+          value: options[key],
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
+      }
+    }
+    const call = runCheck(path, wordList, shellOptions)
+    const result = await call.promise
+    const output = result && typeof result.output === 'string' ? result.output : undefined
+    const code = result && typeof result.code === 'number' ? result.code : undefined
+    const suffix = output ? ` (output: ${output})` : ''
+    const failInvalid = (reason, stdout) => {
+      const fields = {
+        block: 'shell',
+        cause: 'invalid',
+        reason: `${reason}${suffix}`,
+        step: call.step,
+      }
+      if (code !== undefined) fields.code = code
+      if (stdout !== undefined) fields.stdout = stdout
+      if (output !== undefined) fields.output = output
+      throw makeFailure(fields)
+    }
+    if (typeof result !== 'object' || result === null || typeof result.stdout !== 'string') {
+      failInvalid('check stdout is not text')
+    }
+    let parsed
+    try {
+      parsed = apply(jsonParse, NativeJson, [result.stdout])
+    } catch (error) {
+      const detail = error && typeof error.message === 'string'
+        ? error.message
+        : NativeString(error)
+      failInvalid(`check stdout is not JSON: ${detail}`, result.stdout)
+    }
+    if (typeof parsed !== 'object' || parsed === null || isArray(parsed)) {
+      failInvalid('check stdout is not a JSON object', result.stdout)
+    }
+    if (!apply(hasOwnProperty, parsed, ['outcome']) || typeof parsed.outcome !== 'string') {
+      failInvalid('check stdout has no text `outcome`', result.stdout)
+    }
+    let matched = false
+    for (let index = 0; index < outcomes.length; index++) {
+      if (outcomes[index] === parsed.outcome) {
+        matched = true
+        break
+      }
+    }
+    if (!matched) {
+      failInvalid(
+        `check outcome \`${parsed.outcome}\` is not one of ${oxford(outcomes)}`,
+        result.stdout,
+      )
+    }
+    return parsed
+  }
 
   return {
     fail: makeFailure,
     casesOf,
     briefOf,
-    shellJson,
+    checkOf,
     link,
     invoke,
     afterEval,
   }
-})()
+})

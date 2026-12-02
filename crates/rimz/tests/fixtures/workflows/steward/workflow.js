@@ -42,8 +42,8 @@ export const meta = {
   description: 'Runs one task over the units of a job, lanes side by side, one worker per unit',
 }
 
-const steward = async (entry, input, timeout = '10m') => JSON.parse(
-  (await shell({ command: 'uv run --script "$RIMZ_WORKFLOW_FILES"/checks/steward.py ' + entry, input, timeout })).stdout)
+const steward = (entry, outcomes, input, timeout = '10m') =>
+  check('checks/steward.py', [entry], { outcomes, input, timeout })
 
 // A brief: a prompt file, and as JSON under it the run's arguments and the values it needs.
 const promptFor = (path, data) => brief(path + '.md', { args, ...data })
@@ -72,13 +72,16 @@ const work = (job, unit, why) => (unit.kind === 'team'
            prompt: promptFor('prompts/team', { unit, why }) })
   : agent({ profile: unit.worker, stay: false, timeout: job.unitTimeout, schema: CLAIM,
             prompt: promptFor('prompts/work', { unit, why }) })
-).catch(failure => failure)
+).catch(onCause(['died', 'timeout', 'capacity', 'invalid'], failure => ({
+  outcome: 'failed',
+  failure: describe(failure),
+})))
 
 // Set when a judge halts the job. Every lane reads it before its next unit, so one halt stops
 // them all, and the ledger holds it for a later run.
 let halted = false
 async function halt(unit, ruling) {
-  await steward('halt', { unit, ruling })
+  await steward('halt', ['halted'], { unit, ruling })
   halted = true
   return 'halted'
 }
@@ -96,18 +99,18 @@ async function unitOf(job, unit) {
                                  { unit, question: attempt.question })
       if (ruling.outcome === 'halt') return halt(unit, ruling)
       if (ruling.outcome === 'skip') {
-        await steward('settle', { unit, ruling })
+        await steward('settle', ['settled'], { unit, ruling })
         return 'skipped'
       }
       why = ruling
       tries = 3
       continue
     }
-    const gate = await steward('gate', { unit, attempt }, '1d')
+    const gate = await steward('gate', ['landed', 'retry'], { unit, attempt }, '1d')
     if (gate.outcome === 'landed') return 'landed'
     why = gate
   }
-  await steward('fail', { unit, why })
+  await steward('fail', ['failed'], { unit, why })
   return 'failed'
 }
 
@@ -121,7 +124,7 @@ async function lane(job, l) {
       units[unit.id] = await unitOf(job, unit)
       if (units[unit.id] === 'halted') break
       if (units[unit.id] === 'skipped') continue
-      const due = await steward('due', { unit })
+      const due = await steward('due', ['review', 'none'], { unit })
       if (due.outcome !== 'review') continue
       // Reads a unit's result, or the failures that repeat, against the worker prompt, and
       // writes a sign where the prompt misleads.
@@ -130,7 +133,7 @@ async function lane(job, l) {
         units[unit.id] = await halt(unit, found)
         break
       }
-      if (found.outcome === 'sign') await steward('sign', { unit, sign: found })
+      if (found.outcome === 'sign') await steward('sign', ['signed'], { unit, sign: found })
     }
     return { lane: l.id, units }
   } catch (failure) {
@@ -142,7 +145,7 @@ async function lane(job, l) {
 }
 
 export default async function () {
-  const job = await steward('lanes')
+  const job = await steward('lanes', ['planned'])
   for (const l of job.lanes) {
     for (const unit of l.units) {
       if (!KINDS.includes(unit.kind)) {
