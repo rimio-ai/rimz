@@ -348,6 +348,10 @@ pub struct TopologyClients {
 }
 
 impl TopologyClients {
+    pub(super) fn is_non_empty(&self) -> bool {
+        !self.views.is_empty() || self.human_clients.is_some_and(|count| count > 0)
+    }
+
     fn into_client_view_with_runtime(
         self,
         runtime: Option<&RuntimePaths>,

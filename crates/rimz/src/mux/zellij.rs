@@ -97,6 +97,14 @@ const MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 /// detaches, retaining `plugin_metadata` to reload them for the next client.
 const MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
+/// Maximum age of a non-empty pushed `clients` snapshot that
+/// `ZellijBackend::list_panes` trusts on Zellij 0.46+. Because Zellij unloads
+/// the presence plugin on full detach before any empty `ListClients` can run,
+/// older non-empty client snapshots are dropped so the periodic producer cycle
+/// samples `list-clients` and resolves full detach instead of stalling for
+/// `PRESENCE_STAMP_FRESH`.
+pub(super) const CLIENT_SCOPED_CACHED_CLIENTS_FRESH: Duration = Duration::from_secs(3);
+
 /// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
