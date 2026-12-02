@@ -7,11 +7,8 @@ fn command<'a>(
     room: &'a LiveZellijSession,
 ) -> impl Fn() -> std::process::Command + 'a {
     move || {
-        let mut command = env.rimz();
-        command
-            .args(["--mux", "zellij"])
-            .env("XDG_RUNTIME_DIR", room.path())
-            .env("ZELLIJ_CONFIG_DIR", room.path().join(".config/zellij"));
+        let mut command = env.rimz_in_zellij(room.namespace());
+        command.args(["--mux", "zellij"]);
         command
     }
 }

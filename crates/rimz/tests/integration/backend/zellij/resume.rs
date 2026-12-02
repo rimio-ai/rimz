@@ -140,8 +140,7 @@ fn steer_and_self_wait_reach_the_live_consumer_among_two_sessions() {
                 .map_err(|err| err.to_string())
         };
         let steer = env
-            .rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
+            .rimz_in_zellij(room.namespace())
             .args(["--mux", "zellij", "message", "--steer", "@planner"])
             .args(["--", "TWO_ROOM_STEER"])
             .bounded_output()
@@ -168,8 +167,7 @@ fn steer_and_self_wait_reach_the_live_consumer_among_two_sessions() {
         );
 
         let output = env
-            .rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
+            .rimz_in_zellij(room.namespace())
             .env("RIMZ_AGENT_KIND", "claude")
             .env("RIMZ_AGENT_ID", launch_id.as_str())
             .env("RIMZ_AGENT_NAME", "planner")

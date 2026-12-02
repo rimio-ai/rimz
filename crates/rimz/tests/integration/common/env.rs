@@ -9,7 +9,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::command::{ScrubSessionEnvExt, provider_home_keys};
-use super::zellij::HERMETIC_CONFIG_KDL;
+use super::zellij::{HERMETIC_CONFIG_KDL, ZellijNamespace};
 use rimz::diag::DiagSink;
 use rimz::diag::record::DiagEnvelope;
 use rimz::pane::PaneRef;
@@ -298,6 +298,23 @@ impl Env {
     /// override `current_dir`.
     pub fn rimz(&self) -> Command {
         self.rimz_at(&self.rimz_bin())
+    }
+
+    /// Base `rimz` command pointed at `namespace`'s Zellij server, sharing its
+    /// socket base, config dir, and (on Linux, via `XDG_CACHE_HOME`) 0.46+
+    /// session-index cache root while keeping this `Env`'s `RIMZ_HOME`, `HOME`,
+    /// and store roots. On macOS Zellij resolves its cache root from `HOME`, so
+    /// an `Env`/`ZellijNamespace` mix reads a different index there.
+    pub fn rimz_in_zellij(&self, namespace: &ZellijNamespace) -> Command {
+        let mut cmd = self.rimz();
+        namespace.pin_rimz(&mut cmd);
+        cmd
+    }
+
+    /// Raw `zellij` command scoped to this `Env`'s own runtime, cache, config,
+    /// and home roots — matching a server born by [`Self::rimz`].
+    pub fn zellij(&self) -> Command {
+        self.rimz_at(Path::new("zellij"))
     }
 
     /// Base command using a caller-supplied rimz executable path.
@@ -943,6 +960,50 @@ fn rimz_command_pins_the_codex_app_server_to_a_missing_binary() {
         .flatten()
         .expect("RIMZ_CODEX_BIN missing from Env::rimz");
     assert!(!codex.exists(), "{} exists", codex.display());
+}
+
+#[test]
+fn rimz_in_zellij_and_zellij_share_server_runtime_and_cache_roots() {
+    let env = Env::new();
+    let namespace = ZellijNamespace::new();
+    let configured = |cmd: &Command, key: &str| {
+        cmd.get_envs()
+            .find_map(|(name, value)| (name == key).then(|| value.map(PathBuf::from)))
+            .flatten()
+            .unwrap_or_else(|| panic!("{key} missing from command"))
+    };
+
+    let in_ns = env.rimz_in_zellij(&namespace);
+    assert_eq!(configured(&in_ns, "XDG_RUNTIME_DIR"), namespace.path());
+    assert_eq!(configured(&in_ns, "XDG_CACHE_HOME"), namespace.path());
+    assert_eq!(configured(&in_ns, "TMPDIR"), namespace.path());
+    assert_eq!(
+        configured(&in_ns, "ZELLIJ_CONFIG_DIR"),
+        namespace.path().join(".config/zellij"),
+    );
+    assert_eq!(configured(&in_ns, "HOME"), env.home_root);
+    assert_eq!(configured(&in_ns, "RIMZ_HOME"), env.rimz_home());
+    assert!(
+        in_ns
+            .get_envs()
+            .all(|(name, value)| name != "ZELLIJ_SOCKET_DIR" || value.is_none()),
+        "ZELLIJ_SOCKET_DIR must stay unset to match ZellijNamespace::command",
+    );
+
+    let raw = env.zellij();
+    assert_eq!(configured(&raw, "XDG_RUNTIME_DIR"), env.runtime_root);
+    assert_eq!(configured(&raw, "XDG_CACHE_HOME"), env.cache_root());
+    assert_eq!(configured(&raw, "HOME"), env.home_root);
+    assert_eq!(configured(&raw, "TMPDIR"), env.tmp_root());
+    assert_eq!(
+        configured(&raw, "ZELLIJ_CONFIG_DIR"),
+        env.zellij_config_dir()
+    );
+    assert!(
+        raw.get_envs()
+            .all(|(name, value)| name != "ZELLIJ_SOCKET_DIR" || value.is_none()),
+        "ZELLIJ_SOCKET_DIR must stay unset to match Env::rimz",
+    );
 }
 
 #[test]

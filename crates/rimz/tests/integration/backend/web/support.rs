@@ -743,14 +743,8 @@ impl LiveZellijWebFixture {
     }
 
     fn command(&self) -> Command {
-        let mut command = self.env.rimz();
+        let mut command = self.env.rimz_in_zellij(&self.namespace);
         command
-            .env("XDG_RUNTIME_DIR", self.namespace.path())
-            .env("TMPDIR", self.namespace.path())
-            .env(
-                "ZELLIJ_CONFIG_DIR",
-                self.namespace.path().join(".config/zellij"),
-            )
             .env("RIMZ_TTYD_BIN", &self.ttyd)
             .env("RIMZ_WEB_FONTS_OFFLINE", "1")
             .env("ZELLIJ", "0")

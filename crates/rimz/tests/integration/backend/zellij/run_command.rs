@@ -37,11 +37,8 @@ fn a_workflow_agent_step_closes_its_pane_and_preserves_unrelated_panes() {
         room.name(),
         &unrelated,
         || {
-            let mut command = env.rimz();
-            command
-                .args(["--mux", "zellij"])
-                .env("XDG_RUNTIME_DIR", room.path())
-                .env("XDG_CACHE_HOME", room.path());
+            let mut command = env.rimz_in_zellij(room.namespace());
+            command.args(["--mux", "zellij"]);
             command
         },
     );
@@ -56,11 +53,8 @@ fn a_workflow_command_runs_on_the_room_path() {
     crate::backend::workflow::check_command_runs_on_the_room_path(
         &env,
         || {
-            let mut command = env.rimz();
-            command
-                .args(["--mux", "zellij"])
-                .env("XDG_RUNTIME_DIR", room.path())
-                .env("ZELLIJ_CONFIG_DIR", room.path().join(".config/zellij"));
+            let mut command = env.rimz_in_zellij(room.namespace());
+            command.args(["--mux", "zellij"]);
             command
         },
         || {

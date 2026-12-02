@@ -3742,9 +3742,9 @@ fn zellij_recovery_survives_a_sidebar_that_outlives_its_session() {
     survivor.cwd(&env.project_root);
     let survivor = AttachProcess::on_pty(survivor, &parser);
 
-    ZellijBackend::with_runtime_dir(&env.runtime_root)
-        .kill_session(&session)
-        .expect("end the session through its own socket");
+    env.zellij()
+        .args(["kill-session", &session])
+        .assert_success_within_timeout("end the session through its own socket");
     drop(client);
     let roster = env.store().paths().live_roster.clone();
     let deadline = Instant::now() + CAPTURE_BUDGET;
