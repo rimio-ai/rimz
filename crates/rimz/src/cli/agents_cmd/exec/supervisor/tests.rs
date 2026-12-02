@@ -1595,4 +1595,50 @@ mod unloaded_hold_tests {
             "thaw_pane followed by pane close must not resume a provider"
         );
     }
+
+    #[test]
+    fn exec_card_handle_follows_card_rule_and_survives_relaunch_request() {
+        let mut agent = rimz::agents::AgentState::stub(
+            "codex",
+            "sess-perf",
+            rimz::agents::AgentStatus::Success,
+        );
+        agent.name = Some("perf".to_owned());
+        agent.name_explicit = true;
+        agent.profile = Some("workflow~coder".to_owned());
+        let posture = rimz::harness::resume::ResumePosture::default();
+        let action = rimz::harness::launch::ExecAction::Resume {
+            session_id: "sess-perf".to_owned(),
+            extra_args: Vec::new(),
+        };
+        let req =
+            rimz::launcher::swap::relaunch_request(&agent, &posture, action.clone(), None, None);
+        assert_eq!(
+            super::super::exec_card_handle(&req.identity).as_deref(),
+            Some("perf")
+        );
+
+        // Role wins over explicit name and profile.
+        agent.role = Some("reviewer".to_owned());
+        let req =
+            rimz::launcher::swap::relaunch_request(&agent, &posture, action.clone(), None, None);
+        assert_eq!(
+            super::super::exec_card_handle(&req.identity).as_deref(),
+            Some("reviewer")
+        );
+
+        // Minted non-explicit name falls through to display profile name, else None.
+        agent.role = None;
+        agent.name_explicit = false;
+        let req =
+            rimz::launcher::swap::relaunch_request(&agent, &posture, action.clone(), None, None);
+        assert_eq!(
+            super::super::exec_card_handle(&req.identity).as_deref(),
+            Some("coder")
+        );
+
+        agent.profile = None;
+        let req = rimz::launcher::swap::relaunch_request(&agent, &posture, action, None, None);
+        assert_eq!(super::super::exec_card_handle(&req.identity), None);
+    }
 }

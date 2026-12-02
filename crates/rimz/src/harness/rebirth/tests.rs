@@ -3709,6 +3709,10 @@ fn rebirth_recovers_unloaded_flat_root_into_hold_and_clears_old_wake_marker() {
     assert!(hold_req.close_pane_on_exit);
     assert_eq!(hold_req.kind, AgentKind::new_unchecked("claude"));
     assert_eq!(hold_req.agent_id, AgentSessionId::from("unloaded-root"));
+    assert_eq!(
+        hold_req.handle, None,
+        "minted non-explicit launch name must not populate the card handle"
+    );
     assert_eq!(hold_req.session_name, "rimz-reborn");
     assert_eq!(hold_req.workspace_id, fixture.paths.workspace_id);
     assert_eq!(hold_req.project_root, fixture.project);
@@ -3857,6 +3861,11 @@ fn rebirth_recovers_unloaded_team_seat_into_hold_in_team_layout() {
     assert!(hold_req.attach_on_start);
     assert_eq!(hold_req.kind, AgentKind::new_unchecked("codex"));
     assert_eq!(hold_req.agent_id, AgentSessionId::from("code-1"));
+    assert_eq!(
+        hold_req.handle.as_deref(),
+        Some("coder"),
+        "team seat role must populate the unloaded hold's card handle"
+    );
     assert_eq!(hold_req.session_name, "rimz-team-reborn");
     assert_eq!(hold_req.reclaimed_bytes, 4096);
     assert!(

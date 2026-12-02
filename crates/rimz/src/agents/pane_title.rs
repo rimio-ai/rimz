@@ -55,6 +55,21 @@ pub fn short_label<'a>(profile: Option<&'a str>, kind: &'a AgentKind) -> &'a str
     profile.map_or_else(|| kind.as_str(), crate::config::display_profile_name)
 }
 
+/// The handle shown on an agent's sidebar card and its unloaded rest screen:
+/// role, else an explicit `--name`, else the display profile name. Returns
+/// `None` when none is set (a minted petname never stands in for a handle), so
+/// surfaces fall back to the provider kind.
+pub fn card_handle(
+    role: Option<&str>,
+    name: Option<&str>,
+    name_explicit: bool,
+    profile: Option<&str>,
+) -> Option<String> {
+    role.map(str::to_owned)
+        .or_else(|| name_explicit.then(|| name.map(str::to_owned)).flatten())
+        .or_else(|| profile.map(|value| crate::config::display_profile_name(value).to_owned()))
+}
+
 /// Compose a pane's identity, following at most four parent links.
 pub fn title(seat: Seat<'_>, agents: &[AgentState]) -> PaneTitle {
     title_with_parents(seat, agents, 4)
@@ -396,5 +411,39 @@ mod tests {
             assert_eq!(launched, title(Seat::from(&stored), &[]));
             assert_eq!(launched.lead().unwrap().0, PaneTitleOrigin::Automation);
         }
+    }
+
+    #[test]
+    fn card_handle_prefers_role_over_explicit_name_over_profile_and_skips_minted_name() {
+        assert_eq!(
+            card_handle(
+                Some("coder"),
+                Some("perf"),
+                true,
+                Some("workflow~claude-code")
+            )
+            .as_deref(),
+            Some("coder")
+        );
+        assert_eq!(
+            card_handle(None, Some("perf"), true, Some("workflow~claude-code")).as_deref(),
+            Some("perf")
+        );
+        assert_eq!(
+            card_handle(
+                None,
+                Some("amber-cloud"),
+                false,
+                Some("workflow~claude-code")
+            )
+            .as_deref(),
+            Some("claude-code")
+        );
+        assert_eq!(card_handle(None, Some("amber-cloud"), false, None), None);
+        assert_eq!(
+            card_handle(None, None, true, Some("planner")).as_deref(),
+            Some("planner")
+        );
+        assert_eq!(card_handle(None, None, false, None), None);
     }
 }

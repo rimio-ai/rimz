@@ -1155,14 +1155,12 @@ impl AgentCard {
             effort: agent.effort.clone(),
             fast: agent.fast_mode(),
             auto_compact: agent.record.as_ref().and_then(|record| record.auto_compact),
-            handle: agent
-                .role
-                .clone()
-                .or_else(|| agent.name_explicit.then(|| agent.name.clone()).flatten())
-                .or_else(|| {
-                    let profile = agent.profile.as_deref()?;
-                    Some(crate::config::display_profile_name(profile).to_owned())
-                }),
+            handle: crate::agents::pane_title::card_handle(
+                agent.role.as_deref(),
+                agent.name.as_deref(),
+                agent.name_explicit,
+                agent.profile.as_deref(),
+            ),
             unloaded: agent
                 .hibernation
                 .as_ref()

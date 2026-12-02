@@ -977,6 +977,7 @@ fn run_loop(
                 name: launch_identity
                     .map(|identity| identity.name.clone())
                     .or_else(|| request.identity.name.clone()),
+                handle: super::exec_card_handle(&request.identity),
                 epoch: request.identity.params.epoch,
                 cwd: Some(state.cwd.clone()),
                 entered_worktree: state.entered_worktree.clone(),

@@ -3573,6 +3573,7 @@ fn hold_unloaded_argv_writes_request_file_and_targets_agents_exec() {
         agent_id: "sess-1".into(),
         launch_id: Some("launch_1".into()),
         name: Some("otter".into()),
+        handle: Some("perf".into()),
         epoch: Some(1),
         cwd: Some(dir.path().to_path_buf()),
         entered_worktree: None,
@@ -3593,6 +3594,17 @@ fn hold_unloaded_argv_writes_request_file_and_targets_agents_exec() {
     let decoded: HoldUnloadedRequest =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(decoded, request);
+
+    // A request file written before `handle` existed still parses with `handle: None`.
+    let mut legacy: serde_json::Value = serde_json::to_value(&request).unwrap();
+    legacy.as_object_mut().unwrap().remove("handle");
+    let legacy_decoded: HoldUnloadedRequest = serde_json::from_value(legacy).unwrap();
+    assert_eq!(legacy_decoded.handle, None);
+    let reserialized = serde_json::to_value(&legacy_decoded).unwrap();
+    assert!(
+        reserialized.get("handle").is_none(),
+        "absent handle must be omitted from serialized hold requests"
+    );
 }
 
 #[test]
