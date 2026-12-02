@@ -98,6 +98,7 @@ A test in a module you never edited can pin the old behaviour, and only the full
 - A new or extended probe or poll path: test its failure paths as well as success. A first attempt that fails with no prior state backs off and does not rerun on every pass. One target's error does not fail or silence its group. A test over a stubbed command asserts the call count per endpoint.
 - A reader bounded by a window relative to now: make the fixed timestamps of its tests (`rg -n '"20[0-9]{2}-[0-9]{2}-[0-9]{2}T'`) now-relative, or give the reader an explicit floor. A fixture inside the window today falls out of it later.
 - A read pointed at rooms beyond the caller's: trace each diagnostic record it can emit to `classify_diagnostic` in `crates/rimz/src/cli/doctor/runtime.rs`. A record classed `Investigate` shows as a health incident in the other room's `rimz doctor`, and the read writes the record again on every run.
+- A change to what `rimz start` does before it picks a backend: run `cargo xtask test -E 'binary(integration) & (test(/^zellij_socket::/) | test(/^zellij_health::/) | test(/^start::/))'`, which pin start ordering and that no probe of the rival backend runs first.
 
 ## The surface ratchet
 
