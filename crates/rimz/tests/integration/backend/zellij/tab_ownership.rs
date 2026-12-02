@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -93,7 +93,7 @@ impl TabNamingRoom {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let output = env
-                .rimz_at(Path::new("zellij"))
+                .zellij()
                 .args(["--session", &session, "action", "list-clients"])
                 .bounded_output()
                 .unwrap();
@@ -120,12 +120,14 @@ impl TabNamingRoom {
     }
 
     fn native(&self) -> Vec<ListedPane> {
-        super::support::expect_list_panes(&self.env.runtime_root, &self.session).panes
+        super::support::PaneSnapshot::load_with(|| self.env.zellij(), &self.session)
+            .unwrap_or_else(|err| panic!("{err}"))
+            .panes
     }
 
     fn action(&self, args: &[&str]) {
         self.env
-            .rimz_at(Path::new("zellij"))
+            .zellij()
             .args(["--session", &self.session, "action"])
             .args(args)
             .assert_success_within_timeout("Zellij naming action");

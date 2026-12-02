@@ -118,9 +118,16 @@ pub(in crate::backend::zellij) struct PaneSnapshot {
 
 impl PaneSnapshot {
     pub(in crate::backend::zellij) fn load(xdg: &Path, session: &str) -> Result<Self, String> {
+        Self::load_with(|| ZellijNamespace::command_at(xdg), session)
+    }
+
+    pub(in crate::backend::zellij) fn load_with(
+        mut command: impl FnMut() -> std::process::Command,
+        session: &str,
+    ) -> Result<Self, String> {
         let mut last_error = "list-panes was not run".to_owned();
         for attempt in 0..LIST_PANES_JSON_ATTEMPTS {
-            match ZellijNamespace::command_at(xdg)
+            match command()
                 .args(["--session", session, "action", "list-panes", "-j", "-a"])
                 .bounded_output_within(LIST_PANES_JSON_TIMEOUT)
             {

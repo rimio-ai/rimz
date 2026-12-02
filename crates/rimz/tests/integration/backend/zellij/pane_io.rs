@@ -66,10 +66,7 @@ fn sidebar_focus_command_targets_session_from_outside_room() {
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
         .expect("chmod zellij trace shim");
     let output = env
-        .rimz()
-        .env("XDG_RUNTIME_DIR", xdg)
-        .env("XDG_CACHE_HOME", xdg)
-        .env("TMPDIR", xdg)
+        .rimz_in_zellij(room.namespace())
         .env("RIMZ_ZELLIJ_BIN", &shim)
         .args([
             "--mux",
@@ -99,10 +96,7 @@ fn sidebar_focus_command_targets_session_from_outside_room() {
     let sidebar_pane = PaneId::from_parts(MuxName::Zellij, format!("terminal_{sidebar_id}"));
     client.press_alt_until('h', &sidebar_pane, "sidebar before smart zoom");
     let output = env
-        .rimz()
-        .env("XDG_RUNTIME_DIR", xdg)
-        .env("XDG_CACHE_HOME", xdg)
-        .env("TMPDIR", xdg)
+        .rimz_in_zellij(room.namespace())
         .env("RIMZ_ZELLIJ_BIN", &shim)
         .args(["--mux", "zellij", "pane", "zoom", "--session-name", &name])
         .bounded_output()
@@ -135,10 +129,7 @@ fn sidebar_focus_command_targets_session_from_outside_room() {
     assert_eq!(report.redocked, 0, "fullscreen geometry is not repaired");
 
     let output = env
-        .rimz()
-        .env("XDG_RUNTIME_DIR", xdg)
-        .env("XDG_CACHE_HOME", xdg)
-        .env("TMPDIR", xdg)
+        .rimz_in_zellij(room.namespace())
         .env("RIMZ_ZELLIJ_BIN", &shim)
         .args(["--mux", "zellij", "pane", "zoom", "--session-name", &name])
         .bounded_output()
@@ -718,10 +709,7 @@ fn pane_send_and_capture_address_the_resolved_room_among_two_sessions() {
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
         .expect("chmod zellij trace shim");
     let pane = |args: &[&str]| {
-        env.rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
-            .env("XDG_CACHE_HOME", xdg)
-            .env("TMPDIR", xdg)
+        env.rimz_in_zellij(room.namespace())
             .env("RIMZ_ZELLIJ_BIN", &shim)
             .arg("pane")
             .args(args)
@@ -863,10 +851,7 @@ fn pane_split_and_detach_name_the_room_among_two_sessions() {
     std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
         .expect("chmod zellij trace shim");
     let pane = |verb: &str| {
-        env.rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
-            .env("XDG_CACHE_HOME", xdg)
-            .env("TMPDIR", xdg)
+        env.rimz_in_zellij(room.namespace())
             .env("RIMZ_ZELLIJ_BIN", &shim)
             .args(["--mux", "zellij", "pane", verb])
             .bounded_output()
@@ -975,10 +960,7 @@ fn pane_capture_reads_a_held_pane_that_pane_list_omits() {
         .require_pane_in_session(&held, &here)
         .expect("a held pane is in the room");
     let pane = |args: &[&str]| {
-        env.rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
-            .env("XDG_CACHE_HOME", xdg)
-            .env("TMPDIR", xdg)
+        env.rimz_in_zellij(room.namespace())
             .arg("pane")
             .args(args)
             .bounded_output()
@@ -998,10 +980,7 @@ fn pane_capture_reads_a_held_pane_that_pane_list_omits() {
 
     write_topology_cache_from_list_panes(xdg, &workspace.workspace_id, &here);
     let list = env
-        .rimz()
-        .env("XDG_RUNTIME_DIR", xdg)
-        .env("XDG_CACHE_HOME", xdg)
-        .env("TMPDIR", xdg)
+        .rimz_in_zellij(room.namespace())
         .args(["--mux", "zellij", "pane", "list"])
         .bounded_output()
         .expect("run rimz pane list");
@@ -1083,10 +1062,7 @@ fn pane_capture_blank_pane_succeeds_with_and_without_lines_and_ansi() {
                 args.push("--ansi");
             }
             let output = env
-                .rimz()
-                .env("XDG_RUNTIME_DIR", xdg)
-                .env("XDG_CACHE_HOME", xdg)
-                .env("TMPDIR", xdg)
+                .rimz_in_zellij(room.namespace())
                 .args(args)
                 .bounded_output()
                 .expect("capture blank pane");
@@ -1140,10 +1116,7 @@ fn pane_capture_lines_bounds_scrollback_without_blank_padding() {
     .expect("capture pane");
     let target = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", target.id)).to_string();
     let capture = |args: &[&str]| {
-        env.rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
-            .env("XDG_CACHE_HOME", xdg)
-            .env("TMPDIR", xdg)
+        env.rimz_in_zellij(room.namespace())
             .arg("pane")
             .args(args)
             .bounded_output()
@@ -1235,10 +1208,7 @@ fn pane_send_and_capture_refuse_a_suppressed_pane_until_it_returns() {
         "shell prompt before the pane is suppressed",
     );
     let pane = |args: &[&str]| {
-        env.rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
-            .env("XDG_CACHE_HOME", xdg)
-            .env("TMPDIR", xdg)
+        env.rimz_in_zellij(room.namespace())
             .arg("pane")
             .args(args)
             .bounded_output()

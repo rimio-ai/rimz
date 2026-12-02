@@ -119,9 +119,8 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
                 transcript.display(),
                 env.project_root.display()
             );
-            let mut feed = env.rimz();
-            feed.env("XDG_RUNTIME_DIR", xdg)
-                .env("RIMZ_AGENT_PID", provider_pid.to_string())
+            let mut feed = env.rimz_in_zellij(room.namespace());
+            feed.env("RIMZ_AGENT_PID", provider_pid.to_string())
                 .args(["hooks", "feed", "--source", "claude"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::null())
@@ -156,12 +155,8 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
         if unload {
             args.push("--unload");
         }
-        // Zellij 0.46.1 maps a session's name to its socket through an index under its cache
-        // dir, so a client with another cache dir finds the room only by its socket hash.
         let out = env
-            .rimz()
-            .env("XDG_RUNTIME_DIR", xdg)
-            .env("XDG_CACHE_HOME", xdg)
+            .rimz_in_zellij(room.namespace())
             .env("PATH", path_with_front(&agent_bin))
             .args(&args)
             .bounded_output()

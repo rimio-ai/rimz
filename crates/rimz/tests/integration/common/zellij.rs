@@ -88,6 +88,21 @@ impl ZellijNamespace {
         command.env("ZELLIJ_CONFIG_DIR", path.join(".config/zellij"));
     }
 
+    /// Point an `Env`-built command at this namespace's Zellij server so both
+    /// share the socket base, config directory, and (on Linux, via
+    /// `XDG_CACHE_HOME`) 0.46+ session-index cache root while keeping the
+    /// command's `Env` home and store roots. On macOS Zellij resolves its cache
+    /// root from `HOME`, so an `Env`/`ZellijNamespace` mix reads a different
+    /// index there.
+    pub fn pin_rimz(&self, command: &mut Command) {
+        let path = self.path();
+        command
+            .env("XDG_RUNTIME_DIR", path)
+            .env("XDG_CACHE_HOME", path)
+            .env("TMPDIR", path)
+            .env("ZELLIJ_CONFIG_DIR", path.join(".config/zellij"));
+    }
+
     /// Best-effort teardown for an owned session.
     pub fn delete_session(&self, name: &str) {
         let _ = self

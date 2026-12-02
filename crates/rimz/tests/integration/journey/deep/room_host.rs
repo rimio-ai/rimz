@@ -383,13 +383,15 @@ impl Room {
         if fresh_start {
             // Start the host before either supervisor can attach. The gate release
             // bounds both supervisors' later `started` clocks, even under load.
-            let runtime = match &room.live {
-                LiveRoom::Tmux { _runtime, .. } => _runtime.path(),
-                LiveRoom::Zellij { cleanup, .. } => cleanup.namespace.path(),
+            let mut command = match &room.live {
+                LiveRoom::Tmux { _runtime, .. } => {
+                    let mut command = room.env.rimz();
+                    command.env("XDG_RUNTIME_DIR", _runtime.path());
+                    command
+                }
+                LiveRoom::Zellij { cleanup, .. } => room.env.rimz_in_zellij(&cleanup.namespace),
             };
-            let mut command = room.env.rimz();
             command
-                .env("XDG_RUNTIME_DIR", runtime)
                 .args([
                     "sidebar",
                     "host",
