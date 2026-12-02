@@ -627,3 +627,20 @@ fn stats_counts_forward_successes_and_retains_refusals_as_held() {
         "{text}"
     );
 }
+
+#[test]
+fn stats_refresh_requires_a_terminal() {
+    let env = Env::new();
+    for args in [
+        vec!["stats", "--refresh"],
+        vec!["stats", "--refresh", "--hold"],
+    ] {
+        let output = env.rimz().args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "error: `rimz stats --refresh` needs a terminal; use `rimz stats` for one snapshot"
+        );
+        assert!(output.stdout.is_empty());
+    }
+}

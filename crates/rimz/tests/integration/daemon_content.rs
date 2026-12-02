@@ -189,6 +189,12 @@ fn content_supervisor_respawns_stats_on_its_running_build_after_exec_failure() {
     );
     let log = env.home_root.join("supervisor.stderr");
     let pty = nix::pty::openpty(None, None).unwrap();
+    let mut master = std::fs::File::from(pty.master);
+    let _drain = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while matches!(std::io::Read::read(&mut master, &mut buf), Ok(n) if n > 0) {}
+    });
+    let slave = pty.slave;
     let mut supervisor = ChildGuard {
         child: env
             .rimz_at(&room_bin)
@@ -196,8 +202,8 @@ fn content_supervisor_respawns_stats_on_its_running_build_after_exec_failure() {
             .arg(&env.project_root)
             .args(["--workspace-id", env.workspace_id.as_str()])
             .env("RIMZ_TEST_SIDEBAR_RECORD_POLL_MS", "50")
-            .stdin(pty.slave.try_clone().unwrap())
-            .stdout(Stdio::null())
+            .stdin(slave.try_clone().unwrap())
+            .stdout(slave)
             .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap(),

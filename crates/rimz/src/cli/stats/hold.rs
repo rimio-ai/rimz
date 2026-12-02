@@ -26,6 +26,9 @@ impl RefreshWorker {
 }
 
 pub(super) fn run_refresh(dollars: bool, hold: bool, active: Window) -> Result<()> {
+    if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+        anyhow::bail!("`rimz stats --refresh` needs a terminal; use `rimz stats` for one snapshot");
+    }
     install_reload_signal()?;
     let glyphs = resolve_panel_glyphs(&super::super::machine_config().theme);
     let paths = RuntimePaths::shared();

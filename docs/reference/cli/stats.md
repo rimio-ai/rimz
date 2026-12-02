@@ -110,7 +110,7 @@ Stderr adds one warning per account in two cases, each naming its UTC dates with
 
 ## The held dashboard
 
-`rimz stats --refresh` takes over the pane on the terminal's alternate screen and repaints in place, leaving no scrollback. It is the default pane of the `rimzd` daemon view ([rimzd internals](../../internals/rimzd.md)).
+`rimz stats --refresh` takes over the pane on the terminal's alternate screen and repaints in place, leaving no scrollback. It requires a terminal on stdin and stdout; without one it refuses and points to `rimz stats`. It is the default pane of the `rimzd` daemon view ([rimzd internals](../../internals/rimzd.md)).
 
 | Key | Action |
 | --- | --- |
