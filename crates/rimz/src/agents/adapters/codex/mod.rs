@@ -1957,17 +1957,7 @@ fn refresh_local_context_under(
     ctx: &LocalContextRefreshCtx<'_>,
     codex_home: Option<&Path>,
 ) -> Option<LocalContextRefresh> {
-    let mut refresh = refresh_transcript_context(
-        ctx.agent_id,
-        ctx.model_hint,
-        ctx.prior_transcript_path,
-        ctx.prior_transcript_stat,
-        ctx.prior_spend_fold,
-        ctx.shared_pricing_cache_path,
-        ctx.login_env,
-        ctx.open_permission_since,
-        ctx.prior_permission_settle,
-    );
+    let mut refresh = refresh_transcript_context(ctx);
     let session_name = codex_home
         .and_then(|home| session_index::session_name_under(home, ctx.agent_id))
         .filter(|name| Some(name.as_str()) != ctx.prior_session_name);
