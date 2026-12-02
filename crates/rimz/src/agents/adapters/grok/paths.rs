@@ -80,14 +80,11 @@ pub(super) fn locate_binary(login_env: &BTreeMap<String, String>) -> Option<Path
         .find(|path| path.is_file())
 }
 
-pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("RIMZ_GROK_HOOKS").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(path));
-    }
+fn validated_home(login_env: &BTreeMap<String, String>, target: &str) -> Result<PathBuf> {
     let Some(dir) = home(login_env) else {
         return Err(AgentErr::Install {
             agent: "grok",
-            reason: "$GROK_HOME and $HOME are not set; cannot resolve Grok hooks".to_owned(),
+            reason: format!("$GROK_HOME and $HOME are not set; cannot resolve {target}"),
         });
     };
     if !dir.is_absolute() {
@@ -96,7 +93,64 @@ pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf
             reason: format!("GROK_HOME must be absolute (got {})", dir.display()),
         });
     }
-    Ok(dir.join("hooks/rimz.json"))
+    Ok(dir)
+}
+
+pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("RIMZ_GROK_HOOKS").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(path));
+    }
+    Ok(validated_home(login_env, "Grok hooks")?.join("hooks/rimz.json"))
+}
+
+pub(super) fn config_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
+    Ok(validated_home(login_env, "Grok config")?.join("config.toml"))
+}
+
+/// Displaced statusline record path following the real `config.toml` target:
+/// `rimz_home/grok-statusline.toml` when `config_path` resolves to
+/// `HOME/.grok/config.toml`, otherwise `rimz-statusline.toml` beside the
+/// resolved `config.toml`.
+pub(super) fn statusline_record_path(
+    config_path: &Path,
+    login_env: &BTreeMap<String, String>,
+    rimz_home: &Path,
+) -> Result<PathBuf> {
+    let resolved = crate::agents::provider_file::resolve_write_path(config_path)?;
+    let real_config = canonicalize_existing_prefix(&resolved);
+    let default_home = login_env
+        .get("HOME")
+        .filter(|value| !value.is_empty())
+        .map(|home| PathBuf::from(home).join(".grok"))
+        .filter(|path| path.is_absolute())
+        .map(|path| canonicalize_existing_prefix(&path));
+    if default_home
+        .as_ref()
+        .is_some_and(|default| real_config == default.join("config.toml"))
+    {
+        return Ok(rimz_home.join("grok-statusline.toml"));
+    }
+    let sibling_base = if resolved == config_path {
+        config_path
+    } else {
+        real_config.as_path()
+    };
+    Ok(sibling_base.with_file_name("rimz-statusline.toml"))
+}
+
+fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(canonical) = std::fs::canonicalize(ancestor) {
+            let suffix = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
+            let joined = if suffix.as_os_str().is_empty() {
+                canonical
+            } else {
+                canonical.join(suffix)
+            };
+            return crate::utils::path::normalize_path_lexical(&joined);
+        }
+    }
+    crate::utils::path::normalize_path_lexical(path)
 }
 
 /// Accept only a root session's unified transcript at
@@ -420,5 +474,153 @@ mod tests {
             ("HOME".to_owned(), user_home.to_string_lossy().into_owned()),
         ]);
         assert_eq!(locate_binary(&named_env), Some(install_grok));
+    }
+
+    #[test]
+    fn config_path_resolves_login_home_and_refuses_missing_or_relative() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let named = dir.path().join("named");
+
+        let default_env =
+            BTreeMap::from([("HOME".to_owned(), home.to_string_lossy().into_owned())]);
+        assert_eq!(
+            config_path(&default_env).unwrap(),
+            home.join(".grok/config.toml")
+        );
+
+        let named_env = BTreeMap::from([
+            ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+            ("GROK_HOME".to_owned(), named.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(config_path(&named_env).unwrap(), named.join("config.toml"));
+
+        let missing = config_path(&BTreeMap::new()).unwrap_err();
+        assert!(
+            matches!(missing, AgentErr::Install { agent: "grok", .. }),
+            "missing home should fail with Install: {missing:?}"
+        );
+
+        let relative_env = BTreeMap::from([("GROK_HOME".to_owned(), "relative/grok".to_owned())]);
+        let relative = config_path(&relative_env).unwrap_err();
+        assert!(
+            matches!(relative, AgentErr::Install { agent: "grok", ref reason } if reason.contains("must be absolute")),
+            "relative GROK_HOME should be refused: {relative:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn statusline_record_path_follows_resolved_config_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let default_grok = home.join(".grok");
+        let nested_grok = default_grok.join("work");
+        let named_own = dir.path().join("accounts/own");
+        let named_shared = dir.path().join("accounts/shared");
+        let named_dangling = dir.path().join("accounts/dangling");
+        let external_shared = dir.path().join("external/grok");
+        let named_external = dir.path().join("accounts/external");
+        let rimz_home = dir.path().join("rimz-home");
+
+        for path in [
+            &default_grok,
+            &nested_grok,
+            &named_own,
+            &named_shared,
+            &named_dangling,
+            &external_shared,
+            &named_external,
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let default_config = default_grok.join("config.toml");
+        std::fs::write(&default_config, "").unwrap();
+        let nested_config = nested_grok.join("config.toml");
+        std::fs::write(&nested_config, "").unwrap();
+        symlink(&default_config, named_shared.join("config.toml")).unwrap();
+        // Relative symlink pointing to a not-yet-created file inside `HOME/.grok`.
+        symlink(
+            "../../home/.grok/config.toml",
+            named_dangling.join("config.toml"),
+        )
+        .unwrap();
+        // Symlink pointing outside `HOME/.grok` puts the record beside the target.
+        let external_config = external_shared.join("config.toml");
+        std::fs::write(&external_config, "").unwrap();
+        symlink(&external_config, named_external.join("config.toml")).unwrap();
+
+        let env_with = |grok_home: Option<&Path>| {
+            let mut env =
+                BTreeMap::from([("HOME".to_owned(), home.to_string_lossy().into_owned())]);
+            if let Some(dir) = grok_home {
+                env.insert("GROK_HOME".to_owned(), dir.to_string_lossy().into_owned());
+            }
+            env
+        };
+
+        let expected_default_record = rimz_home.join("grok-statusline.toml");
+        assert_eq!(
+            statusline_record_path(&default_config, &env_with(None), &rimz_home).unwrap(),
+            expected_default_record,
+            "default account uses rimz_home/grok-statusline.toml"
+        );
+        assert_eq!(
+            statusline_record_path(&default_config, &env_with(Some(&default_grok)), &rimz_home)
+                .unwrap(),
+            expected_default_record,
+            "explicit GROK_HOME pointing at HOME/.grok uses rimz_home/grok-statusline.toml"
+        );
+        assert_eq!(
+            statusline_record_path(
+                &named_shared.join("config.toml"),
+                &env_with(Some(&named_shared)),
+                &rimz_home
+            )
+            .unwrap(),
+            expected_default_record,
+            "symlinked config.toml into HOME/.grok shares rimz_home/grok-statusline.toml"
+        );
+        assert_eq!(
+            statusline_record_path(
+                &named_dangling.join("config.toml"),
+                &env_with(Some(&named_dangling)),
+                &rimz_home
+            )
+            .unwrap(),
+            expected_default_record,
+            "relative symlink into HOME/.grok resolves to rimz_home/grok-statusline.toml"
+        );
+        assert_eq!(
+            statusline_record_path(&nested_config, &env_with(Some(&nested_grok)), &rimz_home)
+                .unwrap(),
+            nested_grok.join("rimz-statusline.toml"),
+            "nested home under HOME/.grok puts rimz-statusline.toml beside its own config.toml"
+        );
+        assert_eq!(
+            statusline_record_path(
+                &named_own.join("config.toml"),
+                &env_with(Some(&named_own)),
+                &rimz_home
+            )
+            .unwrap(),
+            named_own.join("rimz-statusline.toml"),
+            "standalone named account puts rimz-statusline.toml beside its own config.toml"
+        );
+        assert_eq!(
+            statusline_record_path(
+                &named_external.join("config.toml"),
+                &env_with(Some(&named_external)),
+                &rimz_home
+            )
+            .unwrap(),
+            external_shared
+                .canonicalize()
+                .unwrap()
+                .join("rimz-statusline.toml"),
+            "symlink outside HOME/.grok puts rimz-statusline.toml beside the resolved target"
+        );
     }
 }
