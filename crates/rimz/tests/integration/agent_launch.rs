@@ -13491,8 +13491,9 @@ async fn exec_failed_definition_persists_detail_before_releasing_run_waiter() {
 /// past `RIMZ_TEST_STARTUP_DEATHS`, when set, exit 0 instead. Each launch
 /// leaves its environment in `<log>.env`, and with `RIMZ_TEST_STARTUP_STTY`
 /// set a death first leaves the terminal raw, as a TUI killed mid-setup does.
-/// With `RIMZ_TEST_PARENT_ENDED_MARKER` set, a launch first waits up to 30 s
-/// for the wrapper's parent watchdog to mark the parent ended.
+/// With `RIMZ_TEST_STARTUP_DEATH_GATE` set, a launch touches `<gate>.ready`
+/// after recording its start and waits up to 60 s for `<gate>.go` before
+/// exiting.
 #[cfg(unix)]
 fn write_counting_dead_agent(env: &Env, log: &std::path::Path) -> std::path::PathBuf {
     let dir = env.home_root.join("agent-bin");
@@ -13500,7 +13501,7 @@ fn write_counting_dead_agent(env: &Env, log: &std::path::Path) -> std::path::Pat
         &dir,
         "codex",
         &format!(
-            "if [ \"${{1:-}}\" = --version ]; then echo 0.163.0; exit 0; fi\nprintf 'launch\\n' >> '{log}'\nenv > '{log}.env'\nif [ -n \"${{RIMZ_TEST_PARENT_ENDED_MARKER:-}}\" ]; then i=0; while [ ! -e \"$RIMZ_TEST_PARENT_ENDED_MARKER\" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done; fi\nif [ \"$(($(wc -l < '{log}')))\" -gt \"${{RIMZ_TEST_STARTUP_DEATHS:-99}}\" ]; then exit 0; fi\nif [ -n \"${{RIMZ_TEST_STARTUP_STTY:-}}\" ]; then stty raw -echo; fi\nexit 7",
+            "if [ \"${{1:-}}\" = --version ]; then echo 0.163.0; exit 0; fi\nprintf 'launch\\n' >> '{log}'\nenv > '{log}.env'\nif [ -n \"${{RIMZ_TEST_STARTUP_DEATH_GATE:-}}\" ]; then : > \"${{RIMZ_TEST_STARTUP_DEATH_GATE}}.ready\"; i=0; while [ ! -e \"${{RIMZ_TEST_STARTUP_DEATH_GATE}}.go\" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done; fi\nif [ \"$(($(wc -l < '{log}')))\" -gt \"${{RIMZ_TEST_STARTUP_DEATHS:-99}}\" ]; then exit 0; fi\nif [ -n \"${{RIMZ_TEST_STARTUP_STTY:-}}\" ]; then stty raw -echo; fi\nexit 7",
             log = log.display()
         ),
     );
@@ -13904,6 +13905,24 @@ fn a_stop_signal_during_the_startup_relaunch_wait_cancels_the_relaunch() {
     assert!(!seen.contains("died at startup"), "{seen}");
 }
 
+#[cfg(unix)]
+fn spawn_startup_relaunch_wrapper(
+    env: &Env,
+    request: &ExecRequest,
+    command: impl FnOnce(&mut std::process::Command),
+) -> std::process::Child {
+    write_startup_relaunch_config(env, "startup-relaunch-wait = \"5m\"");
+    let mut wrapper = env.rimz();
+    wrapper
+        .args(exec_args(env, request))
+        .env("SHELL", write_fake_login_shell(env, "rimz-test-sh", &[]))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    command(&mut wrapper);
+    wrapper.spawn().expect("spawn exec wrapper")
+}
+
 /// Spawns `request` behind a five-minute relaunch wait, runs `during` once the
 /// wait is announced, and returns the wrapper's stderr once it exits.
 #[cfg(unix)]
@@ -13915,16 +13934,7 @@ fn interrupt_the_startup_relaunch_wait(
 ) -> String {
     use std::io::Read as _;
 
-    write_startup_relaunch_config(env, "startup-relaunch-wait = \"5m\"");
-    let mut wrapper = env.rimz();
-    wrapper
-        .args(exec_args(env, request))
-        .env("SHELL", write_fake_login_shell(env, "rimz-test-sh", &[]))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped());
-    command(&mut wrapper);
-    let mut wrapper = wrapper.spawn().expect("spawn exec wrapper");
+    let mut wrapper = spawn_startup_relaunch_wrapper(env, request, command);
     let mut stderr = wrapper.stderr.take().expect("wrapper stderr");
     let mut seen = String::new();
     let mut byte = [0u8; 1];
@@ -14054,13 +14064,16 @@ fn a_session_registered_during_the_startup_relaunch_wait_is_not_relaunched() {
 }
 
 /// A subagent whose parent ends around a startup death is settled as a parent
-/// end. With `parent_ended_before_launch` the seed already shows the end, so
-/// the watchdog probes at once and the provider dies only once the watchdog
-/// has stored it; the wrapper's confirmation at the grace's end is the
-/// fallback, so no relaunch is announced. Otherwise the parent ends during the
-/// announced relaunch wait and the watchdog cancels before the respawn.
+/// end. With `parent_ended_before_death` the parent stays alive until the
+/// wrapper has parked and the provider has recorded its start, then ends
+/// before the provider exits 7; with the periodic watchdog interval far past
+/// the test, only the wrapper's confirmation at the first-hook grace's end
+/// observes it, so no relaunch is announced. Otherwise the parent ends during
+/// the announced relaunch wait and the watchdog cancels before the respawn.
 #[cfg(unix)]
-fn parent_end_after_a_startup_death(parent_ended_before_launch: bool) {
+fn parent_end_after_a_startup_death(parent_ended_before_death: bool) {
+    use std::io::Read as _;
+
     let env = Env::new();
     env.record(&env.project_root);
     let launch_log = env.home_root.join("launches.log");
@@ -14110,14 +14123,11 @@ fn parent_end_after_a_startup_death(parent_ended_before_launch: bool) {
     request.close_pane_on_exit = true;
     request.identity.name = Some("otter".to_owned());
     request.identity.launch_id = Some(launch_id.to_owned());
-    if parent_ended_before_launch {
-        parent("SessionEnd", LifecycleSignal::Ended);
-    }
     let mux_log = env.home_root.join("mux.log");
-    let ended_marker = env.home_root.join("parent-ended.marker");
+    let death_gate = env.home_root.join("startup-death-gate");
     let wrapper_env = |wrapper: &mut std::process::Command| {
-        if parent_ended_before_launch {
-            wrapper.env("RIMZ_TEST_PARENT_ENDED_MARKER", &ended_marker);
+        if parent_ended_before_death {
+            wrapper.env("RIMZ_TEST_STARTUP_DEATH_GATE", &death_gate);
         }
         wrapper
             .args(["--mux", "zellij"])
@@ -14125,24 +14135,72 @@ fn parent_end_after_a_startup_death(parent_ended_before_launch: bool) {
             .env("ZELLIJ_PANE_ID", "4")
             .env("RIMZ_TEST_ZELLIJ_LOG", &mux_log)
             .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
-            // Before launch, only the seed's immediate probe lands within the
-            // test; in the wait, probes land well before its five minutes end.
+            // Before the startup death, no periodic probe lands within the
+            // test, so only the grace-end confirmation cancels; in the wait,
+            // probes land well before its five minutes end.
             .env(
                 "RIMZ_TEST_SUBAGENT_PARENT_PROBE_INTERVAL_MS",
-                if parent_ended_before_launch {
-                    "60000"
+                if parent_ended_before_death {
+                    "3600000"
                 } else {
                     "250"
                 },
             );
     };
-    let stderr = interrupt_the_startup_relaunch_wait(&env, &request, wrapper_env, || {
+    let stderr = if parent_ended_before_death {
+        let ready_marker = death_gate.with_extension("ready");
+        let go_marker = death_gate.with_extension("go");
+        let mut wrapper = spawn_startup_relaunch_wrapper(&env, &request, wrapper_env);
+        let mut stderr = wrapper.stderr.take().expect("wrapper stderr");
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let parked = rimz::proc::argv(wrapper.id())
+                .is_some_and(|argv| argv.iter().any(|arg| arg == "--supervise"));
+            if ready_marker.exists() && parked {
+                break;
+            }
+            if wrapper.try_wait().expect("poll wrapper").is_some() {
+                let mut seen = String::new();
+                let _ = stderr.read_to_string(&mut seen);
+                panic!("wrapper exited before provider reached startup-death gate: {seen}");
+            }
+            if std::time::Instant::now() >= ready_deadline {
+                let _ = wrapper.kill();
+                let _ = wrapper.wait();
+                panic!(
+                    "provider did not reach startup-death gate (ready={}, parked={parked})",
+                    ready_marker.exists()
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
         parent("SessionEnd", LifecycleSignal::Ended);
-    });
+        std::fs::write(&go_marker, b"go\n").expect("release startup death");
+        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while wrapper.try_wait().expect("poll wrapper").is_none() {
+            if std::time::Instant::now() >= exit_deadline {
+                let _ = wrapper.kill();
+                let _ = wrapper.wait();
+                let mut seen = String::new();
+                let _ = stderr.read_to_string(&mut seen);
+                panic!("the wrapper kept waiting to relaunch: {seen}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let mut seen = String::new();
+        stderr
+            .read_to_string(&mut seen)
+            .expect("drain wrapper stderr");
+        seen
+    } else {
+        interrupt_the_startup_relaunch_wait(&env, &request, wrapper_env, || {
+            parent("SessionEnd", LifecycleSignal::Ended);
+        })
+    };
 
     assert_eq!(
         stderr.contains("relaunching in 5m"),
-        !parent_ended_before_launch,
+        !parent_ended_before_death,
         "{stderr}"
     );
     assert_eq!(launch_count(&launch_log), 1, "{stderr}");
