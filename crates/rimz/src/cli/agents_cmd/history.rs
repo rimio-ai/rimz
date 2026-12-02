@@ -37,11 +37,13 @@ pub(super) fn history_agent(
         .read_transcript_messages(path, Some(&agent.agent_id))
         .with_context(|| format!("reading agent transcript `{}`", path.display()))?;
     let spend = adapter.parse_spend(path, None, &prices);
-    let turns = rimz::agents::turns::session_turns(
+    let turns = adapter.session_turns(
+        path,
         &messages,
         &spend.entries,
         agent.agent_id.as_str(),
         session_open(&agent),
+        &prices,
     );
     let turns = turns.into_iter().map(HistoryTurn::new).collect::<Vec<_>>();
     let keys = turns

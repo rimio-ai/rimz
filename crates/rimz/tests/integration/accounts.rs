@@ -2025,7 +2025,7 @@ fn accounts_remove_warns_only_for_rooms_pinning_the_account() {
 #[test]
 fn machine_account_switch_and_removal_preserve_declared_accounts() {
     let env = Env::new();
-    crate::common::write_path_shim(&provider_bin(&env), "grok", "echo 0.0.0");
+    crate::common::write_path_shim(&provider_bin(&env), "grok", "echo 'grok 2.0.6'");
     succeeded(
         &hermetic(&env, &mut env.rimz())
             .args(["hooks", "install", "grok"])

@@ -142,7 +142,7 @@ fn spending_discovery_override_reaches_worker_and_restores_prior() {
 
 #[test]
 fn cache_hit_skips_io_and_version_gate_discards_old_entries() {
-    assert_eq!(SPENDING_CACHE_VERSION, 32);
+    assert_eq!(SPENDING_CACHE_VERSION, 33);
     let dir = TempDir::new().unwrap();
     let today = utc_date(NOW_SECS);
     let file = write_jsonl(
@@ -1108,4 +1108,95 @@ fn refresh_finishes_every_file_once_and_reports_only_uncached_misses_unread() {
     assert_eq!(stats.parse_jobs, 1);
     assert_eq!(finished, (1..=files.len()).collect::<Vec<_>>());
     assert_eq!(unread_paths, [files[0].path.clone()]);
+}
+
+#[test]
+fn grok_mid_rewrite_malformed_usage_preserves_cached_spend() {
+    let dir = TempDir::new().unwrap();
+    let grok = crate::agents::definition_by_kind("grok").unwrap();
+    let usage = dir.path().join("agent-host/sessions/s1/usage.json");
+    std::fs::create_dir_all(usage.parent().unwrap()).unwrap();
+    let ts = iso_at(NOW_SECS);
+    let two_turns = serde_json::json!({
+        "sessionId": "s1",
+        "updatedAt": ts,
+        "turns": [
+            {
+                "turnNumber": 1,
+                "endedAt": ts,
+                "turnId": "t1",
+                "inputTokens": 1_000,
+                "outputTokens": 10,
+                "cachedReadTokens": 0,
+                "cacheCreationTokens": 0,
+                "totalTokens": 1_010,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7",
+                "costUsdTicks": 2_000_000_000_i64,
+                "modelUsage": {
+                    "grok-4.7": {
+                        "inputTokens": 1_000,
+                        "outputTokens": 10,
+                        "cachedReadTokens": 0,
+                        "cacheCreationTokens": 0,
+                        "totalTokens": 1_010,
+                        "modelCalls": 1,
+                        "costUsdTicks": 2_000_000_000_i64
+                    }
+                }
+            },
+            {
+                "turnNumber": 2,
+                "endedAt": ts,
+                "turnId": "t2",
+                "inputTokens": 2_000,
+                "outputTokens": 20,
+                "cachedReadTokens": 0,
+                "cacheCreationTokens": 0,
+                "totalTokens": 2_020,
+                "modelCalls": 1,
+                "turnCount": 1,
+                "primaryModelId": "grok-4.7",
+                "costUsdTicks": 3_000_000_000_i64,
+                "modelUsage": {
+                    "grok-4.7": {
+                        "inputTokens": 2_000,
+                        "outputTokens": 20,
+                        "cachedReadTokens": 0,
+                        "cacheCreationTokens": 0,
+                        "totalTokens": 2_020,
+                        "modelCalls": 1,
+                        "costUsdTicks": 3_000_000_000_i64
+                    }
+                }
+            }
+        ]
+    });
+    let one_turn = serde_json::json!({
+        "sessionId": "s1",
+        "updatedAt": ts,
+        "turns": [two_turns["turns"][0].clone()]
+    });
+    let files = [spending_file(grok, usage.clone())];
+    let mut cache = SpendingDiskCache::default();
+
+    std::fs::write(&usage, two_turns.to_string()).unwrap();
+    let initial = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
+    assert!((initial.total.headline.usd - 0.5).abs() < 1e-12);
+
+    // Shorter truncated rewrite must preserve cached $0.50 rather than wiping it.
+    std::fs::write(&usage, r#"{"sessionId":"s1","turns":[{"#).unwrap();
+    let truncated = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
+    assert!((truncated.total.headline.usd - 0.5).abs() < 1e-12);
+
+    // Shorter whitespace rewrite also preserves cached $0.50.
+    std::fs::write(&usage, " \n").unwrap();
+    let whitespace = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
+    assert!((whitespace.total.headline.usd - 0.5).abs() < 1e-12);
+
+    // Valid shorter rewrite replaces cleanly with $0.20.
+    std::fs::write(&usage, one_turn.to_string()).unwrap();
+    let replaced = compute_spending(&files, &mut cache, &PriceBook::default(), NOW_SECS);
+    assert!((replaced.total.headline.usd - 0.2).abs() < 1e-12);
 }

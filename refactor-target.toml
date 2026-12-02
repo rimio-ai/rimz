@@ -572,7 +572,8 @@ upward-dependencies = [
 # quota ledger reads and pure event derivation with `accounts history` and `quota_week` (+5).
 # Hibernation::is_unloaded and AgentState::is_unloaded share the unloaded-stage predicate with
 # message delivery and idle compaction (+2).
-surface-budget = 1465
+# TranscriptCapability::session_turns lets adapters override per-turn history pairing (Grok order join) (+1).
+surface-budget = 1466
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

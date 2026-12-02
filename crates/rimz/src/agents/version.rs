@@ -308,6 +308,30 @@ mod tests {
     }
 
     #[test]
+    fn grok_version_floor_requires_unified_2_0_and_parses_unified_banner() {
+        assert_eq!(
+            conventional_cli_version("grok 2.0.6 (945b2101f8a1, public 1.0.97) [unified]\n", "")
+                .as_deref(),
+            Some("2.0.6")
+        );
+        let agent = crate::agents::find_definition("grok").unwrap();
+        let path = std::path::Path::new("/opt/bin/grok");
+        let error = check_launch_version(agent, path, Some(CliVersion::new(1, 0, 52)))
+            .expect_err("Grok 1.0.x must refuse launch");
+        assert_eq!(
+            error.to_string(),
+            "grok 1.0.52 at /opt/bin/grok is older than 2.0.0, the oldest release RimZ supports; run `grok update`"
+        );
+        for found in [
+            None,
+            Some(CliVersion::new(2, 0, 0)),
+            Some(CliVersion::new(2, 0, 6)),
+        ] {
+            assert!(check_launch_version(agent, path, found).is_ok());
+        }
+    }
+
+    #[test]
     fn opencode_version_floor_names_the_major_upgrade() {
         let agent = crate::agents::find_definition("opencode").unwrap();
         let path = std::path::Path::new("/opt/bin/opencode");

@@ -1400,6 +1400,23 @@ pub trait TranscriptCapability: CoreCapability {
             messages: self.stream_assistant_messages(&lines),
         })
     }
+
+    /// Group one session's normalized transcript and spend rows by user turn.
+    /// The default pairs entries to prompts by timestamp window; adapters whose
+    /// transcript timestamps carry coarser resolution than their spend rows
+    /// override this to join turns directly from their session spend record.
+    fn session_turns(
+        &self,
+        path: &Path,
+        messages: &[transcript::TranscriptMessage],
+        entries: &[spending::CachedEntry],
+        session_id: &str,
+        session_open: bool,
+        prices: &PriceBook,
+    ) -> Vec<crate::agents::turns::TurnRecord> {
+        let _ = (path, prices);
+        crate::agents::turns::session_turns(messages, entries, session_id, session_open)
+    }
 }
 
 #[doc(hidden)]

@@ -483,6 +483,7 @@ fn soft_compact_participation_pins_every_builtin_skip_and_reason() {
         skipped,
         [
             ("amp", "no compact command".into()),
+            ("grok", "no live context reading".into()),
             ("hermes", "no compaction signal".into()),
             ("kiro", "no compaction signal".into()),
             ("minimax", "no live context reading".into()),
@@ -501,6 +502,7 @@ fn soft_compact_participation_pins_every_builtin_skip_and_reason() {
         unreminded,
         [
             ("amp", "no compact command".into()),
+            ("grok", "no live context reading".into()),
             ("hermes", "no compaction signal".into()),
             ("kimi", "no hook context".into()),
             ("kiro", "no compaction signal".into()),

@@ -116,6 +116,11 @@ fn reminder_requires_a_live_participating_open_turn_above_its_line() {
             a.kind = AgentKind::new_unchecked("amp");
             a
         }),
+        ("no live context reading", {
+            let mut a = candidate.clone();
+            a.kind = AgentKind::new_unchecked("grok");
+            a
+        }),
         ("no hook context", {
             let mut a = candidate.clone();
             a.kind = AgentKind::new_unchecked("kimi");
@@ -983,7 +988,7 @@ fn fill_guard_verdicts_cover_guarded_percent_token_unguarded_clear_and_continuat
     }
 
     // Unguarded participating kinds re-arm on the count alone.
-    for kind in ["droid", "grok", "qwen"] {
+    for kind in ["antigravity", "copilot", "droid", "qwen"] {
         let mut candidate = agent();
         candidate.kind = AgentKind::new_unchecked(kind);
         candidate.compaction_count = 1;
