@@ -209,6 +209,7 @@ impl ChangedSessionRefreshFixture {
             agent_id: &self.session_id,
             model_hint: None,
             prior_session_name: None,
+            prior_model_display_name: None,
             current_transcript_path: Some(transcript),
             prior_transcript_path: Some(transcript),
             prior_transcript_stat: None,

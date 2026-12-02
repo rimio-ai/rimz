@@ -274,6 +274,9 @@ pub(super) fn merge_agent_context_sidecars(input: ContextSidecarInput<'_>) {
         prior_session_name: prior
             .as_ref()
             .and_then(|record| record.context.session_name.as_deref()),
+        prior_model_display_name: prior
+            .as_ref()
+            .and_then(|record| record.context.model_display_name.as_deref()),
         current_transcript_path: transcript_path,
         prior_transcript_path: selected_transcript_path,
         prior_transcript_stat,

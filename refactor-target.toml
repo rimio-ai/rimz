@@ -9410,7 +9410,7 @@ reason = "With every AwaitingInput built through one constructor, the residual i
 [[verdict]]
 kind = "item"
 key = "agents::adapters::install_report::report_files"
-reason = "One ordered (path, existed) row builder for the multi-file installers (Copilot, Antigravity); single-file ManagedSource installs (Grok, Droid, Qwen), Kimi's and Kiro's one-row reports, and the installer-less Pi, OpenCode and Amp gain nothing from it (pass 20c; pass 21c)."
+reason = "One ordered (path, existed) row builder for the multi-file installers (Copilot, Antigravity, Grok); single-file ManagedSource installs (Droid, Qwen), Kimi's and Kiro's one-row reports, and the installer-less Pi, OpenCode and Amp gain nothing from it (pass 20c; pass 21c)."
 
 [[verdict]]
 kind = "item"
@@ -9425,7 +9425,12 @@ reason = "Registry registration is the only outside-provider interface; database
 [[verdict]]
 kind = "item"
 key = "agents::adapters::grok::GrokAdapter"
-reason = "Registry registration is the only outside-provider interface; the hook catalog and its install constants, context refresh, paths, transcript folding and spend stay adapter-local (pass 21c)."
+reason = "Registry registration is the only outside-provider interface; the hook catalog and its install constants, reversible TOML statusline install, statusline parsing, context refresh, paths, transcript folding and spend stay adapter-local (pass 21c)."
+
+[[verdict]]
+kind = "item"
+key = "agents::adapters::grok::statusline::StatuslinePayload"
+reason = "Grok's [ui.status_line] parser drops refresh_interval timer replays and projects live occupancy; session totals and cost come from completed turns in usage.json."
 
 [[verdict]]
 kind = "item"

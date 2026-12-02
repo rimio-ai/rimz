@@ -61,7 +61,7 @@ enum StatuslineSubcmd {
     /// the payload's `tasks` array is harvested into one per-child sidecar.
     #[command(hide = true)]
     Feed {
-        /// Agent the statusline belongs to (`claude`, `qwen`, `antigravity`).
+        /// Agent the statusline belongs to (`claude`, `copilot`, `qwen`, `antigravity`, `grok`).
         #[arg(long)]
         source: String,
         /// Treat the payload as a `subagentStatusLine` render (a `tasks` array)

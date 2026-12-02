@@ -1143,6 +1143,8 @@ pub struct LocalContextRefreshCtx<'a> {
     pub model_hint: Option<&'a str>,
     /// Stored name used to suppress unchanged local title writes.
     pub prior_session_name: Option<&'a str>,
+    /// Stored provider-reported display name from a prior rich-context push.
+    pub prior_model_display_name: Option<&'a str>,
     /// Transcript path carried by the current hook payload, if any.
     pub current_transcript_path: Option<&'a str>,
     pub prior_transcript_path: Option<&'a str>,
@@ -1673,6 +1675,7 @@ mod tests {
             agent_id: "session",
             model_hint: None,
             prior_session_name: None,
+            prior_model_display_name: None,
             current_transcript_path: None,
             prior_transcript_path: None,
             prior_transcript_stat,

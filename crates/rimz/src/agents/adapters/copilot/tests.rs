@@ -1115,6 +1115,7 @@ fn statusline_health_suppresses_otel_and_replacement_restores_it() {
         agent_id: "session-fixture",
         model_hint: None,
         prior_session_name: None,
+        prior_model_display_name: None,
         current_transcript_path: None,
         prior_transcript_path: otel.to_str(),
         prior_transcript_stat: None,
