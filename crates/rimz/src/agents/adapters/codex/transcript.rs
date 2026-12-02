@@ -22,56 +22,52 @@ use crate::agents::context::{
 };
 use crate::agents::pricing;
 use crate::agents::{
-    FieldPatch, LocalContextPatch, LocalContextRefresh, LocalSpendFold, LocalTokenPatch,
-    ProviderCapacity, SessionOrigin, TranscriptStat, optional_payload_string,
+    FieldPatch, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx, LocalSpendFold,
+    LocalTokenPatch, ProviderCapacity, SessionOrigin, TranscriptStat, optional_payload_string,
     read_transcript_tail_with_status,
 };
 use crate::ids::AgentSessionId;
 
 /// Refresh Codex's local transcript-derived context for one session, skipping the
 /// tail read when the stat and fold are current and no permission needs proof.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the transcript gate also needs the open ask and its prior completion proof"
-)]
-pub fn refresh_transcript_context(
-    session_id: &str,
-    model_hint: Option<&str>,
-    prior_transcript_path: Option<&str>,
-    prior_transcript_stat: Option<&TranscriptStat>,
-    prior_spend_fold: Option<&LocalSpendFold>,
-    pricing_cache_path: &Path,
-    login_env: &std::collections::BTreeMap<String, String>,
-    open_permission_since: Option<Timestamp>,
-    prior_permission_settle: Option<PermissionSettle>,
-) -> Option<LocalContextRefresh> {
-    let mut path = prior_transcript_path.map(PathBuf::from);
+pub fn refresh_transcript_context(ctx: &LocalContextRefreshCtx<'_>) -> Option<LocalContextRefresh> {
+    let mut path = ctx.current_transcript_path.map(PathBuf::from);
     let mut stat = path.as_deref().and_then(TranscriptStat::from_path);
+    if stat.is_none() && ctx.prior_transcript_path != ctx.current_transcript_path {
+        path = ctx.prior_transcript_path.map(PathBuf::from);
+        stat = path.as_deref().and_then(TranscriptStat::from_path);
+    }
     if stat.is_none() {
-        path = find_session_transcript(session_id, login_env);
+        path = find_session_transcript(ctx.agent_id, ctx.login_env);
         stat = path.as_deref().and_then(TranscriptStat::from_path);
     }
     let path = path?;
     let stat = stat?;
-    let same_transcript = prior_transcript_path.map(Path::new) == Some(path.as_path());
-    let prior_spend_fold = same_transcript.then_some(prior_spend_fold).flatten();
+    let same_transcript = ctx.prior_transcript_path.map(Path::new) == Some(path.as_path());
+    let prior_spend_fold = same_transcript.then_some(ctx.prior_spend_fold).flatten();
     let needs_token_counter_backfill =
         prior_spend_fold.is_some_and(live_fold_needs_token_counter_backfill);
-    let needs_permission_proof = open_permission_since
-        .is_some_and(|since| !prior_permission_settle.is_some_and(|proof| proof.answers(since)));
-    let stat_current =
-        prior_transcript_stat.is_some_and(|prior| *prior == stat) && !needs_token_counter_backfill;
+    let needs_permission_proof = ctx.open_permission_since.is_some_and(|since| {
+        !ctx.prior_permission_settle
+            .is_some_and(|proof| proof.answers(since))
+    });
+    let stat_current = same_transcript
+        && ctx
+            .prior_transcript_stat
+            .is_some_and(|prior| *prior == stat)
+        && !needs_token_counter_backfill;
     if stat_current && !needs_permission_proof {
         return None;
     }
 
     let tail = read_transcript_tail_with_status(&path);
-    let permission_settle = open_permission_since
+    let permission_settle = ctx
+        .open_permission_since
         .and_then(|since| permission_settle_from_tail(&tail.as_ref()?.text, since));
     if stat_current && permission_settle.is_none() {
         return None;
     }
-    let prices = pricing::cached_book(pricing_cache_path);
+    let prices = pricing::cached_book(ctx.shared_pricing_cache_path);
     let (spend_fold, spend_read_error) =
         resume_live_fold(&path, prior_spend_fold, stat.len, &prices);
     let (usage, outcome, _) = tail
@@ -101,7 +97,7 @@ pub fn refresh_transcript_context(
             None => (FieldPatch::Clear, FieldPatch::Clear),
         }
     };
-    let (mut tokens, model_id) = transcript_enrichment(&usage, model_hint, login_env);
+    let (mut tokens, model_id) = transcript_enrichment(&usage, ctx.model_hint, ctx.login_env);
     let (fast, cost, spend_fold) = if spend_read_error {
         (
             FieldPatch::Keep,

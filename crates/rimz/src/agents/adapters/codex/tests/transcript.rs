@@ -16,17 +16,21 @@ fn refresh_path(
     prior_fold: Option<&LocalSpendFold>,
     prices: &Path,
 ) -> Option<crate::agents::LocalContextRefresh> {
-    refresh_transcript_context(
-        "sess-1",
-        None,
-        path.to_str(),
-        prior_stat,
-        prior_fold,
-        prices,
-        &BTreeMap::new(),
-        None,
-        None,
-    )
+    let login_env = BTreeMap::new();
+    refresh_transcript_context(&crate::agents::LocalContextRefreshCtx {
+        login_env: &login_env,
+        agent_id: "sess-1",
+        model_hint: None,
+        prior_session_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: path.to_str(),
+        prior_transcript_stat: prior_stat,
+        prior_model_context_limits_key: None,
+        prior_spend_fold: prior_fold,
+        open_permission_since: None,
+        prior_permission_settle: None,
+        shared_pricing_cache_path: prices,
+    })
 }
 
 fn generic_turn_error(at: jiff::Timestamp) -> AgentTurnError {
@@ -2534,11 +2538,8 @@ fn a_failed_read_is_reread_on_the_next_tick() {
     ));
 }
 
-#[cfg(unix)]
 #[test]
 fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let prices = dir.path().join("pricing.v1.sqlite");
     crate::agents::pricing::testkit::seed_cache_at(
@@ -2573,47 +2574,42 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
         "sess-switch",
         AgentContext::new("codex", ts),
     );
-    let refresh_a = refresh_transcript_context(
-        "sess-switch",
-        None,
-        None,
-        None,
-        None,
-        &prices,
-        &env,
-        None,
-        None,
-    )
-    .unwrap();
+    let refresh = |current: Option<&Path>,
+                   record: &crate::agents::context::record::AgentContextRecord| {
+        CodexAdapter.local_context_refresh(
+            crate::agents::RefreshTrigger::Tick,
+            &crate::agents::LocalContextRefreshCtx {
+                login_env: &env,
+                agent_id: "sess-switch",
+                model_hint: None,
+                prior_session_name: record.context.session_name.as_deref(),
+                current_transcript_path: current.and_then(Path::to_str),
+                prior_transcript_path: record.transcript_path.as_deref(),
+                prior_transcript_stat: record.transcript_stat.as_ref(),
+                prior_model_context_limits_key: record.model_context_limits_key.as_ref(),
+                prior_spend_fold: record.spend_fold.as_ref(),
+                open_permission_since: None,
+                prior_permission_settle: None,
+                shared_pricing_cache_path: &prices,
+            },
+        )
+    };
+
+    let refresh_a = refresh(None, &record).unwrap();
     record.apply_local_refresh(CodexAdapter.spec(), refresh_a, ts);
     assert_eq!(record.transcript_path.as_deref(), path_a.to_str());
     let fold_a = record.spend_fold.as_ref().unwrap();
     assert!(fold_a.cursor.offset > 0);
     assert!((fold_a.total_usd - 0.012).abs() < 1e-9);
 
-    // Switch from A to an unreadable B; the fold must reset instead of binding
-    // A's byte offset and dollars to B's path.
+    // Switch from A to an unreadable B; a directory at B stats cleanly via
+    // metadata() while both tail and spend reads fail deterministically with
+    // EISDIR even as uid 0. The fold must reset instead of binding A's byte
+    // offset and dollars to B's path.
     std::fs::remove_file(&path_a).unwrap();
-    std::fs::write(&path_b, rollout_body(1_000, 500)).unwrap();
-    let mode = |bits| std::fs::set_permissions(&path_b, std::fs::Permissions::from_mode(bits));
-    mode(0o000).unwrap();
-    if std::fs::read(&path_b).is_ok() {
-        mode(0o644).unwrap();
-        return;
-    }
+    std::fs::create_dir(&path_b).unwrap();
 
-    let refresh_b_err = refresh_transcript_context(
-        "sess-switch",
-        None,
-        record.transcript_path.as_deref(),
-        record.transcript_stat.as_ref(),
-        record.spend_fold.as_ref(),
-        &prices,
-        &env,
-        None,
-        None,
-    )
-    .unwrap();
+    let refresh_b_err = refresh(Some(&path_b), &record).unwrap();
     record.apply_local_refresh(CodexAdapter.spec(), refresh_b_err, ts);
     assert_eq!(record.transcript_path.as_deref(), path_b.to_str());
     assert!(record.transcript_stat.is_none());
@@ -2623,19 +2619,9 @@ fn path_switch_to_unreadable_rollout_resets_prior_spend_fold() {
 
     // Once B becomes readable on the next tick, it folds from byte 0 with only
     // B's cost.
-    mode(0o644).unwrap();
-    let refresh_b_ok = refresh_transcript_context(
-        "sess-switch",
-        None,
-        record.transcript_path.as_deref(),
-        record.transcript_stat.as_ref(),
-        record.spend_fold.as_ref(),
-        &prices,
-        &env,
-        None,
-        None,
-    )
-    .unwrap();
+    std::fs::remove_dir(&path_b).unwrap();
+    std::fs::write(&path_b, rollout_body(1_000, 500)).unwrap();
+    let refresh_b_ok = refresh(None, &record).unwrap();
     record.apply_local_refresh(CodexAdapter.spec(), refresh_b_ok, ts);
     assert!(record.transcript_stat.is_some());
     let fold_b = record.spend_fold.as_ref().unwrap();
