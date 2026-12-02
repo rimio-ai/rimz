@@ -90,14 +90,15 @@ impl FanoutThread {
 }
 
 impl IdleCycleFixture {
-    /// Run real attachment threads and one publisher. Warm through an idle backstop, measure
-    /// content publications and a nudge, then reveal a hidden pane outside the counting window.
+    /// Run real attachment threads and one publisher. Warm the watched frame, every hidden pane's
+    /// initial mirror, and a hidden idle backstop, measure content publications and a nudge, then
+    /// reveal a hidden pane outside the counting window.
     pub fn run_concurrent(self, publications: usize) -> ConcurrentFanout {
         self.run_concurrent_with(publications, CycleChange::Content)
     }
 
     /// Alternate removing and restoring a bound agent pane, waiting for every mirror to paint.
-    /// Every build reports the watched paint; a mirror build also reports the last mirror.
+    /// Reports both the watched paint and the last hidden mirror.
     /// A spare work pane keeps card removal independent of empty-tab self-close.
     pub fn run_concurrent_structural(self, publications: usize) -> ConcurrentFanout {
         {
@@ -215,6 +216,11 @@ impl IdleCycleFixture {
                     }
                     // Publish the watched layout before hidden threads can finish warming.
                     barrier.wait();
+                    while !watching && renderer.bench_painted().is_none() {
+                        renderer
+                            .step(&mut inbox, &mut terminal)
+                            .expect("warm initial mirror");
+                    }
                     let warm = counts.get(Counter::TimeoutIdle);
                     while if watching {
                         counts.get(Counter::WakePublication) == 0
@@ -228,8 +234,7 @@ impl IdleCycleFixture {
                     let before = sample(&output);
                     let mut acknowledged = publication.lock().unwrap().0;
                     let mut acknowledged_wakes = before.publication_wakes;
-                    let require_paint = watching
-                        || (change == CycleChange::Structure && renderer.bench_painted().is_some());
+                    let require_paint = watching || change == CycleChange::Structure;
                     let events = counts.get(Counter::WakeRoomEvent);
                     barrier.wait();
                     barrier.wait();
