@@ -112,14 +112,7 @@ error: arming a shell is only available to an agent RimZ can identify; run this 
 
 `--as <@handle>` copies that agent's session keys into the command's environment and sets `RIMZ_AGENT_PID` to the stub, so hooks it feeds are attributed to the agent. Use a qualified handle (`@coder#probe`) when the short form is ambiguous. A feed under `--as` with a session id the agent does not own moves the agent onto that session, so time or probe a feed from a plain `sandbox in` shell instead. `--as-ancestor <@handle>` is meant to run the command as a child of the stub with no agent keys, to exercise caller detection by process ancestry. It refuses with `agent pid <pid> has no serving seat`, because the stub creates its seat in its own temporary directory and `sandbox in` looks for it under `<root>/tmp`.
 
-The stub never starts a provider session, so the agent stays provisional until you feed one:
-
-```console
-$ a shell -- true
-error: the calling agent has not registered a real session yet
-```
-
-Feed a session with [`scripts/live-check/feed-claude-turn.sh`](../../scripts/live-check/feed-claude-turn.sh). With no steps after the handle, it sends one finished turn: `SessionStart`, `UserPromptSubmit`, a statusline with a context reading, and `Stop`. The room applies a hook a moment after the feed returns, so retry the first command after a few seconds if it still refuses:
+The stub never starts a provider session, so the agent stays provisional until you feed one. A shell or a watch arms either way. Feed a session with [`scripts/live-check/feed-claude-turn.sh`](../../scripts/live-check/feed-claude-turn.sh). With no steps after the handle, it sends one finished turn: `SessionStart`, `UserPromptSubmit`, a statusline with a context reading, and `Stop`. The room applies a hook a moment after the feed returns:
 
 ```console
 $ scripts/live-check/feed-claude-turn.sh "$ROOT" '@coder#probe'
