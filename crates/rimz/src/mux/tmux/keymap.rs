@@ -79,12 +79,15 @@ fn arrow_key(direction: KeyDirection) -> &'static str {
     }
 }
 
+const COPY_TABLES: [&str; 2] = ["copy-mode", "copy-mode-vi"];
+
 fn keymap_commands(
     keymap: &RoomKeymap,
     rimz_bin: &Path,
     options: &[Vec<String>],
 ) -> Vec<Vec<Vec<String>>> {
     let prior_mode_keys = option(options, "@rimz_mode_keys");
+    let prior_copy_keys = option(options, "@rimz_copy_keys");
     let global_mode_keys = option(options, "mode-keys").unwrap_or_default();
     let mut commands = Vec::new();
     for key in option(options, "@rimz_keys")
@@ -92,6 +95,11 @@ fn keymap_commands(
         .split_whitespace()
     {
         commands.push(words(&["unbind-key", "-T", "root", key]));
+    }
+    for key in prior_copy_keys.unwrap_or_default().split_whitespace() {
+        for copy_table in COPY_TABLES {
+            commands.push(words(&["unbind-key", "-T", copy_table, key]));
+        }
     }
     for mode in [
         KeyMode::Prefix,
@@ -124,13 +132,17 @@ fn keymap_commands(
         });
         commands.push(words(&["set-option", "-su", "@rimz_mode_keys"]));
     }
+    let rimz = keymap.style.is_some();
     let mut root_keys = Vec::new();
     for (&mode, bindings) in &keymap.modes {
         for (&key, action) in bindings {
-            let body = action_command(action, rimz_bin, prefix);
+            let body: Vec<_> = action_command(action, rimz_bin, prefix)
+                .iter()
+                .map(|word| bind_body_word(word))
+                .collect();
             for key in keys(key) {
                 let mut bind = words(&["bind-key", "-T", table(mode), &key]);
-                bind.extend(body.iter().map(|word| bind_body_word(word)));
+                bind.extend(body.iter().cloned());
                 if matches!(
                     mode,
                     KeyMode::Pane | KeyMode::Tab | KeyMode::Resize | KeyMode::Move
@@ -140,6 +152,13 @@ fn keymap_commands(
                 }
                 commands.push(bind);
                 if mode == KeyMode::Normal {
+                    if rimz {
+                        for copy_table in COPY_TABLES {
+                            let mut copy_bind = words(&["bind-key", "-T", copy_table, &key]);
+                            copy_bind.extend(body.iter().cloned());
+                            commands.push(copy_bind);
+                        }
+                    }
                     root_keys.push(key);
                 }
             }
@@ -151,6 +170,16 @@ fn keymap_commands(
         "@rimz_keys",
         &root_keys.join(" "),
     ]));
+    if rimz {
+        commands.push(words(&[
+            "set-option",
+            "-s",
+            "@rimz_copy_keys",
+            &root_keys.join(" "),
+        ]));
+    } else if prior_copy_keys.is_some() {
+        commands.push(words(&["set-option", "-su", "@rimz_copy_keys"]));
+    }
     for (name, marker) in [("prefix", "@rimz_prefix"), ("prefix2", "@rimz_prefix2")] {
         commands.extend(prefix_option_commands(
             name,
@@ -236,10 +265,15 @@ fn action_command(action: &KeyAction, rimz_bin: &Path, prefix: Option<KeyChord>)
         ),
         KeyActionName::PaneFocus(direction) => words(&["select-pane", direction_flag(direction)]),
         KeyActionName::PaneFocusNext => words(&["select-pane", "-t", ":.+"]),
-        // Native style resolves no prefix and binds no `pane.send_prefix`.
-        KeyActionName::PaneSendPrefix => std::iter::once("send-keys".to_owned())
-            .chain(prefix.and_then(|prefix| keys(prefix).into_iter().next()))
-            .collect(),
+        // Native style resolves no prefix and binds no `pane.send_prefix`. A pane in a mode
+        // gets nothing: `send-keys` there runs the mode table's bind of the key, which in a
+        // copy table is the prefix bind itself.
+        KeyActionName::PaneSendPrefix => {
+            let send: Vec<String> = std::iter::once("send-keys".to_owned())
+                .chain(prefix.and_then(|prefix| keys(prefix).into_iter().next()))
+                .collect();
+            words(&["if-shell", "-F", "#{pane_in_mode}", "", &nested(&send)])
+        }
         KeyActionName::PaneSwap(direction) => {
             let target = format!("{{{direction}-of}}");
             let neighbour_is_sidebar = format!("#{{&&:#{{pane_format}},{ON_SIDEBAR}}}");
