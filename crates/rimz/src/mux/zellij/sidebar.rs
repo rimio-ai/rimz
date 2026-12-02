@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::layout::{TempLayoutFile, render_session_layout};
+use super::layout::{BirthTabOrder, TempLayoutFile, render_session_layout};
 use super::pane_topology::{PaneTopologyCache, PaneTopologyPane, ZellijPaneId};
 use super::parse::terminal_client_ids;
 use super::raw_pane::{
@@ -127,11 +127,13 @@ impl ZellijBackend {
         opts: &SidebarPaneOptions,
         daemon: Option<&DaemonView>,
     ) -> Result<()> {
-        // A daemon view leads only if it is born first, and resumed agents only
-        // come back as command panes the birth layout spells out: Zellij can't
-        // reorder tabs or add command panes after birth. The same birth layout
-        // handles a plain room as `None, &[]`, so every session carries the same
-        // new-tab template and sidebar/work split, with a bar unless disabled.
+        // Resumed agents only come back as command panes the birth layout
+        // spells out. Through 0.45.x the daemon tab is born first because
+        // detached birth honors `tab focus=true`; on 0.46+ the focused tab is
+        // born first (`tab_id = 0`) and the daemon tab is moved left to
+        // position 0 while detached. The same birth layout handles a plain room
+        // as `None, &[]`, so every session carries the same new-tab template
+        // and sidebar/work split, with a bar unless disabled.
         let presence = self.birth_presence_options(opts)?;
         self.seed_presence_permissions(&presence);
         // Allocate the path first so resolution observes the exact birth spec.
@@ -144,7 +146,13 @@ impl ZellijBackend {
                 .nodes_mut()
                 .push(super::presence::presence_plugin_entry(&presence));
         }
-        let body = render_session_layout(opts, daemon, &opts.resume_tabs, plugins.as_ref())?;
+        let tab_order = if self.births_focused_tab_first() {
+            BirthTabOrder::FocusedFirst
+        } else {
+            BirthTabOrder::DaemonFirst
+        };
+        let body =
+            render_session_layout(opts, daemon, &opts.resume_tabs, plugins.as_ref(), tab_order)?;
         std::fs::write(layout.path(), body)?;
         let spawn = || -> Result<bool> {
             let output = spec
@@ -198,6 +206,12 @@ impl ZellijBackend {
         }
         self.ensure_birth_presence_plugin(&presence)?;
         if self.wait_for_sidebar_layout(&opts.session_name) {
+            if created
+                && tab_order == BirthTabOrder::FocusedFirst
+                && let Some(daemon) = daemon
+            {
+                self.lead_with_daemon_tab(&opts.session_name, &daemon.name);
+            }
             self.finalize_birth_focus(&opts.session_name, &opts.workspace_id);
             drop(layout);
             return Ok(());
@@ -216,6 +230,12 @@ impl ZellijBackend {
             }
             self.ensure_birth_presence_plugin(&presence)?;
             if self.wait_for_sidebar_layout(&opts.session_name) {
+                if created
+                    && tab_order == BirthTabOrder::FocusedFirst
+                    && let Some(daemon) = daemon
+                {
+                    self.lead_with_daemon_tab(&opts.session_name, &daemon.name);
+                }
                 self.finalize_birth_focus(&opts.session_name, &opts.workspace_id);
                 drop(layout);
                 return Ok(());
@@ -577,6 +597,96 @@ impl ZellijBackend {
                 .is_some_and(|id| viewed_tabs.contains(&id));
         }
         Ok(listing)
+    }
+
+    /// Move a `FocusedFirst`-born daemon tab left to visual position 0 while
+    /// detached so the daemon tab leads visually without moving
+    /// `global_last_active_tab_id` off the focused tab (`tab_id = 0`).
+    ///
+    /// Called only by the creator of the session: `move-tab left` on a tab
+    /// already at position 0 wraps around to the far right in Zellij.
+    fn lead_with_daemon_tab(&self, session: &str, daemon_name: &str) {
+        let config = crate::config::MachineConfig::load_lenient();
+        let theme = &config.theme;
+        let find_daemon = || -> Result<Option<(u64, Option<u64>)>> {
+            Ok(self
+                .list_tabs(session)?
+                .into_iter()
+                .find(|tab| {
+                    crate::theme::strip_status_glyph_suffix(&tab.name, theme) == daemon_name
+                })
+                .map(|tab| (tab.tab_id, tab.position)))
+        };
+        let deadline = Instant::now() + SIDEBAR_LAYOUT_TIMEOUT;
+        let found = loop {
+            match find_daemon() {
+                Ok(Some(tab)) => break Some(tab),
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        session,
+                        daemon_name,
+                        %error,
+                        "listing tabs to move birth daemon tab failed",
+                    );
+                    return;
+                }
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let Some((tab_id, Some(position))) = found else {
+            return;
+        };
+        for completed in 0..position {
+            if let Err(error) = self
+                .zellij_action(session)
+                .args(["move-tab", "left", "--tab-id", &tab_id.to_string()])
+                .run()
+            {
+                tracing::warn!(
+                    session,
+                    daemon_name,
+                    tab_id,
+                    %error,
+                    "moving birth daemon tab to position 0 failed",
+                );
+                return;
+            }
+            let expected = position - completed - 1;
+            let moved = super::backend::confirm_tab_action(|| {
+                Ok(self
+                    .list_tabs(session)?
+                    .into_iter()
+                    .find(|tab| tab.tab_id == tab_id)
+                    .is_some_and(|tab| tab.position == Some(expected)))
+            });
+            match moved {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::warn!(
+                        session,
+                        daemon_name,
+                        tab_id,
+                        expected,
+                        "birth daemon tab did not confirm its move toward position 0",
+                    );
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session,
+                        daemon_name,
+                        tab_id,
+                        %error,
+                        "confirming birth daemon tab position failed",
+                    );
+                    return;
+                }
+            }
+        }
     }
 
     /// Seed the attached client's initial tab with its deterministic work pane.

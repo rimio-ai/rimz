@@ -85,6 +85,13 @@ pub(super) const MIN_SESSION_ID_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 /// with `"zellij:bars" { role "link"; }`.
 const MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
+/// Zellij 0.46 skips adding the disconnected `--create-background` client to
+/// `active_tab_ids` during layout application, so `tab focus=true` on a
+/// non-leading tab never updates `global_last_active_tab_id` (which stays 0).
+/// Birthing the focused tab first gives it `tab_id = 0`, after which RimZ moves
+/// the daemon tab left to position 0 while detached.
+const MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
+
 /// Total budget for the pre-attach responsiveness verdict.
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
