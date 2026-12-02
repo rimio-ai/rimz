@@ -296,13 +296,28 @@ pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<Path
     )
 }
 
-fn plugin_mcp_bytes() -> Vec<u8> {
-    let server = json!({"mcpServers": {"tools": {
-        "command": "rimz",
-        "args": ["mcp", "serve", "--launch-env"],
-    }}});
+fn plugin_mcp_bytes_with_timeout(timeout_secs: Option<u32>) -> Vec<u8> {
+    let server = match timeout_secs {
+        Some(secs) => json!({"mcpServers": {"tools": {
+            "command": "rimz",
+            "args": ["mcp", "serve", "--launch-env"],
+            "timeoutSeconds": secs,
+        }}}),
+        None => json!({"mcpServers": {"tools": {
+            "command": "rimz",
+            "args": ["mcp", "serve", "--launch-env"],
+        }}}),
+    };
     // Holds only string keys and serializable primitives.
     serde_json::to_vec_pretty(&server).expect("embedded server entry serializes")
+}
+
+fn plugin_mcp_bytes() -> Vec<u8> {
+    plugin_mcp_bytes_with_timeout(Some(crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS))
+}
+
+fn is_owned_plugin_mcp(bytes: &[u8]) -> bool {
+    bytes == plugin_mcp_bytes() || bytes == plugin_mcp_bytes_with_timeout(None)
 }
 
 /// The plugin's files, the manifest last so agy never discovers a manifest whose
@@ -358,8 +373,8 @@ fn rimz_hook() -> Map<String, Value> {
 /// that is not a regular file, a manifest another author wrote, or a
 /// manifest-less directory holding anything but the files the installer writes
 /// before the manifest, its hook file holding RimZ's handlers and its server
-/// file the installer's exact entry. An absent or
-/// empty directory, or one an install left before its manifest, is RimZ's to fill.
+/// file this or an earlier release's entry. An absent or empty directory, or
+/// one an install left before its manifest, is RimZ's to fill.
 fn check_plugin(dir: &Path) -> Result<()> {
     let io_err = |source| AgentErr::InstallIo {
         agent: AGENT,
@@ -398,7 +413,7 @@ fn check_plugin(dir: &Path) -> Result<()> {
                 })
             }) && (!hooks.exists() || holds_owned_hook(&hooks))
                 && (!server.exists()
-                    || std::fs::read(&server).is_ok_and(|bytes| bytes == plugin_mcp_bytes()))
+                    || std::fs::read(&server).is_ok_and(|bytes| is_owned_plugin_mcp(&bytes)))
         }
     };
     if owned { Ok(()) } else { Err(not_owned(dir)) }
