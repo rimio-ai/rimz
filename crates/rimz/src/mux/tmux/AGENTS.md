@@ -14,4 +14,4 @@ Local contract for `crates/rimz/src/mux/tmux/` and the `tmux.rs` beside it. Exte
 
 ## Tests
 
-A change to the tmux commands RimZ issues also runs the `backend::tmux::` live tests three times: under the local tmux, under CI's `TMUX_VERSION` from `ci/Dockerfile`, and under the 3.5 floor, each first on `PATH`. Layout behaviour differs across versions, and CI builds only its own.
+A change to the tmux commands RimZ issues also runs the `backend::tmux::` live tests three times: under the local tmux, under CI's `TMUX_VERSION` from `ci/Dockerfile`, and under the 3.5 floor, each first on `PATH`. Layout behaviour differs across versions, and CI builds only its own. Build a missing version as `ci/Dockerfile` does: unpack `https://github.com/tmux/tmux/releases/download/<ver>/tmux-<ver>.tar.gz`, run `./configure --prefix=<dir> && make install`, then run `PATH="<dir>/bin:$PATH" cargo xtask test -P live -E 'binary(integration) & test(/^backend::tmux::/)'`.
