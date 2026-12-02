@@ -195,6 +195,48 @@ fn pool_bases_count_shared_antigravity_history_once_and_standalone_apart() {
 }
 
 #[test]
+fn pool_bases_count_named_grok_accounts_under_their_own_homes() {
+    use crate::agents::LoginCatalog;
+
+    let dir = tempdir().unwrap();
+    let default_home = dir.path().join(".grok");
+    let work = dir.path().join("grok-work");
+    let default_usage = default_home.join("agent-host/sessions/s1/usage.json");
+    let work_usage = work.join("agent-host/sessions/s2/usage.json");
+    for path in [&default_usage, &work_usage] {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "{}\n").unwrap();
+    }
+    let accounts = toml::from_str(&format!("[grok.work]\nhome = {work:?}\n")).unwrap();
+    let catalog = LoginCatalog::from_config(&accounts).unwrap();
+    let walk = |ambient: &[(&str, &std::path::Path)]| {
+        let ambient = ambient
+            .iter()
+            .map(|(key, path)| ((*key).to_owned(), path.to_string_lossy().into_owned()))
+            .collect();
+        let bases = super::super::discovery::pool_bases(&catalog, &ambient)
+            .into_iter()
+            .filter(|(login, ..)| login.kind().as_str() == "grok");
+        let mut files: Vec<_> = SpendingDiscoveryIndex::default()
+            .discover(bases, now_secs())
+            .into_iter()
+            .map(|file| (file.login.to_string(), file.path))
+            .collect();
+        files.sort();
+        files
+    };
+    let expected = [
+        ("grok@default".to_owned(), default_usage),
+        ("grok@work".to_owned(), work_usage),
+    ];
+    assert_eq!(walk(&[("HOME", dir.path())]), expected);
+    assert_eq!(
+        walk(&[("HOME", dir.path()), ("GROK_HOME", &work)]),
+        expected
+    );
+}
+
+#[test]
 fn codex_legacy_walk_skips_a_set_aside_tree() {
     let dir = tempdir().unwrap();
     let home = dir.path().join("solo");

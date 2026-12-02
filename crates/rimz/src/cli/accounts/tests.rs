@@ -904,6 +904,44 @@ fn a_logged_out_account_reads_logged_out_unless_its_setup_is_broken() {
     );
     assert_eq!(start_command(&login("default"), &ambient, true), "claude");
 
+    let grok_machine = self::machine("[grok.work]\nhome = \"/srv/grok work\"\n");
+    let grok_catalog = LoginCatalog::from_config(&grok_machine.accounts).unwrap();
+    let grok_work = grok_catalog
+        .select(&AgentKind::new_unchecked("grok"), &"work".parse().unwrap())
+        .unwrap();
+    assert_eq!(
+        login_command(&grok_work, &ambient),
+        "GROK_HOME='/srv/grok work' grok"
+    );
+    let mut with_auth_path = ambient.clone();
+    with_auth_path.insert(
+        "GROK_AUTH_PATH".to_owned(),
+        "/srv/other/auth.json".to_owned(),
+    );
+    assert_eq!(
+        login_command(&grok_work, &with_auth_path),
+        "env -u GROK_AUTH_PATH GROK_HOME='/srv/grok work' grok"
+    );
+    let grok_standing = AccountStanding::machine_only(&grok_machine);
+    let grok_rows = account_rows(
+        &grok_machine,
+        &grok_catalog,
+        &grok_standing,
+        &ambient,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        now(),
+        &|| false,
+    );
+    let grok_work_row = grok_rows
+        .iter()
+        .find(|row| row.account == key("grok", "work"))
+        .expect("grok@work row");
+    let grok_work_json = serde_json::to_value(grok_work_row).unwrap();
+    assert_eq!(grok_work_json["history"], "standalone");
+    assert_eq!(grok_work_json["pool"], "grok@work");
+
     let reading = |status| LoginReading {
         status,
         entitlement: Default::default(),

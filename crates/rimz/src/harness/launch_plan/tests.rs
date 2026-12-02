@@ -6673,3 +6673,102 @@ fn commands_only_home_leaves_subagents_disabled_and_keeps_native_delegation() {
         "adding a subagent profile on the same caller must switch native delegation off"
     );
 }
+
+#[test]
+fn named_grok_launch_unsets_grok_auth_path_while_default_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let home = dir.path().join("home");
+    let named_home = dir.path().join("grok-work");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(home.join(".grok")).unwrap();
+    std::fs::create_dir_all(&named_home).unwrap();
+    let project = project.canonicalize().unwrap();
+    let id = crate::WorkspaceId::from_project_root(&project);
+    let runtime = RuntimePaths::under(id.clone(), &project).unwrap();
+    let state = StatePaths::under(id, &project).unwrap();
+    let machine = crate::config::MachineConfig {
+        accounts: toml::from_str(&format!("[grok.work]\nhome = {named_home:?}\n")).unwrap(),
+        ..Default::default()
+    };
+
+    for exported in [true, false] {
+        let mut ambient = BTreeMap::from([
+            ("HOME".into(), home.display().to_string()),
+            ("XAI_API_KEY".into(), "shared-api-key".into()),
+        ]);
+        if exported {
+            ambient.insert("GROK_AUTH_PATH".into(), "/srv/other/auth.json".into());
+        }
+
+        let mut named_req = ExecRequest::bare_launch(AgentKind::new_unchecked("grok"), Vec::new());
+        named_req.identity.params.login = Some("work".parse().unwrap());
+        let named_plan = compile(LaunchPlanInputs {
+            request: &named_req,
+            cwd: &project,
+            project_root: &project,
+            rimz_bin: Path::new("/bin/rimz"),
+            runtime: &runtime,
+            state: &state,
+            effective: None,
+            machine: &machine,
+            accounts: &machine.accounts,
+            isolation: Isolation::Host,
+            bwrap: None,
+            agents: Ok(&[]),
+            ambient_env: &ambient,
+            agent_shell: None,
+            hibernate: false,
+            recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
+        })
+        .unwrap();
+        assert_eq!(
+            named_plan
+                .process()
+                .env
+                .get("GROK_HOME")
+                .map(String::as_str),
+            Some(named_home.to_string_lossy().as_ref()),
+            "exported={exported}"
+        );
+        assert!(
+            named_plan.process().unset.contains("GROK_AUTH_PATH"),
+            "named grok launch must unset GROK_AUTH_PATH (exported={exported}): {:?}",
+            named_plan.process().unset
+        );
+        assert!(
+            !named_plan.process().unset.contains("XAI_API_KEY"),
+            "named grok launch keeps XAI_API_KEY fallback (exported={exported})"
+        );
+
+        let default_req = ExecRequest::bare_launch(AgentKind::new_unchecked("grok"), Vec::new());
+        let default_plan = compile(LaunchPlanInputs {
+            request: &default_req,
+            cwd: &project,
+            project_root: &project,
+            rimz_bin: Path::new("/bin/rimz"),
+            runtime: &runtime,
+            state: &state,
+            effective: None,
+            machine: &machine,
+            accounts: &machine.accounts,
+            isolation: Isolation::Host,
+            bwrap: None,
+            agents: Ok(&[]),
+            ambient_env: &ambient,
+            agent_shell: None,
+            hibernate: false,
+            recorded_system_prompt_digest: None,
+            host_mnt_ns: None,
+            host_relay: None,
+        })
+        .unwrap();
+        assert!(
+            !default_plan.process().unset.contains("GROK_AUTH_PATH"),
+            "default grok launch must keep GROK_AUTH_PATH (exported={exported}): {:?}",
+            default_plan.process().unset
+        );
+    }
+}

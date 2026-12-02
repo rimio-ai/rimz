@@ -407,7 +407,7 @@ fn global_receipt_reports_unknown_when_the_previous_selection_cannot_resolve() {
     let workspace = env.resolve_workspace(&env.project_root);
     succeeded(
         &env.rimz()
-            .args(["config", "set", "accounts.use.grok", "work"])
+            .args(["config", "set", "accounts.use.kimi", "work"])
             .output()
             .unwrap(),
     );
@@ -419,7 +419,7 @@ fn global_receipt_reports_unknown_when_the_previous_selection_cannot_resolve() {
                 "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
                 format!("{} [Created 1m ago]\n", workspace.session_name),
             )
-            .args(["accounts", "use", "--global", "grok", "default"])
+            .args(["accounts", "use", "--global", "kimi", "default"])
             .output()
             .unwrap(),
     );
@@ -1389,6 +1389,101 @@ fn pi_standalone_accounts_link_settings_and_packages_not_sessions_or_caches() {
 }
 
 #[test]
+fn grok_accounts_stay_standalone_and_share_settings_without_credentials_or_daemon() {
+    let env = Env::new();
+    crate::common::write_path_shim(&provider_bin(&env), "grok", "echo 'grok 2.0.6'");
+    let native = env.home_root.join(".grok");
+    std::fs::create_dir_all(&native).unwrap();
+    for file in [
+        "config.toml",
+        "hooks-paths",
+        "trusted_folders.toml",
+        "keybindings.toml",
+        "sandbox.toml",
+    ] {
+        std::fs::write(native.join(file), "# shared\n").unwrap();
+    }
+    let private_files = [
+        "auth.json",
+        "mcp_credentials.json",
+        "managed_config.toml",
+        "requirements.toml",
+        "worktrees.db",
+        "worktrees.db-shm",
+        "worktrees.db-wal",
+        "models_cache.json",
+        "version.json",
+    ];
+    for name in private_files {
+        std::fs::write(native.join(name), "{}").unwrap();
+    }
+    std::fs::create_dir_all(native.join("agent-host/sessions/native-s1")).unwrap();
+    std::fs::create_dir_all(native.join("daemon")).unwrap();
+    std::fs::write(native.join("unlisted.txt"), "native-only").unwrap();
+
+    let added = succeeded(&accounts(&env, &["add", "grok", "work"]));
+    let home = env.rimz_home().join("accounts/grok/work");
+    for name in [
+        "config.toml",
+        "hooks-paths",
+        "trusted_folders.toml",
+        "keybindings.toml",
+        "sandbox.toml",
+        "hooks",
+        "skills",
+        "commands",
+        "rules",
+    ] {
+        assert!(home.join(name).is_symlink(), "{name}: {added}");
+        assert_eq!(
+            home.join(name).canonicalize().unwrap(),
+            native.join(name).canonicalize().unwrap(),
+            "{name}"
+        );
+    }
+    assert!(native.join("hooks/rimz.json").is_file(), "{added}");
+    assert!(home.join("hooks/rimz.json").is_file(), "{added}");
+    for name in private_files
+        .into_iter()
+        .chain(["agent-host", "daemon", "unlisted.txt"])
+    {
+        assert!(!home.join(name).exists(), "{name} must stay private");
+    }
+    assert_eq!(
+        added,
+        format!(
+            "✓ grok account work created at ~/rimz-home/accounts/grok/work\n  shares settings with ~/.grok; keeps its own sessions and history\n  RimZ hooks installed\n\nFinish setup: log in when grok starts.\n  GROK_HOME={} grok\n",
+            home.display(),
+        )
+    );
+
+    // JSON listing reports standalone history and a separate pool even without `history = "standalone"`.
+    let listed: Value =
+        serde_json::from_str(&succeeded(&accounts(&env, &["list", "--json"]))).unwrap();
+    let work = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account"] == "grok@work")
+        .expect("grok@work row");
+    assert_eq!(work["history"], "standalone", "{work}");
+    assert_eq!(work["pool"], "grok@work", "{work}");
+
+    // Human overview renders Grok with both default and work and standalone SPEND 7d column.
+    let overview = succeeded(&accounts(&env, &[]));
+    assert!(overview.contains("Grok"), "{overview}");
+    assert!(overview.contains("work"), "{overview}");
+    assert!(overview.contains("SPEND 7d"), "{overview}");
+
+    let selected = succeeded(&accounts(&env, &["use", "--global", "grok", "work"]));
+    assert!(selected.contains("grok@work"), "{selected}");
+    succeeded(&accounts(&env, &["remove", "grok", "work"]));
+    let config = std::fs::read_to_string(env.rimz_home().join("config.toml")).unwrap();
+    let parsed: toml::Table = toml::from_str(&config).unwrap();
+    assert!(parsed["accounts"].get("grok").is_none(), "{config}");
+}
+
+#[test]
 fn accounts_add_creates_a_hooked_home_and_remove_forgets_only_the_entry() {
     let env = Env::new();
     let home = env.home_root.join("claude work");
@@ -1427,7 +1522,7 @@ fn accounts_add_creates_a_hooked_home_and_remove_forgets_only_the_entry() {
     ));
     assert!(moved.contains("already lives at"), "{moved}");
     assert!(failed(&accounts(&env, &["add", "claude", "default"])).contains("needs no declaring"));
-    assert!(failed(&accounts(&env, &["add", "grok", "work"])).contains("claude, codex"));
+    assert!(failed(&accounts(&env, &["add", "kimi", "work"])).contains("claude, codex"));
 
     let listed: Value =
         serde_json::from_str(&succeeded(&accounts(&env, &["list", "--json"]))).expect("json");
@@ -2025,16 +2120,18 @@ fn accounts_remove_warns_only_for_rooms_pinning_the_account() {
 #[test]
 fn machine_account_switch_and_removal_preserve_declared_accounts() {
     let env = Env::new();
-    crate::common::write_path_shim(&provider_bin(&env), "grok", "echo 'grok 2.0.6'");
+    crate::common::write_path_shim(&provider_bin(&env), "kimi", "echo 'kimi, version 2.1.1'");
     succeeded(
         &hermetic(&env, &mut env.rimz())
-            .args(["hooks", "install", "grok"])
+            .args(["hooks", "install", "kimi"])
             .output()
             .unwrap(),
     );
+    let kimi_creds = env.home_root.join(".kimi-code/credentials");
+    std::fs::create_dir_all(&kimi_creds).unwrap();
     std::fs::write(
-        env.home_root.join(".grok/auth.json"),
-        r#"{"test":{"auth_mode":"api_key","key":"fixture"}}"#,
+        kimi_creds.join("kimi-code.json"),
+        r#"{"access_token":"fixture","refresh_token":"fixture"}"#,
     )
     .unwrap();
     let missing = failed(&accounts(&env, &["use", "--global", "codex", "missing"]));
@@ -2083,29 +2180,29 @@ fn machine_account_switch_and_removal_preserve_declared_accounts() {
     // fix its refusal names.
     let set = env
         .rimz()
-        .args(["config", "set", "accounts.use.grok", "work"])
+        .args(["config", "set", "accounts.use.kimi", "work"])
         .output()
         .expect("run rimz config set");
     succeeded(&set);
-    let human = succeeded(&accounts(&env, &["show", "grok"]));
+    let human = succeeded(&accounts(&env, &["show", "kimi"]));
     assert!(
         human
             .lines()
-            .any(|line| line.contains("grok@work") && line.contains("unavailable")),
+            .any(|line| line.contains("kimi@work") && line.contains("unavailable")),
         "undeclared selections keep the installed kind's setup state: {human}"
     );
-    succeeded(&accounts(&env, &["use", "--global", "grok", "default"]));
+    succeeded(&accounts(&env, &["use", "--global", "kimi", "default"]));
     let listed: Value =
         serde_json::from_str(&succeeded(&accounts(&env, &["list", "--json"]))).unwrap();
-    let grok: Vec<_> = listed
+    let kimi: Vec<_> = listed
         .as_array()
         .unwrap()
         .iter()
-        .filter(|row| row["kind"] == "grok")
+        .filter(|row| row["kind"] == "kimi")
         .collect();
-    assert_eq!(grok.len(), 1, "{listed}");
-    assert_eq!(grok[0]["account"], "grok@default");
-    assert!(grok[0].get("problem").is_none(), "{listed}");
+    assert_eq!(kimi.len(), 1, "{listed}");
+    assert_eq!(kimi[0]["account"], "kimi@default");
+    assert!(kimi[0].get("problem").is_none(), "{listed}");
 }
 
 #[test]

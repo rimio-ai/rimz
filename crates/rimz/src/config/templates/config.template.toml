@@ -65,14 +65,15 @@
 ## claude = 50.0
 ## codex = 25.0
 
-# Named provider accounts (Claude, Codex, Pi, and Antigravity). Each one is a standalone provider
-# home a room launches into. Pin it with `rimz start --account claude@work` or
+# Named provider accounts (Claude, Codex, Pi, Antigravity, and Grok). Each one is a separate
+# provider home a room launches into. Pin it with `rimz start --account claude@work` or
 # `rimz accounts use claude work`; `default` is the provider's own home and is
 # never declared. Without a pin, the room follows project and machine defaults.
 # `rimz accounts add` writes these entries, creates the directory and installs
 # the RimZ hooks into it. An empty table takes RimZ's default location.
 # `history` is "shared" (the default: the account joins the provider's own
-# history pool) or "standalone" (the account is a pool of its own).
+# history pool) or "standalone" (the account is a pool of its own; Grok is
+# always standalone).
 # Optional `label` replaces the name in the dashboard title, not in selections.
 ## [accounts.claude.work]
 ## home = "/home/you/.claude-work"
@@ -81,6 +82,7 @@
 ## [accounts.codex.personal]
 ## [accounts.pi.work]
 ## [accounts.antigravity.work]
+## [accounts.grok.work]
 
 # Defaults for new rooms and rooms following the machine selection live,
 # below room pins and trusted project choices. `rimz accounts use --global`

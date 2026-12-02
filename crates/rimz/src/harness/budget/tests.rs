@@ -254,6 +254,32 @@ fn account_cap_resolution_keeps_window_and_named_override_precedence() {
     );
 }
 
+#[test]
+fn named_grok_account_budget_applies_without_explicit_standalone_history() {
+    let (_dir, runtime) = split_shared_roots();
+    let config = accounts_config(
+        "[accounts.budget]\ngrok = '100/month'\n[accounts.grok.work]\nbudget = '20/day'\n",
+    );
+    let catalog = account_catalog(&config);
+    let default = DailyBudgetScope::account(&catalog, &"grok@default".parse().unwrap());
+    let work = DailyBudgetScope::account(&catalog, &"grok@work".parse().unwrap());
+    let ledger = DailyBudgetLedger::default();
+    assert_eq!(
+        default.effective_cap(&ledger, &config, &runtime),
+        Some(BudgetSpec {
+            cap_usd: 100.0,
+            window: BudgetWindow::Month,
+        })
+    );
+    assert_eq!(
+        work.effective_cap(&ledger, &config, &runtime),
+        Some(BudgetSpec {
+            cap_usd: 20.0,
+            window: BudgetWindow::Day,
+        })
+    );
+}
+
 fn publish_account_metering(runtime: &RuntimePaths, readings: &[(&str, Option<bool>)]) {
     use crate::agents::account::{AccountsCache, ProviderRecord};
     let cache = AccountsCache {

@@ -207,6 +207,10 @@ fn named_accounts_parse_beside_the_kind_keyed_tables() {
         home = "/srv/pi/work"
         label = "Work seat"
         history = "standalone"
+
+        [grok.work]
+        home = "/srv/grok/work"
+        label = "Grok work"
         "#,
     )
     .expect("parse named accounts");
@@ -220,11 +224,17 @@ fn named_accounts_parse_beside_the_kind_keyed_tables() {
     assert_eq!(pi.home, Some(PathBuf::from("/srv/pi/work")));
     assert_eq!(pi.label.as_deref(), Some("Work seat"));
     assert_eq!(pi.history, AccountHistory::Standalone);
+    let grok = config.named(&AgentKind::new_unchecked("grok"));
+    assert!(grok.is_some(), "Grok supports declared accounts");
+    let grok = &grok.unwrap()["work"];
+    assert_eq!(grok.home, Some(PathBuf::from("/srv/grok/work")));
+    assert_eq!(grok.label.as_deref(), Some("Grok work"));
+    assert_eq!(grok.history, AccountHistory::Shared);
     assert_eq!(
         toml::from_str::<AccountsConfig>(&toml::to_string(&config).unwrap()).unwrap(),
         config,
     );
-    assert!(config.named(&AgentKind::new_unchecked("grok")).is_none());
+    assert!(config.named(&AgentKind::new_unchecked("kimi")).is_none());
     assert_eq!(config.budget("claude").map(AccountCap::as_usd), Some(100.0));
     let serialized = toml::Value::try_from(&config).unwrap();
     assert_eq!(
@@ -254,14 +264,41 @@ fn machine_selection_allows_undeclared_names_at_strict_load() {
 
 #[test]
 fn named_account_refuses_an_unknown_field_and_a_bad_name() {
-    let refused = ["claude", "pi"].map(|kind| {
+    let refused = ["claude", "pi", "grok"].map(|kind| {
         [
             toml::from_str::<AccountsConfig>(&format!("[{kind}.work]\npath = \"/srv/work\""))
                 .is_err_and(|error| error.to_string().contains("unknown field")),
             toml::from_str::<AccountsConfig>(&format!("[{kind}.Work]\n")).is_err(),
         ]
     });
-    assert_eq!(refused, [[true, true]; 2]);
+    assert_eq!(refused, [[true, true]; 3]);
+}
+
+#[test]
+fn grok_effective_history_is_always_standalone_and_accepts_account_budgets() {
+    for kind in ["claude", "codex", "pi", "antigravity"] {
+        assert_eq!(
+            AccountHistory::Shared.effective_for(&AgentKind::new_unchecked(kind)),
+            AccountHistory::Shared,
+            "{kind}"
+        );
+        assert_eq!(
+            AccountHistory::Standalone.effective_for(&AgentKind::new_unchecked(kind)),
+            AccountHistory::Standalone,
+            "{kind}"
+        );
+    }
+    for configured in [AccountHistory::Shared, AccountHistory::Standalone] {
+        assert_eq!(
+            configured.effective_for(&AgentKind::new_unchecked("grok")),
+            AccountHistory::Standalone
+        );
+    }
+    for history_line in ["", "history = \"shared\"\n", "history = \"standalone\"\n"] {
+        let config: AccountsConfig =
+            toml::from_str(&format!("[grok.work]\n{history_line}budget = \"25/day\"\n")).unwrap();
+        assert_eq!(config.validate_budgets(), Ok(()), "{history_line:?}");
+    }
 }
 
 #[test]

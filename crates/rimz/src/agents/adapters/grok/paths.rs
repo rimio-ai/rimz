@@ -70,9 +70,14 @@ pub(super) fn locate_binary(login_env: &BTreeMap<String, String>) -> Option<Path
     } else if let Some(found) = crate::agents::locate_binary(&super::GROK_DESCRIPTOR) {
         return Some(found);
     }
+    // The installer writes `~/.grok/bin/grok` whatever `GROK_HOME` says, so a named
+    // account's home has no `bin`.
+    let install_home = home_from(None, login_env.get("HOME").map(std::ffi::OsStr::new));
     home(login_env)
+        .into_iter()
+        .chain(install_home)
         .map(|home| home.join("bin/grok"))
-        .filter(|path| path.is_file())
+        .find(|path| path.is_file())
 }
 
 pub(super) fn hooks_path(login_env: &BTreeMap<String, String>) -> Result<PathBuf> {
@@ -362,7 +367,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn locate_binary_prefers_login_path_then_grok_home_bin() {
+    fn locate_binary_prefers_login_path_then_grok_home_bin_then_install_home() {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = tempfile::tempdir().unwrap();
@@ -400,5 +405,20 @@ mod tests {
         std::fs::remove_file(&home_grok).unwrap();
         std::fs::create_dir(&home_grok).unwrap();
         assert_eq!(locate_binary(&empty_path_env), None);
+
+        // A named account's home has no `bin`: the install under `$HOME/.grok` answers.
+        let user_home = temp.path().join("user");
+        let install_grok = user_home.join(".grok/bin/grok");
+        std::fs::create_dir_all(install_grok.parent().unwrap()).unwrap();
+        std::fs::write(&install_grok, "#!/bin/sh\nexit 0\n").unwrap();
+        let named_env = BTreeMap::from([
+            ("PATH".to_owned(), String::new()),
+            (
+                "GROK_HOME".to_owned(),
+                grok_home.to_string_lossy().into_owned(),
+            ),
+            ("HOME".to_owned(), user_home.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(locate_binary(&named_env), Some(install_grok));
     }
 }

@@ -106,7 +106,7 @@ enum AccountsSubcmd {
         /// Unpin this kind and follow the project or machine default live.
         #[arg(long, conflicts_with_all = ["name", "global"])]
         reset: bool,
-        /// Provider kind: claude, codex, pi, or antigravity.
+        /// Provider kind: claude, codex, pi, antigravity, or grok.
         kind: String,
         /// Declared account name, or `default` for the provider's own home.
         #[arg(required_unless_present = "reset")]
@@ -116,7 +116,7 @@ enum AccountsSubcmd {
     ///
     /// Rerun to finish an account whose setup stopped part way.
     Add {
-        /// Provider kind: claude, codex, pi, or antigravity.
+        /// Provider kind: claude, codex, pi, antigravity, or grok.
         kind: String,
         /// Account name, such as `work`.
         name: LoginName,
@@ -125,7 +125,8 @@ enum AccountsSubcmd {
         #[arg(long)]
         home: Option<PathBuf>,
         /// `shared` (the default) keeps only credentials in the account home;
-        /// `standalone` keeps the account's sessions and transcripts apart.
+        /// `standalone` keeps the account's sessions and transcripts apart. A
+        /// grok account is always `standalone`.
         #[arg(long, value_name = "MODE")]
         history: Option<AccountHistory>,
         /// Display label for the dashboard; an empty string clears it.
@@ -147,7 +148,7 @@ enum AccountsSubcmd {
     },
     /// Forget a named account; its home directory stays on disk.
     Remove {
-        /// Provider kind: claude, codex, pi, or antigravity.
+        /// Provider kind: claude, codex, pi, antigravity, or grok.
         kind: String,
         /// Account name.
         name: LoginName,
@@ -699,18 +700,33 @@ fn start_command(
     }
 }
 
-/// The command that logs `login` in: its home overrides, then the kind. The
-/// caller names a login whose home exists, so its path holds no NUL byte.
+/// The command that logs `login` in: any unset credential overrides, its home
+/// overrides, then the kind. The caller names a login whose home exists, so its
+/// path holds no NUL byte.
 fn login_command(login: &ProviderLogin, ambient: &BTreeMap<String, String>) -> String {
-    login
-        .overrides(ambient)
-        .into_iter()
-        .map(|(key, value)| {
-            let value = shlex::try_quote(&value).expect("an existing path is shell-quotable");
-            format!("{key}={value} ")
-        })
-        .chain([login.kind().to_string()])
-        .collect()
+    let mut parts = Vec::new();
+    if !login.is_default()
+        && let Ok(adapter) = rimz::agents::definition_by_kind(login.kind().as_str())
+    {
+        let unsets: Vec<_> = adapter
+            .named_login_unset_env_keys()
+            .iter()
+            .copied()
+            .filter(|key| ambient.contains_key(*key))
+            .collect();
+        if !unsets.is_empty() {
+            parts.push("env ".to_owned());
+            for key in unsets {
+                parts.push(format!("-u {key} "));
+            }
+        }
+    }
+    parts.extend(login.overrides(ambient).into_iter().map(|(key, value)| {
+        let value = shlex::try_quote(&value).expect("an existing path is shell-quotable");
+        format!("{key}={value} ")
+    }));
+    parts.push(login.kind().to_string());
+    parts.concat()
 }
 
 /// Refuses a named account of a kind that runs in a mount view where none can be made.

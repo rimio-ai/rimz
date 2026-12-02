@@ -145,6 +145,10 @@ pub struct AccountsConfig {
     /// files (shared) or whole directory (standalone) a launch mounts over agy's.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub antigravity: BTreeMap<LoginName, NamedAccount>,
+    /// Named Grok accounts: each one a standalone `GROK_HOME` that links
+    /// user settings into `~/.grok`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub grok: BTreeMap<LoginName, NamedAccount>,
 }
 
 /// One declared account of a provider kind. An empty table takes the default
@@ -219,6 +223,19 @@ impl AccountHistory {
         match self {
             Self::Shared => "shared",
             Self::Standalone => "standalone",
+        }
+    }
+
+    /// The history mode in effect for a named account of `kind`. Kinds whose
+    /// adapter has no shared-history mechanism stay standalone regardless of
+    /// the config value.
+    pub fn effective_for(self, kind: &AgentKind) -> Self {
+        if crate::agents::find_definition(kind.as_str())
+            .is_some_and(|adapter| adapter.supports_shared_history())
+        {
+            self
+        } else {
+            Self::Standalone
         }
     }
 
@@ -311,6 +328,7 @@ impl AccountsConfig {
             "codex" => Some(&self.codex),
             "pi" => Some(&self.pi),
             "antigravity" => Some(&self.antigravity),
+            "grok" => Some(&self.grok),
             _ => None,
         }
     }
@@ -324,6 +342,7 @@ impl AccountsConfig {
             "codex" => Some(&mut self.codex),
             "pi" => Some(&mut self.pi),
             "antigravity" => Some(&mut self.antigravity),
+            "grok" => Some(&mut self.grok),
             _ => None,
         }
     }
@@ -378,7 +397,7 @@ impl AccountsConfig {
             && account.budget.is_some()
         {
             Self::validate_budget_kind(kind)?;
-            if account.history != AccountHistory::Standalone {
+            if account.history.effective_for(&login.kind) != AccountHistory::Standalone {
                 return Err(AccountBudgetConfigError::SharedHistory {
                     kind: kind.to_owned(),
                     name: login.name.clone(),
