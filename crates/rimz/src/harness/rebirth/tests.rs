@@ -129,7 +129,7 @@ fn rebirth_uses_the_pending_birth_shell_instead_of_the_previous_life() {
         fixture.paths.clone(),
         fixture.runtime.clone(),
         Some("boot-a".into()),
-        Vec::new(),
+        None,
         &fixture.project,
         &machine,
         None,
@@ -460,7 +460,7 @@ fn rebirth_team_fresh_refill_uses_start_birth_pin_while_resumed_seat_keeps_its_s
         fixture.paths.clone(),
         fixture.runtime.clone(),
         Some("boot-a".to_owned()),
-        Vec::new(),
+        None,
         &fixture.project,
         &machine,
         Some(&birth_pin),
@@ -1419,7 +1419,7 @@ impl Fixture {
             self.paths.clone(),
             self.runtime.clone(),
             Some("boot-a".to_owned()),
-            Vec::new(),
+            None,
             &self.project,
             machine,
             None,
@@ -2799,7 +2799,7 @@ fn boundary_inspection_offers_an_agent_whose_owner_exits_within_the_bound() {
                 fixture_paths.0,
                 fixture_paths.1,
                 Some("boot-a".to_owned()),
-                Vec::new(),
+                None,
                 &project,
                 &MachineConfig::default(),
                 None,
@@ -2846,7 +2846,7 @@ fn boundary_inspection_classes_an_owner_that_records_its_end_during_the_wait_as_
                 fixture_paths.0,
                 fixture_paths.1,
                 Some("boot-a".to_owned()),
-                Vec::new(),
+                None,
                 &project,
                 &MachineConfig::default(),
                 None,
@@ -3396,14 +3396,17 @@ fn crash_archive_uses_cache_bytes_captured_before_room_birth() {
     let dir = tempfile::tempdir().expect("worktrees");
     let live = dir.path().join("live");
     let fixture = Fixture::new(&[("live", &live, true)]);
-    let source = dir.path().join("session-info");
+    let cache_root = dir
+        .path()
+        .join("Library/Caches/org.Zellij-Contributors.Zellij");
+    let source = cache_root.join("contract_version_1/session_info/ee17a3f16811");
     std::fs::create_dir_all(&source).expect("cache source");
     std::fs::write(source.join("state.kdl"), "crashed").expect("crashed cache");
     let plan = inspect_at(
         fixture.paths.clone(),
         fixture.runtime.clone(),
         Some("boot-a".to_owned()),
-        vec![source.clone()],
+        Some((cache_root, vec![source.clone()])),
         &fixture.project,
         &MachineConfig::default(),
         None,
@@ -3424,8 +3427,10 @@ fn crash_archive_uses_cache_bytes_captured_before_room_birth() {
         .expect("archive entry")
         .path();
     assert_eq!(
-        std::fs::read_to_string(archive.join("mux-cache/session-info/state.kdl"))
-            .expect("archived cache"),
+        std::fs::read_to_string(
+            archive.join("mux-cache/contract_version_1/session_info/ee17a3f16811/state.kdl")
+        )
+        .expect("archived cache"),
         "crashed"
     );
 }

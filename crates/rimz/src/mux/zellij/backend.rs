@@ -248,6 +248,14 @@ impl ZellijBackend {
             .is_some_and(|version| version >= super::MIN_NO_FOCUS_ZELLIJ_VERSION)
     }
 
+    pub(super) fn supports_session_ids(&self) -> bool {
+        self.version()
+            .ok()
+            .as_deref()
+            .and_then(super::parse_version)
+            .is_some_and(|version| version >= super::MIN_SESSION_ID_ZELLIJ_VERSION)
+    }
+
     fn listed_view_panes(
         &self,
         session: &str,
@@ -1112,6 +1120,11 @@ impl MuxBackend for ZellijBackend {
         self.session_state_checked(name)
     }
 
+    fn server_socket_name(&self, name: &str) -> Option<String> {
+        let spec = self.cmd();
+        super::session_index::session_id_for_spec(&spec, name).filter(|id| id != name)
+    }
+
     fn cached_pane_roster(
         &self,
         session: &str,
@@ -1623,11 +1636,21 @@ impl MuxBackend for ZellijBackend {
         // `delete-session --force` already drops the serialized session, but a
         // crashed server can leave the cache behind with no live session to
         // delete, so reset removes it directly as well.
-        super::session::purge_zellij_session_cache_in(&crate::disk::paths::cache_home(), name)
+        let spec = self.cmd();
+        let Some(cache_dir) = super::session_index::zellij_cache_dir_for_spec(&spec) else {
+            return Vec::new();
+        };
+        let session_id = super::session_index::session_id_for_spec(&spec, name);
+        super::session::purge_zellij_session_cache_in(&cache_dir, name, session_id.as_deref())
     }
 
-    fn resurrection_cache_paths(&self, name: &str) -> Vec<PathBuf> {
-        super::session::zellij_session_cache_paths_in(&crate::disk::paths::cache_home(), name)
+    fn resurrection_cache_paths(&self, name: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
+        let spec = self.cmd();
+        let cache_dir = super::session_index::zellij_cache_dir_for_spec(&spec)?;
+        let session_id = super::session_index::session_id_for_spec(&spec, name);
+        let paths =
+            super::session::zellij_session_cache_paths_in(&cache_dir, name, session_id.as_deref());
+        (!paths.is_empty()).then_some((cache_dir, paths))
     }
 
     fn reconcile_sidebars(

@@ -60,7 +60,7 @@ pub use shim::{
     write_fake_login_shell, write_hook_firing_agent, write_long_lived_agent_shim, write_path_shim,
 };
 pub use skip::{AF_UNIX_SANDBOXED, skip};
-pub use zellij::ZellijNamespace;
+pub use zellij::{ZellijNamespace, zellij_cache_dir};
 
 /// The private memory a resident `rimz` process (a parked or command wrapper, an idle MCP
 /// server) may hold outside huge pages and its relocated image; docs/internals/performance.md

@@ -574,10 +574,9 @@ fn attach_purges_corrupt_zellij_resurrection_cache() {
     let Some(room) = ZellijRoom::start() else {
         return;
     };
-    let cache_dir = room
-        .env
-        .home_root
-        .join("zellij/contract_version_1/session_info")
+    // `ZellijRoom::rimz()` sets both `XDG_CACHE_HOME` and `HOME` to `home_root`.
+    let cache_dir = crate::common::zellij_cache_dir(&room.env.home_root, &room.env.home_root)
+        .join("contract_version_1/session_info")
         .join(&room.session_name);
     std::fs::create_dir_all(&cache_dir).expect("mkdir resurrection cache");
     std::fs::write(

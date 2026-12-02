@@ -14,7 +14,7 @@ use crate::config::effective::ProfileScope;
 use crate::config::{MachineConfig, ProfilesConfig, TeamsConfig};
 use crate::diag::DiagSink;
 use crate::diag::record::DiagEvent;
-use crate::disk::paths::{RuntimePaths, StatePaths, cache_home};
+use crate::disk::paths::{RuntimePaths, StatePaths};
 use crate::harness::resume::{
     MaterializedRecovery, RecoveryMaterializer, RecoveryPlan, RecoveryTabAgents, ResumePlan,
     ResumeSkipReason, plan_resume_detailed, resume_session_present, split_team_and_flat,
@@ -771,7 +771,7 @@ fn inspect_at(
     mut paths: StatePaths,
     runtime: RuntimePaths,
     current_boot: Option<String>,
-    cache_sources: Vec<PathBuf>,
+    cache_sources: Option<(PathBuf, Vec<PathBuf>)>,
     project_root: &Path,
     machine: &MachineConfig,
     logins: Option<&crate::agents::RoomAccounts>,
@@ -814,7 +814,10 @@ fn inspect_at(
         .as_ref()
         .is_some_and(|death| death.cause == SessionDeathCause::Crash)
     {
-        capture_cache_sources(&cache_home(), &cache_sources)
+        cache_sources
+            .as_ref()
+            .map(|(cache_root, sources)| capture_cache_sources(cache_root, sources))
+            .unwrap_or_default()
     } else {
         CrashCacheSnapshot::default()
     };

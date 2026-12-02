@@ -1197,6 +1197,16 @@ pub trait MuxBackend: Send + Sync {
             SessionLiveness::Absent
         })
     }
+    /// The session's per-session server-socket name when it differs from
+    /// `name`, or `None` when the backend names its server socket after `name`
+    /// or has no per-session server socket. Zellij 0.46+ names its server
+    /// socket by a random 12-character session ID (`zellij --server <dir>/<id>`);
+    /// callers that match a lingering server process after [`Self::kill_session`]
+    /// drops the session index row snapshot this beforehand.
+    fn server_socket_name(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
     /// Read a backend push-channel roster as a liveness latency hint. `None` or
     /// a missing pane id permits escalation to mux truth; neither proves pane
     /// absence for a destructive decision.
@@ -1385,12 +1395,13 @@ pub trait MuxBackend: Send + Sync {
         let _ = name;
         Vec::new()
     }
-    /// Return backend resurrection-cache paths for `name` without removing them,
-    /// so crash forensics can archive the dead incarnation before a same-name
+    /// Return the backend's cache root and resurrection-cache paths under it
+    /// for `name` without removing them, so crash forensics can archive the
+    /// dead incarnation under its cache-relative path before a same-name
     /// rebirth overwrites it. tmux has no such cache.
-    fn resurrection_cache_paths(&self, name: &str) -> Vec<PathBuf> {
+    fn resurrection_cache_paths(&self, name: &str) -> Option<(PathBuf, Vec<PathBuf>)> {
         let _ = name;
-        Vec::new()
+        None
     }
     /// Converge every view (Zellij tab / tmux window) toward one healthy sidebar
     /// per working view, within `scope`. [`ReconcileScope::Full`]: in a working
@@ -1622,12 +1633,19 @@ pub(crate) fn live_session_shares_pid_namespace(
         .filter_map(|pane| pane.pane_pid)
         .filter(|&pid| pid > 1 && pid != self_pid)
         .collect();
-    live_session_shares_pid_namespace_for_panes(&pane_pids, session_name, workspace_id)
+    let server_socket_name = backend.server_socket_name(session_name);
+    live_session_shares_pid_namespace_for_panes(
+        &pane_pids,
+        session_name,
+        server_socket_name.as_deref(),
+        workspace_id,
+    )
 }
 
 fn live_session_shares_pid_namespace_for_panes(
     pane_pids: &[u32],
     session_name: &str,
+    server_socket_name: Option<&str>,
     workspace_id: &crate::ids::WorkspaceId,
 ) -> bool {
     let procs = if pane_pids.is_empty() && cfg!(target_os = "linux") {
@@ -1642,6 +1660,7 @@ fn live_session_shares_pid_namespace_for_panes(
         pane_pids,
         &procs,
         session_name,
+        server_socket_name,
         workspace_id,
         crate::proc::own_uid(),
         crate::proc::pid_shares_current_namespace,
@@ -1659,6 +1678,7 @@ fn live_session_shares_pid_namespace_with(
     pane_pids: &[u32],
     procs: &[crate::proc::ProcInfo],
     session_name: &str,
+    server_socket_name: Option<&str>,
     workspace_id: &crate::ids::WorkspaceId,
     own_uid: Option<u32>,
     pid_in_current_ns: impl Fn(u32) -> bool,
@@ -1672,7 +1692,9 @@ fn live_session_shares_pid_namespace_with(
     if !pane_pids.is_empty() {
         return pane_pids.iter().any(|&pid| pid_in_current_ns(pid));
     }
-    if zellij::zellij_server_pid(procs, session_name, own_uid).is_some_and(&pid_in_current_ns) {
+    if zellij::zellij_server_pid(procs, session_name, server_socket_name, own_uid)
+        .is_some_and(&pid_in_current_ns)
+    {
         return true;
     }
     let Some(own_uid) = own_uid else {
@@ -1935,6 +1957,7 @@ mod tests {
             &[],
             &[],
             session,
+            None,
             &ws,
             Some(1000),
             |_| false,
@@ -1947,6 +1970,7 @@ mod tests {
             &[42],
             std::slice::from_ref(&zellij_proc),
             session,
+            None,
             &ws,
             Some(1000),
             |_| true,
@@ -1959,6 +1983,7 @@ mod tests {
             &[42],
             &[],
             session,
+            None,
             &ws,
             Some(1000),
             |pid| pid == 42,
@@ -1971,6 +1996,7 @@ mod tests {
             &[42],
             &[],
             session,
+            None,
             &ws,
             Some(1000),
             |_| false,
@@ -1983,10 +2009,35 @@ mod tests {
             &[],
             &[unrelated.clone(), zellij_proc],
             session,
+            None,
             &ws,
             Some(1000),
             |pid| pid == 500,
         ));
+        // Zellij 0.46+: the server's socket is named by the session ID, not the name.
+        let id_server = crate::proc::ProcInfo {
+            pid: 800,
+            ppid: 1,
+            real_uid: 1000,
+            cmdline: "zellij --server /tmp/zellij-1000/contract_version_1/aa9d9abeffa7".into(),
+        };
+        for (server_socket_name, proven) in [(Some("aa9d9abeffa7"), true), (None, false)] {
+            assert_eq!(
+                live_session_shares_pid_namespace_with(
+                    true,
+                    false,
+                    Some("4026531836"),
+                    &[],
+                    std::slice::from_ref(&id_server),
+                    session,
+                    server_socket_name,
+                    &ws,
+                    Some(1000),
+                    |pid| pid == 800,
+                ),
+                proven,
+            );
+        }
         // Zellij fallback: live room sidebar host in current ns proves host.
         assert!(live_session_shares_pid_namespace_with(
             true,
@@ -1995,6 +2046,7 @@ mod tests {
             &[],
             &[unrelated.clone(), sidebar_proc],
             session,
+            None,
             &ws,
             Some(1000),
             |pid| pid == 600,
@@ -2007,6 +2059,7 @@ mod tests {
             &[],
             &[unrelated],
             session,
+            None,
             &ws,
             Some(1000),
             |_| true,
@@ -2038,6 +2091,7 @@ mod tests {
             let shares_ns = live_session_shares_pid_namespace_for_panes(
                 &[host_pid],
                 &workspace.session_name,
+                None,
                 &workspace.workspace_id,
             );
             assert!(

@@ -201,7 +201,10 @@ fn socket_listing_fixture(reply: &str) -> (tempfile::TempDir, ZellijBackend, Pat
     let (temp, shim) = support::zellij_shim(&format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/zellij.log\"\n{reply}\n"
     ));
-    let mut backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    // Put the runtime dir in a subdirectory: the shim lives at `temp/zellij`,
+    // where `$XDG_CACHE_HOME/zellij` would otherwise land.
+    let mut backend =
+        ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path().join("run"));
     // The fixture must never create an entry under an inherited socket root.
     backend.socket_dir = Some(temp.path().join("sock"));
     let socket = socket::spec_socket_path(&backend.cmd(), "room");
@@ -412,6 +415,225 @@ fn socket_probe_skips_live_sessions_directories_and_regular_files() {
     assert_eq!(
         support::command_count(&support::shim_log(&temp), "list-sessions"),
         2
+    );
+}
+
+#[cfg(unix)]
+fn seed_backend_session_index(backend: &ZellijBackend, entries: &[(&str, Option<&str>)]) {
+    let spec = backend.cmd();
+    let index_path = super::session_index::index_path_for_spec(&spec)
+        .expect("backend test fixture must resolve an index path");
+    super::session_index::seed_for_test(&index_path, entries);
+}
+
+#[cfg(unix)]
+#[test]
+fn listing_deduplicates_046_id_socket_maps_unlisted_id_and_skips_lock_files() {
+    // Reproduces the bug report: `zellij list-sessions` reports `probe-room`,
+    // while `contract_version_1/` holds its 12-hex ID socket `ee17a3f16811`
+    // and lock file `.ee17a3f16811.lock`.
+    let (temp, mut backend, name_socket) =
+        socket_listing_fixture("printf 'probe-room [Created 2m ago]\\n'");
+    seed_backend_session_index(&backend, &[("probe-room", Some("ee17a3f16811"))]);
+    let sock_dir = name_socket.parent().unwrap();
+    let _id_listener =
+        std::os::unix::net::UnixListener::bind(sock_dir.join("ee17a3f16811")).unwrap();
+    std::fs::write(sock_dir.join(".ee17a3f16811.lock"), "").unwrap();
+    backend.socket_connect =
+        Some(|_| panic!("listed 0.46 ID socket and lock file must not be probed"));
+    assert_eq!(
+        backend.list_sessions().unwrap(),
+        ["probe-room"],
+        "a listed session must not be duplicated by its 0.46 ID socket"
+    );
+
+    // An unlisted accepting 0.46 socket is reported under its indexed name,
+    // while an unindexed socket keeps its basename (0.45 behaviour).
+    let (_temp2, mut backend2, name_socket2) =
+        socket_listing_fixture("printf 'No active zellij sessions found.\\n' >&2; exit 1");
+    seed_backend_session_index(&backend2, &[("probe-room", Some("ee17a3f16811"))]);
+    let sock_dir2 = name_socket2.parent().unwrap();
+    let _id_listener2 =
+        std::os::unix::net::UnixListener::bind(sock_dir2.join("ee17a3f16811")).unwrap();
+    let _legacy_listener =
+        std::os::unix::net::UnixListener::bind(sock_dir2.join("legacy-room")).unwrap();
+    std::fs::write(sock_dir2.join(".ee17a3f16811.lock"), "").unwrap();
+    backend2.socket_connect = Some(|_| Ok(()));
+    let mut sessions = backend2.list_sessions().unwrap();
+    sessions.sort();
+    assert_eq!(sessions, ["legacy-room", "probe-room"]);
+    drop(temp);
+}
+
+#[cfg(unix)]
+#[test]
+fn liveness_and_delete_probe_046_session_id_socket() {
+    let (temp, mut backend, name_socket) =
+        socket_listing_fixture("printf 'No active zellij sessions found.\\n' >&2; exit 1");
+    seed_backend_session_index(&backend, &[("probe-room", Some("ee17a3f16811"))]);
+    let id_socket = name_socket.with_file_name("ee17a3f16811");
+    let _listener = std::os::unix::net::UnixListener::bind(&id_socket).unwrap();
+
+    // `spec_socket_path` resolves the indexed ID; an unknown session falls back to its name.
+    let spec = backend.cmd();
+    assert_eq!(socket::spec_socket_path(&spec, "probe-room"), id_socket);
+    assert_eq!(
+        socket::spec_socket_path(&spec, "unknown-room"),
+        name_socket.with_file_name("unknown-room")
+    );
+
+    // Accepting ID socket proves liveness without running `list-sessions`.
+    backend.socket_connect = Some(|_| Ok(()));
+    assert_eq!(
+        backend.session_liveness("probe-room").unwrap(),
+        crate::mux::SessionLiveness::Live
+    );
+    assert_eq!(
+        support::command_count(&support::shim_log(&temp), "list-sessions"),
+        0
+    );
+
+    // Denied ID socket fails both liveness and delete before running `delete-session`.
+    backend.socket_connect = Some(denied_connect);
+    assert!(matches!(
+        backend.session_liveness("probe-room"),
+        Err(MuxErr::SocketConnectDenied { socket, .. }) if socket == id_socket
+    ));
+    assert!(matches!(
+        backend.kill_session("probe-room"),
+        Err(MuxErr::SocketConnectDenied { socket, .. }) if socket == id_socket
+    ));
+    assert_eq!(
+        support::command_count(&support::shim_log(&temp), "delete-session"),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn refused_live_session_tracks_046_id_socket_and_ignores_lock_files() {
+    // `--session probe-room` with an indexed ID socket reruns until the action lands.
+    let (temp, backend) = counting_action_shim(&format!(
+        "if [ \"$n\" -lt 3 ]; then {REFUSE}; fi; printf 'done\\n'"
+    ));
+    let action = pinned(&temp, backend.zellij_action("probe-room")).arg("new-pane");
+    let index_path =
+        super::session_index::index_path_for_spec(&action).expect("index path for action spec");
+    super::session_index::seed_for_test(&index_path, &[("probe-room", Some("ee17a3f16811"))]);
+    let id_socket = temp.path().join("sock/contract_version_1/ee17a3f16811");
+    std::fs::create_dir_all(id_socket.parent().unwrap()).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(&id_socket).unwrap();
+    let output = action.run().expect("0.46 ID socket refusal clears");
+    assert_eq!(output.stdout, b"done\n");
+    assert_eq!(action_runs(&temp), 3);
+
+    // Without `--session`, a leftover `.<id>.lock` regular file is NOT a live socket
+    // and must not trigger pre-dispatch refusal reruns; an actual socket still does.
+    let (temp_lock, backend_lock) = counting_action_shim(REFUSE);
+    let sock_dir = temp_lock.path().join("sock/contract_version_1");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    std::fs::write(sock_dir.join(".ee17a3f16811.lock"), "").unwrap();
+    pinned(&temp_lock, backend_lock.cmd())
+        .arg("list-sessions")
+        .run()
+        .expect_err("lock file alone does not prove a live session");
+    assert_eq!(
+        action_runs(&temp_lock),
+        1,
+        "regular lock file must not trigger refusal reruns"
+    );
+
+    let _live_sock = std::os::unix::net::UnixListener::bind(sock_dir.join("ee17a3f16811")).unwrap();
+    pinned(&temp_lock, backend_lock.cmd())
+        .arg("list-sessions")
+        .run()
+        .expect_err("refusal with real socket still stops at bound");
+    assert_eq!(
+        action_runs(&temp_lock),
+        1 + 1 + PREDISPATCH_REFUSAL_RERUNS,
+        "actual socket still triggers refusal reruns"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn backend_resurrection_cache_paths_and_purge_cover_046_id_via_index() {
+    let (_temp, backend, _socket) = socket_listing_fixture("exit 0");
+    seed_backend_session_index(&backend, &[("probe-room", Some("ee17a3f16811"))]);
+    let cache_dir =
+        super::session_index::zellij_cache_dir_for_spec(&backend.cmd()).expect("backend cache dir");
+    let session_info = cache_dir.join("contract_version_1/session_info");
+    let id_dir = session_info.join("ee17a3f16811");
+    let legacy_dir = session_info.join("probe-room");
+    std::fs::create_dir_all(&id_dir).unwrap();
+    std::fs::write(id_dir.join("session-layout.kdl"), b"layout").unwrap();
+    std::fs::create_dir_all(&legacy_dir).unwrap();
+
+    let (root, mut found) = backend
+        .resurrection_cache_paths("probe-room")
+        .expect("resurrection cache paths");
+    assert_eq!(root, cache_dir);
+    found.sort();
+    let mut expected = vec![id_dir.clone(), legacy_dir.clone()];
+    expected.sort();
+    assert_eq!(found, expected);
+
+    let mut purged = backend.purge_resurrection_cache("probe-room");
+    purged.sort();
+    assert_eq!(purged, expected);
+    assert_eq!(backend.resurrection_cache_paths("probe-room"), None);
+    assert!(!id_dir.exists());
+    assert!(!legacy_dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn backend_server_socket_name_reads_own_env_and_omits_display_name_matches() {
+    let (_temp, backend, _socket) = socket_listing_fixture("exit 0");
+    seed_backend_session_index(
+        &backend,
+        &[("probe-room", Some("ee17a3f16811")), ("legacy-room", None)],
+    );
+    assert_eq!(
+        backend.server_socket_name("probe-room").as_deref(),
+        Some("ee17a3f16811")
+    );
+    assert_eq!(
+        backend.server_socket_name("legacy-room"),
+        None,
+        "migrated row whose socket name equals the display name returns None"
+    );
+    assert_eq!(backend.server_socket_name("absent-room"), None);
+    assert_eq!(
+        crate::mux::TmuxBackend::default().server_socket_name("probe-room"),
+        None
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn backend_cmd_strips_default_socket_dir_and_keeps_custom_override() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let uid = nix::unistd::Uid::current().as_raw().to_string();
+    let default_base = socket::socket_base_from(None, Some(temp.path()), temp.path(), &uid);
+
+    let mut default_pinned = ZellijBackend::with_runtime_dir(temp.path());
+    default_pinned.socket_dir = Some(default_base);
+    let default_spec = default_pinned.cmd();
+    assert!(
+        default_spec.env_remove.contains("ZELLIJ_SOCKET_DIR")
+            && !default_spec.env.contains_key("ZELLIJ_SOCKET_DIR"),
+        "a socket_dir equal to the child's default base must be stripped: {default_spec:?}"
+    );
+
+    let custom_base = temp.path().join("custom-sock");
+    let mut custom_pinned = ZellijBackend::with_runtime_dir(temp.path());
+    custom_pinned.socket_dir = Some(custom_base.clone());
+    let custom_spec = custom_pinned.cmd();
+    assert_eq!(
+        custom_spec.env.get("ZELLIJ_SOCKET_DIR").map(Path::new),
+        Some(custom_base.as_path()),
+        "a non-default socket_dir must survive normalization: {custom_spec:?}"
     );
 }
 

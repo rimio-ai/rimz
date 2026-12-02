@@ -88,6 +88,7 @@ fn backfill(
         procs,
         &children_of(procs),
         SESSION,
+        None,
         Some(1000),
         &|pid| cwds.get(&pid).cloned(),
     );

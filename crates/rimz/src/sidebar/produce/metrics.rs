@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::disk::atomic;
 use crate::ids::PaneId;
 use crate::mux::zellij::ZellijPaneResolver;
+use crate::mux::{MuxBackend, ZellijBackend};
 use crate::pane::SIDEBAR_CHROME_TITLE;
 use crate::sidebar::frame::{PaneFrame, PaneMetrics, PaneState};
 use crate::sidebar::timing::{
@@ -672,11 +673,15 @@ pub(super) fn backfill_zellij_pane_pids_from_proc(
     for p in &all_procs {
         children.entry(p.ppid).or_default().push(p.pid);
     }
+    let server_socket_name = (!frame.pane_states().all(|pane| pane.current.pid.is_some()))
+        .then(|| ZellijBackend::default().server_socket_name(session_name))
+        .flatten();
     backfill_zellij_pane_pids(
         frame,
         &all_procs,
         &children,
         session_name,
+        server_socket_name.as_deref(),
         crate::proc::own_uid(),
         &|pid| crate::proc::cwd(pid),
     );
@@ -695,8 +700,9 @@ pub(super) fn backfill_zellij_pane_pids_from_proc(
 /// The cwd narrow only breaks ties between same-cmdline candidates: a unique
 /// match is taken as-is, since a foreground process may legitimately sit in
 /// another directory than the pane reports (an agent that chdir'd into its
-/// worktree). Pure over its inputs — the caller injects the process table and
-/// the `/proc` cwd lookup — so the matcher unit-tests over fixtures.
+/// worktree). Pure over its inputs — the caller injects the process table, any
+/// non-display server socket name, and the `/proc` cwd lookup — so the matcher
+/// unit-tests over fixtures.
 ///
 /// Abstention is the failure mode: a pane stays pidless (no stats beats a
 /// stranger's stats) when its command matches nothing or stays ambiguous after
@@ -709,6 +715,7 @@ fn backfill_zellij_pane_pids(
     procs: &[crate::proc::ProcInfo],
     children: &HashMap<u32, Vec<u32>>,
     session_name: &str,
+    server_socket_name: Option<&str>,
     own_uid: Option<u32>,
     proc_cwd: &dyn Fn(u32) -> Option<PathBuf>,
 ) {
@@ -716,7 +723,9 @@ fn backfill_zellij_pane_pids(
     if frame.pane_states().all(|pane| pane.current.pid.is_some()) {
         return;
     }
-    let Some(mut resolver) = ZellijPaneResolver::new(procs, children, session_name, own_uid) else {
+    let Some(mut resolver) =
+        ZellijPaneResolver::new(procs, children, session_name, server_socket_name, own_uid)
+    else {
         return;
     };
     for root in frame.pane_states().filter_map(|pane| pane.current.pid) {

@@ -139,6 +139,7 @@ fn no_matching_server_is_a_no_op() {
         &procs_ok,
         &children_of(&procs_ok),
         SESSION,
+        None,
         None, // unknown own uid: skip rather than guess
         &|_| None,
     );
@@ -164,4 +165,26 @@ fn chrome_and_already_pidded_panes_are_left_alone() {
     backfill(&mut panes, &procs, &[]);
     assert_eq!(panes[0].pane_pid, None);
     assert_eq!(panes[1].pane_pid, Some(42));
+}
+
+#[test]
+fn backfill_matches_046_id_server_purely_from_supplied_socket_name() {
+    let procs = vec![
+        server(100, "ee17a3f16811"),
+        proc_info(200, 100, "zsh"),
+        proc_info(300, 200, "codex"),
+    ];
+    let mut panes = vec![pane("terminal_1", Some("codex"), Some("/repo"))];
+    let mut frame = frame_from_panes(panes.clone());
+    backfill_zellij_pane_pids(
+        &mut frame,
+        &procs,
+        &children_of(&procs),
+        SESSION,
+        Some("ee17a3f16811"),
+        Some(1000),
+        &|_| None,
+    );
+    sync_panes_from_frame(&mut panes, frame);
+    assert_eq!(panes[0].pane_pid, Some(200));
 }

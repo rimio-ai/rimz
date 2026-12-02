@@ -3890,7 +3890,13 @@ path = "crates/rimz/src/mux"
 # `MuxBackend::cached_client_view` lets healthy Zellij rooms refresh presence from disk-cached clients without spawning `list-clients` (+1).
 # PaneTopologyCache::fresh_pane_listing and focus_anchor::request_user_action share fresh pushed Zellij topology with non-destructive card-focus vetting (+2).
 # `live_session_shares_pid_namespace` verifies a live mux session belongs to the caller's Linux PID namespace before reload or attach stamps `host_pid_ns` (+1).
-surface-budget = 347
+# `MuxBackend::server_socket_name` lets room teardown snapshot a session's non-display server-socket name before `kill_session` drops its index row, and lets pane-pid backfill stay pure (+1).
+surface-budget = 348
+
+[[verdict]]
+kind = "item"
+key = "mux::MuxBackend::server_socket_name"
+reason = "Lets room teardown snapshot a session's per-session server-socket name (such as Zellij 0.46+'s session ID) before kill_session deletes its index row, and lets pane-pid resolution inject it at the I/O boundary."
 
 [[verdict]]
 kind = "item"

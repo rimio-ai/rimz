@@ -2167,9 +2167,9 @@ fn data_home() -> PathBuf {
     xdg_home("XDG_DATA_HOME", ".local/share")
 }
 
-/// Per-user cache root, where Zellij keeps its serialized-session cache
-/// (`<cache>/zellij/<contract_version>/session_info/<name>`). `rimz reset` wipes
-/// the matching entry so a stuck room cannot be resurrected.
+/// XDG cache home (`$XDG_CACHE_HOME`, else `$HOME/.cache`), used for RimZ's
+/// cache roots and presence-artifact cache. Zellij's own cache root is
+/// resolved per platform in `mux::zellij::session_index`.
 pub(crate) fn cache_home() -> PathBuf {
     xdg_home("XDG_CACHE_HOME", ".cache")
 }
