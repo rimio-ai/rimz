@@ -72,12 +72,13 @@ pub struct ViewGeometry {
 }
 
 /// Ambient pane and session identity, not multiplexer endpoint configuration.
-pub(crate) const AMBIENT_MUX_ENV: [&str; 5] = [
+pub(crate) const AMBIENT_MUX_ENV: [&str; 6] = [
     "TMUX",
     "TMUX_PANE",
     "ZELLIJ",
     "ZELLIJ_PANE_ID",
     "ZELLIJ_SESSION_NAME",
+    "ZELLIJ_SESSION_ID",
 ];
 
 /// Marks an SSH attach started by the local reconnect supervisor's retry

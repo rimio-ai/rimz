@@ -376,8 +376,9 @@ mod tests {
             "ZELLIJ",
             "ZELLIJ_PANE_ID",
             "ZELLIJ_SESSION_NAME",
+            "ZELLIJ_SESSION_ID",
         ];
-        assert_eq!(crate::mux::AMBIENT_MUX_ENV, names);
+        assert_eq!(crate::mux::AMBIENT_MUX_ENV.as_slice(), names.as_slice());
         for key in names {
             assert!(spec.env_remove.contains(key), "{key} remains inherited");
         }
