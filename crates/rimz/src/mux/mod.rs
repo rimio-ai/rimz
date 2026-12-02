@@ -30,6 +30,8 @@ pub use capabilities::drops_desktop_osc;
 pub(crate) use capabilities::{lists_full_cmdline, view_kind, wraps_osc_passthrough};
 pub use command::CommandSpec;
 pub(crate) use command::{COMMAND_TIMEOUT, LIST_SESSIONS_TIMEOUT};
+#[cfg(test)]
+pub(crate) use command::{FORBIDDEN_MUX_COMMAND_PREFIX, forbid_mux_commands_in};
 pub(crate) use keymap::register_room_keys;
 pub use pane_writer::{PaneWriter, exclude_pane_input};
 use reconcile::{

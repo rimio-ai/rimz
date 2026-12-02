@@ -92,12 +92,19 @@ pub(crate) struct PaneProducer {
     /// Focus events since one named a pane the retained frame did not hold,
     /// replayed in order onto the next produced frame.
     pending_focus: Vec<(u64, Vec<PaneId>)>,
+    #[cfg(test)]
+    forbid_mux_commands: bool,
 }
 
 impl PaneProducer {
     #[cfg(test)]
     pub(crate) fn seed_test_frame(&mut self, frame: Option<Arc<PaneFrame>>) {
         self.prior = frame;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forbid_mux_commands(&mut self) {
+        self.forbid_mux_commands = true;
     }
     pub(crate) fn seeded(runtime: &crate::RuntimePaths, session: &str) -> Self {
         let fixture = super::pane_fixture_active();
@@ -117,6 +124,8 @@ impl PaneProducer {
             tty_paths: PaneTtyPaths::default(),
             settled_resumes: SettledResumes::new(),
             held_checks: HashMap::new(),
+            #[cfg(test)]
+            forbid_mux_commands: false,
         }
     }
 
@@ -129,17 +138,26 @@ impl PaneProducer {
         own_pane: Option<&PaneId>,
         diag: &crate::diag::DiagSink,
     ) -> Result<Arc<PaneFrame>> {
-        self.tick_with(
-            runtime,
-            mux,
-            session,
-            floor,
-            own_pane,
-            diag,
-            &mut |ctx, prior| ctx.produce(prior),
-            &sample_client_presence,
-            &|pane| pane.current.pid.and_then(crate::proc::input_tty_path),
-        )
+        #[cfg(test)]
+        let forbid = self.forbid_mux_commands;
+        let mut run = || {
+            self.tick_with(
+                runtime,
+                mux,
+                session,
+                floor,
+                own_pane,
+                diag,
+                &mut |ctx, prior| ctx.produce(prior),
+                &sample_client_presence,
+                &|pane| pane.current.pid.and_then(crate::proc::input_tty_path),
+            )
+        };
+        #[cfg(test)]
+        if forbid {
+            return crate::mux::forbid_mux_commands_in(run);
+        }
+        run()
     }
 
     /// Fold recorded focus events into the retained frame's work-pane memory,

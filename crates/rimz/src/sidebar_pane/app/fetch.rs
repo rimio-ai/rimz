@@ -52,6 +52,12 @@ fn run_produce_guarded<T>(
         Ok(Ok(snapshot)) => Ok(snapshot),
         Ok(Err(err)) => Err(err.to_string()),
         Err(payload) => {
+            #[cfg(test)]
+            if super::panic_payload_message(payload.as_ref(), "")
+                .starts_with(crate::mux::FORBIDDEN_MUX_COMMAND_PREFIX)
+            {
+                std::panic::resume_unwind(payload);
+            }
             *cursor = RollupCursor::new();
             Err(format!(
                 "sidebar produce panicked: {}",
