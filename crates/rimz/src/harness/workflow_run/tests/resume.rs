@@ -312,30 +312,23 @@ fn a_command_whose_stop_has_not_landed_keeps_it_owed_and_refuses_a_resume() {
 
 #[test]
 fn a_resume_whose_cleanup_fails_after_its_publish_returns_its_status_and_advances() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses mode 0500, so the fixture cannot make the cleanup fail.
-    }
     let h = Harness::new();
     h.start(script(
         "return (await agent({ profile: 'a', prompt: 'p' })).report",
     ));
     die(&h, "L1");
-    let held = h
+    // A regular file in `files/` makes `remove_stale`'s `remove_dir_all` fail with ENOTDIR even
+    // as root.
+    let stale = h
         .state
         .workflow_run(&h.id)
         .home
-        .join("files/.9.left.staging/held");
-    std::fs::create_dir_all(&held).unwrap();
-    std::fs::write(held.join("file"), "").unwrap();
-    let mode = |mode: u32| {
-        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(mode)).unwrap();
-    };
-    mode(0o500);
-    let resumed = resume(&h.state, &h.room, &h.id, None, None);
-    mode(0o700);
-    let status = resumed.expect("the resume published, so it returns its status");
+        .join("files/.9.left.staging");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "").unwrap();
+    let status = resume(&h.state, &h.room, &h.id, None, None)
+        .expect("the resume published, so it returns its status");
+    assert!(stale.is_file(), "stale entry must have survived ENOTDIR");
     assert_eq!(status.ended, None);
     let live: Vec<String> = h.fake.live().into_iter().map(|launch| launch.id).collect();
     assert_eq!(live, ["L2"]);

@@ -340,21 +340,15 @@ fn pressure_lock_elects_only_one_helper() {
     assert!(WorkspaceLock::try_acquire(&lock).unwrap().is_some());
 }
 
-#[cfg(unix)]
 #[test]
 fn pressure_records_failed_removals_and_keeps_evicting() {
-    use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::tempdir().unwrap();
     let bad = candidate(temp.path(), "bad", 1, true);
     let good = candidate(temp.path(), "good", 2, true);
-    let protected = bad.unit.path.join("protected");
-    fs::create_dir(&protected).unwrap();
-    fs::write(protected.join("data"), b"keep").unwrap();
-    fs::set_permissions(&protected, fs::Permissions::from_mode(0o500)).unwrap();
-    // Permissions do not bind root, so there is nothing to prove.
-    if fs::write(protected.join("probe"), b"").is_ok() {
-        return;
-    }
+    // A regular file at the unit path makes `remove_dir_all` fail with ENOTDIR even as root.
+    let bad_path = bad.unit.path.clone();
+    fs::remove_dir_all(&bad_path).unwrap();
+    fs::write(&bad_path, b"keep").unwrap();
     let report = enforce(
         vec![bad, good],
         &config(),
@@ -368,7 +362,7 @@ fn pressure_records_failed_removals_and_keeps_evicting() {
         |_| {},
     )
     .unwrap();
-    fs::set_permissions(&protected, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(bad_path.is_file());
     assert_eq!(report.evictions.len(), 2);
     match &report.evictions[0].assist {
         super::super::assist_log::Assist::TmpEvict {

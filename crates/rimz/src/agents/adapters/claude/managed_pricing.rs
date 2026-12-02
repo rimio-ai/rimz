@@ -464,10 +464,8 @@ mod tests {
         assert_eq!(updated.exact_price("claude-base").unwrap().input, 0.000016);
     }
 
-    #[cfg(unix)]
     #[test]
     fn unreadable_fragment_is_not_memoized_and_loads_once_readable() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let override_json = |input| {
             format!(
@@ -477,19 +475,26 @@ mod tests {
         fs::write(dir.path().join("managed-settings.json"), override_json(6)).unwrap();
         let fragment = dir.path().join("managed-settings.d").join("10-extra.json");
         fs::create_dir(fragment.parent().unwrap()).unwrap();
-        fs::write(&fragment, override_json(16)).unwrap();
-        fs::set_permissions(&fragment, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read(&fragment).is_ok() {
-            fs::set_permissions(&fragment, fs::Permissions::from_mode(0o644)).unwrap();
-            return;
-        }
+        let valid = override_json(16);
+        // Invalid UTF-8 fails `fs::read_to_string` even as root while keeping
+        // the file's `(mtime, len)` stamp reproducible once valid bytes land.
+        fs::write(&fragment, vec![0xff; valid.len()]).unwrap();
+        let mtime = fs::metadata(&fragment).unwrap().modified().unwrap();
+        let failed_stamp = file_stamp(&fragment);
         let cache = ManagedPricingCache::default();
         let book = PriceBook::from_litellm_json(
             r#"{"claude-base":{"input_cost_per_token":0.00001,"output_cost_per_token":0.00002}}"#,
         );
         let (partial, partial_fp) = cache.overlay_with_fingerprint(&book, dir.path());
         assert_eq!(partial.exact_price("claude-base").unwrap().input, 0.000006);
-        fs::set_permissions(&fragment, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&fragment, &valid).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&fragment)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
+        assert_eq!(file_stamp(&fragment), failed_stamp);
         let (full, full_fp) = cache.overlay_with_fingerprint(&book, dir.path());
         assert_ne!(partial_fp, full_fp);
         assert_eq!(full.exact_price("claude-base").unwrap().input, 0.000016);

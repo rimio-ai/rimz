@@ -635,24 +635,17 @@ fn allocating_a_handle_clears_its_leftover_tmp_and_out() {
     assert!(neighbour.exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unremovable_leftover_unit_does_not_fail_the_launch() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let workspace_id = WorkspaceId::from_project_root(dir.path());
     let paths = StatePaths::under(workspace_id.clone(), dir.path()).expect("state paths");
     let runtime = RuntimePaths::under(workspace_id, dir.path()).expect("runtime paths");
     let store = Store::open(paths.clone(), runtime).expect("open store");
-    let stuck = paths.temp_unit_dir(Some("reused")).join("stuck");
-    std::fs::create_dir_all(&stuck).unwrap();
-    std::fs::write(stuck.join("note"), b"earlier owner").unwrap();
-    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
-    // Permissions do not bind root, so there is nothing to prove.
-    if std::fs::write(stuck.join("probe"), b"").is_ok() {
-        return;
-    }
+    // A regular file at the temp unit path makes `remove_dir_all` fail with ENOTDIR even as root.
+    let stuck = paths.temp_unit_dir(Some("reused"));
+    std::fs::create_dir_all(stuck.parent().unwrap()).unwrap();
+    std::fs::write(&stuck, b"earlier owner").unwrap();
     let batch = store.begin_agent_launch_batch(
         &[AgentLaunchRequest {
             login: crate::store::writer::LaunchLogin::RoomDefault,
@@ -670,11 +663,11 @@ fn an_unremovable_leftover_unit_does_not_fail_the_launch() {
             description: None,
         },
     );
-    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         batch.expect("launch survives").identities()[0].name,
         "reused"
     );
+    assert!(stuck.is_file(), "leftover file must have survived ENOTDIR");
 }
 
 #[test]

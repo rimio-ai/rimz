@@ -386,13 +386,7 @@ fn rebuild_defers_an_account_with_an_unread_discovered_file() {
 }
 
 #[test]
-#[cfg(unix)]
 fn spend_parsers_distinguish_read_failures_from_empty_input() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses mode 000, so the fixture cannot deny the read.
-    }
     let dir = TempDir::new().unwrap();
     for (kind, name) in [
         ("claude", format!("{SESSION}.jsonl")),
@@ -414,25 +408,19 @@ fn spend_parsers_distinguish_read_failures_from_empty_input() {
             empty.read_error.is_none(),
             "{kind}: readable empty input is not a read failure"
         );
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
         let unread = adapter.parse_spend(&path, None, &PriceBook::default());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             unread.read_error,
-            Some(std::io::ErrorKind::PermissionDenied),
+            Some(std::io::ErrorKind::IsADirectory),
             "{kind}"
         );
     }
 }
 
 #[test]
-#[cfg(unix)]
 fn opencode_spend_distinguishes_an_unread_database_from_an_empty_store() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses mode 000, so the fixture cannot deny the read.
-    }
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("opencode.db");
     let conn = rusqlite::Connection::open(&path).unwrap();
@@ -448,9 +436,9 @@ fn opencode_spend_distinguishes_an_unread_database_from_an_empty_store() {
             .read_error
             .is_none()
     );
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
     let parsed = adapter.parse_spend(&path, None, &PriceBook::default());
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(
         parsed.read_error.is_some(),
         "an unread SQLite store is not empty spend"
@@ -458,13 +446,7 @@ fn opencode_spend_distinguishes_an_unread_database_from_an_empty_store() {
 }
 
 #[test]
-#[cfg(unix)]
 fn rebuild_defers_an_account_when_a_candidate_read_fails_after_stat() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses mode 000, so the fixture cannot deny the read.
-    }
     let dir = TempDir::new().unwrap();
     let mut a = Fixture::new(dir.path(), "a");
     let now = seconds("2026-06-30T12:00:00Z");
@@ -475,10 +457,10 @@ fn rebuild_defers_an_account_when_a_candidate_read_fails_after_stat() {
     a.walk(now, true);
     let before = a.lines();
     let files = a.discover(now);
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o0)).unwrap();
+    std::fs::remove_file(&unreadable).unwrap();
+    std::fs::create_dir(&unreadable).unwrap();
     assert!(a.adapter.transcript_stat(&unreadable).is_some());
     let (_, report) = run_rebuild(&mut a, now, &files, &mut |_| {});
-    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o600)).unwrap();
     let report = report.unwrap();
     assert!(
         report.rebuilt.is_empty(),
@@ -675,20 +657,15 @@ fn interrupted_cold_fill_suppresses_growth_until_a_complete_walk() {
 }
 
 #[test]
-#[cfg(unix)]
 fn ledger_read_failure_preserves_closed_growth_but_not_open_days() {
-    use std::os::unix::fs::PermissionsExt;
-
-    if nix::unistd::getuid().is_root() {
-        return; // Root bypasses mode 000, so the fixture cannot deny the read.
-    }
     let dir = TempDir::new().unwrap();
     let mut a = Fixture::new(dir.path(), "a");
     let now = seconds("2026-06-30T12:00:00Z");
     std::fs::write(a.path(SESSION), claude_line("2026-06-10", 2.0, "a", "a")).unwrap();
     a.walk(now, true);
-    let history = a.runtime.spending_history.spend(2026);
-    std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o0)).unwrap();
+    let spend_dir = a.runtime.spending_history.spend_dir();
+    std::fs::remove_dir_all(&spend_dir).unwrap();
+    std::fs::write(&spend_dir, b"not a directory").unwrap();
     std::fs::write(
         a.path(SECOND),
         format!(
@@ -700,7 +677,6 @@ fn ledger_read_failure_preserves_closed_growth_but_not_open_days() {
     .unwrap();
     a.walker = SpendingWalker::new();
     a.walk(now, true);
-    std::fs::set_permissions(&history, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         read_spending_cache(&a.runtime.shared_spending_cursor_path()).rebuild_days,
         BTreeSet::from(["2026-06-10".parse::<Date>().unwrap()]),

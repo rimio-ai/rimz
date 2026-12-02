@@ -632,29 +632,25 @@ fn routine_skills_unreadable_root_refuses_with_fix() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn routine_skills_ignore_unreadable_non_rimz_dirs() {
-    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let provider = root.path().join("provider");
-    for name in ["rimz-x", "other"] {
-        std::fs::create_dir_all(provider.join(name)).unwrap();
-        std::fs::write(provider.join(name).join("SKILL.md"), "---\n---\n").unwrap();
-    }
+    std::fs::create_dir_all(provider.join("rimz-x")).unwrap();
+    std::fs::write(provider.join("rimz-x/SKILL.md"), "---\n---\n").unwrap();
     let other = provider.join("other");
-    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let denied = other.join("SKILL.md").try_exists().is_err();
+    std::fs::create_dir_all(&other).unwrap();
+    // A symlink loop makes `SKILL.md` fail `metadata()` with ELOOP even as root.
+    std::os::unix::fs::symlink("SKILL.md", other.join("SKILL.md")).unwrap();
+    assert!(other.join("SKILL.md").metadata().is_err());
     let mut args = Vec::new();
     let dirs = [root.path().join("scratch"), root.path().join("shared")];
-    let result = claude_settings(root.path(), &mut args, &mut None, |r| {
+    claude_settings(root.path(), &mut args, &mut None, |r| {
         r.routine_rimz_dirs = Some(&dirs);
         r.skill_home = Some(&provider);
-    });
-    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
-    if !denied {
-        return; // Running as root: mode 000 denies nothing, so there is no unreadable entry to skip.
-    }
-    result.unwrap();
+    })
+    .unwrap();
     let value: serde_json::Value = serde_json::from_str(&args[1]).unwrap();
     let allow = value["permissions"]["allow"].as_array().unwrap();
     assert!(allow.contains(&json!("Skill(rimz-x)")));
