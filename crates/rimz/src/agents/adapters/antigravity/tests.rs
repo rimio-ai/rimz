@@ -3280,13 +3280,17 @@ mod spend_rows {
         assert_eq!(
             refresh.context,
             crate::agents::LocalContextPatch {
+                model_id: crate::agents::FieldPatch::Set("gemini-4-neon".to_owned()),
+                model_display_name: crate::agents::FieldPatch::Clear,
+                effort: crate::agents::FieldPatch::Set("high".to_owned()),
                 cost: crate::agents::FieldPatch::Set(crate::agents::AgentCost {
                     total_cost_usd: Some(neon_cost(100, 0, 10)),
                     ..crate::agents::AgentCost::default()
                 }),
+                model_yields_to_rich: true,
                 ..crate::agents::LocalContextPatch::default()
             },
-            "cost only in the patch: the shared step derives session totals from the fold"
+            "the patch carries model, effort and cost: session totals come from the fold"
         );
         assert_eq!(
             refresh.transcript_path.as_deref(),
@@ -3386,6 +3390,136 @@ mod spend_rows {
                 .as_ref()
                 .and_then(crate::agents::AgentSessionUsage::cache_hit_percent),
             Some(20)
+        );
+    }
+
+    #[test]
+    fn live_refresh_patches_model_only_from_fresh_response_rows() {
+        use crate::agents::{FieldPatch, RefreshTrigger};
+
+        let mut live = LiveCost::new();
+        // Point at a missing sqlite cache and use an unpriced model slug so the model
+        // patch is exercised independently of price-book lookup.
+        live.pricing = live.dir.path().join("missing-pricing.sqlite");
+
+        let user0 = json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "status": "DONE", "created_at": AT_09, "content": "hi"
+        })
+        .to_string();
+        let resp1 = json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "status": "DONE", "created_at": AT_10, "model": "gemini-4-hydrogen-high",
+            "input_tokens": 10636, "cache_read_tokens": 0, "output_tokens": 250,
+            "content": "ok"
+        })
+        .to_string();
+        let mut rows = vec![user0, resp1];
+        live.write(&rows);
+        let first = live.refresh(RefreshTrigger::Tick).expect("first pass");
+        assert_eq!(
+            (
+                &first.context.model_id,
+                &first.context.model_display_name,
+                &first.context.effort,
+                first.context.model_yields_to_rich,
+            ),
+            (
+                &FieldPatch::Set("gemini-4-hydrogen".to_owned()),
+                &FieldPatch::Clear,
+                &FieldPatch::Set("high".to_owned()),
+                true,
+            ),
+            "first read from byte 0 patches model and effort from the fresh response"
+        );
+
+        // A GENERIC follower re-emits step 1 timed from the carried pending_start,
+        // without parsing any fresh response row.
+        rows.push(
+            json!({
+                "step_index": 2, "source": "MODEL", "type": "GENERIC",
+                "status": "DONE", "created_at": AT_11
+            })
+            .to_string(),
+        );
+        live.write(&rows);
+        let follower = live.refresh(RefreshTrigger::Watch).expect("follower pass");
+        assert_eq!(
+            (
+                &follower.context.model_id,
+                &follower.context.model_display_name,
+                &follower.context.effort,
+            ),
+            (&FieldPatch::Keep, &FieldPatch::Keep, &FieldPatch::Keep),
+            "re-emitting a pending timing row keeps model fields untouched"
+        );
+
+        // Growth by a USER_INPUT row alone keeps all model fields.
+        rows.push(
+            json!({
+                "step_index": 3, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "status": "DONE", "created_at": AT_12, "content": "next"
+            })
+            .to_string(),
+        );
+        live.write(&rows);
+        let user_only = live.refresh(RefreshTrigger::Watch).expect("user pass");
+        assert_eq!(
+            (
+                &user_only.context.model_id,
+                &user_only.context.model_display_name,
+                &user_only.context.effort,
+            ),
+            (&FieldPatch::Keep, &FieldPatch::Keep, &FieldPatch::Keep),
+            "non-response growth keeps model fields untouched"
+        );
+
+        // A CHECKPOINT borrows carried last_model for spend but is not a response row.
+        rows.push(
+            json!({
+                "step_index": 4, "source": "SYSTEM", "type": "CHECKPOINT",
+                "status": "DONE", "created_at": "2026-07-13T23:23:13Z", "content": "summary",
+                "input_tokens": 40, "cache_read_tokens": 500, "output_tokens": 7
+            })
+            .to_string(),
+        );
+        live.write(&rows);
+        let checkpoint = live
+            .refresh(RefreshTrigger::Watch)
+            .expect("checkpoint pass");
+        assert_eq!(
+            (
+                &checkpoint.context.model_id,
+                &checkpoint.context.model_display_name,
+                &checkpoint.context.effort,
+            ),
+            (&FieldPatch::Keep, &FieldPatch::Keep, &FieldPatch::Keep),
+            "checkpoint borrowing carried last_model keeps model fields untouched"
+        );
+
+        // An unsuffixed response model clears effort, and a trailing empty-model row
+        // in the same pass does not overwrite it.
+        rows.push(token_row(5, "gemini-4-neon-xhigh", 100, 0, 10));
+        rows.push(token_row(6, "gemini-pro-orchestrator-neon", 100, 0, 10));
+        rows.push(token_row(7, "   ", 100, 0, 10));
+        live.write(&rows);
+        let unsuffixed = live
+            .refresh(RefreshTrigger::Watch)
+            .expect("unsuffixed pass");
+        assert_eq!(
+            (
+                &unsuffixed.context.model_id,
+                &unsuffixed.context.model_display_name,
+                &unsuffixed.context.effort,
+                unsuffixed.context.model_yields_to_rich,
+            ),
+            (
+                &FieldPatch::Set("gemini-pro-orchestrator-neon".to_owned()),
+                &FieldPatch::Clear,
+                &FieldPatch::Clear,
+                true,
+            ),
+            "last non-empty response wins and an unsuffixed model clears effort"
         );
     }
 
