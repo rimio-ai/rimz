@@ -567,6 +567,12 @@ struct FoldDeltaSeed {
     saw_session_rebirth: bool,
 }
 
+/// Hydrate a carried row that depends on reduced placement or claim handles
+/// inside the reducer at the event that reaches it, never up front across the
+/// whole `events` slice: a cold fold runs one slice over the log, and a warm
+/// fold runs one slice per append. Such a hydration restores handle and ordinal
+/// claims through `CardIdentityAllocator::restore_carried_row` and skips
+/// `launch_consumed` and `is_side_session` rows.
 fn fold_delta(
     mut seed: FoldDeltaSeed,
     carryover: Arc<FoldCarryover>,
