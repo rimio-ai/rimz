@@ -1263,6 +1263,7 @@ fn ui_glyph_exemptions_cover_animation_and_tests() {
 #[test]
 fn ui_glyph_violations_flag_literals_but_skip_comments_and_tests() {
     assert_eq!(ui_glyph_violation_lines("let glyph = \"◇\";\n").len(), 1);
+    assert_eq!(ui_glyph_violation_lines("let glyph = \"❄\";\n").len(), 1);
     assert_eq!(ui_glyph_violation_lines("let glyph = \"⋯ bg\";\n").len(), 1);
     assert_eq!(ui_glyph_violation_lines("let chip = \"[ ▸ \";\n").len(), 1);
     assert_eq!(ui_glyph_violation_lines("let chip = \"[ ▾ \";\n").len(), 1);
