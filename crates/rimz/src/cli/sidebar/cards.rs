@@ -93,20 +93,31 @@ pub(super) fn request(
         CardReply::Done => Ok(()),
         CardReply::Refused { reason } => Ok(writeln!(render::err(), "{reason}")?),
         CardReply::CloseTarget { pane } => {
-            let (ctx, globals) = open_room(globals, &session, mux)?;
-            let mut read = read_room(&ctx, &globals, "")?;
-            render::room::print_notices(read.take_notices())?;
-            close(
-                &ctx,
-                &globals,
-                &session,
-                vec![pane],
-                TabClose::WhenLast,
-                read,
-            )
-            .map(drop)
+            let lookup = SessionRecord::lookup(&session);
+            let mark = ClosingMark::send(lookup.runtime().cloned(), &session, vec![pane.clone()]);
+            mark.settle(close_requested(globals, &session, mux, lookup, pane))
         }
     }
+}
+
+fn close_requested(
+    globals: &GlobalFlags,
+    session: &str,
+    mux: MuxName,
+    lookup: SessionRecord,
+    pane: PaneId,
+) -> Result<bool> {
+    let (ctx, globals) = lookup.open_room(globals, session, mux)?;
+    let mut read = read_room(&ctx, &globals, "")?;
+    render::room::print_notices(read.take_notices())?;
+    close(
+        &ctx,
+        &globals,
+        session,
+        vec![pane],
+        TabClose::WhenLast,
+        read,
+    )
 }
 
 /// The marks a close puts on its panes' cards in every renderer of the session. They go out
