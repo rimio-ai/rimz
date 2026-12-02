@@ -573,11 +573,12 @@ upward-dependencies = [
 # Hibernation::is_unloaded and AgentState::is_unloaded share the unloaded-stage predicate with
 # message delivery and idle compaction (+2).
 # TranscriptCapability::session_turns lets adapters override per-turn history pairing (Grok order join) (+1).
-surface-budget = 1466
+# pane_title::card_handle shares the card handle precedence rule across snapshot cards and unloaded hold builders (+1).
+surface-budget = 1467
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
-surface-budget = 4
+surface-budget = 5
 
 [[verdict]]
 kind = "item"

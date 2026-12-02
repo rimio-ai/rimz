@@ -845,6 +845,10 @@ pub struct HoldUnloadedRequest {
     pub launch_id: Option<crate::ids::AgentSessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// The agent's card handle (role, explicit `--name`, or display profile
+    /// name) when set; `None` falls back to `kind` at the point of use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -138,17 +138,14 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     #[cfg(unix)]
     let unload_wake_fallback = envelope.request().unload_wake.clone().and_then(|ctx| {
         let (kind, agent_id) = exec_attach_target(envelope.request())?;
+        let identity = &envelope.request().identity;
         Some((
             kind,
             agent_id,
-            envelope
-                .request()
-                .identity
-                .launch_id
-                .as_deref()
-                .map(AgentSessionId::from),
-            envelope.request().identity.name.clone(),
-            envelope.request().identity.params.epoch,
+            identity.launch_id.as_deref().map(AgentSessionId::from),
+            identity.name.clone(),
+            exec_card_handle(identity),
+            identity.params.epoch,
             ctx,
         ))
     });
@@ -169,7 +166,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
     // below the run context returns here, so none can forget either.
     if let Err(err) = &launched {
         #[cfg(unix)]
-        if let Some((kind, agent_id, launch_id, name, epoch, ctx)) = unload_wake_fallback {
+        if let Some((kind, agent_id, launch_id, name, handle, epoch, ctx)) = unload_wake_fallback {
             let reason = format!("{err:#}");
             let _ = writeln!(
                 crate::cli::render::err(),
@@ -183,6 +180,7 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
                 agent_id,
                 launch_id,
                 name,
+                handle,
                 epoch,
                 cwd: Some(invocation.cwd.clone()),
                 entered_worktree: ctx.entered_worktree,
@@ -2904,6 +2902,16 @@ pub(super) fn close_own_pane(globals: &GlobalFlags, session_name: &str) {
 }
 
 #[cfg(unix)]
+fn exec_card_handle(identity: &rimz::harness::launch::ExecIdentity) -> Option<String> {
+    rimz::agents::pane_title::card_handle(
+        identity.params.role.as_deref(),
+        identity.name.as_deref(),
+        identity.name_explicit,
+        identity.params.profile.as_deref(),
+    )
+}
+
+#[cfg(unix)]
 fn run_hold_unloaded(
     path: &Path,
     control_sock_fd: Option<i32>,
@@ -3296,6 +3304,7 @@ fn return_to_hold_if_resume_failed(
             .as_deref()
             .map(AgentSessionId::from),
         name: request.identity.name.clone(),
+        handle: exec_card_handle(&request.identity),
         epoch: request.identity.params.epoch,
         cwd: Some(invocation.cwd.clone()),
         entered_worktree: ctx.entered_worktree.clone(),

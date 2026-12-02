@@ -353,6 +353,12 @@ impl RebirthPlan {
                         .unwrap_or_else(|| agent.agent_id.clone()),
                 ),
                 name: agent.name.clone(),
+                handle: crate::agents::pane_title::card_handle(
+                    agent.role.as_deref(),
+                    agent.name.as_deref(),
+                    agent.name_explicit,
+                    agent.profile.as_deref(),
+                ),
                 epoch: (agent.epoch > 0).then_some(agent.epoch),
                 cwd: Some(cwd),
                 entered_worktree: None,
