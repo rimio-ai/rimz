@@ -282,12 +282,16 @@ fn coverage_pins_agent_matrix() {
     );
 
     let deepseek = agent_cells(&matrix, "deepseek");
-    assert_eq!(count(&deepseek, MatrixCellState::Ok), 0);
-    assert_eq!(count(&deepseek, MatrixCellState::Partial), 5);
-    assert_eq!(count(&deepseek, MatrixCellState::Absent), 14);
+    assert_eq!(count(&deepseek, MatrixCellState::Ok), 1);
+    assert_eq!(count(&deepseek, MatrixCellState::Partial), 7);
+    assert_eq!(count(&deepseek, MatrixCellState::Absent), 11);
+    assert_eq!(
+        agent_labels(&matrix, "deepseek", MatrixCellState::Ok),
+        ["usage"]
+    );
     assert_eq!(
         agent_labels(&matrix, "deepseek", MatrixCellState::Partial),
-        ["turn", "perm", "ask", "end", "idle"]
+        ["turn", "perm", "plan", "ask", "end", "idle", "rich"]
     );
 }
 

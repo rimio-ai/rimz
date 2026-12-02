@@ -581,7 +581,7 @@ fn builtin_skills_homes_follow_config_homes() {
             Native,
         ),
         ("minimax", None, ManualSkill::Unsupported, Native),
-        ("deepseek", None, ManualSkill::Unsupported, Unread),
+        ("deepseek", None, ManualSkill::Unsupported, Native),
     ];
     assert_eq!(table.len(), BUILTINS.len());
     for adapter in BUILTINS {
@@ -2087,6 +2087,7 @@ const CONTEXT_EFFORT_KINDS: &[&str] = &[
     "claude",
     "codex",
     "copilot",
+    "deepseek",
     "droid",
     "grok",
     "kimi",

@@ -1168,3 +1168,316 @@ fn kiro_local_store_bootstraps_live_state_and_history_without_events() {
     assert!(history[0]["cost_usd"].is_null());
     assert_eq!(std::fs::read(&event_log).unwrap_or_default(), before);
 }
+
+#[test]
+fn deepseek_local_store_bootstraps_live_state_and_history_without_events() {
+    use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session_id = "22222222-2222-4222-8222-222222222222";
+    let session_dir = env
+        .home_root
+        .join(".dsh/sessions/--project-bucket--")
+        .join(session_id);
+    std::fs::create_dir_all(&session_dir).expect("create DeepSeek session dir");
+    let transcript = session_dir.join("session.v4.jsonl.zstd");
+    let encode_frame = |lines: &[serde_json::Value]| {
+        let mut text = String::new();
+        for line in lines {
+            text.push_str(&line.to_string());
+            text.push('\n');
+        }
+        compress_to_vec(text.as_bytes(), CompressionLevel::Fastest)
+    };
+    let t0 = 1_735_689_600_000_i64; // 2025-01-01T00:00:00Z
+    let header_frame = encode_frame(&[serde_json::json!({
+        "type": "session",
+        "version": 4,
+        "id": session_id,
+        "createdAt": t0,
+        "cwd": env.project_root,
+        "isSeeded": false,
+        "delegationDepth": 0
+    })]);
+    std::fs::write(&transcript, &header_frame).expect("write newborn DeepSeek log");
+
+    let pane = rimz::pane::PaneRef {
+        pane_id: rimz::ids::PaneId::from_parts(rimz::ids::MuxName::Tmux, "%deepseek"),
+        session_name: "rimz-test".to_owned(),
+        view_id: Some("@0".to_owned()),
+        view_kind: Some(rimz::ids::ViewKind::Window),
+        view_name: None,
+        title: None,
+        is_floating: false,
+        command: Some("dsh-tui".to_owned()),
+        foreground_cmdline: Some("node /usr/local/bin/dsh-tui".to_owned()),
+        spawn_command: None,
+        cwd: Some(env.project_root.to_string_lossy().into_owned()),
+        pane_pid: None,
+        pane_process_start: Some("2024-12-31T23:59:58Z".parse().unwrap()),
+        hosted_agent_kind: None,
+        hosted_agent_process_start: None,
+        resumed_session_id: None,
+        elevated_agent: None,
+        first_seen_at_ms: None,
+    };
+    let event_log = env.store().paths().events_log.clone();
+    let before = std::fs::read(&event_log).unwrap_or_default();
+    let pane_fixture = env.write_pane_fixture(std::slice::from_ref(&pane));
+    let session_name = env.resolve_workspace(&env.project_root).session_name;
+    let run_snapshot = || {
+        let output = env
+            .rimz()
+            .args([
+                "sidebar",
+                "snapshot",
+                "--workspace-id",
+                env.workspace_id.as_str(),
+                "--mux",
+                "tmux",
+                "--session-name",
+                &session_name,
+                "--json",
+            ])
+            .env("RIMZ_TEST_PANE_LIST", &pane_fixture)
+            .output()
+            .expect("run DeepSeek snapshot");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    // Newborn header-only session starts idle with null prompt/context and writes no events.
+    let snapshot = run_snapshot();
+    let agent = snapshot["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["agent_id"] == session_id)
+        .expect("newborn DeepSeek agent");
+    assert_eq!(agent["status"], "idle");
+    assert_eq!(agent["phase"], "idle");
+    assert_eq!(
+        agent["lane"],
+        serde_json::to_value(rimz::worktree::own_lane(
+            &env.project_root,
+            &env.project_root
+        ))
+        .unwrap(),
+    );
+    assert!(agent.get("prompt").is_none());
+    assert!(agent["context_pct"].is_null());
+    assert!(agent["model"].is_null());
+    assert!(agent["effort"].is_null());
+    assert_eq!(std::fs::read(&event_log).unwrap_or_default(), before);
+
+    // Append independent zstd frames through running -> waiting -> acting -> success with context fill.
+    let stages: Vec<(&str, &str, Vec<serde_json::Value>)> = vec![
+        (
+            "running",
+            "reasoning",
+            vec![
+                serde_json::json!({
+                    "type": "turn/start",
+                    "seq": 0,
+                    "time": t0 + 1_000,
+                    "data": { "turn": 1 }
+                }),
+                serde_json::json!({
+                    "type": "user/message",
+                    "seq": 1,
+                    "time": t0 + 1_100,
+                    "surfaceOp": "append",
+                    "data": {
+                        "id": "u-ctx",
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "injected runtime context" }],
+                        "source": { "kind": "runtime-context" }
+                    }
+                }),
+                serde_json::json!({
+                    "type": "user/message",
+                    "seq": 2,
+                    "time": t0 + 1_200,
+                    "surfaceOp": "append",
+                    "data": {
+                        "id": "u-real",
+                        "role": "user",
+                        "content": [{ "type": "text", "text": "ping" }],
+                        "source": { "kind": "user" }
+                    }
+                }),
+            ],
+        ),
+        (
+            "waiting",
+            "idle",
+            vec![serde_json::json!({
+                "type": "approval/asked",
+                "seq": 3,
+                "time": t0 + 2_000,
+                "data": { "id": "apr-1", "toolName": "edit", "reason": "modify parser" }
+            })],
+        ),
+        (
+            "running",
+            "acting",
+            vec![
+                serde_json::json!({
+                    "type": "approval/decided",
+                    "seq": 4,
+                    "time": t0 + 3_000,
+                    "data": { "id": "apr-1", "outcome": "allowed-once" }
+                }),
+                serde_json::json!({
+                    "type": "tool/call",
+                    "seq": 5,
+                    "time": t0 + 3_500,
+                    "data": { "turn": 1, "step": 1, "callId": "c1", "name": "edit", "arguments": "{}" }
+                }),
+            ],
+        ),
+        (
+            "success",
+            "idle",
+            vec![
+                serde_json::json!({
+                    "type": "request/header",
+                    "seq": 6,
+                    "time": t0 + 4_000,
+                    "data": {
+                        "header": {
+                            "config": {
+                                "provider": "deepseek-official",
+                                "model": "deepseek-flash",
+                                "reasoningEffort": "high"
+                            }
+                        },
+                        "reason": "initial"
+                    }
+                }),
+                serde_json::json!({
+                    "type": "request/context",
+                    "seq": 7,
+                    "time": t0 + 4_100,
+                    "data": {
+                        "provider": "deepseek-official",
+                        "model": "deepseek-flash",
+                        "contextWindow": 1_048_576
+                    }
+                }),
+                serde_json::json!({
+                    "type": "assistant/message",
+                    "seq": 8,
+                    "time": t0 + 5_000,
+                    "surfaceOp": "append",
+                    "data": {
+                        "turn": 1,
+                        "step": 1,
+                        "message": {
+                            "id": "a-1",
+                            "role": "assistant",
+                            "content": [
+                                { "type": "reasoning", "text": "private thoughts" },
+                                { "type": "text", "text": "pong" }
+                            ],
+                            "source": {
+                                "kind": "model",
+                                "provider": "deepseek-official",
+                                "model": "deepseek-flash"
+                            }
+                        },
+                        "stream": [],
+                        "usage": {
+                            "inputTokens": 200_000,
+                            "outputTokens": 2_000,
+                            "cacheReadTokens": 220_000
+                        }
+                    }
+                }),
+                serde_json::json!({
+                    "type": "turn/end",
+                    "seq": 9,
+                    "time": t0 + 6_000,
+                    "data": { "turn": 1, "reason": { "kind": "completed" } }
+                }),
+            ],
+        ),
+    ];
+
+    let mut bytes = header_frame;
+    for (idx, (expected_status, expected_phase, frame_lines)) in stages.iter().enumerate() {
+        bytes.extend_from_slice(&encode_frame(frame_lines));
+        std::fs::write(&transcript, &bytes).expect("append DeepSeek frame");
+        let snapshot = run_snapshot();
+        let agent = snapshot["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["agent_id"] == session_id)
+            .expect("DeepSeek agent row");
+        assert_eq!(agent["status"], *expected_status);
+        assert_eq!(agent["phase"], *expected_phase);
+        if idx + 1 == stages.len() {
+            assert_eq!(agent["context_pct"], 40);
+        }
+    }
+
+    let frame = rimz::sidebar::frame::assemble_frame(
+        vec![pane.clone()],
+        rimz::utils::time::unix_now_ms(),
+        &session_name,
+    );
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &env.runtime_paths().pane_frame_path(),
+        &frame,
+    )
+    .expect("publish DeepSeek pane frame");
+
+    let created_at: jiff::Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
+    let observation = rimz::agents::LocalSessionObservation {
+        login: Some("default".parse().unwrap()),
+        kind: rimz::ids::AgentKind::new_unchecked("deepseek"),
+        session_id: session_id.into(),
+        workspace: env.project_root.clone(),
+        transcript_path: transcript.clone(),
+        created_at,
+        fresh_binding_at: Some(created_at),
+        first_event_at: Some("2025-01-01T00:00:01Z".parse().unwrap()),
+        last_activity: "2025-01-01T00:00:06Z".parse().unwrap(),
+        projection: rimz::agents::LocalSessionProjection::IdentityOnly,
+    };
+    rimz::disk::atomic::write_temp_then_rename_cache(
+        &env.runtime_paths().agent_projection_path(),
+        &serde_json::json!({
+            "session_name": session_name,
+            "wiring": { "kinds": ["deepseek"], "default_models": {} },
+            "inputs": { "by_kind": { "deepseek": [env.project_root] } },
+            "observations": [observation],
+        }),
+    )
+    .expect("publish DeepSeek local-session projection");
+
+    let history = env
+        .rimz()
+        .args(["agents", "history", session_id, "--json"])
+        .output()
+        .expect("run DeepSeek history");
+    assert!(
+        history.status.success(),
+        "{}",
+        String::from_utf8_lossy(&history.stderr)
+    );
+    let history: serde_json::Value = serde_json::from_slice(&history.stdout).unwrap();
+    assert_eq!(history.as_array().map(Vec::len), Some(1));
+    assert_eq!(history[0]["prompt"], "ping");
+    assert_eq!(history[0]["outcome"], "done");
+    assert_eq!(history[0]["fresh_input"], 0);
+    assert_eq!(history[0]["output"], 0);
+    assert!(history[0]["cost_usd"].is_null());
+    assert_eq!(std::fs::read(&event_log).unwrap_or_default(), before);
+}

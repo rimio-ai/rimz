@@ -11,12 +11,25 @@ use super::log::{
     PLAIN_LOG_FILENAME, RecordKind, TurnEndReason, ZSTD_LOG_FILENAME, read_session_header,
     read_session_log, resolve_log_path,
 };
-use super::session::{DiscoveryCacheHarness, fixture_observation, fold_log};
+use super::session::{
+    DiscoveryCacheHarness, SessionLogLookup, fixture_observation, fold_log, locate_session_log,
+};
 use super::{DEEPSEEK_SPEC, DeepSeekAdapter};
-use crate::agents::capabilities::LaunchCapability;
+use crate::agents::capabilities::{
+    ContextCapability, LaunchCapability, SessionCapability, SpendingCapability,
+    TranscriptCapability,
+};
+use crate::agents::context::record::AgentContextRecord;
 use crate::agents::lifecycle::TurnPhase;
-use crate::agents::{AgentStatus, CONTROL_TAG_PREFIXES, LocalSessionProjection};
-use crate::harness::launch::{ExecAction, compile_provider_argv};
+use crate::agents::transcript::TranscriptCursor;
+use crate::agents::{
+    AgentContext, AgentState, AgentStatus, CONTROL_TAG_PREFIXES, LocalContextRefreshCtx,
+    LocalSessionProjection, RefreshTrigger, TranscriptMessage, TranscriptPosition, TranscriptRole,
+    TranscriptStat,
+};
+use crate::harness::launch::{AgentProcessCompileErr, ExecAction, compile_provider_argv};
+use crate::ids::AgentSessionId;
+use crate::store::snapshot::AgentCard;
 
 fn frame(lines: &[serde_json::Value]) -> Vec<u8> {
     let mut text = String::new();
@@ -737,22 +750,47 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
             event_line("turn/start", 0, 1_760_000_001_500, json!({ "turn": 1 })),
         ],
     );
-    // Child session with `parentSession` must never be returned.
+    // Ordinary `/fork` or rewind carries `parentSession` without `origin: "subagent"`:
+    // it is a root session and must be discovered.
     write_session(
         &colliding_bucket,
-        "sess-child-parent",
+        "sess-fork",
+        &[
+            json!({
+                "type": "session",
+                "version": 4,
+                "id": "sess-fork",
+                "createdAt": 1_760_000_002_000_i64,
+                "cwd": "/work/a/b",
+                "isSeeded": true,
+                "delegationDepth": 0,
+                "parentSession": "sess-slash"
+            }),
+            event_line(
+                "session/end-seed",
+                0,
+                1_760_000_002_100,
+                json!({ "inherited": true }),
+            ),
+        ],
+    );
+    // Delegated subagent child (`origin: "subagent"`, with or without `parentSession`)
+    // must never be returned.
+    write_session(
+        &colliding_bucket,
+        "sess-child-subagent",
         &[json!({
             "type": "session",
             "version": 4,
-            "id": "sess-child-parent",
-            "createdAt": 1_760_000_002_000_i64,
+            "id": "sess-child-subagent",
+            "createdAt": 1_760_000_002_300_i64,
             "cwd": "/work/a/b",
             "isSeeded": false,
             "delegationDepth": 1,
-            "parentSession": "sess-slash"
+            "parentSession": "sess-slash",
+            "origin": "subagent"
         })],
     );
-    // Child session with `origin: "subagent"` must never be returned.
     write_session(
         &colliding_bucket,
         "sess-child-origin",
@@ -783,7 +821,7 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
 
     let mut harness = DiscoveryCacheHarness::new();
     let found = harness.refresh(&dsh_home, &[Path::new("/work/a/b")], Instant::now());
-    assert_eq!(found.len(), 1, "found: {found:?}");
+    assert_eq!(found.len(), 2, "found: {found:?}");
     assert_eq!(found[0].session_id.as_str(), "sess-slash");
     assert_eq!(found[0].workspace, PathBuf::from("/work/a/b"));
     assert_eq!(
@@ -795,6 +833,8 @@ fn discovery_resolves_lossy_project_keys_by_header_cwd_skips_children_and_isolat
     };
     assert_eq!(state.status, AgentStatus::Running);
     assert_eq!(state.latest_prompt.as_deref(), Some("slash workspace"));
+    assert_eq!(found[1].session_id.as_str(), "sess-fork");
+    assert_eq!(found[1].workspace, PathBuf::from("/work/a/b"));
 }
 
 #[test]
@@ -990,6 +1030,7 @@ fn conformance_fixture_observation_exercises_reader_and_fold() {
     assert!(obs.workspace.is_absolute());
     assert!(obs.transcript_path.is_absolute());
     assert!(obs.last_activity >= obs.created_at);
+    assert!(obs.fresh_binding_at.is_some());
     assert!(obs.first_event_at.is_some());
     let LocalSessionProjection::Lifecycle(state) = obs.projection else {
         panic!("expected Lifecycle projection");
@@ -1012,6 +1053,1192 @@ fn surface_event_line(
         "surfaceOp": surface_op,
         "data": data
     })
+}
+
+fn append_assistant_line(
+    seq: u64,
+    time_ms: i64,
+    model: &str,
+    content: serde_json::Value,
+    usage: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut data = json!({
+        "turn": 1,
+        "step": 1,
+        "message": {
+            "id": format!("a-{seq}"),
+            "role": "assistant",
+            "content": content,
+            "source": { "kind": "model", "provider": "deepseek-official", "model": model }
+        },
+        "stream": []
+    });
+    if let Some(usage) = usage {
+        data["usage"] = usage;
+    }
+    surface_event_line("assistant/message", seq, time_ms, json!("append"), data)
+}
+
+fn request_header_line(
+    seq: u64,
+    time_ms: i64,
+    model: &str,
+    effort: Option<&str>,
+) -> serde_json::Value {
+    let mut config = json!({
+        "provider": "deepseek-official",
+        "model": model
+    });
+    if let Some(effort) = effort {
+        config["reasoningEffort"] = json!(effort);
+    }
+    event_line(
+        "request/header",
+        seq,
+        time_ms,
+        json!({
+            "header": { "config": config },
+            "reason": "initial"
+        }),
+    )
+}
+
+fn request_context_line(
+    seq: u64,
+    time_ms: i64,
+    model: &str,
+    context_window: Option<u64>,
+) -> serde_json::Value {
+    let mut data = json!({
+        "provider": "deepseek-official",
+        "model": model
+    });
+    if let Some(window) = context_window {
+        data["contextWindow"] = json!(window);
+    }
+    event_line("request/context", seq, time_ms, data)
+}
+
+fn refresh_ctx<'a>(
+    login_env: &'a BTreeMap<String, String>,
+    agent_id: &'a str,
+    prior_path: Option<&'a str>,
+    prior_stat: Option<&'a TranscriptStat>,
+    pricing_path: &'a Path,
+) -> LocalContextRefreshCtx<'a> {
+    LocalContextRefreshCtx {
+        login_env,
+        agent_id,
+        model_hint: None,
+        prior_session_name: None,
+        prior_model_display_name: None,
+        current_transcript_path: None,
+        prior_transcript_path: prior_path,
+        prior_transcript_stat: prior_stat,
+        prior_model_context_limits_key: None,
+        prior_spend_fold: None,
+        open_permission_since: None,
+        prior_permission_settle: None,
+        shared_pricing_cache_path: pricing_path,
+    }
+}
+
+fn card_from_context(context: AgentContext, folded_pct: Option<u8>) -> AgentCard {
+    let mut agent = AgentState::stub("deepseek", "sess-ctx", AgentStatus::Success);
+    agent.usage.context_pct = folded_pct;
+    agent.attach_context(Some(context));
+    AgentCard::from_agent(
+        &agent,
+        Timestamp::from_millisecond(1_760_000_050_000).unwrap(),
+    )
+}
+
+#[test]
+fn resume_argv_renders_dsh_tui_resume_and_fork_stays_unsupported() {
+    let def = crate::agents::registry::find_definition("deepseek").expect("deepseek builtin");
+    let resumed = compile_provider_argv(
+        def,
+        "deepseek",
+        &ExecAction::Resume {
+            session_id: "sess-42".to_owned(),
+            extra_args: Vec::new(),
+        },
+        Path::new("/repo"),
+    )
+    .expect("resume argv compiles");
+    assert_eq!(resumed, vec!["dsh-tui", "--resume", "sess-42"]);
+    assert!(def.spec().launch.fork.is_none());
+    assert_eq!(def.spec().launch.fork_command("sess-42"), None);
+}
+
+#[test]
+fn resumed_session_id_from_cmdline_parses_real_forms_and_rejects_bare_and_foreign() {
+    let cases = [
+        ("dsh-tui --resume sess-1", Some("sess-1")),
+        ("dsh-tui --resume=sess-1", Some("sess-1")),
+        ("dst --resume sess-2", Some("sess-2")),
+        ("dst --resume=sess-2", Some("sess-2")),
+        (
+            "node /home/u/.local/bin/dsh-tui --resume sess-3",
+            Some("sess-3"),
+        ),
+        (
+            "node /home/u/.dsh/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui/bin/dsh-tui.js --resume=sess-4",
+            None,
+        ),
+        (
+            "dsh-tui --profile dev --resume sess-5 --backend dsh",
+            Some("sess-5"),
+        ),
+        ("dsh-tui --resume sess-1 --resume sess-2", Some("sess-2")),
+        ("dsh-tui -c --resume sess-6", Some("sess-6")),
+        (
+            "dsh-tui --resume sess-7 -- --resume ignored",
+            Some("sess-7"),
+        ),
+        ("dsh-tui --resume", None),
+        ("dsh-tui --resume=", None),
+        ("dsh-tui --resume --backend dsh", None),
+        ("dsh-tui -c", None),
+        ("dsh-tui -c sess-8", None),
+        ("dsh-tui --continue", None),
+        ("dsh-tui --continue sess-9", None),
+        ("dsh-tui --resume sess-1 -c", None),
+        ("dsh-tui --resume sess-1 --continue", None),
+        ("dsh-tui --resume sess-1 --resume", None),
+        ("dsh-tui --profile --resume sess-1", None),
+        ("dsh-tui -- --resume sess-1", None),
+        ("dsh-tui --resume sess-1 --backend claude", None),
+        ("dsh-tui --backend=codex --resume sess-1", None),
+        ("dsh-tui --resume sess-1 --dump-config", None),
+        ("dsh-tui run -p hi --resume sess-1", None),
+        ("claude --resume sess-1", None),
+        ("dsh-tui.js --resume sess-1", None),
+        (
+            "/usr/bin/rimz agents exec deepseek --request-file /runtime/exec.json",
+            None,
+        ),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(cmd, _)| {
+            let parsed = DeepSeekAdapter.resumed_session_id_from_cmdline(cmd);
+            (*cmd, parsed.map(|id| id.to_string()))
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(cmd, id)| (*cmd, id.map(str::to_owned)))
+        .collect();
+    assert_eq!(actual, expected);
+
+    assert_eq!(
+        crate::agents::registry::resumed_session_id_from_cmdline("dsh-tui --resume sess-reg")
+            .as_deref(),
+        Some("sess-reg")
+    );
+}
+
+#[test]
+fn local_conversation_present_and_session_transcript_resolve_across_buckets() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let cwd = Path::new("/work/current");
+
+    // Non-existent DSH_HOME cannot prove absence -> None.
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-missing"),
+            cwd,
+            &login_env
+        ),
+        None
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-missing"),
+            cwd,
+            &BTreeMap::new()
+        ),
+        None
+    );
+
+    // Existing DSH_HOME without sessions/ proves absence -> Some(false).
+    fs::create_dir_all(&dsh_home).unwrap();
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-missing"),
+            cwd,
+            &login_env
+        ),
+        Some(false)
+    );
+
+    // Zstd v4 log in the matching cwd bucket -> Some(true).
+    let zstd_dir = dsh_home.join("sessions/--work-current--/sess-zstd");
+    fs::create_dir_all(&zstd_dir).unwrap();
+    let zstd_path = zstd_dir.join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &zstd_path,
+        frame(&[header_line("sess-zstd", 1_760_000_000_000, "/work/current")]),
+    )
+    .unwrap();
+
+    // Plain v4 log in ANOTHER cwd bucket -> still Some(true) because dsh scans all project dirs.
+    let other_dir = dsh_home.join("sessions/--work-other--/sess-other-cwd");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other_path = other_dir.join(PLAIN_LOG_FILENAME);
+    fs::write(
+        &other_path,
+        format!(
+            "{}\n",
+            header_line("sess-other-cwd", 1_760_000_000_000, "/work/other")
+        ),
+    )
+    .unwrap();
+
+    // Encoded segment id (`:` `/` `~` -> `~003A` `~002F` `~007E`).
+    let encoded_id = "sess:a/b~1";
+    let encoded_dir = dsh_home.join("sessions/--work-other--/sess~003Aa~002Fb~007E1");
+    fs::create_dir_all(&encoded_dir).unwrap();
+    let encoded_path = encoded_dir.join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &encoded_path,
+        frame(&[header_line(encoded_id, 1_760_000_000_000, "/work/other")]),
+    )
+    .unwrap();
+
+    // v3-only directory (old filename and v3 header in v4 filename) -> Some(false).
+    let v3_dir = dsh_home.join("sessions/--work-current--/sess-v3-only");
+    fs::create_dir_all(&v3_dir).unwrap();
+    fs::write(
+        v3_dir.join("session.v3.jsonl"),
+        "{\"type\":\"session\",\"version\":3,\"id\":\"sess-v3-only\",\"createdAt\":1000}\n",
+    )
+    .unwrap();
+    let v3_in_v4 = dsh_home.join("sessions/--work-current--/sess-v3-hdr");
+    fs::create_dir_all(&v3_in_v4).unwrap();
+    fs::write(
+        v3_in_v4.join(PLAIN_LOG_FILENAME),
+        "{\"type\":\"session\",\"version\":3,\"id\":\"sess-v3-hdr\",\"createdAt\":1000,\"isSeeded\":false,\"delegationDepth\":0}\n",
+    )
+    .unwrap();
+
+    // Wrong header id in expected dir -> Some(false).
+    let wrong_id_dir = dsh_home.join("sessions/--work-current--/sess-wrong");
+    fs::create_dir_all(&wrong_id_dir).unwrap();
+    fs::write(
+        wrong_id_dir.join(PLAIN_LOG_FILENAME),
+        format!(
+            "{}\n",
+            header_line("sess-different", 1_760_000_000_000, "/work/current")
+        ),
+    )
+    .unwrap();
+
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-zstd"),
+            cwd,
+            &login_env
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-other-cwd"),
+            cwd,
+            &login_env
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from(encoded_id),
+            cwd,
+            &login_env
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-absent"),
+            cwd,
+            &login_env
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-v3-only"),
+            cwd,
+            &login_env
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-v3-hdr"),
+            cwd,
+            &login_env
+        ),
+        Some(false)
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-wrong"),
+            cwd,
+            &login_env
+        ),
+        Some(false)
+    );
+
+    assert_eq!(
+        DeepSeekAdapter.session_transcript("sess-zstd", None, &login_env),
+        Some(zstd_path.clone())
+    );
+    assert_eq!(
+        DeepSeekAdapter.session_transcript("sess-other-cwd", None, &login_env),
+        Some(other_path.clone())
+    );
+    assert_eq!(
+        DeepSeekAdapter.session_transcript(encoded_id, None, &login_env),
+        Some(encoded_path)
+    );
+    assert_eq!(
+        DeepSeekAdapter.session_transcript("sess-absent", None, &login_env),
+        None
+    );
+    // A prior_path belonging to another session must not be reused.
+    assert_eq!(
+        DeepSeekAdapter.session_transcript("sess-other-cwd", Some(&zstd_path), &login_env),
+        Some(other_path)
+    );
+}
+
+#[test]
+fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_visible_assistant_text()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(ZSTD_LOG_FILENAME);
+    let t0 = 1_760_000_000_000_i64;
+    let mut seq = 0_u64;
+    let mut next_seq = || {
+        let cur = seq;
+        seq += 1;
+        cur
+    };
+
+    let mut lines = vec![
+        header_line("sess-hist", t0, "/work/repo"),
+        surface_event_line(
+            "system/message",
+            next_seq(),
+            t0 + 100,
+            json!("append"),
+            json!({ "id": "sys-0", "role": "system", "content": [{ "type": "text", "text": "system prompt" }], "source": { "kind": "system-prompt" } }),
+        ),
+        surface_event_line(
+            "developer/message",
+            next_seq(),
+            t0 + 200,
+            json!("append"),
+            json!({ "turn": 1, "step": 1, "message": { "id": "dev-0", "role": "developer", "content": [{ "type": "text", "text": "dev notice" }], "source": { "kind": "runtime-context" } } }),
+        ),
+    ];
+
+    // Every non-user MessageSourceMap kind declared across dsh packages must never render as the user.
+    let non_user_kinds = [
+        "agent-instructions",
+        "runtime-context",
+        "skill-catalog",
+        "time-context",
+        "model-selection",
+        "compact-checkpoint",
+        "user-question-reply",
+        "goal",
+        "tool-goal",
+        "action-cards",
+        "user-approval",
+        "plan-mode",
+        "tool-jobs",
+        "schedule",
+        "working-directory",
+        "agent-message",
+        "subagent-settled",
+        "skill-invocation",
+        "session-reference",
+        "tool-registry",
+        "repeat-tool-reminder",
+        "ptc-mode",
+        "tmux-context",
+        "dsh-session-title-llm",
+        "cordis-host-runner",
+        "team-message",
+        "hooks-claude-code",
+        "hooks-codex",
+    ];
+    for (idx, kind) in non_user_kinds.iter().enumerate() {
+        lines.push(user_message_line(
+            next_seq(),
+            t0 + 1_000 + idx as i64,
+            kind,
+            &format!("injected from {kind}"),
+        ));
+    }
+
+    // Real user turn 1
+    let user1_at = t0 + 10_000;
+    lines.push(user_message_line(
+        next_seq(),
+        user1_at,
+        "user",
+        "audit the parser",
+    ));
+    // Assistant attempt (failed/retried, non-surface) must not appear.
+    lines.push(event_line(
+        "assistant/attempt",
+        next_seq(),
+        t0 + 11_000,
+        json!({ "turn": 1, "step": 1, "stream": [] }),
+    ));
+    // Tool-only assistant step (reasoning + tool-call, no visible text) must not appear.
+    lines.push(append_assistant_line(
+        next_seq(),
+        t0 + 12_000,
+        "deepseek-flash",
+        json!([
+            { "type": "reasoning", "text": "checking files" },
+            { "type": "tool-call", "callId": "c1", "name": "read", "arguments": "{\"path\":\"a.rs\"}" }
+        ]),
+        None,
+    ));
+    lines.push(event_line(
+        "tool/call",
+        next_seq(),
+        t0 + 12_100,
+        json!({ "turn": 1, "step": 1, "callId": "c1", "name": "read", "arguments": "{}" }),
+    ));
+    lines.push(surface_event_line(
+        "tool/result",
+        next_seq(),
+        t0 + 12_200,
+        json!("append"),
+        json!({ "turn": 1, "step": 1, "message": { "id": "tr-1", "role": "tool", "toolCallId": "c1", "content": [{ "type": "text", "text": "file body" }], "isError": false, "source": { "kind": "tool", "callId": "c1" } } }),
+    ));
+    // Visible assistant reply with reasoning + text + tool-call blocks keeps only text blocks.
+    let asst1_at = t0 + 13_000;
+    lines.push(append_assistant_line(
+        next_seq(),
+        asst1_at,
+        "deepseek-flash",
+        json!([
+            { "type": "reasoning", "text": "private chain of thought" },
+            { "type": "text", "text": "Found two issues." },
+            { "type": "tool-call", "callId": "c2", "name": "edit", "arguments": "{}" },
+            { "type": "text", "text": "Both are fixed." }
+        ]),
+        None,
+    ));
+    // Replacement records (compaction checkpoint, replaced user, replaced assistant) must never render.
+    lines.push(surface_event_line(
+        "user/message",
+        next_seq(),
+        t0 + 14_000,
+        json!({ "op": "replace", "startSeq": 0, "endSeq": 5 }),
+        json!({ "id": "u-rep", "role": "user", "content": [{ "type": "text", "text": "rewritten user" }], "source": { "kind": "user" } }),
+    ));
+    lines.push(surface_event_line(
+        "assistant/message",
+        next_seq(),
+        t0 + 14_500,
+        json!({ "op": "replace", "startSeq": 0, "endSeq": 5 }),
+        json!({ "turn": 1, "step": 2, "message": { "id": "a-rep", "role": "assistant", "content": [{ "type": "text", "text": "rewritten assistant" }], "source": { "kind": "model", "provider": "deepseek-official", "model": "deepseek-flash" } }, "stream": [] }),
+    ));
+    // Missing surfaceOp and control-tagged user prompts must never render.
+    lines.push(event_line(
+        "user/message",
+        next_seq(),
+        t0 + 15_000,
+        json!({
+            "id": "u-missing-op",
+            "role": "user",
+            "content": [{ "type": "text", "text": "missing surface op" }],
+            "source": { "kind": "user" }
+        }),
+    ));
+    lines.push(user_message_line(
+        next_seq(),
+        t0 + 15_500,
+        "user",
+        &format!("{}synthetic wake", CONTROL_TAG_PREFIXES[0]),
+    ));
+    // Second real turn
+    let user2_at = t0 + 20_000;
+    let asst2_at = t0 + 21_000;
+    lines.push(user_message_line(next_seq(), user2_at, "user", "ship it"));
+    lines.push(append_assistant_line(
+        next_seq(),
+        asst2_at,
+        "deepseek-flash",
+        json!([{ "type": "text", "text": "Shipped." }]),
+        None,
+    ));
+
+    fs::write(&path, frame(&lines)).unwrap();
+
+    let sid = AgentSessionId::from("sess-hist");
+    let messages = DeepSeekAdapter
+        .read_transcript_messages(&path, Some(&sid))
+        .expect("read compressed transcript");
+    assert_eq!(
+        messages,
+        vec![
+            TranscriptMessage {
+                role: TranscriptRole::User,
+                at: Some(Timestamp::from_millisecond(user1_at).unwrap()),
+                text: "audit the parser".to_owned(),
+            },
+            TranscriptMessage {
+                role: TranscriptRole::Assistant,
+                at: Some(Timestamp::from_millisecond(asst1_at).unwrap()),
+                text: "Found two issues.\nBoth are fixed.".to_owned(),
+            },
+            TranscriptMessage {
+                role: TranscriptRole::User,
+                at: Some(Timestamp::from_millisecond(user2_at).unwrap()),
+                text: "ship it".to_owned(),
+            },
+            TranscriptMessage {
+                role: TranscriptRole::Assistant,
+                at: Some(Timestamp::from_millisecond(asst2_at).unwrap()),
+                text: "Shipped.".to_owned(),
+            },
+        ]
+    );
+
+    // Mismatched session id yields no messages from another session's log.
+    let other_sid = AgentSessionId::from("sess-other");
+    assert!(
+        DeepSeekAdapter
+            .read_transcript_messages(&path, Some(&other_sid))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Unreadable or corrupt files return Err rather than silent empty history.
+    assert!(
+        DeepSeekAdapter
+            .read_transcript_messages(&dir.path().join("missing.zstd"), None)
+            .is_err()
+    );
+    let corrupt = dir.path().join("corrupt.zstd");
+    fs::write(&corrupt, b"not-zstd").unwrap();
+    assert!(
+        DeepSeekAdapter
+            .read_transcript_messages(&corrupt, None)
+            .is_err()
+    );
+}
+
+#[test]
+fn transcript_position_and_assistant_pages_stay_stable_across_appends_and_torn_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(ZSTD_LOG_FILENAME);
+    let path_str = path.to_string_lossy().into_owned();
+    let sid = AgentSessionId::from("sess-stream");
+    let def = crate::agents::registry::find_definition("deepseek").expect("deepseek builtin");
+    let t0 = 1_760_000_000_000_i64;
+
+    let frame1 = frame(&[
+        header_line("sess-stream", t0, "/work/repo"),
+        user_message_line(0, t0 + 1_000, "user", "first"),
+        append_assistant_line(
+            1,
+            t0 + 2_000,
+            "deepseek-flash",
+            json!([{ "type": "text", "text": "reply one" }]),
+            None,
+        ),
+    ]);
+    let frame2 = frame(&[
+        user_message_line(2, t0 + 3_000, "user", "second"),
+        append_assistant_line(
+            3,
+            t0 + 4_000,
+            "deepseek-flash",
+            json!([
+                { "type": "reasoning", "text": "thinking" },
+                { "type": "text", "text": "reply two" }
+            ]),
+            None,
+        ),
+        append_assistant_line(
+            4,
+            t0 + 5_000,
+            "deepseek-flash",
+            json!([{ "type": "text", "text": "reply three" }]),
+            None,
+        ),
+    ]);
+    let frame3 = frame(&[append_assistant_line(
+        5,
+        t0 + 6_000,
+        "deepseek-flash",
+        json!([{ "type": "text", "text": "reply four after torn write" }]),
+        None,
+    )]);
+    assert!(frame3.len() > 8);
+
+    // Frame 1 only.
+    fs::write(&path, &frame1).unwrap();
+    let pos1 = DeepSeekAdapter
+        .transcript_position(&path, Some(&sid))
+        .expect("position after frame 1");
+    assert_eq!(pos1, TranscriptPosition::new(2));
+    let empty_page = DeepSeekAdapter
+        .read_assistant_transcript_page(&path, Some(&sid), pos1)
+        .expect("empty page at head");
+    assert_eq!(empty_page.next, pos1);
+    assert!(empty_page.messages.is_empty());
+
+    // Attach cursor at frame 1 so existing assistant text is skipped.
+    let mut cursor = TranscriptCursor::new(false);
+    assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
+
+    // Append frame 2: exact assistant replies after pos1 appear once.
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&frame1);
+    bytes.extend_from_slice(&frame2);
+    fs::write(&path, &bytes).unwrap();
+
+    let page2 = DeepSeekAdapter
+        .read_assistant_transcript_page(&path, Some(&sid), pos1)
+        .expect("page after frame 2");
+    assert_eq!(page2.messages, vec!["reply two", "reply three"]);
+    assert_eq!(page2.next, TranscriptPosition::new(5));
+    assert_eq!(
+        cursor.messages(Some(&path_str), Some(&sid), def),
+        vec!["reply two", "reply three"]
+    );
+
+    // Append a torn trailing frame 3: position stays at 5, zero messages emitted, no cursor reset.
+    let mut torn = bytes.clone();
+    torn.extend_from_slice(&frame3[..frame3.len() / 2]);
+    fs::write(&path, &torn).unwrap();
+
+    assert_eq!(
+        DeepSeekAdapter.transcript_position(&path, Some(&sid)),
+        Some(page2.next)
+    );
+    let torn_page = DeepSeekAdapter
+        .read_assistant_transcript_page(&path, Some(&sid), page2.next)
+        .expect("torn page holds position");
+    assert_eq!(torn_page.next, page2.next);
+    assert!(torn_page.messages.is_empty());
+    assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
+
+    // Complete frame 3: reply four emits exactly once and advances position.
+    bytes.extend_from_slice(&frame3);
+    fs::write(&path, &bytes).unwrap();
+
+    let page3 = DeepSeekAdapter
+        .read_assistant_transcript_page(&path, Some(&sid), page2.next)
+        .expect("completed frame 3 page");
+    assert_eq!(page3.messages, vec!["reply four after torn write"]);
+    assert_eq!(page3.next, TranscriptPosition::new(6));
+    assert_eq!(
+        cursor.messages(Some(&path_str), Some(&sid), def),
+        vec!["reply four after torn write"]
+    );
+    assert!(cursor.messages(Some(&path_str), Some(&sid), def).is_empty());
+
+    // Corrupt/non-v4 files abstain.
+    let corrupt = dir.path().join("bad.zstd");
+    fs::write(&corrupt, b"corrupt").unwrap();
+    assert_eq!(DeepSeekAdapter.transcript_position(&corrupt, None), None);
+    assert_eq!(
+        DeepSeekAdapter.read_assistant_transcript_page(&corrupt, None, TranscriptPosition::START),
+        None
+    );
+}
+
+#[test]
+fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_gauge() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let session_dir = dsh_home.join("sessions/--work-repo--/sess-ctx");
+    fs::create_dir_all(&session_dir).unwrap();
+    let log_path = session_dir.join(ZSTD_LOG_FILENAME);
+    let pricing_path = dir.path().join("pricing.sqlite");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    let mut bytes = frame(&[
+        header_line("sess-ctx", t0, "/work/repo"),
+        request_header_line(0, t0 + 1_000, "deepseek-flash", Some("high")),
+        request_context_line(1, t0 + 1_100, "deepseek-flash", Some(1_048_576)),
+        append_assistant_line(
+            2,
+            t0 + 2_000,
+            "deepseek-flash",
+            json!([{ "type": "text", "text": "done" }]),
+            Some(json!({
+                "inputTokens": 120_000,
+                "outputTokens": 8_000,
+                "cacheReadTokens": 200_000,
+                "cacheWriteTokens": 100_000
+            })),
+        ),
+    ]);
+    fs::write(&log_path, &bytes).unwrap();
+
+    let first_at = Timestamp::from_millisecond(t0 + 5_000).unwrap();
+    let refresh = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-ctx", None, None, &pricing_path),
+        )
+        .expect("context refresh succeeds");
+    let mut record = AgentContextRecord::new(
+        "deepseek",
+        "sess-ctx",
+        AgentContext::new("deepseek", first_at),
+    );
+    record.apply_local_refresh(&DEEPSEEK_SPEC, refresh, first_at);
+
+    assert_eq!(record.context.model_id.as_deref(), Some("deepseek-flash"));
+    assert_eq!(
+        record.context.model_display_name.as_deref(),
+        Some("DeepSeek Flash")
+    );
+    assert_eq!(record.context.effort.as_deref(), Some("high"));
+    let tokens = record.context.tokens.as_ref().expect("tokens populated");
+    assert_eq!(tokens.context_window_size, Some(1_048_576));
+    assert_eq!(tokens.used_tokens(), Some(420_000));
+    let current = tokens.current_usage.as_ref().expect("current usage");
+    assert_eq!(current.input_tokens, Some(120_000));
+    assert_eq!(current.output_tokens, Some(8_000));
+    assert_eq!(current.cache_read_input_tokens, Some(200_000));
+    assert_eq!(current.cache_creation_input_tokens, Some(100_000));
+
+    let card = card_from_context(record.context.clone(), None);
+    assert_eq!(card.context_gauge_percent(), Some(40));
+
+    // Unchanged stat gate returns None and leaves observed_at untouched.
+    let second = DeepSeekAdapter.local_context_refresh(
+        RefreshTrigger::Tick,
+        &refresh_ctx(
+            &login_env,
+            "sess-ctx",
+            record.transcript_path.as_deref(),
+            record.transcript_stat.as_ref(),
+            &pricing_path,
+        ),
+    );
+    assert!(second.is_none());
+    assert_eq!(record.context.observed_at, first_at);
+
+    // Model switch via model/selection updates model id, display name, and effort.
+    bytes.extend_from_slice(&frame(&[event_line(
+        "model/selection",
+        3,
+        t0 + 6_000,
+        json!({
+            "provider": "deepseek-official",
+            "model": "deepseek-v4-pro",
+            "reasoningEffort": "max"
+        }),
+    )]));
+    fs::write(&log_path, &bytes).unwrap();
+    let third_at = Timestamp::from_millisecond(t0 + 10_000).unwrap();
+    let switched = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(
+                &login_env,
+                "sess-ctx",
+                record.transcript_path.as_deref(),
+                record.transcript_stat.as_ref(),
+                &pricing_path,
+            ),
+        )
+        .expect("refresh after model switch");
+    record.apply_local_refresh(&DEEPSEEK_SPEC, switched, third_at);
+    assert_eq!(record.context.model_id.as_deref(), Some("deepseek-v4-pro"));
+    assert_eq!(
+        record.context.model_display_name.as_deref(),
+        Some("DeepSeek V4 Pro")
+    );
+    assert_eq!(record.context.effort.as_deref(), Some("max"));
+}
+
+#[test]
+fn local_context_refresh_clears_occupancy_after_compaction_and_recovers_on_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let session_dir = dsh_home.join("sessions/--work-repo--/sess-compact");
+    fs::create_dir_all(&session_dir).unwrap();
+    let log_path = session_dir.join(ZSTD_LOG_FILENAME);
+    let pricing_path = dir.path().join("pricing.sqlite");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    let mut bytes = frame(&[
+        header_line("sess-compact", t0, "/work/repo"),
+        request_header_line(0, t0 + 1_000, "deepseek-flash", Some("high")),
+        request_context_line(1, t0 + 1_100, "deepseek-flash", Some(1_048_576)),
+        append_assistant_line(
+            2,
+            t0 + 2_000,
+            "deepseek-flash",
+            json!([{ "type": "text", "text": "before compact" }]),
+            Some(json!({
+                "inputTokens": 200_000,
+                "outputTokens": 5_000,
+                "cacheReadTokens": 220_000
+            })),
+        ),
+    ]);
+    fs::write(&log_path, &bytes).unwrap();
+
+    let mut record = AgentContextRecord::new(
+        "deepseek",
+        "sess-compact",
+        AgentContext::new("deepseek", Timestamp::from_millisecond(t0 + 3_000).unwrap()),
+    );
+    let r1 = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-compact", None, None, &pricing_path),
+        )
+        .expect("pre-compaction refresh");
+    record.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        r1,
+        Timestamp::from_millisecond(t0 + 3_000).unwrap(),
+    );
+    let log1 = read_session_log(&log_path).unwrap();
+    let card1 = card_from_context(record.context.clone(), fold_log(&log1).state.context_pct);
+    assert_eq!(card1.context_gauge_percent(), Some(40));
+
+    // Failed compaction (start + end with error, no summary/checkpoint) preserves prior fill.
+    bytes.extend_from_slice(&frame(&[
+        event_line(
+            "compaction/start",
+            3,
+            t0 + 4_000,
+            json!({ "compactionId": "cmp-fail", "turn": null }),
+        ),
+        event_line(
+            "compaction/end",
+            4,
+            t0 + 4_500,
+            json!({ "compactionId": "cmp-fail", "turn": null, "error": "cancelled" }),
+        ),
+    ]));
+    fs::write(&log_path, &bytes).unwrap();
+    let r_fail = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(
+                &login_env,
+                "sess-compact",
+                record.transcript_path.as_deref(),
+                record.transcript_stat.as_ref(),
+                &pricing_path,
+            ),
+        )
+        .expect("refresh after failed compaction");
+    record.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        r_fail,
+        Timestamp::from_millisecond(t0 + 5_000).unwrap(),
+    );
+    let log_fail = read_session_log(&log_path).unwrap();
+    assert_eq!(
+        card_from_context(
+            record.context.clone(),
+            fold_log(&log_fail).state.context_pct
+        )
+        .context_gauge_percent(),
+        Some(40)
+    );
+
+    // Committed compaction invalidates pre-compaction fill and ignores compaction/summary.usage.
+    bytes.extend_from_slice(&frame(&[
+        event_line(
+            "compaction/start",
+            5,
+            t0 + 6_000,
+            json!({ "compactionId": "cmp-ok", "turn": null }),
+        ),
+        event_line(
+            "compaction/summary",
+            6,
+            t0 + 6_500,
+            json!({
+                "compactionId": "cmp-ok",
+                "summary": [{ "type": "text", "text": "summary" }],
+                "shadowedRange": { "start": 0, "end": 2 },
+                "shadowedSeqs": [2],
+                "shadowedTokenCount": 400_000,
+                "provider": "deepseek-official",
+                "model": "deepseek-flash",
+                "usage": {
+                    "inputTokens": 900_000,
+                    "outputTokens": 4_000,
+                    "cacheReadTokens": 0
+                }
+            }),
+        ),
+        surface_event_line(
+            "user/message",
+            7,
+            t0 + 6_600,
+            json!({ "op": "replace", "startSeq": 2, "endSeq": 2 }),
+            json!({
+                "id": "u-cmp",
+                "role": "user",
+                "content": [{ "type": "text", "text": "<compacted-summary>summary</compacted-summary>" }],
+                "source": { "kind": "compact-checkpoint", "compactionId": "cmp-ok" }
+            }),
+        ),
+        event_line(
+            "compaction/end",
+            8,
+            t0 + 6_700,
+            json!({ "compactionId": "cmp-ok", "turn": null }),
+        ),
+    ]));
+    fs::write(&log_path, &bytes).unwrap();
+    let r_cmp = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(
+                &login_env,
+                "sess-compact",
+                record.transcript_path.as_deref(),
+                record.transcript_stat.as_ref(),
+                &pricing_path,
+            ),
+        )
+        .expect("refresh after committed compaction");
+    record.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        r_cmp,
+        Timestamp::from_millisecond(t0 + 7_000).unwrap(),
+    );
+    let log_cmp = read_session_log(&log_path).unwrap();
+    let folded_cmp = fold_log(&log_cmp);
+    assert_eq!(folded_cmp.state.context_pct, None);
+    let tokens_cmp = record
+        .context
+        .tokens
+        .as_ref()
+        .expect("window survives compaction");
+    assert_eq!(tokens_cmp.context_window_size, Some(1_048_576));
+    assert_eq!(tokens_cmp.used_tokens(), None);
+    assert_eq!(record.context.model_id.as_deref(), Some("deepseek-flash"));
+    assert_eq!(record.context.effort.as_deref(), Some("high"));
+    assert_eq!(
+        card_from_context(record.context.clone(), folded_cmp.state.context_pct)
+            .context_gauge_percent(),
+        None
+    );
+
+    // Next post-compaction assistant/message usage restores the live gauge.
+    bytes.extend_from_slice(&frame(&[append_assistant_line(
+        9,
+        t0 + 10_000,
+        "deepseek-flash",
+        json!([{ "type": "text", "text": "after compact" }]),
+        Some(json!({
+            "inputTokens": 52_429,
+            "outputTokens": 1_200,
+            "cacheReadTokens": 52_429
+        })),
+    )]));
+    fs::write(&log_path, &bytes).unwrap();
+    let r_next = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(
+                &login_env,
+                "sess-compact",
+                record.transcript_path.as_deref(),
+                record.transcript_stat.as_ref(),
+                &pricing_path,
+            ),
+        )
+        .expect("refresh after post-compaction reply");
+    record.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        r_next,
+        Timestamp::from_millisecond(t0 + 11_000).unwrap(),
+    );
+    let log_next = read_session_log(&log_path).unwrap();
+    let folded_next = fold_log(&log_next);
+    assert_eq!(folded_next.state.context_pct, Some(10));
+    assert_eq!(
+        card_from_context(record.context.clone(), folded_next.state.context_pct)
+            .context_gauge_percent(),
+        Some(10)
+    );
+}
+
+#[test]
+fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let pricing_path = dir.path().join("pricing.sqlite");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    // 1. Fresh complete session with window and no assistant usage yet -> 0%, preserving any established fill.
+    let fresh_dir = dsh_home.join("sessions/--work-repo--/sess-fresh");
+    fs::create_dir_all(&fresh_dir).unwrap();
+    let fresh_path = fresh_dir.join(ZSTD_LOG_FILENAME);
+    let fresh_frame = frame(&[
+        header_line("sess-fresh", t0, "/work/repo"),
+        request_header_line(0, t0 + 1_000, "deepseek-flash", Some("low")),
+        request_context_line(1, t0 + 1_100, "deepseek-flash", Some(1_048_576)),
+    ]);
+    fs::write(&fresh_path, &fresh_frame).unwrap();
+
+    let fresh_refresh = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-fresh", None, None, &pricing_path),
+        )
+        .expect("fresh session refreshes");
+    let mut fresh_record = AgentContextRecord::new(
+        "deepseek",
+        "sess-fresh",
+        AgentContext::new("deepseek", Timestamp::from_millisecond(t0 + 2_000).unwrap()),
+    );
+    fresh_record.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        fresh_refresh.clone(),
+        Timestamp::from_millisecond(t0 + 2_000).unwrap(),
+    );
+    assert_eq!(
+        fresh_record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(crate::agents::AgentTokenUsage::used_tokens),
+        Some(0)
+    );
+    assert_eq!(
+        card_from_context(fresh_record.context.clone(), None).context_gauge_percent(),
+        Some(0)
+    );
+
+    // Applying the fresh-zero patch onto an established 40% record preserves 40%.
+    let mut established = AgentContextRecord::new(
+        "deepseek",
+        "sess-fresh",
+        AgentContext::new("deepseek", Timestamp::from_millisecond(t0 + 1_500).unwrap()),
+    );
+    established.context.tokens = Some(crate::agents::AgentTokenUsage {
+        context_window_size: Some(1_048_576),
+        current_usage: Some(crate::agents::AgentCurrentUsage {
+            input_tokens: Some(420_000),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    established.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        fresh_refresh,
+        Timestamp::from_millisecond(t0 + 2_000).unwrap(),
+    );
+    assert_eq!(
+        card_from_context(established.context.clone(), None).context_gauge_percent(),
+        Some(40)
+    );
+
+    // 2. Torn trailing zstd frame with no usage seen yet -> unknown (None), NOT fresh zero.
+    let tail_frame = frame(&[append_assistant_line(
+        2,
+        t0 + 2_500,
+        "deepseek-flash",
+        json!([{ "type": "text", "text": "in flight" }]),
+        Some(json!({ "inputTokens": 300_000, "outputTokens": 500 })),
+    )]);
+    let mut torn = fresh_frame.clone();
+    torn.extend_from_slice(&tail_frame[..tail_frame.len() / 2]);
+    let torn_dir = dsh_home.join("sessions/--work-repo--/sess-torn-ctx");
+    fs::create_dir_all(&torn_dir).unwrap();
+    let torn_path = torn_dir.join(ZSTD_LOG_FILENAME);
+    let torn_hdr = frame(&[
+        header_line("sess-torn-ctx", t0, "/work/repo"),
+        request_context_line(0, t0 + 1_100, "deepseek-flash", Some(1_048_576)),
+    ]);
+    let mut torn_bytes = torn_hdr;
+    torn_bytes.extend_from_slice(&tail_frame[..tail_frame.len() / 2]);
+    fs::write(&torn_path, &torn_bytes).unwrap();
+
+    let torn_refresh = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-torn-ctx", None, None, &pricing_path),
+        )
+        .expect("torn session still reports window without fresh-zero");
+    let mut torn_record = AgentContextRecord::new(
+        "deepseek",
+        "sess-torn-ctx",
+        AgentContext::new("deepseek", Timestamp::from_millisecond(t0 + 3_000).unwrap()),
+    );
+    torn_record.apply_local_refresh(
+        &DEEPSEEK_SPEC,
+        torn_refresh,
+        Timestamp::from_millisecond(t0 + 3_000).unwrap(),
+    );
+    assert_eq!(
+        torn_record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(|t| t.context_window_size),
+        Some(1_048_576)
+    );
+    assert_eq!(
+        torn_record
+            .context
+            .tokens
+            .as_ref()
+            .and_then(crate::agents::AgentTokenUsage::used_tokens),
+        None
+    );
+    assert_eq!(
+        card_from_context(torn_record.context.clone(), None).context_gauge_percent(),
+        None
+    );
+
+    // 3. Corrupt / missing file -> returns None (unknown).
+    let corrupt_dir = dsh_home.join("sessions/--work-repo--/sess-corrupt-ctx");
+    fs::create_dir_all(&corrupt_dir).unwrap();
+    fs::write(corrupt_dir.join(ZSTD_LOG_FILENAME), b"not-zstd").unwrap();
+    assert!(
+        DeepSeekAdapter
+            .local_context_refresh(
+                RefreshTrigger::Tick,
+                &refresh_ctx(&login_env, "sess-corrupt-ctx", None, None, &pricing_path),
+            )
+            .is_none()
+    );
+    assert!(
+        DeepSeekAdapter
+            .local_context_refresh(
+                RefreshTrigger::Tick,
+                &refresh_ctx(&login_env, "sess-nonexistent", None, None, &pricing_path),
+            )
+            .is_none()
+    );
 }
 
 #[test]
@@ -1209,7 +2436,8 @@ fn discovery_rejects_foreign_cwd_and_child_sessions_without_full_log_decode() {
                 "cwd": "/work/room",
                 "isSeeded": false,
                 "delegationDepth": 1,
-                "parentSession": "sess-match"
+                "parentSession": "sess-match",
+                "origin": "subagent"
             }),
             event_line("turn/start", 0, 1_760_000_001_200, json!({ "turn": 1 })),
         ],
@@ -1227,4 +2455,1474 @@ fn discovery_rejects_foreign_cwd_and_child_sessions_without_full_log_decode() {
         1,
         "only the matching root session should trigger a full log decode"
     );
+}
+
+#[test]
+fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_on_wrong_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let pricing_path = dir.path().join("pricing.sqlite");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    let session_dir = dsh_home.join("sessions/--work-repo--/sess-gate");
+    fs::create_dir_all(&session_dir).unwrap();
+    let log_path = session_dir.join(ZSTD_LOG_FILENAME);
+    let mut bytes = frame(&[
+        header_line("sess-gate", t0, "/work/repo"),
+        request_header_line(0, t0 + 1_000, "deepseek-flash", Some("medium")),
+        request_context_line(1, t0 + 1_100, "deepseek-flash", Some(1_048_576)),
+    ]);
+    fs::write(&log_path, &bytes).unwrap();
+
+    let other_dir = dsh_home.join("sessions/--work-repo--/sess-other");
+    fs::create_dir_all(&other_dir).unwrap();
+    let other_path = other_dir.join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &other_path,
+        frame(&[
+            header_line("sess-other", t0, "/work/repo"),
+            request_header_line(0, t0 + 1_000, "deepseek-v4-pro", Some("max")),
+        ]),
+    )
+    .unwrap();
+
+    let first = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(&login_env, "sess-gate", None, None, &pricing_path),
+        )
+        .expect("initial refresh");
+    let path_str = first.transcript_path.as_deref().expect("transcript path");
+    let stat = first.transcript_stat.as_ref().expect("transcript stat");
+
+    // Unchanged tick with prior path + stat must stat-gate without opening the file.
+    let opens_before_unchanged = super::log::test_file_opens();
+    assert!(
+        DeepSeekAdapter
+            .local_context_refresh(
+                RefreshTrigger::Tick,
+                &refresh_ctx(
+                    &login_env,
+                    "sess-gate",
+                    Some(path_str),
+                    Some(stat),
+                    &pricing_path,
+                ),
+            )
+            .is_none()
+    );
+    assert_eq!(
+        super::log::test_file_opens() - opens_before_unchanged,
+        0,
+        "unchanged prior_transcript_path must cost zero file opens"
+    );
+
+    // Unchanged tick with current_transcript_path also costs zero opens.
+    let opens_before_current = super::log::test_file_opens();
+    let mut current_ctx = refresh_ctx(
+        &login_env,
+        "sess-gate",
+        Some(path_str),
+        Some(stat),
+        &pricing_path,
+    );
+    current_ctx.current_transcript_path = Some(path_str);
+    assert!(
+        DeepSeekAdapter
+            .local_context_refresh(RefreshTrigger::Tick, &current_ctx)
+            .is_none()
+    );
+    assert_eq!(
+        super::log::test_file_opens() - opens_before_current,
+        0,
+        "unchanged current_transcript_path must cost zero file opens"
+    );
+
+    // Appended log triggers exactly one full open (not a header open plus a full open).
+    bytes.extend_from_slice(&frame(&[append_assistant_line(
+        2,
+        t0 + 2_000,
+        "deepseek-flash",
+        json!([{ "type": "text", "text": "ok" }]),
+        Some(json!({ "inputTokens": 1000, "outputTokens": 100 })),
+    )]));
+    fs::write(&log_path, &bytes).unwrap();
+    let opens_before_changed = super::log::test_file_opens();
+    let refreshed = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(
+                &login_env,
+                "sess-gate",
+                Some(path_str),
+                Some(stat),
+                &pricing_path,
+            ),
+        )
+        .expect("changed log refreshes");
+    assert_eq!(
+        super::log::test_file_opens() - opens_before_changed,
+        1,
+        "changed prior_transcript_path should read the log once"
+    );
+    assert_eq!(refreshed.transcript_path.as_deref(), Some(path_str));
+
+    // A wrong-session prior path falls back to locating the real session log instead of
+    // returning the other session's context.
+    let other_str = other_path.to_string_lossy().into_owned();
+    let fallback = DeepSeekAdapter
+        .local_context_refresh(
+            RefreshTrigger::Tick,
+            &refresh_ctx(
+                &login_env,
+                "sess-gate",
+                Some(&other_str),
+                None,
+                &pricing_path,
+            ),
+        )
+        .expect("falls back to real session log");
+    assert_eq!(fallback.transcript_path.as_deref(), Some(path_str));
+
+    // Wrong-session path with no matching session in DSH_HOME returns None.
+    assert!(
+        DeepSeekAdapter
+            .local_context_refresh(
+                RefreshTrigger::Tick,
+                &refresh_ctx(
+                    &login_env,
+                    "sess-unknown",
+                    Some(&other_str),
+                    None,
+                    &pricing_path,
+                ),
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn locate_session_resolves_root_sessions_and_rejects_children_and_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let bucket = dsh_home.join("sessions/--work-repo--");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    let root_dir = bucket.join("sess-adopt");
+    fs::create_dir_all(&root_dir).unwrap();
+    let root_path = root_dir.join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &root_path,
+        frame(&[
+            header_line("sess-adopt", t0, "/work/repo"),
+            event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+            user_message_line(1, t0 + 1_100, "user", "adopt me"),
+            event_line(
+                "turn/end",
+                2,
+                t0 + 2_000,
+                json!({ "turn": 1, "reason": { "kind": "completed" } }),
+            ),
+        ]),
+    )
+    .unwrap();
+
+    let fork_dir = bucket.join("sess-fork");
+    fs::create_dir_all(&fork_dir).unwrap();
+    let fork_path = fork_dir.join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &fork_path,
+        frame(&[json!({
+            "type": "session",
+            "version": 4,
+            "id": "sess-fork",
+            "createdAt": t0 + 500,
+            "cwd": "/work/repo",
+            "isSeeded": true,
+            "delegationDepth": 0,
+            "parentSession": "sess-adopt"
+        })]),
+    )
+    .unwrap();
+
+    let child_origin_dir = bucket.join("sess-child-origin");
+    fs::create_dir_all(&child_origin_dir).unwrap();
+    fs::write(
+        child_origin_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[json!({
+            "type": "session",
+            "version": 4,
+            "id": "sess-child-origin",
+            "createdAt": t0 + 600,
+            "cwd": "/work/repo",
+            "parentSession": "sess-adopt",
+            "origin": "subagent"
+        })]),
+    )
+    .unwrap();
+
+    let crate::agents::session::LocalSessionLookup::Found(obs) =
+        DeepSeekAdapter.locate_session(&AgentSessionId::from("sess-adopt"), &login_env)
+    else {
+        panic!("expected LocalSessionLookup::Found for root session");
+    };
+    assert_eq!(obs.kind.as_str(), "deepseek");
+    assert_eq!(obs.session_id.as_str(), "sess-adopt");
+    assert_eq!(obs.workspace, PathBuf::from("/work/repo"));
+    assert_eq!(obs.transcript_path, root_path);
+    let LocalSessionProjection::Lifecycle(state) = obs.projection else {
+        panic!("expected Lifecycle projection");
+    };
+    assert_eq!(state.status, AgentStatus::Success);
+    assert_eq!(state.latest_prompt.as_deref(), Some("adopt me"));
+
+    // A `/fork` or rewind carries `parentSession` without `origin: "subagent"` and must locate.
+    let crate::agents::session::LocalSessionLookup::Found(fork_obs) =
+        DeepSeekAdapter.locate_session(&AgentSessionId::from("sess-fork"), &login_env)
+    else {
+        panic!("expected LocalSessionLookup::Found for root fork session");
+    };
+    assert_eq!(fork_obs.session_id.as_str(), "sess-fork");
+    assert_eq!(fork_obs.transcript_path, fork_path);
+
+    for rejected in ["sess-child-origin", "sess-absent"] {
+        assert!(
+            matches!(
+                DeepSeekAdapter.locate_session(&AgentSessionId::from(rejected), &login_env),
+                crate::agents::session::LocalSessionLookup::NotFound
+            ),
+            "{rejected}"
+        );
+    }
+    assert!(matches!(
+        DeepSeekAdapter.locate_session(&AgentSessionId::from("sess-adopt"), &BTreeMap::new()),
+        crate::agents::session::LocalSessionLookup::NotFound
+    ));
+}
+
+fn live_deepseek_pane(pane_id: &str, cwd: &str, started_ms: i64) -> crate::pane::PaneRef {
+    let mut pane = crate::pane::PaneRef::from_id(crate::ids::PaneId::from_parts(
+        crate::ids::MuxName::Tmux,
+        pane_id,
+    ));
+    pane.title = Some("dsh-tui".to_owned());
+    pane.command = Some("dsh-tui".to_owned());
+    pane.spawn_command = Some("dsh-tui".to_owned());
+    pane.pane_process_start = Some(Timestamp::from_millisecond(started_ms).unwrap());
+    pane.cwd = Some(cwd.to_owned());
+    pane
+}
+
+#[test]
+fn discovery_keeps_pane_on_source_for_detached_fork_until_own_turn_or_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let bucket = dsh_home.join("sessions/--work-repo--");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+    let source_id = "11111111-1111-4111-8111-111111111111";
+    let fork_id = "22222222-2222-4222-8222-222222222222";
+    let resumed_fork_id = "55555555-5555-4555-8555-555555555555";
+    let nested_fork_id = "66666666-6666-4666-8666-666666666666";
+    let non_uuid_fork_id = "session-77777777-7777-4777-8777-777777777777";
+
+    let src_dir = bucket.join(source_id);
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(
+        src_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[
+            header_line(source_id, t0 + 1_000, "/work/repo"),
+            event_line("turn/start", 0, t0 + 2_000, json!({ "turn": 1 })),
+            user_message_line(1, t0 + 2_100, "user", "original work"),
+            event_line(
+                "turn/end",
+                2,
+                t0 + 3_000,
+                json!({ "turn": 1, "reason": { "kind": "completed" } }),
+            ),
+            event_line("session/end-seed", 3, t0 + 5_000, json!({})),
+        ]),
+    )
+    .unwrap();
+
+    // Detached `/fork` shaped like dsh-tui 0.20.2's real output: copied records
+    // including the source's own plain `session/end-seed`, then `{ inherited: true }`,
+    // then `session/title`, with a newer `createdAt` while the TUI stays on `source_id`.
+    let fork_dir = bucket.join(fork_id);
+    fs::create_dir_all(&fork_dir).unwrap();
+    let fork_log_path = fork_dir.join(ZSTD_LOG_FILENAME);
+    let mut fork_bytes = frame(&[
+        json!({
+            "type": "session",
+            "version": 4,
+            "id": fork_id,
+            "createdAt": t0 + 10_000,
+            "cwd": "/work/repo",
+            "isSeeded": true,
+            "delegationDepth": 0,
+            "parentSession": source_id
+        }),
+        event_line("turn/start", 0, t0 + 2_000, json!({ "turn": 1 })),
+        user_message_line(1, t0 + 2_100, "user", "original work"),
+        event_line(
+            "turn/end",
+            2,
+            t0 + 3_000,
+            json!({ "turn": 1, "reason": { "kind": "completed" } }),
+        ),
+        event_line("session/end-seed", 3, t0 + 5_000, json!({})),
+        event_line(
+            "session/end-seed",
+            4,
+            t0 + 10_005,
+            json!({ "inherited": true }),
+        ),
+        event_line(
+            "session/title",
+            5,
+            t0 + 10_074,
+            json!({ "title": "Fork: original work", "source": { "kind": "fallback" } }),
+        ),
+    ]);
+    fs::write(&fork_log_path, &fork_bytes).unwrap();
+
+    let pane = live_deepseek_pane("%1", "/work/repo", t0);
+    let mut harness = DiscoveryCacheHarness::new();
+    let t_scan = Instant::now();
+    let observations = harness.refresh(&dsh_home, &[Path::new("/work/repo")], t_scan);
+    let fork_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == fork_id)
+        .expect("detached fork is still discovered");
+    assert_eq!(fork_obs.fresh_binding_at, None);
+
+    // Fresh pane stays bound to the source session, not the detached fork.
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(t0 + 12_000).unwrap(),
+    )
+    .with_local_sessions(std::slice::from_ref(&pane), observations.clone());
+    assert_eq!(snapshot.agents.len(), 1);
+    assert_eq!(snapshot.agents[0].agent_id.as_str(), source_id);
+
+    // `locate_session` and an explicit `--resume <fork_id>` pane still find and bind the fork.
+    let crate::agents::session::LocalSessionLookup::Found(located) =
+        DeepSeekAdapter.locate_session(&AgentSessionId::from(fork_id), &login_env)
+    else {
+        panic!("expected locate_session to find detached fork by id");
+    };
+    assert_eq!(located.session_id.as_str(), fork_id);
+    assert_eq!(located.fresh_binding_at, None);
+
+    let mut explicit_resume_pane = live_deepseek_pane("%2", "/work/repo", t0 + 11_000);
+    explicit_resume_pane.command = Some(format!("dsh-tui --resume {fork_id}"));
+    explicit_resume_pane.spawn_command = explicit_resume_pane.command.clone();
+    explicit_resume_pane.resumed_session_id = Some(AgentSessionId::from(fork_id));
+    let resumed_snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(t0 + 12_000).unwrap(),
+    )
+    .with_local_sessions(&[explicit_resume_pane], observations);
+    assert_eq!(resumed_snapshot.agents.len(), 1);
+    assert_eq!(resumed_snapshot.agents[0].agent_id.as_str(), fork_id);
+
+    // Once the fork starts its own first turn (e.g. a rewound session receiving a prompt),
+    // `fresh_binding_at` becomes that `turn/start` timestamp and the fresh pane rebinds to it.
+    fork_bytes.extend_from_slice(&frame(&[
+        event_line("turn/start", 6, t0 + 15_000, json!({ "turn": 2 })),
+        user_message_line(7, t0 + 15_100, "user", "continue on fork"),
+        event_line(
+            "turn/end",
+            8,
+            t0 + 16_000,
+            json!({ "turn": 2, "reason": { "kind": "completed" } }),
+        ),
+    ]));
+    fs::write(&fork_log_path, &fork_bytes).unwrap();
+
+    let observations = harness.refresh(
+        &dsh_home,
+        &[Path::new("/work/repo")],
+        t_scan + Duration::from_secs(2),
+    );
+    let fork_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == fork_id)
+        .expect("active fork discovered");
+    assert_eq!(
+        fork_obs.fresh_binding_at,
+        Some(Timestamp::from_millisecond(t0 + 15_000).unwrap())
+    );
+    let rebound_snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(t0 + 17_000).unwrap(),
+    )
+    .with_local_sessions(&[pane], observations);
+    assert_eq!(rebound_snapshot.agents.len(), 1);
+    assert_eq!(rebound_snapshot.agents[0].agent_id.as_str(), fork_id);
+
+    // A second own turn does not advance `fresh_binding_at` past the first own `turn/start`.
+    fork_bytes.extend_from_slice(&frame(&[
+        event_line("turn/start", 9, t0 + 25_000, json!({ "turn": 3 })),
+        user_message_line(10, t0 + 25_100, "user", "second turn on fork"),
+    ]));
+    fs::write(&fork_log_path, &fork_bytes).unwrap();
+    let observations = harness.refresh(
+        &dsh_home,
+        &[Path::new("/work/repo")],
+        t_scan + Duration::from_secs(4),
+    );
+    let fork_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == fork_id)
+        .expect("second-turn fork discovered");
+    assert_eq!(
+        fork_obs.fresh_binding_at,
+        Some(Timestamp::from_millisecond(t0 + 15_000).unwrap())
+    );
+
+    // A detached fork resumed later (plain `session/end-seed` after `{ inherited: true }` and
+    // `session/title`) binds on the restore timestamp with `last_activity` lifted to match.
+    let resumed_fork_dir = bucket.join(resumed_fork_id);
+    fs::create_dir_all(&resumed_fork_dir).unwrap();
+    fs::write(
+        resumed_fork_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[
+            json!({
+                "type": "session",
+                "version": 4,
+                "id": resumed_fork_id,
+                "createdAt": t0 + 10_000,
+                "cwd": "/work/repo",
+                "isSeeded": true,
+                "delegationDepth": 0,
+                "parentSession": source_id
+            }),
+            event_line("session/end-seed", 0, t0 + 5_000, json!({})),
+            event_line(
+                "session/end-seed",
+                1,
+                t0 + 10_005,
+                json!({ "inherited": true }),
+            ),
+            event_line(
+                "session/title",
+                2,
+                t0 + 10_074,
+                json!({ "title": "Fork: resumed", "source": { "kind": "fallback" } }),
+            ),
+            event_line("session/end-seed", 3, t0 + 30_000, json!({})),
+        ]),
+    )
+    .unwrap();
+
+    // A fork of an active fork clears the ancestor's own turn/resume evidence too.
+    let nested_fork_dir = bucket.join(nested_fork_id);
+    fs::create_dir_all(&nested_fork_dir).unwrap();
+    fs::write(
+        nested_fork_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[
+            json!({
+                "type": "session",
+                "version": 4,
+                "id": nested_fork_id,
+                "createdAt": t0 + 35_000,
+                "cwd": "/work/repo",
+                "isSeeded": true,
+                "delegationDepth": 0,
+                "parentSession": fork_id
+            }),
+            event_line(
+                "session/end-seed",
+                0,
+                t0 + 10_005,
+                json!({ "inherited": true }),
+            ),
+            event_line("turn/start", 1, t0 + 15_000, json!({ "turn": 2 })),
+            event_line("session/end-seed", 2, t0 + 20_000, json!({})),
+            event_line(
+                "session/end-seed",
+                3,
+                t0 + 35_005,
+                json!({ "inherited": true }),
+            ),
+        ]),
+    )
+    .unwrap();
+
+    // A non-UUID seeded session still gets `fresh_binding_at: None` even after its own turn.
+    let non_uuid_dir = bucket.join(non_uuid_fork_id);
+    fs::create_dir_all(&non_uuid_dir).unwrap();
+    fs::write(
+        non_uuid_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[
+            json!({
+                "type": "session",
+                "version": 4,
+                "id": non_uuid_fork_id,
+                "createdAt": t0 + 10_000,
+                "cwd": "/work/repo",
+                "isSeeded": true,
+                "delegationDepth": 0,
+                "parentSession": source_id
+            }),
+            event_line(
+                "session/end-seed",
+                0,
+                t0 + 10_005,
+                json!({ "inherited": true }),
+            ),
+            event_line("turn/start", 1, t0 + 40_000, json!({ "turn": 2 })),
+        ]),
+    )
+    .unwrap();
+
+    let observations = harness.refresh(
+        &dsh_home,
+        &[Path::new("/work/repo")],
+        t_scan + Duration::from_secs(6),
+    );
+    let resumed_fork_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == resumed_fork_id)
+        .expect("resumed fork discovered");
+    assert_eq!(
+        resumed_fork_obs.fresh_binding_at,
+        Some(Timestamp::from_millisecond(t0 + 30_000).unwrap())
+    );
+    assert_eq!(
+        resumed_fork_obs.last_activity,
+        Timestamp::from_millisecond(t0 + 30_000).unwrap()
+    );
+    let nested_fork_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == nested_fork_id)
+        .expect("nested fork discovered");
+    assert_eq!(nested_fork_obs.fresh_binding_at, None);
+    let non_uuid_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == non_uuid_fork_id)
+        .expect("non-uuid seeded session discovered");
+    assert_eq!(non_uuid_obs.fresh_binding_at, None);
+
+    let later_pane = live_deepseek_pane("%3", "/work/repo", t0 + 29_000);
+    let resumed_fork_snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(t0 + 45_000).unwrap(),
+    )
+    .with_local_sessions(&[later_pane], observations);
+    assert_eq!(resumed_fork_snapshot.agents.len(), 1);
+    assert_eq!(
+        resumed_fork_snapshot.agents[0].agent_id.as_str(),
+        resumed_fork_id
+    );
+}
+
+#[test]
+fn resumed_session_with_plain_end_seed_binds_pane_while_inherited_seed_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let bucket = dsh_home.join("sessions/--work-repo--");
+    let t0 = 1_760_000_000_000_i64;
+    let pane_started = t0 + 100_000;
+    let resumed_id = "33333333-3333-4333-8333-333333333333";
+    let inherited_id = "44444444-4444-4444-8444-444444444444";
+
+    // Session created before pane start, resumed after pane start -> plain `session/end-seed`.
+    let resumed_dir = bucket.join(resumed_id);
+    fs::create_dir_all(&resumed_dir).unwrap();
+    fs::write(
+        resumed_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[
+            header_line(resumed_id, t0, "/work/repo"),
+            event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+            user_message_line(1, t0 + 1_100, "user", "earlier prompt"),
+            event_line(
+                "turn/end",
+                2,
+                t0 + 2_000,
+                json!({ "turn": 1, "reason": { "kind": "completed" } }),
+            ),
+            event_line("session/end-seed", 3, pane_started + 2_000, json!({})),
+        ]),
+    )
+    .unwrap();
+
+    // Session with an `{ inherited: true }` marker and no subsequent own turn or plain end-seed
+    // has no fresh-binding evidence at all (`None`), even if the marker has a later timestamp.
+    let inherited_dir = bucket.join(inherited_id);
+    fs::create_dir_all(&inherited_dir).unwrap();
+    fs::write(
+        inherited_dir.join(ZSTD_LOG_FILENAME),
+        frame(&[
+            json!({
+                "type": "session",
+                "version": 4,
+                "id": inherited_id,
+                "createdAt": t0,
+                "cwd": "/work/repo",
+                "isSeeded": true,
+                "delegationDepth": 0,
+                "parentSession": resumed_id
+            }),
+            event_line(
+                "session/end-seed",
+                0,
+                pane_started + 5_000,
+                json!({ "inherited": true }),
+            ),
+        ]),
+    )
+    .unwrap();
+
+    let mut harness = DiscoveryCacheHarness::new();
+    let observations = harness.refresh(&dsh_home, &[Path::new("/work/repo")], Instant::now());
+    let resumed_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == resumed_id)
+        .expect("resumed session discovered");
+    assert_eq!(
+        resumed_obs.fresh_binding_at,
+        Some(Timestamp::from_millisecond(pane_started + 2_000).unwrap())
+    );
+    let inherited_obs = observations
+        .iter()
+        .find(|obs| obs.session_id.as_str() == inherited_id)
+        .expect("inherited-only fork discovered");
+    assert_eq!(inherited_obs.fresh_binding_at, None);
+
+    let pane = live_deepseek_pane("%2", "/work/repo", pane_started);
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(pane_started + 10_000).unwrap(),
+    )
+    .with_local_sessions(&[pane], observations);
+    assert_eq!(snapshot.agents.len(), 1);
+    assert_eq!(snapshot.agents[0].agent_id.as_str(), resumed_id);
+    assert_eq!(snapshot.agents[0].status, AgentStatus::Success);
+}
+
+#[test]
+fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = 1_760_000_000_000_i64;
+
+    // 1. Single zstd frame > 16 MiB decompressed (modeling a `/fork` or rewind seed frame of
+    // a long session): header + turn/start + 200 x 90 KiB lines (~18 MiB) + prompt + turn/end.
+    let big_path = dir.path().join(ZSTD_LOG_FILENAME);
+    let mut big_lines = Vec::with_capacity(204);
+    big_lines.push(header_line("sess-fork-seed", t0, "/work/repo"));
+    big_lines.push(event_line(
+        "turn/start",
+        0,
+        t0 + 1_000,
+        json!({ "turn": 1 }),
+    ));
+    let pad = "a".repeat(90 * 1024);
+    for seq in 1..=200_u64 {
+        big_lines.push(user_message_line(
+            seq,
+            t0 + 1_000 + seq as i64 * 10,
+            "runtime-context",
+            &pad,
+        ));
+    }
+    big_lines.push(user_message_line(
+        201,
+        t0 + 5_000,
+        "user",
+        "after large fork seed",
+    ));
+    big_lines.push(event_line(
+        "turn/end",
+        202,
+        t0 + 6_000,
+        json!({ "turn": 1, "reason": { "kind": "completed" } }),
+    ));
+    fs::write(&big_path, frame(&big_lines)).unwrap();
+
+    // Header-only reader must stream line 1 through FirstLineSink without failing on frame size.
+    let header = read_session_header(&big_path).expect("header reads from >16 MiB first frame");
+    assert_eq!(header.id, "sess-fork-seed");
+
+    // Full reader must stream the entire >16 MiB frame and fold every record.
+    let log = read_session_log(&big_path).expect(">16 MiB single-frame log decodes");
+    assert!(!log.has_torn_tail());
+    assert_eq!(log.records.len(), 203);
+    assert_eq!(log.next_position(), 203);
+    let folded = fold_log(&log);
+    assert_eq!(folded.state.status, AgentStatus::Success);
+    assert_eq!(
+        folded.state.latest_prompt.as_deref(),
+        Some("after large fork seed")
+    );
+
+    // 2. Under a lowered per-line bound, a single frame holding many small lines whose total
+    // exceeds the line bound by >5x still decodes completely (only individual lines are bounded).
+    let bound = 2048;
+    let many_path = dir.path().join("many.v4.jsonl.zstd");
+    let mut many_lines = vec![
+        header_line("sess-many-lines", t0, "/work/repo"),
+        event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+    ];
+    let small_pad = "x".repeat(500);
+    for seq in 1..=20_u64 {
+        many_lines.push(user_message_line(
+            seq,
+            t0 + 1_000 + seq as i64 * 100,
+            "runtime-context",
+            &small_pad,
+        ));
+    }
+    many_lines.push(user_message_line(
+        21,
+        t0 + 4_000,
+        "user",
+        "all lines in one frame",
+    ));
+    many_lines.push(event_line(
+        "turn/end",
+        22,
+        t0 + 5_000,
+        json!({ "turn": 1, "reason": { "kind": "completed" } }),
+    ));
+    fs::write(&many_path, frame(&many_lines)).unwrap();
+
+    let many_log = super::log::read_session_log_with_line_bound(&many_path, bound)
+        .expect("single frame larger than line bound decodes");
+    assert!(!many_log.has_torn_tail());
+    assert_eq!(many_log.records.len(), 23);
+    assert_eq!(many_log.next_position(), 23);
+    let many_folded = fold_log(&many_log);
+    assert_eq!(many_folded.state.status, AgentStatus::Success);
+    assert_eq!(
+        many_folded.state.latest_prompt.as_deref(),
+        Some("all lines in one frame")
+    );
+    // 3. Header-only reader caps line 1 at MAX_HEADER_LINE_BYTES (256 KiB) while returning Ok(None).
+    let oversized_hdr_path = dir.path().join("oversized-hdr.v4.jsonl.zstd");
+    let mut oversized_hdr = header_line("sess-oversized-hdr", t0, "/work/repo");
+    oversized_hdr["extra"] = json!("h".repeat(300 * 1024));
+    fs::write(&oversized_hdr_path, frame(&[oversized_hdr])).unwrap();
+    assert!(
+        super::log::read_session_header_result(&oversized_hdr_path)
+            .expect("oversized header line is Ok(None), not Err")
+            .is_none()
+    );
+}
+
+#[test]
+fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = 1_760_000_000_000_i64;
+    let bound = 2048;
+
+    // 1. An over-long line INSIDE a zstd frame is skipped while records before and after it in
+    // the SAME frame are kept, and a valid line split across two frames still reassembles.
+    let zstd_path = dir.path().join(ZSTD_LOG_FILENAME);
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&frame(&[header_line("sess-overlong", t0, "/work/repo")]));
+    bytes.extend_from_slice(&frame(&[
+        event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+        user_message_line(1, t0 + 2_000, "runtime-context", &"y".repeat(bound * 2)),
+        user_message_line(2, t0 + 3_000, "user", "kept after oversized line"),
+        event_line(
+            "turn/end",
+            3,
+            t0 + 4_000,
+            json!({ "turn": 1, "reason": { "kind": "completed" } }),
+        ),
+    ]));
+    let split_line = format!(
+        "{}\n",
+        user_message_line(4, t0 + 4_500, "user", "split across frames")
+    );
+    let mid = split_line.len() / 2;
+    bytes.extend_from_slice(&compress_to_vec(
+        &split_line.as_bytes()[..mid],
+        CompressionLevel::Fastest,
+    ));
+    bytes.extend_from_slice(&compress_to_vec(
+        &split_line.as_bytes()[mid..],
+        CompressionLevel::Fastest,
+    ));
+    fs::write(&zstd_path, &bytes).unwrap();
+
+    let log = super::log::read_session_log_with_line_bound(&zstd_path, bound)
+        .expect("zstd log skips only over-long interior line");
+    assert!(!log.has_torn_tail());
+    let seqs: Vec<u64> = log.records.iter().map(|record| record.seq).collect();
+    assert_eq!(seqs, vec![0, 2, 3, 4]);
+    assert_eq!(log.next_position(), 5);
+    let folded = fold_log(&log);
+    assert_eq!(folded.state.status, AgentStatus::Success);
+    assert_eq!(
+        folded.state.latest_prompt.as_deref(),
+        Some("split across frames")
+    );
+
+    // 2. Over-long header line rejects the log (zstd and plain), and plain `.jsonl` skips an
+    // over-long interior line while keeping records around it.
+    let bad_hdr_zstd = dir.path().join("bad-hdr.v4.jsonl.zstd");
+    let mut big_hdr = header_line("sess-bad-hdr", t0, "/work/repo");
+    big_hdr["extra"] = json!("h".repeat(bound * 2));
+    fs::write(&bad_hdr_zstd, frame(&[big_hdr.clone()])).unwrap();
+    assert!(super::log::read_session_log_with_line_bound(&bad_hdr_zstd, bound).is_none());
+
+    let plain_path = dir.path().join(PLAIN_LOG_FILENAME);
+    let plain_content = format!(
+        "{}\n{}\n{}\n{}\n",
+        header_line("sess-plain-long", t0, "/work/repo"),
+        event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+        user_message_line(1, t0 + 2_000, "runtime-context", &"z".repeat(bound * 2)),
+        event_line(
+            "turn/end",
+            2,
+            t0 + 3_000,
+            json!({ "turn": 1, "reason": { "kind": "completed" } }),
+        ),
+    );
+    fs::write(&plain_path, plain_content).unwrap();
+
+    let plain_log = super::log::read_session_log_with_line_bound(&plain_path, bound)
+        .expect("plain log skips oversized line");
+    assert!(!plain_log.has_torn_tail());
+    assert_eq!(plain_log.records.len(), 2);
+    assert_eq!(fold_log(&plain_log).state.status, AgentStatus::Success);
+
+    // 3. A corrupt final frame (bad XXH64 checksum) rolls back every record and `next_seq`
+    // advance it produced while streaming, even when it also completes a partial prior line.
+    let corrupt_path = dir.path().join("corrupt-tail.v4.jsonl.zstd");
+    let split_tail = format!(
+        "{}\n",
+        user_message_line(1, t0 + 2_000, "user", "completed only in corrupt frame")
+    );
+    let split_at = split_tail.len() / 2;
+    let mut frame1_raw = format!(
+        "{}\n{}\n",
+        header_line("sess-corrupt-tail", t0, "/work/repo"),
+        event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+    )
+    .into_bytes();
+    frame1_raw.extend_from_slice(&split_tail.as_bytes()[..split_at]);
+    let frame1 = compress_to_vec(frame1_raw.as_slice(), CompressionLevel::Fastest);
+
+    let mut frame2_raw = split_tail.as_bytes()[split_at..].to_vec();
+    frame2_raw.extend_from_slice(
+        format!(
+            "{}\n{}\n",
+            user_message_line(2, t0 + 3_000, "user", "never committed"),
+            event_line(
+                "turn/end",
+                3,
+                t0 + 4_000,
+                json!({ "turn": 1, "reason": { "kind": "completed" } }),
+            ),
+        )
+        .as_bytes(),
+    );
+    let mut frame2_bad = compress_to_vec(frame2_raw.as_slice(), CompressionLevel::Fastest);
+    let last = frame2_bad.len() - 1;
+    frame2_bad[last] ^= 0xff;
+
+    let mut corrupt_bytes = Vec::new();
+    corrupt_bytes.extend_from_slice(&frame1);
+    corrupt_bytes.extend_from_slice(&frame2_bad);
+    fs::write(&corrupt_path, &corrupt_bytes).unwrap();
+
+    let rolled_back =
+        read_session_log(&corrupt_path).expect("prefix before corrupt frame survives");
+    assert!(rolled_back.has_torn_tail());
+    let rolled_seqs: Vec<u64> = rolled_back
+        .records
+        .iter()
+        .map(|record| record.seq)
+        .collect();
+    assert_eq!(rolled_seqs, vec![0]);
+    assert_eq!(rolled_back.next_position(), 1);
+    let rolled_folded = fold_log(&rolled_back);
+    assert_eq!(rolled_folded.state.status, AgentStatus::Running);
+    assert_eq!(rolled_folded.state.latest_prompt, None);
+
+    // 4. A corrupt first frame rolls back the header too (both full and header readers return None).
+    let bad_first_path = dir.path().join("corrupt-first.v4.jsonl.zstd");
+    let mut bad_first = frame(&[
+        header_line("sess-bad-first", t0, "/work/repo"),
+        event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+    ]);
+    let last_first = bad_first.len() - 1;
+    bad_first[last_first] ^= 0xff;
+    fs::write(&bad_first_path, &bad_first).unwrap();
+
+    assert!(read_session_log(&bad_first_path).is_none());
+    assert!(
+        super::log::read_session_header_result(&bad_first_path)
+            .expect("corrupt first frame is Ok(None), not Err")
+            .is_none()
+    );
+}
+
+#[test]
+fn fold_tracks_exit_plan_mode_open_result_and_across_settle() {
+    let dir = tempfile::tempdir().unwrap();
+    let fold_lines = |name: &str, lines: &[serde_json::Value]| {
+        let path = dir.path().join(format!("{name}.zstd"));
+        fs::write(&path, frame(lines)).unwrap();
+        let log = read_session_log(&path).expect("log parses");
+        fold_log(&log)
+    };
+
+    let t0 = 1_760_000_000_000_i64;
+    let hdr = header_line("sess-plan", t0, "/work/repo");
+    let t_start = event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 }));
+    let exit_plan = event_line(
+        "tool/call",
+        1,
+        t0 + 2_000,
+        json!({
+            "turn": 1,
+            "step": 1,
+            "callId": "call-plan-1",
+            "name": "exit_plan_mode",
+            "arguments": serde_json::to_string(&json!({
+                "plan": "# Migrate v4 reader\n\n1. Stream frames\n2. Fold turns"
+            }))
+            .unwrap()
+        }),
+    );
+    let plan_result = surface_event_line(
+        "tool/result",
+        2,
+        t0 + 4_000,
+        json!("append"),
+        json!({
+            "turn": 1,
+            "step": 1,
+            "message": {
+                "id": "tr-plan-1",
+                "role": "tool",
+                "toolCallId": "call-plan-1",
+                "content": [{ "type": "text", "text": "Plan approved" }],
+                "isError": false
+            }
+        }),
+    );
+
+    // Unresolved exit_plan_mode tool/call raises Waiting with the plan heading.
+    let waiting = fold_lines(
+        "open-plan",
+        &[hdr.clone(), t_start.clone(), exit_plan.clone()],
+    );
+    assert_eq!(waiting.state.status, AgentStatus::Waiting);
+    assert_eq!(waiting.state.phase, TurnPhase::Idle);
+    assert_eq!(
+        waiting.state.native_prompt_detail.as_deref(),
+        Some("Plan review: Migrate v4 reader")
+    );
+    assert_eq!(
+        waiting.state.waiting_since,
+        Some(Timestamp::from_millisecond(t0 + 2_000).unwrap())
+    );
+
+    // Matching tool/result clears Waiting and returns to Running.
+    let approved = fold_lines(
+        "approved-plan",
+        &[hdr.clone(), t_start.clone(), exit_plan.clone(), plan_result],
+    );
+    assert_eq!(approved.state.status, AgentStatus::Running);
+    assert_eq!(approved.state.phase, TurnPhase::Reasoning);
+    assert_eq!(approved.state.waiting_since, None);
+    assert_eq!(approved.state.native_prompt_detail, None);
+
+    // Keyed wait across a settle: turn/end clears pending plan review and a late result does not
+    // reopen Running.
+    let settled = fold_lines(
+        "plan-across-settle",
+        &[
+            hdr.clone(),
+            t_start.clone(),
+            exit_plan,
+            event_line(
+                "turn/end",
+                2,
+                t0 + 3_000,
+                json!({ "turn": 1, "reason": { "kind": "aborted", "reason": { "kind": "user" } } }),
+            ),
+            surface_event_line(
+                "tool/result",
+                3,
+                t0 + 3_500,
+                json!("append"),
+                json!({
+                    "turn": 1,
+                    "step": 1,
+                    "message": {
+                        "id": "tr-plan-late",
+                        "role": "tool",
+                        "toolCallId": "call-plan-1",
+                        "content": [{ "type": "text", "text": "cancelled" }],
+                        "isError": true
+                    }
+                }),
+            ),
+        ],
+    );
+    assert_eq!(settled.state.status, AgentStatus::Idle);
+    assert_eq!(settled.state.phase, TurnPhase::Idle);
+    assert_eq!(settled.state.waiting_since, None);
+    assert_eq!(settled.state.native_prompt_detail, None);
+
+    // Plan without a markdown heading falls back to a clean label.
+    let untitled = fold_lines(
+        "untitled-plan",
+        &[
+            hdr,
+            t_start,
+            event_line(
+                "tool/call",
+                1,
+                t0 + 2_000,
+                json!({
+                    "turn": 1,
+                    "step": 1,
+                    "callId": "call-plan-2",
+                    "name": "exit_plan_mode",
+                    "arguments": "{\"plan\":\"plain steps without heading\"}"
+                }),
+            ),
+        ],
+    );
+    assert_eq!(untitled.state.status, AgentStatus::Waiting);
+    assert_eq!(
+        untitled.state.native_prompt_detail.as_deref(),
+        Some("Plan review")
+    );
+}
+
+#[test]
+fn discovery_retries_half_written_or_empty_log_without_waiting_for_backstop() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let bucket = dsh_home.join("sessions/--work-half--");
+    let empty_dir = bucket.join("sess-empty");
+    let torn_dir = bucket.join("sess-half-frame");
+    fs::create_dir_all(&empty_dir).unwrap();
+    fs::create_dir_all(&torn_dir).unwrap();
+
+    let empty_path = empty_dir.join(ZSTD_LOG_FILENAME);
+    let torn_path = torn_dir.join(ZSTD_LOG_FILENAME);
+    let empty_complete = frame(&[
+        header_line("sess-empty", 1_760_000_000_000, "/work/half"),
+        event_line("turn/start", 0, 1_760_000_001_000, json!({ "turn": 1 })),
+    ]);
+    let torn_complete = frame(&[
+        header_line("sess-half-frame", 1_760_000_000_500, "/work/half"),
+        event_line("turn/start", 0, 1_760_000_001_500, json!({ "turn": 1 })),
+    ]);
+    assert!(torn_complete.len() > 8);
+
+    // First scan sees one empty log and one truncated mid-first-frame log.
+    fs::write(&empty_path, b"").unwrap();
+    fs::write(&torn_path, &torn_complete[..torn_complete.len() / 2]).unwrap();
+
+    let mut harness = DiscoveryCacheHarness::new();
+    let t0 = Instant::now();
+    assert!(
+        harness
+            .refresh(&dsh_home, &[Path::new("/work/half")], t0)
+            .is_empty()
+    );
+
+    // Completing both files (without touching the bucket dir) makes both visible immediately,
+    // well inside the 30s backstop interval.
+    fs::write(&empty_path, &empty_complete).unwrap();
+    fs::write(&torn_path, &torn_complete).unwrap();
+
+    let found = harness.refresh(
+        &dsh_home,
+        &[Path::new("/work/half")],
+        t0 + Duration::from_secs(2),
+    );
+    let ids: Vec<_> = found.iter().map(|obs| obs.session_id.as_str()).collect();
+    assert_eq!(ids, vec!["sess-empty", "sess-half-frame"]);
+}
+
+#[test]
+fn fold_clears_error_detail_after_model_selection_and_completed_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let t0 = 1_760_000_000_000_i64;
+    let turn1 = vec![
+        header_line("sess-recover", t0, "/work/repo"),
+        event_line("turn/start", 0, t0 + 1_000, json!({ "turn": 1 })),
+        user_message_line(1, t0 + 1_100, "user", "ping"),
+        event_line(
+            "turn/end",
+            2,
+            t0 + 2_000,
+            json!({
+                "turn": 1,
+                "reason": {
+                    "kind": "error",
+                    "error": {
+                        "code": "MISSING_CREDENTIAL",
+                        "message": "no API key for provider route deepseek-official"
+                    }
+                }
+            }),
+        ),
+    ];
+    let failed_path = dir.path().join("failed.zstd");
+    fs::write(&failed_path, frame(&turn1)).unwrap();
+    let failed = fold_log(&read_session_log(&failed_path).expect("failed prefix parses"));
+    assert_eq!(failed.state.status, AgentStatus::Failed);
+    assert_eq!(
+        failed.state.native_prompt_detail.as_deref(),
+        Some("no API key for provider route deepseek-official")
+    );
+
+    let mut full = turn1;
+    full.extend([
+        event_line(
+            "model/selection",
+            3,
+            t0 + 5_000,
+            json!({
+                "provider": "deepseek-account",
+                "model": "deepseek-flash",
+                "reasoningEffort": "max"
+            }),
+        ),
+        event_line("turn/start", 4, t0 + 6_000, json!({ "turn": 2 })),
+        user_message_line(5, t0 + 6_100, "user", "ping again"),
+        append_assistant_line(
+            6,
+            t0 + 7_000,
+            "deepseek-flash",
+            json!([{ "type": "text", "text": "pong" }]),
+            Some(json!({ "inputTokens": 1200, "outputTokens": 12 })),
+        ),
+        event_line(
+            "turn/end",
+            7,
+            t0 + 8_000,
+            json!({ "turn": 2, "reason": { "kind": "completed" } }),
+        ),
+    ]);
+    let full_path = dir.path().join("recovered.zstd");
+    fs::write(&full_path, frame(&full)).unwrap();
+    let recovered = fold_log(&read_session_log(&full_path).expect("recovered log parses"));
+    assert_eq!(recovered.state.status, AgentStatus::Success);
+    assert_eq!(recovered.state.phase, TurnPhase::Idle);
+    assert_eq!(recovered.state.native_prompt_detail, None);
+    assert_eq!(recovered.state.waiting_since, None);
+    assert_eq!(recovered.state.latest_prompt.as_deref(), Some("ping again"));
+}
+
+#[test]
+fn headless_and_custom_id_sessions_do_not_fresh_bind_tui_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let bucket = dsh_home.join("sessions/--work-repo--");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let t0 = 1_760_000_000_000_i64;
+
+    let tui_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let headless_id = "session-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let custom_id = "custom-batch-run";
+
+    let write_session = |id: &str, lines: &[serde_json::Value]| {
+        let session_dir = bucket.join(id);
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::write(session_dir.join(ZSTD_LOG_FILENAME), frame(lines)).unwrap();
+    };
+
+    write_session(
+        tui_id,
+        &[
+            header_line(tui_id, t0 + 1_000, "/work/repo"),
+            event_line("turn/start", 0, t0 + 2_000, json!({ "turn": 1 })),
+            user_message_line(1, t0 + 2_100, "user", "tui prompt"),
+            event_line(
+                "turn/end",
+                2,
+                t0 + 3_000,
+                json!({ "turn": 1, "reason": { "kind": "completed" } }),
+            ),
+        ],
+    );
+    // Newer headless session (`session-<uuid>`) with a plain `session/end-seed` must still get
+    // `fresh_binding_at: None` so it never steals a fresh TUI pane.
+    write_session(
+        headless_id,
+        &[
+            header_line(headless_id, t0 + 5_000, "/work/repo"),
+            event_line("turn/start", 0, t0 + 5_100, json!({ "turn": 1 })),
+            user_message_line(1, t0 + 5_200, "user", "headless batch"),
+            event_line(
+                "turn/end",
+                2,
+                t0 + 5_500,
+                json!({ "turn": 1, "reason": { "kind": "completed" } }),
+            ),
+            event_line("session/end-seed", 3, t0 + 6_000, json!({})),
+        ],
+    );
+    // Custom `--session <id>` also gets no fresh binding.
+    write_session(
+        custom_id,
+        &[
+            header_line(custom_id, t0 + 7_000, "/work/repo"),
+            event_line("turn/start", 0, t0 + 7_100, json!({ "turn": 1 })),
+            user_message_line(1, t0 + 7_200, "user", "custom run"),
+        ],
+    );
+
+    let mut harness = DiscoveryCacheHarness::new();
+    let observations = harness.refresh(&dsh_home, &[Path::new("/work/repo")], Instant::now());
+    let find_obs = |id: &str| {
+        observations
+            .iter()
+            .find(|obs| obs.session_id.as_str() == id)
+            .unwrap_or_else(|| panic!("expected observation for {id}"))
+    };
+    assert_eq!(
+        find_obs(tui_id).fresh_binding_at,
+        Some(Timestamp::from_millisecond(t0 + 1_000).unwrap())
+    );
+    assert_eq!(find_obs(headless_id).fresh_binding_at, None);
+    assert_eq!(find_obs(custom_id).fresh_binding_at, None);
+
+    // A fresh hand-started TUI pane stays on the bare-UUID TUI session.
+    let fresh_pane = live_deepseek_pane("%1", "/work/repo", t0);
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(t0 + 10_000).unwrap(),
+    )
+    .with_local_sessions(&[fresh_pane], observations.clone());
+    assert_eq!(snapshot.agents.len(), 1);
+    assert_eq!(snapshot.agents[0].agent_id.as_str(), tui_id);
+
+    // An explicit `--resume <headless-id>` pane still binds the headless session by exact id.
+    let mut resumed_pane = live_deepseek_pane("%2", "/work/repo", t0 + 9_000);
+    resumed_pane.command = Some(format!("dsh-tui --resume {headless_id}"));
+    resumed_pane.spawn_command = resumed_pane.command.clone();
+    resumed_pane.resumed_session_id = Some(AgentSessionId::from(headless_id));
+    let resumed_snapshot = crate::store::snapshot::SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/work/repo")),
+        Vec::new(),
+        Timestamp::from_millisecond(t0 + 10_000).unwrap(),
+    )
+    .with_local_sessions(&[resumed_pane], observations);
+    assert_eq!(resumed_snapshot.agents.len(), 1);
+    assert_eq!(resumed_snapshot.agents[0].agent_id.as_str(), headless_id);
+
+    // Exact-id adoption still locates the headless session.
+    let crate::agents::session::LocalSessionLookup::Found(located) =
+        DeepSeekAdapter.locate_session(&AgentSessionId::from(headless_id), &login_env)
+    else {
+        panic!("expected locate_session to find headless session by exact id");
+    };
+    assert_eq!(located.session_id.as_str(), headless_id);
+    assert_eq!(located.fresh_binding_at, None);
+}
+
+#[test]
+fn project_skills_reads_checkout_agents_skills_in_host_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let skill_dir = dir.path().join(".agents/skills/repo-skill");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(skill_dir.join("SKILL.md"), "# repo-skill\n").unwrap();
+
+    let def = crate::agents::registry::find_definition("deepseek").expect("deepseek builtin");
+    assert_eq!(def.project_skills(), crate::agents::ProjectSkills::Native);
+
+    let tier = crate::agents::skills::ProjectTier::new(dir.path().to_path_buf(), def);
+    assert_eq!(
+        tier.native_folder(),
+        Some(dir.path().join(".agents/skills"))
+    );
+    let skill: crate::config::SkillName = "repo-skill".parse().unwrap();
+    assert!(
+        tier.only_unread_copy(&skill).is_none(),
+        "host-mode listed skill in <checkout>/.agents/skills must not be refused"
+    );
+}
+
+#[test]
+fn launch_and_resume_reject_foreign_backend_extra_args_and_allow_dsh() {
+    let def = crate::agents::registry::find_definition("deepseek").expect("deepseek builtin");
+    let rejected_cases: &[&[&str]] = &[
+        &["--backend", "codex"],
+        &["--backend=codex"],
+        &["--backend", "claude"],
+        &["--backend=claude"],
+        &["--profile", "dev", "--backend", "codex"],
+        &["--backend"],
+        &["--backend="],
+        &["--backend", "--"],
+        &["--backend", "dsh", "--backend", "codex"],
+    ];
+    for raw in rejected_cases {
+        let extra_args: Vec<String> = raw.iter().map(|arg| (*arg).to_owned()).collect();
+        for action in [
+            ExecAction::Launch {
+                prompt: None,
+                extra_args: extra_args.clone(),
+            },
+            ExecAction::Resume {
+                session_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+                extra_args,
+            },
+        ] {
+            assert!(
+                matches!(
+                    compile_provider_argv(def, "deepseek", &action, Path::new("/repo")),
+                    Err(AgentProcessCompileErr::RejectedArg {
+                        flag: "--backend",
+                        ..
+                    })
+                ),
+                "expected RejectedArg(--backend) for {raw:?} on {action:?}"
+            );
+        }
+    }
+
+    let allowed_cases: &[&[&str]] = &[
+        &["--backend", "dsh"],
+        &["--backend=dsh"],
+        &["--backend", "claude", "--backend", "dsh"],
+        &["--", "--backend", "codex"],
+        &["--profile", "dev"],
+    ];
+    for raw in allowed_cases {
+        let extra_args: Vec<String> = raw.iter().map(|arg| (*arg).to_owned()).collect();
+        for action in [
+            ExecAction::Launch {
+                prompt: None,
+                extra_args: extra_args.clone(),
+            },
+            ExecAction::Resume {
+                session_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+                extra_args,
+            },
+        ] {
+            assert!(
+                compile_provider_argv(def, "deepseek", &action, Path::new("/repo")).is_ok(),
+                "expected allowed launch for {raw:?} on {action:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn locate_session_log_returns_unknown_on_cross_bucket_duplicate_and_unreadable_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh-home");
+    let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
+    let cwd = Path::new("/work/a");
+    let t0 = 1_760_000_000_000_i64;
+
+    // 1. Same session id present in two project buckets -> Unknown (dsh `findLog` throws).
+    for (bucket, work) in [("--work-a--", "/work/a"), ("--work-b--", "/work/b")] {
+        let session_dir = dsh_home.join("sessions").join(bucket).join("sess-dup");
+        fs::create_dir_all(&session_dir).unwrap();
+        fs::write(
+            session_dir.join(ZSTD_LOG_FILENAME),
+            frame(&[header_line("sess-dup", t0, work)]),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        locate_session_log("sess-dup", &login_env),
+        SessionLogLookup::Unknown
+    );
+    assert_eq!(
+        DeepSeekAdapter.local_conversation_present(
+            &AgentSessionId::from("sess-dup"),
+            cwd,
+            &login_env
+        ),
+        None
+    );
+    assert!(matches!(
+        DeepSeekAdapter.locate_session(&AgentSessionId::from("sess-dup"), &login_env),
+        crate::agents::session::LocalSessionLookup::NotFound
+    ));
+
+    // 2. Single bucket containing both `.zstd` and plain `.jsonl` is NOT a cross-bucket duplicate.
+    let dual_dir = dsh_home.join("sessions/--work-a--/sess-dual");
+    fs::create_dir_all(&dual_dir).unwrap();
+    let dual_zstd = dual_dir.join(ZSTD_LOG_FILENAME);
+    fs::write(
+        &dual_zstd,
+        frame(&[header_line("sess-dual", t0, "/work/a")]),
+    )
+    .unwrap();
+    fs::write(
+        dual_dir.join(PLAIN_LOG_FILENAME),
+        format!("{}\n", header_line("sess-dual", t0, "/work/a")),
+    )
+    .unwrap();
+    assert_eq!(
+        locate_session_log("sess-dual", &login_env),
+        SessionLogLookup::Found(dual_zstd)
+    );
+
+    // 3. Matching log file whose header cannot be read due to an I/O error -> Unknown, not Absent.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode(PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o644));
+            }
+        }
+
+        for (id, filename, payload) in [
+            (
+                "sess-unreadable-zstd",
+                ZSTD_LOG_FILENAME,
+                frame(&[header_line("sess-unreadable-zstd", t0, "/work/a")]),
+            ),
+            (
+                "sess-unreadable-plain",
+                PLAIN_LOG_FILENAME,
+                format!("{}\n", header_line("sess-unreadable-plain", t0, "/work/a")).into_bytes(),
+            ),
+        ] {
+            let session_dir = dsh_home.join("sessions/--work-a--").join(id);
+            fs::create_dir_all(&session_dir).unwrap();
+            let log_path = session_dir.join(filename);
+            fs::write(&log_path, payload).unwrap();
+            fs::set_permissions(&log_path, fs::Permissions::from_mode(0o000)).unwrap();
+            let _guard = RestoreMode(log_path.clone());
+            // Skip permission assertion only if running with root/CAP_DAC_OVERRIDE.
+            if fs::File::open(&log_path).is_err() {
+                assert_eq!(
+                    locate_session_log(id, &login_env),
+                    SessionLogLookup::Unknown,
+                    "{id}"
+                );
+                assert_eq!(
+                    DeepSeekAdapter.local_conversation_present(
+                        &AgentSessionId::from(id),
+                        cwd,
+                        &login_env
+                    ),
+                    None,
+                    "{id}"
+                );
+            }
+        }
+    }
 }

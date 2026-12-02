@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,8 @@ use jiff::Timestamp;
 use super::DEEPSEEK_SPEC;
 use super::log::{
     PLAIN_LOG_FILENAME, RecordKind, SessionLog, TurnEndReason, ZSTD_LOG_FILENAME,
-    read_session_header, read_session_log, resolve_log_path,
+    read_session_header, read_session_header_result, read_session_log, resolve_log_path,
+    valid_log_for_session,
 };
 use crate::agents::capabilities::LaunchCapability;
 use crate::agents::lifecycle::TurnPhase;
@@ -20,6 +22,7 @@ use crate::agents::local_session_cache::{
     IncrementalCatalog, StableValueCache, StampedPaths, ValueRefreshKind, entry_file_type,
     normalized_workspace_inputs, read_dir,
 };
+use crate::agents::session::LocalSessionLookup;
 use crate::agents::{
     AgentStatus, LocalSessionObservation, LocalSessionProjection, LocalSessionState,
     sanitize_user_prompt,
@@ -31,6 +34,7 @@ const MAX_DISCOVERED_SESSIONS: usize = 512;
 pub(super) struct FoldedSession {
     pub(super) first_event_at: Option<Timestamp>,
     pub(super) last_activity: Timestamp,
+    pub(super) adoption_at: Option<Timestamp>,
     pub(super) state: LocalSessionState,
 }
 
@@ -45,7 +49,7 @@ enum TurnState {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum PendingKey {
     Approval(String),
-    Question(String),
+    ToolCall(String),
 }
 
 #[derive(Clone)]
@@ -58,6 +62,12 @@ struct PendingWait {
 pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
     let mut first_event_at: Option<Timestamp> = None;
     let mut last_activity = log.header.created_at;
+    // Unseeded sessions bind at `createdAt`. A plain `session/end-seed` (`{}`)
+    // flushed at restore/resume advances adoption to its time. An
+    // `{ inherited: true }` marker clears every earlier piece of evidence
+    // copied from the source session so a detached fork or rewind waits for its
+    // own first `turn/start` or a later plain `session/end-seed`.
+    let mut adoption_at = Some(log.header.created_at);
     let mut turn = TurnState::Idle;
     let mut latest_prompt: Option<String> = None;
     let mut pending: BTreeMap<PendingKey, PendingWait> = BTreeMap::new();
@@ -66,8 +76,13 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
     for record in log.records_from(0) {
         let at = record.time;
         match &record.kind {
-            RecordKind::SessionEndSeed => {
+            RecordKind::SessionEndSeed { inherited } => {
                 pending.clear();
+                if *inherited {
+                    adoption_at = None;
+                } else {
+                    adoption_at = Some(adoption_at.map_or(at, |prev| prev.max(at)));
+                }
             }
             RecordKind::UserMessage { source_kind, text } => {
                 if !record.is_append_surface || source_kind.as_deref() != Some("user") {
@@ -82,6 +97,7 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
             RecordKind::TurnStart => {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
+                adoption_at.get_or_insert(at);
                 pending.clear();
                 error_detail = None;
                 turn = TurnState::Running(TurnPhase::Reasoning);
@@ -89,7 +105,7 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
             RecordKind::ToolCall {
                 call_id,
                 name,
-                question_detail,
+                wait_detail,
             } => {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
@@ -100,12 +116,15 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 {
                     turn = TurnState::Running(TurnPhase::Acting);
                 }
-                if name.as_deref() == Some("ask_user_question")
-                    && let Some(call_id) = call_id
+                if let Some(call_id) = call_id
+                    && let Some(tool_name) = name.as_deref()
+                    && matches!(tool_name, "ask_user_question" | "exit_plan_mode")
                 {
-                    let detail = question_detail.as_deref().and_then(clean_detail);
+                    let detail = wait_detail.as_deref().and_then(clean_detail).or_else(|| {
+                        (tool_name == "exit_plan_mode").then(|| "Plan review".to_owned())
+                    });
                     pending.insert(
-                        PendingKey::Question(call_id.clone()),
+                        PendingKey::ToolCall(call_id.clone()),
                         PendingWait {
                             since: at,
                             seq: record.seq,
@@ -125,7 +144,7 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
                 if let Some(call_id) = call_id {
-                    pending.remove(&PendingKey::Question(call_id.clone()));
+                    pending.remove(&PendingKey::ToolCall(call_id.clone()));
                 }
             }
             RecordKind::ApprovalAsked {
@@ -156,6 +175,14 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 last_activity = last_activity.max(at);
                 pending.remove(&PendingKey::Approval(id.clone()));
             }
+            RecordKind::AssistantMessage { .. } => {
+                first_event_at.get_or_insert(at);
+                last_activity = last_activity.max(at);
+            }
+            RecordKind::RequestHeader { .. }
+            | RecordKind::RequestContext { .. }
+            | RecordKind::ModelSelection { .. }
+            | RecordKind::CompactionSummary => {}
             RecordKind::TurnEnd { reason } => {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
@@ -212,13 +239,14 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
     FoldedSession {
         first_event_at,
         last_activity,
+        adoption_at,
         state: LocalSessionState {
             status,
             phase,
             latest_prompt,
             native_prompt_detail,
             waiting_since,
-            context_pct: None,
+            context_pct: super::context::folded_context_pct(log),
         },
     }
 }
@@ -278,8 +306,12 @@ impl SessionCandidate {
 
 #[derive(Clone)]
 enum ParsedCandidate {
-    Invalid,
-    Valid(Option<Box<LocalSessionObservation>>),
+    /// Header parsed and proved this session is a child or belongs to another workspace.
+    Rejected,
+    /// Directory has no complete readable v4 log yet; stays in the catalog so writing or
+    /// completing the file invalidates its stamp immediately without waiting for the backstop.
+    Pending,
+    Matched(Box<LocalSessionObservation>),
 }
 
 #[derive(Default)]
@@ -406,11 +438,11 @@ impl DeepSeekDiscoverySnapshot {
                 match parsed.kind() {
                     ValueRefreshKind::Invalidated => catalog.push(candidate),
                     _ => match parsed.current() {
-                        Some(ParsedCandidate::Valid(Some(_))) => {
+                        Some(ParsedCandidate::Matched(_)) => {
                             admitted += 1;
                             catalog.push(candidate);
                         }
-                        Some(ParsedCandidate::Valid(None)) if pending < MAX_DISCOVERED_SESSIONS => {
+                        Some(ParsedCandidate::Pending) if pending < MAX_DISCOVERED_SESSIONS => {
                             pending += 1;
                             catalog.push(candidate);
                         }
@@ -442,12 +474,11 @@ impl DeepSeekDiscoverySnapshot {
             if result.kind() != ValueRefreshKind::Cached {
                 self.work.candidate_parses += 1;
             }
-            let prior_observation = matches!(result.prior(), Some(ParsedCandidate::Valid(Some(_))));
-            let current_observation =
-                matches!(result.current(), Some(ParsedCandidate::Valid(Some(_))));
+            let prior_observation = matches!(result.prior(), Some(ParsedCandidate::Matched(_)));
+            let current_observation = matches!(result.current(), Some(ParsedCandidate::Matched(_)));
             invalidated |= result.kind() == ValueRefreshKind::Invalidated
                 || (prior_observation && !current_observation);
-            if let Some(ParsedCandidate::Valid(Some(observation))) = result.into_current() {
+            if let Some(ParsedCandidate::Matched(observation)) = result.into_current() {
                 observations.push(*observation);
             }
         }
@@ -457,27 +488,46 @@ impl DeepSeekDiscoverySnapshot {
 
 fn parse_candidate(candidate: &SessionCandidate) -> ParsedCandidate {
     let Some(log_path) = resolve_log_path(&candidate.session_dir) else {
-        return ParsedCandidate::Valid(None);
+        return ParsedCandidate::Pending;
     };
     let Some(header) = read_session_header(&log_path) else {
-        return ParsedCandidate::Invalid;
+        return ParsedCandidate::Pending;
     };
     if header.is_child()
         || matching_workspace(header.cwd.as_deref(), &candidate.workspaces).is_none()
     {
-        return ParsedCandidate::Invalid;
+        return ParsedCandidate::Rejected;
     }
     let Some(log) = read_session_log(&log_path) else {
-        return ParsedCandidate::Invalid;
+        return ParsedCandidate::Pending;
     };
     if log.header.is_child() {
-        return ParsedCandidate::Invalid;
+        return ParsedCandidate::Rejected;
     }
     let Some(workspace) = matching_workspace(log.header.cwd.as_deref(), &candidate.workspaces)
     else {
-        return ParsedCandidate::Invalid;
+        return ParsedCandidate::Rejected;
     };
-    ParsedCandidate::Valid(Some(Box::new(build_observation(log, workspace, log_path))))
+    ParsedCandidate::Matched(Box::new(build_observation(log, workspace, log_path)))
+}
+
+/// Whether `id` is a bare canonical UUID (`8-4-4-4-12` ASCII hex).
+///
+/// `dsh-tui` mints bare `randomUUID()` session ids (`dsh-adapter/plugin.js`,
+/// `channel/session-{fork,rewind,resume}.js`), while `dsh-headless` mints
+/// `session-${randomUUID()}` or `--session <id>` (`dsh-headless/lib/index.js`).
+/// Non-UUID ids never fresh-bind a TUI pane, from `createdAt`, `turn/start`,
+/// or `session/end-seed` alike.
+fn is_bare_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, byte)| {
+            if matches!(idx, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn build_observation(
@@ -486,6 +536,12 @@ fn build_observation(
     transcript_path: PathBuf,
 ) -> LocalSessionObservation {
     let folded = fold_log(&log);
+    let fresh_binding_at = folded.adoption_at.filter(|_| is_bare_uuid(&log.header.id));
+    // `fresh_pane_allows_bind` requires both `fresh_binding_at` and `last_activity`
+    // to be at or after the pane's launch clock; adoption itself is activity on the pane.
+    let last_activity = fresh_binding_at.map_or(folded.last_activity, |fresh| {
+        folded.last_activity.max(fresh)
+    });
     LocalSessionObservation {
         login: None,
         kind: AgentKind::new_unchecked("deepseek"),
@@ -493,9 +549,9 @@ fn build_observation(
         workspace,
         transcript_path,
         created_at: log.header.created_at,
-        fresh_binding_at: Some(log.header.created_at),
+        fresh_binding_at,
         first_event_at: folded.first_event_at,
-        last_activity: folded.last_activity,
+        last_activity,
         projection: LocalSessionProjection::Lifecycle(folded.state),
     }
 }
@@ -559,6 +615,15 @@ fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path) -> DirChec
     canonical_child_dir(&entry.path(), canonical_parent)
 }
 
+fn validated_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_dir() => canonical_child_dir(path, canonical_parent),
+        Ok(_) => DirCheck::Skip,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => DirCheck::Skip,
+        Err(_) => DirCheck::Error,
+    }
+}
+
 fn canonical_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
     let Ok(canonical) = fs::canonicalize(path) else {
         return DirCheck::Error;
@@ -567,6 +632,187 @@ fn canonical_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
         DirCheck::Valid(canonical)
     } else {
         DirCheck::Skip
+    }
+}
+
+// ── Resume presence & session transcript lookup ──────────────────────────────
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SessionLogLookup {
+    Found(PathBuf),
+    Absent,
+    Unknown,
+}
+
+/// Mirror `encodeSegment` from `@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js`:
+/// encode `.` and `..`, and any UTF-16 code unit outside ASCII `[A-Za-z0-9._-]`
+/// (including `~`), as `~XXXX` uppercase hex.
+pub(super) fn encode_segment(raw: &str) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    if raw == "." {
+        return Some("~002E".to_owned());
+    }
+    if raw == ".." {
+        return Some("~002E~002E".to_owned());
+    }
+    let mut out = String::with_capacity(raw.len());
+    for unit in raw.encode_utf16() {
+        let safe = matches!(
+            unit,
+            0x0041..=0x005A // A-Z
+                | 0x0061..=0x007A // a-z
+                | 0x0030..=0x0039 // 0-9
+                | 0x002E // .
+                | 0x005F // _
+                | 0x002D // -
+        );
+        if safe {
+            out.push(char::from(unit as u8));
+        } else {
+            let _ = write!(out, "~{unit:04X}");
+        }
+    }
+    Some(out)
+}
+
+/// Resolve one session id across every project bucket under `$DSH_HOME/sessions`,
+/// matching `findLog` in `@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js`
+/// (which ignores cwd and throws if two project directories hold the same id).
+/// Returns `Unknown` when `DSH_HOME` is unavailable, multiple project buckets hold
+/// the id, or an I/O error prevents proving a unique match or absence.
+pub(super) fn locate_session_log(
+    session_id: &str,
+    login_env: &BTreeMap<String, String>,
+) -> SessionLogLookup {
+    if session_id.trim().is_empty() {
+        return SessionLogLookup::Absent;
+    }
+    let Some(encoded_id) = encode_segment(session_id) else {
+        return SessionLogLookup::Absent;
+    };
+    let Some(home) = super::DeepSeekAdapter.config_home(login_env) else {
+        return SessionLogLookup::Unknown;
+    };
+    if !home.is_dir() {
+        return SessionLogLookup::Unknown;
+    }
+    let (sessions_root, canonical_root) = match open_sessions_root(&home) {
+        SessionsRoot::Ready { path, canonical } => (path, canonical),
+        SessionsRoot::Absent => return SessionLogLookup::Absent,
+        SessionsRoot::Unreadable => return SessionLogLookup::Unknown,
+    };
+    let Ok(buckets) = fs::read_dir(&sessions_root) else {
+        return SessionLogLookup::Unknown;
+    };
+
+    let mut found: Option<PathBuf> = None;
+    let mut saw_unreadable = false;
+    for bucket_entry in buckets {
+        let Ok(bucket_entry) = bucket_entry else {
+            saw_unreadable = true;
+            continue;
+        };
+        let canonical_bucket = match validated_entry_dir(&bucket_entry, &canonical_root) {
+            DirCheck::Valid(canonical) => canonical,
+            DirCheck::Skip => continue,
+            DirCheck::Error => {
+                saw_unreadable = true;
+                continue;
+            }
+        };
+        let session_dir = bucket_entry.path().join(&encoded_id);
+        match validated_child_dir(&session_dir, &canonical_bucket) {
+            DirCheck::Valid(_) => {}
+            DirCheck::Skip => continue,
+            DirCheck::Error => {
+                saw_unreadable = true;
+                continue;
+            }
+        }
+        let mut bucket_match: Option<PathBuf> = None;
+        for name in [ZSTD_LOG_FILENAME, PLAIN_LOG_FILENAME] {
+            let candidate = session_dir.join(name);
+            match fs::symlink_metadata(&candidate) {
+                Ok(meta) if meta.file_type().is_file() => {
+                    match read_session_header_result(&candidate) {
+                        Ok(Some(header)) if header.id == session_id => {
+                            bucket_match = Some(candidate);
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        Err(_) => saw_unreadable = true,
+                    }
+                }
+                Ok(_) => continue,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => saw_unreadable = true,
+            }
+        }
+        if let Some(candidate) = bucket_match {
+            if found.is_some() {
+                return SessionLogLookup::Unknown;
+            }
+            found = Some(candidate);
+        }
+    }
+
+    if saw_unreadable {
+        SessionLogLookup::Unknown
+    } else if let Some(path) = found {
+        SessionLogLookup::Found(path)
+    } else {
+        SessionLogLookup::Absent
+    }
+}
+
+/// Locate one exact root session id in the passed login's `DSH_HOME` so
+/// `rimz agents deepseek --resume=<id>` can adopt store-only sessions.
+pub(super) fn locate_session(
+    session_id: &AgentSessionId,
+    login_env: &BTreeMap<String, String>,
+) -> LocalSessionLookup {
+    let SessionLogLookup::Found(log_path) = locate_session_log(session_id.as_str(), login_env)
+    else {
+        return LocalSessionLookup::NotFound;
+    };
+    let Some(log) = read_session_log(&log_path) else {
+        return LocalSessionLookup::NotFound;
+    };
+    if log.header.id != session_id.as_str() || log.header.is_child() {
+        return LocalSessionLookup::NotFound;
+    }
+    let Some(cwd) = log.header.cwd.as_deref().filter(|cwd| cwd.is_absolute()) else {
+        return LocalSessionLookup::NotFound;
+    };
+    let workspace = crate::utils::path::normalize_path_lexical(cwd);
+    LocalSessionLookup::Found(Box::new(build_observation(log, workspace, log_path)))
+}
+
+pub(super) fn local_conversation_present(
+    session_id: &AgentSessionId,
+    login_env: &BTreeMap<String, String>,
+) -> Option<bool> {
+    match locate_session_log(session_id.as_str(), login_env) {
+        SessionLogLookup::Found(_) => Some(true),
+        SessionLogLookup::Absent => Some(false),
+        SessionLogLookup::Unknown => None,
+    }
+}
+
+pub(super) fn session_transcript(
+    session_id: &str,
+    prior_path: Option<&Path>,
+    login_env: &BTreeMap<String, String>,
+) -> Option<PathBuf> {
+    if let Some(path) = prior_path.filter(|path| valid_log_for_session(path, session_id)) {
+        return Some(path.to_path_buf());
+    }
+    match locate_session_log(session_id, login_env) {
+        SessionLogLookup::Found(path) => Some(path),
+        SessionLogLookup::Absent | SessionLogLookup::Unknown => None,
     }
 }
 
@@ -605,7 +851,7 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
 
     let mut bytes = Vec::new();
     let frame1 = concat!(
-        r#"{"type":"session","version":4,"id":"sess-fixture","createdAt":1760000000000,"cwd":"/workspace/project","isSeeded":false,"delegationDepth":0}"#,
+        r#"{"type":"session","version":4,"id":"11111111-1111-4111-8111-111111111111","createdAt":1760000000000,"cwd":"/workspace/project","isSeeded":false,"delegationDepth":0}"#,
         "\n"
     );
     let frame2 = concat!(
@@ -626,20 +872,12 @@ pub(super) fn fixture_observation() -> LocalSessionObservation {
     ));
 
     let log = super::log::read_zstd_bytes(&bytes).expect("synthetic zstd fixture must decode");
-    let folded = fold_log(&log);
-    let workspace = log.header.cwd.expect("fixture header carries cwd");
-    LocalSessionObservation {
-        login: None,
-        kind: AgentKind::new_unchecked("deepseek"),
-        session_id: AgentSessionId::from(log.header.id),
+    let workspace = log.header.cwd.clone().expect("fixture header carries cwd");
+    build_observation(
+        log,
         workspace,
-        transcript_path: PathBuf::from(
-            "/home/user/.dsh/sessions/--workspace-project--/sess-fixture/session.v4.jsonl.zstd",
+        PathBuf::from(
+            "/home/user/.dsh/sessions/--workspace-project--/11111111-1111-4111-8111-111111111111/session.v4.jsonl.zstd",
         ),
-        created_at: log.header.created_at,
-        fresh_binding_at: Some(log.header.created_at),
-        first_event_at: folded.first_event_at,
-        last_activity: folded.last_activity,
-        projection: LocalSessionProjection::Lifecycle(folded.state),
-    }
+    )
 }
