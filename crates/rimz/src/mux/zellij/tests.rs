@@ -5869,6 +5869,158 @@ exit 0
 
 #[cfg(unix)]
 #[test]
+fn stale_non_empty_cached_clients_drop_only_on_zellij_046() {
+    use super::pane_topology::{TopologyClientView, ZellijPaneId};
+
+    let make_shim = |version: &str| {
+        zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/zellij.log"
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+exit 1
+"#
+        ))
+    };
+    let non_empty_clients = TopologyClients {
+        human_clients: None,
+        viewed_panes: None,
+        views: vec![TopologyClientView {
+            client_id: 2,
+            pane_id: ZellijPaneId::Terminal(7),
+        }],
+    };
+    let empty_clients = TopologyClients {
+        human_clients: Some(0),
+        viewed_panes: Some(Vec::new()),
+        views: Vec::new(),
+    };
+    let now_ms = unix_now_ms();
+    let stale_clients_ms =
+        now_ms.saturating_sub(super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64 + 1_000);
+
+    // 1. 0.46.1 with non-empty clients older than CLIENT_SCOPED_CACHED_CLIENTS_FRESH:
+    //    keep the cached pane roster, drop client_view and session_focus so the
+    //    producer samples live list-clients and detects full detach.
+    let room = TestRoom::new();
+    room.write_cache(
+        stale_clients_ms,
+        Some(7),
+        Some(non_empty_clients.clone()),
+        vec![terminal_pane(7, 0, 100, 0, "zsh")],
+    );
+    let (_temp, shim) = make_shim("0.46.1");
+    let listing = room
+        .backend(&shim)
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            consistency: PaneReadConsistency::Cached,
+            ..Default::default()
+        })
+        .expect("stale-clients 0.46 cache still serves panes");
+    assert_eq!(listing.panes.len(), 1);
+    assert!(
+        listing.client_view.is_none(),
+        "0.46+ must drop stale non-empty cached clients so full detach resolves: {:?}",
+        listing.client_view
+    );
+    assert!(listing.session_focus.is_none());
+
+    // 2. 0.46.1 with fresh non-empty clients keeps client_view with zero subprocesses.
+    let room = TestRoom::new();
+    room.write_cache(
+        now_ms,
+        None,
+        Some(non_empty_clients.clone()),
+        vec![terminal_pane(7, 0, 100, 0, "zsh")],
+    );
+    let (fresh_temp, fresh_shim) = make_shim("0.46.1");
+    let fresh_listing = room
+        .backend(&fresh_shim)
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            consistency: PaneReadConsistency::Cached,
+            ..Default::default()
+        })
+        .expect("fresh 0.46 cache serves panes and clients");
+    assert_eq!(
+        fresh_listing
+            .client_view
+            .expect("fresh cache keeps pushed clients")
+            .presence
+            .human_clients,
+        1
+    );
+    assert!(
+        shim_log(&fresh_temp).is_empty(),
+        "fresh non-empty cache must not even probe zellij --version:\n{}",
+        shim_log(&fresh_temp)
+    );
+
+    // 3. 0.46.1 with older empty clients keeps zero-client view with zero subprocesses.
+    let room = TestRoom::new();
+    room.write_cache(
+        stale_clients_ms,
+        None,
+        Some(empty_clients),
+        vec![terminal_pane(7, 0, 100, 0, "zsh")],
+    );
+    let (empty_temp, empty_shim) = make_shim("0.46.1");
+    let empty_listing = room
+        .backend(&empty_shim)
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            consistency: PaneReadConsistency::Cached,
+            ..Default::default()
+        })
+        .expect("empty cached clients stay fresh");
+    assert_eq!(
+        empty_listing
+            .client_view
+            .expect("empty clients remain cached")
+            .presence
+            .human_clients,
+        0
+    );
+    assert!(shim_log(&empty_temp).is_empty());
+
+    // 4. 0.45.1 keeps older non-empty clients intact (plugin survives detach there).
+    let room = TestRoom::new();
+    room.write_cache(
+        stale_clients_ms,
+        None,
+        Some(non_empty_clients),
+        vec![terminal_pane(7, 0, 100, 0, "zsh")],
+    );
+    let (_legacy_temp, legacy_shim) = make_shim("0.45.1");
+    let legacy_listing = room
+        .backend(&legacy_shim)
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            consistency: PaneReadConsistency::Cached,
+            ..Default::default()
+        })
+        .expect("0.45.1 cache keeps non-empty clients");
+    assert_eq!(
+        legacy_listing
+            .client_view
+            .expect("pre-0.46 must keep pushed clients within PRESENCE_STAMP_FRESH")
+            .presence
+            .human_clients,
+        1
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn birth_on_zellij_046_leads_daemon_tab_via_detached_move_tab() {
     for (version, expect_focused_first) in [("0.45.1", false), ("0.46.1", true)] {
         let room = TestRoom::new();
