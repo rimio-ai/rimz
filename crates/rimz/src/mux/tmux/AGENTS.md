@@ -11,6 +11,7 @@ Local contract for `crates/rimz/src/mux/tmux/` and the `tmux.rs` beside it. Exte
 - `resize-pane -x`/`-y` takes space from the nearest ancestor container of that direction, which can hold panes RimZ did not create. Resize only a pane whose container RimZ built, and test the resize with a foreign pane beside or above it.
 - A change to stack placement tests a split from each state the stack hooks leave and no RimZ command writes (a stack with no open member, a lone flagged survivor while a marked pane is collapsed: [collapsed stacks](../../../../../docs/internals/multiplexers.md#collapsed-stacks)), and with a member exiting during the split.
 - tmux 3.7 and later reject a client invocation of more than 1000 argv words, and every version rejects one packed command over 16 KiB (`command too long`). A command list that grows with windows or panes goes through a `source-file -` script on stdin.
+- `send-keys` to a pane in a mode (copy or view mode) runs that mode's key-table binding of the key and never reaches the program. A command that sends a key to a pane guards on `#{pane_in_mode}` or documents what a pane in a mode does with it, and a change that binds keys in `copy-mode` or `copy-mode-vi` reads every `send-keys` body against the new bindings and tests it from copy mode.
 
 ## Tests
 
