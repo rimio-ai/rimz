@@ -3537,6 +3537,191 @@ mod spend_rows {
     }
 
     #[test]
+    fn rows_folded_before_the_table_knows_the_model_reprice_on_growth() {
+        use crate::agents::RefreshTrigger;
+        let mut live = LiveCost::new();
+        crate::agents::pricing::testkit::seed_cache_at(
+            &live.pricing,
+            r#"{"other-model":{"input_cost_per_token":1e-6,"output_cost_per_token":1e-6}}"#,
+        );
+        let first = token_row(1, "gemini-4-neon-high", 100, 0, 10);
+        live.write(std::slice::from_ref(&first));
+        let before = live.refresh(RefreshTrigger::Tick).expect("counted");
+        assert_eq!(cost_of(&before), None);
+
+        crate::agents::pricing::testkit::seed_cache_at(&live.pricing, NEON);
+        let second = token_row(3, "gemini-4-neon-high", 100, 0, 10);
+        live.write(&[first, second]);
+        let after = live.refresh(RefreshTrigger::Tick).expect("grown");
+        let got = cost_of(&after);
+        let want = 2.0 * neon_cost(100, 0, 10);
+        assert!(
+            (got.unwrap_or(0.0) - want).abs() < 1e-12,
+            "got {got:?}, want {want}"
+        );
+
+        crate::agents::pricing::testkit::reset_cached_book();
+        let loads = crate::agents::pricing::testkit::book_loads();
+        assert_eq!(
+            live.refresh(RefreshTrigger::Tick),
+            None,
+            "healed fold returns to the stat-gated path"
+        );
+        assert_eq!(
+            crate::agents::pricing::testkit::book_loads(),
+            loads,
+            "healed fold loads no price book on an unchanged transcript"
+        );
+    }
+
+    #[test]
+    fn unchanged_unpriced_transcript_heals_when_the_table_learns_the_model() {
+        use crate::agents::RefreshTrigger;
+        let mut live = LiveCost::new();
+        crate::agents::pricing::testkit::seed_cache_at(
+            &live.pricing,
+            r#"{"other-model":{"input_cost_per_token":1e-6,"output_cost_per_token":1e-6}}"#,
+        );
+        live.write(&[token_row(1, "gemini-4-neon-high", 100, 0, 10)]);
+        let before = live.refresh(RefreshTrigger::Tick).expect("counted");
+        assert_eq!(cost_of(&before), None);
+
+        // Table learns the model with no new transcript bytes.
+        crate::agents::pricing::testkit::seed_cache_at(&live.pricing, NEON);
+        let healed = live
+            .refresh(RefreshTrigger::Tick)
+            .expect("unchanged unpriced transcript heals on book change");
+        let want = neon_cost(100, 0, 10);
+        assert!(
+            (cost_of(&healed).unwrap_or(0.0) - want).abs() < 1e-12,
+            "got {:?}, want {want}",
+            cost_of(&healed)
+        );
+        crate::agents::pricing::testkit::reset_cached_book();
+        let loads = crate::agents::pricing::testkit::book_loads();
+        assert_eq!(live.refresh(RefreshTrigger::Tick), None);
+        assert_eq!(crate::agents::pricing::testkit::book_loads(), loads);
+
+        // Absent table (embedded-snapshot fallback, fingerprint None) -> first seeded table.
+        let mut fallback = LiveCost::new();
+        std::fs::remove_file(&fallback.pricing).unwrap();
+        crate::agents::pricing::testkit::reset_cached_book();
+        fallback.write(&[token_row(1, "gemini-9-future-high", 100, 0, 10)]);
+        let initial = fallback.refresh(RefreshTrigger::Tick).expect("counted");
+        assert_eq!(cost_of(&initial), None);
+        assert_eq!(
+            fallback.refresh(RefreshTrigger::Tick),
+            None,
+            "unchanged fallback snapshot writes nothing"
+        );
+        crate::agents::pricing::testkit::seed_cache_at(
+            &fallback.pricing,
+            r#"{"gemini-9-future":{"input_cost_per_token":3e-6,"output_cost_per_token":1.5e-5}}"#,
+        );
+        let healed = fallback
+            .refresh(RefreshTrigger::Tick)
+            .expect("first seeded table heals a snapshot-fallback unpriced fold");
+        assert!(
+            (cost_of(&healed).unwrap_or(0.0) - want).abs() < 1e-12,
+            "got {:?}, want {want}",
+            cost_of(&healed)
+        );
+    }
+
+    #[test]
+    fn unchanged_unpriced_transcript_writes_nothing_under_unchanged_book() {
+        use crate::agents::RefreshTrigger;
+        let mut live = LiveCost::new();
+        let other = r#"{"other-model":{"input_cost_per_token":1e-6,"output_cost_per_token":1e-6}}"#;
+        crate::agents::pricing::testkit::seed_cache_at(&live.pricing, other);
+        live.write(&[token_row(1, "gemini-9-future-high", 100, 0, 10)]);
+
+        let t1 = Timestamp::from_second(1_700_000_000).unwrap();
+        let t2 = Timestamp::from_second(1_700_000_060).unwrap();
+        let mut record = crate::agents::context::record::AgentContextRecord::new(
+            "antigravity",
+            SESSION_ID,
+            crate::agents::AgentContext::new("antigravity", t1),
+        );
+        let tick_at = |live: &mut LiveCost,
+                       record: &mut crate::agents::context::record::AgentContextRecord,
+                       at: Timestamp| {
+            let refresh = live.refresh(RefreshTrigger::Tick);
+            if let Some(refresh) = &refresh {
+                record.apply_local_refresh(AntigravityAdapter.spec(), refresh.clone(), at);
+            }
+            refresh
+        };
+        let first = tick_at(&mut live, &mut record, t1).expect("counted");
+        assert_eq!(cost_of(&first), None);
+
+        for step in 1..=2 {
+            let at = Timestamp::from_second(t1.as_second() + step * 10).unwrap();
+            let refresh = tick_at(&mut live, &mut record, at);
+            assert_eq!(
+                record.context.observed_at, t1,
+                "tick {step} under unchanged book must not advance observed_at"
+            );
+            assert_eq!(refresh, None);
+        }
+
+        // A rebuilt table that still misses the model replays once to store the new
+        // fingerprint, then returns None on subsequent unchanged refreshes.
+        crate::agents::pricing::testkit::seed_cache_at(&live.pricing, other);
+        let replayed =
+            tick_at(&mut live, &mut record, t2).expect("new book fingerprint replays once");
+        assert_eq!(cost_of(&replayed), None);
+        assert_eq!(record.context.observed_at, t2);
+
+        for step in 1..=2 {
+            let at = Timestamp::from_second(t2.as_second() + step * 10).unwrap();
+            let refresh = tick_at(&mut live, &mut record, at);
+            assert_eq!(
+                record.context.observed_at, t2,
+                "tick {step} under rebuilt book without model must not advance observed_at"
+            );
+            assert_eq!(refresh, None);
+        }
+    }
+
+    #[test]
+    fn unreadable_transcript_during_reprice_returns_none_and_keeps_marked_fold() {
+        use crate::agents::RefreshTrigger;
+        let mut live = LiveCost::new();
+        let other = r#"{"other-model":{"input_cost_per_token":1e-6,"output_cost_per_token":1e-6}}"#;
+        crate::agents::pricing::testkit::seed_cache_at(&live.pricing, other);
+        let row = token_row(1, "gemini-4-neon-high", 100, 0, 10);
+        let path = live.write(std::slice::from_ref(&row));
+        let first = live.refresh(RefreshTrigger::Tick).expect("counted");
+        assert_eq!(cost_of(&first), None);
+
+        // Reseed with the model while replacing the transcript with a directory:
+        // metadata() succeeds while reads fail deterministically with EISDIR even
+        // as uid 0. The refresh must return None so the stored unpriced fold stays
+        // intact for the next readable tick.
+        crate::agents::pricing::testkit::seed_cache_at(&live.pricing, NEON);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(
+            live.refresh(RefreshTrigger::Tick),
+            None,
+            "unreadable transcript during reprice returns None"
+        );
+
+        std::fs::remove_dir(&path).unwrap();
+        live.write(std::slice::from_ref(&row));
+        let healed = live
+            .refresh(RefreshTrigger::Tick)
+            .expect("preserved marked fold still heals once transcript is readable");
+        let want = neon_cost(100, 0, 10);
+        assert!(
+            (cost_of(&healed).unwrap_or(0.0) - want).abs() < 1e-12,
+            "got {:?}, want {want}",
+            cost_of(&healed)
+        );
+    }
+
+    #[test]
     fn spend_sources_are_the_full_transcripts_under_the_login_home() {
         let dir = tempfile::tempdir().unwrap();
         let provider_home = dir.path().join(".gemini/antigravity-cli");

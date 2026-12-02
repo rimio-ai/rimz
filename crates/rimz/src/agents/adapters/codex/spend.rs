@@ -202,19 +202,23 @@ pub(super) fn live_fold_needs_token_counter_backfill(fold: &LocalSpendFold) -> b
 }
 
 /// Resume the live card's exact per-request cost fold from its persisted cursor.
-/// Returns `(fold, read_error)` so callers withhold the stat cursor on I/O errors.
+/// Replays from byte zero when the fold is truncated, needs token-counter backfill,
+/// or holds unpriced rows under an older `book_fingerprint`. Returns `(fold, read_error)`
+/// so callers withhold the stat cursor on I/O errors.
 pub(crate) fn resume_live_fold(
     path: &Path,
     prior: Option<&LocalSpendFold>,
     file_len: u64,
     prices: &PriceBook,
+    book_fingerprint: Option<&str>,
 ) -> (LocalSpendFold, bool) {
     let mut fold = LocalSpendFold::resume(prior, file_len);
-    if live_fold_needs_token_counter_backfill(&fold) {
+    if live_fold_needs_token_counter_backfill(&fold) || fold.needs_reprice(book_fingerprint) {
         fold = LocalSpendFold::default();
     }
     let parsed = parse_codex_spend(path, Some(&fold.cursor), prices);
     fold.absorb(&parsed.entries);
+    fold.record_pricing(!parsed.unknown_models.is_empty(), book_fingerprint);
     fold.cursor = parsed.cursor;
     (fold, parsed.read_error.is_some())
 }
