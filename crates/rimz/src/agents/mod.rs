@@ -82,7 +82,10 @@ pub use account::{
     AccountUsageIdentity, ManagedLaunchState, ProviderAccountBinding, ProviderCapacity,
     RateLimitCacheEntry, RateLimitsCache, WindowSpan,
 };
-pub use agent_file::{AgentFile, AgentFileInput, AgentFileRefusal, publish_agent_file};
+use agent_file::SiblingMigrator;
+pub use agent_file::{
+    AgentFile, AgentFileInput, AgentFileMaintenance, AgentFileRefusal, publish_agent_file,
+};
 pub use background_script::{
     BACKGROUND_SCRIPT_SHOWN_AFTER, BackgroundScript, BackgroundScriptReport,
 };
@@ -136,7 +139,9 @@ pub use login::{
     ProviderLogin, RoomAccounts, RoomLoginErr, RoomLoginSet, ambient_env, provider_home_logins,
     resolve_room_accounts, room_account, room_accounts, session_login, session_login_env,
 };
-pub use managed_source::{ManagedIntegration, ShippedMcpServer, ShippedMcpState};
+pub use managed_source::{
+    CustomizationBudget, ManagedIntegration, ShippedMcpServer, ShippedMcpState,
+};
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,
     LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, ReportTo, SessionOrigin,

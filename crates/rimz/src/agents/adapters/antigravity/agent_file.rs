@@ -3,13 +3,15 @@
 //! agent selected by `--agent <name>` once at conversation start, and a resume keeps what it
 //! read. Its `tools` key is an allowlist, and a name agy does not register stops agy before its
 //! first turn, so one mapping decides both the layout notices and the file. Its `mcpServers`
-//! items limit the account's servers only beside `inheritMcp: false`. Observed on agy 1.5.13.
+//! items limit the account's servers only beside `inheritMcp: false`. `hidden: true` keeps the
+//! file out of `<subagents>` and agy's customization token budget while `--agent <name>` still
+//! loads it (observed on agy 1.5.21; tool and MCP rules observed on agy 1.5.13-1.5.14).
 
 use sha2::{Digest, Sha256};
 
 use crate::agents::capabilities::McpLaunch;
 use crate::agents::tools::{ToolNotice, ToolSet};
-use crate::agents::{AgentFile, AgentFileInput, AgentFileRefusal};
+use crate::agents::{AgentFile, AgentFileInput, AgentFileRefusal, SiblingMigrator};
 
 /// The agent selection flag.
 pub(super) const AGENT_FLAG: &str = "--agent";
@@ -186,7 +188,7 @@ pub(super) fn plan(input: &AgentFileInput<'_>) -> Result<AgentFile, AgentFileRef
     };
     let mcp = mcp_lines(&input.mcp);
     let rest = format!(
-        "description: \"{description}\"\nmainAgent: true\ntools: [{tools}]\n{mcp}---\n{body}"
+        "description: \"{description}\"\nmainAgent: true\nhidden: true\ntools: [{tools}]\n{mcp}---\n{body}"
     );
     let hash = hex::encode(Sha256::digest(rest.as_bytes()));
     let name = format!("rimz-{label}-{}", &hash[..12]);
@@ -198,7 +200,52 @@ pub(super) fn plan(input: &AgentFileInput<'_>) -> Result<AgentFile, AgentFileRef
         path: plugin.join("agents").join(format!("{name}.md")),
         bytes: format!("---\nname: {name}\n{rest}").into_bytes(),
         name,
+        migrate_sibling: Some(MIGRATE_LEGACY),
     })
+}
+
+pub(super) const MIGRATE_LEGACY: SiblingMigrator = SiblingMigrator {
+    skip_prefix: prefix_has_hidden,
+    rewrite: hide_legacy,
+};
+
+/// Fast byte-slice check on the start of a sibling file so files that already set `hidden:` in
+/// frontmatter skip a full-file read, even when the 512-byte cut splits a UTF-8 codepoint.
+fn prefix_has_hidden(prefix: &[u8]) -> bool {
+    let head = prefix
+        .windows(b"\n---\n".len())
+        .position(|window| window == b"\n---\n")
+        .map_or(prefix, |end| &prefix[..end]);
+    head.windows(b"\nhidden:".len())
+        .any(|window| window == b"\nhidden:")
+}
+
+/// Backfill `hidden: true` into an unhidden RimZ agent file so agy skips it in `<subagents>`
+/// and its customization budget without changing its filename or body.
+fn hide_legacy(bytes: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if !text.starts_with("---\nname: rimz-") {
+        return None;
+    }
+    let (frontmatter, _) = text.split_once("\n---\n")?;
+    let mut insert_at = None;
+    let mut offset = 0;
+    for line in frontmatter.split('\n') {
+        let next = offset + line.len();
+        if line.starts_with("hidden:") {
+            return None;
+        }
+        if line == "mainAgent: true" && insert_at.is_none() {
+            insert_at = Some(next);
+        }
+        offset = next + 1;
+    }
+    let insert_at = insert_at?;
+    let mut out = String::with_capacity(text.len() + "\nhidden: true".len());
+    out.push_str(&text[..insert_at]);
+    out.push_str("\nhidden: true");
+    out.push_str(&text[insert_at..]);
+    Some(out.into_bytes())
 }
 
 #[cfg(test)]
@@ -341,7 +388,7 @@ mod tests {
             );
             rest
         };
-        let head = "description: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\ntools: []\n";
+        let head = "description: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\nhidden: true\ntools: []\n";
         let cases: [(bool, Option<&[&str]>, String); 8] = [
             (false, None, String::new()),
             (false, Some(&["*", "github"]), String::new()),
@@ -389,5 +436,123 @@ mod tests {
         );
         let plain = ToolSet::parse(&bases(&["Read", "Skill"])).unwrap();
         assert!(render_definition_tools(&plain, &[]).is_empty());
+    }
+
+    #[test]
+    fn hide_legacy_rewrites_only_unhidden_rimz_agent_files() {
+        let plain_legacy = "---\nname: rimz-antigravity-000000000000\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\ntools: [read_file]\n---\nBody.\n";
+        let plain_expected = "---\nname: rimz-antigravity-000000000000\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\nhidden: true\ntools: [read_file]\n---\nBody.\n";
+        let mcp_legacy = "---\nname: rimz-coder-111111111111\ndescription: \"Written by RimZ for a launch of profile coder\"\nmainAgent: true\ntools: []\ninheritMcp: false\nmcpServers: [{\"name\": \"github\"}]\n---\nBody without trailing newline";
+        let mcp_expected = "---\nname: rimz-coder-111111111111\ndescription: \"Written by RimZ for a launch of profile coder\"\nmainAgent: true\nhidden: true\ntools: []\ninheritMcp: false\nmcpServers: [{\"name\": \"github\"}]\n---\nBody without trailing newline";
+        let body_hidden_legacy = "---\nname: rimz-doc-222222222222\nmainAgent: true\n---\nhidden: true\nmainAgent: true\n";
+        let body_hidden_expected = "---\nname: rimz-doc-222222222222\nmainAgent: true\nhidden: true\n---\nhidden: true\nmainAgent: true\n";
+        let already_hidden = "---\nname: rimz-antigravity-000000000000\nmainAgent: true\nhidden: true\ntools: []\n---\nBody.\n";
+        let hidden_false = "---\nname: rimz-antigravity-000000000000\nhidden: false\nmainAgent: true\n---\nBody.\n";
+        let foreign_name = "---\nname: mine\nmainAgent: true\ntools: []\n---\nBody.\n";
+        let no_frontmatter = "# Not frontmatter\nmainAgent: true\n";
+        let no_main_agent = "---\nname: rimz-antigravity-000000000000\ntools: []\n---\nBody.\n";
+        let unclosed_frontmatter = "---\nname: rimz-antigravity-000000000000\nmainAgent: true\n";
+        let bad_utf8: &[u8] =
+            b"---\nname: rimz-antigravity-000000000000\nmainAgent: true\n---\n\xff";
+
+        let cases: [(&str, &[u8], Option<&str>); 10] = [
+            (
+                "plain_legacy",
+                plain_legacy.as_bytes(),
+                Some(plain_expected),
+            ),
+            ("mcp_legacy", mcp_legacy.as_bytes(), Some(mcp_expected)),
+            (
+                "body_hidden_legacy",
+                body_hidden_legacy.as_bytes(),
+                Some(body_hidden_expected),
+            ),
+            ("already_hidden", already_hidden.as_bytes(), None),
+            ("hidden_false", hidden_false.as_bytes(), None),
+            ("foreign_name", foreign_name.as_bytes(), None),
+            ("no_frontmatter", no_frontmatter.as_bytes(), None),
+            ("no_main_agent", no_main_agent.as_bytes(), None),
+            (
+                "unclosed_frontmatter",
+                unclosed_frontmatter.as_bytes(),
+                None,
+            ),
+            ("bad_utf8", bad_utf8, None),
+        ];
+
+        let actual: Vec<(&str, Option<String>)> = cases
+            .iter()
+            .map(|(label, input, _)| {
+                (
+                    *label,
+                    hide_legacy(input).map(|out| String::from_utf8(out).unwrap()),
+                )
+            })
+            .collect();
+        let expected: Vec<(&str, Option<String>)> = cases
+            .iter()
+            .map(|(label, _, want)| (*label, want.map(str::to_owned)))
+            .collect();
+        assert_eq!(actual, expected);
+
+        let multibyte_body = format!(
+            "---\nname: rimz-antigravity-000000000000\nmainAgent: true\nhidden: true\n---\n{}",
+            "é".repeat(300)
+        );
+        let split_hidden_prefix = &multibyte_body.as_bytes()[..512];
+        assert!(std::str::from_utf8(split_hidden_prefix).is_err());
+        assert!(prefix_has_hidden(split_hidden_prefix));
+        assert!(!prefix_has_hidden(plain_legacy.as_bytes()));
+        assert!(!prefix_has_hidden(body_hidden_legacy.as_bytes()));
+        assert!(prefix_has_hidden(hidden_false.as_bytes()));
+    }
+
+    #[test]
+    fn plan_migrates_unhidden_legacy_siblings_on_publish() {
+        let home = tempfile::tempdir().unwrap();
+        let plugin = home.path().join(".gemini/config/plugins/rimz");
+        let agents_dir = plugin.join("agents");
+        std::fs::create_dir_all(&agents_dir).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"rimz","author":"RimZ"}"#,
+        )
+        .unwrap();
+        let legacy_path = agents_dir.join("rimz-antigravity-000000000000.md");
+        std::fs::write(
+            &legacy_path,
+            "---\nname: rimz-antigravity-000000000000\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\ntools: [read_file]\n---\nOld body.\n",
+        )
+        .unwrap();
+        let env = std::collections::BTreeMap::from([(
+            "HOME".to_owned(),
+            home.path().display().to_string(),
+        )]);
+        let planned = plan(&AgentFileInput {
+            profile: None,
+            prompt: "New body.",
+            reminder: "",
+            tools: Some(&[]),
+            native_subagents: true,
+            native_ask: true,
+            env: &env,
+            mcp: crate::agents::capabilities::McpLaunch {
+                server: None,
+                mcps: None,
+                granted: false,
+                login_env: &env,
+                rendered_tools: None,
+                code_mode: None,
+                served: &[],
+                always: &[],
+            },
+        })
+        .unwrap();
+        crate::agents::publish_agent_file(&planned).unwrap();
+        let migrated = std::fs::read_to_string(&legacy_path).unwrap();
+        assert_eq!(
+            migrated,
+            "---\nname: rimz-antigravity-000000000000\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\nhidden: true\ntools: [read_file]\n---\nOld body.\n"
+        );
     }
 }

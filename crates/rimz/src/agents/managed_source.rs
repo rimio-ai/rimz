@@ -39,6 +39,16 @@ pub enum ShippedMcpState {
     },
 }
 
+/// Estimated non-rule customization load against a provider's per-turn token cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustomizationBudget {
+    pub estimated_tokens: usize,
+    pub warn_tokens: usize,
+    pub limit_tokens: usize,
+    /// Unhidden `rimz-*.md` files remaining in RimZ's plugin `agents/` directory.
+    pub unhidden_rimz_agents: usize,
+}
+
 /// Provider-owned file transaction behind the adapter's managed integration seam.
 pub trait ManagedIntegration: Sync {
     fn install(
@@ -109,6 +119,16 @@ pub trait ManagedIntegration: Sync {
         &self,
         _login_env: &BTreeMap<String, String>,
     ) -> Option<ShippedMcpServer> {
+        None
+    }
+
+    /// Estimated non-rule customization load against the provider's per-turn cap, when the
+    /// provider enforces one that evicts MCP tools on overflow.
+    fn customization_budget(
+        &self,
+        _login_env: &BTreeMap<String, String>,
+        _workspace_root: Option<&Path>,
+    ) -> Option<CustomizationBudget> {
         None
     }
 

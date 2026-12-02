@@ -793,7 +793,7 @@ fn antigravity_serves_through_the_launch_env_and_its_agent_file_lists_only_user_
         extra_args: Vec::new(),
     };
     let plan = room.compile(&switches(true, true), &resumed);
-    assert_eq!(plan.agent_file, None);
+    assert!(plan.agent_file.is_none());
     // A resume composes no agent file, so nothing reports a mark unapplied.
     assert_eq!(unapplied(&plan), Vec::<String>::new());
     serves(&plan, marks);
@@ -812,7 +812,7 @@ fn antigravity_serves_through_the_launch_env_and_its_agent_file_lists_only_user_
         ),
     ] {
         let plan = room.compile(&switches(true, true), &launch("antigravity", mcps, &[]));
-        assert_eq!(plan.agent_file, None);
+        assert!(plan.agent_file.is_none());
         serves(&plan, value);
         assert_eq!(mcp_warnings(&plan), Vec::<String>::new());
         no_mcp_argv(&plan);

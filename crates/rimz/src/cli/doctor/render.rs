@@ -2382,6 +2382,34 @@ fn render_hooks(w: &mut impl Write, report: &DoctorReport, tally: &mut Tally) ->
         detail(w, palette::faint(), fix)?;
     }
 
+    for budget in &report.customization_budgets {
+        let est = rimz::theme::fmt::group_thousands(budget.estimated_tokens as u64);
+        let lim = rimz::theme::fmt::group_thousands(budget.limit_tokens as u64);
+        let Some(fix) = &budget.fix else {
+            note(
+                w,
+                Health::Neutral,
+                &format!(
+                    "{}: ~{est} / {lim} customization tokens (estimate)",
+                    budget.kind
+                ),
+            )?;
+            continue;
+        };
+        let summary = if budget.status == "over_limit" {
+            format!(
+                "{}: ~{est} / {lim} customization tokens (estimate, over budget; Antigravity disables largest MCP tools first)",
+                budget.kind
+            )
+        } else {
+            format!(
+                "{}: ~{est} / {lim} customization tokens (estimate, near budget; Antigravity disables largest MCP tools above {lim})",
+                budget.kind
+            )
+        };
+        counted_note(tally, w, Severity::Problem, &summary, fix)?;
+    }
+
     if !absent.is_empty() {
         absent.sort_unstable();
         note(

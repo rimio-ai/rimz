@@ -5780,7 +5780,7 @@ fn antigravity_fresh_launch_selects_an_agent_file_in_rimz_plugin() {
     let text = String::from_utf8(file.bytes.clone()).unwrap();
     assert!(
         text.starts_with(&format!(
-            "---\nname: {}\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\ntools: [",
+            "---\nname: {}\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\nhidden: true\ntools: [",
             file.name
         )),
         "{text}"
@@ -5853,13 +5853,28 @@ fn antigravity_fresh_launch_selects_an_agent_file_in_rimz_plugin() {
     };
     let plan =
         compile_with_ambient(project.path(), &prompted(resume, "Base.\n"), &ambient).unwrap();
-    assert_eq!(plan.agent_file, None);
+    assert!(plan.agent_file.is_none());
     assert!(
         !plan.process().provider_argv.contains(&"--agent".to_owned()),
         "{:?}",
         plan.process().provider_argv
     );
     assert_ne!(plan.reminder_channel, Some(SystemTextChannel::AgentFile));
+    let agents_dir = home.path().join(".gemini/config/plugins/rimz/agents");
+    std::fs::create_dir_all(&agents_dir).unwrap();
+    let legacy_resume = agents_dir.join("rimz-legacy-000000000000.md");
+    std::fs::write(
+        &legacy_resume,
+        "---\nname: rimz-legacy-000000000000\ndescription: \"Written by RimZ for an antigravity launch\"\nmainAgent: true\ntools: [read_file]\n---\nLegacy.\n",
+    )
+    .unwrap();
+    apply(&plan).unwrap();
+    assert!(
+        std::fs::read_to_string(&legacy_resume)
+            .unwrap()
+            .contains("\nhidden: true\n"),
+        "a resume launch that serves RimZ's MCP server must heal unhidden legacy agent files"
+    );
 
     let bare = request(
         "antigravity",
@@ -5869,7 +5884,7 @@ fn antigravity_fresh_launch_selects_an_agent_file_in_rimz_plugin() {
         },
     );
     let plan = compile_with_ambient(project.path(), &bare, &ambient).unwrap();
-    assert_eq!(plan.agent_file, None);
+    assert!(plan.agent_file.is_none());
     let id = crate::WorkspaceId::from_project_root(project.path());
     let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
     let state = StatePaths::under(id, project.path()).unwrap();

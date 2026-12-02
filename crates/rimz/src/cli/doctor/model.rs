@@ -49,6 +49,7 @@ pub(super) struct DoctorReport {
     pub(super) prompt_cache_fallback: PromptCacheFallback,
     pub(super) soft_compact_skips: Vec<SoftCompactSkipRow>,
     pub(super) mcp_servers: Vec<McpServerRow>,
+    pub(super) customization_budgets: Vec<CustomizationBudgetRow>,
     pub(super) accounts: Probe<Accounts>,
     pub(super) plugins: Vec<PluginRow>,
     pub(super) loop_tasks: LoopTasks,
@@ -650,6 +651,20 @@ pub(super) struct McpServerRow {
     pub(super) name: &'static str,
     pub(super) config: PathBuf,
     /// `current`, `missing`, `drifted`, or `disabled`.
+    pub(super) status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) fix: Option<String>,
+}
+
+/// Estimated non-rule customization load for a detected provider with a per-turn token cap.
+#[derive(Debug, Serialize)]
+pub(super) struct CustomizationBudgetRow {
+    pub(super) kind: String,
+    pub(super) estimated_tokens: usize,
+    pub(super) warn_tokens: usize,
+    pub(super) limit_tokens: usize,
+    pub(super) unhidden_rimz_agents: usize,
+    /// `ok`, `near_limit`, or `over_limit`.
     pub(super) status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) fix: Option<String>,

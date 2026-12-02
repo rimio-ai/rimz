@@ -12,6 +12,12 @@ pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
     atomic::write_bytes_atomically(&resolve_write_path(path)?, bytes)
 }
 
+/// Atomically replace the resolved target of `path` without fsync, for
+/// re-renderable provider artifacts outside the durable-record table.
+pub(super) fn write_cache_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
+    atomic::write_cache_bytes_atomically(&resolve_write_path(path)?, bytes)
+}
+
 /// Remove the resolved target of `path`, leaving every symlink in the chain
 /// intact. A missing target succeeds as a no-op.
 pub(super) fn remove_file(path: &Path) -> atomic::Result<()> {

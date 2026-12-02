@@ -1155,6 +1155,15 @@ pub trait LaunchCapability: CoreCapability {
         None
     }
 
+    /// Plan directory-only upkeep of the provider's agent-file directory for a launch that
+    /// hands RimZ's MCP server over without publishing a new [`AgentFile`](super::AgentFile).
+    fn agent_file_maintenance(
+        &self,
+        _env: &BTreeMap<String, String>,
+    ) -> Option<super::AgentFileMaintenance> {
+        None
+    }
+
     /// Apply final environment overrides on every managed launch, reading the
     /// effective login environment after composition. The delegation decision,
     /// the optional env-config prompt artifact, a

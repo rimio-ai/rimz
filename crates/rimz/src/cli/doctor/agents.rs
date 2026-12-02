@@ -1093,6 +1093,55 @@ pub(super) fn collect_mcp_servers(hooks: &[HookRow]) -> Vec<super::model::McpSer
         .collect()
 }
 
+pub(super) fn collect_customization_budgets(
+    hooks: &[HookRow],
+    ws: Option<&rimz::ResolvedWorkspace>,
+) -> Vec<super::model::CustomizationBudgetRow> {
+    let login_env = rimz::agents::ambient_env();
+    let cwd = std::env::current_dir().ok();
+    let workspace_root = ws.map(|ws| ws.project_root.as_path()).or(cwd.as_deref());
+    hooks
+        .iter()
+        .filter(|row| row.detected)
+        .filter_map(|row| {
+            let budget = rimz::agents::find_definition(&row.kind)?
+                .managed_integration()?
+                .customization_budget(&login_env, workspace_root)?;
+            let status = if budget.estimated_tokens > budget.limit_tokens {
+                "over_limit"
+            } else if budget.estimated_tokens >= budget.warn_tokens {
+                "near_limit"
+            } else {
+                "ok"
+            };
+            let fix = (status != "ok").then(|| {
+                if budget.unhidden_rimz_agents > 0 {
+                    let noun = if budget.unhidden_rimz_agents == 1 {
+                        "file"
+                    } else {
+                        "files"
+                    };
+                    format!(
+                        "run `rimz hooks install {}` to hide {} legacy RimZ launch agent {noun}, or trim skills, custom agents, workflows, or MCP servers under ~/.gemini",
+                        row.kind, budget.unhidden_rimz_agents
+                    )
+                } else {
+                    "disable or trim unused skills, custom agents, workflows, or MCP servers under ~/.gemini or .agents so Antigravity keeps RimZ's MCP tools enabled".to_owned()
+                }
+            });
+            Some(super::model::CustomizationBudgetRow {
+                kind: row.kind.clone(),
+                estimated_tokens: budget.estimated_tokens,
+                warn_tokens: budget.warn_tokens,
+                limit_tokens: budget.limit_tokens,
+                unhidden_rimz_agents: budget.unhidden_rimz_agents,
+                status,
+                fix,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn collect_plugins() -> Vec<PluginRow> {
     rimz::agents::plugins::loaded()
         .diagnostics
