@@ -182,6 +182,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 schemars.workspace = true
 semver.workspace = true
 flate2.workspace = true
+ruzstd.workspace = true
 tar.workspace = true
 foldhash.workspace = true
 rusqlite.workspace = true

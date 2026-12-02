@@ -75,6 +75,15 @@ serde_ignored = "0.1"
 semver = "1.0.28"
 toml = "1"
 flate2 = "1"
+# DeepSeek (`dsh-tui`) stores v4 session logs as concatenated checksummed zstd
+# frames (`session.v4.jsonl.zstd`). `ruzstd` decodes multi-frame streams in pure
+# Rust frame by frame so a torn trailing frame costs only that frame and
+# verified XXH64 content checksums catch corruption, without C bindings or a
+# `zstd-sys`/`cc` cross-compile tree; its encoder builds test fixtures in
+# process. Writing an RFC 8878 FSE/Huffman/LZ77 decoder is not a twenty-line
+# helper. Default features (`hash`, `std`) are stated explicitly so `dict_builder`
+# and `fuzz_exports` stay off.
+ruzstd = { version = "0.9", default-features = false, features = ["hash", "std"] }
 # Release archives are streamed through gzip and extracted in-process by
 # `rimz update`. `tar` supplies the mature archive parser and path handling;
 # default xattr support stays off because the updater extracts one executable.
