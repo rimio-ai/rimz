@@ -994,6 +994,28 @@ fn default_health_checks_the_provider_home_and_names_the_hooks_fix() {
 }
 
 #[test]
+fn hookless_default_health_passes_while_hook_preflight_still_refuses() {
+    let temp = tempfile::tempdir().unwrap();
+    let user = temp.path().join("u");
+    let ambient = BTreeMap::from([("HOME".to_owned(), user.to_string_lossy().into_owned())]);
+    let default = ProviderLogin::default_for(kind("deepseek"));
+
+    assert_eq!(default.health(&ambient), Ok(()));
+    std::fs::create_dir_all(user.join(".dsh")).unwrap();
+    assert_eq!(default.health(&ambient), Ok(()));
+
+    let adapter = crate::agents::find_definition("deepseek").unwrap();
+    assert!(matches!(
+        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::Wired),
+        Err(crate::agents::HookPreflightErr::TurnLifecycleUnsupported { .. })
+    ));
+    assert!(matches!(
+        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::None),
+        Err(crate::agents::HookPreflightErr::HooksMissing)
+    ));
+}
+
+#[test]
 fn native_ambient_drops_only_an_exported_home_naming_a_declared_account() {
     let catalog = LoginCatalog::from_config_under(
         &accounts("[codex.team]\nhome = \"/srv/team\"\n"),

@@ -753,14 +753,11 @@ fn canonical_series_word(word: &str) -> Option<&'static str> {
 }
 
 /// Title-case one segment: declared series names keep their canonical casing,
-/// `DeepSeek` keeps its camel case, numeric tokens pass through, and every
-/// other word capitalizes its first character.
+/// numeric tokens pass through, and every other word capitalizes its first
+/// character.
 fn title_word(word: &str) -> String {
     if let Some(series) = canonical_series_word(word) {
         return series.to_owned();
-    }
-    if word.eq_ignore_ascii_case("deepseek") {
-        return "DeepSeek".to_owned();
     }
     if word
         .bytes()

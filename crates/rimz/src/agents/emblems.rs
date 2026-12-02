@@ -27,6 +27,7 @@ const SHIPPED_LOGOS: &[(&str, &str)] = &[
     ("omp", include_str!("../../logos/omp.svg")),
     ("muse", include_str!("../../logos/muse.svg")),
     ("minimax", include_str!("../../logos/minimax.svg")),
+    ("deepseek", include_str!("../../logos/deepseek.svg")),
 ];
 
 /// One tinted run inside an emblem: chars `[start, start + len)` of art row

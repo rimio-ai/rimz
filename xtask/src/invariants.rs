@@ -412,6 +412,7 @@ fn ensure_private_agent_adapter_boundary(root: &Path, files: &[PathBuf]) -> Resu
         "claude",
         "codex",
         "copilot",
+        "deepseek",
         "droid",
         "grok",
         "hermes",
@@ -431,6 +432,7 @@ fn ensure_private_agent_adapter_boundary(root: &Path, files: &[PathBuf]) -> Resu
         "ClaudeAdapter",
         "CodexAdapter",
         "CopilotAdapter",
+        "DeepSeekAdapter",
         "DroidAdapter",
         "GrokAdapter",
         "HermesAdapter",
@@ -2135,6 +2137,7 @@ fn ensure_provider_homes_resolve_from_login_env(root: &Path, files: &[PathBuf]) 
     for key in [
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
+        "DSH_HOME",
         "PI_CODING_AGENT_DIR",
         "PI_AGENT_DIR",
         "PI_CODING_AGENT_SESSION_DIR",

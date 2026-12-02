@@ -302,6 +302,7 @@ The recorded mode is what RimZ requested, not what the provider granted. Claude 
 | OMP | `--approval-mode always-ask` | `--approval-mode write` | `--approval-mode always-ask` | `--approval-mode yolo` |
 | Muse | `--permission-profile :ask-me` | `--permission-profile :auto-review` | `--permission-profile :read-only` | `--yolo` |
 | MiniMax Code | none | none | none | none |
+| DeepSeek | none | none | none | none |
 | Process plugin | declared by bundle | declared by bundle | declared by bundle | declared by bundle |
 
 Antigravity Ask pins agy's Default mode, which asks before a write or a command: with no mode argument agy 1.5.7 and later start in Auto. RimZ merges the pin into the launch's one `--settings` document, over any `agentMode` a `--settings` in the profile's `args` sets. Auto lets agy's reviewer model clear a command to run outside agy's terminal sandbox without asking, also at sandbox isolation, which adds no RimZ view, so there nothing bounds a command the reviewer cleared. Under scoped isolation RimZ's view still confines it. Where agy offers no Auto mode, `--mode auto` falls back to agy's Default. A saved `toolPermission: strict` in agy's settings outranks Auto and still asks before edits.
