@@ -994,6 +994,7 @@ fn brisk() -> Timing {
         unattached_grace: Duration::from_millis(200),
         drain_grace: Duration::from_secs(5),
         poll: Duration::from_millis(20),
+        ..Timing::default()
     }
 }
 

@@ -3778,3 +3778,25 @@ fn a_departed_child_entry_leaves_and_its_parent_card_stays() {
         );
     }
 }
+
+#[test]
+fn a_depart_composes_the_source_without_waiting_for_its_frame_clock() {
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        let mut pair = mirror_pair(mux);
+        let (card, id) = departing_card(&pair, 2);
+        // The source just painted, so its next frame boundary is still a full frame ahead.
+        assert!(
+            pair.panes[0].state.pane.next_frame > pair.clock.now(),
+            "{mux:?}: next frame must still be ahead on the fake clock"
+        );
+        depart(&mut pair, &card);
+        assert!(
+            advance_wakeup(&mut pair.panes[0], Wakeup::Snapshot),
+            "{mux:?}: the source composes the depart immediately without waiting for its frame clock"
+        );
+        assert!(
+            !painted_ids(&pair.panes[0]).contains(&id),
+            "{mux:?}: the composed frame omits the departed card"
+        );
+    }
+}

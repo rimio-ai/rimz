@@ -9,8 +9,12 @@ const LEAVING: &str = "leaving-card";
 /// The slack an upper bound on a reply allows past `PAINT_WAIT`.
 const SLACK: Duration = Duration::from_secs(2);
 
-/// The viewed pane's frame clock: the slowest a sidebar paints, so a reply that comes before
-/// `PAINT_WAIT` did not wait for it.
+/// A lengthened depart wait bound for cases that must answer without waiting out the bound:
+/// wide enough to absorb heavy host load while staying well below `SETTLE`, so a regression
+/// that sleeps to the bound fails decisively.
+const NO_WAIT_BOUND: Duration = Duration::from_secs(5);
+
+/// The viewed pane's frame clock: the slowest a sidebar paints.
 const SOURCE_REFRESH_MS: u16 = 1000;
 
 /// How `departing` builds its room.
@@ -24,6 +28,8 @@ struct Shape {
     closing_sidebar: bool,
     /// The agent card `claude` holds a child entry on `zellij:terminal_77`.
     child: bool,
+    /// The host's depart wait bound (`PAINT_WAIT` when `None`).
+    depart_wait: Option<Duration>,
 }
 
 /// A room whose viewed pane and hidden pane both serve a roster holding the card `LEAVING`
@@ -43,9 +49,14 @@ fn departing(shape: Shape) -> Departing {
         alone,
         closing_sidebar,
         child,
+        depart_wait,
     } = shape;
     let mux = MuxName::Zellij;
-    let room = Room::with_mux_timing(mux, Timing::default());
+    let timing = Timing {
+        depart_wait: depart_wait.unwrap_or(PAINT_WAIT),
+        ..Timing::default()
+    };
+    let room = Room::with_mux_timing(mux, timing);
     if mirrors {
         room.host.plane.start_mirrors_for_test();
     }
@@ -164,6 +175,7 @@ fn depart(room: &Room, raw: &str) -> Duration {
 fn a_depart_is_answered_once_the_hidden_pane_has_drawn_the_card_gone() {
     let mut room = departing(Shape {
         mirrors: true,
+        depart_wait: Some(NO_WAIT_BOUND),
         ..Shape::default()
     });
     let elapsed = depart(&room.room, "terminal_8");
@@ -178,7 +190,7 @@ fn a_depart_is_answered_once_the_hidden_pane_has_drawn_the_card_gone() {
         "the hidden pane keeps the other card: {contents}"
     );
     assert!(
-        elapsed < PAINT_WAIT,
+        elapsed < NO_WAIT_BOUND,
         "the reply waits for the mirror, not the bound: {elapsed:?}"
     );
 }
@@ -189,6 +201,7 @@ fn a_depart_of_the_only_card_is_answered_once_the_hidden_pane_has_drawn_it_gone(
     let mut room = departing(Shape {
         mirrors: true,
         alone: true,
+        depart_wait: Some(NO_WAIT_BOUND),
         ..Shape::default()
     });
     let elapsed = depart(&room.room, "terminal_8");
@@ -199,7 +212,7 @@ fn a_depart_of_the_only_card_is_answered_once_the_hidden_pane_has_drawn_it_gone(
         "the reply precedes the hidden frame without the only card: {contents}"
     );
     assert!(
-        elapsed < PAINT_WAIT,
+        elapsed < NO_WAIT_BOUND,
         "the reply waits for the mirror, not the bound: {elapsed:?}"
     );
 }
@@ -207,19 +220,22 @@ fn a_depart_of_the_only_card_is_answered_once_the_hidden_pane_has_drawn_it_gone(
 #[test]
 fn a_depart_of_a_tab_no_client_views_is_answered_at_once() {
     // No client lands on another tab when the closing one is not on screen. With no mirror
-    // driver a viewed tab's depart waits for the bound, so a reply before it awaited nothing.
+    // driver a viewed tab's depart waits for the lengthened bound, so a reply before it awaited
+    // nothing.
     let undriven = departing(Shape {
         closing_sidebar: true,
+        depart_wait: Some(NO_WAIT_BOUND),
         ..Shape::default()
     });
     let elapsed = depart(&undriven.room, "terminal_8");
     assert!(
-        elapsed < PAINT_WAIT,
+        elapsed < NO_WAIT_BOUND,
         "nothing waits on a tab no client views: {elapsed:?}"
     );
     let mut room = departing(Shape {
         mirrors: true,
         closing_sidebar: true,
+        depart_wait: Some(NO_WAIT_BOUND),
         ..Shape::default()
     });
     depart(&room.room, "terminal_8");
@@ -235,11 +251,16 @@ fn a_depart_that_moves_no_layout_is_answered_once_the_source_has_composed_it() {
     let mut room = departing(Shape {
         mirrors: true,
         child: true,
+        depart_wait: Some(NO_WAIT_BOUND),
         ..Shape::default()
     });
     let elapsed = depart(&room.room, "terminal_77");
     assert!(
-        elapsed < PAINT_WAIT,
+        room.room.host.plane.mirror_composed_at_latest_for_test(),
+        "the reply precedes the source's composition of the depart"
+    );
+    assert!(
+        elapsed < NO_WAIT_BOUND,
         "a composition with no layout to mirror ends the wait: {elapsed:?}"
     );
     room.hidden_screen.process(&room.hidden.drain());
@@ -252,13 +273,15 @@ fn a_depart_that_moves_no_layout_is_answered_once_the_source_has_composed_it() {
 
 #[test]
 fn a_depart_that_removes_nothing_drawn_is_answered_at_once() {
+    // With no mirror driver, a depart that wrongly awaited a mirror would sleep out
+    // `NO_WAIT_BOUND`.
     let room = departing(Shape {
-        mirrors: true,
+        depart_wait: Some(NO_WAIT_BOUND),
         ..Shape::default()
     });
     let elapsed = depart(&room.room, "terminal_77");
     assert!(
-        elapsed < PAINT_WAIT,
+        elapsed < NO_WAIT_BOUND,
         "nothing drawn left, so nothing is awaited: {elapsed:?}"
     );
 }

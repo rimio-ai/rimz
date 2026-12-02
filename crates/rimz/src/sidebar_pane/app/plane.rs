@@ -165,10 +165,14 @@ impl DataPlane {
 
     /// Draw `panes` as gone in every view, wake every pane, and, when a client views their tab,
     /// wait until the mirror source has composed a frame without them and each hidden sidebar
-    /// that can mirror has painted it, at most `PAINT_WAIT`. A depart that removes nothing a
-    /// view drew, or of a tab no client views, returns at once: only a client viewing the
-    /// closing tab lands on another one.
-    pub(in crate::sidebar_pane) fn depart(&self, panes: &[crate::ids::PaneId]) {
+    /// that can mirror has painted it, at most `wait`. A depart that removes nothing a view drew,
+    /// or of a tab no client views, returns at once: only a client viewing the closing tab lands
+    /// on another one.
+    pub(in crate::sidebar_pane) fn depart(
+        &self,
+        panes: &[crate::ids::PaneId],
+        wait: std::time::Duration,
+    ) {
         let now = std::time::Instant::now();
         let awaited = {
             let mut views = self.views.lock();
@@ -182,10 +186,14 @@ impl DataPlane {
             let _ = subscriber.wake.try_send(Wakeup::Snapshot);
         }
         if let Some(revision) = awaited {
-            self.views
-                .mirrors
-                .wait_mirrored(revision, now + super::PAINT_WAIT);
+            self.views.mirrors.wait_mirrored(revision, now + wait);
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::sidebar_pane) fn mirror_composed_at_latest_for_test(&self) -> bool {
+        let record = self.views.read();
+        record.mirror_composed >= record.revision
     }
 
     pub(in crate::sidebar_pane) fn room_events(&self, runtime: &RuntimePaths) -> RoomEvents {
