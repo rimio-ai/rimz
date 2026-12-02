@@ -240,28 +240,25 @@ impl ZellijBackend {
         command
     }
 
-    pub(super) fn supports_no_focus(&self) -> bool {
+    /// False when the version is unknown or does not parse.
+    fn version_at_least(&self, floor: (u32, u32, u32)) -> bool {
         self.version()
             .ok()
             .as_deref()
             .and_then(super::parse_version)
-            .is_some_and(|version| version >= super::MIN_NO_FOCUS_ZELLIJ_VERSION)
+            .is_some_and(|version| version >= floor)
+    }
+
+    pub(super) fn supports_no_focus(&self) -> bool {
+        self.version_at_least(super::MIN_NO_FOCUS_ZELLIJ_VERSION)
     }
 
     pub(super) fn supports_session_ids(&self) -> bool {
-        self.version()
-            .ok()
-            .as_deref()
-            .and_then(super::parse_version)
-            .is_some_and(|version| version >= super::MIN_SESSION_ID_ZELLIJ_VERSION)
+        self.version_at_least(super::MIN_SESSION_ID_ZELLIJ_VERSION)
     }
 
     pub(super) fn uses_bars_link_plugin(&self) -> bool {
-        self.version()
-            .ok()
-            .as_deref()
-            .and_then(super::parse_version)
-            .is_some_and(|version| version >= super::MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION)
+        self.version_at_least(super::MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION)
     }
 
     pub(super) fn default_background_plugins(
@@ -275,19 +272,11 @@ impl ZellijBackend {
     }
 
     pub(super) fn births_focused_tab_first(&self) -> bool {
-        self.version()
-            .ok()
-            .as_deref()
-            .and_then(super::parse_version)
-            .is_some_and(|version| version >= super::MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION)
+        self.version_at_least(super::MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION)
     }
 
     pub(super) fn unloads_plugins_without_clients(&self) -> bool {
-        self.version()
-            .ok()
-            .as_deref()
-            .and_then(super::parse_version)
-            .is_some_and(|version| version >= super::MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION)
+        self.version_at_least(super::MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION)
     }
 
     pub(super) fn session_has_no_attached_clients(&self, session: &str, timeout: Duration) -> bool {
