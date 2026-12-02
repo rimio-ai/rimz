@@ -326,7 +326,7 @@ fn composition_uses_the_arriving_views_gate_notice() {
     // Equal content would apply clock-only and never reach the gate.
     regressed.display_name = "frameless content".into();
     rig.fold(regressed, SnapshotSource::Produced);
-    assert!(rig.state.pane.ui.gate_notice.is_some());
+    assert!(rig.state.pane.ui.gate_held);
     other
         .state
         .draw_frame(&mut other.terminal, Instant::now(), false)
@@ -354,7 +354,7 @@ fn composition_uses_the_arriving_views_gate_notice() {
         .unwrap();
     assert!(rig.state.inspect_view(|_, view| view.gate.rule.is_none()));
     assert!(
-        rig.state.pane.ui.gate_notice.is_none(),
+        !rig.state.pane.ui.gate_held,
         "a healthy arriving view must not paint the prior view's notice"
     );
 }

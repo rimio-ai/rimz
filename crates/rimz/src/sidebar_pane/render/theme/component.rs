@@ -12,7 +12,7 @@
 //! [`heat_tone`](super::Theme::heat_tone), while pace also has a soft→green
 //! under-run tail — and the flat
 //! `good`/`warn`/`alarm` accessors name the fixed positive/floor/negative chrome
-//! (diff churn, trunk markers, gate notices), where naming the tier is the
+//! (diff churn, trunk markers, unread banners), where naming the tier is the
 //! intent. Component tokens are for the fixed categorical and neutral roles,
 //! where the slot alone would not say why.
 //!
@@ -179,10 +179,36 @@ pub(crate) enum Component {
     /// The pending prefix and continuation keys on the bottom which-key row.
     KeyHint,
     /// A room-mode mark (`PREFIX`, `RESIZE`, `SCROLL`, `MOVE`) on the left of
-    /// the bottom key row.
+    /// the key row above the footer.
     RoomModeMark,
-    /// The pane notice: the last in-pane key's refusal, above the key row.
-    PaneNotice,
+    /// The active "sidebar degraded" alarm chip owning the left of the footer.
+    FooterAlarm,
+    /// The `⚠` notice-group lead when any warning or failure chip is present.
+    NoticeLead,
+    /// The `⚠` notice-group lead when only refusals or skipped settings are present.
+    NoticeLeadQuiet,
+    /// A failed sidebar key-action chip (`reopen failed`, `close failed`, …).
+    NoticeKeyFailed,
+    /// A refused sidebar key-action chip (`no previous card`, `slot N empty`, …).
+    NoticeKeyRefused,
+    /// The `upload failed` chip for a failed paste upload.
+    NoticeUploadFailed,
+    /// The `drainer down` chip for an unreachable hook drainer.
+    NoticeDrainerDown,
+    /// The `drain … behind` / `drain … stuck` chip for hook-drain lag.
+    NoticeDrainLag,
+    /// The `N panes stale` chip for carried panes after a partial read.
+    NoticePanesStale,
+    /// The `pane updates held` chip while the regression gate holds updates.
+    NoticeUpdatesHeld,
+    /// The `starts held` chip for throttled launches needing a fix.
+    NoticeStartsHeld,
+    /// The `N settings skipped` chip for unusable settings skipped at start.
+    NoticeSkipped,
+    /// The value seam separating footer notice chips.
+    NoticeSeparator,
+    /// The `+N` overflow tag for hidden footer notice chips.
+    NoticeOverflow,
     /// The capability-line window token, by size class: a neutral→cool→accent
     /// salience ramp so a bigger window reads louder without borrowing any
     /// provider identity. Small (`<128k`).
@@ -214,10 +240,6 @@ pub(crate) enum Component {
     Typing,
     /// A card whose close began: every line of it takes this tone until it leaves.
     CardClosing,
-    /// Starts needing a fix, above the footer.
-    ThrottleNotice,
-    /// The hook drainer's lag behind ingress, below the footer.
-    HookDrainLag,
     /// The stall glyph and word while any resource is active.
     StallLeadActive,
     /// The stall glyph and word once every resource is fading.
@@ -236,8 +258,6 @@ pub(crate) enum Component {
     UploadProgress,
     /// The share of a paste upload's progress bar still to arrive.
     UploadTrack,
-    /// A failed paste upload's row, glyph and reason.
-    UploadFailed,
 }
 
 #[cfg(test)]
@@ -314,7 +334,20 @@ impl Component {
         Component::HelpKey,
         Component::KeyHint,
         Component::RoomModeMark,
-        Component::PaneNotice,
+        Component::FooterAlarm,
+        Component::NoticeLead,
+        Component::NoticeLeadQuiet,
+        Component::NoticeKeyFailed,
+        Component::NoticeKeyRefused,
+        Component::NoticeUploadFailed,
+        Component::NoticeDrainerDown,
+        Component::NoticeDrainLag,
+        Component::NoticePanesStale,
+        Component::NoticeUpdatesHeld,
+        Component::NoticeStartsHeld,
+        Component::NoticeSkipped,
+        Component::NoticeSeparator,
+        Component::NoticeOverflow,
         Component::WindowSmall,
         Component::WindowMedium,
         Component::WindowLarge,
@@ -328,8 +361,6 @@ impl Component {
         Component::MessageQueued,
         Component::Typing,
         Component::CardClosing,
-        Component::ThrottleNotice,
-        Component::HookDrainLag,
         Component::StallLeadActive,
         Component::StallLeadFading,
         Component::StallWord,
@@ -339,7 +370,6 @@ impl Component {
         Component::StallOverflow,
         Component::UploadProgress,
         Component::UploadTrack,
-        Component::UploadFailed,
     ];
 }
 
@@ -354,20 +384,20 @@ impl Component {
             LaneSpine | EntrySpine => palette.selection,
             WorktreeHeader | BranchDelta | WorkflowState | StallWord | NotTrackedFix
             | EntryAgentName => palette.body,
-            WorktreePristine | WindowSmall | StallSeparator | BudgetSpent | UploadTrack
-            | EntryParkedBg | SubagentInert | LaunchedInert => palette.faint,
-            WorktreePrConflict | StallLeadActive | StallFigure | RoomModeMark => palette.caution,
+            WorktreePristine | WindowSmall | StallSeparator | NoticeSeparator | BudgetSpent
+            | UploadTrack | EntryParkedBg | SubagentInert | LaunchedInert => palette.faint,
+            WorktreePrConflict | StallLeadActive | StallFigure | RoomModeMark | NoticeLead
+            | NoticeKeyFailed | NoticeUploadFailed | NoticeDrainerDown | NoticeDrainLag
+            | NoticePanesStale | NoticeUpdatesHeld | NoticeStartsHeld => palette.caution,
             ProcMem | CacheRead | RemoteControl | WorktreeCiPassing | PipelinePassed
             | LaunchedSuccess => palette.good,
             WorktreeReconciling | Compaction | WorktreeCiPending | PipelineRevisited
-            | ThrottleNotice | WorkflowParked | PaneNotice | BookingFix | UploadFailed => {
-                palette.warn
-            }
+            | WorkflowParked | BookingFix => palette.warn,
             WorktreePrBadge | WorktreePrOpen | StoreLabel | TokenTotal | ProcCpu | WindowLarge
             | MessageQueued => palette.cool,
             TeamLabel | SubagentHeader | WaitHeader | BookedHeader | LaunchedHeader | ProcIo
             | CacheWrite | CompactionPoint | WorkflowBadge | EntryTeamName => palette.meta,
-            RemoteControlDown | WorktreePrClosed | WorktreeCiFailing | HookDrainLag
+            RemoteControlDown | WorktreePrClosed | WorktreeCiFailing | FooterAlarm
             | LaunchedFailed => palette.alarm,
             Input => palette.expense,
             CacheExpired => palette.cache_expired,
@@ -375,10 +405,11 @@ impl Component {
             FastMode => palette.fast_mode(),
             WorktreeQualifier | WorktreeBranchName | WorktreeMerged | InactiveChip
             | WindowMedium | RemoteControlOff | ContextCompacted | WorkflowOpenSteps
-            | StallLeadFading | StallFading | StallOverflow | NotTrackedSuffix | NotTrackedTip
-            | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded | LaunchedStarting
-            | EntryLane | EntryTeamTag | EntryStage | CardClosing | DelegationPager
-            | DelegationDone | SubagentReopening => palette.muted,
+            | StallLeadFading | StallFading | StallOverflow | NoticeLeadQuiet
+            | NoticeKeyRefused | NoticeSkipped | NoticeOverflow | NotTrackedSuffix
+            | NotTrackedTip | NeedsYouFilter | BookingWaiting | BookingEnded | LaunchedEnded
+            | LaunchedStarting | EntryLane | EntryTeamTag | EntryStage | CardClosing
+            | DelegationPager | DelegationDone | SubagentReopening => palette.muted,
         })
     }
 }

@@ -19,4 +19,4 @@ expression: screen
 
 
 
- ⚠ Sidebar degraded for <elapsed>: snapshot failed: store not found
+ ⚠ sidebar degraded <elapsed>: snapshot failed: store not found             ? for help

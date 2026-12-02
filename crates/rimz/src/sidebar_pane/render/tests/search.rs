@@ -450,7 +450,11 @@ fn search_line_stays_visible_during_active_alert() {
     );
     assert_eq!(block.lines.len(), 2);
     assert!(block.lines[0].to_string().contains("/ auth"));
-    assert!(block.lines[1].to_string().contains("Sidebar degraded"));
+    let alarm = block.lines[1].to_string();
+    assert!(
+        alarm.contains("sidebar degraded 0s: snapshot unavailable") && alarm.contains('?'),
+        "{alarm}"
+    );
     assert!(
         block.interactions.regions().is_empty(),
         "search chrome is inert"

@@ -8,8 +8,8 @@ use crate::sidebar_pane::app::loop_state::LoopState;
 use crate::sidebar_pane::app::view_state::ViewContext;
 use crate::sidebar_pane::app::views::ViewsHandle;
 use crate::sidebar_pane::pixel::PixelRenderCaps;
+use crate::sidebar_pane::render::Alert;
 use crate::sidebar_pane::render::PresentationToggles;
-use crate::sidebar_pane::render::{Alert, GateNotice};
 use crate::store::snapshot::{AgentCard, RowCard, SidebarStatusCount, SidebarWorktreeGroup};
 use crate::{PaneId, RuntimePaths, SidebarInstanceId, WorkspaceId};
 
@@ -750,7 +750,7 @@ fn accepted_final_then_failed_final_keeps_rendered_facts() {
         .rows()
         .map(|row| row.status())
         .collect::<Vec<_>>();
-    let gate_notice = h.pane.ui.gate_notice.clone();
+    let gate_held = h.pane.ui.gate_held;
 
     h.fail("store not found");
 
@@ -774,7 +774,7 @@ fn accepted_final_then_failed_final_keeps_rendered_facts() {
         statuses
     );
     assert_eq!(h.inspect_view(|_, view| view.health.failure_streak), 1);
-    assert_eq!(h.pane.ui.gate_notice, gate_notice);
+    assert_eq!(h.pane.ui.gate_held, gate_held);
 }
 
 #[test]
@@ -1871,17 +1871,17 @@ fn gate_hold_notice_arms_and_clears_with_gate_state() {
     empty.panes_produced_at_ms = Some(11);
 
     assert!(h.apply(empty), "the gate holds an empty stamped frame");
-    assert!(matches!(
-        h.pane.ui.gate_notice,
-        Some(GateNotice {
-            rule: GateRule::EmptyStampedFrame,
-        })
-    ));
+    assert!(h.pane.ui.gate_held);
+    assert_eq!(
+        h.inspect_view(|_, view| view.gate.rule),
+        Some(GateRule::EmptyStampedFrame)
+    );
 
     let mut recovered = h.state.views.mirror().clone();
     recovered.panes_produced_at_ms = Some(12);
     assert!(!h.apply(recovered));
-    assert!(h.pane.ui.gate_notice.is_none());
+    assert!(!h.pane.ui.gate_held);
+    assert_eq!(h.inspect_view(|_, view| view.gate.rule), None);
 }
 
 #[test]

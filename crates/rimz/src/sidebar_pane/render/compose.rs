@@ -6,16 +6,15 @@ use crate::config::{GlyphRole, ScrollbarMode};
 use crate::sidebar_pane::pixel::meter::MeterPixels;
 use crate::sidebar_pane::view::VisibleRoster;
 use crate::store::snapshot::{
-    SidebarInactive, SidebarRow, SidebarSnapshot, SidebarWorktreeGroup, SkippedSettings,
-    actionable_unread_count, lead_unread_row,
+    SidebarInactive, SidebarRow, SidebarSnapshot, SidebarUpload, SidebarWorktreeGroup,
+    SkippedSettings, actionable_unread_count, lead_unread_row,
 };
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 
 use super::chrome::{
-    FooterParts, alert_lines, footer_lines, footer_parts, gate_notice_lines, hairline_rule,
-    hook_drainer_alert_lines, key_row_line, pane_notice_line, repo_header_lines, search_line,
-    skipped_settings_line, truth_notice_lines,
+    FooterParts, footer_line, footer_parts, hairline_rule, key_row_line, repo_header_lines,
+    search_line, upload_line,
 };
 use super::layout::{pad_line_to, text_width, trim_spans_to_width};
 use super::sections::{
@@ -49,13 +48,14 @@ pub(in crate::sidebar_pane) fn compose_lines(
 /// Lay out the frame as three vertical zones: the top-pinned cockpit (identity,
 /// summary, make-up line, the conditional unread banner, and fixed separator),
 /// a scroll viewport over the agent cards, and the bottom chrome pinned to the
-/// bottom edge like a status bar — the search line, provider dashboard, store, centered
-/// navigation footer, and beneath them the drainer and refresh alerts. Space for the
+/// bottom edge like a status bar — the search line, provider dashboard, store,
+/// running upload and key rows, and the footer line (carrying notice chips or
+/// an active refresh alarm) always last. Space for the
 /// pinned zones is always reserved — including the fixed separators under the
 /// cockpit and above the provider dashboard — so the scroll zone is windowed
 /// before either pinned edge is ever clipped. While a refresh alert is *active* the
-/// body is a stale/empty fetch, so the footer steps aside and the alert speaks
-/// beneath any committed search.
+/// body is a stale/empty fetch, so the dashboard and snapshot badges step aside
+/// and the alarm owns the footer line beneath any committed search and key row.
 ///
 /// The viewport target is `ViewState::scroll_offset`, resolved here each frame:
 /// anchored to the selected or topmost surviving card from the previous target
@@ -521,14 +521,18 @@ fn visible_scroll_block(
     block
 }
 
-/// Bottom-pinned chrome, top to bottom: the search line or a fixed separator when the provider
-/// dashboard is present, the per-provider dashboard (account-scoped budgets +
-/// brand emblem, which opens with its own top hairline — the tab rail when
-/// several accounts register), the fallback fleet store for no-table layouts,
-/// the navigation footer (centered), then the drainer and refresh alerts. While a
-/// refresh alert is active the body is a stale/empty fetch, so the panel and footer
-/// step aside and that alert speaks beneath any committed search. Every chrome line
-/// is gutter-padded so it breathes in the same one-cell frame as the body.
+/// Bottom-pinned chrome, top to bottom: the search line or a blank separator
+/// when the provider dashboard is present, the per-provider dashboard (which
+/// opens with its own top hairline — the tab rail when several accounts
+/// register — and carries the folded footer on its last row when owning the
+/// store with no upload or key row), the fallback fleet store for no-table
+/// layouts, and when unfolded a blank line, any running upload row, any key
+/// row, and the footer line last. Every notice and alert renders as a chip on
+/// the footer line; nothing ever renders below it. While a refresh alert is
+/// active the body is a stale/empty fetch, so the dashboard and store step
+/// aside and the alarm owns the footer line beneath any search and key row.
+/// Every chrome line is gutter-padded so it breathes in the same one-cell
+/// frame as the body.
 #[derive(Clone, Copy)]
 enum BottomCorner {
     FleetTotal,
@@ -536,17 +540,14 @@ enum BottomCorner {
     None,
 }
 
-/// Selects alert-only, dashboard-folded, dashboard-with-totals, or bare-store
+/// Selects alarm, dashboard-folded, dashboard-with-totals, or bare-store
 /// chrome before rendering any lines.
-struct BottomPlan<'a> {
+struct BottomPlan {
     dashboard: Option<DashboardMode>,
     folded_footer: bool,
     corner: BottomCorner,
-    truth_notice: bool,
-    gate_notice: bool,
-    skipped_notice: Option<&'a SkippedSettings>,
-    footer: bool,
-    alert: bool,
+    running_upload: bool,
+    key_row: bool,
 }
 
 /// The skipped-settings list this frame draws a notice for: none while an alert is active,
@@ -565,23 +566,19 @@ pub(super) fn shown_skipped<'a>(
         .filter(|skipped| view.dismissed_skipped.as_deref() != Some(skipped.digest.as_str()))
 }
 
-fn plan_bottom_chrome<'a>(
-    snapshot: &'a SidebarSnapshot,
+fn plan_bottom_chrome(
+    snapshot: &SidebarSnapshot,
     alert: Option<&Alert>,
     view: &ViewState,
     ui: &UiState,
-) -> BottomPlan<'a> {
-    let skipped_notice = shown_skipped(snapshot, alert, view);
+) -> BottomPlan {
     let alert_active = alert.is_some();
     let dashboard = dashboard_present(snapshot, alert_active).then(|| dashboard_mode(snapshot));
     let owns_store = dashboard.is_some_and(|mode| mode.owns_store(!snapshot.providers.is_empty()));
-    let folded_footer = owns_store
-        && snapshot.truth_degraded.is_none()
-        && ui.gate_notice.is_none()
-        && skipped_notice.is_none()
-        && snapshot.throttle_notices.is_empty()
-        && snapshot.upload.is_none()
-        && alert.is_none();
+    let running_upload =
+        !alert_active && matches!(snapshot.upload, Some(SidebarUpload::Running { .. }));
+    let key_row = !view.pending_keys.is_empty() || !ui.room_modes.is_empty();
+    let folded_footer = owns_store && !running_upload && !key_row;
     let corner = if alert_active || owns_store {
         BottomCorner::None
     } else if dashboard.is_some() {
@@ -593,11 +590,8 @@ fn plan_bottom_chrome<'a>(
         dashboard,
         folded_footer,
         corner,
-        truth_notice: !alert_active && snapshot.truth_degraded.is_some(),
-        gate_notice: !alert_active && ui.gate_notice.is_some(),
-        skipped_notice,
-        footer: !alert_active && !folded_footer,
-        alert: alert.is_some(),
+        running_upload,
+        key_row,
     }
 }
 
@@ -624,7 +618,8 @@ pub(super) fn build_bottom_chrome(
         header.push_inert(Line::from(""));
     }
     let mut bottom = RenderedBlock::default();
-    let folded_footer = plan.folded_footer.then(|| footer_parts(snapshot, theme));
+    let footer = footer_parts(snapshot, alert, view, ui, theme);
+    let folded_footer = plan.folded_footer.then(|| footer.clone());
     bottom.append(dashboard_chrome(
         snapshot,
         theme,
@@ -642,84 +637,35 @@ pub(super) fn build_bottom_chrome(
         plan.corner,
         plan.dashboard.is_some(),
     ));
-    if plan.truth_notice
-        && let Some(notice) = snapshot.truth_degraded.as_ref()
-    {
-        bottom.extend_inert(notice_rows(
-            truth_notice_lines(theme, notice, snapshot.now),
-            inner,
-        ));
-    }
-    if plan.gate_notice
-        && let Some(notice) = ui.gate_notice.as_ref()
-    {
-        bottom.extend_inert(notice_rows(gate_notice_lines(theme, notice), inner));
-    }
-    if let Some(skipped) = plan.skipped_notice {
-        let notice = skipped_settings_line(theme, skipped.count, &snapshot.keys);
-        bottom.extend_inert(notice_rows(vec![notice], inner));
-    }
-    if alert.is_none() {
-        let notices = snapshot
-            .throttle_notices
-            .iter()
-            .map(|notice| super::chrome::throttle_notice_line(theme, notice, inner))
-            .collect();
-        bottom.extend_inert(notice_rows(notices, inner));
-    }
-    if plan.footer {
-        let footer = footer_lines(snapshot, theme, inner);
-        if !footer.is_empty() {
-            // No rule above the footer — it sits quietly under the dashboard's
-            // own top rule, with one blank line of breathing room. A footer
-            // never draws on an empty block: without an alert the dashboard
-            // or the fleet store's `W:`/`M:` rows always precede it.
+    if !plan.folded_footer {
+        if !bottom.lines.is_empty() {
             bottom.push_inert(Line::from(""));
-            if let Some(upload) = snapshot.upload.as_ref() {
-                let row = super::chrome::upload_line(theme, upload, inner, meter_pixels);
-                bottom.extend_inert(notice_rows(vec![row], inner));
-            }
-            bottom.extend_inert(footer.into_iter().map(pad_chrome));
         }
-    }
-    if alert.is_none() {
-        bottom.extend_inert(notice_rows(
-            hook_drainer_alert_lines(theme, snapshot, view),
-            inner,
-        ));
-    }
-    if plan.alert
-        && let Some(alert) = alert
-    {
-        bottom.extend_inert(notice_rows(alert_lines(theme, alert, snapshot.now), inner));
-    }
-    if let Some(notice) = &view.notice {
-        bottom.extend_inert(notice_rows(
-            vec![pane_notice_line(theme, notice, &snapshot.keys)],
-            inner,
-        ));
-    }
-    if !view.pending_keys.is_empty() || !ui.room_modes.is_empty() {
-        bottom.push_inert(pad_chrome(key_row_line(
-            theme,
-            &snapshot.keys,
-            &ui.room_modes,
-            &view.pending_keys,
-            inner,
-        )));
+        if plan.running_upload
+            && let Some(SidebarUpload::Running { received, total }) = snapshot.upload.as_ref()
+        {
+            bottom.push_inert(pad_chrome(upload_line(
+                theme,
+                *received,
+                *total,
+                inner,
+                meter_pixels,
+            )));
+        }
+        if plan.key_row {
+            bottom.push_inert(pad_chrome(key_row_line(
+                theme,
+                &snapshot.keys,
+                &ui.room_modes,
+                &view.pending_keys,
+                inner,
+            )));
+        }
+        bottom.push_inert(pad_chrome(footer_line(footer, inner)));
     }
     header.append(bottom);
     header.tag("chrome");
     header
-}
-
-/// Notice or alert lines as chrome rows: split to the chrome's inner width, each row opened
-/// with the gutter, since the frame never wraps a line onto the next row.
-fn notice_rows(lines: Vec<Line<'static>>, inner: usize) -> impl Iterator<Item = Line<'static>> {
-    lines
-        .into_iter()
-        .flat_map(move |line| super::layout::wrap_line(line, inner))
-        .map(pad_chrome)
 }
 
 #[expect(

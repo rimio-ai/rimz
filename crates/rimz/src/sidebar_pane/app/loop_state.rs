@@ -153,7 +153,7 @@ struct MirrorSource {
     view: ViewState,
     snapshot: SidebarSnapshot,
     alert: Option<render::Alert>,
-    gate_notice: Option<render::GateNotice>,
+    gate_held: bool,
     nonce: Option<crate::ids::FocusNonce>,
     #[cfg(feature = "testkit")]
     revision: u64,
@@ -2595,7 +2595,7 @@ impl LoopState {
         {
             return Ok(());
         }
-        self.pane.ui.gate_notice = source.gate_notice;
+        self.pane.ui.gate_held = source.gate_held;
         // No client views a hidden pane, so its mirror shows no room mode.
         self.pane.ui.room_modes.clear();
         let (result, frame) = self.pane.paint.compose_frame(
@@ -3538,7 +3538,7 @@ impl PaneState {
                 None => false,
             };
         // The notice is pane chrome over the view's gate, which another pane may have moved.
-        self.ui.gate_notice = v.context.gate.rule.map(|rule| render::GateNotice { rule });
+        self.ui.gate_held = v.context.gate.rule.is_some();
         self.ui.room_modes = viewer_modes(&v.viewers, &v.context.current.client_modes);
         let user_input = user_input || v.state.scroll_ease.wheel_in_flight();
         let interactions = std::mem::take(&mut self.ui.interactions);
@@ -3622,7 +3622,7 @@ impl PaneState {
         let (prev_good, rejected, diagnostics) =
             v.context.commit_fetch(update, v.state, &v.departed, now);
         self.fold_effects.diagnostics.extend(diagnostics);
-        self.ui.gate_notice = v.context.gate.rule.map(|rule| render::GateNotice { rule });
+        self.ui.gate_held = v.context.gate.rule.is_some();
         if let Some(alert) = v.context.health.alert.as_ref() {
             self.fold_effects.degraded = Some(alert.reason.clone());
         }

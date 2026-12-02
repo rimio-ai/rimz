@@ -7,7 +7,6 @@ use crate::sidebar_pane::view::VisibleRoster;
 use crate::store::snapshot::{
     HookDrainerOutageAgent, SidebarLinkFreshness, SidebarLinkHealth, SidebarPresence,
     SidebarSnapshot, SidebarStallItem, SidebarStallPhase, SidebarStallResource, SidebarUpload,
-    TruthNotice,
 };
 use jiff::Timestamp;
 use ratatui::style::{Modifier, Style};
@@ -16,7 +15,7 @@ use ratatui::text::{Line, Span};
 use super::fmt::age_short;
 use super::labels::{status_glyph, status_rest_style};
 use super::theme::{Component, Theme};
-use super::{Alert, GateNotice, ViewState, layout};
+use super::{Alert, PaneNotice, UiState, ViewState, layout};
 use crate::remote::link::link_badge_heat;
 
 /// The borderless repo header (dashboard L1): the workspace name behind a `⌘`
@@ -91,66 +90,10 @@ pub(super) fn hairline_rule(theme: &Theme, width: usize) -> Line<'static> {
     )
 }
 
-pub(super) fn alert_lines(theme: &Theme, alert: &Alert, now: Timestamp) -> Vec<Line<'static>> {
-    let elapsed = age_short(alert.since, now);
-    vec![Line::styled(
-        format!(
-            "{} Sidebar degraded for {elapsed}: {}",
-            theme.glyph(GlyphRole::ChromeAlert),
-            alert.reason
-        ),
-        theme.alarm(Modifier::BOLD),
-    )]
-}
-
-/// The ` · Esc dismiss` tail of a dismissible notice, from the key bound to
-/// `view.cancel`; empty when nothing is bound.
-fn dismiss_hint(theme: &Theme, keys: &SidebarKeymap) -> String {
-    sequence_label(keys, SidebarAction::ViewCancel)
-        .map(|key| format!("{}{key} dismiss", value_seam(theme)))
-        .unwrap_or_default()
-}
-
-/// The room's skipped settings, above the footer until this view dismisses the list.
-pub(super) fn skipped_settings_line(
-    theme: &Theme,
-    count: usize,
-    keys: &SidebarKeymap,
-) -> Line<'static> {
-    let suffix = if count == 1 { "" } else { "s" };
-    Line::styled(
-        format!(
-            "{} {count} setting{suffix} skipped at start {} rimz doctor{}",
-            theme.glyph(GlyphRole::ChromeAlert),
-            theme.glyph(GlyphRole::Seam),
-            dismiss_hint(theme, keys)
-        ),
-        theme.muted().add_modifier(Modifier::DIM),
-    )
-}
-
-/// A failure or refusal from the last key action, in the bottom chrome until
-/// the next key or Esc.
-pub(super) fn pane_notice_line(
-    theme: &Theme,
-    notice: &super::ui_state::PaneNotice,
-    keys: &SidebarKeymap,
-) -> Line<'static> {
-    Line::styled(
-        format!(
-            "{} {}{}",
-            theme.glyph(GlyphRole::ChromeAlert),
-            notice.chip_text(),
-            dismiss_hint(theme, keys)
-        ),
-        theme.styled(Component::PaneNotice, Modifier::DIM),
-    )
-}
-
-/// The bottom key row: the room modes of this pane's viewers on the left,
-/// then, for a pending prefix, the keys pressed so far and each continuation
-/// key with its short label, right-aligned. The hint is cut from the right
-/// first, so the marks keep their place.
+/// The key row directly above the footer: the room modes of this pane's
+/// viewers on the left, then, for a pending prefix, the keys pressed so far
+/// and each continuation key with its short label, right-aligned. The hint is
+/// cut from the right first, so the marks keep their place.
 pub(super) fn key_row_line(
     theme: &Theme,
     keys: &SidebarKeymap,
@@ -207,48 +150,6 @@ fn room_mode_label(mode: RoomMode) -> &'static str {
     }
 }
 
-pub(super) fn hook_drainer_alert_lines(
-    theme: &Theme,
-    snapshot: &SidebarSnapshot,
-    view: &ViewState,
-) -> Vec<Line<'static>> {
-    if let Some(outage) = &snapshot.hook_drainer_outage {
-        let Some(agent) = outage.agents.first() else {
-            return Vec::new();
-        };
-        let elapsed = age_short(outage.since, snapshot.now);
-        let label = hook_drainer_card_label(snapshot, agent);
-        let cards = if outage.agents.len() == 1 {
-            format!("{label}'s card")
-        } else {
-            format!("{label} and {} other cards", outage.agents.len() - 1)
-        };
-        return vec![Line::styled(
-            format!(
-                "{} hook drainer unreachable for {elapsed}{}{cards} may be stale",
-                theme.glyph(GlyphRole::ChromeAlert),
-                value_seam(theme)
-            ),
-            theme.alarm(Modifier::BOLD),
-        )];
-    }
-    if let Some(lag) = &snapshot.hook_drain_lag {
-        let rate = view
-            .hook_drain_rate
-            .fps
-            .map_or_else(String::new, |fps| format!(", {fps}fps"));
-        return vec![Line::styled(
-            format!(
-                "{} hook drain {} behind{rate}",
-                theme.glyph(GlyphRole::ChromeAlert),
-                age_short(lag.since, snapshot.now)
-            ),
-            theme.styled(Component::HookDrainLag, Modifier::BOLD),
-        )];
-    }
-    Vec::new()
-}
-
 fn hook_drainer_card_label(snapshot: &SidebarSnapshot, outage: &HookDrainerOutageAgent) -> String {
     let row = snapshot
         .agents
@@ -268,79 +169,6 @@ fn hook_drainer_card_label(snapshot: &SidebarSnapshot, outage: &HookDrainerOutag
     crate::agents::spec_by_kind(outage.agent_kind.as_str())
         .map_or(outage.agent_kind.as_str(), |spec| spec.display_name)
         .to_owned()
-}
-
-pub(super) fn throttle_notice_line(
-    theme: &Theme,
-    notice: &crate::store::snapshot::ThrottleNotice,
-    width: usize,
-) -> Line<'static> {
-    let style = theme.styled(Component::ThrottleNotice, Modifier::empty());
-    let prefix = if notice.kind == crate::ids::HoldKind::CheckFailed {
-        ""
-    } else {
-        "starts held: "
-    };
-    let left = vec![Span::styled(
-        format!(
-            "{} {prefix}{}",
-            theme.glyph(GlyphRole::ChromeAlert),
-            notice.reason
-        ),
-        style,
-    )];
-    let count = if notice.count > 1 {
-        format!("{} held{}", notice.count, value_seam(theme))
-    } else {
-        String::new()
-    };
-    let right = vec![Span::styled(
-        format!("{}{count}rimz doctor", value_seam(theme).trim_start()),
-        style,
-    )];
-    let full = left.iter().chain(&right).map(Span::width).sum::<usize>() + 1;
-    layout::pin_right(left, right, width.min(full))
-}
-
-pub(super) fn truth_notice_lines(
-    theme: &Theme,
-    notice: &TruthNotice,
-    now: Timestamp,
-) -> Vec<Line<'static>> {
-    let since_ms = notice.since_ms.min(i64::MAX as u64) as i64;
-    let since = Timestamp::from_millisecond(since_ms).unwrap_or(now);
-    let elapsed = age_short(since, now);
-    let noun = if notice.carried == 1 { "pane" } else { "panes" };
-    vec![Line::styled(
-        format!(
-            "{} pane source degraded{}{} carried {noun}{}{elapsed}",
-            theme.glyph(GlyphRole::ChromeAlert),
-            value_seam(theme),
-            notice.carried,
-            value_seam(theme)
-        ),
-        theme.warn(Modifier::DIM),
-    )]
-}
-
-pub(super) fn gate_notice_lines(theme: &Theme, notice: &GateNotice) -> Vec<Line<'static>> {
-    vec![Line::styled(
-        format!(
-            "{} pane updates held{}{}",
-            theme.glyph(GlyphRole::ChromeAlert),
-            value_seam(theme),
-            gate_rule_label(notice.rule)
-        ),
-        theme.warn(Modifier::DIM),
-    )]
-}
-
-fn gate_rule_label(rule: crate::diag::record::GateRule) -> &'static str {
-    match rule {
-        crate::diag::record::GateRule::FramelessOverFrame => "frameless update",
-        crate::diag::record::GateRule::AgentDemotedToProcess => "agent demotion",
-        crate::diag::record::GateRule::EmptyStampedFrame => "empty pane frame",
-    }
 }
 
 pub(super) fn search_line(
@@ -415,21 +243,41 @@ pub(super) fn search_line(
     Some(Line::from(spans))
 }
 
-pub(super) fn footer_lines(
-    snapshot: &SidebarSnapshot,
-    theme: &Theme,
-    width: usize,
-) -> Vec<Line<'static>> {
-    vec![footer_line(footer_parts(snapshot, theme), width)]
-}
+/// Fewest cells of the active alarm's reason still worth showing clipped with `…`.
+const ALARM_REASON_MIN: usize = 8;
+
+/// Maximum cell width of the single-card label on a `drainer down` chip.
+const DRAINER_LABEL_MAX: usize = 12;
 
 #[derive(Clone)]
 pub(super) struct FooterParts {
-    link: Option<FooterLink>,
-    stall: Option<FooterStall>,
-    presence: Option<Span<'static>>,
+    body: FooterBody,
     help: Span<'static>,
     help_key: String,
+}
+
+#[derive(Clone)]
+enum FooterBody {
+    Normal(Box<FooterNormal>),
+    Alarm(Box<FooterAlarm>),
+}
+
+#[derive(Clone)]
+struct FooterNormal {
+    link: Option<FooterLink>,
+    stall: Option<FooterStall>,
+    notices: Option<FooterNotices>,
+    presence: Option<Span<'static>>,
+}
+
+#[derive(Clone)]
+struct FooterAlarm {
+    glyph: String,
+    elapsed: String,
+    reason: String,
+    style: Style,
+    key_chip: Option<Span<'static>>,
+    separator: Span<'static>,
 }
 
 #[derive(Clone)]
@@ -448,24 +296,141 @@ struct FooterStall {
     overflow: Style,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone)]
+struct FooterNotices {
+    lead: Span<'static>,
+    chips: Vec<NoticeChip>,
+    separator: Span<'static>,
+    overflow: Style,
+}
+
+#[derive(Clone)]
+struct NoticeChip {
+    full: Span<'static>,
+    short: Span<'static>,
+}
+
+impl NoticeChip {
+    fn new(full: impl Into<String>, short: impl Into<String>, style: Style) -> Self {
+        Self {
+            full: Span::styled(full.into(), style),
+            short: Span::styled(short.into(), style),
+        }
+    }
+
+    fn same(text: impl Into<String>, style: Style) -> Self {
+        let text = text.into();
+        Self::new(text.clone(), text, style)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum FooterStep {
     Full,
     NoPresence,
     ShortHelp,
     BareLink,
+    ShortChips,
     NoHelp,
+    StallNamedOverflow,
+    DropChips(usize),
+    StallCountOverflow,
+    StallNoWord,
+    NoticesGlyphOnly,
+    StallGlyphOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StallMode {
+    All,
     NamedOverflow,
     CountOverflow,
+    NoWord,
     GlyphOnly,
 }
 
-pub(super) fn footer_parts(snapshot: &SidebarSnapshot, theme: &Theme) -> FooterParts {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoticeMode {
+    Full,
+    Short(usize),
+    GlyphOnly,
+}
+
+impl FooterStep {
+    fn show_presence(self) -> bool {
+        matches!(self, Self::Full)
+    }
+
+    fn short_help(self) -> bool {
+        !matches!(self, Self::Full | Self::NoPresence)
+    }
+
+    fn allow_no_help(self) -> bool {
+        !matches!(
+            self,
+            Self::Full | Self::NoPresence | Self::ShortHelp | Self::BareLink | Self::ShortChips
+        )
+    }
+
+    fn bare_link(self) -> bool {
+        !matches!(self, Self::Full | Self::NoPresence | Self::ShortHelp)
+    }
+
+    fn stall_mode(self) -> StallMode {
+        match self {
+            Self::Full
+            | Self::NoPresence
+            | Self::ShortHelp
+            | Self::BareLink
+            | Self::ShortChips
+            | Self::NoHelp => StallMode::All,
+            Self::StallNamedOverflow | Self::DropChips(_) => StallMode::NamedOverflow,
+            Self::StallCountOverflow => StallMode::CountOverflow,
+            Self::StallNoWord | Self::NoticesGlyphOnly => StallMode::NoWord,
+            Self::StallGlyphOnly => StallMode::GlyphOnly,
+        }
+    }
+
+    fn notice_mode(self, total: usize) -> NoticeMode {
+        match self {
+            Self::Full | Self::NoPresence | Self::ShortHelp | Self::BareLink => NoticeMode::Full,
+            Self::ShortChips | Self::NoHelp | Self::StallNamedOverflow => NoticeMode::Short(total),
+            Self::DropChips(visible) => NoticeMode::Short(visible),
+            Self::StallCountOverflow | Self::StallNoWord => NoticeMode::Short(total.min(1)),
+            Self::NoticesGlyphOnly | Self::StallGlyphOnly => NoticeMode::GlyphOnly,
+        }
+    }
+}
+
+pub(super) fn footer_parts(
+    snapshot: &SidebarSnapshot,
+    alert: Option<&Alert>,
+    view: &ViewState,
+    ui: &UiState,
+    theme: &Theme,
+) -> FooterParts {
     let help_key = sequence_label(&snapshot.keys, SidebarAction::Help).unwrap_or_default();
+    let body = match alert {
+        Some(alert) => FooterBody::Alarm(Box::new(FooterAlarm {
+            glyph: theme.glyph(GlyphRole::ChromeAlert).to_owned(),
+            elapsed: age_short(alert.since, snapshot.now),
+            reason: alert.reason.clone(),
+            style: theme.styled(Component::FooterAlarm, Modifier::BOLD),
+            key_chip: view
+                .notice
+                .as_ref()
+                .map(|notice| key_chip_span(notice, theme)),
+            separator: notice_separator(theme),
+        })),
+        None => FooterBody::Normal(Box::new(FooterNormal {
+            link: snapshot.link.as_ref().map(|link| link_badge(link, theme)),
+            stall: (!snapshot.stall.is_empty()).then(|| stall_badge(&snapshot.stall, theme)),
+            notices: notice_badge(snapshot, view, ui, theme),
+            presence: presence_badge(snapshot.presence, snapshot.now, theme),
+        })),
+    };
     FooterParts {
-        link: snapshot.link.as_ref().map(|link| link_badge(link, theme)),
-        stall: (!snapshot.stall.is_empty()).then(|| stall_badge(&snapshot.stall, theme)),
-        presence: presence_badge(snapshot.presence, snapshot.now, theme),
+        body,
         help: Span::styled(
             if help_key.is_empty() {
                 String::new()
@@ -479,86 +444,187 @@ pub(super) fn footer_parts(snapshot: &SidebarSnapshot, theme: &Theme) -> FooterP
 }
 
 pub(super) fn footer_line(parts: FooterParts, width: usize) -> Line<'static> {
-    use FooterStep::*;
-    for step in [
-        Full,
-        NoPresence,
-        ShortHelp,
-        BareLink,
-        NoHelp,
-        NamedOverflow,
-        CountOverflow,
-        GlyphOnly,
-    ] {
-        let mut left = parts.left(step);
-        let left_width = layout::spans_width(&left);
-        let fits = |help_width| {
-            let gap = if left_width > 0 && help_width > 0 {
-                2
-            } else {
-                0
-            };
-            left_width + gap + help_width <= width
-        };
-        let mut help = parts.help.clone();
-        if step >= ShortHelp {
-            help.content = parts.help_key.clone().into();
-        }
-        if step >= NoHelp && !fits(help.width()) {
-            help.content = "".into();
-        }
-        if !fits(help.width()) {
-            continue;
-        }
-        if help.width() > 0 {
-            left.push(Span::raw(" ".repeat(width - left_width - help.width())));
-            left.push(help);
-        }
-        return Line::from(left);
+    let FooterParts {
+        body,
+        help,
+        help_key,
+    } = parts;
+    match body {
+        FooterBody::Alarm(alarm) => alarm_footer_line(&alarm, &help, &help_key, width),
+        FooterBody::Normal(normal) => normal_footer_line(&normal, &help, &help_key, width),
     }
-    Line::from(layout::trim_spans_to_width(parts.left(GlyphOnly), width))
 }
 
-impl FooterParts {
-    fn left(&self, step: FooterStep) -> Vec<Span<'static>> {
-        let mut left = Vec::new();
-        if let Some(link) = &self.link {
-            left.push(if step >= FooterStep::BareLink && !link.keep_figure {
-                link.bare.clone()
-            } else {
-                link.full.clone()
-            });
-        }
-        if let Some(stall) = &self.stall {
-            if !left.is_empty() {
-                left.push(Span::raw("  "));
-            }
-            left.extend(stall.spans(step));
-        }
-        if step == FooterStep::Full
-            && let Some(presence) = &self.presence
-        {
-            if !left.is_empty() {
-                left.push(Span::raw("  "));
-            }
-            left.push(presence.clone());
-        }
-        left
+fn fit_footer_line(
+    mut left: Vec<Span<'static>>,
+    help: Option<&Span<'static>>,
+    width: usize,
+) -> Option<Line<'static>> {
+    let left_width = layout::spans_width(&left);
+    let help = help.filter(|span| span.width() > 0);
+    let help_width = help.map_or(0, Span::width);
+    let gap = if left_width > 0 && help_width > 0 {
+        2
+    } else {
+        0
+    };
+    if left_width + gap + help_width > width {
+        return None;
     }
+    if let Some(help) = help {
+        left.push(Span::raw(" ".repeat(width - left_width - help_width)));
+        left.push(help.clone());
+    }
+    Some(Line::from(left))
+}
+
+fn normal_footer_line(
+    normal: &FooterNormal,
+    help: &Span<'static>,
+    help_key: &str,
+    width: usize,
+) -> Line<'static> {
+    let chip_count = normal.notices.as_ref().map_or(0, |group| group.chips.len());
+    let mut steps = Vec::with_capacity(11 + chip_count.saturating_sub(1));
+    steps.extend([
+        FooterStep::Full,
+        FooterStep::NoPresence,
+        FooterStep::ShortHelp,
+        FooterStep::BareLink,
+        FooterStep::ShortChips,
+        FooterStep::NoHelp,
+        FooterStep::StallNamedOverflow,
+    ]);
+    for visible in (1..chip_count).rev() {
+        steps.push(FooterStep::DropChips(visible));
+    }
+    steps.extend([
+        FooterStep::StallCountOverflow,
+        FooterStep::StallNoWord,
+        FooterStep::NoticesGlyphOnly,
+        FooterStep::StallGlyphOnly,
+    ]);
+
+    let short_help = Span::styled(help_key.to_owned(), help.style);
+    for step in steps {
+        let left = normal_left(normal, step);
+        let active_help = if step.short_help() { &short_help } else { help };
+        if let Some(line) = fit_footer_line(left.clone(), Some(active_help), width) {
+            return line;
+        }
+        if step.allow_no_help()
+            && let Some(line) = fit_footer_line(left, None, width)
+        {
+            return line;
+        }
+    }
+    Line::from(layout::trim_spans_to_width(
+        normal_left(normal, FooterStep::StallGlyphOnly),
+        width,
+    ))
+}
+
+fn normal_left(normal: &FooterNormal, step: FooterStep) -> Vec<Span<'static>> {
+    let mut left = Vec::new();
+    if let Some(link) = &normal.link {
+        left.push(if step.bare_link() && !link.keep_figure {
+            link.bare.clone()
+        } else {
+            link.full.clone()
+        });
+    }
+    if let Some(stall) = &normal.stall {
+        if !left.is_empty() {
+            left.push(Span::raw("  "));
+        }
+        left.extend(stall.spans(step.stall_mode()));
+    }
+    if let Some(notices) = &normal.notices {
+        if !left.is_empty() {
+            left.push(Span::raw("  "));
+        }
+        left.extend(notices.spans(step.notice_mode(notices.chips.len())));
+    }
+    if step.show_presence()
+        && let Some(presence) = &normal.presence
+    {
+        if !left.is_empty() {
+            left.push(Span::raw("  "));
+        }
+        left.push(presence.clone());
+    }
+    left
+}
+
+fn alarm_footer_line(
+    alarm: &FooterAlarm,
+    help: &Span<'static>,
+    help_key: &str,
+    width: usize,
+) -> Line<'static> {
+    let full_help = (help.width() > 0).then_some(help);
+    let short_help = (!help_key.is_empty()).then(|| Span::styled(help_key.to_owned(), help.style));
+    let base = format!("{} sidebar degraded {}", alarm.glyph, alarm.elapsed);
+    let with_reason = if alarm.reason.is_empty() {
+        base.clone()
+    } else {
+        format!("{base}: {}", alarm.reason)
+    };
+    let clipped_reason = if alarm.reason.is_empty() {
+        None
+    } else {
+        let prefix = format!("{base}: ");
+        let help_overhead = short_help.as_ref().map_or(0, |h| 2 + h.width());
+        let budget = width.saturating_sub(layout::text_width(&prefix) + help_overhead);
+        (budget >= ALARM_REASON_MIN)
+            .then(|| format!("{prefix}{}", layout::ellipsize(&alarm.reason, budget)))
+    };
+    let short_base = format!("{} degraded {}", alarm.glyph, alarm.elapsed);
+    let no_age = format!("{} degraded", alarm.glyph);
+    let span = |text: &str| vec![Span::styled(text.to_owned(), alarm.style)];
+    let with_key = alarm.key_chip.as_ref().map(|chip| {
+        vec![
+            Span::styled(with_reason.clone(), alarm.style),
+            alarm.separator.clone(),
+            chip.clone(),
+        ]
+    });
+
+    let candidates = [
+        (with_key, full_help),
+        (Some(span(&with_reason)), full_help),
+        (Some(span(&with_reason)), short_help.as_ref()),
+        (clipped_reason.as_deref().map(span), short_help.as_ref()),
+        (Some(span(&base)), short_help.as_ref()),
+        (Some(span(&short_base)), short_help.as_ref()),
+        (Some(span(&short_base)), None),
+        (Some(span(&no_age)), short_help.as_ref()),
+        (Some(span(&no_age)), None),
+        (Some(span(&alarm.glyph)), short_help.as_ref()),
+        (Some(span(&alarm.glyph)), None),
+    ];
+
+    candidates
+        .into_iter()
+        .find_map(|(left, help)| fit_footer_line(left?, help, width))
+        .unwrap_or_else(|| Line::from(layout::trim_spans_to_width(span(&alarm.glyph), width)))
 }
 
 impl FooterStall {
-    fn spans(&self, step: FooterStep) -> Vec<Span<'static>> {
-        let lead = if step == FooterStep::GlyphOnly {
+    fn spans(&self, mode: StallMode) -> Vec<Span<'static>> {
+        if mode == StallMode::GlyphOnly {
+            return vec![self.glyph.clone()];
+        }
+        let lead = if mode == StallMode::NoWord {
             &self.glyph
         } else {
             &self.lead
         };
         let mut spans = vec![lead.clone(), Span::raw(" ")];
-        let visible = if step >= FooterStep::NamedOverflow {
-            self.items.len().min(1)
-        } else {
+        let visible = if mode == StallMode::All {
             self.items.len()
+        } else {
+            self.items.len().min(1)
         };
         for (index, (_, item)) in self.items[..visible].iter().enumerate() {
             if index > 0 {
@@ -568,12 +634,193 @@ impl FooterStall {
         }
         let overflow = match &self.items[visible..] {
             [] => return spans,
-            [(name, _)] if step == FooterStep::NamedOverflow => format!(" +{name}"),
+            [(name, _)] if mode == StallMode::NamedOverflow => format!(" +{name}"),
             hidden => format!(" +{}", hidden.len()),
         };
         spans.push(Span::styled(overflow, self.overflow));
         spans
     }
+}
+
+impl FooterNotices {
+    fn spans(&self, mode: NoticeMode) -> Vec<Span<'static>> {
+        let (visible, use_full) = match mode {
+            NoticeMode::GlyphOnly => return vec![self.lead.clone()],
+            NoticeMode::Full => (self.chips.len(), true),
+            NoticeMode::Short(visible) => (visible.min(self.chips.len()), false),
+        };
+        let mut spans = vec![self.lead.clone(), Span::raw(" ")];
+        for (index, chip) in self.chips[..visible].iter().enumerate() {
+            if index > 0 {
+                spans.push(self.separator.clone());
+            }
+            spans.push(if use_full { &chip.full } else { &chip.short }.clone());
+        }
+        let hidden = self.chips.len() - visible;
+        if hidden > 0 {
+            spans.push(Span::styled(format!(" +{hidden}"), self.overflow));
+        }
+        spans
+    }
+}
+
+fn notice_separator(theme: &Theme) -> Span<'static> {
+    Span::styled(
+        value_seam(theme),
+        theme.styled(Component::NoticeSeparator, theme.faint().add_modifier),
+    )
+}
+
+fn key_chip_span(notice: &PaneNotice, theme: &Theme) -> Span<'static> {
+    let style = match notice {
+        PaneNotice::Failed { .. } => theme.styled(Component::NoticeKeyFailed, Modifier::empty()),
+        PaneNotice::Refused(_) => {
+            theme.styled(Component::NoticeKeyRefused, theme.muted().add_modifier)
+        }
+    };
+    Span::styled(notice.chip_text().into_owned(), style)
+}
+
+fn notice_badge(
+    snapshot: &SidebarSnapshot,
+    view: &ViewState,
+    ui: &UiState,
+    theme: &Theme,
+) -> Option<FooterNotices> {
+    let mut chips = Vec::new();
+    let mut any_warning = false;
+
+    if let Some(notice) = &view.notice {
+        if matches!(notice, PaneNotice::Failed { .. }) {
+            any_warning = true;
+        }
+        let span = key_chip_span(notice, theme);
+        chips.push(NoticeChip {
+            full: span.clone(),
+            short: span,
+        });
+    }
+
+    if matches!(snapshot.upload, Some(SidebarUpload::Failed { .. })) {
+        any_warning = true;
+        chips.push(NoticeChip::same(
+            "upload failed",
+            theme.styled(Component::NoticeUploadFailed, Modifier::empty()),
+        ));
+    }
+
+    if let Some(outage) = &snapshot.hook_drainer_outage
+        && let Some(first) = outage.agents.first()
+    {
+        any_warning = true;
+        let elapsed = age_short(outage.since, snapshot.now);
+        let short = format!("drainer down {elapsed}");
+        let detail = if outage.agents.len() == 1 {
+            layout::ellipsize(&hook_drainer_card_label(snapshot, first), DRAINER_LABEL_MAX)
+        } else {
+            format!("{} cards", outage.agents.len())
+        };
+        chips.push(NoticeChip::new(
+            format!("{short}: {detail}"),
+            short,
+            theme.styled(Component::NoticeDrainerDown, Modifier::empty()),
+        ));
+    }
+
+    if let Some(lag) = &snapshot.hook_drain_lag {
+        any_warning = true;
+        let elapsed = age_short(lag.since, snapshot.now);
+        let (full, short) = if view.hook_drain_rate.stalled == Some(true) {
+            let text = format!("drain {elapsed} stuck");
+            (text.clone(), text)
+        } else {
+            (
+                format!("drain {elapsed} behind"),
+                format!("drain {elapsed}"),
+            )
+        };
+        chips.push(NoticeChip::new(
+            full,
+            short,
+            theme.styled(Component::NoticeDrainLag, Modifier::empty()),
+        ));
+    }
+
+    if let Some(truth) = &snapshot.truth_degraded {
+        any_warning = true;
+        let since_ms = truth.since_ms.min(i64::MAX as u64) as i64;
+        let since = Timestamp::from_millisecond(since_ms).unwrap_or(snapshot.now);
+        let elapsed = age_short(since, snapshot.now);
+        let noun = if truth.carried == 1 { "pane" } else { "panes" };
+        let short = format!("{} {noun} stale", truth.carried);
+        chips.push(NoticeChip::new(
+            format!("{short} {elapsed}"),
+            short,
+            theme.styled(Component::NoticePanesStale, Modifier::empty()),
+        ));
+    }
+
+    if ui.gate_held {
+        any_warning = true;
+        chips.push(NoticeChip::new(
+            "pane updates held",
+            "updates held",
+            theme.styled(Component::NoticeUpdatesHeld, Modifier::empty()),
+        ));
+    }
+
+    for throttle in &snapshot.throttle_notices {
+        any_warning = true;
+        let short = if throttle.count == 1 {
+            "start held".to_owned()
+        } else {
+            format!("{} starts held", throttle.count)
+        };
+        let cause = match throttle.kind {
+            crate::ids::HoldKind::CheckFailed => Some("capacity check"),
+            crate::ids::HoldKind::Disk => Some("low disk"),
+            crate::ids::HoldKind::Store => Some("limit check"),
+            _ => None,
+        };
+        let full = match cause {
+            Some(cause) => format!("{short}: {cause}"),
+            None => short.clone(),
+        };
+        chips.push(NoticeChip::new(
+            full,
+            short,
+            theme.styled(Component::NoticeStartsHeld, Modifier::empty()),
+        ));
+    }
+
+    if let Some(skipped) = super::compose::shown_skipped(snapshot, None, view) {
+        let noun = if skipped.count == 1 {
+            "setting"
+        } else {
+            "settings"
+        };
+        chips.push(NoticeChip::new(
+            format!("{} {noun} skipped", skipped.count),
+            format!("{} skipped", skipped.count),
+            theme.styled(Component::NoticeSkipped, Modifier::DIM),
+        ));
+    }
+
+    if chips.is_empty() {
+        return None;
+    }
+
+    let lead_style = if any_warning {
+        theme.styled(Component::NoticeLead, Modifier::BOLD)
+    } else {
+        theme.styled(Component::NoticeLeadQuiet, Modifier::DIM)
+    };
+    Some(FooterNotices {
+        lead: Span::styled(theme.glyph(GlyphRole::ChromeAlert).to_owned(), lead_style),
+        chips,
+        separator: notice_separator(theme),
+        overflow: theme.styled(Component::NoticeOverflow, Modifier::DIM),
+    })
 }
 
 fn stall_badge(items: &[SidebarStallItem], theme: &Theme) -> FooterStall {
@@ -658,25 +905,16 @@ fn presence_badge(
 /// the hint drops and the bar takes its cells.
 const UPLOAD_BAR_MIN: usize = 4;
 
-/// The paste upload row above the footer: the upload glyph, then a running
-/// transfer's progress bar and cancel hint, or a failed one's reason.
+/// The running paste upload row above the footer: the upload glyph, progress
+/// bar, and cancel hint. A failed upload renders as a footer chip instead.
 pub(super) fn upload_line(
     theme: &Theme,
-    upload: &SidebarUpload,
+    received: u64,
+    total: u64,
     width: usize,
     pixels: Option<&mut crate::sidebar_pane::pixel::meter::MeterPixels>,
 ) -> Line<'static> {
     let glyph = theme.glyph(GlyphRole::ChromeUpload);
-    let (received, total) = match upload {
-        SidebarUpload::Failed { reason } => {
-            let style = theme.styled(Component::UploadFailed, Modifier::empty());
-            return Line::from(Span::styled(
-                format!("{glyph} upload failed: {reason}"),
-                style,
-            ));
-        }
-        SidebarUpload::Running { received, total } => (*received, *total),
-    };
     let lead = Span::styled(
         glyph.to_owned(),
         theme.styled(Component::UploadProgress, Modifier::empty()),
@@ -978,20 +1216,32 @@ fn help_body_rows(
         (focus_key, Some(GlyphRole::KeysSidebar), "sidebar"),
         (zoom_key, None, "zoom"),
     ];
-    if room_keys.iter().any(|(key, _, _)| key.is_some()) {
-        lines.push(Line::default());
-        for (key, role, label) in room_keys {
-            let Some(key) = key else { continue };
-            let entry = key_entry(
-                theme,
-                role.map(|role| key_icon(theme, role)),
-                focus_chord_label(key),
-                label,
-            );
-            let key_w = layout::text_width(&entry.key);
-            lines.push(Line::from(render_entry(theme, entry, key_w)).style(theme.body()));
-        }
+    lines.push(Line::default());
+    for (key, role, label) in room_keys {
+        let Some(key) = key else { continue };
+        let entry = key_entry(
+            theme,
+            role.map(|role| key_icon(theme, role)),
+            focus_chord_label(key),
+            label,
+        );
+        let key_w = layout::text_width(&entry.key);
+        lines.push(Line::from(render_entry(theme, entry, key_w)).style(theme.body()));
     }
+    lines.push(
+        Line::from(vec![
+            Span::styled(
+                theme.glyph(GlyphRole::ChromeAlert).to_owned(),
+                theme.styled(Component::NoticeLead, Modifier::BOLD),
+            ),
+            Span::styled(" notices   ", theme.faint()),
+            Span::styled(
+                "rimz doctor",
+                theme.styled(Component::HelpKey, Modifier::BOLD),
+            ),
+        ])
+        .style(theme.body()),
+    );
     lines
 }
 
@@ -1408,5 +1658,20 @@ mod tests {
 
         assert!(sidebar.contains("alt p"), "{sidebar}");
         assert!(zoom.contains("alt g"), "{zoom}");
+    }
+
+    #[test]
+    fn help_always_ends_with_the_notices_doctor_legend_row() {
+        let theme = Theme::fixed(false);
+        for (focus, zoom) in [(None, None), (Some("Alt+p"), Some("Alt+g"))] {
+            let lines = help_body_rows(&theme, focus, zoom, &SidebarKeymap::default());
+            let last = lines.last().expect("help rows");
+            let text: String = last
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            assert_eq!(text, "⚠ notices   rimz doctor", "{text:?}");
+        }
     }
 }

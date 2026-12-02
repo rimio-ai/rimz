@@ -81,68 +81,40 @@ fn physical_rows_label_cockpit_providers_chrome_groups_cards_processes_and_paddi
 }
 
 #[test]
-fn wrapped_alert_continuations_keep_chrome_label_on_painted_rows() {
-    let snapshot = snapshot_with(Vec::new());
-    let alert = Alert::active(
-        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega",
-        fixed_now(),
-    );
-    let (ui, buffer) = painted(&snapshot, Some(&alert), 26, 30);
-    let rows = ui
-        .frame_rows(&buffer)
-        .map(|row| (row.label.as_str().to_owned(), row.plain_text()))
-        .collect::<Vec<_>>();
-    let first = rows
-        .iter()
-        .position(|(_, text)| text.contains("alpha"))
-        .expect("alert start");
-    let last = rows
-        .iter()
-        .position(|(_, text)| text.contains("omega"))
-        .expect("alert continuation");
-    assert!(last > first);
-    assert!(
-        rows[first..=last]
-            .iter()
-            .all(|(label, _)| label == "chrome"),
-        "{rows:?}"
-    );
-}
-
-#[test]
-fn a_long_alert_paints_as_gutter_rows_within_the_chrome_keeping_every_word() {
+fn long_active_alert_stays_on_one_chrome_labeled_footer_row_with_clipped_reason() {
     let snapshot = snapshot_with(Vec::new());
     let reason = "alpha beta supercalifragilisticexpialidocious gamma delta epsilon zeta omega";
     let alert = Alert::active(reason, fixed_now());
-    let (ui, buffer) = painted(&snapshot, Some(&alert), 26, 30);
+    let (ui, buffer) = painted(&snapshot, Some(&alert), 40, 30);
     let rows = ui
         .frame_rows(&buffer)
         .map(|row| (row.label.as_str().to_owned(), row.plain_text()))
         .collect::<Vec<_>>();
-    let first = rows
+    let alert_rows: Vec<_> = rows
         .iter()
-        .position(|(_, text)| text.contains("Sidebar degraded"))
-        .expect("alert start");
-    let last = rows
-        .iter()
-        .position(|(_, text)| text.contains("omega"))
-        .expect("alert end");
-    let alert_rows = &rows[first..=last];
-    for (label, text) in alert_rows {
-        assert_eq!(label, "chrome", "{rows:#?}");
-        assert!(
-            text.starts_with(' ') && !text.starts_with("  "),
-            "{rows:#?}"
-        );
-        assert!(text.ends_with(' '), "the right rail stays clear: {rows:#?}");
-    }
-    let painted = alert_rows
-        .iter()
-        .flat_map(|(_, text)| text.split_whitespace())
-        .collect::<String>();
+        .enumerate()
+        .filter(|(_, (_, text))| text.contains("degraded"))
+        .collect();
+    assert_eq!(
+        alert_rows.len(),
+        1,
+        "alarm never wraps onto extra rows: {rows:#?}"
+    );
+    let (index, (label, text)) = alert_rows[0];
+    assert_eq!(
+        index,
+        rows.len() - 1,
+        "alarm footer is the last painted row"
+    );
+    assert_eq!(label, "chrome", "{rows:#?}");
     assert!(
-        painted.ends_with(&reason.split_whitespace().collect::<String>()),
-        "{rows:#?}"
+        text.starts_with(' ') && !text.starts_with("  "),
+        "leading gutter kept: {text:?}"
+    );
+    assert!(text.ends_with(' '), "right rail stays clear: {text:?}");
+    assert!(
+        text.contains("alpha beta …"),
+        "reason clips with ellipsis: {text:?}"
     );
 }
 

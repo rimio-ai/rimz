@@ -51,13 +51,13 @@ fn hook_drain_rate_follows_committed_counts_on_both_delivery_paths() {
         let applied = rig.state.pane.content_applications;
         rig.fold(fetched, SnapshotSource::Produced);
         let clock_only = rig.state.pane.content_applications == applied;
-        (rig.view().ui().hook_drain_rate.fps, clock_only)
+        (rig.view().ui().hook_drain_rate.stalled, clock_only)
     };
     let observed = [
         fold(Some(100), true, 0),
-        fold(Some(110), true, 2),
-        fold(Some(200), true, 5),
-        fold(Some(200), true, 10),
+        fold(Some(101), true, 2),
+        fold(Some(102), true, 5),
+        fold(Some(102), true, 10),
         fold(Some(50), true, 15),
         fold(Some(150), true, 20),
         fold(None, true, 25),
@@ -70,17 +70,17 @@ fn hook_drain_rate_follows_committed_counts_on_both_delivery_paths() {
         [
             (None, false),
             (None, false),
-            (Some(20), false),
-            (Some(0), true),
+            (Some(false), false),
+            (Some(true), true),
             (None, false),
-            (Some(20), false),
+            (Some(false), false),
             (None, false),
             (None, false),
             (None, false),
             (None, false),
         ],
-        "one sample has no rate, a hung drainer's unchanged fold reads 0, and a lower or \
-         lost count or lag starts the rate over"
+        "one sample has no verdict, slow progress (100->102 over 5 s) is not stalled, a hung \
+         drainer's unchanged fold reads stalled, and a lower or lost count or lag starts over"
     );
 }
 
@@ -98,11 +98,11 @@ fn hook_drain_lag_survives_esc() {
         });
         rig.fold(fetched.clone(), SnapshotSource::Cached);
     }
-    assert_eq!(rig.view().ui().hook_drain_rate.fps, Some(20));
+    assert_eq!(rig.view().ui().hook_drain_rate.stalled, Some(false));
     rig.input(KeyAction::Cancel);
     assert_eq!(
-        rig.view().ui().hook_drain_rate.fps,
-        Some(20),
+        rig.view().ui().hook_drain_rate.stalled,
+        Some(false),
         "Esc does not dismiss the lag line"
     );
     assert!(rig.view().ctx().current.hook_drain_lag.is_some());
@@ -2050,7 +2050,7 @@ fn sustained_failures_keep_the_frame_and_alert_until_completed_production() {
     let mut screen = vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
     screen.process(&output.0.lock().unwrap());
     let screen = screen.screen().contents();
-    assert!(screen.contains("Sidebar degraded"), "{screen}");
+    assert!(screen.contains("sidebar degraded"), "{screen}");
     assert!(screen.contains(&committed_names[0]), "{screen}");
 
     rig.fold(snapshot.clone(), SnapshotSource::Cached);

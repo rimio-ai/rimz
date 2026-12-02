@@ -195,7 +195,7 @@ fn bottom_chrome_text(snapshot: &SidebarSnapshot, view: &ViewState, cells: usize
 fn skipped_settings_notice_shows_until_this_list_is_dismissed() {
     let mut snapshot = snapshot_with(Vec::new());
     snapshot.providers = two_provider_panels();
-    let notice = "2 settings skipped at start · rimz doctor · Esc dismiss";
+    let chip = "⚠ 2 settings skipped";
     for (shown, dismissed, visible) in [
         (skipped(2, "aa"), None, true),
         (None, None, false),
@@ -208,21 +208,18 @@ fn skipped_settings_notice_shows_until_this_list_is_dismissed() {
             ..Default::default()
         };
         let text = bottom_chrome_text(&snapshot, &view, 90);
-        assert_eq!(text.contains(notice), visible, "{dismissed:?}\n{text}");
-        assert_eq!(text.contains("skipped at start"), visible, "{text}");
+        assert_eq!(text.contains(chip), visible, "{dismissed:?}\n{text}");
+        assert_eq!(text.contains("skipped"), visible, "{text}");
     }
     snapshot.skipped_settings = skipped(1, "aa");
-    snapshot.keys = crate::config::keys::sidebar::SidebarKeymap::rebound(&[("Esc", "none")]);
     let text = bottom_chrome_text(&snapshot, &ViewState::default(), 90);
-    assert!(
-        text.contains("1 setting skipped at start · rimz doctor"),
-        "{text}"
-    );
-    assert!(!text.contains("dismiss"), "no cancel key, no hint:\n{text}");
+    assert!(text.contains("⚠ 1 setting skipped"), "{text}");
+    assert!(!text.contains("dismiss"), "{text}");
+    assert!(!text.contains("rimz doctor"), "{text}");
 }
 
 #[test]
-fn a_dismissed_skipped_list_folds_the_footer_as_if_nothing_were_skipped() {
+fn skipped_settings_stays_on_the_folded_footer_and_clears_on_dismissal() {
     let mut snapshot = snapshot_with(Vec::new());
     snapshot.providers = two_provider_panels();
     snapshot.theme.display.provider_tabs = crate::config::ProviderTabsMode::Always;
@@ -230,14 +227,18 @@ fn a_dismissed_skipped_list_folds_the_footer_as_if_nothing_were_skipped() {
     let clean = bottom_chrome_text(&snapshot, &ViewState::default(), 60);
     snapshot.skipped_settings = skipped(2, "aa");
     let shown = bottom_chrome_text(&snapshot, &ViewState::default(), 60);
-    let without_notice = shown
-        .lines()
-        .filter(|line| !line.contains("skipped at start") && !line.contains("dismiss"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_ne!(
-        without_notice, clean,
-        "the fixture folds its footer only when nothing is skipped"
+    assert_eq!(
+        shown.lines().count(),
+        clean.lines().count(),
+        "a skipped-settings chip must not unfold the folded footer:\n{shown}\n---\n{clean}"
+    );
+    assert!(
+        shown
+            .lines()
+            .last()
+            .unwrap()
+            .contains("⚠ 2 settings skipped"),
+        "{shown}"
     );
     let dismissed = ViewState {
         dismissed_skipped: Some("aa".into()),
@@ -247,19 +248,28 @@ fn a_dismissed_skipped_list_folds_the_footer_as_if_nothing_were_skipped() {
 }
 
 #[test]
-fn skipped_settings_notice_wraps_whole_at_a_narrow_pane() {
+fn skipped_settings_chip_shortens_on_a_narrow_pane_without_adding_rows() {
     let mut snapshot = snapshot_with(Vec::new());
     snapshot.skipped_settings = skipped(2, "aa");
-    let text = bottom_chrome_text(&snapshot, &ViewState::default(), 46);
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let wide = bottom_chrome_text(&snapshot, &ViewState::default(), 46);
+    let narrow = bottom_chrome_text(&snapshot, &ViewState::default(), 20);
+    assert_eq!(wide.lines().count(), narrow.lines().count());
     assert!(
-        words.contains("2 settings skipped at start · rimz doctor · Esc dismiss"),
-        "{text}"
+        wide.lines()
+            .last()
+            .unwrap()
+            .contains("⚠ 2 settings skipped"),
+        "{wide}"
     );
     assert!(
-        text.lines()
-            .all(|line| crate::sidebar_pane::render::layout::text_width(line) <= 46),
-        "{text}"
+        narrow.lines().last().unwrap().contains("⚠ 2 skipped"),
+        "{narrow}"
+    );
+    assert!(
+        narrow
+            .lines()
+            .all(|line| crate::sidebar_pane::render::layout::text_width(line) <= 20),
+        "{narrow}"
     );
 }
 

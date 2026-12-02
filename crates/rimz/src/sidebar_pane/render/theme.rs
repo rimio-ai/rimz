@@ -399,13 +399,13 @@ impl Theme {
     }
 
     /// Flat health-tone accessors for fixed chrome: `good` for the positive tier
-    /// (diff additions, trunk markers), `warn` for the attention/gate-notice
+    /// (diff additions, trunk markers), `warn` for the attention/unread-banner
     /// floor, and `alarm` for the negative tier (diff removals, a spent budget's
     /// red track, a critical gate). The continuous green→red sweep lives in
     /// [`heat_tone`](Self::heat_tone) / [`warm_heat_tone`](Self::warm_heat_tone),
-    /// and a fixed `caution` mark (the stall lead and figure) names a
-    /// [`Component`], as `accent`/`cool`/`meta` always do, so it needs no
-    /// flat accessor.
+    /// and a fixed `caution` mark (the stall lead/figure and footer warning
+    /// chips) names a [`Component`], as `accent`/`cool`/`meta` always do, so it
+    /// needs no flat accessor.
     pub(crate) fn good(&self, modifier: Modifier) -> Style {
         self.style(tone_color(self.palette.good), modifier)
     }

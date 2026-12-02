@@ -158,6 +158,9 @@ impl<'a> Dashboard<'a> {
     fn folded_footer(mut self) -> Self {
         self.folded_footer = Some(super::chrome::footer_parts(
             &tabbed_provider_snapshot(),
+            None,
+            &ViewState::default(),
+            &UiState::default(),
             self.theme,
         ));
         self
@@ -254,6 +257,22 @@ fn snapshot_to_screen_with_alert_and_ui(
     parser.screen().contents()
 }
 
+/// Every physical terminal row `0..height` after painting, including trailing
+/// blank rows that `vt100::Screen::contents()` strips.
+fn snapshot_to_rows_with_alert_and_ui(
+    snapshot: &SidebarSnapshot,
+    alert: Option<&Alert>,
+    ui: &ViewState,
+    pane_ui: &UiState,
+    width: u16,
+    height: u16,
+) -> Vec<String> {
+    let bytes = snapshot_to_bytes_with_alert_and_ui(snapshot, alert, ui, pane_ui, width, height);
+    let mut parser = vt100::Parser::new(height.try_into().unwrap(), width.try_into().unwrap(), 0);
+    parser.process(&bytes);
+    parser.screen().rows(0, width).collect()
+}
+
 fn snapshot_to_bytes_with_alert_and_ui(
     snapshot: &SidebarSnapshot,
     alert: Option<&Alert>,
@@ -304,7 +323,7 @@ fn assert_snapshot(name: &str, screen: String) {
     insta::with_settings!({
         snapshot_path => "../snapshots",
         filters => vec![
-            (r"degraded for \d+[smhd]", "degraded for <elapsed>"),
+            (r"degraded \d+[smhd]", "degraded <elapsed>"),
             // Budget-bar reset countdowns are a live two-unit duration in the
             // bar's right value column (`3h12m`, `3d3h`); scrub them so the
             // card snapshot stays stable across time.
