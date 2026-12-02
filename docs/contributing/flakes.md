@@ -4,7 +4,7 @@ How to run the live tiers, report a failure you leave unfixed, and reproduce, fo
 
 ## Live test runs
 
-- Run live Zellij tests through `cargo xtask test`. A bare `cargo nextest run` from a shell that exports `ZELLIJ_SOCKET_DIR` can fail them with `There is no active session!`. Prefix it with `env -u ZELLIJ_SOCKET_DIR`.
+- Run live Zellij tests through `cargo xtask test`, which strips `ZELLIJ*` from the test process. A bare `cargo nextest run` from a shell that exports `ZELLIJ_SOCKET_DIR` can fail them with `There is no active session!` or `Session '<name>' not found`: in-process `ZellijBackend::with_runtime_dir` calls inherit the variable, which points the sockets (and, on Zellij 0.46+, the SQLite session index) outside the test's namespace. Prefix it with `env -u ZELLIJ_SOCKET_DIR`.
 - To run the `backend::tmux::` live tests under a tmux version you lack, build it as `ci/Dockerfile` does: unpack `https://github.com/tmux/tmux/releases/download/<ver>/tmux-<ver>.tar.gz`, run `./configure --prefix=<dir> && make install`, then run `PATH="<dir>/bin:$PATH" cargo xtask test -P live -E 'binary(integration) & test(/^backend::tmux::/)'`.
 - Run `-P live` with the profile's configured retries. A test that passes on a retry is reported as flaky, with its first panic line. Only a test that fails every retry is a failure, and only a failure gets compared against trunk.
 - Before you treat a trunk-comparison failure as the branch's, check that the test runs the changed code: `git diff --stat origin/main...HEAD -- <paths the test exercises>`. A fixture on `sidebar_stub_alive_for` runs no sidebar host code, for example.

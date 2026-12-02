@@ -16,7 +16,7 @@ What a probe or live check you build by hand needs so that it measures the thing
 
 ## Multiplexers
 
-- A hand-built Zellij probe runs under `env -u ZELLIJ_SOCKET_DIR -u ZELLIJ -u ZELLIJ_SESSION_NAME` with its own `XDG_RUNTIME_DIR`. The inherited socket dir otherwise addresses the user's live sessions.
+- A hand-built Zellij probe runs under `env -u ZELLIJ_SOCKET_DIR -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ZELLIJ_SESSION_ID` with its own socket base (`XDG_RUNTIME_DIR` on Linux, `TMPDIR` on macOS) and cache root (`XDG_CACHE_HOME` on Linux, `HOME` on macOS), shared across server birth and every client. An inherited `ZELLIJ_SOCKET_DIR` addresses the user's live sessions, and on Zellij 0.46+ the server and every client must agree on the socket base, the cache root (holding `contract_version_1/session_index*.sqlite`), and whether `ZELLIJ_SOCKET_DIR` is set or unset (`ZELLIJ_SOCKET_DIR` switches the index filename to `session_index-<hash>.sqlite` even when pointing at the default base, so a mismatch prevents name lookups; [upstream session index](../externals/mux-adapter/zellij-reference.md#session-ids-and-the-session-index-046)).
 - Zellij tries `$HOME/.config/zellij` before `$XDG_CONFIG_HOME/zellij`. A probe that seeds a user config writes it under the isolated `HOME`, or points `ZELLIJ_CONFIG_FILE` at it.
 - On 0.45.1, `zellij --layout <file> attach --create <name>` births the session with Zellij's default layout (tab-bar, status-bar, one pane), and ignores the file. Attach first, build the probe's tabs with `zellij --session <name> action new-tab --layout <file>`, close the bootstrap tab, and count tabs and panes before you time anything.
 - A hand-built tmux probe runs as a bash script under `tmux -L <name> -f /dev/null` with `TMUX_TMPDIR=/tmp/<8 chars>`. The session `TMPDIR` makes the socket path exceed the 108-byte limit, and zsh does not word-split an unquoted variable that holds several arguments.
@@ -164,6 +164,7 @@ A hand-built isolated home sets or unsets each of these. An agent shell exports 
 | `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Unset them, or point them inside the isolated home | The `default` login reads the agent's own account directory, and the probe writes that account's `.claude.json` |
 | `XDG_CONFIG_HOME` | Unset it, or point it inside the isolated home | Muse hooks resolve their config there, not under `HOME` |
 | `XDG_DATA_HOME` | Unset it, or point it inside the isolated home | OpenCode's database and OMP resolve their data there, so a spend probe reads the real account's history |
+| `XDG_CACHE_HOME` | Unset it, or point it inside the isolated home | On Linux, Zellij 0.46+ stores its SQLite session index (`zellij/contract_version_1/session_index*.sqlite`) and resurrection cache there, so an inherited value shares the host's index |
 | Every other `RIMZ_*` variable | Unset it, as `common::ScrubSessionEnvExt` does, or run under `env -i` | The room identity pin (`RIMZ_PROJECT_ROOT`, `RIMZ_WORKSPACE_ID`, `RIMZ_CHANNEL`, `RIMZ_WORKTREE_PATH`) makes the probe resolve the agent's own project, and `rimz loop list --all` lists that project's tasks |
 | `RUSTUP_HOME`, `CARGO_HOME` | Pass them through, pointing at the real toolchain, for a probe that runs a Rust toolchain or rust-analyzer | An isolated `HOME` has no rustup default, so the server crashes with `rustup could not choose a version` |
 
