@@ -844,7 +844,7 @@ The helper marks a ping final (`final_ping`) when `(now - since) + (TTL - margin
 
 ### Best effort
 
-The keepalive is cache retention, never durable correctness. The activity heartbeat is a latency hint. A slow refresh, no sidebar host, or early provider eviction can cost one cache write, but cannot lose a wait or its eventual wake. With an admitted lifetime and no `--check-in`, a wait on a command that never exits stays silent, and an explicit `--check-in` restores the check-in. The shared `harness.prompt_cache_margin` covers refresh, helper spawn, and submission, not an end-of-response clock. Config load refuses a margin at or above any static lifetime (fallback and every provider/sign-in combination) or `cache_keepalive_max`; that settings-and-defaults check cannot judge the agent's own later cache writes.
+The keepalive is cache retention, never durable correctness. The activity heartbeat is a latency hint. A slow refresh, no sidebar host, or early provider eviction can cost one cache write, but cannot lose a wait or its eventual wake. The shared `harness.prompt_cache_margin` covers refresh, helper spawn, and submission, not an end-of-response clock. Config load refuses a margin at or above any static lifetime (fallback and every provider/sign-in combination) or `cache_keepalive_max`; that settings-and-defaults check cannot judge the agent's own later cache writes.
 
 ## The shared turn reader
 

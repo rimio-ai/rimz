@@ -123,11 +123,11 @@ Feed a session with [`scripts/live-check/feed-claude-turn.sh`](../../scripts/liv
 
 ```console
 $ scripts/live-check/feed-claude-turn.sh "$ROOT" '@coder#probe'
-session b9d9a012-6a4f-42ea-96a6-fc76ed0c5e7b
+session 799e5bee-31eb-4b8d-9db8-565b9a54398b
 $ a shell -- true
-armed shell-sure-flare: shell: true → @coder#probe
-@coder#probe (@smart-beacon) · 1 shell
-  shell-sure-flare  starting  true
+armed shell-noble-canyon: shell: true → @coder#probe (check-in 20m)
+@coder#probe (@fit-thicket) · 1 shell
+  shell-noble-canyon  starting  true
 ```
 
 That shell is a real one: its outcome comes back to the agent as a message, and a pending shell or watch shows on the card. Run `a shell cancel <name>` or `a watch cancel <name>` before a check that reads the card's shape. The script's header lists its other steps: `start` alone registers a session without a turn, `window` gives the meter a window size without a reading, and `compact=N` feeds a finished compaction that leaves `N` tokens. Set `SESSION` to feed more steps into the same session later. A SessionStart alone leaves the card in its fresh state, with no subagents or waits line. Feed a whole turn before you check either.

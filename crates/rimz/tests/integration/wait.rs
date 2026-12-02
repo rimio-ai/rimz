@@ -1302,18 +1302,18 @@ fn wait_arm_refuses_a_plain_shell() {
     );
 }
 
-/// Each verb's `--check-in` help words what its one message says, as its MCP field does.
+/// Each verb's `--check-in` help words its own status or check-in schedule, as its MCP field does.
 #[test]
 fn each_verbs_check_in_help_names_what_it_waits_on() {
     let env = Env::new();
     for (verb, wording) in [
         (
             "shell",
-            "Send one still-running message after this long; never stops the command.",
+            "Send a repeating status message every this long while the command runs; never stops the command. Default 20m",
         ),
         (
             "watch",
-            "Send one still-not-met message after this long; never stops the watch.",
+            "Send one still-not-met message after this long; never stops the watch. Default 30m",
         ),
     ] {
         let output = env.rimz().args([verb, "--help"]).output().unwrap();
@@ -1322,6 +1322,7 @@ fn each_verbs_check_in_help_names_what_it_waits_on() {
         let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(help.contains(wording), "{verb}: {help}");
         assert!(!help.contains("stops the wait"), "{verb}: {help}");
+        assert!(!help.contains("keepalive"), "{verb}: {help}");
     }
 }
 

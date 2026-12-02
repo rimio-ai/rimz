@@ -7,7 +7,7 @@ Three other commands sit near this one. [`rimz agents wait`](./agents.md#list-an
 ```sh
 rimz shell -- cargo test                         # run a command, wake on its exit
 rimz shell --on fail -- cargo test               # deliver only if the command fails
-rimz shell --check-in 1h -- cargo build          # one check-in after 1h
+rimz shell --check-in 1h -- cargo build          # status message every 1h
 rimz shell --timeout 2h -- cargo test            # kill it once 2h have passed
 rimz shell --label soak -- sleep 600             # a label in lists and the message
 rimz shell list                                  # your shells, or the whole room's from a user shell
@@ -25,7 +25,7 @@ Everything after `--` is the command. With no command and no option but `--json`
 | --- | --- |
 | `--on fail\|success\|any` | Which outcome delivers a message. Default `any` ([which outcome delivers](#which-outcome-delivers---on)). |
 | `--label <TEXT>` | Short description: one non-empty line, trimmed, cut to 59 characters and `…` when longer than 60. In lists it replaces the command, and the message adds it after the command as ` · <label>`. |
-| `--check-in <DURATION>` | When to send one check-in. Greater than zero and less than `24h`. The default is in [check-ins](#check-ins---check-in). |
+| `--check-in <DURATION>` | How often to send a status message while the command runs. Greater than zero and less than `24h`. Default `20m` ([check-ins](#check-ins---check-in)). |
 | `--timeout <DURATION>` | Kill the command, every process of it, once this long has passed since the start, at most `365d`. Its outcome reads `timed out after <ELAPSED>`. |
 | `--input <JSON\|PATH>` | A JSON object the command reads as `input` from the `context.json` in `$RIMZ_WORKFLOW_DIR`: inline when the value starts with `{`, otherwise the path of a file that holds it. A value that is not a JSON object, or a file that cannot be read, is refused. |
 | `--json` | Print the receipt as JSON. |
@@ -36,26 +36,26 @@ Each start mints a name of the form `shell-<adjective>-<noun>`, unique in the wo
 
 ```console
 $ rimz shell --label soak -- sleep 600
-armed shell-chief-mesa: shell: sleep 600 → @coder#probe
-@coder#probe (@smart-beacon) · 1 shell
-  shell-chief-mesa  starting  soak
+armed shell-chief-summit: shell: sleep 600 → @coder#probe (check-in 20m)
+@coder#probe (@real-tower) · 1 shell
+  shell-chief-summit  starting  soak
 ```
 
-A new shell usually lists as `starting`, because its detached watcher has not yet taken its lock. The receipt ends with `(check-in <DURATION>)` when the shell records a check-in, and names a `--on` other than `any` the same way: `(on fail)`, or `(on fail, check-in 1m)` with both. The one above has none, because cache keepalive covers that agent ([check-ins](#check-ins---check-in)):
+A new shell usually lists as `starting`, because its detached watcher has not yet taken its lock. Every shell records a status interval and ends its receipt with `(check-in <DURATION>)` (default `(check-in 20m)`), naming any `--on` other than `any` beside it: `(on fail, check-in 20m)`, or `(on fail, check-in 1m)` with both:
 
 ```console
 $ rimz shell --check-in 1m -- cargo build
-armed shell-smart-drift: shell: cargo build → @coder#probe (check-in 1m)
-@coder#probe (@smart-beacon) · 2 shells
-  shell-chief-mesa   watching 11s  soak
-  shell-smart-drift  starting      cargo build
+armed shell-active-jolt: shell: cargo build → @coder#probe (check-in 1m)
+@coder#probe (@real-tower) · 2 shells
+  shell-chief-summit  watching 10s · status in 19m  soak
+  shell-active-jolt   starting                      cargo build
 ```
 
 `--json` prints `{"name", "trigger", "target", "pending"}`. `trigger` is the receipt's trigger text. `pending` is the array [`rimz shell list --json`](#list-your-shells) prints.
 
 ### The command
 
-One word after `--` is the command as written (`rimz shell -- 'make && make test'`). Several words are that argv: each is quoted for POSIX `sh` and they are joined with spaces, so `rimz shell -- sh -c 'sleep 3; exit 2'` runs `sh -c 'sleep 3; exit 2'`, and the receipt, lists, and message show that quoted form. The command runs once through `sh -c` with stdin closed, at the root of the checkout it was started from (a linked worktree's root when started from one). It runs under a detached watcher in the watcher's own process group, so it outlives the turn that started it. It keeps the arming agent's environment, so `$TMPDIR` is the agent's temp directory. Stdout and stderr go to the [output file](#the-output-file).
+One word after `--` is the command as written (`rimz shell -- 'make && make test'`). Several words are that argv: each is quoted for POSIX `sh` and they are joined with spaces, so `rimz shell -- sh -c 'sleep 3; exit 2'` runs `sh -c 'sleep 3; exit 2'`, and the receipt, lists, and message show that quoted form. The command runs once through `sh -c` with stdin closed, at the root of the checkout it was started from (a linked worktree's root when started from one). It runs under a detached watcher that leads its own new session with no controlling terminal, so it outlives the turn that started it and cannot stop on the arming terminal's job control. It keeps the arming agent's environment, so `$TMPDIR` is the agent's temp directory. Stdout and stderr go to the [output file](#the-output-file).
 
 Quote a command that holds `&&`, `|`, `;`, or a redirect as one word, so the caller's shell does not run that part itself. It runs through POSIX `sh`, which may not be bash. A command that cannot start (exit 126 or 127) delivers its exit like any other, with the shell's error in the output file.
 
@@ -82,14 +82,11 @@ An outcome that `--on` filters out is recorded as `skipped` in the loop history 
 
 ### Check-ins: `--check-in`
 
-A check-in is one message sent while the command still runs. It kills nothing. RimZ sends it once per shell, with the output file's summary when the file is not empty, keeps watching, and delivers the final outcome later. A check-in ignores `--on` and reads `still running after <ELAPSED>`.
+A shell check-in is a repeating status message sent while the command still runs, every `--check-in` interval from the start time. It kills nothing, never consumes the shell, ignores `--on`, and delivers the final outcome as usual when the command exits. The room's host tick sends it by inspecting the watcher's descendant process tree directly, so a status still arrives even if the command's process group is stopped by a signal. If the host was down across several boundaries, it sends one status rather than a burst.
 
-An explicit `--check-in` always applies. Without one, RimZ decides at start time, from what it knows of the calling agent:
+An explicit `--check-in` sets the interval; without one, every shell defaults to `20m` for every agent, independent of `loop.default-timeout` and cache keepalive. A configuration change does not alter intervals already recorded.
 
-- When [cache keepalive](../../guide/configuration.md#idle-compaction) pings that agent, the shell gets no check-in. Keepalive pings take its place.
-- Otherwise the check-in is `30m`, independent of `loop.default-timeout`.
-
-A configuration change does not alter check-ins already recorded. Keepalive pings stop at `harness.cache_keepalive_max`, and that does not restore a check-in, so a command that never exits, started without `--check-in` under keepalive, goes silent after the last ping. Pass `--check-in` to get one in that case.
+On Linux and macOS, each status reports the live command process count, CPU time used in the interval, output growth age (or the idle span when neither CPU nor output moved), and the deepest running process and PID. When every live command process is stopped by a signal, the status reads `stopped after <ELAPSED>`, reports how long the host has observed the group stopped, and notes that a stopped command does not resume on its own. On targets without process inspection, or when no live command process remains while the watcher lives, the status omits the process lines and still reports elapsed time and output growth.
 
 ### Refusals
 
@@ -119,15 +116,15 @@ A provider's command sandbox can hide the calling agent's process, which refuses
 
 ```console
 $ rimz shell list
-@coder#probe (@smart-beacon) · 1 shell
-  shell-chief-mesa  watching 3s  soak
+@coder#probe (@real-tower) · 1 shell
+  shell-chief-summit  watching 3s · status in 19m  soak
 ```
 
-The header is `<handle> · N shells` (`1 shell`), or `<handle> · no shells`. Each shell is one line with its name, state, and subject, never clipped to the terminal width. Lost shells come first, then shells past their check-in, then the longest elapsed, with names breaking ties. The subject is the command, or the label when one is set. A worktree suffix (`· in <worktree>`) appears only when the row belongs to a checkout other than the one the command runs in.
+The header is `<handle> · N shells` (`1 shell`), or `<handle> · no shells`. Each shell is one line with its name, state, and subject, never clipped to the terminal width. Lost shells come first, then the longest elapsed, with names breaking ties. The subject is the command, or the label when one is set. A worktree suffix (`· in <worktree>`) appears only when the row belongs to a checkout other than the one the command runs in.
 
 | Row | Displayed state |
 | --- | --- |
-| Live watcher, or recorded exit awaiting recovery | `watching 12m`, adding `· check-in in 38m` when a check-in is ahead, or `· past check-in at 30m` once it has passed. |
+| Live watcher, or recorded exit awaiting recovery | `watching 12m · status in 8m`, counting down to the next status boundary. |
 | Watcher not started | `starting`, for up to 30 seconds after the start. |
 | Missing watcher after that grace, with no recorded exit awaiting recovery | `lost · armed 41m ago`. The age is from the start, not from when the watcher vanished. |
 | Paused | `paused · resumes in 2h`, after [`rimz loop pause`](./loop.md#enable-disable-and-pause) on the shell's name. |
@@ -139,8 +136,8 @@ From a user shell, the view is read-only and lists every shell in the room under
 $ rimz shell list
 ~/room · whole room · 1 shell
 
-  @coder#probe (@smart-beacon)
-    shell-chief-mesa  watching 4s  soak
+  @coder#probe (@real-tower)
+    shell-chief-summit  watching 4s · status in 19m  soak
 ```
 
 The header is `<home-relative project root> · whole room · N shells` (`1 shell`), or `no shells` with no body. Cards use the same current addressable handles as receipts. A target that is no longer addressable, including a session shadowed by the pane's current owner, falls back to the recorded target handle.
@@ -157,7 +154,7 @@ The header is `<home-relative project root> · whole room · N shells` (`1 shell
 | `label` | Present only when set. |
 | `dir` | Present only when recorded: the home-relative checkout path. |
 | `elapsed`, `elapsed_s` | Age since the start, as a label and in seconds. |
-| `check_in`, `check_in_s` | The check-in, as a label and in seconds. `null` when none is recorded. |
+| `check_in`, `check_in_s` | The status interval, as a label and in seconds. `null` when none is recorded. |
 | `watcher_pid` | Present only while a live watcher holds the row's lock. |
 | `owner` | `self`. |
 | `parent` | The target's launched parent's full handle over the current addressable roster, or `null` for a root agent, or a target or parent that is not addressable. |
@@ -171,13 +168,13 @@ When the caller's identity is set but no live session is visible, `list` refuses
 `rimz shell cancel <name>` cancels one of your pending shells. `rimz shell cancel --all` cancels every shell you started. Give a name or `--all`: both, or neither, is an argument error (exit 2). Flags: `--all`, `--json`.
 
 ```console
-$ rimz shell cancel shell-chief-mesa
-canceled shell-chief-mesa
-@coder#probe (@smart-beacon) · 1 shell
-  shell-smart-drift  watching 0s · check-in in 1m  cargo build
+$ rimz shell cancel shell-chief-summit
+canceled shell-chief-summit
+@coder#probe (@real-tower) · 1 shell
+  shell-active-jolt  watching 0s · status in 1m  cargo build
 ```
 
-Cancel removes each selected row, writes a `canceled` record to its [loop history](./loop.md), then sends SIGTERM to its watcher's process group, which stops the command with it. If RimZ cannot write the shell's home-wide state, cancel refuses before it removes the row or stops the watcher. It prints `canceled <name>, ...` and then your list. `--all` that finds no shell you started leaves out the `canceled` line and exits 0. `--json` prints `{"canceled": [...], "pending": [...]}`.
+Cancel removes each selected row, writes a `canceled` record to its [loop history](./loop.md), then sends SIGTERM followed by SIGCONT to its watcher's process group, waking and stopping any stopped processes with it. If RimZ cannot write the shell's home-wide state, cancel refuses before it removes the row or stops the watcher. It prints `canceled <name>, ...` and then your list. `--all` that finds no shell you started leaves out the `canceled` line and exits 0. `--json` prints `{"canceled": [...], "pending": [...]}`.
 
 | Error (exit 1) | Cause |
 | --- | --- |
@@ -189,7 +186,7 @@ Cancel removes each selected row, writes a `canceled` record to its [loop histor
 
 ## The delivered message
 
-A shell's outcome arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. A check-in is delivered the same way. When the shell delivers its final outcome, or a `join` takes it, RimZ cancels a check-in still parked. A final outcome that `--on` filters out delivers nothing, so a parked check-in still lands then. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
+A shell's outcome arrives as a message from `@rimz` with `Type: WAIT` ([the message header](./message.md#the-message-header)), sent as a steer: it is typed into the live turn at once. When the agent has its own question or permission prompt open, the wake parks instead and lands at the next turn boundary after the prompt is answered. Repeating status messages deliver the same way. When the shell delivers its final outcome, or a `join` takes it, RimZ cancels every parked status message for that arming, and any in-flight status fire that reaches delivery after the shell retires or records its terminal verdict drops silently. A final outcome that `--on` filters out delivers nothing, so a parked status message still lands then. Channel and room views of [`rimz transcript`](./transcript.md) hide wait messages from rendered output; one-agent views and `--json` keep them.
 
 The body names the command, the verdict, and any non-empty output file with its estimated tokens and line count, and puts the shell's name in brackets at the end of the verdict line. A label follows the command as ` · <label>`. Command output is never inlined:
 
@@ -198,20 +195,36 @@ waited on `cargo build`
 exit 1 after 0s · output: /tmp/rimz-sandbox-MVVdEJ/home/.rimz/ws/room-d7eb/out/smart-beacon/shell-smart-drift.output (<1k tokens, 2 lines) [shell-smart-drift]
 ```
 
-A check-in puts `· still watching` right after the verdict, and ends with the command that stops the shell:
+A running status reports the live process tree, CPU used in the interval, output growth age (or the idle span when neither CPU nor output moved), the deepest process, the next status interval, and the cancel command:
 
 ```text
-waited on `cargo build --release > build.log 2>&1; sleep 200`
-still running after 1m · still watching · no output [shell-stout-hinge]
+waited on `cargo xtask gate` · full gate before PR
+still running after 1h 20m · output: <path> (~3.2k tokens, 410 lines) [shell-quiet-fern]
+processes: 7 running · CPU 2m 05s in the last 20m · output last grew 1m ago
+now running: `cargo nextest run --profile gate` (pid 3170412)
 
-Stop it: rimz shell cancel shell-stout-hinge
+RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.
+Stop it: rimz shell cancel shell-quiet-fern
+```
+
+When every live command process is stopped by a signal, the status uses the stopped form:
+
+```text
+waited on `set -euo pipefail …` · verify user-path CLI runs (no rebuild)
+stopped after 6h 40m · output: <path> (<1k tokens, 52 lines) [shell-clever-stone]
+processes: 5, all stopped by a signal for 6h 39m · no CPU and no new output since
+now running: `rimz stats --refresh` (pid 3168125)
+
+A stopped command does not resume on its own, so its outcome will not come unless it is continued or stopped. The next status comes in 20m. Do not start it again until you have stopped this one.
+Stop it: rimz shell cancel shell-clever-stone
 ```
 
 | Verdict | When |
 | --- | --- |
 | `exit <CODE> after <ELAPSED>` | The command exited. |
 | `killed by signal after <ELAPSED>` | The command died from a signal. |
-| `still running after <ELAPSED>` | A check-in. |
+| `still running after <ELAPSED>` | A running status message. |
+| `stopped after <ELAPSED>` | A status message when every live command process is stopped by a signal. |
 | `timed out after <ELAPSED>` | The command passed its `--timeout` and was killed. |
 | `watcher died after <ELAPSED>; the command may still be running or may have died with it` | The watcher vanished without reporting. |
 
@@ -241,9 +254,9 @@ An agent with a running shell still takes messages: a normal message starts a tu
 
 ## What a shell writes on your machine
 
-A shell is one row in `~/.rimz/ws/<workspace-dir>/records/loop-instances.json`. It never touches `loop.toml` or project config. Its optional `label` stores the trimmed description, and its `watch` is the command string. Every watcher runs in its own process group and holds `locks/loop-watch-<name>.lock` in the room state directory.
+A shell is one row in `~/.rimz/ws/<workspace-dir>/records/loop-instances.json`. It never touches `loop.toml` or project config. Its optional `label` stores the trimmed description, and its `watch` is the command string. Every watcher leads its own new session with no controlling terminal and holds `locks/loop-watch-<name>.lock` in the room state directory.
 
-The row retires when the command reaches its final outcome, the shell is canceled, or the agent ends, is lost, or is stopped. A restart or molt of the agent keeps the row, and the wake reaches the session that holds the agent when it fires. A check-in does not retire it. If the command finishes and the watcher fails to deliver its wake, the watcher has already saved the command's exit verdict beside its output file and the room's sidebar host delivers that real verdict on its next tick; retiring or consuming the row clears that saved verdict. If a watcher dies before the command finishes, the room's sidebar host notices the missing lock after a 30-second grace and delivers the `watcher died` verdict. `rimz gc` removes rows left behind.
+The row retires when the command reaches its final outcome, the shell is canceled, or the agent ends, is lost, or is stopped. A restart or molt of the agent keeps the row, and the wake reaches the session that holds the agent when it fires. A status message does not retire it. If the command finishes and the watcher fails to deliver its wake, the watcher has already saved the command's exit verdict beside its output file and the room's sidebar host delivers that real verdict on its next tick; retiring or consuming the row clears that saved verdict. If a watcher dies before the command finishes, the room's sidebar host notices the missing lock after a 30-second grace and delivers the `watcher died` verdict. `rimz gc` removes rows left behind.
 
 A row an older RimZ stored for a process, a polled check, or a file watch is retired the next time RimZ retires the rows of ended sessions, which it does before a signal fires, on an agent's hook, and when an agent's wrapper exits: RimZ stops its watcher, removes the row, and writes a `canceled` loop history record whose error reads `retired: RimZ no longer watches a pid, a check, or a file; run the wait as a command with \`rimz shell\``. The other rows of the file load as before.
 

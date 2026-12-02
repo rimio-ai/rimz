@@ -23,7 +23,7 @@ The expression is one positional argument: quote it when it holds a shell charac
 | Flag | Meaning |
 | --- | --- |
 | `--label <TEXT>` | Short description: one non-empty line, trimmed, cut to 59 characters and `…` when longer than 60. It follows the expression as ` · <label>` in lists and the message. |
-| `--check-in <DURATION>` | When to send one check-in. Greater than zero and less than `24h`. The default is in [check-ins](#check-ins---check-in). |
+| `--check-in <DURATION>` | When to send one check-in. Greater than zero and less than `24h`. Default `30m` ([check-ins](#check-ins---check-in)). |
 | `--timeout <DURATION>` | Stop watching once this long has passed with the expression false, at most `365d`. One message names the timeout: `timed out after <ELAPSED>`, followed by each key's reading. |
 | `--json` | Print the receipt as JSON. |
 
@@ -33,13 +33,13 @@ Each arm mints a name of the form `watch-<adjective>-<noun>`, unique in the work
 
 ```console
 $ rimz watch --label 'review it' team.stage=Review
-armed watch-mint-spring: when team.stage=Review → @coder#probe
+armed watch-upbeat-index: when team.stage=Review → @coder#probe (check-in 30m)
   now: waiting · team.stage: Build
-@coder#probe (@smart-beacon) · 1 watch
-  watch-mint-spring  waiting  when team.stage=Review · review it
+@coder#probe (@real-tower) · 1 watch
+  watch-upbeat-index  waiting  when team.stage=Review · review it
 ```
 
-The receipt ends with `(check-in <DURATION>)` when the watch records a check-in. The one above has none, because cache keepalive covers that agent ([check-ins](#check-ins---check-in)).
+Every watch records a check-in and ends its receipt with `(check-in <DURATION>)` (default `(check-in 30m)` ([check-ins](#check-ins---check-in))).
 
 The `now:` line gives the condition's state, `waiting` while it reads false, `unknown` while an unread key leaves it undecided, or `due` when it already holds, then each key's reading, or for an unread `pr` or `ci` key the reason it is unread. With the room closed, `pr` and `ci` read as unread:
 
@@ -69,12 +69,7 @@ Bare `pr` reads the pull request of your checkout's branch. In a RimZ worktree i
 
 A check-in is one message sent while the expression still reads false. It cancels nothing: RimZ sends it once per watch, on the first tick at or after the watch's arm time plus the check-in that reads the expression false, and the watch stays armed. It reads `still not met after <ELAPSED>`, followed by each key's reading (`unknown` for an unread key). A paused or disabled watch checks in once it is live again, and a watch canceled or fired before its check-in is due sends none.
 
-An explicit `--check-in` always applies. Without one, RimZ decides at arm time, from what it knows of the calling agent:
-
-- When [cache keepalive](../../guide/configuration.md#idle-compaction) pings that agent, the watch gets no check-in. Keepalive pings take its place.
-- Otherwise the check-in is `30m`, independent of `loop.default-timeout`.
-
-A configuration change does not alter check-ins already recorded.
+An explicit `--check-in` sets the delay; without one, every watch defaults to `30m` for every agent, independent of `loop.default-timeout` and cache keepalive. A configuration change does not alter check-ins already recorded.
 
 ### Refusals
 
