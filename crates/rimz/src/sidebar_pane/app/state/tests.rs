@@ -705,7 +705,7 @@ fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
             source,
         };
         let (_, rejected, diagnostics) =
-            context.commit_fetch(update(fetched.clone()), &mut ui, fetched.now);
+            context.commit_fetch(update(fetched.clone()), &mut ui, &[], fetched.now);
         assert!(!rejected);
         assert!(
             ui.hook_drainer_alert.as_ref().is_some_and(Alert::is_active),
@@ -728,6 +728,7 @@ fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
                 error: "unreadable".into(),
             },
             &mut ui,
+            &[],
             fetched.now,
         );
         assert!(ui.hook_drainer_alert.as_ref().unwrap().is_active());
@@ -737,6 +738,7 @@ fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
         context.commit_fetch(
             update(fetched.clone()),
             &mut ui,
+            &[],
             fetched.now + std::time::Duration::from_secs(60),
         );
         let recovered = ui.hook_drainer_alert.as_ref().unwrap();
@@ -746,7 +748,7 @@ fn hook_drainer_alert_tracks_committed_facts_on_both_fold_paths() {
             "recovery uses the snapshot clock"
         );
         fetched.now += jiff::SignedDuration::from_secs(10);
-        context.commit_fetch(update(fetched.clone()), &mut ui, fetched.now);
+        context.commit_fetch(update(fetched.clone()), &mut ui, &[], fetched.now);
         assert_eq!(
             ui.hook_drainer_alert.as_ref().unwrap().recovered_at,
             Some(fixed_time(1_700_000_050)),

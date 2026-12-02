@@ -1,4 +1,4 @@
-//! One-shot card requests on the room host's attach socket.
+//! One-shot card requests, and a tab close's depart, on the room host's attach socket.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::MuxName;
 use crate::ids::PaneId;
+use crate::sidebar::produce::hosting::HostingRead;
 
 pub(super) const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -65,8 +66,41 @@ pub enum CardReply {
     CloseTarget { pane: PaneId },
 }
 
+/// The panes a tab close is about to remove, as one line on the card requests' socket. The
+/// host answers it once its hidden sidebars show them gone, within `PAINT_WAIT`, or at once
+/// when no client views their tab.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Depart {
+    pub(super) depart: Vec<PaneId>,
+}
+
+/// How long a depart waits for its reply: the host's own bound and a margin to answer in.
+const DEPART_TIMEOUT: Duration = super::app::PAINT_WAIT.saturating_add(Duration::from_millis(200));
+
 /// Ask the session's sidebar host to act, with a bounded reply wait.
 pub fn request_card(mux: MuxName, session: &str, request: CardRequest) -> io::Result<CardReply> {
+    request_at(&host_socket(mux, session)?, &request, COMMAND_TIMEOUT)
+}
+
+/// Before a close of `anchor`'s tab, tell the session's sidebar host that the tab's tiled
+/// panes in `read` depart (a floating pane draws no card), and wait until its hidden sidebars
+/// draw them gone or the host's bound passes (no wait when no client views the tab), so the tab
+/// the user lands on already shows their cards gone. Best effort: a request that fails (no
+/// host, a host of an earlier build, a timeout) is logged and the tab closes.
+pub fn depart_tab(session: &str, read: &HostingRead, anchor: &PaneId) {
+    let panes = read
+        .tab_panes(anchor)
+        .unwrap_or_else(|_| vec![anchor.clone()]);
+    let request = Depart { depart: panes };
+    let sent = host_socket(read.mux(), session)
+        .and_then(|path| request_at(&path, &request, DEPART_TIMEOUT));
+    if let Err(err) = sent {
+        tracing::debug!(session, error = %err, "sidebar depart before a tab close failed");
+    }
+}
+
+fn host_socket(mux: MuxName, session: &str) -> io::Result<std::path::PathBuf> {
     let record = crate::room::session::workspace_record_for_session(session)
         .map_err(io::Error::other)?
         .ok_or_else(|| {
@@ -77,14 +111,10 @@ pub fn request_card(mux: MuxName, session: &str, request: CardRequest) -> io::Re
         })?;
     let runtime =
         crate::RuntimePaths::for_project_root(&record.project_root).map_err(io::Error::other)?;
-    request_at(
-        &runtime.sidebar_host_socket_path(mux, session),
-        request,
-        COMMAND_TIMEOUT,
-    )
+    Ok(runtime.sidebar_host_socket_path(mux, session))
 }
 
-fn request_at(path: &Path, request: CardRequest, timeout: Duration) -> io::Result<CardReply> {
+fn request_at(path: &Path, request: &impl Serialize, timeout: Duration) -> io::Result<CardReply> {
     exchange(path, request, Instant::now() + timeout).map_err(|error| {
         let kind = match error.kind() {
             io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut,
@@ -104,9 +134,9 @@ fn remaining(deadline: Instant) -> io::Result<Duration> {
         .ok_or_else(|| io::ErrorKind::TimedOut.into())
 }
 
-fn exchange(path: &Path, request: CardRequest, deadline: Instant) -> io::Result<CardReply> {
+fn exchange(path: &Path, request: &impl Serialize, deadline: Instant) -> io::Result<CardReply> {
     let mut stream = UnixStream::connect(path)?;
-    let mut request = serde_json::to_vec(&request).map_err(io::Error::other)?;
+    let mut request = serde_json::to_vec(request).map_err(io::Error::other)?;
     request.push(b'\n');
     let mut pending = request.as_slice();
     while !pending.is_empty() {
@@ -198,7 +228,7 @@ mod tests {
         });
         let reply = request_at(
             &path,
-            CardRequest::Walk {
+            &CardRequest::Walk {
                 direction: CardDirection::Next,
                 worktree: false,
             },
@@ -212,11 +242,11 @@ mod tests {
     fn card_client_missing_host_and_eof_name_repair() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let path = dir.path().join("host.sock");
-        let error = request_at(&path, CardRequest::Last, COMMAND_TIMEOUT).unwrap_err();
+        let error = request_at(&path, &CardRequest::Last, COMMAND_TIMEOUT).unwrap_err();
         assert!(error.to_string().contains("rimz sidebar repair"), "{error}");
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || drop(listener.accept().unwrap()));
-        let error = request_at(&path, CardRequest::Last, COMMAND_TIMEOUT).unwrap_err();
+        let error = request_at(&path, &CardRequest::Last, COMMAND_TIMEOUT).unwrap_err();
         assert!(error.to_string().contains("rimz sidebar repair"), "{error}");
         server.join().unwrap();
     }
@@ -236,7 +266,7 @@ mod tests {
             }
         });
         let started = Instant::now();
-        let error = request_at(&path, CardRequest::Last, Duration::from_millis(100)).unwrap_err();
+        let error = request_at(&path, &CardRequest::Last, Duration::from_millis(100)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
         assert!(
             started.elapsed() < Duration::from_secs(1),

@@ -3624,3 +3624,157 @@ fn hidden_mirrors_draw_none_of_the_sources_pending_viewport_request() {
         }
     }
 }
+
+/// The pane and row id of the mirror pair's card at `index`.
+fn departing_card(pair: &super::scroll::SharedPanes, index: usize) -> (PaneId, String) {
+    let row = &pair.snapshot.worktree_groups[0].rows[index];
+    (row.pane.as_ref().unwrap().pane_id.clone(), row.id.clone())
+}
+
+fn painted_ids(rig: &Rig) -> Vec<String> {
+    rig.state
+        .pane
+        .ui
+        .painted_rows
+        .iter()
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn depart(pair: &mut super::scroll::SharedPanes, pane: &PaneId) {
+    let departed = pair
+        .plane
+        .views
+        .lock()
+        .depart(std::slice::from_ref(pane), pair.clock.now());
+    assert!(departed, "a drawn pane departs");
+}
+
+/// Repaint the source, then let the hidden pane take its mirror offer.
+fn mirror_hidden(pair: &mut super::scroll::SharedPanes) -> bool {
+    repaint_source(pair);
+    pair.clock
+        .advance(animation_frame(&pair.snapshot).max(super::super::super::timing::MIRROR_QUIET));
+    advance_wakeup(&mut pair.panes[1], Wakeup::Tick)
+}
+
+#[test]
+fn a_departed_card_leaves_the_hidden_mirror_and_the_arrival_while_folds_list_it() {
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        let mut pair = mirror_pair(mux);
+        let (card, id) = departing_card(&pair, 2);
+        assert!(
+            painted_ids(&pair.panes[1]).contains(&id),
+            "{mux:?}: the hidden pane mirrors the card before the depart"
+        );
+
+        depart(&mut pair, &card);
+        assert!(mirror_hidden(&mut pair), "{mux:?}: the depart re-mirrors");
+        assert!(!painted_ids(&pair.panes[0]).contains(&id), "{mux:?}");
+        let hidden = painted_ids(&pair.panes[1]);
+        assert!(
+            !hidden.contains(&id) && !hidden.is_empty(),
+            "{mux:?}: the hidden frame drops only the departed card: {hidden:?}"
+        );
+
+        // The fold still lists the pane, as it does until the mux removes it.
+        pair.sample(&[(1, 1)]);
+        pair.paint(1);
+        let arrived = painted_ids(&pair.panes[1]);
+        assert!(
+            !arrived.contains(&id) && !arrived.is_empty(),
+            "{mux:?}: the arrival paint omits the departed card: {arrived:?}"
+        );
+    }
+}
+
+#[test]
+fn a_departed_card_returns_on_its_clear_and_on_the_first_publication_past_its_bound() {
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        for restore in ["clear", "bound"] {
+            let mut pair = mirror_pair(mux);
+            let (card, id) = departing_card(&pair, 2);
+            depart(&mut pair, &card);
+            repaint_source(&mut pair);
+            assert!(
+                !painted_ids(&pair.panes[0]).contains(&id),
+                "{mux:?} {restore}"
+            );
+            if restore == "clear" {
+                let source = &pair.panes[0];
+                super::super::super::plane::RoomEvents::new(
+                    &source.runtime,
+                    pair.plane.views.clone(),
+                    Arc::default(),
+                    super::super::super::fetch::Subscribers::default(),
+                    std::sync::mpsc::channel().0,
+                )
+                .record(
+                    &SidebarEventEnvelope::new(
+                        source.ws.clone(),
+                        Some("rimz-test".to_owned()),
+                        crate::utils::time::unix_now_ms(),
+                        SidebarEvent::CardClosingCleared { pane_id: card },
+                    ),
+                    pair.clock.now_ms(),
+                );
+            } else {
+                pair.clock.advance(Duration::from_millis(
+                    super::super::super::plane::CLOSING_MARK_BOUND_MS,
+                ));
+                pair.sample(&[(1, 0)]);
+            }
+            repaint_source(&mut pair);
+            assert!(
+                painted_ids(&pair.panes[0]).contains(&id),
+                "{mux:?} {restore}: the card is back"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_departed_child_entry_leaves_and_its_parent_card_stays() {
+    for mux in [MuxName::Tmux, MuxName::Zellij] {
+        let mut pair = mirror_pair(mux);
+        let child = PaneId::from_parts(
+            mux,
+            match mux {
+                MuxName::Tmux => "%77",
+                MuxName::Zellij => "terminal_77",
+            },
+        );
+        let parent = {
+            let row =
+                &mut Arc::make_mut(&mut Arc::make_mut(&mut pair.snapshot.worktree_groups)[0].rows)
+                    [0];
+            row.as_agent_mut().unwrap().sub_agents[0].pane = Some(child.clone());
+            row.id.clone()
+        };
+        pair.sample(&[(1, 0)]);
+        let pin =
+            crate::sidebar_pane::render::DelegationPin::current(&pair.snapshot, "agent-0", true);
+        pair.panes[0].state.with_view_for_test(Route::READ, |_, v| {
+            v.state.toggles.delegation_overrides.extend([pin]);
+        });
+        repaint_source(&mut pair);
+        let entry = render::HitTarget::SubAgentPane(child.clone());
+        let source = &pair.panes[0].state.pane.ui;
+        assert!(
+            source.interactions.line_for_target(&entry).is_some(),
+            "{mux:?}: the child's pane entry is drawn before the depart"
+        );
+
+        depart(&mut pair, &child);
+        repaint_source(&mut pair);
+        let source = &pair.panes[0].state.pane.ui;
+        assert!(
+            source.interactions.line_for_target(&entry).is_none(),
+            "{mux:?}: the departed child's pane entry leaves"
+        );
+        assert!(
+            painted_ids(&pair.panes[0]).contains(&parent),
+            "{mux:?}: the parent card stays"
+        );
+    }
+}

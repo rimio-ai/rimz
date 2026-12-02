@@ -41,6 +41,8 @@ pub(super) struct Hello {
 pub(super) enum Introduction {
     Pane(Hello, OwnedFd),
     Card(super::CardRequest),
+    /// Panes a tab close is about to remove.
+    Depart(Vec<PaneId>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +109,7 @@ pub(super) fn send_hello(
     Ok(())
 }
 
-/// Read a hello with its fd or a tagged card request. `None` is a peer that closed
+/// Read a hello with its fd, a tagged card request, or a depart. `None` is a peer that closed
 /// without saying anything, such as a liveness probe of the socket.
 pub(super) fn recv_hello(stream: &UnixStream) -> io::Result<Option<Introduction>> {
     #[cfg(target_os = "macos")]
@@ -158,6 +160,11 @@ pub(super) fn recv_hello(stream: &UnixStream) -> io::Result<Option<Introduction>
     if value.get("command").is_some() {
         let request = serde_json::from_value(value).map_err(io::Error::other)?;
         return Ok(Some(Introduction::Card(request)));
+    }
+    if value.get("depart").is_some() {
+        let request: super::commands::Depart =
+            serde_json::from_value(value).map_err(io::Error::other)?;
+        return Ok(Some(Introduction::Depart(request.depart)));
     }
     let hello = serde_json::from_value(value).map_err(io::Error::other)?;
     let output = output.ok_or_else(|| io::Error::other("sidebar attach hello carried no fd"))?;

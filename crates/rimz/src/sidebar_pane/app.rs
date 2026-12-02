@@ -55,6 +55,7 @@ pub(super) use self::attachment::{Attachment, AttachmentExit, CloseHandle};
 pub(super) use self::backend::PaneBackend;
 #[cfg(test)]
 pub(super) use self::backend::tests::Pty;
+pub(super) use self::focus_push::PAINT_WAIT;
 pub(super) use self::input::{Wakeup, decode_wakeup};
 pub(super) use self::plane::{DataPlane, RoomEvents};
 pub(super) use self::socket::{EventForwarder, ForwarderEnd};

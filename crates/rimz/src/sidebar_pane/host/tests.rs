@@ -11,6 +11,7 @@ use crate::{MuxName, SidebarInstanceId, WorkspaceId};
 const SETTLE: Duration = Duration::from_secs(10);
 
 mod card_commands;
+mod depart;
 mod restart;
 
 #[test]

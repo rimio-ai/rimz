@@ -22,7 +22,8 @@ mod lease;
 pub(super) use lease::JumpHost;
 use lease::{JumpLease, LeaseStamp};
 
-const PAINT_WAIT: Duration = Duration::from_millis(500);
+/// How long a jump waits for its destination's paint, and a tab close for its hidden sidebars'.
+pub(in crate::sidebar_pane) const PAINT_WAIT: Duration = Duration::from_millis(500);
 const REPORT_HORIZON: Duration = Duration::from_secs(1);
 
 type PushReceipt = (

@@ -122,6 +122,10 @@ pub(super) struct ViewContext {
     // Active keys are bounded by client focuses; released keys by row panes and the timed freeze.
     pub(super) held_ranks: HashMap<PaneId, HeldRank>,
     pub(super) released_ranks: HashMap<PaneId, HeldRank>,
+    /// The publication revision of the last routed frame this view composed, set in the views
+    /// lock step that moves `layout_sequence`, so a reader never sees a reduction before the
+    /// frame that lays it out.
+    pub(super) composed_revision: u64,
 }
 
 impl ViewContext {
@@ -150,6 +154,7 @@ impl ViewContext {
             gate: GateState::default(),
             held_ranks: HashMap::new(),
             released_ranks: HashMap::new(),
+            composed_revision: 0,
         }
     }
 
@@ -460,6 +465,9 @@ impl ViewContext {
         (snapshot, sent_at_ms)
     }
 
+    /// Commit one fetch outcome through the gate. `departed` names the panes a tab close
+    /// departed, which the outcome lacks by design ([`super::views::Latest`]).
+    ///
     /// A clock-only delivery never reaches this, so view state that must advance with time
     /// while content stands still is fed from `PaneState::reduce_snapshot`, which every
     /// delivery passes.
@@ -467,6 +475,7 @@ impl ViewContext {
         &mut self,
         update: FetchUpdate,
         ui: &mut ViewState,
+        departed: &[PaneId],
         now: Timestamp,
     ) -> (SidebarSnapshot, bool, Vec<DiagEvent>) {
         let (snapshot, source) = match update {
@@ -493,8 +502,21 @@ impl ViewContext {
             computed.health = self.health.clone();
         }
         let incoming_panes_produced_at_ms = computed.snapshot.panes_produced_at_ms;
+        // A frame that lacks only departed panes is their tab's close, so the gate compares it
+        // against the committed frame less those panes, and an empty one commits.
+        let explained = departed
+            .iter()
+            .any(|pane| self.current.row_owning_pane(pane).is_some())
+            .then(|| {
+                let mut prev = self.current.clone();
+                for pane in departed {
+                    prev.remove_pane_rows(pane);
+                }
+                prev
+            });
+        let prev_good = explained.as_ref().unwrap_or(&self.current);
         let (state, next_gate, rejected, released_via_escape_hatch, rejected_snapshot) =
-            apply_gate(computed, fetch_was_ok, &self.current, &self.gate, now);
+            apply_gate(computed, fetch_was_ok, prev_good, &self.gate, now);
         if self.overlay_baseline.is_none() {
             self.overlay_baseline = rejected_snapshot;
         }

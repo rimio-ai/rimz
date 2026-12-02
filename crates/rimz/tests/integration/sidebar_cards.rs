@@ -104,9 +104,11 @@ fn exchanges_watching(
         on_request();
         writeln!(peer, "{reply}").unwrap();
     }
-    let output = child.wait_with_output().unwrap();
+    // The host leaves once its scripted requests are answered, so a tab close's depart
+    // finds none and closes at once instead of waiting out an unanswered connection.
+    drop(listener);
     std::fs::remove_file(path).unwrap();
-    output
+    child.wait_with_output().unwrap()
 }
 
 /// A renderer's wakeup socket for the test session, published through a live heartbeat.
@@ -2436,6 +2438,211 @@ fn close_tab_from_pane_round_trips_on_tmux_and_zellij() {
         0,
         "zellij --tab --from-pane must sample 0 clients: {zellij_log:?}"
     );
+}
+
+/// Serve the host socket at `path` until `command` exits: a highlight close is answered with
+/// `target`, and each depart with done, recorded as its panes and whether `tab_close` had
+/// already reached the multiplexer log `log` when it arrived.
+fn serving_departs(
+    path: PathBuf,
+    target: Option<Value>,
+    log: PathBuf,
+    tab_close: &str,
+    mut command: Command,
+) -> (Output, Vec<(Value, bool)>) {
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut departs = Vec::new();
+    loop {
+        let mut peer = match listener.accept() {
+            Ok((peer, _)) => peer,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if child.try_wait().unwrap().is_some() {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the close never ended");
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            Err(error) => panic!("accept host request: {error}"),
+        };
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        BufReader::new(peer.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let reply = if request == json!({"command": "close_target"}) {
+            target
+                .clone()
+                .expect("a close asks for the highlight's pane only when it has one")
+        } else {
+            let closed = std::fs::read_to_string(&log).is_ok_and(|log| log.contains(tab_close));
+            departs.push((request["depart"].clone(), closed));
+            json!({"reply": "done"})
+        };
+        writeln!(peer, "{reply}").unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    std::fs::remove_file(path).unwrap();
+    (output, departs)
+}
+
+/// One close: the panes listed beside the sidebar of tab 1 (`(id, tab, command)`), the panes
+/// agents hold, the close's arguments, the highlight's pane, and the panes its depart names.
+struct DepartCase {
+    what: &'static str,
+    panes: &'static [(u32, u32, &'static str)],
+    agents: &'static [u32],
+    args: &'static [&'static str],
+    target: Option<u32>,
+    departs: Option<&'static [u32]>,
+}
+
+const DEPART_CASES: [DepartCase; 5] = [
+    DepartCase {
+        what: "Alt+X on a tab of raw panes",
+        panes: &[(10, 1, "sh"), (12, 1, "sh"), (9, 2, "claude")],
+        agents: &[],
+        args: &["close", "--tab", "--from-pane", "@10"],
+        target: None,
+        departs: Some(&[10, 12]),
+    },
+    DepartCase {
+        what: "Alt+x on a raw last working pane",
+        panes: &[(10, 1, "sh"), (9, 2, "claude")],
+        agents: &[],
+        args: &["close"],
+        target: Some(10),
+        departs: Some(&[10]),
+    },
+    DepartCase {
+        what: "Alt+x on an agent's last working pane",
+        panes: &[(7, 1, "claude"), (9, 2, "claude")],
+        agents: &[7],
+        args: &["close"],
+        target: Some(7),
+        departs: Some(&[7]),
+    },
+    DepartCase {
+        what: "Alt+X on a tab of agents",
+        panes: &[
+            (7, 1, "claude"),
+            (8, 1, "claude"),
+            (10, 1, "sh"),
+            (9, 2, "claude"),
+        ],
+        agents: &[7, 8],
+        args: &["close", "--tab", "--from-pane", "@7"],
+        target: None,
+        departs: Some(&[7, 8, 10]),
+    },
+    DepartCase {
+        what: "Alt+x beside another working pane",
+        panes: &[(7, 1, "claude"), (10, 1, "sh"), (9, 2, "claude")],
+        agents: &[7],
+        args: &["close"],
+        target: Some(7),
+        departs: None,
+    },
+];
+
+/// Each close that takes its tab sends the host one depart, naming the tab's tiled panes,
+/// before the tab close reaches the multiplexer; a close that keeps its tab sends none.
+fn tab_closes_depart_first(mux: MuxName) {
+    let raw = |id: u32| match mux {
+        MuxName::Tmux => format!("%{id}"),
+        _ => format!("terminal_{id}"),
+    };
+    let pane = |id: u32| PaneId::from_parts(mux, raw(id)).to_string();
+    for case in DEPART_CASES {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let session_name = session(&env);
+        for id in case.agents {
+            seed(&env, &format!("agent{id}"), |observation| {
+                observation.pane_id = Some(PaneId::from_parts(mux, raw(*id)));
+            });
+        }
+        let args = case
+            .args
+            .iter()
+            .map(|arg| {
+                arg.strip_prefix('@')
+                    .map_or((*arg).to_owned(), |id| pane(id.parse().unwrap()))
+            })
+            .collect::<Vec<_>>();
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let (log, tab_close, command) = if mux == MuxName::Tmux {
+            let rows = case.panes.iter().fold(
+                format!("{session_name},@1,%1,rimz-sidebar,,,,rimz-sidebar\n"),
+                |rows, (id, tab, command)| {
+                    rows + &format!("{session_name},@{tab},%{id},{command}\n")
+                },
+            );
+            std::fs::write(env.home_root.join("tmux-panes.txt"), rows).unwrap();
+            (
+                env.home_root.join("tmux.log"),
+                "kill-window",
+                tmux_command(&env, &args),
+            )
+        } else {
+            let rows = case
+                .panes
+                .iter()
+                .map(|(id, tab, command)| {
+                    json!({"id": id, "is_plugin": false, "tab_id": tab, "tab_position": tab - 1, "pane_command": command})
+                })
+                .collect::<Vec<_>>();
+            sole_tab_rows(&env, &rows);
+            (
+                env.home_root.join("mux.log"),
+                "close-tab",
+                command(&env, &args),
+            )
+        };
+        let digest = Sha256::digest(format!("{mux}\0{session_name}"));
+        let path = env
+            .runtime_paths()
+            .sock_dir
+            .join(format!("host.{}.sock", hex::encode(&digest[..6])));
+        let target = case
+            .target
+            .map(|id| json!({"reply": "close_target", "pane": pane(id)}));
+        let (output, departs) = serving_departs(path, target, log.clone(), tab_close, command);
+        let what = case.what;
+        assert_exit(&output, 0);
+        let log = trace_lines(&log);
+        let tab_closes = log.iter().filter(|line| line.contains(tab_close)).count();
+        match case.departs {
+            Some(panes) => {
+                let panes = panes.iter().map(|id| pane(*id)).collect::<Vec<_>>();
+                assert_eq!(departs, [(json!(panes), false)], "{what}: {log:?}");
+                assert_eq!(tab_closes, 1, "{what}: {log:?}");
+            }
+            None => {
+                assert_eq!(departs, [], "{what}: {log:?}");
+                assert_eq!(tab_closes, 0, "{what}: {log:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tab_closes_depart_their_cards_before_the_tab_close_on_zellij() {
+    tab_closes_depart_first(MuxName::Zellij);
+}
+
+#[test]
+fn tab_closes_depart_their_cards_before_the_tab_close_on_tmux() {
+    tab_closes_depart_first(MuxName::Tmux);
 }
 
 /// For a pressed pane in a multi-pane tab (agent pane or raw pane), the closing mark names
