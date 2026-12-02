@@ -75,8 +75,9 @@ pub(super) fn agent_lead_cell(
 }
 
 /// Line 1 for an agent: the leading cell (the working fill or thinking head
-/// while active; attention rows use the card emphasis), the agent
-/// name, then the dim capability tokens (`· model · reasoning · window`), with
+/// while active; attention rows use the card emphasis), the agent name, an
+/// optional steady `cool` unloaded-hibernation badge (`card.unloaded`), then
+/// the dim capability tokens (`· model · reasoning · window`), with
 /// bold `$cost` (dollar green) pinned right —
 /// counting up through the row's stepped [`CostRolls`] roll as a turn lands,
 /// with the shared settle brighten.
@@ -127,23 +128,14 @@ pub(super) fn agent_identity_line(
         &row.name,
         attention,
     ));
-    if show_marks {
-        let trailing_width = spans_width(&right) + usize::from(!right.is_empty());
-        let budget = width.saturating_sub(spans_width(&left) + trailing_width + 1);
-        let mut marks = message_marks(row_ctx, row, budget, trailing_width);
-        if !marks.is_empty() {
-            if !right.is_empty() {
-                marks.push(Span::raw(" "));
-            }
-            marks.extend(right);
-            right = marks;
-        }
-    }
+    let admits_capabilities =
+        attach_unloaded_badge_and_marks(row_ctx, row, &mut left, &mut right, width, show_marks);
     // The capability cluster is the model and its properties: effort or thinking
     // configures the model, and the window is the model's window. With no model resolved a
     // bare `xhigh`/`272k` names nothing, so the whole cluster rides behind a
     // known model — a model-less row reads like L0, just the handle.
-    if row_ctx.tier != Tier::L0
+    if admits_capabilities
+        && row_ctx.tier != Tier::L0
         && let Some(model) = display_model(row)
     {
         // Child words drop from the right, whole words only, until the line
@@ -162,6 +154,59 @@ pub(super) fn agent_identity_line(
         left.extend(cluster);
     }
     pin_right(left, right, width)
+}
+
+/// Append the unloaded badge after the handle when it fits beside the handle,
+/// right-side cluster, and full message marks, then prepend any message marks
+/// onto `right`. Returns `false` only when an unloaded card dropped its badge
+/// for width, so lower-priority tail tokens yield ahead of the badge.
+fn attach_unloaded_badge_and_marks(
+    row_ctx: &RowCtx<'_>,
+    row: &SidebarRow,
+    left: &mut Vec<Span<'static>>,
+    right: &mut Vec<Span<'static>>,
+    width: usize,
+    show_marks: bool,
+) -> bool {
+    let trailing_width = spans_width(right) + usize::from(!right.is_empty());
+    let mut admits_tail = true;
+    if row.as_agent().is_some_and(|card| card.unloaded) {
+        let full_marks_width = if show_marks {
+            full_message_marks_width(row_ctx, row)
+        } else {
+            0
+        };
+        let min_right = if full_marks_width > 0 {
+            full_marks_width + trailing_width + 1
+        } else {
+            trailing_width
+        };
+        let glyph = row_ctx.theme.glyph(GlyphRole::CardUnloaded);
+        let badge_width = 1 + text_width(glyph);
+        if spans_width(left) + badge_width + min_right <= width {
+            left.push(Span::raw(" "));
+            left.push(Span::styled(
+                glyph.to_owned(),
+                row_ctx
+                    .theme
+                    .styled(Component::CardUnloaded, Modifier::empty()),
+            ));
+        } else {
+            admits_tail = false;
+        }
+    }
+    if show_marks {
+        let budget = width.saturating_sub(spans_width(left) + trailing_width + 1);
+        let mut marks = message_marks(row_ctx, row, budget, trailing_width);
+        if !marks.is_empty() {
+            if !right.is_empty() {
+                marks.push(Span::raw(" "));
+            }
+            marks.extend(std::mem::take(right));
+            *right = marks;
+        }
+    }
+    admits_tail
 }
 
 /// Dimmed brand colour of the adapter declaring `series` as its home series,
@@ -381,20 +426,16 @@ pub(super) fn stale_line(
         &row.name,
         attention,
     ));
-    let trailing_width = spans_width(&right) + 1;
-    let budget = width.saturating_sub(spans_width(&left) + trailing_width + 1);
-    let mut marks = message_marks(ctx, row, budget, trailing_width);
-    if !marks.is_empty() {
-        marks.push(Span::raw(" "));
-        marks.extend(right);
-        right = marks;
-    }
-    left.push(Span::styled(value_seam(theme), theme.muted()));
-    let mut remaining = width.saturating_sub(spans_width(&left) + spans_width(&right) + 1);
-    for mut span in description_spans(ctx, row, attention) {
-        span.content = ellipsize(&span.content, remaining).into();
-        remaining = remaining.saturating_sub(span.width());
-        left.push(span);
+    let admits_description =
+        attach_unloaded_badge_and_marks(ctx, row, &mut left, &mut right, width, true);
+    if admits_description {
+        left.push(Span::styled(value_seam(theme), theme.muted()));
+        let mut remaining = width.saturating_sub(spans_width(&left) + spans_width(&right) + 1);
+        for mut span in description_spans(ctx, row, attention) {
+            span.content = ellipsize(&span.content, remaining).into();
+            remaining = remaining.saturating_sub(span.width());
+            left.push(span);
+        }
     }
     pin_right(left, right, width)
 }

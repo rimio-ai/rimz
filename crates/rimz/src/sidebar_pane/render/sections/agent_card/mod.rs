@@ -560,15 +560,40 @@ fn message_marks(
     marks
 }
 
+fn is_typing(ctx: &RowCtx<'_>, row: &SidebarRow) -> bool {
+    row.pane.as_ref().is_some_and(|pane| {
+        ctx.typing_until
+            .get(&pane.pane_id)
+            .is_some_and(|until| *until > ctx.now)
+    })
+}
+
+/// Full display width of every active message mark on `row`, independent of
+/// width tier, so lower-priority tokens yield before any mark or its count.
+fn full_message_marks_width(ctx: &RowCtx<'_>, row: &SidebarRow) -> usize {
+    let Some(agent) = row.as_agent() else {
+        return 0;
+    };
+    let mut used = if is_typing(ctx, row) {
+        text_width(ctx.theme.glyph(GlyphRole::CardTyping))
+    } else {
+        0
+    };
+    if agent.due_messages > 0 {
+        if used > 0 {
+            used += 1;
+        }
+        used += text_width(ctx.theme.glyph(GlyphRole::CardMessageQueued));
+        used += text_width(&format!(" {}", agent.due_messages));
+    }
+    used
+}
+
 fn message_mark_spans(ctx: &RowCtx<'_>, row: &SidebarRow, mut width: usize) -> Vec<Span<'static>> {
     let Some(agent) = row.as_agent() else {
         return Vec::new();
     };
-    let typing = row.pane.as_ref().is_some_and(|pane| {
-        ctx.typing_until
-            .get(&pane.pane_id)
-            .is_some_and(|until| *until > ctx.now)
-    });
+    let typing = is_typing(ctx, row);
     let mut marks = Vec::new();
     let pen = ctx.theme.glyph(GlyphRole::CardTyping);
     if typing && text_width(pen) <= width {
