@@ -282,6 +282,58 @@ fn card_handle_shows_an_embedded_profile_by_its_bare_name() {
 }
 
 #[test]
+fn card_unloaded_projects_only_unloaded_hibernation_and_round_trips() {
+    let mut awake = AgentState::stub("codex", "awake", AgentStatus::Idle);
+    let mut swap_frozen = AgentState::stub("codex", "frozen", AgentStatus::Idle);
+    swap_frozen.hibernation = Some(crate::agents::state::Hibernation {
+        frozen_at: row_time(),
+        reclaimed_bytes: 1_024,
+        step: 1,
+        wake_error: None,
+        unloaded_at: None,
+    });
+    let mut unloading = AgentState::stub("codex", "unloading", AgentStatus::Idle);
+    unloading.unload_transition = true;
+    let mut waking = AgentState::stub("codex", "waking", AgentStatus::Idle);
+    waking.unload_transition = true;
+    waking.hibernation = Some(crate::agents::state::Hibernation {
+        frozen_at: row_time(),
+        reclaimed_bytes: 2_048,
+        step: 0,
+        wake_error: None,
+        unloaded_at: None,
+    });
+    let mut unloaded = AgentState::stub("codex", "unloaded", AgentStatus::Idle);
+    unloaded.hibernation = Some(crate::agents::state::Hibernation {
+        frozen_at: row_time(),
+        reclaimed_bytes: 18 * 1024 * 1024,
+        step: 0,
+        wake_error: None,
+        unloaded_at: Some(row_time()),
+    });
+    // Also verify AgentState::is_unloaded diverges from Hibernation::is_unloaded on transitions.
+    assert!(unloading.is_unloaded());
+    assert!(waking.is_unloaded());
+    assert!(unloaded.is_unloaded());
+    assert!(!swap_frozen.is_unloaded());
+    awake.hibernation = None;
+
+    let actual = [&awake, &swap_frozen, &unloading, &waking, &unloaded]
+        .map(|state| AgentCard::from_agent(state, row_time()).unloaded);
+    assert_eq!(actual, [false, false, false, false, true]);
+
+    let awake_json = serde_json::to_value(AgentCard::from_agent(&awake, row_time())).unwrap();
+    assert!(awake_json.get("unloaded").is_none());
+    let unloaded_card = AgentCard::from_agent(&unloaded, row_time());
+    let unloaded_json = serde_json::to_value(&unloaded_card).unwrap();
+    assert_eq!(unloaded_json["unloaded"], true);
+    assert_eq!(
+        serde_json::from_value::<AgentCard>(unloaded_json).unwrap(),
+        unloaded_card
+    );
+}
+
+#[test]
 fn card_fast_projects_live_precedence_and_omits_standard() {
     let mut agent = AgentState::stub("codex", "session", AgentStatus::Idle);
     agent.record = Some(Box::new(crate::agents::LaunchRecord {
