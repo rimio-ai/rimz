@@ -2,11 +2,11 @@
 // takes away what would let a replay take another path than the pass it replays (the clock, the
 // time zone, randomness, the weak collections), and adds `pipeline`, `parallel`, `onCause`,
 // `pool`, `dag`, and `describe`. It gives the engine the function that makes a call's failure the
-// `Error` the script catches, the makers of each body's `cases`, `brief`, and `check`, the runner
-// of a module's default export, and the link from a called body's promise to what settles its
-// call. Everything it calls once the script has run is taken here first, so a script that replaces
-// `Reflect`, `Error`, `Object`, `Promise`, `JSON`, `Map`, `Set`, a block, or a prototype's method
-// changes nothing it does.
+// `Error` the script catches, the makers of each body's `cases`, `poll`, `brief`, and `check`,
+// the runner of a module's default export, and the link from a called body's promise to what
+// settles its call. Everything it calls once the script has run is taken here first, so a script
+// that replaces `Reflect`, `Error`, `Object`, `Promise`, `JSON`, `Map`, `Set`, a block, or a
+// prototype's method changes nothing it does.
 ((catchable, failureCause) => {
   const { apply, construct } = Reflect
   const NativeError = Error
@@ -477,31 +477,33 @@
   const { slice } = String.prototype
   const { ceil } = Math
   const failCases = sentence => fail('`cases`: ' + sentence)
-  const only = (object, names, sentence) => {
+  const failPoll = sentence => fail('`poll`: ' + sentence)
+  const only = (failWith, object, names, sentence) => {
     for (const key in object) {
       if (key !== names[0] && key !== names[1] && key !== names[2]) {
-        failCases(sentence + ', not `' + key + '`')
+        failWith(sentence + ', not `' + key + '`')
       }
     }
   }
   // What `ms` or `reads` gives for `text`, or its reason without the name the engine puts first.
-  const parsed = (name, read, text, at) => {
+  const parsed = (failWith, name, read, text, at) => {
     try {
       return read(text)
     } catch (error) {
-      failCases(at + ': ' + apply(slice, error.message, [name.length + 4]))
+      failWith(at + ': ' + apply(slice, error.message, [name.length + 4]))
     }
   }
-  const duration = (text, at) => typeof text === 'string'
-    ? parsed('ms', ms, text, at)
-    : failCases(at + ': a duration is text, such as `30m`')
-  // A watch counts its `timeout` in whole seconds: rounded up, so it never stops early.
+  const duration = (failWith, text, at) => typeof text === 'string'
+    ? parsed(failWith, 'ms', ms, text, at)
+    : failWith(at + ': a duration is text, such as `30m`')
+  // A watch or sleep counts its remaining time in whole seconds: rounded up, so it never stops
+  // early.
   const seconds = left => (left > 0 ? ceil(left / 1000) : 0) + 's'
   const casesOf = (watch, now) => async (list, options = {}) => {
     if (!isArray(list) || list.length === 0) failCases('takes a list of one or more cases')
-    only(options, ['label', 'cwd', 'timeout'], 'the options take `label`, `cwd`, and `timeout`')
+    only(failCases, options, ['label', 'cwd', 'timeout'], 'the options take `label`, `cwd`, and `timeout`')
     const { label, cwd, timeout } = options
-    const total = timeout === undefined ? undefined : duration(timeout, '`timeout`')
+    const total = timeout === undefined ? undefined : duration(failCases, timeout, '`timeout`')
     // Taken whole here, so a script that edits its list mid-call changes nothing.
     const own = []
     let outcomes = 0
@@ -511,8 +513,8 @@
       if (typeof one !== 'object' || one === null || typeof one.when !== 'string') {
         failCases(at + ' has no `when` condition')
       }
-      only(one, ['when', 'outcome', 'for'], at + ' takes `when`, `outcome`, and `for`')
-      parsed('reads', when => reads(when, {}), one.when, at + ' `when`')
+      only(failCases, one, ['when', 'outcome', 'for'], at + ' takes `when`, `outcome`, and `for`')
+      parsed(failCases, 'reads', when => reads(when, {}), one.when, at + ' `when`')
       if (one.outcome !== undefined) outcomes++
       else if (one.for !== undefined) {
         failCases(at + ' has `for` but no `outcome`: a waiting case has nothing to hold')
@@ -521,7 +523,7 @@
         when: one.when,
         outcome: one.outcome,
         hold: one.for,
-        lasts: one.for === undefined ? undefined : duration(one.for, at + ' `for`'),
+        lasts: one.for === undefined ? undefined : duration(failCases, one.for, at + ' `for`'),
       }
     }
     if (outcomes === 0) failCases('no case has an `outcome`, so none can win')
@@ -588,6 +590,58 @@
       }
       read = await look()
       if (kept && winner(read.readings) === index) return { outcome, readings: read.readings }
+    }
+  }
+
+  // `poll` calls `probe()` until `until(result)` is true, sleeping `every` between misses. With a
+  // `timeout`, the first `now` call sets one deadline for the whole call (and names the failure's
+  // `step` so resume re-runs the whole `poll` with a fresh deadline), each miss reads `now` and
+  // cuts the last sleep to what is left (rounded up to whole seconds), and running out throws a
+  // `timeout` failure `onCause` catches.
+  const pollOf = (nowCall, sleep) => async (probe, options) => {
+    if (typeof probe !== 'function') failPoll('takes a probe function')
+    if (typeof options !== 'object' || options === null || isArray(options)) {
+      failPoll('takes an options object with `until` and `every`')
+    }
+    only(
+      failPoll,
+      options,
+      ['until', 'every', 'timeout'],
+      'the options take `until`, `every`, and `timeout`',
+    )
+    const until = apply(hasOwnProperty, options, ['until']) ? options.until : undefined
+    const every = apply(hasOwnProperty, options, ['every']) ? options.every : undefined
+    const timeout = apply(hasOwnProperty, options, ['timeout']) ? options.timeout : undefined
+    if (typeof until !== 'function') failPoll('`until` must be a function')
+    const interval = duration(failPoll, every, '`every`')
+    const total = timeout === undefined ? undefined : duration(failPoll, timeout, '`timeout`')
+
+    let deadline
+    let firstStep
+    if (total !== undefined) {
+      const start = nowCall()
+      firstStep = apply(hasOwnProperty, start, ['step']) ? start.step : undefined
+      deadline = (await start.promise) + total
+    }
+    for (;;) {
+      const result = await probe()
+      if (until(result)) return result
+      if (total === undefined) {
+        await sleep(every)
+        continue
+      }
+      const at = await nowCall().promise
+      const left = deadline - at
+      if (left <= 0) {
+        const fields = {
+          block: null,
+          cause: 'timeout',
+          reason: 'poll ran past its timeout of ' + timeout,
+        }
+        if (firstStep !== undefined) fields.step = firstStep
+        throw makeFailure(fields)
+      }
+      await sleep(interval <= left ? every : seconds(left))
     }
   }
   const link = (promise, settled, failed) => { apply(then, promise, [settled, failed]) }
@@ -745,6 +799,7 @@
   return {
     fail: makeFailure,
     casesOf,
+    pollOf,
     briefOf,
     checkOf,
     link,

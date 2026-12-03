@@ -595,6 +595,10 @@ fn cases_refuses_a_list_it_cannot_decide_before_any_call() {
             "`cases`: the options take `label`, `cwd`, and `timeout`, not `timout`",
         ),
         (
+            "[{ outcome: 'red', when: 'ci=failed' }], Object.create({ timout: '3d' })",
+            "`cases`: the options take `label`, `cwd`, and `timeout`, not `timout`",
+        ),
+        (
             "[{ outcome: 'red', when: 'ci=failed' }], { timeout: '' }",
             "`cases`: `timeout`: duration is empty",
         ),
@@ -620,6 +624,544 @@ fn cases_refuses_a_list_it_cannot_decide_before_any_call() {
     assert_eq!(
         (replay.calls, replay.end),
         (Vec::new(), returned(json!(messages)))
+    );
+}
+
+#[test]
+fn poll_returns_once_until_holds_and_sleeps_every_between_misses() {
+    let body = "const opts = {\n\
+                  until: r => r.status === 'ready',\n\
+                  every: '5m',\n\
+                }\n\
+                return await poll(async () => {\n\
+                  const out = await shell({ command: 'probe' })\n\
+                  opts.every = '99d'\n\
+                  opts.until = () => false\n\
+                  return out\n\
+                }, opts)";
+    let pending = || result(json!({ "status": "pending" }));
+    let ready = || result(json!({ "status": "ready", "sha": "abc" }));
+    let slept = || result(json!(null));
+
+    // Succeeds on the first probe: no `sleep`, no `now`.
+    let immediate = answered(body, vec![ready()]);
+    assert_eq!(
+        (
+            immediate
+                .calls
+                .iter()
+                .map(|c| (c.block, c.object.clone()))
+                .collect::<Vec<_>>(),
+            immediate.end,
+        ),
+        (
+            vec![(BlockName::Shell, json!({ "command": "probe" }))],
+            returned(json!({ "status": "ready", "sha": "abc" })),
+        )
+    );
+
+    // Succeeds after three misses: sleeps `every` between probes, never calls `now`, and ignores
+    // mutations to `options` made after the call starts.
+    let after_retries = answered(
+        body,
+        vec![
+            pending(),
+            slept(),
+            pending(),
+            slept(),
+            pending(),
+            slept(),
+            ready(),
+        ],
+    );
+    let probe = (BlockName::Shell, json!({ "command": "probe" }));
+    let wait = (BlockName::Sleep, json!({ "for": "5m" }));
+    assert_eq!(
+        (
+            after_retries
+                .calls
+                .iter()
+                .map(|c| (c.block, c.object.clone()))
+                .collect::<Vec<_>>(),
+            after_retries.end,
+        ),
+        (
+            vec![
+                probe.clone(),
+                wait.clone(),
+                probe.clone(),
+                wait.clone(),
+                probe.clone(),
+                wait,
+                probe,
+            ],
+            returned(json!({ "status": "ready", "sha": "abc" })),
+        )
+    );
+
+    // Also reachable from an imported helper file in a directory workflow.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("helper.js"),
+        "export const waitReady = () => poll(\n\
+           () => shell({ command: 'helper-probe' }),\n\
+           { until: r => r.ok, every: '1m' },\n\
+         )\n",
+    )
+    .unwrap();
+    let text = format!(
+        "{META}import {{ waitReady }} from './helper.js'\n\
+         export default async function () {{ return await waitReady() }}\n"
+    );
+    let log = Log::Answers(vec![
+        result(json!({ "ok": false })),
+        slept(),
+        result(json!({ "ok": true })),
+    ]);
+    let from_helper = replay(&Pass {
+        dir: Some(dir.path()),
+        ..pass(&text, &log)
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        (
+            from_helper
+                .calls
+                .iter()
+                .map(|c| (c.block, c.object.clone()))
+                .collect::<Vec<_>>(),
+            from_helper.end,
+        ),
+        (
+            vec![
+                (BlockName::Shell, json!({ "command": "helper-probe" })),
+                (BlockName::Sleep, json!({ "for": "1m" })),
+                (BlockName::Shell, json!({ "command": "helper-probe" })),
+            ],
+            returned(json!({ "ok": true })),
+        )
+    );
+}
+
+/// With `timeout`, the first `now` sets one deadline for the whole call, each miss reads `now`
+/// and cuts the last sleep to what is left (rounded up to whole seconds), and running out throws
+/// a `Failure` with cause `timeout` that `onCause('timeout', ...)` catches. Replacing globals and
+/// built-in methods changes none of this.
+#[test]
+fn poll_cuts_the_last_sleep_to_its_deadline_and_fails_timeout_caught_by_on_cause() {
+    let tamper = "globalThis.now = globalThis.sleep = globalThis.ms = () => { throw new Error('replaced') }\n\
+                  Math.ceil = () => 0\n\
+                  Object.keys = () => []\n\
+                  Object.assign = () => ({})\n\
+                  Array.isArray = () => true\n\
+                  String.prototype.slice = () => ''\n\
+                  Object.prototype.hasOwnProperty = () => false\n";
+    let body = format!(
+        "{tamper}\
+         return await poll(\n\
+           () => shell({{ command: 'probe' }}),\n\
+           {{ until: r => r.ready, every: '5m', timeout: '12m' }},\n\
+         ).catch(onCause('exit', () => 'wrong-cause'))\n\
+          .catch(onCause('timeout', f => ({{\n\
+            caught: true,\n\
+            block: f.block,\n\
+            cause: f.cause,\n\
+            reason: f.reason,\n\
+            step: f.step,\n\
+            keys: Reflect.ownKeys(f).filter(k => Object.getOwnPropertyDescriptor(f, k).enumerable).sort(),\n\
+            isError: f instanceof Error,\n\
+          }})))"
+    );
+    let at = 1_764_268_800_000_u64;
+    let miss = || result(json!({ "ready": false }));
+    let hit = || result(json!({ "ready": true }));
+    let slept = || result(json!(null));
+    let probe = || (BlockName::Shell, json!({ "command": "probe" }));
+    let now_call = || (BlockName::Now, json!({}));
+    let sleep_call = |d: &str| (BlockName::Sleep, json!({ "for": d }));
+
+    // Last sleep is cut to remaining time rounded up (`109_750ms` -> `110s`), and the probe
+    // landing at the deadline succeeds.
+    let won_at_deadline = answered(
+        &body,
+        vec![
+            result(json!(at)),
+            miss(),
+            result(json!(at + 10_000)),
+            slept(),
+            miss(),
+            result(json!(at + 310_000)),
+            slept(),
+            miss(),
+            result(json!(at + 610_250)),
+            slept(),
+            hit(),
+        ],
+    );
+    assert_eq!(
+        (
+            won_at_deadline
+                .calls
+                .iter()
+                .map(|c| (c.block, c.object.clone()))
+                .collect::<Vec<_>>(),
+            won_at_deadline.end,
+        ),
+        (
+            vec![
+                now_call(),
+                probe(),
+                now_call(),
+                sleep_call("5m"),
+                probe(),
+                now_call(),
+                sleep_call("5m"),
+                probe(),
+                now_call(),
+                sleep_call("110s"),
+                probe(),
+            ],
+            returned(json!({ "ready": true })),
+        )
+    );
+
+    // Miss at the deadline runs out of time and throws a `timeout` failure caught by `onCause`,
+    // carrying `block: null`, `step: 1` (the first `now`), and only `Failure`'s fields.
+    let timed_out = answered(
+        &body,
+        vec![
+            result(json!(at)),
+            miss(),
+            result(json!(at + 10_000)),
+            slept(),
+            miss(),
+            result(json!(at + 310_000)),
+            slept(),
+            miss(),
+            result(json!(at + 610_250)),
+            slept(),
+            miss(),
+            result(json!(at + 720_250)),
+        ],
+    );
+    assert_eq!(
+        (
+            timed_out
+                .calls
+                .iter()
+                .map(|c| (c.block, c.object.clone()))
+                .collect::<Vec<_>>(),
+            timed_out.end,
+        ),
+        (
+            vec![
+                now_call(),
+                probe(),
+                now_call(),
+                sleep_call("5m"),
+                probe(),
+                now_call(),
+                sleep_call("5m"),
+                probe(),
+                now_call(),
+                sleep_call("110s"),
+                probe(),
+                now_call(),
+            ],
+            returned(json!({
+                "caught": true,
+                "block": null,
+                "cause": "timeout",
+                "reason": "poll ran past its timeout of 12m",
+                "step": 1,
+                "keys": ["block", "cause", "reason", "step"],
+                "isError": true,
+            })),
+        )
+    );
+
+    // Exact-zero remaining time throws immediately without sleeping; remaining time equal to
+    // `every` keeps `every`'s spelling.
+    let boundary_body = "return await poll(\n\
+                           () => shell({ command: 'probe' }),\n\
+                           { until: r => r.ready, every: '5m', timeout: '10m' },\n\
+                         )";
+    let boundary = answered(
+        boundary_body,
+        vec![
+            result(json!(at)),
+            miss(),
+            result(json!(at + 300_000)),
+            slept(),
+            miss(),
+            result(json!(at + 600_000)),
+        ],
+    );
+    assert_eq!(
+        (
+            boundary
+                .calls
+                .iter()
+                .map(|c| (c.block, c.object.clone()))
+                .collect::<Vec<_>>(),
+            boundary.end,
+        ),
+        (
+            vec![
+                now_call(),
+                probe(),
+                now_call(),
+                sleep_call("5m"),
+                probe(),
+                now_call(),
+            ],
+            End::Failed(pass_failure(
+                Cause::Timeout,
+                "poll ran past its timeout of 10m".to_owned(),
+                Some(1),
+            )),
+        )
+    );
+}
+
+#[test]
+fn poll_refuses_bad_options_before_any_call() {
+    let tries = [
+        (
+            "null, { until: () => true, every: '5m' }",
+            "`poll`: takes a probe function",
+        ),
+        (
+            "42, { until: () => true, every: '5m' }",
+            "`poll`: takes a probe function",
+        ),
+        (
+            "() => 1",
+            "`poll`: takes an options object with `until` and `every`",
+        ),
+        (
+            "() => 1, null",
+            "`poll`: takes an options object with `until` and `every`",
+        ),
+        (
+            "() => 1, []",
+            "`poll`: takes an options object with `until` and `every`",
+        ),
+        (
+            "() => 1, '5m'",
+            "`poll`: takes an options object with `until` and `every`",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', wake: 'ci=passed' }",
+            "`poll`: the options take `until`, `every`, and `timeout`, not `wake`",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', label: 'wait' }",
+            "`poll`: the options take `until`, `every`, and `timeout`, not `label`",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', timout: '1h' }",
+            "`poll`: the options take `until`, `every`, and `timeout`, not `timout`",
+        ),
+        (
+            "() => 1, { every: '5m' }",
+            "`poll`: `until` must be a function",
+        ),
+        (
+            "() => 1, { until: true, every: '5m' }",
+            "`poll`: `until` must be a function",
+        ),
+        (
+            "() => 1, { until: () => true }",
+            "`poll`: `every`: a duration is text, such as `30m`",
+        ),
+        (
+            "() => 1, { until: () => true, every: 5 }",
+            "`poll`: `every`: a duration is text, such as `30m`",
+        ),
+        (
+            "() => 1, { until: () => true, every: '' }",
+            "`poll`: `every`: duration is empty",
+        ),
+        (
+            "() => 1, { until: () => true, every: 'soon' }",
+            "`poll`: `every`: unknown duration unit `soon`; use s/m/h/d",
+        ),
+        (
+            "() => 1, { until: () => true, every: '366d' }",
+            "`poll`: `every`: duration `366d` is longer than the 365d maximum",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', timeout: 5 }",
+            "`poll`: `timeout`: a duration is text, such as `30m`",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', timeout: null }",
+            "`poll`: `timeout`: a duration is text, such as `30m`",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', timeout: '' }",
+            "`poll`: `timeout`: duration is empty",
+        ),
+        (
+            "() => 1, { until: () => true, every: '5m', timeout: '366d' }",
+            "`poll`: `timeout`: duration `366d` is longer than the 365d maximum",
+        ),
+    ];
+    let body = tries
+        .iter()
+        .map(|(arguments, _)| {
+            format!("async () => {{ try {{ await poll({arguments}) }} catch (error) {{ return error.message }} }}")
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let replay = answered(
+        &format!(
+            "Array.isArray = () => true; String.prototype.slice = () => ''\n\
+             Object.prototype.until = () => true\n\
+             try {{\n\
+               const tries = [{body}]\n\
+               const messages = []\n\
+               for (const one of tries) messages.push(await one())\n\
+               return messages\n\
+             }} finally {{\n\
+               delete Object.prototype.until\n\
+             }}"
+        ),
+        Vec::new(),
+    );
+    let messages: Vec<&str> = tries.iter().map(|(_, message)| *message).collect();
+    assert_eq!(
+        (replay.calls, replay.end),
+        (Vec::new(), returned(json!(messages)))
+    );
+}
+
+#[test]
+fn poll_propagates_probe_failure_and_resume_reruns_whole_poll_from_first_now() {
+    // A block failure from `probe` propagates untouched (and `onCause` catches it as that block's).
+    let probe_fails = answered(
+        "return await poll(\n\
+           () => shell({ command: 'probe' }),\n\
+           { until: r => r.ok, every: '5m' },\n\
+         )",
+        vec![result(json!({ "ok": false })), result(json!(null)), exit(2)],
+    );
+    assert_eq!(
+        probe_fails.end,
+        End::Failed(Failure {
+            block: Some(BlockName::Shell),
+            cause: Cause::Exit,
+            reason: "the command exited 2".to_owned(),
+            step: Some(3),
+            code: Some(2),
+            stdout: Some("red\n".to_owned()),
+            output: Some("/tmp/gate.log".to_owned()),
+            handle: None,
+        })
+    );
+
+    // A plain throw from `probe` propagates untouched.
+    let probe_throws = answered(
+        "return await poll(\n\
+           () => { throw new Error('probe broke') },\n\
+           { until: () => true, every: '5m' },\n\
+         )",
+        Vec::new(),
+    );
+    assert!(
+        matches!(&probe_throws.end, End::Threw(msg) if msg.starts_with("probe broke (workflow.js:")),
+        "expected plain throw to propagate untouched, got: {:?}",
+        probe_throws.end
+    );
+
+    // Uncaught `poll` timeout carries the step of `poll`'s first `now` (step 2, after step 1
+    // `setup`), so `first_to_run` keeps step 1 and re-runs the whole `poll` with a fresh deadline.
+    let body = "const setup = await shell({ command: 'setup' })\n\
+                const polled = await poll(\n\
+                  () => shell({ command: 'probe' }),\n\
+                  { until: r => r.ready, every: '5m', timeout: '10m' },\n\
+                )\n\
+                return [setup, polled]";
+    let at = 1_764_268_800_000_u64;
+    let first_run_answers = vec![
+        result(json!("done")),
+        result(json!(at)),
+        result(json!({ "ready": false })),
+        result(json!(at + 600_000)),
+    ];
+    let log = recorded(body, first_run_answers);
+    let failed = replay(&pass(&script(body), &Log::Recorded(log.clone()))).unwrap();
+    assert_eq!(
+        failed.end,
+        End::Failed(pass_failure(
+            Cause::Timeout,
+            "poll ran past its timeout of 10m".to_owned(),
+            Some(2),
+        ))
+    );
+    let cut = first_to_run(&failed, &Log::Recorded(log.clone()), &[]);
+    assert_eq!(cut, Some(2), "resume must cut at poll's first `now` step");
+
+    // Replaying with only answers below `cut` keeps `setup` (step 1) and lets `poll` run afresh.
+    let resumed_answers = vec![
+        log[0].outcome.clone(),
+        result(json!(at + 3_600_000)),
+        result(json!({ "ready": true })),
+    ];
+    let resumed = answered(body, resumed_answers);
+    assert_eq!(resumed.end, returned(json!(["done", { "ready": true }])));
+
+    // Inside a nested `workflow` call, `poll`'s `now` and `sleep` calls carry that call's parent,
+    // and its timeout's `step` still points at its first `now` call.
+    let child = format!(
+        "{META}export default async function () {{\n\
+           return await poll(\n\
+             () => shell({{ command: 'child-probe' }}),\n\
+             {{ until: r => r.ready, every: '5m', timeout: '10m' }},\n\
+           )\n\
+         }}"
+    );
+    let nested_body = "await shell({ command: 'before' })\n\
+                       return await workflow({ source: 'name', value: 'poller' })";
+    let nested = called(
+        nested_body,
+        vec![
+            line(1, "before", result(json!("ok"))),
+            logged(3, BlockName::Now, json!({}), result(json!(at))),
+            line(4, "child-probe", result(json!({ "ready": false }))),
+            logged(5, BlockName::Now, json!({}), result(json!(at + 300_000))),
+            logged(
+                6,
+                BlockName::Sleep,
+                json!({ "for": "5m" }),
+                result(json!(null)),
+            ),
+            line(7, "child-probe", result(json!({ "ready": false }))),
+            logged(8, BlockName::Now, json!({}), result(json!(at + 600_000))),
+        ],
+        reading(&[("poller", "poller.js", &child)]),
+    );
+    assert_eq!(
+        made(&nested),
+        vec![
+            (1, BlockName::Shell, None),
+            (2, BlockName::Workflow, None),
+            (3, BlockName::Now, Some(2)),
+            (4, BlockName::Shell, Some(2)),
+            (5, BlockName::Now, Some(2)),
+            (6, BlockName::Sleep, Some(2)),
+            (7, BlockName::Shell, Some(2)),
+            (8, BlockName::Now, Some(2)),
+        ]
+    );
+    assert_eq!(
+        nested.end,
+        End::Failed(pass_failure(
+            Cause::Timeout,
+            "poll ran past its timeout of 10m".to_owned(),
+            Some(3),
+        ))
     );
 }
 
@@ -2887,6 +3429,7 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
         ("const brief = 1", "brief", "line 3:"),
         ("const sleep = 1", "sleep", "line 3:"),
         ("const check = 1", "check", "line 3:"),
+        ("const poll = 1", "poll", "line 3:"),
     ] {
         let text = format!("{META}\n{decl}\nexport default async function () {{}}\n");
         let err = replay(&Pass {
@@ -2923,14 +3466,14 @@ fn a_top_level_redeclaration_of_a_per_body_name_does_not_load() {
     // None of the per-body names are reachable on globalThis, while true globals stay there,
     // and `shell` carries no attached helpers.
     let probe = ran("return {\n\
-           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'sleep', 'cases', 'check', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
+           perBody: ['agent', 'team', 'shell', 'watch', 'workflow', 'schedule', 'now', 'sleep', 'cases', 'poll', 'check', 'file', 'brief', 'phase', 'args'].map(k => typeof globalThis[k]),\n\
            globals: ['pipeline', 'parallel', 'onCause', 'pool', 'dag', 'ms', 'reads', 'log', 'describe'].map(k => typeof globalThis[k]),\n\
            shellKeys: Object.keys(shell),\n\
          }");
     assert_eq!(
         probe,
         returned(json!({
-            "perBody": vec!["undefined"; 14],
+            "perBody": vec!["undefined"; 15],
             "globals": vec!["function"; 9],
             "shellKeys": [],
         }))

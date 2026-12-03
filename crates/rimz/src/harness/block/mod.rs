@@ -663,7 +663,8 @@ pub enum Cause {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Failure {
-    /// The block whose call failed; none for a run that ended without a call.
+    /// The block whose call failed; `null` for a `poll` timeout, or absent for a run that ended
+    /// without a call.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block: Option<BlockName>,
     /// `exit`, `died`, `timeout`, `capacity`, or `invalid` for a call; `replay`, `stuck`,

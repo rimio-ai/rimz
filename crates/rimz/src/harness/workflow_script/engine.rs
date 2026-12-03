@@ -42,8 +42,8 @@ const DEPTH: usize = 8;
 
 /// The per-body names bound in every module of a body via its engine-made bindings module.
 const PER_BODY: &[&str] = &[
-    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "sleep", "cases", "check",
-    "file", "brief", "phase", "args",
+    "agent", "team", "shell", "watch", "workflow", "schedule", "now", "sleep", "cases", "poll",
+    "check", "file", "brief", "phase", "args",
 ];
 
 /// Internal specifier for a body's engine-made bindings module.
@@ -84,10 +84,11 @@ struct State {
     halt: Option<Failure>,
     /// Rejected promises nothing handles yet, with their reasons, in the order they were rejected.
     unhandled: Vec<(Persistent<JsValue<'static>>, Persistent<JsValue<'static>>)>,
-    /// Prelude helpers: failure error maker, per-body `cases`, `brief`, and `check` makers,
-    /// promise link, default-export runners.
+    /// Prelude helpers: failure error maker, per-body `cases`, `poll`, `brief`, and `check`
+    /// makers, promise link, default-export runners.
     fail: Option<Persistent<Function<'static>>>,
     cases_of: Option<Persistent<Function<'static>>>,
+    poll_of: Option<Persistent<Function<'static>>>,
     brief_of: Option<Persistent<Function<'static>>>,
     check_of: Option<Persistent<Function<'static>>>,
     link: Option<Persistent<Function<'static>>>,
@@ -568,6 +569,7 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
             (
                 state.fail.take(),
                 state.cases_of.take(),
+                state.poll_of.take(),
                 state.brief_of.take(),
                 state.check_of.take(),
                 state.link.take(),
@@ -1483,6 +1485,7 @@ fn install<'js>(
     let mut state = state.borrow_mut();
     state.fail = Some(Persistent::save(ctx, made.get::<_, Function>("fail")?));
     state.cases_of = Some(Persistent::save(ctx, made.get::<_, Function>("casesOf")?));
+    state.poll_of = Some(Persistent::save(ctx, made.get::<_, Function>("pollOf")?));
     state.brief_of = Some(Persistent::save(ctx, made.get::<_, Function>("briefOf")?));
     state.check_of = Some(Persistent::save(ctx, made.get::<_, Function>("checkOf")?));
     state.link = Some(Persistent::save(ctx, made.get::<_, Function>("link")?));
@@ -1492,7 +1495,7 @@ fn install<'js>(
 }
 
 /// The per-body bindings object exported by one body's engine-made bindings module: the eight
-/// blocks, `cases`, `check`, `file`, `brief`, `phase`, and `args`.
+/// blocks, `cases`, `poll`, `check`, `file`, `brief`, `phase`, and `args`.
 fn body_bindings<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
@@ -1505,10 +1508,11 @@ fn body_bindings<'js>(
     for (name, function) in blocks(ctx, state, heap, parent)? {
         bindings.set(name, function)?;
     }
-    let (cases_of, brief_of, check_of) = {
+    let (cases_of, poll_of, brief_of, check_of) = {
         let held = state.borrow();
         (
             held.cases_of.clone().ok_or(rquickjs::Error::Unknown)?,
+            held.poll_of.clone().ok_or(rquickjs::Error::Unknown)?,
             held.brief_of.clone().ok_or(rquickjs::Error::Unknown)?,
             held.check_of.clone().ok_or(rquickjs::Error::Unknown)?,
         )
@@ -1518,6 +1522,16 @@ fn body_bindings<'js>(
         bindings.get::<_, JsValue>("now")?,
     ))?;
     bindings.set("cases", cases)?;
+    let now_call = {
+        let (state, heap) = (Rc::clone(state), Rc::clone(heap));
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
+            call_now(&ctx, &state, &heap, parent)
+        })?
+    };
+    let poll = poll_of
+        .restore(ctx)?
+        .call::<_, Function>((now_call, bindings.get::<_, JsValue>("sleep")?))?;
+    bindings.set("poll", poll)?;
     let has_dir = dir.is_some();
     let run_check = {
         let (state, heap) = (Rc::clone(state), Rc::clone(heap));
@@ -1649,6 +1663,27 @@ fn call_check<'js>(
     options.set("command", command)?;
     let (promise, number) =
         call_numbered::<Shell>(ctx, state, heap, Some(options.into_value()), parent)?;
+    numbered_result(ctx, promise, number)
+}
+
+/// Make the numbered `now` call behind `poll(probe, options)`. Returns `{ promise, step }`
+/// (omitting `step` when the call was not numbered) so the prelude's `pollOf` can attach its
+/// first `now` call's step number to a timeout failure.
+fn call_now<'js>(
+    ctx: &Ctx<'js>,
+    state: &Rc<RefCell<State>>,
+    heap: &Rc<Heap>,
+    parent: Option<u64>,
+) -> rquickjs::Result<Object<'js>> {
+    let (promise, number) = call_numbered::<Now>(ctx, state, heap, None, parent)?;
+    numbered_result(ctx, promise, number)
+}
+
+fn numbered_result<'js>(
+    ctx: &Ctx<'js>,
+    promise: Promise<'js>,
+    number: Option<u64>,
+) -> rquickjs::Result<Object<'js>> {
     let out = Object::new(ctx.clone())?;
     out.set("promise", promise)?;
     if let Some(step) = number {

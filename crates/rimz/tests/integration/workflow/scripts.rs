@@ -547,6 +547,7 @@ fn types_prints_the_declarations_of_a_scripts_globals() {
             && stdout.contains("declare function pool(slots: number):")
             && stdout.contains("declare function dag<T>(")
             && stdout.contains("declare function check<O extends string = string>(")
+            && stdout.contains("declare function poll<T>(")
             && !stdout.contains("declare namespace shell"),
         "{stdout}"
     );
