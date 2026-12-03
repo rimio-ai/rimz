@@ -116,14 +116,19 @@ pub(super) fn statusline_record_path(
     login_env: &BTreeMap<String, String>,
     rimz_home: &Path,
 ) -> Result<PathBuf> {
+    let canonicalize_prefix =
+        |path: &Path| match crate::disk::paths::canonicalize_existing_prefix(path) {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) | Err(_) => crate::utils::path::normalize_path_lexical(path),
+        };
     let resolved = crate::agents::provider_file::resolve_write_path(config_path)?;
-    let real_config = canonicalize_existing_prefix(&resolved);
+    let real_config = canonicalize_prefix(&resolved);
     let default_home = login_env
         .get("HOME")
         .filter(|value| !value.is_empty())
         .map(|home| PathBuf::from(home).join(".grok"))
         .filter(|path| path.is_absolute())
-        .map(|path| canonicalize_existing_prefix(&path));
+        .map(|path| canonicalize_prefix(&path));
     if default_home
         .as_ref()
         .is_some_and(|default| real_config == default.join("config.toml"))
@@ -136,21 +141,6 @@ pub(super) fn statusline_record_path(
         real_config.as_path()
     };
     Ok(sibling_base.with_file_name("rimz-statusline.toml"))
-}
-
-fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
-    for ancestor in path.ancestors() {
-        if let Ok(canonical) = std::fs::canonicalize(ancestor) {
-            let suffix = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
-            let joined = if suffix.as_os_str().is_empty() {
-                canonical
-            } else {
-                canonical.join(suffix)
-            };
-            return crate::utils::path::normalize_path_lexical(&joined);
-        }
-    }
-    crate::utils::path::normalize_path_lexical(path)
 }
 
 /// Accept only a root session's unified transcript at
