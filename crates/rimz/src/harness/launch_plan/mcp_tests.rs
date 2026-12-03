@@ -1096,6 +1096,136 @@ fn a_stale_pi_extension_falls_back_to_skills_with_a_warning() {
     );
 }
 
+/// Grok serves RimZ's MCP server through the installed `[mcp_servers.rimz]` entry reading
+/// `RIMZ_MCP_SERVE` and `RIMZ_MCP_CWD`, grants `MCPTool(rimz__*)` with `allow-routine-rimz`,
+/// warns on a limiting `mcps` list, reports load-mode marks unapplied, and falls back to skills
+/// when an installed home predates or drifts from the shipped `[mcp_servers.rimz]` table.
+#[test]
+fn grok_serves_through_the_launch_env_with_grant_limit_warning_and_stale_fallback() {
+    let mut room = Room::new();
+    let bin = Path::new(&room.ambient["HOME"]).join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    room.ambient
+        .insert("PATH".into(), bin.display().to_string());
+    room.ambient
+        .insert("RIMZ_MCP_SERVE".into(), "rimz-notes".into());
+    room.ambient.insert("RIMZ_MCP_CWD".into(), "/caller".into());
+    let cwd = room.project.path().display().to_string();
+    let all = "rimz-lsp,rimz-shell,rimz-watch,rimz-subagents,rimz-agents,rimz-teams,rimz-workflow,rimz-loop,rimz-message,rimz-ask,rimz-control,rimz-notes";
+    let serves = |plan: &LaunchPlan, value: &str| {
+        let process = plan.process();
+        assert_eq!(
+            process.env.get("RIMZ_MCP_SERVE").map(String::as_str),
+            Some(value)
+        );
+        assert_eq!(process.env.get("RIMZ_MCP_CWD"), Some(&cwd));
+        assert!(!process.unset.contains("RIMZ_MCP_SERVE"));
+        assert!(!process.unset.contains("RIMZ_MCP_CWD"));
+    };
+    let serves_nothing = |plan: &LaunchPlan| {
+        let process = plan.process();
+        for key in ["RIMZ_MCP_SERVE", "RIMZ_MCP_CWD"] {
+            assert!(!process.env.contains_key(key), "{key}: {:?}", process.env);
+            assert!(process.unset.contains(key), "{key}: {:?}", process.unset);
+        }
+    };
+
+    // 1. Fresh room with no installed hooks yet: serves all listed capabilities and grants
+    //    `MCPTool(rimz__*)` when routine grants are on.
+    let plan = room.compile(&switches(true, true), &launch("grok", None, &[]));
+    serves(&plan, all);
+    assert_eq!(
+        plan.mcp_capabilities,
+        crate::mcp::catalog::Capability::LISTED.to_vec()
+    );
+    assert!(
+        flag_values(&plan.process().provider_argv, "--allow").contains(&"MCPTool(rimz__*)"),
+        "{:?}",
+        plan.process().provider_argv
+    );
+    assert_eq!(mcp_warnings(&plan), Vec::<String>::new());
+
+    // Routine grants off: still serves via launch env, without the MCP allow rule.
+    let plan = room.compile(&switches(false, true), &launch("grok", None, &[]));
+    serves(&plan, all);
+    assert!(
+        !flag_values(&plan.process().provider_argv, "--allow").contains(&"MCPTool(rimz__*)"),
+        "{:?}",
+        plan.process().provider_argv
+    );
+
+    // Server off (`rimz-mcp-server = false`): unsets launch env variables and omits grant.
+    let plan = room.compile(&switches(true, false), &launch("grok", None, &[]));
+    serves_nothing(&plan);
+    assert!(plan.mcp_capabilities.is_empty());
+    assert!(
+        !flag_values(&plan.process().provider_argv, "--allow").contains(&"MCPTool(rimz__*)"),
+        "{:?}",
+        plan.process().provider_argv
+    );
+
+    // 2. Limiting `mcps` list warns (Grok cannot filter its own servers), narrows `RIMZ_MCP_SERVE`,
+    //    and reports load-mode marks unapplied without warning.
+    let limits = "Grok cannot limit its own MCP servers per launch: the profile's mcps list \
+                  applies to RimZ's capabilities only, and Grok loads every server it configures";
+    let plan = room.compile(
+        &switches(true, true),
+        &launch("grok", Some(&["rimz-lsp", "github"]), &[]),
+    );
+    serves(&plan, "rimz-lsp");
+    assert_eq!(mcp_warnings(&plan), [limits]);
+
+    let plan = room.compile(
+        &switches(true, true),
+        &launch(
+            "grok",
+            Some(&["*", "rimz-lsp:always", "github:always"]),
+            &[],
+        ),
+    );
+    assert_eq!(mcp_warnings(&plan), Vec::<String>::new());
+    let marks = unapplied(&plan);
+    assert!(
+        marks.iter().any(|line| line.contains("`rimz-lsp:always`"))
+            && marks.iter().any(|line| line.contains("`github:always`")),
+        "{marks:?}"
+    );
+
+    // 3. Installed hooks/statusline without `[mcp_servers.rimz]` (pre-MCP install) or a drifted
+    //    table falls back to skills with a warning naming `rimz hooks install grok`.
+    let grok_home = Path::new(&room.ambient["HOME"]).join(".grok");
+    std::fs::create_dir_all(grok_home.join("hooks")).unwrap();
+    std::fs::write(
+        grok_home.join("config.toml"),
+        "[ui.status_line]\ntype = \"command\"\ncommand = \"rimz statusline feed --source grok\"\n",
+    )
+    .unwrap();
+    let plan = room.compile(&switches(true, true), &launch("grok", None, &[]));
+    serves_nothing(&plan);
+    assert!(plan.mcp_capabilities.is_empty());
+    assert!(
+        plan.mcp_stale
+            .as_deref()
+            .is_some_and(|msg| msg.contains("rimz hooks install grok")),
+        "{:?}",
+        plan.mcp_stale
+    );
+    assert!(
+        !flag_values(&plan.process().provider_argv, "--allow").contains(&"MCPTool(rimz__*)"),
+        "{:?}",
+        plan.process().provider_argv
+    );
+
+    // Full install restores handover cleanly.
+    crate::agents::find_definition("grok")
+        .unwrap()
+        .install_hooks(&room.ambient, Default::default())
+        .unwrap();
+    let plan = room.compile(&switches(true, true), &launch("grok", None, &[]));
+    assert_eq!(plan.mcp_stale, None);
+    serves(&plan, all);
+}
+
 /// RimZ's rendered Pi `--tools` list keeps Pi's MCP machinery: it names every MCP tool and the
 /// three resource tools, so it limits only Pi's own tools, and each discovery tool Pi would turn
 /// on for the served exposures (`codemode` for a `codemode` tool unless code mode is off,

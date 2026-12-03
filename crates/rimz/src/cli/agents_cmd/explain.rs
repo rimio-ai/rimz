@@ -509,6 +509,10 @@ fn write_mcps(plan: &LaunchPlan, server_on: bool, w: &mut impl Write) -> std::io
              declarations there",
         ],
         "pi" => &["/mcp in the Pi session: the rimz server and each tool's exposure"],
+        "grok" => &[
+            "grok mcp list: the servers Grok configures",
+            "/mcp in the Grok session: the rimz server and its tools",
+        ],
         _ => &[],
     };
     writeln!(w, "\nCheck it")?;

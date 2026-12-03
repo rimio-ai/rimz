@@ -79,6 +79,58 @@ fn every_mcp_tool_command_is_a_routine_command() {
 }
 
 #[test]
+fn shipped_mcp_servers_agree_with_launch_env_capability_and_round_trip() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let grok_home = temp.path().join("grok");
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&grok_home).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.to_string_lossy().into_owned()),
+        (
+            "GROK_HOME".to_owned(),
+            grok_home.to_string_lossy().into_owned(),
+        ),
+        ("PATH".to_owned(), bin.to_string_lossy().into_owned()),
+    ]);
+    let mut shipped_kinds = Vec::new();
+    for adapter in BUILTINS {
+        let kind = adapter.spec().kind;
+        let Some(managed) = adapter.managed_integration() else {
+            continue;
+        };
+        if let Some(server) = managed.shipped_mcp_server(&env) {
+            assert!(
+                adapter.takes_mcp_servers() && adapter.serves_mcp_from_launch_env(),
+                "{kind}: a shipped MCP server must declare takes_mcp_servers and serves_mcp_from_launch_env"
+            );
+            assert_eq!(server.name, adapter.mcp_server_name(), "{kind}");
+            shipped_kinds.push(kind);
+        }
+    }
+    assert_eq!(shipped_kinds, ["antigravity", "grok"]);
+
+    let grok = super::find_definition("grok").unwrap();
+    let managed = grok.managed_integration().unwrap();
+    assert_eq!(
+        managed.shipped_mcp_server(&env).unwrap().state,
+        super::ShippedMcpState::Missing
+    );
+    grok.install_hooks(&env, Default::default()).unwrap();
+    assert_eq!(
+        managed.shipped_mcp_server(&env).unwrap().state,
+        super::ShippedMcpState::Current
+    );
+    grok.uninstall_hooks(&env).unwrap();
+    assert_eq!(
+        managed.shipped_mcp_server(&env).unwrap().state,
+        super::ShippedMcpState::Missing
+    );
+}
+
+#[test]
 fn unsupported_account_spend_exposes_no_spending_sources() {
     let env = std::collections::BTreeMap::from([("HOME".into(), "/fixture/home".into())]);
     for adapter in BUILTINS {

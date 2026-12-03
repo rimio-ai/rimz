@@ -617,6 +617,76 @@ impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
         }
         Ok(())
     }
+
+    fn takes_mcp_servers(&self) -> bool {
+        true
+    }
+
+    fn serves_mcp_from_launch_env(&self) -> bool {
+        true
+    }
+
+    fn launch_env_server_stale(&self, login_env: &BTreeMap<String, String>) -> Option<String> {
+        use crate::agents::ShippedMcpState;
+        use crate::agents::managed_source::ManagedIntegration;
+
+        let shipped = install::GrokManagedIntegration.shipped_mcp_server(login_env)?;
+        match shipped.state {
+            ShippedMcpState::Current => None,
+            ShippedMcpState::Missing => install::GrokManagedIntegration
+                .managed_artifacts_present(login_env)
+                .then(|| {
+                    format!(
+                        "Grok's config {} has no RimZ MCP server table yet, so this launch \
+                         reaches RimZ through its skills: run `rimz hooks install grok`",
+                        shipped.config.display()
+                    )
+                }),
+            ShippedMcpState::Drifted => Some(format!(
+                "the `[mcp_servers.rimz]` table in {} differs from the one this rimz ships, so \
+                 this launch reaches RimZ through its skills: run `rimz hooks install grok`",
+                shipped.config.display()
+            )),
+            ShippedMcpState::Disabled { reason, fix } => Some(format!(
+                "{reason}, so this launch reaches RimZ through its skills: run `{fix}`"
+            )),
+        }
+    }
+
+    fn mcp_tool_load(&self, _env: &BTreeMap<String, String>, _tool: &str) -> Option<&'static str> {
+        Some("default")
+    }
+
+    fn mcp_server_args(
+        &self,
+        launch: &crate::agents::capabilities::McpLaunch<'_>,
+        _paths: (&Path, &Path),
+        extra_args: &mut Vec<String>,
+        _artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
+    ) -> std::result::Result<
+        (Vec<String>, Vec<crate::agents::capabilities::UnappliedMark>),
+        crate::agents::skills::LaunchSettingsErr,
+    > {
+        const LOAD_MODE_UNAPPLIED: &str =
+            "Grok exposes every MCP tool through GetMcpTools, so it takes no tool load mode";
+
+        if launch.server.as_ref().is_some_and(|server| server.grant) {
+            permissions::push_allow_rule(
+                extra_args,
+                format!("MCPTool({}__*)", crate::mcp::catalog::SERVER_NAME),
+            );
+        }
+        let warnings = crate::config::mcps_limit(launch.mcps)
+            .then(|| {
+                "Grok cannot limit its own MCP servers per launch: the profile's mcps list \
+                 applies to RimZ's capabilities only, and Grok loads every server it configures"
+                    .to_owned()
+            })
+            .into_iter()
+            .collect();
+        let unapplied = launch.unapplied_marks(LOAD_MODE_UNAPPLIED, Some(LOAD_MODE_UNAPPLIED));
+        Ok((warnings, unapplied))
+    }
 }
 
 impl crate::agents::capabilities::HookCapability for GrokAdapter {

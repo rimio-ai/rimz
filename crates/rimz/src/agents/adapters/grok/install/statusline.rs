@@ -31,23 +31,29 @@ pub(super) struct OwnedTomlStatusLine {
     pub(super) marker: &'static str,
 }
 
-/// Planned `config.toml` and displaced-record changes produced before any file write.
-pub(super) struct StatusLinePlan {
-    pub(super) original_text: Option<String>,
-    pub(super) write: Option<String>,
+/// Planned `[ui.status_line]` edit within a shared `config.toml` document.
+pub(super) struct StatusLineDocPlan {
+    pub(super) changed: bool,
     pub(super) state: StateChange,
     pub(super) change: Option<StatusLineChange>,
 }
 
-/// Lifecycle transition for the displaced-statusline TOML record.
+/// Validated strip decision for `[ui.status_line]`, loaded before any file write.
+pub(super) enum StatusLineStrip {
+    None,
+    Restore(TomlTableEntry),
+    Remove,
+    CleanLeftoverCommand(Option<String>),
+}
+
+/// Lifecycle transition for a displaced-table TOML record.
 pub(super) enum StateChange {
-    /// RimZ's own statusline, a leftover RimZ `command` under another mode, or nothing recorded:
+    /// RimZ's own table, a leftover RimZ `command` under another mode, or nothing recorded:
     /// keep the record as it stands.
     Keep,
-    /// Displaced `[ui.status_line]` table: write it to the record before mutating `config.toml`.
+    /// Displaced user table: write it to the record before mutating `config.toml`.
     Write(String),
-    /// No RimZ statusline artifact (deleted or switched to a plain non-command mode): drop a
-    /// stale record.
+    /// No RimZ artifact remains: drop a stale record.
     Remove,
 }
 
@@ -74,13 +80,13 @@ impl TableMode {
     }
 }
 
-enum StatusLineTable {
+pub(super) enum TomlTableEntry {
     Table(Table),
     Inline(InlineTable),
 }
 
-impl StatusLineTable {
-    fn from_item(item: &Item) -> Option<Self> {
+impl TomlTableEntry {
+    pub(super) fn from_item(item: &Item) -> Option<Self> {
         match item {
             Item::Table(table) => Some(Self::Table(table.clone())),
             Item::Value(Value::InlineTable(inline)) => Some(Self::Inline(inline.clone())),
@@ -88,21 +94,21 @@ impl StatusLineTable {
         }
     }
 
-    fn as_table_like(&self) -> &dyn TableLike {
+    pub(super) fn as_table_like(&self) -> &dyn TableLike {
         match self {
             Self::Table(table) => table,
             Self::Inline(inline) => inline,
         }
     }
 
-    fn into_table(self) -> Table {
+    pub(super) fn into_table(self) -> Table {
         match self {
             Self::Table(table) => table,
             Self::Inline(inline) => inline.into_table(),
         }
     }
 
-    fn into_inline_table(self) -> InlineTable {
+    pub(super) fn into_inline_table(self) -> InlineTable {
         match self {
             Self::Table(table) => table.into_inline_table(),
             Self::Inline(inline) => inline,
@@ -111,11 +117,14 @@ impl StatusLineTable {
 }
 
 impl OwnedTomlStatusLine {
-    /// Plan `config.toml` and record edits without touching either file.
-    pub(super) fn plan(&self, config_path: &Path, state_path: &Path) -> Result<StatusLinePlan> {
-        let original_text = read_optional_file(AGENT, config_path)?;
-        let mut doc = parse_doc(config_path, original_text.as_deref().unwrap_or(""))?;
-        let existing = match inspect_status_line(config_path, &doc)? {
+    /// Plan `[ui.status_line]` edits in `doc` and record changes without touching disk.
+    pub(super) fn plan_in_doc(
+        &self,
+        config_path: &Path,
+        state_path: &Path,
+        doc: &mut DocumentMut,
+    ) -> Result<StatusLineDocPlan> {
+        let existing = match inspect_status_line(config_path, doc)? {
             Some(table) => {
                 let mode = self.classify_table(config_path, table.as_table_like())?;
                 Some((table, mode))
@@ -126,34 +135,30 @@ impl OwnedTomlStatusLine {
         let keeps_record = existing
             .as_ref()
             .is_some_and(|(_, mode)| mode.has_artifact());
-        let (change, displaced_record, write) = match existing {
+        let (change, displaced_record, changed) = match existing {
             None => {
-                self.insert_fresh(&mut doc);
-                (Some(StatusLineChange::Added), None, Some(doc.to_string()))
+                self.insert_fresh(doc);
+                (Some(StatusLineChange::Added), None, true)
             }
             Some((table, TableMode::Disabled)) => {
-                let record = render_record(&table);
-                self.replace_existing(&mut doc, false);
-                (
-                    Some(StatusLineChange::Added),
-                    Some(record),
-                    Some(doc.to_string()),
-                )
+                let record = render_nested_record(UI_KEY, STATUS_LINE_KEY, &table);
+                self.replace_existing(doc, false);
+                (Some(StatusLineChange::Added), Some(record), true)
             }
             Some((table, TableMode::UserCommand { command })) => {
-                let record = render_record(&table);
+                let record = render_nested_record(UI_KEY, STATUS_LINE_KEY, &table);
                 let change = match command.filter(|cmd| !cmd.is_empty()) {
                     Some(original) => StatusLineChange::Wrapping { original },
                     None => StatusLineChange::Added,
                 };
-                self.replace_existing(&mut doc, true);
-                (Some(change), Some(record), Some(doc.to_string()))
+                self.replace_existing(doc, true);
+                (Some(change), Some(record), true)
             }
             Some((table, TableMode::Owned { .. })) => {
-                let write = self.owned_write(&doc, &table);
-                (Some(StatusLineChange::Unchanged), None, write)
+                let changed = self.apply_owned_update(doc, &table);
+                (Some(StatusLineChange::Unchanged), None, changed)
             }
-            Some((_, TableMode::OtherMode { .. })) => (None, None, None),
+            Some((_, TableMode::OtherMode { .. })) => (None, None, false),
         };
 
         let state = if let Some(record) = displaced_record {
@@ -165,9 +170,8 @@ impl OwnedTomlStatusLine {
             StateChange::Keep
         };
 
-        Ok(StatusLinePlan {
-            original_text,
-            write,
+        Ok(StatusLineDocPlan {
+            changed,
             state,
             change,
         })
@@ -193,14 +197,14 @@ impl OwnedTomlStatusLine {
     pub(super) fn outdated_at(&self, config_path: &Path) -> bool {
         self.read_classified(config_path)
             .is_some_and(|(doc, existing, mode)| {
-                mode.is_owned() && self.owned_write(&doc, &existing).is_some()
+                mode.is_owned() && self.owned_differs(&doc, &existing)
             })
     }
 
     /// Return the wrapped user command from `state_path` only when the displaced
     /// table has `type = "command"`, a non-empty `command`, and no RimZ marker.
     pub(super) fn wrapped_command_at(&self, state_path: &Path) -> Option<String> {
-        let saved = self.read_state(state_path).ok()??;
+        let saved = read_nested_record(state_path, UI_KEY, STATUS_LINE_KEY).ok()??;
         let table = saved.as_table_like();
         if table.get("type").and_then(Item::as_str) != Some("command") {
             return None;
@@ -212,88 +216,64 @@ impl OwnedTomlStatusLine {
             .map(ToOwned::to_owned)
     }
 
-    /// Strip an owned `[ui.status_line]` in `config_path`: restore from `state_path`
-    /// if present, otherwise remove the table and any implicit `[ui]` table left empty.
-    /// For a non-command `type` carrying a leftover RimZ `command`, replace that key
-    /// with the record's command when present or remove the key without changing `type`.
-    /// Returns whether `config_path` was modified.
-    pub(super) fn strip(&self, config_path: &Path, state_path: &Path) -> Result<bool> {
-        let Some(original_text) = read_optional_file(AGENT, config_path)? else {
-            return Ok(false);
-        };
-        let mut doc = parse_doc(config_path, &original_text)?;
-        let Some(existing) = inspect_status_line(config_path, &doc)? else {
-            return Ok(false);
+    /// Inspect `doc` and validate `state_path` before mutating any file on uninstall.
+    pub(super) fn prepare_strip(
+        &self,
+        config_path: &Path,
+        state_path: &Path,
+        doc: &DocumentMut,
+    ) -> Result<StatusLineStrip> {
+        let Some(existing) = inspect_status_line(config_path, doc)? else {
+            return Ok(StatusLineStrip::None);
         };
         match self.classify_table(config_path, existing.as_table_like())? {
             TableMode::Owned { .. } => {
-                if let Some(restored) = self.read_state(state_path)? {
-                    restore_status_line(&mut doc, restored);
-                } else {
-                    remove_status_line(&mut doc);
+                match read_nested_record(state_path, UI_KEY, STATUS_LINE_KEY)? {
+                    Some(restored) => Ok(StatusLineStrip::Restore(restored)),
+                    None => Ok(StatusLineStrip::Remove),
                 }
             }
             TableMode::OtherMode {
                 leftover_marker_command: true,
             } => {
-                let replacement = self
-                    .read_state(state_path)?
+                let replacement = read_nested_record(state_path, UI_KEY, STATUS_LINE_KEY)?
                     .as_ref()
                     .and_then(|saved| saved.as_table_like().get("command"))
                     .and_then(Item::as_str)
                     .filter(|cmd| !cmd.contains(self.marker))
                     .map(ToOwned::to_owned);
-                clean_leftover_command(&mut doc, replacement.as_deref());
+                Ok(StatusLineStrip::CleanLeftoverCommand(replacement))
             }
             TableMode::Disabled
             | TableMode::UserCommand { .. }
             | TableMode::OtherMode {
                 leftover_marker_command: false,
-            } => return Ok(false),
+            } => Ok(StatusLineStrip::None),
         }
-        provider_file::write_bytes(config_path, doc.to_string().as_bytes())?;
-        Ok(true)
     }
 
-    pub(super) fn apply_state(&self, state_path: &Path, change: &StateChange) -> Result<()> {
-        match change {
-            StateChange::Keep => Ok(()),
-            StateChange::Write(text) => {
-                provider_file::write_bytes_mode(state_path, text.as_bytes(), 0o600)?;
-                Ok(())
+    pub(super) fn apply_strip(&self, doc: &mut DocumentMut, strip: StatusLineStrip) -> bool {
+        match strip {
+            StatusLineStrip::None => false,
+            StatusLineStrip::Restore(restored) => {
+                restore_nested_table(doc, UI_KEY, STATUS_LINE_KEY, restored);
+                true
             }
-            StateChange::Remove => self.remove_state(state_path),
+            StatusLineStrip::Remove => {
+                remove_nested_table(doc, UI_KEY, STATUS_LINE_KEY);
+                true
+            }
+            StatusLineStrip::CleanLeftoverCommand(replacement) => {
+                clean_leftover_command(doc, replacement.as_deref());
+                true
+            }
         }
-    }
-
-    pub(super) fn state_preview(
-        &self,
-        state_path: &Path,
-        change: &StateChange,
-    ) -> Result<Option<HookInstallFilePreview>> {
-        let candidate = match change {
-            StateChange::Keep => return Ok(None),
-            StateChange::Write(text) => text.clone(),
-            StateChange::Remove => String::new(),
-        };
-        let original = read_optional_file(AGENT, state_path)?;
-        Ok(Some(HookInstallFilePreview {
-            path: state_path.to_path_buf(),
-            existed: original.is_some(),
-            original,
-            candidate,
-        }))
-    }
-
-    pub(super) fn remove_state(&self, state_path: &Path) -> Result<()> {
-        provider_file::remove_file(state_path)?;
-        Ok(())
     }
 
     fn read_classified(
         &self,
         config_path: &Path,
-    ) -> Option<(DocumentMut, StatusLineTable, TableMode)> {
+    ) -> Option<(DocumentMut, TomlTableEntry, TableMode)> {
         let text = read_optional_file(AGENT, config_path).ok()??;
         let doc = parse_doc(config_path, &text).ok()?;
         let table = inspect_status_line(config_path, &doc).ok()??;
@@ -303,40 +283,19 @@ impl OwnedTomlStatusLine {
         Some((doc, table, mode))
     }
 
-    fn owned_write(&self, doc: &DocumentMut, existing: &StatusLineTable) -> Option<String> {
+    fn owned_differs(&self, doc: &DocumentMut, existing: &TomlTableEntry) -> bool {
         let mut candidate_doc = doc.clone();
-        let candidate = self.replace_existing(&mut candidate_doc, true)?;
-        (!tables_semantically_equal(existing, &candidate)).then(|| candidate_doc.to_string())
+        let Some(candidate) = self.replace_existing(&mut candidate_doc, true) else {
+            return false;
+        };
+        !tables_semantically_equal_at(UI_KEY, STATUS_LINE_KEY, existing, &candidate)
     }
 
-    fn read_state(&self, state_path: &Path) -> Result<Option<StatusLineTable>> {
-        let Some(text) = read_optional_file(AGENT, state_path)? else {
-            return Ok(None);
-        };
-        let doc = parse_doc(state_path, &text)?;
-        let invalid = || AgentErr::Install {
-            agent: AGENT,
-            reason: format!(
-                "expected {} to contain only a `[ui.status_line]` table",
-                state_path.display()
-            ),
-        };
-        if doc.len() != 1 {
-            return Err(invalid());
+    fn apply_owned_update(&self, doc: &mut DocumentMut, existing: &TomlTableEntry) -> bool {
+        if !self.owned_differs(doc, existing) {
+            return false;
         }
-        let Some(ui_table) = doc.get(UI_KEY).and_then(Item::as_table_like) else {
-            return Err(invalid());
-        };
-        if ui_table.len() != 1 {
-            return Err(invalid());
-        }
-        let Some(sl) = ui_table
-            .get(STATUS_LINE_KEY)
-            .and_then(StatusLineTable::from_item)
-        else {
-            return Err(invalid());
-        };
-        Ok(Some(sl))
+        self.replace_existing(doc, true).is_some()
     }
 
     fn classify_table(&self, path: &Path, table: &dyn TableLike) -> Result<TableMode> {
@@ -413,7 +372,7 @@ impl OwnedTomlStatusLine {
         &self,
         doc: &mut DocumentMut,
         retain_options: bool,
-    ) -> Option<StatusLineTable> {
+    ) -> Option<TomlTableEntry> {
         let ui = doc.get_mut(UI_KEY)?.as_table_like_mut()?;
         let retained: Vec<(&'static str, Value)> = if retain_options {
             ui.get(STATUS_LINE_KEY)
@@ -441,7 +400,7 @@ impl OwnedTomlStatusLine {
                 for (key, val) in retained {
                     table.insert(key, Item::Value(val));
                 }
-                Some(StatusLineTable::Table(table.clone()))
+                Some(TomlTableEntry::Table(table.clone()))
             }
             Item::Value(Value::InlineTable(inline)) => {
                 let outer_decor = inline.decor().clone();
@@ -454,14 +413,48 @@ impl OwnedTomlStatusLine {
                 replacement.fmt();
                 *replacement.decor_mut() = outer_decor;
                 *inline = replacement;
-                Some(StatusLineTable::Inline(inline.clone()))
+                Some(TomlTableEntry::Inline(inline.clone()))
             }
             _ => None,
         }
     }
 }
 
-fn parse_doc(path: &Path, text: &str) -> Result<DocumentMut> {
+pub(super) fn apply_state(state_path: &Path, change: &StateChange) -> Result<()> {
+    match change {
+        StateChange::Keep => Ok(()),
+        StateChange::Write(text) => {
+            provider_file::write_bytes_mode(state_path, text.as_bytes(), 0o600)?;
+            Ok(())
+        }
+        StateChange::Remove => remove_state(state_path),
+    }
+}
+
+pub(super) fn state_preview(
+    state_path: &Path,
+    change: &StateChange,
+) -> Result<Option<HookInstallFilePreview>> {
+    let candidate = match change {
+        StateChange::Keep => return Ok(None),
+        StateChange::Write(text) => text.clone(),
+        StateChange::Remove => String::new(),
+    };
+    let original = read_optional_file(AGENT, state_path)?;
+    Ok(Some(HookInstallFilePreview {
+        path: state_path.to_path_buf(),
+        existed: original.is_some(),
+        original,
+        candidate,
+    }))
+}
+
+pub(super) fn remove_state(state_path: &Path) -> Result<()> {
+    provider_file::remove_file(state_path)?;
+    Ok(())
+}
+
+pub(super) fn parse_doc(path: &Path, text: &str) -> Result<DocumentMut> {
     text.parse::<DocumentMut>()
         .map_err(|source| AgentErr::InstallParse {
             agent: AGENT,
@@ -470,37 +463,46 @@ fn parse_doc(path: &Path, text: &str) -> Result<DocumentMut> {
         })
 }
 
-fn inspect_status_line(path: &Path, doc: &DocumentMut) -> Result<Option<StatusLineTable>> {
-    let Some(ui) = doc.get(UI_KEY) else {
+fn inspect_status_line(path: &Path, doc: &DocumentMut) -> Result<Option<TomlTableEntry>> {
+    inspect_nested_table(path, doc, UI_KEY, STATUS_LINE_KEY)
+}
+
+pub(super) fn inspect_nested_table(
+    path: &Path,
+    doc: &DocumentMut,
+    parent_key: &str,
+    child_key: &str,
+) -> Result<Option<TomlTableEntry>> {
+    let Some(parent) = doc.get(parent_key) else {
         return Ok(None);
     };
-    let Some(ui_table) = ui.as_table_like() else {
+    let Some(parent_table) = parent.as_table_like() else {
         return Err(AgentErr::Install {
             agent: AGENT,
             reason: format!(
-                "expected `{UI_KEY}` in {} to be a TOML table; found {}",
+                "expected `{parent_key}` in {} to be a TOML table; found {}",
                 path.display(),
-                item_type_name(ui),
+                item_type_name(parent),
             ),
         });
     };
-    let Some(sl) = ui_table.get(STATUS_LINE_KEY) else {
+    let Some(child) = parent_table.get(child_key) else {
         return Ok(None);
     };
-    let Some(table) = StatusLineTable::from_item(sl) else {
+    let Some(table) = TomlTableEntry::from_item(child) else {
         return Err(AgentErr::Install {
             agent: AGENT,
             reason: format!(
-                "expected `{UI_KEY}.{STATUS_LINE_KEY}` in {} to be a TOML table; found {}",
+                "expected `{parent_key}.{child_key}` in {} to be a TOML table; found {}",
                 path.display(),
-                item_type_name(sl),
+                item_type_name(child),
             ),
         });
     };
     Ok(Some(table))
 }
 
-fn item_type_name(item: &Item) -> &'static str {
+pub(super) fn item_type_name(item: &Item) -> &'static str {
     match item {
         Item::None => "none",
         Item::Table(_) => "table",
@@ -517,7 +519,7 @@ fn item_type_name(item: &Item) -> &'static str {
     }
 }
 
-fn new_table_prefix(doc: &DocumentMut) -> &'static str {
+pub(super) fn new_table_prefix(doc: &DocumentMut) -> &'static str {
     let rendered = doc.to_string();
     if rendered.is_empty() || rendered.ends_with("\n\n") {
         ""
@@ -528,53 +530,112 @@ fn new_table_prefix(doc: &DocumentMut) -> &'static str {
     }
 }
 
-fn render_record(table: &StatusLineTable) -> String {
+pub(super) fn render_nested_record(
+    parent_key: &str,
+    child_key: &str,
+    table: &TomlTableEntry,
+) -> String {
     let mut record = DocumentMut::new();
     match table {
-        StatusLineTable::Table(table) => {
+        TomlTableEntry::Table(table) => {
             let mut saved = table.clone();
             saved.set_position(None);
             saved.decor_mut().set_prefix("");
             saved.decor_mut().set_suffix("");
-            let mut ui = Table::new();
+            let mut parent = Table::new();
             if saved.is_dotted() {
-                ui.set_dotted(true);
+                parent.set_dotted(true);
             } else {
-                ui.set_implicit(true);
+                parent.set_implicit(true);
             }
-            ui.insert(STATUS_LINE_KEY, Item::Table(saved));
-            record.insert(UI_KEY, Item::Table(ui));
+            parent.insert(child_key, Item::Table(saved));
+            record.insert(parent_key, Item::Table(parent));
         }
-        StatusLineTable::Inline(inline) => {
+        TomlTableEntry::Inline(inline) => {
             let mut saved = inline.clone();
             saved.decor_mut().set_prefix(" ");
             saved.decor_mut().set_suffix("");
-            let mut ui = Table::new();
-            ui.insert(STATUS_LINE_KEY, Item::Value(Value::InlineTable(saved)));
-            record.insert(UI_KEY, Item::Table(ui));
+            let mut parent = Table::new();
+            parent.insert(child_key, Item::Value(Value::InlineTable(saved)));
+            record.insert(parent_key, Item::Table(parent));
         }
     }
     record.to_string()
 }
 
-fn tables_semantically_equal(left: &StatusLineTable, right: &StatusLineTable) -> bool {
-    let left_val = toml::from_str::<toml::Value>(&render_record(left)).ok();
-    let right_val = toml::from_str::<toml::Value>(&render_record(right)).ok();
+pub(super) fn read_nested_record(
+    state_path: &Path,
+    parent_key: &str,
+    child_key: &str,
+) -> Result<Option<TomlTableEntry>> {
+    let Some(text) = read_optional_file(AGENT, state_path)? else {
+        return Ok(None);
+    };
+    let doc = parse_doc(state_path, &text)?;
+    let invalid = || AgentErr::Install {
+        agent: AGENT,
+        reason: format!(
+            "expected {} to contain only a `[{parent_key}.{child_key}]` table",
+            state_path.display()
+        ),
+    };
+    if doc.len() != 1 {
+        return Err(invalid());
+    }
+    let Some(parent_table) = doc.get(parent_key).and_then(Item::as_table_like) else {
+        return Err(invalid());
+    };
+    if parent_table.len() != 1 {
+        return Err(invalid());
+    }
+    let Some(child) = parent_table
+        .get(child_key)
+        .and_then(TomlTableEntry::from_item)
+    else {
+        return Err(invalid());
+    };
+    Ok(Some(child))
+}
+
+pub(super) fn tables_semantically_equal_at(
+    parent_key: &str,
+    child_key: &str,
+    left: &TomlTableEntry,
+    right: &TomlTableEntry,
+) -> bool {
+    let left_val =
+        toml::from_str::<toml::Value>(&render_nested_record(parent_key, child_key, left)).ok();
+    let right_val =
+        toml::from_str::<toml::Value>(&render_nested_record(parent_key, child_key, right)).ok();
     left_val.is_some() && left_val == right_val
 }
 
-fn restore_status_line(doc: &mut DocumentMut, restored: StatusLineTable) {
+fn set_table_positions(table: &mut Table, position: Option<isize>) {
+    table.set_position(position);
+    for (_, item) in table.iter_mut() {
+        if let Item::Table(sub) = item {
+            set_table_positions(sub, position);
+        }
+    }
+}
+
+pub(super) fn restore_nested_table(
+    doc: &mut DocumentMut,
+    parent_key: &str,
+    child_key: &str,
+    restored: TomlTableEntry,
+) {
     let Some(current) = doc
-        .get_mut(UI_KEY)
+        .get_mut(parent_key)
         .and_then(Item::as_table_like_mut)
-        .and_then(|ui| ui.get_mut(STATUS_LINE_KEY))
+        .and_then(|parent| parent.get_mut(child_key))
     else {
         return;
     };
     match current {
         Item::Table(cur) => {
             let mut table = restored.into_table();
-            table.set_position(cur.position());
+            set_table_positions(&mut table, cur.position());
             table.set_dotted(cur.is_dotted());
             *table.decor_mut() = cur.decor().clone();
             *cur = table;
@@ -588,20 +649,20 @@ fn restore_status_line(doc: &mut DocumentMut, restored: StatusLineTable) {
     }
 }
 
-fn remove_status_line(doc: &mut DocumentMut) {
-    let remove_ui = match doc.get_mut(UI_KEY) {
-        Some(Item::Table(ui_table)) => {
-            ui_table.remove(STATUS_LINE_KEY);
-            ui_table.is_empty() && ui_table.is_implicit()
+pub(super) fn remove_nested_table(doc: &mut DocumentMut, parent_key: &str, child_key: &str) {
+    let remove_parent = match doc.get_mut(parent_key) {
+        Some(Item::Table(parent_table)) => {
+            parent_table.remove(child_key);
+            parent_table.is_empty() && parent_table.is_implicit()
         }
-        Some(Item::Value(Value::InlineTable(ui_inline))) => {
-            ui_inline.remove(STATUS_LINE_KEY);
+        Some(Item::Value(Value::InlineTable(parent_inline))) => {
+            parent_inline.remove(child_key);
             false
         }
         _ => false,
     };
-    if remove_ui {
-        doc.remove(UI_KEY);
+    if remove_parent {
+        doc.remove(parent_key);
     }
 }
 
