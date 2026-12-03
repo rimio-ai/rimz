@@ -277,3 +277,114 @@ fn deadline_ladder_refuses_a_malformed_config_or_an_overflow() {
     .unwrap_err();
     assert_eq!(error.to_string(), "computing subagent kill deadline");
 }
+
+#[test]
+fn supervised_preflight_admits_full_trio_plugin_and_refuses_without_trio() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let agents_d = dir.path().join("agents.d");
+    for (kind, emits) in [
+        ("triobot", "\"session_start\", \"turn_start\", \"turn_end\""),
+        ("startbot", "\"session_start\", \"turn_start\""),
+    ] {
+        let bundle = agents_d.join(kind);
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("README.md"), "setup\n").unwrap();
+        std::fs::write(
+            bundle.join("agent.toml"),
+            format!(
+                "protocol = 1\nkind = \"{kind}\"\ndisplay-name = \"{kind}\"\nprocess-names = [\"{kind}\"]\nemits = [{emits}]\nsetup-doc = \"README.md\"\n"
+            ),
+        )
+        .unwrap();
+    }
+    let loaded = crate::agents::plugins::load_from_root(&agents_d);
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let trio = loaded
+        .definitions
+        .iter()
+        .copied()
+        .find(|def| def.spec().kind == "triobot")
+        .expect("triobot plugin");
+    let start = loaded
+        .definitions
+        .iter()
+        .copied()
+        .find(|def| def.spec().kind == "startbot")
+        .expect("startbot plugin");
+
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let workspace = crate::ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(&cwd),
+        project_root: cwd.clone(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: cwd.clone(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let launch = crate::worktree::resolve_launch_checkout(
+        &workspace,
+        &crate::config::WorktreeConfig::default(),
+        None,
+        Some(&cwd),
+        crate::worktree::LaunchBase::Configured,
+    )
+    .expect("launch checkout");
+    let trio_login =
+        crate::agents::ProviderLogin::default_for(crate::ids::AgentKind::new_unchecked("triobot"));
+    let start_login =
+        crate::agents::ProviderLogin::default_for(crate::ids::AgentKind::new_unchecked("startbot"));
+
+    preflight_agent(trio, &launch, &trio_login, "run from a project directory")
+        .expect("full-trio plugin must pass supervised preflight");
+    let trio_workflow = trust::workflow_problems(
+        trust::TrustRecipe::Supervised,
+        trio,
+        &trio_login,
+        Some((&cwd, None)),
+        String::new,
+    );
+    assert!(
+        trio_workflow.is_empty(),
+        "full-trio plugin must pass workflow supervised preflight: {trio_workflow:?}"
+    );
+
+    let expected_reason = format!(
+        "missing turn_end in emits: declare and emit it in {}",
+        agents_d.join("startbot/agent.toml").display()
+    );
+    let err = preflight_agent(start, &launch, &start_login, "run from a project directory")
+        .expect_err("plugin without turn_end must refuse supervised preflight");
+    let text = err.to_string();
+    assert!(
+        text.contains("a verified executable turn-lifecycle signal is required")
+            && text.contains(&expected_reason),
+        "unexpected supervised refusal: {text}"
+    );
+    assert!(
+        !text.contains("rimz hooks install"),
+        "refusal must not suggest hooks install: {text}"
+    );
+
+    let start_workflow = trust::workflow_problems(
+        trust::TrustRecipe::Supervised,
+        start,
+        &start_login,
+        Some((&cwd, None)),
+        String::new,
+    );
+    assert_eq!(start_workflow.len(), 1, "{start_workflow:?}");
+    let workflow_refusal = trust::TrustRefusal(start_workflow);
+    let workflow_text = workflow_refusal.detail();
+    assert!(
+        workflow_text.contains("a verified executable turn-lifecycle signal is required")
+            && workflow_text.contains(&expected_reason),
+        "unexpected workflow refusal: {workflow_text}"
+    );
+    assert!(
+        !workflow_text.contains("rimz hooks install"),
+        "workflow refusal must not suggest hooks install: {workflow_text}"
+    );
+}

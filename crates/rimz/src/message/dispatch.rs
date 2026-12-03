@@ -296,6 +296,14 @@ pub enum DispatchErr {
     )]
     NoDeliveryAcknowledgement { name: &'static str },
     #[error(
+        "cannot deliver messages to {kind}: it declares no `turn_start` event to confirm delivery; type in the agent's pane instead"
+    )]
+    NoTurnStartEvent { kind: AgentKind },
+    #[error(
+        "queued delivery cannot wait for {kind} turn boundaries ({reason}); send when the agent is idle or type in its pane"
+    )]
+    TurnLifecycleUnsupported { kind: AgentKind, reason: String },
+    #[error(
         "queued delivery requires {kind} hooks so messages can deliver at turn boundaries; run `rimz hooks install {kind}`"
     )]
     HooksMissing { kind: AgentKind },
@@ -1118,9 +1126,10 @@ impl DispatchState<'_> {
     }
 }
 
-/// Moves each target whose kind derives its turn start from a log out of `targets` and into
-/// `missed`, and returns the last refusal: no hook acknowledges the pane write, so the record
-/// would stay unconfirmed and be typed again on every retry.
+/// Moves each target whose kind lacks a native `turn_start` hook (`HookCoverage::Derived` or
+/// `HookCoverage::Absent`) out of `targets` and into `missed`, and returns the last refusal: no
+/// hook acknowledges the pane write, so the record would stay unconfirmed and be typed again on
+/// every retry.
 fn drop_unacknowledged_targets(
     targets: &mut Vec<ResolvedTarget>,
     snapshot: &SidebarSnapshot,
@@ -1133,19 +1142,17 @@ fn drop_unacknowledged_targets(
             .as_ref()
             .map(|agent| &agent.kind)
             .or_else(|| target.pane.as_ref().map(|pane| &pane.kind));
-        let Some(spec) = kind
-            .and_then(|kind| crate::agents::spec_by_kind(kind.as_str()))
-            .filter(|spec| {
-                matches!(
-                    spec.lifecycle_hooks.turn_started,
-                    HookCoverage::Derived { .. }
-                )
-            })
-        else {
+        let Some(spec) = kind.and_then(|kind| crate::agents::spec_by_kind(kind.as_str())) else {
             return true;
         };
-        let err = DispatchErr::NoDeliveryAcknowledgement {
-            name: spec.display_name,
+        let err = match spec.lifecycle_hooks.turn_started {
+            HookCoverage::Native { .. } => return true,
+            HookCoverage::Derived { .. } => DispatchErr::NoDeliveryAcknowledgement {
+                name: spec.display_name,
+            },
+            HookCoverage::Absent { .. } => DispatchErr::NoTurnStartEvent {
+                kind: spec.kind_id(),
+            },
         };
         missed.push((target.label(snapshot), err.to_string()));
         refusal = Some(err);
@@ -1527,8 +1534,11 @@ fn preflight_queue_hooks(
     let Some(adapter) = crate::agents::find_definition(agent.kind.as_str()) else {
         return Err(DispatchErr::UnknownAgentKind(agent.kind.clone()));
     };
-    match crate::agents::preflight_hooks(adapter, login_env, crate::agents::TurnLifecycleNeed::None)
-    {
+    match crate::agents::preflight_hooks(
+        adapter,
+        login_env,
+        crate::agents::TurnLifecycleNeed::NotUnsupported,
+    ) {
         Ok(()) => Ok(()),
         Err(crate::agents::HookPreflightErr::HooksMissing) => Err(DispatchErr::HooksMissing {
             kind: agent.kind.clone(),
@@ -1547,8 +1557,11 @@ fn preflight_queue_hooks(
                 fix,
             })
         }
-        Err(crate::agents::HookPreflightErr::TurnLifecycleUnsupported { .. }) => {
-            unreachable!("queue hook preflight requests no lifecycle coverage")
+        Err(crate::agents::HookPreflightErr::TurnLifecycleUnsupported { reason }) => {
+            Err(DispatchErr::TurnLifecycleUnsupported {
+                kind: agent.kind.clone(),
+                reason,
+            })
         }
     }
 }

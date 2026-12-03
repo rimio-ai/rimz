@@ -1336,8 +1336,13 @@ pub(crate) fn not_tracked_hooks(
     })
 }
 
-/// Check the hook installation, trust, and requested turn-lifecycle coverage
-/// needed before a hook-driven operation starts.
+/// Check the requested turn-lifecycle coverage and, for a kind with a wired
+/// hook install ([`AgentSpec::has_wired_hook_install`]), its managed hook
+/// disablement, installation, and trust before a hook-driven operation starts.
+///
+/// Kinds without a wired hook install wire hooks outside RimZ, so their
+/// declared lifecycle coverage is the contract and managed-install checks are
+/// skipped.
 pub fn preflight_hooks(
     adapter: &AgentDefinition,
     login_env: &BTreeMap<String, String>,
@@ -1350,6 +1355,9 @@ pub fn preflight_hooks(
         return Err(HookPreflightErr::TurnLifecycleUnsupported {
             reason: reason.to_owned(),
         });
+    }
+    if !adapter.spec().has_wired_hook_install() {
+        return Ok(());
     }
     let integration = adapter.managed_integration();
     if let Some(disabled) =

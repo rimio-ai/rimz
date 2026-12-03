@@ -1009,10 +1009,18 @@ fn hookless_default_health_passes_while_hook_preflight_still_refuses() {
         crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::Wired),
         Err(crate::agents::HookPreflightErr::TurnLifecycleUnsupported { .. })
     ));
-    assert!(matches!(
-        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::None),
-        Err(crate::agents::HookPreflightErr::HooksMissing)
-    ));
+    assert!(
+        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::None)
+            .is_ok()
+    );
+    assert!(
+        crate::agents::preflight_hooks(
+            adapter,
+            &ambient,
+            crate::agents::TurnLifecycleNeed::NotUnsupported,
+        )
+        .is_ok()
+    );
 }
 
 #[test]

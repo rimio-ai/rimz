@@ -180,6 +180,203 @@ fn broadcast_skips_a_deepseek_receiver_and_reaches_the_rest() {
     assert_eq!(receivers, ["sess-coder"]);
 }
 
+fn write_plugin_bundle(env: &Env, kind: &str, emits: &[&str]) {
+    let dir = env.rimz_home().join("agents.d").join(kind);
+    std::fs::create_dir_all(&dir).expect("create plugin bundle dir");
+    std::fs::write(dir.join("README.md"), "setup\n").expect("write setup doc");
+    let emits = emits
+        .iter()
+        .map(|event| format!("\"{event}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    std::fs::write(
+        dir.join("agent.toml"),
+        format!(
+            "protocol = 1\nkind = \"{kind}\"\ndisplay-name = \"{kind}\"\nprocess-names = [\"{kind}\"]\nemits = [{emits}]\nsetup-doc = \"README.md\"\n"
+        ),
+    )
+    .expect("write plugin manifest");
+}
+
+#[test]
+fn plugin_parked_send_queues_for_full_trio_and_refuses_without_turn_end() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    write_plugin_bundle(
+        &env,
+        "triobot",
+        &["session_start", "turn_start", "turn_end"],
+    );
+    write_plugin_bundle(&env, "startbot", &["session_start", "turn_start"]);
+    register_role_agent(&env, "triobot", "sess-trio", "trio", true, None);
+    register_role_agent(&env, "startbot", "sess-start", "start", true, None);
+    register_role_agent(
+        &env,
+        "startbot",
+        "sess-start-idle",
+        "start-idle",
+        false,
+        Some(TRACE_PANE),
+    );
+
+    let queued = env
+        .rimz()
+        .args(["message", "@trio", "queue this"])
+        .output()
+        .expect("parked send to full-trio plugin");
+    assert!(
+        queued.status.success(),
+        "full-trio plugin parked send failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&queued.stdout),
+        String::from_utf8_lossy(&queued.stderr),
+    );
+    assert!(
+        String::from_utf8_lossy(&queued.stdout).contains("queued for @trio"),
+        "expected queued receipt: {}",
+        String::from_utf8_lossy(&queued.stdout)
+    );
+    let messages = env.store().list_messages().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].kind.as_str(), "triobot");
+    assert_eq!(messages[0].agent_id.as_str(), "sess-trio");
+    assert_eq!(messages[0].status, MessageStatus::Queued);
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let panes = env.write_pane_fixture(&[agent_pane(&env, "startbot")]);
+    let live_send = traced_rimz(&env, "startbot-live.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .args(["message", "@start-idle", "deliver live"])
+        .output()
+        .expect("live send to idle plugin with turn_start");
+    assert!(
+        live_send.status.success(),
+        "idle turn_start-only plugin live send failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&live_send.stdout),
+        String::from_utf8_lossy(&live_send.stderr),
+    );
+    assert!(
+        String::from_utf8_lossy(&live_send.stdout).contains("sent to @start-idle"),
+        "expected sent receipt: {}",
+        String::from_utf8_lossy(&live_send.stdout)
+    );
+    let live_trace = trace_lines(&env.project_root.join("startbot-live.log"));
+    assert!(
+        live_trace
+            .iter()
+            .any(|line| line.contains("\taction\twrite\t")),
+        "expected pane write in trace: {live_trace:?}"
+    );
+    let messages = env.store().list_messages().unwrap();
+    assert!(
+        messages.iter().any(|record| {
+            record.kind.as_str() == "startbot"
+                && record.agent_id.as_str() == "sess-start-idle"
+                && record.status == MessageStatus::Sent
+        }),
+        "expected sent record for idle startbot: {messages:?}"
+    );
+
+    let expected_reason = format!(
+        "missing turn_end in emits: declare and emit it in {}",
+        env.rimz_home()
+            .join("agents.d/startbot/agent.toml")
+            .display()
+    );
+    let refused = env
+        .rimz()
+        .args(["message", "@start", "queue this"])
+        .output()
+        .expect("parked send to plugin without turn_end");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success(),
+        "plugin without turn_end must refuse parked send: stdout={} stderr={stderr}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    assert!(
+        stderr.contains("queued delivery cannot wait for startbot turn boundaries")
+            && stderr.contains(&expected_reason)
+            && stderr.contains("send when the agent is idle or type in its pane"),
+        "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !stderr.contains("rimz hooks install"),
+        "refusal must not suggest hooks install: {stderr}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    assert!(
+        live.iter()
+            .chain(&history)
+            .all(|record| record.agent_id != "sess-start"),
+        "refused parked send must write no record: {live:?} {history:?}"
+    );
+}
+
+#[test]
+fn plugin_without_turn_start_refuses_live_send_and_is_skipped_in_fanout() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    write_plugin_bundle(&env, "quietbot", &["session_start"]);
+    register_role_agent(
+        &env,
+        "quietbot",
+        "sess-quiet",
+        "quiet",
+        false,
+        Some(TRACE_PANE),
+    );
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let panes = env.write_pane_fixture(&[agent_pane(&env, "quietbot")]);
+    let output = traced_rimz(&env, "quietbot-refusal.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .args(["message", "@quiet", "do not type this"])
+        .output()
+        .expect("live send to plugin without turn_start");
+    let (queued, history) = env.store().list_messages_and_history().unwrap();
+    let trace = trace_lines(&env.project_root.join("quietbot-refusal.log"));
+    let expected = "cannot deliver messages to quietbot: it declares no `turn_start` event to confirm delivery; type in the agent's pane instead";
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        (Some(1), "", format!("error: {expected}").as_str())
+    );
+    assert!(
+        queued.is_empty() && history.is_empty(),
+        "unexpected records: {queued:?}, {history:?}"
+    );
+    assert!(
+        trace.iter().all(|line| !line.contains("\taction\twrite\t")),
+        "unexpected pane writes: {trace:?}"
+    );
+
+    register_role_agent(&env, "claude", "sess-coder", "coder", true, None);
+    let fanout = env
+        .rimz()
+        .args(["message", "@all", "status?"])
+        .output()
+        .expect("fanout with plugin lacking turn_start");
+    let stderr = String::from_utf8_lossy(&fanout.stderr);
+    assert!(fanout.status.success(), "broadcast failed: {fanout:?}");
+    assert_eq!(
+        stderr.trim(),
+        format!("warning: not sent to @quiet#main: {expected}")
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let receivers = live
+        .iter()
+        .chain(&history)
+        .map(|record| record.agent_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(receivers, ["sess-coder"]);
+}
+
 #[test]
 fn role_send_reaches_only_the_holder_of_a_swapped_agent() {
     let env = Env::new();
