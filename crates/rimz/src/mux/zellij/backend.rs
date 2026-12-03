@@ -202,7 +202,7 @@ fn merge_topology_enrichment(cache: &mut PaneTopologyCache, prior: PaneTopologyC
     }
 }
 
-fn deadline_remaining(deadline: Instant) -> Option<Duration> {
+pub(super) fn deadline_remaining(deadline: Instant) -> Option<Duration> {
     deadline
         .checked_duration_since(Instant::now())
         .filter(|time| !time.is_zero())
@@ -859,24 +859,24 @@ impl ZellijBackend {
         }
         let runtime = self.runtime_paths_for_workspace(opts.workspace_id.clone())?;
         let config = crate::config::MachineConfig::load_lenient();
+        let panes = self.raw_listed_panes(&opts.session_name, super::super::COMMAND_TIMEOUT)?;
+        let tabs = panes
+            .iter()
+            .filter_map(|pane| {
+                let id = pane.tab_id?;
+                let base = crate::theme::strip_status_glyph_suffix(
+                    pane.tab_name.as_deref()?,
+                    &config.theme,
+                );
+                labels.contains(base).then_some((id, base))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if tabs.is_empty() {
+            return Ok(());
+        }
         tab_owner::update(&runtime, &opts.session_name, |owners| {
-            let panes = self.raw_listed_panes(&opts.session_name, super::super::COMMAND_TIMEOUT)?;
-            let tabs = panes
-                .iter()
-                .filter_map(|pane| {
-                    let id = pane.tab_id?;
-                    let base = crate::theme::strip_status_glyph_suffix(
-                        pane.tab_name.as_deref()?,
-                        &config.theme,
-                    );
-                    labels.contains(base).then_some((id, base))
-                })
-                .collect::<BTreeMap<_, _>>();
-            if tabs.is_empty() {
-                return Ok(false);
-            }
-            for (id, base) in tabs {
-                record_tab_birth(owners, id, base, &panes);
+            for (id, base) in &tabs {
+                record_tab_birth(owners, *id, base, &panes);
             }
             Ok(true)
         })
