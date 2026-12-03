@@ -4,7 +4,7 @@
 
 ## How to read this contract
 
-An **invariant** is a product promise, an architectural boundary that `cargo xtask invariants` enforces, or a durability rule, and each one is marked. Change one deliberately, in its own commit, with the doc and the gate moving together. Everything else is a default: depart from it when the work argues otherwise, and say why in the PR or hand-off. The invariants are the goal, and the rest describes the current state: where a description and the code disagree, follow the code and fix the file in the same change; where the code breaks an invariant, the code is wrong.
+An **invariant** is a product promise, an architectural boundary that `cargo xtask invariants` enforces, or a durability rule, and each one is marked. Change one deliberately, in its own commit, with the doc and the gate moving together. Everything else is a default: depart from it when the work argues otherwise, and say why in the PR or hand-off. The invariants are the goal, and the rest describes the current state: where a description and the code disagree, follow the code and fix the file in the same change. Where the code breaks an invariant, the code is wrong.
 
 Every `AGENTS.md` is in its reader's window on every turn, so each holds only what all work under its directory needs, and this root only what work of every kind needs. A trap tied to one function or type goes in that item's doc comment. A rule for one tree goes in that tree's `AGENTS.md`. A rule for one kind of change goes in the contributing page that owns that kind, and the `AGENTS.md` of the tree where such a change is made routes to it.
 
@@ -63,7 +63,7 @@ These hold for a change anywhere in the tree, and no gate catches a skipped one.
 
 ## Code map
 
-Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHITECTURE.md); each module's `//!` header is the per-file authority.
+Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHITECTURE.md). Each module's `//!` header is the per-file authority.
 
 **Repository**: `crates/rimz/` (the binary and its runtime/domain library, plus `benches/`, `scenarios/`, and the `presence/`, `pricing/`, `themes/`, and `keymaps/` data it embeds), `crates/rimz-presence-zellij/` (Zellij presence plugin), `docs/` (`docs/externals/` mirrors upstream), `xtask/` (task runner, every gate, contributor automation), [`loops/`](./loops/README.md) (one directory per repository loop task), `examples/`, `ci/`, `docker/`, `scripts/`, `supply-chain/`.
 
