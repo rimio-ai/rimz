@@ -87,6 +87,12 @@ pub enum ConfigEditErr {
         #[source]
         source: crate::disk::atomic::AtomicErr,
     },
+    #[error("locking {path}: {source}")]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: crate::disk::lock::LockErr,
+    },
     #[error("config key `{key}` is unset")]
     UnsetKey { key: String },
     #[error("{}", unknown_key_message(key))]
@@ -167,46 +173,49 @@ impl ConfigEditor {
         let value = parse_set_value(&requested_key, raw_value);
         let key = normalize_set_key(&requested_key, &value)?;
         validate_set_key(&self.files, &key)?;
-        let file = file_for_key(&self.files, &key);
-        let existing = read_existing(file.path())?;
-        let text = existing.as_deref().unwrap_or(file.template());
-        let mut doc = parse_document(file.path(), text)?;
-        let doc_key = document_key_for_set(&key);
-        let previous = existing
-            .as_ref()
-            .and_then(|_| item_at(&doc, &doc_key))
-            .and_then(item_to_value);
-        if item_at(&doc, &doc_key).is_none()
-            && let Some(uncommented) = uncomment_template_default(text, &doc_key)
-            && let Ok(uncommented) = uncommented.parse::<DocumentMut>()
-        {
-            doc = uncommented;
-        }
-        apply_logical_key(&mut doc, file.path(), &key, value, self.files.agents_home())?;
-        // A successful edit stores the addressed key, including table-valued settings.
-        let value = item_at(&doc, &doc_key)
-            .and_then(item_to_value)
-            .expect("successful config edit stores the key");
-        let key = key.join(".");
-        let defaults = toml::Value::try_from(MachineConfig::default())
-            .map_err(|source| ConfigEditErr::Serialize { source })?;
-        let default = value_at(&defaults, &key);
-        let old = previous
-            .as_ref()
-            .and_then(as_toml_value)
-            .or_else(|| default.cloned());
-        let was = if old == as_toml_value(&value) {
-            "unchanged".to_owned()
-        } else if let Some(previous) = previous {
-            format!("was {}", receipt_value(previous))
-        } else if let Some(default) = default {
-            format!("was {default}, the default")
-        } else {
-            "was unset".to_owned()
-        };
-        let receipt = format!("set {key} = {}  ({was})", receipt_value(value));
-        write(file.path(), doc.to_string().as_bytes())?;
-        Ok(receipt)
+        let kind = file_kind_for_key(&key);
+        let file = self.files.file(kind);
+        with_loop_lock(kind, file.path(), || {
+            let existing = read_existing(file.path())?;
+            let text = existing.as_deref().unwrap_or(file.template());
+            let mut doc = parse_document(file.path(), text)?;
+            let doc_key = document_key_for_set(&key);
+            let previous = existing
+                .as_ref()
+                .and_then(|_| item_at(&doc, &doc_key))
+                .and_then(item_to_value);
+            if item_at(&doc, &doc_key).is_none()
+                && let Some(uncommented) = uncomment_template_default(text, &doc_key)
+                && let Ok(uncommented) = uncommented.parse::<DocumentMut>()
+            {
+                doc = uncommented;
+            }
+            apply_logical_key(&mut doc, file.path(), &key, value, self.files.agents_home())?;
+            // A successful edit stores the addressed key, including table-valued settings.
+            let value = item_at(&doc, &doc_key)
+                .and_then(item_to_value)
+                .expect("successful config edit stores the key");
+            let key = key.join(".");
+            let defaults = toml::Value::try_from(MachineConfig::default())
+                .map_err(|source| ConfigEditErr::Serialize { source })?;
+            let default = value_at(&defaults, &key);
+            let old = previous
+                .as_ref()
+                .and_then(as_toml_value)
+                .or_else(|| default.cloned());
+            let was = if old == as_toml_value(&value) {
+                "unchanged".to_owned()
+            } else if let Some(previous) = previous {
+                format!("was {}", receipt_value(previous))
+            } else if let Some(default) = default {
+                format!("was {default}, the default")
+            } else {
+                "was unset".to_owned()
+            };
+            let receipt = format!("set {key} = {}  ({was})", receipt_value(value));
+            write_file(kind, file.path(), doc.to_string().as_bytes())?;
+            Ok(receipt)
+        })
     }
 
     /// Return a key to its default by removing it from its owning file. A table
@@ -221,88 +230,95 @@ impl ConfigEditor {
     pub fn unset(&self, key: &str) -> Result<String> {
         let key = normalize_unset_key(parse_key(key)?);
         validate_unset_key(&self.files, &key)?;
-        let file = file_for_key(&self.files, &key);
+        let kind = file_kind_for_key(&key);
+        let file = self.files.file(kind);
         let doc_key = document_key_for_set(&key);
         let path = key;
         let key = path.join(".");
         let unchanged = format!("unset {key}  (unchanged)");
-        let Some(existing) = read_existing(file.path())? else {
-            return Ok(unchanged);
-        };
-        let mut doc = parse_document(file.path(), &existing)?;
-        let Some(previous) = item_at(&doc, &doc_key).and_then(item_to_value) else {
-            return Ok(unchanged);
-        };
-        let containers = match previous {
-            Value::InlineTable(_) => doc_key.as_slice(),
-            _ => &doc_key[..doc_key.len() - 1],
-        };
-        convert_inline_tables(&mut doc, containers)?;
-        if let [root, capacity, kind, plan_key, field] = path.as_slice()
-            && root == "accounts"
-            && capacity == "capacity"
-            && field == "units"
-            && let Some(entry) = item_at(&doc, &doc_key[..4]).and_then(Item::as_table_like)
-        {
-            if entry.len() == 1 && entry.contains_key("units") {
-                let parent_doc_key = doc_key[..4].to_vec();
-                convert_inline_tables(&mut doc, &parent_doc_key)?;
-                remove_keeping_comments(&mut doc, &parent_doc_key)?;
-                let edited = doc.to_string();
-                MachineConfig::parse_text_for_edit(file.path(), &edited, self.files.agents_home())
+        with_loop_lock(kind, file.path(), || {
+            let Some(existing) = read_existing(file.path())? else {
+                return Ok(unchanged);
+            };
+            let mut doc = parse_document(file.path(), &existing)?;
+            let Some(previous) = item_at(&doc, &doc_key).and_then(item_to_value) else {
+                return Ok(unchanged);
+            };
+            let containers = match previous {
+                Value::InlineTable(_) => doc_key.as_slice(),
+                _ => &doc_key[..doc_key.len() - 1],
+            };
+            convert_inline_tables(&mut doc, containers)?;
+            if let [root, capacity, kind_name, plan_key, field] = path.as_slice()
+                && root == "accounts"
+                && capacity == "capacity"
+                && field == "units"
+                && let Some(entry) = item_at(&doc, &doc_key[..4]).and_then(Item::as_table_like)
+            {
+                if entry.len() == 1 && entry.contains_key("units") {
+                    let parent_doc_key = doc_key[..4].to_vec();
+                    convert_inline_tables(&mut doc, &parent_doc_key)?;
+                    remove_keeping_comments(&mut doc, &parent_doc_key)?;
+                    let edited = doc.to_string();
+                    MachineConfig::parse_text_for_edit(
+                        file.path(),
+                        &edited,
+                        self.files.agents_home(),
+                    )
                     .map_err(|source| ConfigEditErr::UnsetInvalid {
                         key: key.clone(),
                         message: source.validation_message(),
                     })?;
-                write(file.path(), edited.as_bytes())?;
-                return Ok(format!(
-                    "unset {key}  (was {}; no default)",
-                    receipt_value(previous)
-                ));
+                    write_file(kind, file.path(), edited.as_bytes())?;
+                    return Ok(format!(
+                        "unset {key}  (was {}; no default)",
+                        receipt_value(previous)
+                    ));
+                }
+                return Err(ConfigEditErr::UnsetInvalid {
+                    key,
+                    message: format!(
+                        "`accounts.capacity.{kind_name}.{plan_key}` requires `units`; unset `accounts.capacity.{kind_name}.{plan_key}` to remove the override"
+                    ),
+                });
             }
-            return Err(ConfigEditErr::UnsetInvalid {
-                key,
-                message: format!(
-                    "`accounts.capacity.{kind}.{plan_key}` requires `units`; unset `accounts.capacity.{kind}.{plan_key}` to remove the override"
-                ),
-            });
-        }
-        let mut whole_entries = Vec::new();
-        if let Some(item) = item_at(&doc, &doc_key) {
-            collect_whole_entries(item, &path, &doc_key, &mut whole_entries);
-        }
-        for whole_entry in &whole_entries {
-            convert_inline_tables(&mut doc, whole_entry)?;
-            remove_keeping_comments(&mut doc, whole_entry)?;
-        }
-        let text = doc.to_string();
-        let lines = unset_lines(file.path(), &text, file.template(), &doc_key)?;
-        if whole_entries.is_empty() && lines.is_empty() {
-            return Ok(unchanged);
-        }
-        let mut edited = String::with_capacity(text.len());
-        let mut kept = 0;
-        for (range, restored) in lines {
-            edited.push_str(&text[kept..range.start]);
-            edited.push_str(&restored);
-            kept = range.end;
-        }
-        edited.push_str(&text[kept..]);
-        MachineConfig::parse_text_for_edit(file.path(), &edited, self.files.agents_home())
-            .map_err(|source| ConfigEditErr::UnsetInvalid {
-                key: key.clone(),
-                message: source.validation_message(),
-            })?;
-        let now = match built_in_default(&key)? {
-            Some(default) => format!("default {default}"),
-            None if is_scheme_color_key(&key) => "now the scheme default".to_owned(),
-            None => "no default".to_owned(),
-        };
-        write(file.path(), edited.as_bytes())?;
-        Ok(format!(
-            "unset {key}  (was {}; {now})",
-            receipt_value(previous)
-        ))
+            let mut whole_entries = Vec::new();
+            if let Some(item) = item_at(&doc, &doc_key) {
+                collect_whole_entries(item, &path, &doc_key, &mut whole_entries);
+            }
+            for whole_entry in &whole_entries {
+                convert_inline_tables(&mut doc, whole_entry)?;
+                remove_keeping_comments(&mut doc, whole_entry)?;
+            }
+            let text = doc.to_string();
+            let lines = unset_lines(file.path(), &text, file.template(), &doc_key)?;
+            if whole_entries.is_empty() && lines.is_empty() {
+                return Ok(unchanged);
+            }
+            let mut edited = String::with_capacity(text.len());
+            let mut kept = 0;
+            for (range, restored) in lines {
+                edited.push_str(&text[kept..range.start]);
+                edited.push_str(&restored);
+                kept = range.end;
+            }
+            edited.push_str(&text[kept..]);
+            MachineConfig::parse_text_for_edit(file.path(), &edited, self.files.agents_home())
+                .map_err(|source| ConfigEditErr::UnsetInvalid {
+                    key: key.clone(),
+                    message: source.validation_message(),
+                })?;
+            let now = match built_in_default(&key)? {
+                Some(default) => format!("default {default}"),
+                None if is_scheme_color_key(&key) => "now the scheme default".to_owned(),
+                None => "no default".to_owned(),
+            };
+            write_file(kind, file.path(), edited.as_bytes())?;
+            Ok(format!(
+                "unset {key}  (was {}; {now})",
+                receipt_value(previous)
+            ))
+        })
     }
 
     /// Declare `[accounts.<kind>.<name>]`, or set the given fields of a
@@ -438,17 +454,19 @@ impl ConfigEditor {
     /// rather than skipping the whole set. Reports whether anything was written.
     pub fn write_defaults(&self, force: bool) -> Result<bool> {
         let mut wrote = false;
-        for file in self.files.ordered() {
-            if !force
-                && crate::disk::entry_exists(file.path()).map_err(|source| ConfigEditErr::Read {
-                    path: file.path().to_path_buf(),
-                    source,
-                })?
-            {
+        for kind in MachineConfigFileKind::ALL {
+            let file = self.files.file(kind);
+            if !force && entry_exists(file.path())? {
                 continue;
             }
-            write(file.path(), file.template().as_bytes())?;
-            wrote = true;
+            with_loop_lock(kind, file.path(), || {
+                if !force && entry_exists(file.path())? {
+                    return Ok(());
+                }
+                write_file(kind, file.path(), file.template().as_bytes())?;
+                wrote = true;
+                Ok(())
+            })?;
         }
         Ok(wrote)
     }
@@ -491,54 +509,58 @@ impl ConfigEditor {
     fn merge_one(&self, kind: MachineConfigFileKind) -> Result<FileMergeOutcome> {
         let file = self.files.file(kind);
         let path = file.path();
-        let Some(old_text) = read_existing(path)? else {
-            validate_merged_text(path, file.template(), self.files.agents_home())?;
-            write(path, file.template().as_bytes())?;
-            return Ok(FileMergeOutcome {
-                path: path.to_path_buf(),
-                action: MergeAction::Wrote,
-                skipped: Vec::new(),
-            });
-        };
-        let old_doc = match old_text.parse::<DocumentMut>() {
-            Ok(doc) => doc,
-            Err(error) => {
+        with_loop_lock(kind, path, || {
+            let Some(old_text) = read_existing(path)? else {
+                validate_merged_text(path, file.template(), self.files.agents_home())?;
+                write_file(kind, path, file.template().as_bytes())?;
                 return Ok(FileMergeOutcome {
                     path: path.to_path_buf(),
-                    action: MergeAction::LeftUnparseable {
-                        diagnosis: ConfigFileDiagnosis::from_toml_edit(path, &old_text, &error),
-                    },
+                    action: MergeAction::Wrote,
                     skipped: Vec::new(),
                 });
+            };
+            let old_doc = match old_text.parse::<DocumentMut>() {
+                Ok(doc) => doc,
+                Err(error) => {
+                    return Ok(FileMergeOutcome {
+                        path: path.to_path_buf(),
+                        action: MergeAction::LeftUnparseable {
+                            diagnosis: ConfigFileDiagnosis::from_toml_edit(path, &old_text, &error),
+                        },
+                        skipped: Vec::new(),
+                    });
+                }
+            };
+            let mut new_doc = file
+                .template()
+                .parse::<DocumentMut>()
+                .map_err(|source| ConfigEditErr::TemplateParse { source })?;
+            let pending = collect_explicit_keys(kind, &old_doc)
+                .into_iter()
+                .filter(|pending| {
+                    !template_has_same_value(&new_doc, &pending.logical, &pending.value)
+                })
+                .collect();
+            let mut skipped = Vec::new();
+            let kept = apply_merge_keys(
+                path,
+                &mut new_doc,
+                pending,
+                &mut skipped,
+                self.files.agents_home(),
+            );
+            let rendered = new_doc.to_string();
+            validate_merged_text(path, &rendered, self.files.agents_home())?;
+            // An already-merged file stays in place: each durable rewrite costs fsyncs that a
+            // loaded host can hold for seconds, on every `rimz setup` run.
+            if rendered != old_text {
+                write_file(kind, path, rendered.as_bytes())?;
             }
-        };
-        let mut new_doc = file
-            .template()
-            .parse::<DocumentMut>()
-            .map_err(|source| ConfigEditErr::TemplateParse { source })?;
-        let pending = collect_explicit_keys(kind, &old_doc)
-            .into_iter()
-            .filter(|pending| !template_has_same_value(&new_doc, &pending.logical, &pending.value))
-            .collect();
-        let mut skipped = Vec::new();
-        let kept = apply_merge_keys(
-            path,
-            &mut new_doc,
-            pending,
-            &mut skipped,
-            self.files.agents_home(),
-        );
-        let rendered = new_doc.to_string();
-        validate_merged_text(path, &rendered, self.files.agents_home())?;
-        // An already-merged file stays in place: each durable rewrite costs fsyncs that a
-        // loaded host can hold for seconds, on every `rimz setup` run.
-        if rendered != old_text {
-            write(path, rendered.as_bytes())?;
-        }
-        Ok(FileMergeOutcome {
-            path: path.to_path_buf(),
-            action: MergeAction::Merged { kept },
-            skipped,
+            Ok(FileMergeOutcome {
+                path: path.to_path_buf(),
+                action: MergeAction::Merged { kept },
+                skipped,
+            })
         })
     }
 }
@@ -642,6 +664,42 @@ fn read_existing(path: &Path) -> Result<Option<String>> {
             source,
         }),
     }
+}
+
+fn entry_exists(path: &Path) -> Result<bool> {
+    crate::disk::entry_exists(path).map_err(|source| ConfigEditErr::Read {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Hold the task-store edit lock around edits of the machine `loop.toml`, so a
+/// detached `rimz loop run` cannot race `remove_at_root` against `config init`,
+/// `config set`/`unset`, or `setup` template merges.
+fn with_loop_lock<T>(
+    kind: MachineConfigFileKind,
+    path: &Path,
+    edit: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let _held = (kind == MachineConfigFileKind::Loop && path == super::MachineConfig::loop_path())
+        .then(|| {
+            crate::harness::schedule::catalog::TaskCatalog::lock_edits().map_err(|source| {
+                ConfigEditErr::Lock {
+                    path: path.to_path_buf(),
+                    source,
+                }
+            })
+        })
+        .transpose()?;
+    edit()
+}
+
+fn write_file(kind: MachineConfigFileKind, path: &Path, bytes: &[u8]) -> Result<()> {
+    write(path, bytes)?;
+    if kind == MachineConfigFileKind::Loop {
+        super::forget_loop_memos();
+    }
+    Ok(())
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1501,14 +1559,17 @@ fn receipt_value(mut value: Value) -> String {
     value.to_string()
 }
 
-fn file_for_key(files: &MachineConfigFiles, path: &[String]) -> MachineConfigFile {
-    let kind = match path.first().map(String::as_str) {
+fn file_kind_for_key(path: &[String]) -> MachineConfigFileKind {
+    match path.first().map(String::as_str) {
         Some("theme") => MachineConfigFileKind::Theme,
         Some("agents" | "subagents") => MachineConfigFileKind::Core,
         Some("loop") => MachineConfigFileKind::Loop,
         _ => MachineConfigFileKind::Core,
-    };
-    files.file(kind)
+    }
+}
+
+fn file_for_key(files: &MachineConfigFiles, path: &[String]) -> MachineConfigFile {
+    files.file(file_kind_for_key(path))
 }
 
 fn document_key_for_set(path: &[String]) -> Vec<String> {

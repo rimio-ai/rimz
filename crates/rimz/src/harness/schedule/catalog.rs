@@ -410,7 +410,7 @@ impl TaskCatalog {
 
     /// Hold the lock every task-store edit takes, so a check of the rows read under it still
     /// holds when an edit made under it writes.
-    pub(crate) fn lock_edits() -> Result<config_edit::EditLock> {
+    pub(crate) fn lock_edits() -> crate::disk::lock::Result<config_edit::EditLock> {
         config_edit::EditLock::acquire()
     }
 
