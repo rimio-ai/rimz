@@ -484,7 +484,7 @@ A card with waits uses the same entry layout:
 
 Selecting a card opens the section. Clicking the line opens or closes it and focuses the card's own live pane, even when one of its child panes is focused. The open or closed choice outranks selection and `card_density` until the agent's current round ends, while the client view is retained, and follows the client view between tabs; then the section returns to its default, open when selected, held, or under `expanded` density. A card with no children, waits, launched agents or teams, or booked launches has no section, whatever was chosen. One subagents and waits line format draws in every state and reads the same open or closed: while the current round holds any subagent, wait, launched entry, or unfinished booked launch, and with an empty current round whenever the section is open, the card is selected or held, or `expanded` density opens it over at least one finished entry (a selected, held, or `expanded` card whose section a click closed keeps the line so a click reopens it). Long labels (`⧉ subagents (N) · ▶ launched (N) · ⧖ waits (N) · ▷ booked (N)`) draw from 46 columns only where the long halves, the full `⚠` segment, the widest booking summary, `✓ done (N)`, and the cost all fit; otherwise all halves shorten together first to `⧉ N · ▶ N · ⧖ N · ▷ N`. As width narrows further, any booking summary steps down and drops next, then any `⚠` reason clips down to its glyph and a cell of its words, then the cost drops, then `✓ done (N)` drops, then any `⚠` segment drops once it cannot keep its glyph and a cell, and the short halves trim last at the pane edge. In `compact` density, select the card first.
 
-Click a launched child's entry (either line while working, or its one line once finished, whether listed unasked or paged in) to focus its live pane, across tabs when needed. A launched child without a live pane whose recorded session can resume (a real session id rather than a launch placeholder, a recorded worktree, and a provider that resumes that id) is also a click target and a cursor stop: clicking it or pressing `Enter` runs `rimz agents resume <session id>` in a detached helper to reopen it in its parent's subagent zone, painting the entry in a static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing the first stderr line as the pane notice on failure. Provider-native children and paneless children whose recorded session cannot resume draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. A current waiting child turns a non-actionable parent card to `?` (`waiting`), naming the child on the second line (`@<child>: <detail>` or `@<child>: waiting for input`), opening an unread episode and notification, and counting the parent in the cockpit's `?` bucket. When the parent's `waiting` status comes from a waiting launched child with a live pane, `n`/`N` (without a committed search) focuses that child's live pane; with no such pane it focuses the parent. The parent's own waiting or failed status takes precedence. Focusing a child selects its parent card and puts the entry cursor on that child when its entry is open. The light `▏` in the indent marks that cursor on the entry's line or lines; it stays when the sidebar gains focus. The parent keeps its selection band, and moving to the parent card or another card removes the entry mark; with the section closed, only the parent band shows. Focusing the waiting child's answering pane or dwelling on a tab that shows it marks the parent read; while a waiting launched child has a live pane, focusing the parent's own pane or dwelling on the parent's tab does not mark the parent read, and focusing a non-waiting child does not mark the parent read either. Without such a pane-backed wait, the parent clears when you focus it or dwell on a tab that shows its pane.
+Click a launched child's entry (either line while working, or its one line once finished, whether listed unasked or paged in) to focus its live pane, across tabs when needed. A launched child without a live pane whose recorded session can resume (a real session id rather than a launch placeholder, a recorded worktree, and a provider that resumes that id) is also a click target and a cursor stop: clicking it or pressing `Enter` runs `rimz agents resume <session id>` in a detached helper to reopen it in its parent's subagent zone, painting the entry in a static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing a `reopen failed` chip on the footer on failure (the error goes to `rimz doctor`). Provider-native children and paneless children whose recorded session cannot resume draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. A current waiting child turns a non-actionable parent card to `?` (`waiting`), naming the child on the second line (`@<child>: <detail>` or `@<child>: waiting for input`), opening an unread episode and notification, and counting the parent in the cockpit's `?` bucket. When the parent's `waiting` status comes from a waiting launched child with a live pane, `n`/`N` (without a committed search) focuses that child's live pane; with no such pane it focuses the parent. The parent's own waiting or failed status takes precedence. Focusing a child selects its parent card and puts the entry cursor on that child when its entry is open. The light `▏` in the indent marks that cursor on the entry's line or lines; it stays when the sidebar gains focus. The parent keeps its selection band, and moving to the parent card or another card removes the entry mark; with the section closed, only the parent band shows. Focusing the waiting child's answering pane or dwelling on a tab that shows it marks the parent read; while a waiting launched child has a live pane, focusing the parent's own pane or dwelling on the parent's tab does not mark the parent read, and focusing a non-waiting child does not mark the parent read either. Without such a pane-backed wait, the parent clears when you focus it or dwell on a tab that shows its pane.
 
 With the sidebar focused, `j`/`k` and the arrows walk each card, then its interactive delegation entries in the order they draw (live-pane subagents, live-pane awaited agents, live-pane launched agents and teams, live-pane booked launches, then listed finished entries that hold a live pane or can reopen), then the `▸ +N done` line. Other waits and dimmed inert entries are skipped. `Enter`/`l` focuses a live entry, reopens a closed reopenable subagent or launched solo, or, on the `▸ +N done` line, lists ten more finished entries without moving focus; once the last page lists, the line goes and the cursor returns to the card. Worktree, end, page, screen-edge, digit, needs-you and search motions remain card-level and clear the entry cursor; `m` still marks the parent.
 
@@ -644,7 +644,7 @@ An entry lists while anything it launched is alive, while it is registered with 
 
 An agent's lane shows when it was launched into a named lane, and a team's when its members run in one other than trunk's. A starting, live, or closed reopenable launched solo's name wears its provider's soft brand color (falling back to the body tone when no provider kind is recorded); a team entry keeps the team name tone. Working entries list after the waits in launch order; current-round finished entries list newest finish first alongside the current round's finished subagents (the first ten unasked), and overflow past ten plus earlier rounds join the done pile behind the section's `▸ +N done` line ([subagents and waits](#subagents-and-waits)).
 
-An agent or team the card waits on that also lists here in the current round lists only here: it leaves the waits and their count; once that entry moves to an earlier round, a remaining wait draws under waits and counts. Click a live entry (working or at rest with a pane open) to focus its pane, across tabs when needed: the agent's own pane, or the team member the team's focus rule picks (`rimz teams focus`). That selects the launched agent's own card. Click a closed reopenable solo, or press `Enter` on its stop, to run `rimz agents resume <session id>` in a detached helper and reopen it in a new tab without rejoining its original run, painting the entry in the static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing the first stderr line as the pane notice on failure. Closed non-reopenable solos and closed teams draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. `j`/`k` stop on live entries and closed reopenable solos, as for subagents. A launched entry changes neither the card's displayed status nor the needs-you counts; a launched agent asking counts on its own card.
+An agent or team the card waits on that also lists here in the current round lists only here: it leaves the waits and their count; once that entry moves to an earlier round, a remaining wait draws under waits and counts. Click a live entry (working or at rest with a pane open) to focus its pane, across tabs when needed: the agent's own pane, or the team member the team's focus rule picks (`rimz teams focus`). That selects the launched agent's own card. Click a closed reopenable solo, or press `Enter` on its stop, to run `rimz agents resume <session id>` in a detached helper and reopen it in a new tab without rejoining its original run, painting the entry in the static in-flight tone and ignoring a second activation until its pane lands, the helper exits, or the in-flight bound passes, and showing a `reopen failed` chip on the footer on failure (the error goes to `rimz doctor`). Closed non-reopenable solos and closed teams draw dimmed and inert, with no click target and no cursor stop, so a click falls through to the parent card. `j`/`k` stop on live entries and closed reopenable solos, as for subagents. A launched entry changes neither the card's displayed status nor the needs-you counts; a launched agent asking counts on its own card.
 
 ### Unread and attention marks
 
@@ -1094,7 +1094,7 @@ Each row reads sessions, total tokens, input including cache creation, output, c
 
 ## Bottom chrome
 
-The footer is the last line, apart from hook-drainer alerts and recovered refresh alerts, which sit beneath it. The cards give up space before the dashboard or the footer do, so neither scrolls away.
+The footer is always the pane's last line, and every sidebar message is a chip on it. Nothing renders below the footer. The cards give up space before the dashboard or the footer do, so neither scrolls away.
 
 ```
  zᶻ away                 ? for help
@@ -1106,15 +1106,16 @@ The footer is the last line, apart from hook-drainer alerts and recovered refres
 | `⇄ …`, `⇄ stale` | the SSH reading is warming up or stale |
 | `⧗ stall mem 34% · cpu 81%` | machine/container resources stalling on the room host; absent when none is tripped |
 | `mem 6%↓` | a fading stall item, muted instead of bold amber |
+| `⚠ drainer down 40s: coder · 2 settings skipped` | sidebar notices and warnings in one `⚠` group, chips joined by `·`; absent when none applies ([notices and alerts](#notices-and-alerts)) |
 | `zᶻ idle`, then `zᶻ idle · 17m` | no human input for `[sidebar] afk_after_secs` (15 minutes by default), on both backends once an input timestamp is known; minutes are added after the first minute |
 | `zᶻ away` | no terminal client is attached |
 | `? for help`, `?` | help at the right edge, shortened or dropped when the line is crowded |
 
-The SSH anchor takes the left edge, followed by the stall notice and then the presence badge, with two cells between groups. Help stays pinned right with at least a two-cell gap. The anchor's color runs from green through yellow and amber to red, bold at the worst, and stays neutral until the link has a first reading; stale readings are muted. On both backends, `afk_after_secs` also bounds retention of departed clients' sidebar views ([configuration](../guide/configuration.md#sidebar-rendering)).
+The SSH anchor takes the left edge, followed by the stall badge, the `⚠` notices group, and the presence badge, with two cells between groups. Help stays pinned right with at least a two-cell gap. The anchor's color runs from green through yellow and amber to red, bold at the worst, and stays neutral until the link has a first reading; stale readings are muted. On both backends, `afk_after_secs` also bounds retention of departed clients' sidebar views ([configuration](../guide/configuration.md#sidebar-rendering)).
 
 Stall figures are Linux PSI's `some` averages: the percentage of time at least one task waited for memory, CPU, or I/O, not how much of the resource was used. An item shows when its ten-second or minute average reaches 10% for memory, 50% for CPU, or 25% for I/O. The figure is the current ten-second average, rounded to a whole percent. Below 80% of its threshold it fades with `↓`; it clears when both averages fall below the threshold. Active items come first, then fading ones, with memory, CPU, I/O in that order within each group. The lead and active figures are bold amber; fading items are muted (dim under `NO_COLOR`). Unavailable readings contribute no item.
 
-As the pane narrows, presence drops first, help shortens to `?`, and a healthy or warming SSH figure becomes bare `⇄`. Bad-link figures and `stale` never drop. Next help drops, the items after the first collapse to `+cpu` for one hidden item or `+N` for several, the tag becomes numeric even for one item, and the word `stall` drops while its glyph stays. `?` returns whenever it fits beside a later shape; the final shape clips at the right edge. An active refresh alert hides the footer and its stall notice until the room can be read again.
+As the pane narrows, the footer steps through thirteen shapes: full, presence drops, help shortens to `?`, a healthy or warming SSH figure becomes bare `⇄` (bad-link figures and `stale` never drop), every notice chip takes its short form, help drops, stall items after the first collapse to `+cpu` for one hidden item or `+N` for several, notice chips after the first drop from the right one at a time into `+N`, the stall overflow tag becomes numeric even for one item, the word `stall` drops while `⧗` stays, the notices group collapses to bare `⚠`, the stall badge collapses to bare `⧗`, and finally the line clips at the right edge. `?` returns whenever it fits beside a later shape. An active `sidebar degraded` alarm replaces the normal footer badges and chips until the room can be read again.
 
 ### Paste upload row
 
@@ -1125,91 +1126,72 @@ While a paste or file drop sent through [`rimz remote connect`](../guide/remote.
                                    ? for help
 ```
 
-A failed upload names its cause instead, for eight seconds, wrapped to the pane:
+A failed upload adds no row: it shows `⚠ upload failed` as a footer chip for eight seconds, with the full reason in `rimz doctor` ([troubleshooting](../guide/troubleshooting.md#a-paste-upload-failed)):
 
 ```
- ↑ upload failed: 5 B is over the 4 B upload
- limit (paste_max)
-                                   ? for help
+ ⚠ upload failed                   ? for help
 ```
 
-The bar moves only when the host records more bytes, at most about four times a second, and never between paint ticks. It is the pixel bar where the provider dashboard draws pixel budget bars, and the `▰▱` text bar anywhere else. As the pane narrows, the `(⌃V cancel)` hint drops before the bar shrinks below four cells. The row unfolds a footer folded into the dashboard, as a notice does, and an active refresh alert hides it with the footer. A transfer whose host receiver stops reporting for ten seconds drops its row.
+The bar moves only when the host records more bytes, at most about four times a second, and never between paint ticks. It is the pixel bar where the provider dashboard draws pixel budget bars, and the `▰▱` text bar anywhere else. As the pane narrows, the `(⌃V cancel)` hint drops before the bar shrinks below four cells. The running row unfolds a footer folded into the dashboard, and an active `sidebar degraded` alarm hides it with the dashboard. A transfer whose host receiver stops reporting for ten seconds drops its row.
 
 ### Notices and alerts
 
-Automated starts that need a fix add warning notices above the footer, one per cause: a failing capacity check, the disk floor, or an unreadable agent count. Each names the oldest held start's reason and points to `rimz doctor`. Only workflow steps in this room that wait on capacity count. With several starts of one cause, `· N held` appears. Narrow panes clip the reason first, keeping the count and command. These notices clear on the next fold after the holds clear, have no dismiss key, and keep the footer unfolded. An active sidebar alert hides them until recovery, like the skipped-settings notice.
+Every notice sits in one `⚠` group on the footer line, between the stall badge and presence, with chips ordered by urgency and separated by a faint `·` seam. Warning and failure chips wear amber (`caution`), key refusals wear `muted` (dim under `NO_COLOR`), and skipped settings wear dim `muted`. The lead `⚠` wears bold amber whenever any warning or failure chip exists (including one collapsed into `+N`), and dim `muted` when only a refusal or skipped settings exist. Chips keep a footer folded into the dashboard folded, sharing the dashboard block's width beside a pet. Clicking a chip does nothing. Every fault chip's full reason and fix live in `rimz doctor`, and the help overlay carries `⚠ notices   rimz doctor` as its last line.
+
+| chip | short form | tone | when | clears | guide |
+|------|------------|------|------|--------|-------|
+| `close failed`, `commands failed`, `new agent failed`, `repeat failed`, `reopen failed`, `focus failed` | same | amber | a spawned sidebar key (`dd`, `:`, `o`/`O`, `.`, reopen) exited nonzero (or `dd` wrote a refusal to stderr), or a focus jump failed | next key or `Esc` | [A sidebar key failed](../guide/troubleshooting.md#a-sidebar-key-failed) |
+| `no card to close`, `no work pane here`, `no previous card`, `previous card left`, `slot N empty`, `nothing needs you`, `needs-you already on`, `no visible cards` | same | muted | a sidebar key or `rimz sidebar` card command refused on the active view | next key or `Esc` | none |
+| `upload failed` | same | amber | a `rimz remote connect` paste or file drop failed | 8 seconds | [A paste upload failed](../guide/troubleshooting.md#a-paste-upload-failed) |
+| `drainer down 40s: coder`, `drainer down 40s: 3 cards` | `drainer down 40s` | amber | an agent's hook drainer has been unreachable for 10 seconds or more | about 3 seconds after reconnect | [The "drainer down" notice](../guide/troubleshooting.md#the-drainer-down-notice) |
+| `drain 3m behind`, `drain 3m stuck` | `drain 3m` (`stuck` keeps `stuck`) | amber | the oldest unapplied hook update is over 30 seconds old | oldest pending update under 30 seconds | [The "drain behind" notice](../guide/troubleshooting.md#the-drain-behind-notice) |
+| `1 pane stale 8s`, `2 panes stale 8s` | `1 pane stale`, `2 panes stale` | amber | RimZ carried panes over from the last read after a partial multiplexer read | next good read or pane close | [Panes stale](../guide/troubleshooting.md#panes-stale) |
+| `pane updates held` | `updates held` | amber | RimZ held back an update that would have emptied rows, dropped a pane frame, or demoted an agent card | next good read | [Pane updates held](../guide/troubleshooting.md#pane-updates-held) |
+| `start held: capacity check`, `start held: low disk`, `start held: limit check` (`N starts held: …` for several) | `start held`, `N starts held` | amber | automated starts in this room wait on a failing `[throttle] check`, `[throttle] min-disk`, or an unreadable limit check | next fold after holds clear | [Starts held](../guide/troubleshooting.md#starts-held) |
+| `1 setting skipped`, `2 settings skipped` | `1 skipped`, `2 skipped` | dim | the room opened with configuration warnings | `Esc` (per view) or clean start/attach | [Settings skipped](../guide/troubleshooting.md#settings-skipped) |
+| `sidebar degraded 8s: <reason>` | `degraded 8s`, `degraded`, `⚠` | red, bold | consecutive snapshot reads failed; replaces the normal footer line | next good read or `Esc` | [The "sidebar degraded" alert](../guide/troubleshooting.md#the-sidebar-degraded-alert) |
+
+Automated starts that wait on a fix emit one chip per cause: `capacity check`, `low disk`, or `limit check`. Only workflow steps in this room waiting on capacity count. Self-clearing holds add no chip; inspect them with `rimz loop list` or `rimz workflow list`.
 
 ```
- ⚠ capacity check failing: claude exit 1 · 4 held · rimz doctor
- ⚠ starts held: free disk 1G < 2G at /repo · rimz doctor
- ⚠ starts held: cannot count open agents: broken record · 2 held · rimz doctor
+ ⚠ 4 starts held: capacity check · start held: low disk · 2 starts held: limit check               ? for help
 ```
 
-Self-clearing holds add no sidebar line; inspect them with `rimz loop list` or `rimz workflow list`.
-
-At 46 columns the same notices keep their suffixes:
+At 46 columns the same chips drop `? for help` and shorten:
 
 ```
- ⚠ capacity check fail · 4 held · rimz doctor
- ⚠ starts held: free disk 1G <  · rimz doctor
- ⚠ starts held: cannot · 2 held · rimz doctor
+ ⚠ 4 starts held · start held · 2 starts held
 ```
 
 A [workflow run](../guide/workflows.md) raises no attention notice. Failures take the routes their workflow sets, often to an agent, or end the run; an agent asks in its own pane.
 
-When the room opened with configuration problems, a dim notice above the footer keeps them visible: `⚠ 2 settings skipped at start · rimz doctor · Esc dismiss` (singular `setting` for one; no `Esc dismiss` tail when no key is bound to `view.cancel`). Doctor lists the settings, warnings, and fixes. Fixing the configuration clears the notice at the next start or attach; an empty or unreadable room record shows no notice. `Esc` dismisses the notice once no search, pane notice, or alert is left to clear, and the footer then sits as it does when nothing was skipped. The notice returns when a later start or attach records a different set of warnings, even one of the same size, and when the sidebar host is replaced (an upgrade reload, a crash, a new session); another client viewing the room keeps it until dismissed there. Dismissing it changes nothing on disk: `rimz doctor` still lists every skipped setting.
+When the room opened with configuration problems, `1 setting skipped` (or `N settings skipped`) appears in dim `muted`. `rimz doctor` lists each skipped setting, its warning, and its fix. Fixing the configuration clears the chip at the next start or attach; an empty or unreadable room record shows none. `Esc` dismisses the chip once no higher layer remains. The chip returns when a later start or attach records a different set of warnings, even one of the same size, and when the sidebar host is replaced (an upgrade reload, a crash, a new session); another client viewing the room keeps it until dismissed there. Dismissing it changes nothing on disk: `rimz doctor` still lists every skipped setting.
 
-When RimZ repairs a partial read of the multiplexer's panes by carrying panes over from the last frame, a dim notice appears above the footer and the room stays usable:
-
-```
- ⚠ pane source degraded · 2 carried panes · 8s
-```
-
-When it holds back an update that would have emptied the rows, the notice says why the rows are stale:
+`drainer down` and `drain … behind` are independent chips and can appear together. If an agent's hook drainer stays unreachable for 10 seconds, `drainer down` names the card by its displayed label (falling back to `@name` or the provider display name, clipped to 12 cells) or counts `N cards` when several agents are affected:
 
 ```
- ⚠ pane updates held · empty pane frame
+ ⚠ drainer down 40s: coder                                           ? for help
 ```
 
-Both clear on the next good read. When the sidebar cannot read the room at all, an alert replaces the footer. The cards keep showing the last good read, so they may be stale:
-
 ```
- ⚠ Sidebar degraded for 8s: snapshot failed: store not found
+ ⚠ drainer down 40s: 3 cards                                         ? for help
 ```
 
-While the alert is active, `/` does nothing; `R` reloads the tab, `Esc` dismisses the alert once no search or notice is left to clear (the skipped-settings notice, hidden behind the alert, waits for the next press), and `?` and movement keys keep their usual meanings. If the alert appears while you are typing a search, the draft is discarded and the committed query stays.
-
-After recovery the alert stays as a dim notice until you press `Esc`, so a failure that came and went is still visible. A new failure raises it again.
+Short reconnects under 10 seconds raise no chip. After reconnect the chip stays for about 3 seconds and then clears with no leftover indicator. When the oldest unapplied hook update is over 30 seconds old, `drain … behind` shows its age, switching to `drain … stuck` once two readings at least 5 seconds apart apply zero frames, and clears as soon as the oldest pending update drops under 30 seconds:
 
 ```
- ⚠ last alert 8s ago: snapshot failed: store not found  ·  Esc dismiss
+ ⚠ drain 3m behind                                                   ? for help
 ```
 
-A notice or alert wider than the pane continues on the rows below it, broken between words and indented one cell like its first row; a single word longer than a row is cut across rows.
+Neither drainer chip hides the dashboard, blocks search, or responds to `Esc`, and `rimz doctor` retains the evidence after recovery. Likewise, `N panes stale` and `pane updates held` clear on the next good read and cannot be dismissed with `Esc`.
 
-If the alert persists, see [troubleshooting](../guide/troubleshooting.md#the-sidebar-degraded-banner).
-
-If an agent's hook drainer stays unreachable for 10 seconds, a separate alert warns that its card may be stale. It names the card by its displayed label, falling back to `@name` or the provider name if the card is missing:
+When two consecutive snapshot reads fail, the active `sidebar degraded` alarm replaces the normal footer badges and chips in bold red and hides the dashboard, fleet totals, and any running upload row. The cards keep showing the last good read, so they may be stale:
 
 ```
- ⚠ hook drainer unreachable for 40s · coder's card may be stale
+ ⚠ sidebar degraded 8s: snapshot failed: store not found             ? for help
 ```
 
-When several agents are affected, it names the earliest one's card: `coder and 2 other cards may be stale`. The dashboard, footer, notices, pets, and search stay usable; this alert never discards a search draft. Pressing `Esc` cannot dismiss an active hook-drainer alert. After recovery it stays active for about 3 seconds, then lingers dimly until `Esc`:
-
-```
- ⚠ last alert 2m ago: hook drainer unreachable for 40s · Esc dismiss
-```
-
-An active `Sidebar degraded` alert hides the hook-drainer line. Pressing `Esc` clears that alert and any recovered drainer alert. After refresh recovery both alert lines can show, with the hook-drainer line directly above the refresh alert. Short reconnects never raise a sidebar alert. `rimz doctor` retains the outage evidence even after dismissal; see [troubleshooting](../guide/troubleshooting.md#the-hook-drainer-unreachable-alert).
-
-When the hook drainer falls behind, the same line says how far: the age of the oldest hook update not yet applied, once it is older than 30 seconds, then the drainer's speed in whole frames per second:
-
-```
- ⚠ hook drain 3m behind, 20fps
-```
-
-The speed appears once the sidebar has two readings at least 5 seconds apart, and a drainer that makes no progress reads `0fps`. Without two readings, or behind a drainer too old to count its frames, the line reads `⚠ hook drain 3m behind`. It goes as soon as the oldest pending update is under 30 seconds old, with no recovery notice, and `Esc` does not dismiss it. An active hook-drainer unreachable alert takes the line instead, since it names the cause, and the lag line in turn hides a recovered drainer notice. An active `Sidebar degraded` alert hides it too. See [troubleshooting](../guide/troubleshooting.md#the-hook-drain-behind-alert).
+While the alarm is active, `/` does nothing and any open search draft is discarded (a committed search line and the key row stay visible above the footer); `R` reloads the tab, `?` and movement keys keep working, and `Esc` dismisses the alarm once no search or key notice remains (the hidden skipped-settings chip waits for the next press). A key notice raised during the alarm appends after `·` while it fits. As the pane narrows, the alarm drops any key chip, shortens help to `?`, keeps `?` while clipping the reason with `…` down to 8 cells, dropping the reason (`⚠ sidebar degraded 8s`), and shortening to `⚠ degraded 8s`, then drops `?` before dropping the age (`⚠ degraded`) and finally collapsing to `⚠` (letting `?` return beside `⚠ degraded` and `⚠` when it fits). On recovery the alarm clears immediately, with no leftover indicator.
 
 ### The help overlay
 
@@ -1242,6 +1224,7 @@ The speed appears once the sidebar has two readings at least 5 seconds apart, an
 │                                           │
 │ ▐ alt p sidebar                           │
 │   alt g zoom                              │
+│ ⚠ notices   rimz doctor                   │
 ╰──────────── any key to close ─────────────╯
 ```
 
@@ -1278,9 +1261,9 @@ These keys work while the sidebar has focus. With native room style, `Alt+p` foc
 | `R` | reload this tab's sidebar |
 | `?` | open the help overlay |
 | `/` | start or edit a text search |
-| `Esc` | peel one layer per press: a pending key sequence, then the search draft, then the committed text search, then a pane notice, then recovered alerts or an active `Sidebar degraded` alert, then the skipped-settings notice; while help is open, close help only |
+| `Esc` | peel one layer per press: a pending key sequence, then the search draft, then the committed text search, then a key notice chip, then an active `sidebar degraded` alarm, then the skipped-settings chip; while help is open, close help only |
 
-`g`, `f` and `z` start a key sequence: the bottom row shows the key you pressed and each key that can follow it with its label (`f  ? asks  ! failures  u unread …`), and the next key finishes it. The same row carries the room's mode on its left while a client viewing this sidebar is in one: `PREFIX`, `PANE`, `TAB`, `RESIZE`, `SCROLL` or `MOVE`, each mode once, in that order. The marks follow the mode within about a second. When the row is too narrow the key hint is cut and the marks stay. With no sequence pending and every viewer in normal mode the row is absent, and nothing else in the bottom chrome moves. A key that continues nothing, `Esc` included, cancels the sequence and does nothing else. Opening help or starting a search also cancels it. A refusal from `1` to `9`, `Tab`, `f n`, `n` / `N`, `d d` or `q` shows as a `⚠` notice above the bottom row until the next key, and so does the first error line of a `d d`, `:`, `o`, `O` or `.` command that fails.
+`g`, `f`, `d` and `z` start a key sequence: a key row directly above the footer shows the key you pressed and each key that can follow it with its label (`f  ? asks  ! failures  u unread …`), and the next key finishes it. The same row carries the room's mode on its left while a client viewing this sidebar is in one: `PREFIX`, `PANE`, `TAB`, `RESIZE`, `SCROLL` or `MOVE`, each mode once, in that order. The marks follow the mode within about a second. When the row is too narrow the key hint is cut and the marks stay. When the footer is folded into the dashboard, the key row unfolds it below the dashboard; the footer stays the last line either way. With no sequence pending and every viewer in normal mode the row is absent. A key that continues nothing, `Esc` included, cancels the sequence and does nothing else. Opening help or starting a search also cancels it. A refusal from `1` to `9`, `Tab`, `f n`, `n` / `N`, `d d` or `q` shows as a muted chip in the footer's `⚠` group until the next key or `Esc`. When a `d d`, `:`, `o`, `O`, `.` or reopen command exits nonzero (or `d d` writes a refusal to stderr), an amber failure chip (`close failed`, `commands failed`, `new agent failed`, `repeat failed`, `reopen failed`) appears on the footer until the next key or `Esc`, and the error goes to `rimz doctor`.
 
 | filter key | cards shown |
 |------------|-------------|
@@ -1295,7 +1278,7 @@ These keys work while the sidebar has focus. With native room style, `Alt+p` foc
 | `f i` | idle |
 | `F` | all; clear both the body pick and the text search |
 
-Pressing the active filter's key again clears just that pick; a text search stays active. Every key in both tables can be rebound under [`[keys.sidebar]`](../guide/configuration.md#sidebar-keys), and the help overlay, the bottom row and the alert hints show the keys you bound.
+Pressing the active filter's key again clears just that pick; a text search stays active. Every key in both tables can be rebound under [`[keys.sidebar]`](../guide/configuration.md#sidebar-keys), and the help overlay, the key row, and the footer's help hint show the keys you bound.
 
 ### Text search
 
@@ -1329,7 +1312,7 @@ Every printable key pressed without `Ctrl` or `Alt` enters the draft, including 
 
 | mouse | action |
 |-------|--------|
-| click a card or process row, including either line of a not-tracked row | select the row immediately and focus its pane; an agent's pane only while that agent is still in it, else a `focus failed` notice saying where it is |
+| click a card or process row, including either line of a not-tracked row | select the row immediately and focus its pane; an agent's pane only while that agent is still in it, else a `focus failed` chip on the footer, with the reason in `rimz doctor` |
 | click a pipeline line | focus the visible stage owner, else the first actionable team member, else the group's first visible row |
 | click a workflow strip | focus its named step's visible card, otherwise do nothing |
 | click a make-up bucket or `⑃ N` | filter the cards |
@@ -1351,6 +1334,6 @@ Every printable key pressed without `Ctrl` or `Alt` enters the draft, including 
 | wheel | scroll the cards without moving the selection |
 | drag the pane border | set the sidebar width for the room |
 
-A click that focuses a pane where the card or entry shows an agent (the card's own pane, a subagent entry's, or the pane an awaited, launched or booked entry lands on) focuses it only while that agent is still there. When the agent has moved to another pane, no pane hosts it, or the multiplexer cannot be read, the click does not move focus, the selection returns, and a `focus failed` notice says why.
+A click that focuses a pane where the card or entry shows an agent (the card's own pane, a subagent entry's, or the pane an awaited, launched or booked entry lands on) focuses it only while that agent is still there. When the agent has moved to another pane, no pane hosts it, or the multiplexer cannot be read, the click does not move focus, the selection returns, an amber `focus failed` chip appears on the footer until the next key or `Esc`, and the reason goes to `rimz doctor`.
 
 For 400 ms after cards move without your input, a born card's reveal and its glide included, a click targets the card in the preceding frame, or does nothing if it has left. Scrolling, browsing, and other input paints clear that window.
