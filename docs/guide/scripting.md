@@ -65,7 +65,7 @@ rimz agents codex -p --timeout 30m "Update dependencies and run the test suite."
 
 **Cap the dollars.** `--budget 2` records the run as `budget_exceeded` and exits `125`, distinct from a timeout or an agent failure. A provider subscription whose quota window is already spent exits `125` the same way, before the run record or the pane exists, so a script reads one code for "this run was not affordable" whichever limit stopped it. Both caps are the [budgets guide](./budget.md).
 
-**Cap the turns.** `--max-turns <N>` bounds how many agentic turns the prompt gets, where the agent's CLI has a native limit for it. Claude, Grok, and Qwen have one today; any other agent refuses the flag rather than running unbounded.
+**Cap the turns.** `--max-turns <N>` bounds how many agentic turns the prompt gets, where the agent's CLI has a native limit for it. Claude and Qwen have one today; any other agent refuses the flag rather than running unbounded.
 
 Two more flags, `--verify` and `--retries`, decide what counts as done and rerun what failed; they have [their own section below](#verify-and-retry).
 

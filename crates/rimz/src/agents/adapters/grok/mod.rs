@@ -1,5 +1,5 @@
-//! Grok Build 2.0.x unified hooks, `agent-host` sessions, account identity,
-//! quota probe, and completed-turn spend.
+//! Grok Build 2.0.x unified hooks, launch parity, reversible statusline and MCP install,
+//! `agent-host` sessions, account identity, quota probe, and completed-turn spend.
 
 mod account;
 mod folder_trust;
@@ -238,7 +238,7 @@ const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "statusline push + agent-host meta.json, usage.json, session sidecars, and session.sqlite",
     },
     hook_install: ConcernCoverage::Wired {
-        via: "~/.grok/hooks/rimz.json + reversible config.toml statusline",
+        via: "~/.grok/hooks/rimz.json + reversible config.toml statusline and [mcp_servers.rimz]",
     },
     account_spend: ConcernCoverage::Wired {
         via: "auth.json identity + grok usage --json quota + completed-turn dollars",

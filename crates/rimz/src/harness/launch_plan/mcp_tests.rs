@@ -1,5 +1,6 @@
 //! RimZ's MCP server entry, its grant, and the `mcps` allowlist, through the
-//! launch compiler, on Claude, Codex, Antigravity, Pi, and a kind that takes neither.
+//! launch compiler, on Claude, Codex, Antigravity, OpenCode, Pi, Grok, and a kind that takes
+//! neither.
 
 use super::*;
 

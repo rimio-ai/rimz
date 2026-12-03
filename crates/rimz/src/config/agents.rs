@@ -113,11 +113,11 @@ pub struct AgentsConfig {
     /// where the adapter can carry them, rather than a listing at launch.
     #[serde(rename = "runtime-env")]
     pub runtime_env: bool,
-    /// Allow routine RimZ coordination through Claude and Antigravity launch settings and Codex
-    /// installed rules.
+    /// Allow routine RimZ coordination through Claude, Antigravity, and Grok launch settings and
+    /// Codex installed rules.
     #[serde(rename = "allow-routine-rimz")]
     pub allow_routine_rimz: bool,
-    /// Hand RimZ's own MCP server to Claude, Codex, Antigravity, OpenCode, and Pi launches.
+    /// Hand RimZ's own MCP server to Claude, Codex, Antigravity, OpenCode, Pi, and Grok launches.
     #[serde(rename = "rimz-mcp-server")]
     pub rimz_mcp_server: bool,
     /// The shell every agent launch runs under in place of the user's own;
