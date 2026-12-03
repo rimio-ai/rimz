@@ -856,6 +856,35 @@ fn agent_card_without_process_has_stable_diagnostic_identity() {
 
 #[test]
 fn severity_table_pins_conditional_and_regression_categories() {
+    let strand = [
+        ("held_unread", Some("dead_owner"), DiagSeverity::Warn),
+        ("failed", Some("ghost_ttl"), DiagSeverity::Warn),
+        ("completed", None, DiagSeverity::Info),
+    ]
+    .map(|(outcome, dropped_by, expected)| {
+        let mut wire = serde_json::json!({
+            "kind": "strand_verdict", "run_id": RunId::new(), "agent_kind": "codex",
+            "agent_id": "session", "parked_at": "2026-01-01T00:00:00Z",
+            "outcome": outcome, "card_in_snapshot": dropped_by.is_none()
+        });
+        if let Some(reason) = dropped_by {
+            wire["dropped_by"] = reason.into();
+        }
+        let event: DiagEvent = serde_json::from_value(wire.clone()).unwrap();
+        (
+            outcome,
+            event.severity() == expected,
+            serde_json::to_value(event).unwrap() == wire,
+        )
+    });
+    assert_eq!(
+        strand,
+        [
+            ("held_unread", true, true),
+            ("failed", true, true),
+            ("completed", true, true),
+        ]
+    );
     for (repeated, expected) in [
         (Vec::<String>::new(), DiagSeverity::Info),
         (vec!["history.jsonl".into()], DiagSeverity::Warn),

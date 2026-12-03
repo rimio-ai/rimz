@@ -492,7 +492,9 @@ A condition task (`--when`) needs a timekeeper as a clock task does, since it is
 
 ### A scripted run never finishes
 
-A `rimz agents -p` run or a scheduled agent turn that sits at `running` is usually parked. RimZ holds a run open past a clean turn end while something is still owed to it: a running `rimz shell` or armed `rimz watch`, a harness wake in flight, a child or team result, the continue owed after a compaction it asked for, or a message you or another agent sent it that has not arrived yet. When nothing is owed any more, RimZ ends the run itself: it fails with `parked on a wake that never arrived` and exits `1`, a few seconds after the last thing it was holding for goes away. A run held only for a message that was then canceled completes with the answer it had instead.
+A `rimz agents -p` run or a scheduled agent turn that sits at `running` is usually parked. RimZ holds a run open past a clean turn end while something is still owed to it: a running `rimz shell` or armed `rimz watch`, a harness wake in flight, a child or team result, the continue owed after a compaction it asked for, or a message you or another agent sent it that has not arrived yet. When RimZ confirms nothing is owed any more, it ends the run itself: it fails with `parked on a wake that never arrived` and exits `1`, a few seconds after the last thing it was holding for goes away. A run held only for a message that was then canceled completes with the answer it had instead.
+
+If the session is still open but RimZ cannot tell why its card is missing, it keeps waiting rather than declaring the wake lost. A session that was replaced, superseded by a newer session, or aged out is not held for that reason. A `--timeout` still applies.
 
 Kiro fires no hook for a cancelled or errored turn, so give every `rimz agents kiro -p` a `--timeout`, which turns a wedged turn into exit `124`. While a sidebar runs, cancelled and errored Kiro turns release `agents wait`. Supervised runs wait out their deadline on both cancel and error.
 

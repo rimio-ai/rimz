@@ -6,12 +6,22 @@ use crate::ids::{AgentKind, AgentSessionId};
 use crate::message::turn_wait::TurnWaitView;
 use crate::store::StoreErr;
 use crate::store::run::{ParkCause, RunRecord};
+use crate::store::runtime::RuntimeDropReason;
 use crate::store::snapshot::find_agent;
 
 use super::fleet::FleetRuns;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OwedReading<T> {
+    Owed(OwedWake),
+    None(T),
+    Unread(T),
+}
+
 /// Whether this session is still owed a harness wake, or a prompt a person or
 /// an agent sent it. Each term is read before the writes that would hide it.
+/// An unread session reads as no wake here; only strand settlement needs
+/// to distinguish it from nothing owed.
 ///
 /// The fleet term goes first: the digest reporter stamps `report_message_id`
 /// on the child rows and only then queues the digest, so a reader that finds
@@ -49,8 +59,24 @@ pub fn owed_wake(
     kind: &AgentKind,
     agent_id: &AgentSessionId,
 ) -> Result<Option<OwedWake>, StoreErr> {
+    Ok(match read_owed_wake(store, kind, agent_id, |_, _, _| ())? {
+        OwedReading::Owed(wake) => Some(wake),
+        OwedReading::None(()) | OwedReading::Unread(()) => None,
+    })
+}
+
+/// Read a wake, or capture evidence from the same rows when none was found.
+/// A missing card with an open audit row is unread unless the rows name a
+/// reason for its exclusion from the snapshot.
+pub(super) fn read_owed_wake<T>(
+    store: &Store,
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+    evidence: impl FnOnce(Option<&AgentState>, Option<&AgentState>, Option<RuntimeDropReason>) -> T,
+) -> Result<OwedReading<T>, StoreErr> {
     let rows = store.audit_rows()?;
-    if let Some(launcher) = rows.find(kind, agent_id) {
+    let row = rows.find(kind, agent_id);
+    if let Some(launcher) = row {
         let has_members = super::fleet::has_members(rows.iter(), launcher);
         let launched_team = rows
             .iter()
@@ -58,42 +84,52 @@ pub fn owed_wake(
         if has_members || launched_team {
             let runs = super::run::listing(store.paths())?;
             if has_members && !owing_members(rows.iter(), &runs, launcher).is_empty() {
-                return Ok(Some(OwedWake::Subagents));
+                return Ok(OwedReading::Owed(OwedWake::Subagents));
             }
             if launched_team
                 && super::fleet::owed_team_runs(rows.iter(), &runs, launcher)
                     .into_iter()
                     .any(team_owes)
             {
-                return Ok(Some(OwedWake::Team));
+                return Ok(OwedReading::Owed(OwedWake::Team));
             }
         }
         if crate::store::workflow_run::list(store.paths())?
             .iter()
             .any(|run| owes_report_to(run, launcher))
         {
-            return Ok(Some(OwedWake::Workflow));
+            return Ok(OwedReading::Owed(OwedWake::Workflow));
         }
     }
     let view = TurnWaitView::load(store)?;
     let Some(agent) = find_agent(&view.snapshot.agents, kind, agent_id) else {
-        return Ok(None);
+        let open = row.filter(|row| row.ended_at.is_none());
+        let dropped_by = open.and_then(|row| rows.runtime_drop_reason(row, view.snapshot.now));
+        let evidence = evidence(row, None, dropped_by);
+        return Ok(if open.is_some() && dropped_by.is_none() {
+            OwedReading::Unread(evidence)
+        } else {
+            OwedReading::None(evidence)
+        });
     };
     if view.soft_compact_in_flight(agent) {
-        return Ok(Some(OwedWake::SoftCompact));
+        return Ok(OwedReading::Owed(OwedWake::SoftCompact));
     }
     if !agent.pending_waits.is_empty() {
-        return Ok(Some(OwedWake::Wait));
+        return Ok(OwedReading::Owed(OwedWake::Wait));
     }
     if view.wake_in_flight(agent, true) {
-        return Ok(Some(OwedWake::WakeInFlight));
+        return Ok(OwedReading::Owed(OwedWake::WakeInFlight));
     }
     if let Some(launch_id) = agent.launch_id.as_ref()
         && crate::store::call::owes_answer(store.paths(), launch_id)?
     {
-        return Ok(Some(OwedWake::Answer));
+        return Ok(OwedReading::Owed(OwedWake::Answer));
     }
-    Ok(view.message_in_flight(agent).then_some(OwedWake::Message))
+    if view.message_in_flight(agent) {
+        return Ok(OwedReading::Owed(OwedWake::Message));
+    }
+    Ok(OwedReading::None(evidence(row, Some(agent), None)))
 }
 
 /// Whether `run` is a run `agent` started without `--detach` that has not yet sent it its

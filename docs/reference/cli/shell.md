@@ -247,7 +247,7 @@ Closing the room keeps the file. `rimz gc` removes it once no watcher runs and t
 
 An agent at rest with a running shell shows `running` where it would show `idle` or `success`, as it does for a listed background shell or script of its provider, and its sidebar card draws the shell with the same `shell` tag and heading as those ([the card](../../interface/sidebar.md#the-card)). A pending [watch](./watch.md#while-a-watch-is-pending) shows `sleeping` instead. The [status table](./agents.md#list) gives the precedence.
 
-In a supervised run, starting a shell and ending the turn does not finish the run: it stays `running` and keeps its pane until the work ends, and the wake starts the next turn in that same run. If the wake is lost and nothing else remains to wake the parked run, the run fails with exit `1` and a reason beginning `parked on a wake that never arrived`. The run's timeout still applies ([supervised runs](./agents.md#supervised-runs--p)).
+In a supervised run, starting a shell and ending the turn does not finish the run: it stays `running` and keeps its pane until the work ends, and the wake starts the next turn in that same run. If RimZ confirms nothing remains to wake the parked run, the run fails with exit `1` and a reason beginning `parked on a wake that never arrived`. The run's timeout still applies ([supervised runs](./agents.md#supervised-runs--p)).
 
 An agent with a running shell still takes messages: a normal message starts a turn and leaves the shell running. A team member with a pending shell does not emit `team.idle`. The sidebar card counts pending shells and watches as `⧖ waits (N)`.
 

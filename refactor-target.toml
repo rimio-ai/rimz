@@ -1259,6 +1259,11 @@ reason = "Hook reactions borrow durable rows; role decisions use Audit-marked co
 
 [[verdict]]
 kind = "item"
+key = "store::runtime::RuntimeDropReason"
+reason = "The strand wake read distinguishes deliberate snapshot exclusions from unread sessions."
+
+[[verdict]]
+kind = "item"
 key = "store::runtime::audit_rows"
 reason = "Signal retirement reads shared durable rows through StatePaths without opening a writer-capable Store."
 
@@ -1767,12 +1772,29 @@ path = "crates/rimz/src/diag"
 # SubagentPaneBindCaller keeps the diagnostic's launch/resume vocabulary typed (+1).
 # DiagEvent::scoped_bind_restore shares batch outcome conversion across executors (+1).
 # SidebarKeyAction and its `label` share the failed sidebar key action words across diag records and typed pane notices (+2).
-surface-budget = 112
+# StrandVerdictOutcome and StrandOwnerLiveness carry the strand check's durable evidence (+2).
+# StrandDropReason names the strand verdict's missing-card evidence (+1).
+surface-budget = 115
 
 [[verdict]]
 kind = "item"
 key = "diag::record::SidebarKeyAction"
 reason = "The failed sidebar key diagnostic and typed sidebar pane notices share one action vocabulary."
+
+[[verdict]]
+kind = "item"
+key = "diag::record::StrandVerdictOutcome"
+reason = "The strand verdict record distinguishes a held unread park from a failed or completed settle."
+
+[[verdict]]
+kind = "item"
+key = "diag::record::StrandOwnerLiveness"
+reason = "The strand verdict record carries the observer's owner-liveness classification."
+
+[[verdict]]
+kind = "item"
+key = "diag::record::StrandDropReason"
+reason = "The strand verdict record distinguishes deliberate snapshot exclusions and unexplained misses."
 
 [[verdict]]
 kind = "item"
@@ -5103,7 +5125,8 @@ path = "crates/rimz/src/store"
 # `store::runtime::owner_liveness` exposes tri-state owner liveness to binary, harness, and test callers (+1).
 # `store::runtime::{StragglerLiveness, straggler_liveness, straggler_liveness_with, is_live_straggler, same_owner_process}` share the straggler predicate and same-PID process matching across stop, focus, resume, and hosting callers (+5).
 # `Store::record_room_bin_with_host_ns` separates live-session PID-namespace verification from room-binary recording (+1).
-surface-budget = 695
+# RuntimeDropReason and AuditRows::runtime_drop_reason share snapshot exclusions with the strand wake read (+2).
+surface-budget = 697
 
 [[verdict]]
 kind = "item"
@@ -6336,6 +6359,8 @@ allowed-dependencies = [
     # A settled pinned launch spawns its run's advance pass as a detached, reaped helper.
     "child_process",
     "config",
+    # Strand holds and settles append evidence without affecting the run verdict.
+    "diag",
     # Terminal transitions publish response files through the shared atomic writer.
     "disk::atomic",
     "disk::lock",
@@ -6359,8 +6384,12 @@ allowed-dependencies = [
     # The wake spawns the pass on the argv the run engine owns.
     "harness::workflow_run",
     "ids",
+    # The strand read holds the recorded owner until it emits a verdict.
+    "pane",
     "proc",
     "store",
+    # The strand diagnostic samples the shared millisecond clock at emission.
+    "utils::time",
     # A newly terminal run withdraws its messages in the room the workspace record names.
     "workspace::record",
 ]

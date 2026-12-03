@@ -39,6 +39,21 @@ pub(super) fn session_age_secs(now: Timestamp, agent: &AgentState) -> i64 {
     now.duration_since(agent.last_activity).as_secs()
 }
 
+// Provider-native subagents follow their parent, not these session reaps.
+pub(super) fn runtime_ghost(now: Timestamp, agent: &AgentState) -> bool {
+    !agent.is_provider_subagent()
+        && agent_is_pidless(agent)
+        && session_age_secs(now, agent) > GHOST_SESSION_TTL_SECS
+}
+
+pub(super) fn runtime_superseded<'a>(
+    older: &AgentState,
+    mut peers: impl Iterator<Item = &'a AgentState>,
+) -> bool {
+    !older.is_provider_subagent()
+        && peers.any(|newer| !newer.is_provider_subagent() && supersedes(older, newer))
+}
+
 /// A reaper's end stamp is a liveness guess, not a failed-turn verdict.
 /// Resting at Idle lets later activity recover a session that raced the reap.
 pub(super) fn reaped_end_rests_at_idle(

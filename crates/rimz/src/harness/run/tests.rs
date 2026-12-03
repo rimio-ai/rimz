@@ -6789,6 +6789,329 @@ fn a_limit_park_after_the_reminder_spends_it_and_the_resumed_turn_settles_with_n
     );
 }
 
+fn unread_park_fixture() -> (tempfile::TempDir, Store, RunRecord) {
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+
+    let (dir, paths, mut record) = setup_for("antigravity");
+    let runtime = RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let agent_id = AgentSessionId::from("parked-agent");
+    let launch_id = AgentSessionId::from("parked-launch");
+    record.status = RunStatus::Running;
+    record.agent_id = Some(agent_id.clone());
+    record.launch_id = Some(launch_id.clone());
+    create(store.paths(), &record).unwrap();
+
+    let mut registered =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    registered.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "park-test",
+            agent_kind: record.kind.clone(),
+            event_name: "SessionStart",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let agent = store
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == agent_id)
+        .cloned()
+        .expect("registered root card must be visible before parking");
+
+    for index in 0..3 {
+        let wait = MessageRecord::new(
+            record.workspace_id.clone(),
+            &agent,
+            format!("WAIT notice {index}"),
+            DeliveryGate::Any,
+        )
+        .with_sender(MessageSender::Harness {
+            notice: HarnessNotice::Wait,
+        });
+        store.queue_message(&wait, "park-test").unwrap();
+    }
+
+    let agy = crate::agents::definition_by_kind("antigravity").unwrap();
+    let stop = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    assert!(
+        settle_lifecycle(
+            &store,
+            &record.run_id,
+            agy,
+            &stop,
+            Some("written answer".into()),
+            None,
+        )
+        .unwrap()
+        .is_none(),
+        "clean Stop with queued WAIT notices must park the run"
+    );
+    let parked = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(parked.parked_on, Some(ParkCause::WakeInFlight));
+
+    // Delivery-time auto-compact starts, and the card drops out of the runtime
+    // snapshot (simulated by a runtime owner the liveness probe reads as dead)
+    // while its durable audit row stays open.
+    let mut compacting =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Compacting);
+    compacting.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        agent_id.as_str(),
+        u32::MAX,
+        Some("0".to_owned()),
+    ));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "park-test",
+            agent_kind: record.kind.clone(),
+            event_name: "PreInvocation",
+            observation: &compacting,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    assert!(
+        store
+            .audit_rows()
+            .unwrap()
+            .find(&record.kind, &agent_id)
+            .is_some_and(|row| row.ended_at.is_none() && row.compacting_since.is_some()),
+        "fixture must keep an open compacting audit row"
+    );
+    assert!(
+        find_agent(
+            &store.snapshot_cached().unwrap().agents,
+            &record.kind,
+            &agent_id
+        )
+        .is_none(),
+        "fixture must drop the card from the runtime snapshot"
+    );
+
+    (dir, store, parked)
+}
+
+#[test]
+fn unread_open_row_holds_park_through_compaction_until_turn_resumes() {
+    let (_dir, store, parked) = unread_park_fixture();
+    let at = parked.parked_at.unwrap();
+    let first = settle_stranded_park(&store, &parked, None).unwrap();
+    let second = settle_stranded_park(&store, &parked, Some(at)).unwrap();
+    let after = load(store.paths(), &parked.run_id).unwrap();
+    assert_eq!(
+        (first, second, after.status, after.failure_tail.as_deref()),
+        (ParkCheck::Live, ParkCheck::Live, RunStatus::Running, None)
+    );
+    assert_eq!(
+        after, parked,
+        "unread checks must not change the run record"
+    );
+
+    let resumed = AgentLifecycleObservation::new(
+        parked.agent_id.clone(),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    let agy = crate::agents::definition_by_kind("antigravity").unwrap();
+    settle_lifecycle(&store, &parked.run_id, agy, &resumed, None, None).unwrap();
+    let unparked = load(store.paths(), &parked.run_id).unwrap();
+    assert_eq!(
+        (unparked.status, unparked.parked_at, unparked.parked_on),
+        (RunStatus::Running, None, None)
+    );
+}
+
+#[test]
+fn superseded_session_park_strands_and_fails() {
+    let (dir, paths, mut record) = setup();
+    let runtime = RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let id = AgentSessionId::from("cleared");
+    let at = Timestamp::now();
+    append_strand_session(&store, &record.kind, &id, at - Duration::from_secs(1));
+    append_strand_session(&store, &record.kind, &"successor".into(), at);
+    assert!(
+        store
+            .audit_rows()
+            .unwrap()
+            .find(&record.kind, &id)
+            .is_some_and(|row| row.ended_at.is_none())
+    );
+    let snapshot = store.snapshot_cached().unwrap();
+    assert!(find_agent(&snapshot.agents, &record.kind, &id).is_none());
+    assert!(find_agent(&snapshot.agents, &record.kind, &"successor".into()).is_some());
+
+    record.status = RunStatus::Running;
+    record.agent_id = Some(id);
+    record.parked_at = Some(at);
+    record.parked_on = Some(ParkCause::Wait);
+    create(store.paths(), &record).unwrap();
+    let first = settle_stranded_park(&store, &record, None).unwrap();
+    let second = settle_stranded_park(&store, &record, Some(at)).unwrap();
+    let settled = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(
+        (
+            first,
+            second,
+            settled.status,
+            settled.failure_tail.as_deref()
+        ),
+        (
+            ParkCheck::Stranded(at),
+            ParkCheck::Settled,
+            RunStatus::Failed,
+            Some(STRANDED_PARK_REASON)
+        )
+    );
+}
+
+fn append_strand_session(store: &Store, kind: &AgentKind, id: &AgentSessionId, at: Timestamp) {
+    let mut observation =
+        AgentLifecycleObservation::new(Some(id.clone()), LifecycleSignal::Registered);
+    observation.origin = Some(crate::agents::SessionOrigin::Fresh);
+    observation.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    let mut event = crate::store::event::EventEnvelope::agent_lifecycle(
+        store.paths().workspace_id.clone(),
+        "park-test",
+        kind.as_str(),
+        "SessionStart",
+        &observation,
+    );
+    event.timestamp = at;
+    store.append_event(&event).unwrap();
+}
+
+#[test]
+fn strand_verdict_diagnostic_records_unread_holds_and_terminal_settles() {
+    const AT_MS: u64 = 12_000;
+    fn records(store: &Store) -> Vec<serde_json::Value> {
+        let path = crate::diag::DiagSink::under(
+            store.paths().root.clone(),
+            store.paths().workspace_id.clone(),
+            "",
+            None,
+        )
+        .log_path()
+        .unwrap();
+        let log = match std::fs::read_to_string(path) {
+            Ok(log) => log,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("read strand diagnostic log: {error}"),
+        };
+        log.lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect()
+    }
+    let envelope = |store: &Store, severity: &str, event: serde_json::Value| {
+        let mut wire = serde_json::json!({
+            "v": "rimz.diag.v1",
+            "workspace_id": store.paths().workspace_id,
+            "session_name": "",
+            "at_ms": AT_MS,
+            "severity": severity,
+            "event": event
+        });
+        if let Some(build) = crate::build_id::current() {
+            wire["build"] = build.into();
+        }
+        wire
+    };
+
+    let (_dir, store, parked) = unread_park_fixture();
+    settle_stranded_park_with_clock(&store, &parked, None, || AT_MS).unwrap();
+    let mut actual = records(&store);
+    let mut expected = vec![envelope(
+        &store,
+        "warn",
+        serde_json::json!({
+            "kind": "strand_verdict",
+            "run_id": parked.run_id,
+            "agent_kind": parked.kind,
+            "agent_id": parked.agent_id,
+            "launch_id": parked.launch_id,
+            "parked_at": parked.parked_at,
+            "parked_on": "wake_in_flight",
+            "outcome": "held_unread",
+            "card_in_snapshot": false,
+            "owner_pid": u32::MAX,
+            "owner_process_start": "0",
+            "owner_liveness": "dead",
+            "dropped_by": "dead_owner",
+        }),
+    )];
+    for (cause, outcome, card) in [
+        (ParkCause::Wait, "failed", "missing"),
+        (ParkCause::Wait, "failed", "superseded"),
+        (ParkCause::Message, "completed", "missing"),
+        (ParkCause::Message, "completed", "visible"),
+    ] {
+        let (dir, paths, mut record) = setup();
+        let runtime =
+            RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        let at = Timestamp::now();
+        record.status = RunStatus::Running;
+        let id = AgentSessionId::from("parked-session");
+        record.agent_id = Some(id.clone());
+        record.parked_at = Some(at);
+        record.parked_on = Some(cause);
+        if card != "missing" {
+            append_strand_session(&store, &record.kind, &id, at - Duration::from_secs(1));
+        }
+        if card == "superseded" {
+            append_strand_session(&store, &record.kind, &"successor".into(), at);
+        }
+        create(store.paths(), &record).unwrap();
+        let ParkCheck::Stranded(first) =
+            settle_stranded_park_with_clock(&store, &record, None, || AT_MS).unwrap()
+        else {
+            panic!("{card} session must strand");
+        };
+        assert!(
+            records(&store).is_empty(),
+            "a tentative check is not a verdict"
+        );
+        assert_eq!(
+            settle_stranded_park_with_clock(&store, &record, Some(first), || AT_MS).unwrap(),
+            ParkCheck::Settled
+        );
+        actual.extend(records(&store));
+        let mut event = serde_json::json!({
+            "kind": "strand_verdict",
+            "run_id": record.run_id,
+            "agent_kind": record.kind,
+            "agent_id": record.agent_id,
+            "parked_at": at,
+            "parked_on": cause,
+            "outcome": outcome,
+            "card_in_snapshot": card == "visible",
+        });
+        match card {
+            "visible" => event["pending_waits"] = 0.into(),
+            "superseded" => event["dropped_by"] = "superseded".into(),
+            _ => {}
+        }
+        expected.push(envelope(
+            &store,
+            if outcome == "failed" { "warn" } else { "info" },
+            event,
+        ));
+    }
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn a_reminder_park_is_not_stranded_while_its_notice_is_live() {
     use crate::store::message::DeliveryGate;

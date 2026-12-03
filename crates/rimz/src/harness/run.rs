@@ -15,8 +15,8 @@ pub use team::{
 };
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -27,16 +27,21 @@ use crate::agents::{
     AgentDefinition, AgentLifecycleObservation, LifecycleSignal, PermissionMode, TurnPhase,
 };
 use crate::agents::{AgentState, AgentStatus};
+use crate::diag::DiagSink;
+use crate::diag::record::{DiagEvent, StrandDropReason, StrandOwnerLiveness, StrandVerdictOutcome};
 use crate::disk::lock::WorkspaceLock;
 use crate::disk::paths::{RuntimePaths, StatePaths};
-use crate::harness::owed::OwedWake;
+use crate::harness::owed::{OwedReading, OwedWake, read_owed_wake};
 use crate::ids::{AgentSessionId, PaneId, RunId};
+use crate::pane::RuntimeOwner;
+use crate::proc::ProcessLiveness;
 use crate::store::run::{
     CancelReason, EarlierAnswer, FollowUpTurn, ParkCause, ReportTo, RunLifecycle, RunRecord,
     RunSession, RunStatus, RunStoreErr, RunVerify,
 };
 use crate::store::{
     Store,
+    runtime::{RuntimeDropReason, owner_liveness},
     snapshot::{SidebarSnapshot, find_agent},
 };
 
@@ -463,7 +468,7 @@ enum RecordMutation<T> {
 /// One strand check of a parked run, as the in-pane wrapper sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParkCheck {
-    /// Not parked, still owed a wake, or waiting on unapplied hook frames.
+    /// No verdict: not parked, still owed a wake, unread, or waiting on ingress.
     Live,
     /// Nothing owed and no pending hook frame of the run's kind under this
     /// `parked_at`; an identical second check settles.
@@ -479,6 +484,11 @@ pub enum ParkCheck {
 /// turn's answer, since the prompt it waited for was withdrawn before opening a
 /// turn; any other park, or one an older binary took with no cause, fails as a
 /// lost wake.
+///
+/// An open audit row without a runtime card or a known reason for its exclusion
+/// is unread, not nothing owed. This check leaves the run unchanged and records
+/// a diagnostic. A successful terminal settle records the verdict and its
+/// evidence too.
 ///
 /// The CAS protects work resuming between the read and lock: the first
 /// in-turn signal (`TurnStarted`, `ToolUsed`, or `AwaitingInput`) clears
@@ -497,20 +507,40 @@ pub fn settle_stranded_park(
     record: &RunRecord,
     previous: Option<Timestamp>,
 ) -> Result<ParkCheck> {
+    settle_stranded_park_with_clock(store, record, previous, crate::utils::time::unix_now_ms)
+}
+
+fn settle_stranded_park_with_clock(
+    store: &Store,
+    record: &RunRecord,
+    previous: Option<Timestamp>,
+    diagnostic_clock: impl FnOnce() -> u64,
+) -> Result<ParkCheck> {
     let Some(parked_at) = record.parked_at.filter(|_| !record.status.is_terminal()) else {
         return Ok(ParkCheck::Live);
     };
     let Some(agent_id) = record.agent_id.as_ref() else {
         return Ok(ParkCheck::Live);
     };
-    match crate::harness::owed::owed_wake(store, &record.kind, agent_id) {
-        Ok(Some(_)) => return Ok(ParkCheck::Live),
+    let read = match read_owed_wake(store, &record.kind, agent_id, StrandRead::capture) {
+        Ok(OwedReading::Owed(_)) => return Ok(ParkCheck::Live),
+        Ok(OwedReading::Unread(read)) => {
+            read.emit(
+                store.paths(),
+                record,
+                agent_id,
+                (parked_at, record.parked_on),
+                StrandVerdictOutcome::HeldUnread,
+                diagnostic_clock(),
+            );
+            return Ok(ParkCheck::Live);
+        }
         Err(error) => {
             tracing::debug!(run_id = %record.run_id, %error, "could not check parked run wake");
             return Ok(ParkCheck::Live);
         }
-        Ok(None) => {}
-    }
+        Ok(OwedReading::None(read)) => read,
+    };
     match crate::store::ingress::peek_pending(store.paths()) {
         Ok(frames) if frames.iter().any(|frame| frame.source == record.kind) => {
             return Ok(ParkCheck::Live);
@@ -540,6 +570,7 @@ pub fn settle_stranded_park(
     if previous != Some(parked_at) {
         return Ok(ParkCheck::Stranded(parked_at));
     }
+    let mut parked_on = record.parked_on;
     let (record, settled) = settle_terminal(
         store.paths(),
         store.runtime_paths(),
@@ -548,6 +579,7 @@ pub fn settle_stranded_park(
             if record.parked_at != Some(parked_at) {
                 return false;
             }
+            parked_on = record.parked_on;
             // A withdrawn message or continue leaves the parked turn's answer as the finish.
             if matches!(
                 record.parked_on,
@@ -568,7 +600,130 @@ pub fn settle_stranded_park(
         return Ok(ParkCheck::Live);
     }
     crate::store::run::wake_run(store.runtime_paths(), &record);
+    let outcome = if record.status == RunStatus::Completed {
+        StrandVerdictOutcome::Completed
+    } else {
+        StrandVerdictOutcome::Failed
+    };
+    read.emit(
+        store.paths(),
+        &record,
+        agent_id,
+        (parked_at, parked_on),
+        outcome,
+        diagnostic_clock(),
+    );
     Ok(ParkCheck::Settled)
+}
+
+/// Evidence from the wake read, with owner liveness sampled only at emission.
+struct StrandRead {
+    launch_id: Option<AgentSessionId>,
+    pending_waits: Option<usize>,
+    owner: Option<RuntimeOwner>,
+    dropped_by: Option<StrandDropReason>,
+}
+
+impl StrandRead {
+    fn capture(
+        row: Option<&AgentState>,
+        card: Option<&AgentState>,
+        dropped_by: Option<RuntimeDropReason>,
+    ) -> Self {
+        let open = row.filter(|row| row.ended_at.is_none());
+        Self {
+            launch_id: card.or(row).and_then(|row| row.launch_id.clone()),
+            pending_waits: card.map(|card| card.pending_waits.len()),
+            owner: open.and_then(|row| row.runtime_owner.clone()),
+            dropped_by: open.filter(|_| card.is_none()).map(|_| match dropped_by {
+                Some(RuntimeDropReason::Replaced) => StrandDropReason::Replaced,
+                Some(RuntimeDropReason::Superseded) => StrandDropReason::Superseded,
+                Some(RuntimeDropReason::GhostTtl) => StrandDropReason::GhostTtl,
+                None => StrandDropReason::Unknown,
+            }),
+        }
+    }
+
+    fn emit(
+        self,
+        paths: &StatePaths,
+        record: &RunRecord,
+        agent_id: &AgentSessionId,
+        (parked_at, parked_on): (Timestamp, Option<ParkCause>),
+        outcome: StrandVerdictOutcome,
+        at_ms: u64,
+    ) {
+        let (owner_pid, owner_process_start, owner_liveness) =
+            self.owner.map_or((None, None, None), |owner| {
+                let liveness = match owner_liveness(&owner) {
+                    ProcessLiveness::Live => StrandOwnerLiveness::Live,
+                    ProcessLiveness::Dead => StrandOwnerLiveness::Dead,
+                    ProcessLiveness::ForeignNamespace => StrandOwnerLiveness::ForeignNamespace,
+                };
+                (Some(owner.pid), owner.process_start, Some(liveness))
+            });
+        let dropped_by = match (self.dropped_by, owner_liveness) {
+            (Some(StrandDropReason::Unknown), Some(StrandOwnerLiveness::Dead)) => {
+                Some(StrandDropReason::DeadOwner)
+            }
+            (reason, _) => reason,
+        };
+        let parked_on = parked_on.map(|cause| {
+            match cause {
+                ParkCause::Wait => "wait",
+                ParkCause::WakeInFlight => "wake_in_flight",
+                ParkCause::Subagents => "subagents",
+                ParkCause::Team => "team",
+                ParkCause::SoftCompact => "soft_compact",
+                ParkCause::Message => "message",
+            }
+            .to_owned()
+        });
+        strand_diag_sink(paths).emit_at_ms(
+            DiagEvent::StrandVerdict {
+                run_id: record.run_id.clone(),
+                agent_kind: record.kind.clone(),
+                agent_id: agent_id.clone(),
+                launch_id: record.agent_launch_id().cloned().or(self.launch_id),
+                parked_at,
+                parked_on,
+                outcome,
+                card_in_snapshot: self.pending_waits.is_some(),
+                owner_pid,
+                owner_process_start,
+                owner_liveness,
+                dropped_by,
+                pending_waits: self.pending_waits,
+            },
+            at_ms,
+        );
+    }
+}
+
+fn strand_diag_sink(paths: &StatePaths) -> DiagSink {
+    // The resident duty polls the same room; keep its rate limiter across checks.
+    static SINK: Mutex<Option<(PathBuf, DiagSink)>> = Mutex::new(None);
+    let mut slot = SINK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((root, sink)) = slot.as_ref()
+        && root == &paths.root
+    {
+        return sink.clone();
+    }
+    let session = crate::workspace::record::read_optional(&paths.workspace_record)
+        .ok()
+        .flatten()
+        .map(|record| record.session_name)
+        .unwrap_or_default();
+    let sink = DiagSink::under(
+        paths.root.clone(),
+        paths.workspace_id.clone(),
+        session,
+        None,
+    );
+    *slot = Some((paths.root.clone(), sink.clone()));
+    sink
 }
 
 fn update_record<T>(

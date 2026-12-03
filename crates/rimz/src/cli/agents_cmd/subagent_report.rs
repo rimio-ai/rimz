@@ -300,40 +300,47 @@ pub(super) fn backstop_digest(request: super::SubagentDigestRequest) -> anyhow::
 }
 
 fn settle_peer_turns(store: &Store, parent_id: &AgentSessionId) -> Result<(), ReportErr> {
-    let projection = store.runtime_projection(RuntimeScope::Audit)?;
-    let Some(parent) = report_parent(&projection.agents, parent_id, None) else {
-        return Ok(());
-    };
-    let mut stranded = Vec::new();
-    let agents = &projection.agents;
-    for peer in rimz::harness::fleet::reporting_fleet(agents, parent)
-        .into_iter()
-        .filter(|peer| rimz::address::is_launch_row(agents, peer))
-    {
-        let Some(record) = run::open_peer_run(store.paths(), peer)? else {
-            continue;
+    let mut previous = None::<HashMap<RunId, jiff::Timestamp>>;
+    loop {
+        let projection = store.runtime_projection(RuntimeScope::Audit)?;
+        let Some(parent) = report_parent(&projection.agents, parent_id, None) else {
+            return Ok(());
         };
-        if peer.ended_at.is_some()
-            || rimz::store::runtime::agent_liveness(peer)
-                == rimz::store::runtime::AgentLiveness::Dead
+        let mut stranded = HashMap::new();
+        let agents = &projection.agents;
+        for peer in rimz::harness::fleet::reporting_fleet(agents, parent)
+            .into_iter()
+            .filter(|peer| rimz::address::is_launch_row(agents, peer))
         {
-            run::fail_peer_run(store, peer, "peer session ended")?;
-            continue;
+            let Some(record) = run::open_peer_run(store.paths(), peer)? else {
+                continue;
+            };
+            let at = if let Some(previous) = &previous {
+                let Some(at) = previous.get(&record.run_id) else {
+                    continue;
+                };
+                Some(*at)
+            } else {
+                None
+            };
+            if peer.ended_at.is_some()
+                || rimz::store::runtime::agent_liveness(peer)
+                    == rimz::store::runtime::AgentLiveness::Dead
+            {
+                run::fail_peer_run(store, peer, "peer session ended")?;
+                continue;
+            }
+            if let run::ParkCheck::Stranded(at) = run::settle_stranded_park(store, &record, at)? {
+                stranded.insert(record.run_id, at);
+            }
         }
-        if let run::ParkCheck::Stranded(at) = run::settle_stranded_park(store, &record, None)? {
-            stranded.push((record.run_id, at));
+        if previous.is_some() || stranded.is_empty() {
+            return Ok(());
         }
+        previous = Some(stranded);
+        // Match the wrapper's cadence, allowing stamp-before-queue producers to finish.
+        std::thread::sleep(std::time::Duration::from_secs(5));
     }
-    if stranded.is_empty() {
-        return Ok(());
-    }
-    // Match the wrapper's strand cadence, allowing stamp-before-queue producers to finish.
-    std::thread::sleep(std::time::Duration::from_secs(5));
-    for (id, at) in stranded {
-        let record = run::load(store.paths(), &id)?;
-        run::settle_stranded_park(store, &record, Some(at))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
