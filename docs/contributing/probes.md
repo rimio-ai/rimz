@@ -154,6 +154,7 @@ kill "$(cat "$TMPDIR/sshd-probe/sshd.pid")"
 - A hand-built Claude transcript for a spend probe is written as compact JSON (no space after `:` or `,`) at a new path: an existing path is a rewrite merge that keeps no rows older than eight days, and spaced JSON fails the parser's byte pre-filter.
 - A provider started by a wrapper script in a mux pane is the script's child, not the pane's: have the script write the provider's pid to a file before it waits, and signal that pid.
 - Before tearing down a probe's sandbox or scratch home, copy every provider transcript, raw hook payload, store event log, and the prompt of each case into the shared task directory, beside the log that cites them.
+- A live hook probe registers every event that `rimz hooks install <provider> --dry-run` lists before it reads how a turn ends. A probe that registers a subset reads a cancelled or errored turn as missing its end event (Grok ends those through `StopCancelled` and `StopFailure`, not `Stop`).
 
 ## Isolated homes
 
