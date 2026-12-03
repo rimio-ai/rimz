@@ -4,7 +4,10 @@
 //! envelope. Keep `rename_all = "camelCase"` with no serde aliases so serde
 //! ignores the snake_case duplicates instead of rejecting duplicate fields.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+
+use crate::agents::hook_types::BackgroundTask;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -35,6 +38,62 @@ pub(super) struct HookPayload {
     pub subagent_id: Option<String>,
     pub subagent_type: Option<String>,
     pub description: Option<String>,
+    /// In-flight background tasks on a `Stop` payload (`None` when absent,
+    /// distinct from `Some([])` when Grok reports an empty list).
+    #[serde(deserialize_with = "deserialize_background_tasks")]
+    pub background_tasks: Option<Vec<BackgroundTask>>,
+    /// Scheduled session crons on a `Stop` payload (doc-derived shape).
+    #[serde(deserialize_with = "deserialize_session_crons")]
+    pub session_crons: Option<Vec<Value>>,
+}
+
+impl HookPayload {
+    pub(super) fn has_pending_background_work(&self) -> bool {
+        self.background_tasks
+            .as_deref()
+            .is_some_and(|tasks| tasks.iter().any(BackgroundTask::is_pending))
+            || self
+                .session_crons
+                .as_deref()
+                .is_some_and(|crons| !crons.is_empty())
+    }
+}
+
+fn str_field(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+}
+
+fn deserialize_background_tasks<'de, D>(
+    deserializer: D,
+) -> Result<Option<Vec<BackgroundTask>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_array().map(|tasks| {
+        tasks
+            .iter()
+            .filter(|task| task.is_object())
+            .map(|task| BackgroundTask {
+                id: str_field(task, "id"),
+                kind: str_field(task, "type"),
+                status: str_field(task, "status"),
+                description: str_field(task, "description"),
+                command: str_field(task, "command"),
+            })
+            .collect()
+    }))
+}
+
+fn deserialize_session_crons<'de, D>(deserializer: D) -> Result<Option<Vec<Value>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_array().cloned())
 }
 
 pub(super) fn notification_label(payload: &HookPayload) -> Option<&str> {

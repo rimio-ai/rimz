@@ -351,6 +351,43 @@ pub(super) fn classification_corpus() -> Vec<ClassificationSample> {
             None,
             "SessionStart",
         ),
+        sample(
+            "Stop",
+            json!({
+                "sessionId": "s1",
+                "reason": "end_turn",
+                "backgroundTasks": [
+                    {"id": "850345", "type": "shell", "status": "running", "description": "probe sleep"}
+                ],
+                "sessionCrons": []
+            }),
+            AgentHookClass::Lifecycle,
+            None,
+            "Stop",
+        ),
+        sample(
+            "Notification",
+            json!({
+                "sessionId": "s1",
+                "notificationType": "task_complete",
+                "message": "Background task completed: 850345"
+            }),
+            AgentHookClass::Lifecycle,
+            None,
+            "Notification",
+        ),
+        sample(
+            "Stop",
+            json!({
+                "sessionId": "s1",
+                "reason": "end_turn",
+                "backgroundTasks": [],
+                "sessionCrons": []
+            }),
+            AgentHookClass::Lifecycle,
+            None,
+            "Stop",
+        ),
     ]);
     samples
 }
@@ -2038,4 +2075,449 @@ fn statusline_push_model_and_effort_survive_changed_stat_local_refresh() {
     no_push_record.apply_local_refresh(&GROK_DESCRIPTOR, no_push_refresh, Timestamp::now());
     assert_eq!(no_push_record.context.model_id.as_deref(), Some("grok-4.7"));
     assert_eq!(no_push_record.context.effort.as_deref(), Some("low"));
+}
+
+#[test]
+fn stop_background_tasks_and_session_crons_park_and_report_shell_snapshots() {
+    use crate::agents::BackgroundShellReport;
+
+    let adapter = GrokAdapter;
+
+    // Absent backgroundTasks: not parked, no shell snapshot (distinct from empty array).
+    let absent = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({"sessionId": "s1", "promptId": "p1", "reason": "end_turn"}),
+    );
+    assert_eq!(
+        absent.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("p1".to_owned()),
+        }
+    );
+    assert_eq!(absent.background_shells, None);
+
+    // Empty backgroundTasks: not parked, emits an explicit empty snapshot.
+    let empty = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "promptId": "p1",
+            "reason": "end_turn",
+            "backgroundTasks": [],
+            "sessionCrons": []
+        }),
+    );
+    assert_eq!(
+        empty.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("p1".to_owned()),
+        }
+    );
+    assert_eq!(
+        empty.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    // 2.0.7 shape: pending shell with `description` and NO `command`, alongside dual-key
+    // snake_case duplicates that must not trigger a duplicate-field serde failure.
+    let running_shell = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "hookEventName": "stop",
+            "hook_event_name": "Stop",
+            "sessionId": "s1",
+            "session_id": "s1",
+            "promptId": "p2",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "850345", "type": "shell", "status": "running", "description": "probe sleep"}
+            ],
+            "background_tasks": [
+                {"id": "850345", "type": "shell", "status": "running", "description": "probe sleep"}
+            ],
+            "sessionCrons": [],
+            "session_crons": []
+        }),
+    );
+    assert_eq!(
+        running_shell.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: true,
+            turn_id: Some("p2".to_owned()),
+        }
+    );
+    let Some(BackgroundShellReport::Snapshot { shells }) = &running_shell.background_shells else {
+        panic!("expected background shell snapshot");
+    };
+    assert_eq!(shells.len(), 1);
+    assert_eq!(shells[0].id, "850345");
+    assert_eq!(shells[0].command, None);
+    assert_eq!(shells[0].description.as_deref(), Some("probe sleep"));
+
+    // Pending shell with explicit command, pending monitor/subagent, and terminal tasks.
+    let mixed = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "sh-1", "type": "shell", "status": "running", "command": "cargo test", "description": "tests"},
+                {"id": "sh-done", "type": "shell", "status": "completed", "description": "finished"},
+                {"id": "sh-fail", "type": "shell", "status": "failed", "description": "crashed"},
+                {"id": "mon-1", "type": "monitor", "status": "running", "description": "watch logs"},
+                {"id": "sub-1", "type": "subagent", "status": "running", "agentType": "explore"}
+            ]
+        }),
+    );
+    assert!(matches!(
+        mixed.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: true,
+            ..
+        }
+    ));
+    let Some(BackgroundShellReport::Snapshot { shells }) = &mixed.background_shells else {
+        panic!("expected shell snapshot");
+    };
+    assert_eq!(shells.len(), 1);
+    assert_eq!(shells[0].id, "sh-1");
+    assert_eq!(shells[0].command.as_deref(), Some("cargo test"));
+    assert_eq!(shells[0].description.as_deref(), Some("tests"));
+
+    // Non-shell pending task parks with an empty shell snapshot.
+    let non_shell = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "mon-1", "type": "monitor", "status": "running", "description": "watch"}
+            ]
+        }),
+    );
+    assert!(matches!(
+        non_shell.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: true,
+            ..
+        }
+    ));
+    assert_eq!(
+        non_shell.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    // Completed/failed tasks alone neither park nor list shells.
+    let finished = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "sh-1", "type": "shell", "status": "completed", "description": "done"},
+                {"id": "sh-2", "type": "shell", "status": "failed", "description": "err"}
+            ]
+        }),
+    );
+    assert!(matches!(
+        finished.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            ..
+        }
+    ));
+    assert_eq!(
+        finished.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    // Non-empty sessionCrons parks even when backgroundTasks is absent or empty.
+    let cron_only = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "reason": "end_turn",
+            "sessionCrons": [
+                {"id": "cron-1", "schedule": "0 9 * * 1-5", "recurring": true, "prompt": "check build"}
+            ]
+        }),
+    );
+    assert!(matches!(
+        cron_only.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: true,
+            ..
+        }
+    ));
+    assert_eq!(cron_only.background_shells, None);
+
+    // Wrong-shaped fields inside list entries drop individually without dropping sibling fields
+    // or the enclosing HookPayload.
+    let drift = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "promptId": "p-drift",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "t1", "type": "shell", "status": "running", "description": 42},
+                "not-an-object",
+                {"id": "t2", "type": "shell", "status": 99, "command": true}
+            ],
+            "sessionCrons": [123]
+        }),
+    );
+    assert_eq!(
+        drift.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: true,
+            turn_id: Some("p-drift".to_owned()),
+        }
+    );
+    let Some(BackgroundShellReport::Snapshot { shells }) = &drift.background_shells else {
+        panic!("expected shell snapshot despite entry field drift");
+    };
+    assert_eq!(
+        shells.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["t1", "t2"]
+    );
+    assert_eq!(shells[0].description, None);
+
+    // Wrong-typed top-level arrays degrade cleanly without dropping HookPayload.
+    let bad_arrays = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "promptId": "p-bad",
+            "reason": "end_turn",
+            "backgroundTasks": "unexpected",
+            "sessionCrons": 42
+        }),
+    );
+    assert_eq!(
+        bad_arrays.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("p-bad".to_owned()),
+        }
+    );
+    assert_eq!(bad_arrays.background_shells, None);
+
+    // Child Stop never parks and never emits background shells.
+    let child_stop = hook_lifecycle(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "child-1",
+            "subagentType": "explore",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "850345", "type": "shell", "status": "running", "description": "probe sleep"}
+            ],
+            "sessionCrons": [{"id": "c1"}]
+        }),
+    );
+    assert_eq!(
+        child_stop.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        }
+    );
+    assert_eq!(child_stop.background_shells, None);
+
+    // Non-end_turn Stop (such as session shutdown) is ignored even when backgroundTasks is present.
+    let shutdown_stop = hook_output(
+        &adapter,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "reason": "shutdown",
+            "backgroundTasks": [
+                {"id": "850345", "type": "shell", "status": "running", "description": "probe sleep"}
+            ]
+        }),
+    );
+    assert!(shutdown_stop.lifecycle().is_none());
+}
+
+#[test]
+fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask() {
+    use crate::agents::lifecycle::{LifecycleState, PriorTurnIds, TurnPhase, step, turn_ids_after};
+    use crate::agents::{AgentStatus, BackgroundShellReport, ParkDemotion};
+
+    let adapter = GrokAdapter;
+    let t0 = Timestamp::from_second(1_000).unwrap();
+    let t1 = Timestamp::from_second(1_010).unwrap();
+    let t2 = Timestamp::from_second(1_020).unwrap();
+    let t3 = Timestamp::from_second(1_080).unwrap();
+    let t4 = Timestamp::from_second(1_110).unwrap();
+    let t5 = Timestamp::from_second(1_115).unwrap();
+
+    let mut state = crate::testkit::agent_state("grok", "s1", t0);
+    let mut started_turn: Option<String> = None;
+    let mut superseded_turn: Option<String> = None;
+    let mut closed_turn: Option<String> = None;
+
+    let apply_lifecycle = |state: &mut crate::agents::AgentState,
+                           started_turn: &mut Option<String>,
+                           superseded_turn: &mut Option<String>,
+                           closed_turn: &mut Option<String>,
+                           at: Timestamp,
+                           event: &str,
+                           payload: &Value| {
+        let obs = hook_lifecycle(&adapter, event, payload);
+        let prev = LifecycleState {
+            status: state.status,
+            phase: state.phase,
+            compacting: state.compacting_since.is_some(),
+        };
+        let ids = PriorTurnIds {
+            started: started_turn.as_deref(),
+            superseded: superseded_turn.as_deref(),
+            closed: closed_turn.as_deref(),
+        };
+        let transition = step(Some(&prev), None, ids, &obs.signal);
+        let (next_started, next_superseded, next_closed) =
+            turn_ids_after(ids, &obs.signal, transition.opened_turn);
+        *started_turn = next_started;
+        *superseded_turn = next_superseded;
+        *closed_turn = next_closed;
+        state.status = transition.next.status;
+        state.phase = transition.next.phase;
+        state.last_activity = at;
+        if let Some(report) = &obs.background_shells {
+            report.apply(&mut state.background_shells);
+        }
+        obs
+    };
+
+    // 1. UserPromptSubmit opens turn p1.
+    apply_lifecycle(
+        &mut state,
+        &mut started_turn,
+        &mut superseded_turn,
+        &mut closed_turn,
+        t1,
+        "UserPromptSubmit",
+        &json!({"sessionId": "s1", "promptId": "p1", "prompt": "run probe sleep in bg"}),
+    );
+    assert_eq!(state.status, AgentStatus::Running);
+    assert_eq!(state.phase, TurnPhase::Reasoning);
+
+    // 2. Stop with one running shell 850345 (description only, no command) parks the turn.
+    apply_lifecycle(
+        &mut state,
+        &mut started_turn,
+        &mut superseded_turn,
+        &mut closed_turn,
+        t2,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "promptId": "p1",
+            "reason": "end_turn",
+            "backgroundTasks": [
+                {"id": "850345", "type": "shell", "status": "running", "description": "probe sleep"}
+            ],
+            "sessionCrons": []
+        }),
+    );
+    assert_eq!(state.status, AgentStatus::Running);
+    assert_eq!(state.phase, TurnPhase::Parked);
+    assert_eq!(state.background_shells.len(), 1);
+    assert_eq!(state.background_shells[0].id, "850345");
+    assert_eq!(
+        state.background_shells[0].description.as_deref(),
+        Some("probe sleep")
+    );
+    assert_eq!(state.background_shells[0].command, None);
+
+    // 3. Notification idle_prompt fires while the shell runs; card stays Running + Parked.
+    let mut idle_out = hook_output(
+        &adapter,
+        "Notification",
+        &json!({
+            "sessionId": "s1",
+            "notificationType": "idle_prompt",
+            "timestamp": t3.to_string()
+        }),
+    );
+    assert_eq!(idle_out.class(), AgentHookClass::Lifecycle);
+    assert_eq!(idle_out.ask_kind(), None);
+    assert!(idle_out.lifecycle().is_none());
+    state.context = Some(
+        idle_out
+            .take_observed_context()
+            .expect("idle settle")
+            .context,
+    );
+    let (card_status, card_phase, _) = state.rowless_card(&ParkDemotion::default(), t3);
+    assert_eq!(card_status, AgentStatus::Running);
+    assert_eq!(card_phase, TurnPhase::Parked);
+
+    // 4. Notification task_complete fires when 850345 finishes: no ask, no lifecycle signal.
+    let mut complete_out = hook_output(
+        &adapter,
+        "Notification",
+        &json!({
+            "sessionId": "s1",
+            "notificationType": "task_complete",
+            "message": "Background task completed: 850345",
+            "timestamp": t4.to_string()
+        }),
+    );
+    assert_eq!(complete_out.class(), AgentHookClass::Lifecycle);
+    assert_eq!(complete_out.ask_kind(), None);
+    assert!(complete_out.lifecycle().is_none());
+    assert!(complete_out.take_observed_context().is_none());
+
+    // 5. Wake turn runs with no UserPromptSubmit, then Stop arrives with empty backgroundTasks.
+    let final_stop = apply_lifecycle(
+        &mut state,
+        &mut started_turn,
+        &mut superseded_turn,
+        &mut closed_turn,
+        t5,
+        "Stop",
+        &json!({
+            "sessionId": "s1",
+            "promptId": "p-wake",
+            "reason": "end_turn",
+            "backgroundTasks": [],
+            "sessionCrons": []
+        }),
+    );
+    assert_eq!(
+        final_stop.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+    assert_eq!(state.status, AgentStatus::Success);
+    assert_eq!(state.phase, TurnPhase::Idle);
+    assert!(state.background_shells.is_empty());
+    assert!(!state.holds_open_turn());
+    let (final_status, final_phase, _) = state.rowless_card(&ParkDemotion::default(), t5);
+    assert_eq!(final_status, AgentStatus::Success);
+    assert_eq!(final_phase, TurnPhase::Idle);
 }

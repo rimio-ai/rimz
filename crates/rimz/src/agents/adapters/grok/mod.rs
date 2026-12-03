@@ -30,8 +30,8 @@ use super::definition::{
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
 use super::{
-    AgentLifecycleObservation, AgentTokenUsage, AgentTurnError, FieldPatch, HookOutput,
-    HookRouting, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx,
+    AgentLifecycleObservation, AgentTokenUsage, AgentTurnError, BackgroundShellReport, FieldPatch,
+    HookOutput, HookRouting, LocalContextPatch, LocalContextRefresh, LocalContextRefreshCtx,
     LocalSessionObservation, LocalTokenPatch, RefreshTrigger, Result, SanitizedPrompt,
     SessionOrigin, TranscriptMessage, TurnErrorClass, non_empty_trimmed,
 };
@@ -188,11 +188,11 @@ const GROK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         gap: "child completion depends on the recorded spawning parent",
     },
     launch_reminders: ConcernCoverage::Wired { via: "--rules" },
-    background_parking: ConcernCoverage::Unsupported {
-        reason: "stock Grok hooks expose no background parking lifecycle",
+    background_parking: ConcernCoverage::Wired {
+        via: "Stop.backgroundTasks (probed) + Stop.sessionCrons (doc-derived)",
     },
-    background_shells: ConcernCoverage::Unsupported {
-        reason: "background shells are not mapped",
+    background_shells: ConcernCoverage::Wired {
+        via: "Stop.backgroundTasks[type=shell] snapshots",
     },
     session_end: ConcernCoverage::Wired { via: "SessionEnd" },
     idle_notification: ConcernCoverage::Wired {
@@ -620,6 +620,9 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
         if is_subagent {
             observation.parent_agent_id = root_id.as_deref().map(AgentSessionId::from);
         }
+        if canonical == "Stop" && parsed.subagent_type.is_none() {
+            observation.background_shells = grok_background_shells(&parsed, Timestamp::now());
+        }
         observation.worktree_path = worktree_path;
         observation.prompt = (canonical == "UserPromptSubmit")
             .then(|| SanitizedPrompt::new(parsed.prompt.as_deref()))
@@ -996,7 +999,7 @@ fn lifecycle_signal(
         "Stop" => match payload.reason.as_deref() {
             Some("end_turn") => LifecycleSignal::TurnEnded {
                 errored: false,
-                parked_on_background: false,
+                parked_on_background: !inside_child && payload.has_pending_background_work(),
                 turn_id: turn_id(),
             },
             Some(_) | None => return None,
@@ -1032,6 +1035,20 @@ fn lifecycle_signal(
         "SessionEnd" => LifecycleSignal::Ended,
         _ => return None,
     })
+}
+
+fn grok_background_shells(
+    payload: &payloads::HookPayload,
+    now: Timestamp,
+) -> Option<BackgroundShellReport> {
+    let shells = payload
+        .background_tasks
+        .as_deref()?
+        .iter()
+        .filter(|task| task.is_pending())
+        .filter_map(|task| task.as_shell(now))
+        .collect();
+    Some(BackgroundShellReport::Snapshot { shells })
 }
 
 fn canonical_event_name(raw: &str) -> String {

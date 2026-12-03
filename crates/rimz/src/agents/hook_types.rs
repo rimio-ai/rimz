@@ -828,9 +828,10 @@ pub(super) struct HookEventCommon {
     pub session_id: Option<String>,
 }
 
-/// One entry in the `background_tasks` array on a Claude or Qwen `Stop`
-/// payload (Claude Code v2.1.145+). An entry whose `status` is not `completed`
-/// or `failed` is considered in-flight, which keeps the turn alive.
+/// One entry in the `background_tasks` (`backgroundTasks` on Grok) array on a
+/// Claude, Qwen, or Grok `Stop` payload (Claude Code v2.1.145+, Grok Build
+/// 2.0.x). An entry whose `status` is not `completed` or `failed` is
+/// considered in-flight, which keeps the turn alive.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct BackgroundTask {
