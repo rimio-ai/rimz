@@ -6,6 +6,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::common::Env;
+use crate::common::wait::wait_for_loop_run_records;
+#[cfg(target_os = "linux")]
+use crate::common::wait::wait_for_loop_runs_to_exit;
 use rimz::agents::{AgentLifecycleObservation, LifecycleEvent, LifecycleSignal, ToolEffect};
 use rimz::harness::signal::SignalSelector;
 use rimz::ids::{AgentKind, AgentSessionId};
@@ -203,6 +206,13 @@ fn events_emit_names_tasks_whose_match_excluded_the_signal() {
         ),
         "{receipt}"
     );
+    // The detached `subscriber` runner removes its target-gone row from `loop.toml` before
+    // appending its run record, so wait for that record and the runner's exit before rewriting.
+    wait_for_loop_run_records(&env, "the subscriber run's record", |records| {
+        records.iter().any(|record| record.task == "subscriber")
+    });
+    #[cfg(target_os = "linux")]
+    wait_for_loop_runs_to_exit(&env, "subscriber");
     // A filter that excludes the signal still counts as a subscriber.
     std::fs::write(
         env.rimz_home().join("loop.toml"),

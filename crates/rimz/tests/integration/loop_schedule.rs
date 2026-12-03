@@ -24,7 +24,8 @@ use rimz::store::workflow_run::Ending;
 #[cfg(target_os = "linux")]
 use crate::common::wait::wait_for_loop_runs_to_exit;
 use crate::common::wait::{
-    loop_runs_path, publish_claude_5h, read_loop_run_records, reset_minute, rewrite_loop_instances,
+    LOOP_RUNNER_DEADLINE, loop_runs_path, publish_claude_5h, read_loop_run_records, reset_minute,
+    rewrite_loop_instances, wait_for_loop_run_records,
 };
 use crate::common::workflow_run as seeded_runs;
 use crate::common::{Env, ScrubSessionEnvExt, canonical, retained_runs_refusal};
@@ -7748,29 +7749,6 @@ fn loop_instances_path(env: &Env) -> std::path::PathBuf {
     env.state_path_for(&env.project_root)
         .root
         .join("records/loop-instances.json")
-}
-
-/// A detached loop runner can birth a cold room before the effect a test waits for, which takes
-/// past 15 s under gate load, so this bound guards a hung runner rather than timing a slow one.
-const LOOP_RUNNER_DEADLINE: Duration = Duration::from_secs(60);
-
-fn wait_for_loop_run_records(
-    env: &Env,
-    description: &str,
-    ready: impl Fn(&[LoopRunRecord]) -> bool,
-) {
-    let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
-    loop {
-        let records = read_loop_run_records(env);
-        if ready(&records) {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {description}: {records:?}"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
 }
 
 /// Writes `records` as history, each row without a task id stamped with the id of the task it

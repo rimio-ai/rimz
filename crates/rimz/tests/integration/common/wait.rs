@@ -1,5 +1,7 @@
 //! Shared calling-session and armed-wait fixtures.
 
+use std::time::{Duration, Instant};
+
 use super::Env;
 use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
 use rimz::config::{TaskEntry, TaskTarget, Tasks};
@@ -67,6 +69,30 @@ pub fn read_loop_run_records(env: &Env) -> Vec<rimz::harness::schedule::run_log:
         .lines()
         .map(|line| serde_json::from_str(line).expect("loop run record"))
         .collect()
+}
+
+/// A detached loop runner can birth a cold room before the effect a test waits for, which takes
+/// past 15 s under gate load, so this bound guards a hung runner rather than timing a slow one.
+pub const LOOP_RUNNER_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Waits until the run log's records satisfy `ready`.
+pub fn wait_for_loop_run_records(
+    env: &Env,
+    description: &str,
+    ready: impl Fn(&[rimz::harness::schedule::run_log::LoopRunRecord]) -> bool,
+) {
+    let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
+    loop {
+        let records = read_loop_run_records(env);
+        if ready(&records) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {description}: {records:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// Writes the delivery row that wakes the calling agent on `signal`, the shape a team
