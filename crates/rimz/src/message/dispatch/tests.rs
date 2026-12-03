@@ -1197,3 +1197,72 @@ fn fallback_delivery_policy_preserves_original_urgency_and_force() {
         deliver::DeliveryPolicy::Interrupt { force: true }
     );
 }
+
+#[test]
+fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
+    use crate::disk::atomic::AtomicErr;
+    use crate::harness::hibernate::HibernateErr;
+    use crate::mux::MuxErr;
+    use crate::proc::cgroup::CgroupErr;
+    use crate::store::StoreErr;
+    use crate::store::hibernate::HibernateRecordErr;
+    use std::path::PathBuf;
+
+    let io_err = || std::io::Error::other("boom");
+    let store_err = || StoreErr::Io {
+        path: PathBuf::from("store"),
+        source: io_err(),
+    };
+    let atomic_err = || AtomicErr::Exists {
+        path: PathBuf::from("cache"),
+    };
+    let send = |err: send::SendErr| DispatchErr::Deliver(deliver::DeliverErr::Send(err));
+
+    assert!(is_per_target_err(&DispatchErr::NoDurableSession {
+        label: "@codex".to_owned(),
+    }));
+    assert!(is_per_target_err(&send(send::SendErr::Mux(
+        MuxErr::Command {
+            program: "zellij".to_owned(),
+            args: "action write".to_owned(),
+            stderr: "failed".to_owned(),
+        }
+    ))));
+    assert!(is_per_target_err(&send(send::SendErr::TypingHeld {
+        until: Timestamp::now(),
+    })));
+    assert!(is_per_target_err(&send(send::SendErr::Deferred {
+        reason: "busy".to_owned(),
+    })));
+    assert!(is_per_target_err(&send(send::SendErr::Hibernate(
+        HibernateErr::Cgroup(CgroupErr::FreezeTimeout)
+    ))));
+    assert!(is_per_target_err(&send(send::SendErr::Hibernate(
+        HibernateErr::UnloadTimeout
+    ))));
+
+    assert!(!is_per_target_err(&DispatchErr::RecipientBecameLive));
+    assert!(!is_per_target_err(&DispatchErr::Store(store_err())));
+    assert!(!is_per_target_err(&DispatchErr::Deliver(
+        deliver::DeliverErr::Store(store_err())
+    )));
+    assert!(!is_per_target_err(&DispatchErr::Deliver(
+        deliver::DeliverErr::Atomic(atomic_err())
+    )));
+    assert!(!is_per_target_err(&DispatchErr::Deliver(
+        deliver::DeliverErr::Io {
+            path: PathBuf::from("pane"),
+            source: io_err(),
+        }
+    )));
+    assert!(!is_per_target_err(&send(send::SendErr::Store(store_err()))));
+    assert!(!is_per_target_err(&send(send::SendErr::Hibernate(
+        HibernateErr::Store(store_err())
+    ))));
+    assert!(!is_per_target_err(&send(send::SendErr::Hibernate(
+        HibernateErr::Cache(atomic_err())
+    ))));
+    assert!(!is_per_target_err(&send(send::SendErr::Hibernate(
+        HibernateErr::Record(HibernateRecordErr::Atomic(atomic_err()))
+    ))));
+}
