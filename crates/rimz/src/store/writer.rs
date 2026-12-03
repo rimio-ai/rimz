@@ -102,11 +102,14 @@ pub struct AgentLaunchRequest {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentLaunchIdentity {
     pub kind: AgentKind,
-    /// The provisional row key this launch binds, fails, and registers under.
+    /// The row key this wrapper tracks and binds: a provisional launch or swap
+    /// reservation key (also failed under this key if startup aborts), or the
+    /// resumed session's own id when resuming without a reservation.
     pub agent_id: AgentSessionId,
     /// The agent's stable launch id when it differs from the row key: a swap
-    /// keeps its agent's launch id under a fresh provisional key. Absent for
-    /// an ordinary launch, whose row key is its launch id.
+    /// keeps its agent's launch id under a fresh provisional key, and a
+    /// reservationless resume carries the launch id beside its session key.
+    /// Absent when the row key is the launch id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<AgentSessionId>,
     pub name: String,
@@ -131,7 +134,7 @@ pub struct AgentLaunchBatch {
 }
 
 impl AgentLaunchIdentity {
-    /// The agent's stable launch id: the row key unless a swap kept another.
+    /// The agent's stable launch id: the row key unless another is carried.
     pub fn launch_id(&self) -> &AgentSessionId {
         self.launch_id.as_ref().unwrap_or(&self.agent_id)
     }
@@ -1025,8 +1028,9 @@ impl Store {
         })
     }
 
-    /// Bind one provisional launch to the pane observed by its wrapper.
-    /// Only fresh launches supply a prompt digest; resumes and forks supply `None`.
+    /// Bind one launch (provisional reservation or resumed session row) to the
+    /// pane observed by its wrapper. Only fresh launches supply a prompt
+    /// digest; resumes and forks supply `None`.
     #[must_use = "durability barrier; check the result"]
     pub fn bind_agent_launch(
         &self,

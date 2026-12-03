@@ -2874,6 +2874,7 @@ fn fresh_agent_argv(
     {
         request.run_id = Some(run.run_id.clone());
         if let Some(session) = run.resume {
+            request.identity.row_key = Some(launch.agent_id.to_string());
             request.action = crate::harness::launch::ExecAction::Resume {
                 session_id: session.to_string(),
                 extra_args: std::mem::take(request.action.extra_args_mut()),
