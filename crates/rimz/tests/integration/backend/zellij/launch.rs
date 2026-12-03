@@ -149,7 +149,24 @@ fn attach_command_keeps_terminal_mouse_reporting_enabled() {
         let mut config = rimz::config::MultiplexerConfig::default();
         config.zellij.mouse_mode = Some(enabled);
         let spec = room.backend().attach_command(room.name(), &config);
-        let output = capture_pty_output_until(&spec, Duration::from_secs(5), |_| false);
+        // Below 0.46, a recently removed CLI client's reused ID can drop the
+        // attach liveness probe; mirror production's `run_attach_attempts`.
+        let max_attempts = if room.backend().attach_may_drop_early() {
+            3
+        } else {
+            1
+        };
+        let mut output = Vec::new();
+        for attempt in 0..max_attempts {
+            output = capture_pty_output_until(&spec, Duration::from_secs(5), |_| false);
+            let dropped_early = output
+                .windows(b"No session with the name".len())
+                .any(|bytes| bytes == b"No session with the name");
+            if !dropped_early || attempt + 1 == max_attempts {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         assert!(
             output
                 .windows(b"\x1b[?1049h".len())
