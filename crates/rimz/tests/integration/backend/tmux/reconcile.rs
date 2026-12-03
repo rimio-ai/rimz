@@ -247,6 +247,92 @@ fn reconcile_without_client_or_probe_leaves_width_seed_alone() {
 }
 
 #[test]
+fn reconcile_without_client_or_probe_seeds_an_absent_width_option_for_new_windows() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    let (_stub_dir, stub) = sidebar_command_stub();
+    for (label, scope) in [
+        ("add", rimz::mux::ReconcileScope::AddMissing),
+        ("mount", rimz::mux::ReconcileScope::MountMissing),
+        ("full", rimz::mux::ReconcileScope::Full),
+    ] {
+        let session = format!("rimz-unseeded-{label}");
+        server.ensure_with_shell(&session);
+        let width_option =
+            || server.stdout(&["show-options", "-qv", "-t", &session, "@rimz_sidebar_cols"]);
+        assert_eq!(
+            width_option(),
+            "",
+            "{label}: the fixture session is unseeded"
+        );
+        let opts = sidebar_opts(server._tempdir.path(), &session, stub.clone(), None);
+        let fallback = opts.target.cols(None).to_string();
+
+        server
+            .backend
+            .reconcile_sidebars(&opts, &rimz::mux::SidebarLiveness::default(), scope)
+            .expect("reconcile_sidebars");
+
+        assert_eq!(
+            width_option(),
+            fallback,
+            "{label}: reconcile seeds the option"
+        );
+        server
+            .backend
+            .open_tab(&TabOptions {
+                env: Default::default(),
+                title: "work".to_owned(),
+                panes: LayoutPanes {
+                    columns: vec![tiled_column(vec![PaneCmd {
+                        argv: vec!["sleep".to_owned(), "600".to_owned()],
+                        name: None,
+                    }])],
+                    focused_pane: 0,
+                },
+                focus: false,
+                dock_sidebar: true,
+                after: None,
+                sidebar: opts.clone(),
+            })
+            .unwrap_or_else(|err| panic!("{label}: a window opens after reconcile: {err}"));
+        let window = server.display(&format!("{session}:work"), "#{window_id}");
+        let panes = wait_for_hook_docked_window_panes(&server, &session, &window);
+        let sidebar = panes
+            .iter()
+            .find(|pane| pane.command.as_deref() == Some("rimz-sidebar"))
+            .expect("hook-docked sidebar");
+        assert_eq!(
+            server.display(sidebar.pane_id.raw(), "#{pane_width}"),
+            fallback,
+            "{label}: the hook docks the sidebar at the seeded width",
+        );
+
+        // `reconcile_without_client_or_probe_leaves_width_seed_alone` records the
+        // fallback itself, so only a different width shows the seed never
+        // replaces a recorded one.
+        let recorded = "36";
+        assert_ne!(recorded, fallback);
+        server.tmux(&["set-option", "-t", &session, "@rimz_sidebar_cols", recorded]);
+        let live = rimz::mux::SidebarLiveness {
+            claimed_panes: sidebar_pane_ids(&server, &session, None)
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        server
+            .backend
+            .reconcile_sidebars(&opts, &live, scope)
+            .expect("second reconcile_sidebars");
+        assert_eq!(
+            width_option(),
+            recorded,
+            "{label}: reconcile keeps a recorded width"
+        );
+    }
+}
+
+#[test]
 fn reconcile_normalizes_detached_geometry_from_the_attach_probe() {
     require_tmux!();
     let server = TmuxServer::new();

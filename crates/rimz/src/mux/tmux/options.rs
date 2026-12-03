@@ -154,6 +154,15 @@ pub(super) fn sidebar_width_option_set_cmd(
     ]
 }
 
+/// The same write for a session that may already carry a recorded width: `-o`
+/// refuses to replace a set option, and `-q` silences that refusal so the
+/// commands batched after it still run.
+pub(super) fn sidebar_width_option_seed_cmd(session: &str, cols: NonZeroU16) -> Vec<String> {
+    let mut argv = sidebar_width_option_set_cmd(session, cols);
+    argv.insert(1, "-oq".to_owned());
+    argv
+}
+
 /// One-shot hook for pristine tmux birth. The first real client attach respawns
 /// the birth work shell so its first prompt lands after the attach resize
 /// settles, then removes the hook. Control-mode clients only carry presence
@@ -707,9 +716,21 @@ mod tests {
 
     #[test]
     fn sidebar_width_option_sets_absolute_cols() {
+        let cols = NonZeroU16::new(36).expect("nonzero");
         assert_eq!(
-            sidebar_width_option_set_cmd("room", NonZeroU16::new(36).expect("nonzero")),
+            sidebar_width_option_set_cmd("room", cols),
             vec!["set-option", "-t", "room", "@rimz_sidebar_cols", "36"],
+        );
+        assert_eq!(
+            sidebar_width_option_seed_cmd("room", cols),
+            vec![
+                "set-option",
+                "-oq",
+                "-t",
+                "room",
+                "@rimz_sidebar_cols",
+                "36"
+            ],
         );
     }
 

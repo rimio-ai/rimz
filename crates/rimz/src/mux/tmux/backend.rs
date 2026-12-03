@@ -9,8 +9,8 @@ use super::TmuxBackend;
 use super::layout::{Layout, Refusal};
 use super::options::{
     after_new_window_hook_set_cmd, birth_shell_cleanup_hook_set_cmd, birth_split_commands,
-    sidebar_serve_command, sidebar_width_option_set_cmd, spawn_command_is_sidebar_serve,
-    stack_hook_commands,
+    sidebar_serve_command, sidebar_width_option_seed_cmd, sidebar_width_option_set_cmd,
+    spawn_command_is_sidebar_serve, stack_hook_commands,
 };
 use super::parse::{parse_client_view, parse_floating_pane_ids, parse_pane_line};
 use super::window::{SplitAxis, TmuxPaneGeometry, sanitize_window_name};
@@ -1147,15 +1147,19 @@ impl MuxBackend for TmuxBackend {
             }),
             None => None,
         };
-        let mut hook_commands = Vec::new();
-        if let Some(view_cols) = view_cols {
-            hook_commands.push(sidebar_width_option_set_cmd(
+        // Every hook install leaves the width option set, or the hook's split
+        // parses an empty size and fails the `new-window` that fired it. Without
+        // an honest view width, seed only an absent option so a recorded width
+        // survives.
+        let width_cmd = match view_cols {
+            Some(view_cols) => sidebar_width_option_set_cmd(
                 &opts.session_name,
                 opts.target
                     .cols(Some(u16::try_from(view_cols).unwrap_or(u16::MAX))),
-            ));
-        }
-        hook_commands.push(after_new_window_hook_set_cmd(opts));
+            ),
+            None => sidebar_width_option_seed_cmd(&opts.session_name, opts.target.cols(None)),
+        };
+        let hook_commands = [width_cmd, after_new_window_hook_set_cmd(opts)];
         if let Err(err) = self.batch(&hook_commands) {
             tracing::warn!(
                 session = %opts.session_name,
