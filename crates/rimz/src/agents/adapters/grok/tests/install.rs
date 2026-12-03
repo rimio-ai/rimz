@@ -769,8 +769,9 @@ fn builtin_and_other_statusline_modes_stay_untouched_and_count_as_satisfied() {
     }
 
     // With a displaced-command record present, switching to `builtin` while
-    // leaving RimZ's `command` key intact lets uninstall restore the recorded
-    // command without changing `type`, comments, or other keys.
+    // leaving RimZ's `command` key intact keeps the record across a reinstall
+    // so uninstall still restores the recorded command without changing `type`,
+    // comments, or other keys.
     let home = GrokHome::new_named();
     let env = home.env();
     std::fs::write(
@@ -798,12 +799,30 @@ fn builtin_and_other_statusline_modes_stay_untouched_and_count_as_satisfied() {
             .outdated_files(&env, Default::default())
             .is_empty()
     );
+    let preview = GrokManagedIntegration
+        .preview(&env, Default::default())
+        .unwrap();
+    assert_eq!(preview.status_line_change, None);
+    assert!(
+        !preview.files.iter().any(|f| f.path == home.state),
+        "reinstall preview keeps displaced record while leftover RimZ command remains"
+    );
+
+    let report = GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert!(
+        !report.files.iter().any(|f| f.path == home.state),
+        "reinstall leaves displaced record untouched"
+    );
+    assert!(
+        home.state.is_file(),
+        "reinstall keeps displaced record while leftover RimZ command remains"
+    );
     assert_eq!(
-        GrokManagedIntegration
-            .preview(&env, Default::default())
-            .unwrap()
-            .status_line_change,
-        None
+        std::fs::read_to_string(&home.config).unwrap(),
+        switched,
+        "reinstall leaves builtin config.toml untouched"
     );
 
     GrokManagedIntegration.uninstall(&env).unwrap();

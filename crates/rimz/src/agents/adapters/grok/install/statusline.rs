@@ -41,11 +41,13 @@ pub(super) struct StatusLinePlan {
 
 /// Lifecycle transition for the displaced-statusline TOML record.
 pub(super) enum StateChange {
-    /// RimZ's own statusline, or nothing recorded: keep the record as it stands.
+    /// RimZ's own statusline, a leftover RimZ `command` under another mode, or nothing recorded:
+    /// keep the record as it stands.
     Keep,
     /// Displaced `[ui.status_line]` table: write it to the record before mutating `config.toml`.
     Write(String),
-    /// No active RimZ wrap (deleted or switched to a non-command mode): drop a stale record.
+    /// No RimZ statusline artifact (deleted or switched to a plain non-command mode): drop a
+    /// stale record.
     Remove,
 }
 
@@ -59,6 +61,16 @@ enum TableMode {
 impl TableMode {
     fn is_owned(&self) -> bool {
         matches!(self, Self::Owned { .. })
+    }
+
+    fn has_artifact(&self) -> bool {
+        matches!(
+            self,
+            Self::Owned { .. }
+                | Self::OtherMode {
+                    leftover_marker_command: true
+                }
+        )
     }
 }
 
@@ -111,7 +123,9 @@ impl OwnedTomlStatusLine {
             None => None,
         };
 
-        let is_owned = existing.as_ref().is_some_and(|(_, mode)| mode.is_owned());
+        let keeps_record = existing
+            .as_ref()
+            .is_some_and(|(_, mode)| mode.has_artifact());
         let (change, displaced_record, write) = match existing {
             None => {
                 self.insert_fresh(&mut doc);
@@ -144,7 +158,8 @@ impl OwnedTomlStatusLine {
 
         let state = if let Some(record) = displaced_record {
             StateChange::Write(record)
-        } else if !is_owned && settings_json::read_optional_bytes(AGENT, state_path)?.is_some() {
+        } else if !keeps_record && settings_json::read_optional_bytes(AGENT, state_path)?.is_some()
+        {
             StateChange::Remove
         } else {
             StateChange::Keep
@@ -172,15 +187,7 @@ impl OwnedTomlStatusLine {
 
     pub(super) fn artifact_at(&self, config_path: &Path) -> bool {
         self.read_classified(config_path)
-            .is_some_and(|(_, _, mode)| {
-                mode.is_owned()
-                    || matches!(
-                        mode,
-                        TableMode::OtherMode {
-                            leftover_marker_command: true
-                        }
-                    )
-            })
+            .is_some_and(|(_, _, mode)| mode.has_artifact())
     }
 
     pub(super) fn outdated_at(&self, config_path: &Path) -> bool {
