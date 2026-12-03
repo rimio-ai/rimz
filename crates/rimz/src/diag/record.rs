@@ -297,7 +297,6 @@ impl HostedCarryDropReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StrandVerdictOutcome {
-    HeldUnread,
     Failed,
     Completed,
 }
@@ -305,7 +304,6 @@ pub enum StrandVerdictOutcome {
 impl StrandVerdictOutcome {
     fn as_str(self) -> &'static str {
         match self {
-            Self::HeldUnread => "held_unread",
             Self::Failed => "failed",
             Self::Completed => "completed",
         }
@@ -980,7 +978,7 @@ impl DiagEvent {
             | Self::SubagentZoneLookupFailed { .. }
             | Self::SubagentPaneBindTimeout { .. }
             | Self::StrandVerdict {
-                outcome: StrandVerdictOutcome::HeldUnread | StrandVerdictOutcome::Failed,
+                outcome: StrandVerdictOutcome::Failed,
                 ..
             }
             | Self::SidebarViewRepairFailed { .. }

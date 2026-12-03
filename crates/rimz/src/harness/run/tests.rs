@@ -1619,6 +1619,162 @@ fn stranded_park_requires_two_checks_and_preserves_racing_turns() {
 }
 
 #[test]
+fn stranded_park_holds_when_runtime_row_is_missing_for_queued_wait_and_unparks_on_turn_start() {
+    use crate::store::message::{DeliveryGate, HarnessNotice, MessageRecord, MessageSender};
+    use crate::store::run::ParkCause;
+
+    let (dir, paths, mut record) = setup_for("antigravity");
+    let runtime =
+        crate::RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let pane = crate::ids::PaneId::from_parts(MuxName::Tmux, "%1");
+    let launch_id = AgentSessionId::from("launch_child");
+    let session_id = AgentSessionId::from("child-session");
+
+    let identity = crate::store::writer::AgentLaunchIdentity {
+        kind: record.kind.clone(),
+        agent_id: launch_id.clone(),
+        launch_id: None,
+        name: "child".to_owned(),
+        name_explicit: false,
+        launch: crate::agents::LaunchParams::default(),
+        run_id: Some(record.run_id.clone()),
+        prompt: None,
+    };
+    store
+        .bind_agent_launch(&identity, "park-test", dir.path(), &pane, None)
+        .unwrap();
+
+    // Dead owner drops the row from runtime snapshots while retaining it in audit rows.
+    let mut registered =
+        AgentLifecycleObservation::new(Some(session_id.clone()), LifecycleSignal::Registered);
+    registered.agent_name = Some("child".to_owned());
+    registered.launch_id = Some(launch_id.clone());
+    registered.pane_id = Some(pane);
+    registered.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+        crate::pane::RuntimeOwnerKind::Agent,
+        session_id.as_str(),
+        u32::MAX,
+        None,
+    ));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "park-test",
+            agent_kind: record.kind.clone(),
+            event_name: "SessionStart",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    assert!(
+        crate::store::snapshot::find_agent(
+            &store.snapshot_cached().unwrap().agents,
+            record.kind.as_str(),
+            &session_id,
+        )
+        .is_none(),
+        "precondition: runtime snapshot omits the row"
+    );
+    let audit_row = store
+        .audit_rows()
+        .unwrap()
+        .find(record.kind.as_str(), &session_id)
+        .cloned()
+        .expect("precondition: audit rows retain the session");
+
+    let at = Timestamp::now();
+    record.status = RunStatus::Running;
+    record.subagent = true;
+    record.agent_id = Some(session_id.clone());
+    record.launch_id = Some(launch_id);
+    record.last_message = Some("first answer".to_owned());
+    record.parked_at = Some(at);
+    record.parked_on = Some(ParkCause::WakeInFlight);
+    create(store.paths(), &record).unwrap();
+
+    let wake = MessageRecord::new(
+        record.workspace_id.clone(),
+        &audit_row,
+        "waited on shell".to_owned(),
+        DeliveryGate::Any,
+    )
+    .with_sender(MessageSender::Harness {
+        notice: HarnessNotice::Wait,
+    });
+    store.queue_message(&wake, "park-test").unwrap();
+
+    let claimed = store
+        .claim_message_for_steer(&wake.message_id, Timestamp::now())
+        .unwrap()
+        .expect("claim queued wait");
+    store
+        .release_message_claims(
+            &[claimed],
+            "parked: waiting for compaction to finish",
+            false,
+            "park-test",
+        )
+        .unwrap();
+
+    for previous in [None, Some(at)] {
+        assert_eq!(
+            settle_stranded_park(&store, &record, previous).unwrap(),
+            ParkCheck::Live,
+            "compaction-released wait must hold parked run even without a runtime row"
+        );
+    }
+    let still_parked = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(still_parked.status, RunStatus::Running);
+    assert_eq!(still_parked.parked_at, Some(at));
+    assert_eq!(still_parked.failure_tail, None);
+
+    let antigravity = crate::agents::definition_by_kind("antigravity").unwrap();
+    let started = AgentLifecycleObservation::new(
+        Some(session_id.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    assert!(
+        settle_lifecycle(&store, &record.run_id, antigravity, &started, None, None)
+            .unwrap()
+            .is_none()
+    );
+    let unparked = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(unparked.status, RunStatus::Running);
+    assert_eq!(unparked.parked_at, None);
+    assert_eq!(unparked.parked_on, None);
+    assert_eq!(unparked.parked_answer.as_deref(), Some("first answer"));
+
+    store
+        .cancel_message(&wake.message_id, "park-test", "delivered in turn")
+        .unwrap();
+    let ended = AgentLifecycleObservation::new(
+        Some(session_id),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    let completed = settle_lifecycle(
+        &store,
+        &record.run_id,
+        antigravity,
+        &ended,
+        Some("second answer".to_owned()),
+        None,
+    )
+    .unwrap()
+    .expect("clean turn end settles unparked run");
+    assert_eq!(completed.status, RunStatus::Completed);
+    assert_eq!(completed.failure_tail, None);
+    assert_eq!(
+        completed.last_message.as_deref(),
+        Some("first answer\n\n---\n\nsecond answer")
+    );
+}
+
+#[test]
 fn overdue_sent_wake_releases_a_clean_park_without_reconciliation_once_compaction_closes() {
     use crate::store::message::{
         DeliveryGate, HarnessNotice, MessageRecord, MessageSender, MessageStatus,
@@ -6905,7 +7061,7 @@ fn unread_park_fixture() -> (tempfile::TempDir, Store, RunRecord) {
 }
 
 #[test]
-fn unread_open_row_holds_park_through_compaction_until_turn_resumes() {
+fn hidden_open_row_holds_park_through_compaction_until_turn_resumes() {
     let (_dir, store, parked) = unread_park_fixture();
     let at = parked.parked_at.unwrap();
     let first = settle_stranded_park(&store, &parked, None).unwrap();
@@ -6917,7 +7073,7 @@ fn unread_open_row_holds_park_through_compaction_until_turn_resumes() {
     );
     assert_eq!(
         after, parked,
-        "unread checks must not change the run record"
+        "owed checks on a hidden row must not change the run record"
     );
 
     let resumed = AgentLifecycleObservation::new(
@@ -6994,7 +7150,7 @@ fn append_strand_session(store: &Store, kind: &AgentKind, id: &AgentSessionId, a
 }
 
 #[test]
-fn strand_verdict_diagnostic_records_unread_holds_and_terminal_settles() {
+fn strand_verdict_diagnostic_records_terminal_settles() {
     const AT_MS: u64 = 12_000;
     fn records(store: &Store) -> Vec<serde_json::Value> {
         let path = crate::diag::DiagSink::under(
@@ -7030,7 +7186,31 @@ fn strand_verdict_diagnostic_records_unread_holds_and_terminal_settles() {
     };
 
     let (_dir, store, parked) = unread_park_fixture();
-    settle_stranded_park_with_clock(&store, &parked, None, || AT_MS).unwrap();
+    assert_eq!(
+        settle_stranded_park_with_clock(&store, &parked, None, || AT_MS).unwrap(),
+        ParkCheck::Live,
+        "queued wakes on a hidden open row stay owed through Audit fallback"
+    );
+    assert!(
+        records(&store).is_empty(),
+        "an owed wake emits no strand verdict"
+    );
+    store
+        .withdraw_messages("park-test", |_| Some("gone".to_owned()))
+        .unwrap();
+    let ParkCheck::Stranded(first) =
+        settle_stranded_park_with_clock(&store, &parked, None, || AT_MS).unwrap()
+    else {
+        panic!("withdrawing all wakes on the hidden row must strand");
+    };
+    assert!(
+        records(&store).is_empty(),
+        "a tentative check is not a verdict"
+    );
+    assert_eq!(
+        settle_stranded_park_with_clock(&store, &parked, Some(first), || AT_MS).unwrap(),
+        ParkCheck::Settled
+    );
     let mut actual = records(&store);
     let mut expected = vec![envelope(
         &store,
@@ -7043,7 +7223,7 @@ fn strand_verdict_diagnostic_records_unread_holds_and_terminal_settles() {
             "launch_id": parked.launch_id,
             "parked_at": parked.parked_at,
             "parked_on": "wake_in_flight",
-            "outcome": "held_unread",
+            "outcome": "failed",
             "card_in_snapshot": false,
             "owner_pid": u32::MAX,
             "owner_process_start": "0",

@@ -46,7 +46,7 @@ fn register(store: &Store, name: &str, parent: Option<&str>) {
 }
 
 #[test]
-fn owed_read_distinguishes_unread_from_no_wake() {
+fn owed_read_skips_audit_fallback_for_deliberate_snapshot_exclusions() {
     use crate::agents::SessionOrigin;
     use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
     use crate::store::event::EventEnvelope;
@@ -55,13 +55,15 @@ fn owed_read_distinguishes_unread_from_no_wake() {
 
     let kind = AgentKind::new_unchecked("codex");
     let mut actual = Vec::new();
-    for case in [
-        "unread",
-        "no row",
-        "visible",
-        "replaced",
-        "superseded",
-        "ghost",
+    for (case, queue_wake) in [
+        ("open_hidden_with_wake", true),
+        ("open_hidden_no_wake", false),
+        ("no_row", false),
+        ("visible_with_wake", true),
+        ("visible_no_wake", false),
+        ("replaced", true),
+        ("superseded", true),
+        ("ghost", true),
     ] {
         let (_dir, store) = fixture();
         let id = AgentSessionId::from("parent");
@@ -84,9 +86,12 @@ fn owed_read_distinguishes_unread_from_no_wake() {
             crate::store::event_log::append(&store.paths().events_log, &event).unwrap();
         };
         match case {
-            "unread" | "visible" => {
+            "open_hidden_with_wake"
+            | "open_hidden_no_wake"
+            | "visible_with_wake"
+            | "visible_no_wake" => {
                 register(&store, id.as_str(), None);
-                if case == "unread" {
+                if case.starts_with("open_hidden") {
                     let mut observation = AgentLifecycleObservation::new(
                         Some(id.clone()),
                         LifecycleSignal::TurnStarted { turn_id: None },
@@ -127,22 +132,36 @@ fn owed_read_distinguishes_unread_from_no_wake() {
                     )).unwrap();
                 }
             }
-            "no row" => {}
+            "no_row" => {}
             _ => unreachable!("all fixture cases are listed"),
         }
-        if case != "no row" {
+        if case != "no_row" {
+            let row = store
+                .audit_rows()
+                .unwrap()
+                .find(&kind, &id)
+                .cloned()
+                .expect("{case} must still have an open durable row");
             assert!(
-                store
-                    .audit_rows()
-                    .unwrap()
-                    .find(&kind, &id)
-                    .is_some_and(|row| row.ended_at.is_none()),
+                row.ended_at.is_none(),
                 "{case} must still have an open durable row"
             );
+            if queue_wake {
+                let wake = MessageRecord::new(
+                    store.paths().workspace_id.clone(),
+                    &row,
+                    "shell finished".to_owned(),
+                    DeliveryGate::Any,
+                )
+                .with_sender(MessageSender::Harness {
+                    notice: HarnessNotice::Wait,
+                });
+                store.queue_message(&wake, "owed-test").unwrap();
+            }
         }
         assert_eq!(
             find_agent(&store.snapshot_cached().unwrap().agents, &kind, &id).is_some(),
-            case == "visible",
+            case.starts_with("visible"),
             "{case}"
         );
         actual.push((
@@ -153,9 +172,17 @@ fn owed_read_distinguishes_unread_from_no_wake() {
     assert_eq!(
         actual,
         [
-            ("unread", OwedReading::Unread(())),
-            ("no row", OwedReading::None(())),
-            ("visible", OwedReading::None(())),
+            (
+                "open_hidden_with_wake",
+                OwedReading::Owed(OwedWake::WakeInFlight)
+            ),
+            ("open_hidden_no_wake", OwedReading::None(())),
+            ("no_row", OwedReading::None(())),
+            (
+                "visible_with_wake",
+                OwedReading::Owed(OwedWake::WakeInFlight)
+            ),
+            ("visible_no_wake", OwedReading::None(())),
             ("replaced", OwedReading::None(())),
             ("superseded", OwedReading::None(())),
             ("ghost", OwedReading::None(())),
@@ -620,4 +647,329 @@ fn owed_fleet_includes_ended_unreported_children() {
             "{status:?} joined={joined} reported={reported} {report_to:?} held={held}"
         );
     }
+}
+
+#[test]
+fn owed_wake_survives_missing_runtime_row_for_every_row_gated_term() {
+    use crate::agents::{AgentContext, TurnSettle, TurnSettleOutcome};
+    use crate::store::call::CallRecord;
+    use crate::store::message::SoftCompactStep;
+
+    let setup_hidden = || {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = crate::workspace::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+        let state = StatePaths::for_project_root(dir.path()).unwrap();
+        let runtime = RuntimePaths::for_state(&state).unwrap();
+        let store = Store::open(state, runtime).unwrap();
+        store.record_workspace(&workspace).unwrap();
+        let kind = AgentKind::new_unchecked("antigravity");
+        let launch_id = AgentSessionId::from("launch_hidden");
+        let session_id = AgentSessionId::from("hidden-session");
+        let pane = crate::ids::PaneId::parse("tmux:%1").unwrap();
+        let identity = crate::store::writer::AgentLaunchIdentity {
+            kind: kind.clone(),
+            agent_id: launch_id.clone(),
+            launch_id: None,
+            name: "hidden".to_owned(),
+            name_explicit: false,
+            launch: crate::agents::LaunchParams::default(),
+            run_id: None,
+            prompt: None,
+        };
+        store
+            .bind_agent_launch(&identity, "owed-test", dir.path(), &pane, None)
+            .unwrap();
+        let mut observation =
+            AgentLifecycleObservation::new(Some(session_id.clone()), LifecycleSignal::Registered);
+        observation.agent_name = Some("hidden".to_owned());
+        observation.launch_id = Some(launch_id.clone());
+        observation.pane_id = Some(pane.clone());
+        observation.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+            crate::pane::RuntimeOwnerKind::Agent,
+            session_id.as_str(),
+            u32::MAX,
+            None,
+        ));
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: "owed-test",
+                agent_kind: kind.clone(),
+                event_name: "SessionStart",
+                observation: &observation,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+        assert!(
+            find_agent(
+                &store.snapshot_cached().unwrap().agents,
+                kind.as_str(),
+                &session_id,
+            )
+            .is_none(),
+            "precondition: dead owner hides row from runtime snapshot"
+        );
+        let row = store
+            .audit_rows()
+            .unwrap()
+            .find(kind.as_str(), &session_id)
+            .cloned()
+            .expect("precondition: audit rows retain the hidden session");
+        (dir, store, kind, launch_id, session_id, pane, row)
+    };
+
+    let seed_wait = |dir: &tempfile::TempDir,
+                     store: &Store,
+                     target_kind: &AgentKind,
+                     target_session: AgentSessionId| {
+        crate::harness::schedule::instances::seed(
+            store.paths(),
+            "shell-wait",
+            &crate::config::TaskEntry {
+                watch: Some(crate::config::WatchSpec::Command("cargo test".to_owned())),
+                root: dir.path().to_owned(),
+                wait: Some(crate::config::TaskTarget {
+                    kind: target_kind.clone(),
+                    session: target_session,
+                    handle: "@hidden".into(),
+                }),
+                ..crate::config::TaskEntry::default()
+            },
+        );
+    };
+
+    let resume_hidden = |store: &Store,
+                         kind: &AgentKind,
+                         session_id: &AgentSessionId,
+                         pane: &crate::ids::PaneId,
+                         next_launch: &AgentSessionId,
+                         prior_launch: &AgentSessionId| {
+        store
+            .attach_agent_pane(
+                kind,
+                session_id,
+                Some(next_launch),
+                &crate::ids::LoginName::default(),
+                "owed-test",
+                pane,
+                crate::pane::RuntimeOwner::new(
+                    crate::pane::RuntimeOwnerKind::Agent,
+                    session_id.as_str(),
+                    u32::MAX,
+                    None,
+                ),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            find_agent(
+                &store.snapshot_cached().unwrap().agents,
+                kind.as_str(),
+                session_id,
+            )
+            .is_none(),
+            "precondition: resumed dead owner stays hidden from runtime snapshot"
+        );
+        let resumed = store
+            .audit_rows()
+            .unwrap()
+            .find(kind.as_str(), session_id)
+            .cloned()
+            .expect("precondition: audit rows retain resumed session");
+        assert_eq!(resumed.launch_id.as_ref(), Some(next_launch));
+        assert_eq!(resumed.prior_launch_ids, vec![prior_launch.clone()]);
+    };
+
+    let mut actual: Vec<(&'static str, Option<OwedWake>)> = Vec::new();
+    let mut expected: Vec<(&'static str, Option<OwedWake>)> = Vec::new();
+    let mut record = |name: &'static str, want: Option<OwedWake>, got: Option<OwedWake>| {
+        expected.push((name, want));
+        actual.push((name, got));
+    };
+
+    // No debt on the hidden row, and no debt when neither source has a row.
+    {
+        let (_dir, store, kind, _, session_id, _, _) = setup_hidden();
+        record(
+            "no_debt",
+            None,
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+    {
+        let (_dir, store, kind, _, _, _, _) = setup_hidden();
+        record(
+            "never_registered",
+            None,
+            owed_wake(&store, &kind, &"never-registered".into()).unwrap(),
+        );
+    }
+
+    // Queued and claimed harness Wait notices.
+    for (name, status) in [
+        ("queued_wait_notice", MessageStatus::Queued),
+        ("claimed_wait_notice", MessageStatus::Claimed),
+    ] {
+        let (_dir, store, kind, _, session_id, _, row) = setup_hidden();
+        let mut wake = MessageRecord::new(
+            store.paths().workspace_id.clone(),
+            &row,
+            "shell finished".to_owned(),
+            DeliveryGate::Any,
+        )
+        .with_sender(MessageSender::Harness {
+            notice: HarnessNotice::Wait,
+        });
+        wake.status = status;
+        store.queue_message(&wake, "owed-test").unwrap();
+        record(
+            name,
+            Some(OwedWake::WakeInFlight),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+
+    // Armed one-shot waits in the loop catalog: current launch id, legacy session id,
+    // prior launch id after resume, plus neighbouring negative cases.
+    {
+        let (dir, store, kind, launch_id, session_id, _, _) = setup_hidden();
+        seed_wait(&dir, &store, &kind, launch_id);
+        record(
+            "armed_wait_launch_target",
+            Some(OwedWake::Wait),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+    {
+        let (dir, store, kind, _, session_id, _, _) = setup_hidden();
+        seed_wait(&dir, &store, &kind, session_id.clone());
+        record(
+            "armed_wait_session_target",
+            Some(OwedWake::Wait),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+    for (name, target_kind, target_launch, want) in [
+        (
+            "armed_wait_prior_launch_target",
+            "antigravity",
+            "launch_hidden",
+            Some(OwedWake::Wait),
+        ),
+        (
+            "armed_wait_unrelated_launch_target",
+            "antigravity",
+            "launch_unrelated",
+            None,
+        ),
+    ] {
+        let (dir, store, kind, launch_id, session_id, pane, _) = setup_hidden();
+        let next_launch = AgentSessionId::from("launch_resumed");
+        resume_hidden(&store, &kind, &session_id, &pane, &next_launch, &launch_id);
+        seed_wait(
+            &dir,
+            &store,
+            &AgentKind::new_unchecked(target_kind),
+            AgentSessionId::from(target_launch),
+        );
+        record(name, want, owed_wake(&store, &kind, &session_id).unwrap());
+    }
+
+    // Call schema answer owed.
+    {
+        let (_dir, store, kind, launch_id, session_id, _, _) = setup_hidden();
+        std::fs::create_dir_all(&store.paths().calls_dir).unwrap();
+        let now = jiff::Timestamp::now();
+        let call = CallRecord {
+            launch_id,
+            seats: Vec::new(),
+            stay: false,
+            schema: serde_json::json!({"type": "object", "required": ["verdict"]})
+                .as_object()
+                .cloned(),
+            created_at: now,
+            deadline: None,
+            answer: None,
+            asked: None,
+            timed_out_at: None,
+            rest_secs: None,
+            rest_booked_at: None,
+        };
+        crate::store::call::create(store.paths(), &call).unwrap();
+        record(
+            "call_answer",
+            Some(OwedWake::Answer),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+
+    // Conversation prompt owed.
+    {
+        let (_dir, store, kind, _, session_id, _, row) = setup_hidden();
+        let prompt = MessageRecord::new(
+            store.paths().workspace_id.clone(),
+            &row,
+            "continue work".to_owned(),
+            DeliveryGate::Done,
+        )
+        .with_sender(MessageSender::Human);
+        store.queue_message(&prompt, "owed-test").unwrap();
+        record(
+            "conversation_prompt",
+            Some(OwedWake::Message),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+
+    // Soft-compaction continue owed while unended and uninterrupted, cleared by an Interrupted
+    // context sidecar on the fallback row.
+    {
+        let (_dir, store, kind, _, session_id, _, row) = setup_hidden();
+        let mut continuation = MessageRecord::new(
+            store.paths().workspace_id.clone(),
+            &row,
+            "continue".to_owned(),
+            DeliveryGate::Done,
+        );
+        continuation.soft_compact = Some(SoftCompactStep::Continue);
+        continuation.sender = MessageSender::System;
+        store.queue_message(&continuation, "owed-test").unwrap();
+        record(
+            "soft_compact_continue",
+            Some(OwedWake::SoftCompact),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+    {
+        let (_dir, store, kind, _, session_id, _, row) = setup_hidden();
+        let mut continuation = MessageRecord::new(
+            store.paths().workspace_id.clone(),
+            &row,
+            "continue".to_owned(),
+            DeliveryGate::Done,
+        );
+        continuation.soft_compact = Some(SoftCompactStep::Continue);
+        continuation.sender = MessageSender::System;
+        store.queue_message(&continuation, "owed-test").unwrap();
+        let after = jiff::Timestamp::now() + std::time::Duration::from_secs(5);
+        let mut context = AgentContext::new(kind.as_str(), after);
+        context.settle = Some(TurnSettle::new(after, TurnSettleOutcome::Interrupted));
+        crate::store::agent_context::write(
+            store.runtime_paths(),
+            kind.as_str(),
+            session_id.as_str(),
+            &context,
+            None,
+            false,
+        )
+        .unwrap();
+        record(
+            "soft_compact_interrupted_sidecar",
+            None,
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+
+    assert_eq!(actual, expected);
 }

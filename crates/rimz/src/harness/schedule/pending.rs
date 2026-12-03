@@ -478,6 +478,7 @@ fn target_work_class(
 /// waits load these before the message queue and the rollup, since a wake
 /// publishes its message record before its catalog row is consumed. Readers
 /// match them only after [`Self::following`] files each under its holder.
+#[derive(Default)]
 pub(crate) struct SessionWaits {
     waits: BTreeMap<(AgentKind, AgentSessionId), Vec<PendingWait>>,
     /// The room's state, read for Audit rows when the reader's rows cannot
@@ -583,13 +584,23 @@ impl SessionWaits {
         take_waits(&mut self.following(rows).waits, agent)
     }
 
-    pub(crate) fn attach(self, snapshot: &mut SidebarSnapshot) {
-        let mut waits = self
-            .following(&snapshot.agents.iter().collect::<Vec<_>>())
-            .waits;
+    /// Attach armed waits onto `snapshot`'s rows and return the remaining
+    /// unattached waits (filed only over `snapshot`'s rows, plus Audit rows
+    /// for stray non-provisional session waits). Callers that fall back to a
+    /// retained row attach its waits through [`Self::attach_row`].
+    pub(crate) fn attach(self, snapshot: &mut SidebarSnapshot) -> Self {
+        let mut followed = self.following(&snapshot.agents.iter().collect::<Vec<_>>());
         for agent in Arc::make_mut(&mut snapshot.agents) {
-            agent.pending_waits = take_waits(&mut waits, agent);
+            agent.pending_waits = take_waits(&mut followed.waits, agent);
         }
+        followed
+    }
+
+    /// File remaining unattached waits over `agent` and attach any that belong
+    /// to it, using the same holder-key resolution runtime rows use.
+    pub(in crate::harness) fn attach_row(&mut self, agent: &mut AgentState) {
+        self.follow_holders([&*agent]);
+        agent.pending_waits = take_waits(&mut self.waits, agent);
     }
 }
 

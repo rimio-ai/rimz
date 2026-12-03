@@ -857,7 +857,7 @@ fn agent_card_without_process_has_stable_diagnostic_identity() {
 #[test]
 fn severity_table_pins_conditional_and_regression_categories() {
     let strand = [
-        ("held_unread", Some("dead_owner"), DiagSeverity::Warn),
+        ("failed", Some("dead_owner"), DiagSeverity::Warn),
         ("failed", Some("ghost_ttl"), DiagSeverity::Warn),
         ("completed", None, DiagSeverity::Info),
     ]
@@ -880,7 +880,7 @@ fn severity_table_pins_conditional_and_regression_categories() {
     assert_eq!(
         strand,
         [
-            ("held_unread", true, true),
+            ("failed", true, true),
             ("failed", true, true),
             ("completed", true, true),
         ]

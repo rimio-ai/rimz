@@ -236,7 +236,7 @@ pub fn queue_answer_notice(
     }
     let snapshot = store.snapshot_cached()?;
     let Some(row) =
-        crate::store::snapshot::find_agent(&snapshot.agents, run.kind.as_str(), agent_id)
+        crate::harness::owed::resolve_agent(store, &snapshot.agents, &run.kind, agent_id)?
     else {
         return Ok(());
     };
@@ -258,7 +258,7 @@ pub fn queue_answer_notice(
     };
     let mut notice = MessageRecord::new(
         run.workspace_id.clone(),
-        row,
+        &row,
         ANSWER_OWED.to_owned(),
         DeliveryGate::Done,
     )
@@ -494,5 +494,206 @@ mod tests {
             .map(|call| call.launch_id)
             .collect();
         assert_eq!(listed, [launch]);
+    }
+
+    #[test]
+    fn queue_answer_notice_queues_and_stamps_asked_when_runtime_row_is_missing() {
+        use crate::agents::{AgentLifecycleObservation, LifecycleSignal, PermissionMode};
+        use crate::ids::AgentKind;
+        use crate::store::message::HarnessNotice;
+        use crate::store::run::{ParkCause, RunRecord, RunStatus};
+        use crate::store::writer::AgentLifecycleIntent;
+        use crate::{RuntimePaths, WorkspaceResolver};
+
+        let setup = |with_wait_notice: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
+            let state = StatePaths::for_project_root(dir.path()).unwrap();
+            let runtime = RuntimePaths::for_state(&state).unwrap();
+            let store = Store::open(state, runtime).unwrap();
+            store.record_workspace(&workspace).unwrap();
+            std::fs::create_dir_all(&store.paths().calls_dir).unwrap();
+
+            let kind = AgentKind::new_unchecked("antigravity");
+            let launch_id = AgentSessionId::from("launch_hidden_call");
+            let session_id = AgentSessionId::from("hidden-call-session");
+            let pane = crate::ids::PaneId::parse("tmux:%1").unwrap();
+            let mut run = RunRecord::new(
+                store.paths().workspace_id.clone(),
+                kind.clone(),
+                PermissionMode::Auto,
+                "return verdict".to_owned(),
+                dir.path().to_owned(),
+            );
+            run.status = RunStatus::Running;
+            run.launch_id = Some(launch_id.clone());
+            run.agent_id = Some(session_id.clone());
+            crate::harness::run::create(store.paths(), &run).unwrap();
+
+            let identity = crate::store::writer::AgentLaunchIdentity {
+                kind: kind.clone(),
+                agent_id: launch_id.clone(),
+                launch_id: None,
+                name: "hidden".to_owned(),
+                name_explicit: false,
+                launch: crate::agents::LaunchParams::default(),
+                run_id: Some(run.run_id.clone()),
+                prompt: None,
+            };
+            store
+                .bind_agent_launch(&identity, "call-test", dir.path(), &pane, None)
+                .unwrap();
+            let mut registered = AgentLifecycleObservation::new(
+                Some(session_id.clone()),
+                LifecycleSignal::Registered,
+            );
+            registered.agent_name = Some("hidden".to_owned());
+            registered.launch_id = Some(launch_id.clone());
+            registered.pane_id = Some(pane);
+            registered.runtime_owner = Some(crate::pane::RuntimeOwner::new(
+                crate::pane::RuntimeOwnerKind::Agent,
+                session_id.as_str(),
+                u32::MAX,
+                None,
+            ));
+            store
+                .append_agent_lifecycle(AgentLifecycleIntent {
+                    session_name: "call-test",
+                    agent_kind: kind.clone(),
+                    event_name: "SessionStart",
+                    observation: &registered,
+                    spawned_subagents: &[],
+                })
+                .unwrap();
+            assert!(
+                crate::store::snapshot::find_agent(
+                    &store.snapshot_cached().unwrap().agents,
+                    kind.as_str(),
+                    &session_id,
+                )
+                .is_none(),
+                "precondition: dead owner hides row from runtime snapshot"
+            );
+            let audit_row = store
+                .audit_rows()
+                .unwrap()
+                .find(kind.as_str(), &session_id)
+                .cloned()
+                .expect("precondition: audit rows retain hidden session");
+
+            let call = CallRecord {
+                deadline: None,
+                ..record(&launch_id, Timestamp::now())
+            };
+            crate::store::call::create(store.paths(), &call).unwrap();
+
+            if with_wait_notice {
+                let wake = MessageRecord::new(
+                    store.paths().workspace_id.clone(),
+                    &audit_row,
+                    "shell finished".to_owned(),
+                    DeliveryGate::Any,
+                )
+                .with_sender(MessageSender::Harness {
+                    notice: HarnessNotice::Wait,
+                });
+                store.queue_message(&wake, "call-test").unwrap();
+            }
+
+            let adapter = crate::agents::definition_by_kind("antigravity").unwrap();
+            let started = AgentLifecycleObservation::new(
+                Some(session_id.clone()),
+                LifecycleSignal::TurnStarted { turn_id: None },
+            );
+            assert!(
+                crate::harness::run::settle_lifecycle(
+                    &store,
+                    &run.run_id,
+                    adapter,
+                    &started,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .is_none()
+            );
+            let ended = AgentLifecycleObservation::new(
+                Some(session_id.clone()),
+                LifecycleSignal::TurnEnded {
+                    errored: false,
+                    parked_on_background: false,
+                    turn_id: None,
+                },
+            );
+            assert!(
+                crate::harness::run::settle_lifecycle(
+                    &store,
+                    &run.run_id,
+                    adapter,
+                    &ended,
+                    Some("forgot to call submit".to_owned()),
+                    None,
+                )
+                .unwrap()
+                .is_none(),
+                "clean turn end must park rather than complete"
+            );
+            let parked = crate::harness::run::load(store.paths(), &run.run_id).unwrap();
+            assert!(parked.parked_at.is_some(), "run must be parked: {parked:?}");
+            (dir, store, kind, launch_id, session_id, run, parked)
+        };
+
+        // Parked on Answer alone with a missing runtime row: queues one System notice and stamps
+        // call.asked.
+        {
+            let (_dir, store, kind, launch_id, session_id, run, parked) = setup(false);
+            assert_eq!(parked.parked_on, Some(ParkCause::Wait));
+
+            queue_answer_notice(&store, "call-test", &run.run_id).unwrap();
+            queue_answer_notice(&store, "call-test", &run.run_id).unwrap();
+
+            let stored_call = crate::store::call::load(store.paths(), &launch_id)
+                .unwrap()
+                .unwrap();
+            let notices: Vec<_> = store
+                .list_messages()
+                .unwrap()
+                .into_iter()
+                .filter(|msg| msg.sender == MessageSender::System)
+                .collect();
+            assert!(
+                stored_call.asked.is_some(),
+                "call.asked must be stamped when runtime row is missing: {stored_call:?}"
+            );
+            assert_eq!(notices.len(), 1, "expected one System notice: {notices:?}");
+            let notice = &notices[0];
+            assert_eq!(Some(notice.message_id.clone()), stored_call.asked);
+            assert_eq!(notice.kind, kind);
+            assert_eq!(notice.agent_id, session_id);
+            assert_eq!(notice.launch_id.as_ref(), Some(&launch_id));
+            assert_eq!(notice.about_run.as_ref(), Some(&run.run_id));
+            assert_eq!(notice.text, ANSWER_OWED);
+        }
+
+        // Parked on a higher-priority Wait notice too: queues no answer notice and leaves asked
+        // unset.
+        {
+            let (_dir, store, _kind, launch_id, _session_id, run, parked) = setup(true);
+            assert_eq!(parked.parked_on, Some(ParkCause::WakeInFlight));
+
+            queue_answer_notice(&store, "call-test", &run.run_id).unwrap();
+
+            let stored_call = crate::store::call::load(store.paths(), &launch_id)
+                .unwrap()
+                .unwrap();
+            let notices: Vec<_> = store
+                .list_messages()
+                .unwrap()
+                .into_iter()
+                .filter(|msg| msg.sender == MessageSender::System)
+                .collect();
+            assert_eq!(stored_call.asked, None, "{stored_call:?}");
+            assert!(notices.is_empty(), "{notices:?}");
+        }
     }
 }

@@ -37,6 +37,7 @@ fn wake_in_flight_keeps_a_rested_agent_sleeping() {
                 Timestamp::now(),
             ),
             messages: vec![message],
+            unattached_waits: Default::default(),
             now: Timestamp::now(),
             card_status: CardStatus::from_demotion(ParkDemotion::default()),
         }
@@ -114,6 +115,7 @@ fn a_prompt_on_its_way_keeps_a_rested_agent_open() {
     let view = |message: MessageRecord| TurnWaitView {
         snapshot: SidebarSnapshot::build_with_agents(workspace.clone(), vec![agent.clone()], now),
         messages: vec![message],
+        unattached_waits: Default::default(),
         now,
         card_status: CardStatus::from_demotion(ParkDemotion::default()),
     };
@@ -193,6 +195,7 @@ fn turn_wait_reason_projects_each_open_status() {
     let view = TurnWaitView {
         snapshot: SidebarSnapshot::build_with_agents(workspace, vec![], Timestamp::now()),
         messages: vec![],
+        unattached_waits: Default::default(),
         now: Timestamp::now(),
         card_status: CardStatus::from_demotion(ParkDemotion::default()),
     };
@@ -247,6 +250,7 @@ fn a_raised_ask_ends_the_turn_for_join_and_report() {
         let view = TurnWaitView {
             snapshot: SidebarSnapshot::build_with_agents(workspace, vec![agent], now),
             messages: vec![],
+            unattached_waits: Default::default(),
             now,
             card_status: CardStatus::from_demotion(ParkDemotion::default()),
         };
@@ -270,6 +274,7 @@ fn provider_error_settles_the_turn_until_new_activity() {
     let view = TurnWaitView {
         snapshot: SidebarSnapshot::build_with_agents(workspace, vec![], now),
         messages: vec![],
+        unattached_waits: Default::default(),
         now,
         card_status: CardStatus::from_demotion(ParkDemotion::default()),
     };
@@ -376,6 +381,7 @@ fn spent_provider_pauses_end_turns_but_recoverable_and_budget_parks_stay_open() 
         let view = TurnWaitView {
             snapshot: SidebarSnapshot::build_with_agents(workspace.clone(), vec![], now),
             messages: vec![],
+            unattached_waits: Default::default(),
             now,
             card_status: CardStatus::from_demotion(ParkDemotion::new(&capacities, exhausted, now)),
         };
@@ -492,6 +498,7 @@ fn turn_wait_reason_defers_person_until_permission_review_expires() {
                 now,
             ),
             messages: vec![],
+            unattached_waits: Default::default(),
             now,
             card_status: CardStatus::from_demotion(ParkDemotion::default()),
         };
@@ -549,6 +556,7 @@ fn overdue_sent_wake_releases_sleeping_without_reconciliation() {
                         now,
                     ),
                     messages: vec![message.clone()],
+                    unattached_waits: Default::default(),
                     now,
                     card_status: CardStatus::from_demotion(ParkDemotion::default()),
                 };

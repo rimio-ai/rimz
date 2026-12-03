@@ -468,7 +468,7 @@ enum RecordMutation<T> {
 /// One strand check of a parked run, as the in-pane wrapper sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParkCheck {
-    /// No verdict: not parked, still owed a wake, unread, or waiting on ingress.
+    /// Not parked, still owed a wake, or waiting on unapplied hook frames.
     Live,
     /// Nothing owed and no pending hook frame of the run's kind under this
     /// `parked_at`; an identical second check settles.
@@ -485,10 +485,11 @@ pub enum ParkCheck {
 /// turn; any other park, or one an older binary took with no cause, fails as a
 /// lost wake.
 ///
-/// An open audit row without a runtime card or a known reason for its exclusion
-/// is unread, not nothing owed. This check leaves the run unchanged and records
-/// a diagnostic. A successful terminal settle records the verdict and its
-/// evidence too.
+/// A missing runtime card for an open durable row without a deliberate
+/// exclusion reason is read through its retained Audit row (`read_owed_wake`),
+/// so owed debt still holds the park while an actually empty queue settles.
+/// Every successful terminal settle records a `DiagEvent::StrandVerdict`
+/// diagnostic with its evidence.
 ///
 /// The CAS protects work resuming between the read and lock: the first
 /// in-turn signal (`TurnStarted`, `ToolUsed`, or `AwaitingInput`) clears
@@ -524,17 +525,6 @@ fn settle_stranded_park_with_clock(
     };
     let read = match read_owed_wake(store, &record.kind, agent_id, StrandRead::capture) {
         Ok(OwedReading::Owed(_)) => return Ok(ParkCheck::Live),
-        Ok(OwedReading::Unread(read)) => {
-            read.emit(
-                store.paths(),
-                record,
-                agent_id,
-                (parked_at, record.parked_on),
-                StrandVerdictOutcome::HeldUnread,
-                diagnostic_clock(),
-            );
-            return Ok(ParkCheck::Live);
-        }
         Err(error) => {
             tracing::debug!(run_id = %record.run_id, %error, "could not check parked run wake");
             return Ok(ParkCheck::Live);
