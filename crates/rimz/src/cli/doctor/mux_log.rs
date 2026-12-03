@@ -87,7 +87,8 @@ struct LogDiagnosis {
 struct LogWindow {
     /// Bytes of the tail to read.
     bytes: u64,
-    /// Most-recent issue groups to keep; older groups are counted and dropped.
+    /// Issue groups to keep; investigative groups take priority over routine
+    /// ones, and the rest are counted and dropped.
     issue_cap: usize,
     /// Ignore records written at or before this moment, so a cleared report
     /// only judges what happened since.
@@ -313,12 +314,21 @@ fn scan_tail(
 
     let mut groups: Vec<_> = groups.into_values().collect();
     groups.sort_by_key(|(last_index, _)| *last_index);
-    let omitted_issue_groups = groups.len().saturating_sub(cap);
-    let issues = groups
+    let total_groups = groups.len();
+    let (mut investigate, mut settled): (Vec<_>, Vec<_>) = groups
         .into_iter()
-        .skip(omitted_issue_groups)
-        .map(|(_, issue)| issue)
-        .collect();
+        .partition(|(_, issue)| issue.state == model::DoctorState::Investigate);
+    if investigate.len() > cap {
+        investigate.drain(..investigate.len() - cap);
+    }
+    let remaining = cap.saturating_sub(investigate.len());
+    if settled.len() > remaining {
+        settled.drain(..settled.len() - remaining);
+    }
+    investigate.extend(settled);
+    investigate.sort_by_key(|(last_index, _)| *last_index);
+    let omitted_issue_groups = total_groups - investigate.len();
+    let issues = investigate.into_iter().map(|(_, issue)| issue).collect();
     Ok(LogScan {
         size_bytes,
         scanned_bytes,

@@ -1125,6 +1125,9 @@ pub(super) enum Diagnostics {
     Ready {
         path: String,
         incidents: Vec<DiagIncident>,
+        omitted_investigate: usize,
+        omitted_settled: usize,
+        settled_counts: std::collections::BTreeMap<String, usize>,
     },
 }
 

@@ -117,13 +117,14 @@ fn scan_report_preserves_group_order_timestamps_and_evidence() {
                     issue["samples"] = serde_json::json!([]);
                 }
             }
-            let omitted = match cap {
-                10 => 0,
-                2 => 1,
-                0 => 3,
+            let (omitted, expected_issues) = match cap {
+                10 => (0, issues),
+                // `cap = 2` keeps both investigative groups ahead of the
+                // newer routine client-disconnect group.
+                2 => (1, vec![issues[0].clone(), issues[2].clone()]),
+                0 => (3, Vec::new()),
                 _ => unreachable!(),
             };
-            issues.drain(..omitted);
             assert_eq!(
                 actual,
                 serde_json::json!({
@@ -132,7 +133,7 @@ fn scan_report_preserves_group_order_timestamps_and_evidence() {
                     "records_before_cutoff": 1,
                     "since": parse_zellij_timestamp("2026-07-17 00:00:01.000"),
                     "problem_records": 5, "omitted_issue_groups": omitted,
-                    "log_text_omitted": !included, "issues": issues,
+                    "log_text_omitted": !included, "issues": expected_issues,
                 }),
                 "{mode:?}, cap {cap}"
             );
@@ -170,6 +171,76 @@ fn groups_before_cap_and_keeps_one_sample() {
     assert_eq!(scan.problem_records, 4);
     assert_eq!(scan.omitted_issue_groups, 1);
     assert_eq!(scan.issues.len(), 1);
+}
+
+#[test]
+fn cap_retains_older_investigate_groups_ahead_of_newer_expected_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mux.log");
+    std::fs::write(
+        &path,
+        "ERROR |zellij_server::screen| 2026-07-20 00:00:01.000 [screen] zellij-server/src/screen.rs:1: real server fault\n\
+         ERROR |zellij_server::route| 2026-07-20 00:00:02.000 [server_router] zellij-server/src/route.rs:75: Action CliPipe did not complete within 1s timeout\n\
+         ERROR |zellij_server::screen| 2026-07-20 00:00:03.000 [screen] zellij-server/src/screen.rs:9730: Pane with id Terminal(336) not found\n\
+         ERROR |zellij_server::os_input_output| 2026-07-20 00:00:04.000 [pty] zellij-server/src/terminal_bytes.rs:10: I/O error (os error 5)\n",
+    )
+    .unwrap();
+
+    let scan = scan_tail(
+        &path,
+        window(WINDOW_BYTES, 2),
+        parse_zellij_log_line,
+        diagnose_zellij_log_record,
+        LogText::Include,
+    )
+    .unwrap();
+
+    assert_eq!(scan.omitted_issue_groups, 2);
+    let kept: Vec<_> = scan
+        .issues
+        .iter()
+        .map(|issue| (issue.state, issue.summary.as_str()))
+        .collect();
+    assert_eq!(
+        kept,
+        vec![
+            (model::DoctorState::Investigate, "real server fault"),
+            (
+                model::DoctorState::Expected,
+                "read from a closed pane's terminal"
+            ),
+        ],
+        "older investigate survives and the remaining slot keeps the newest expected group"
+    );
+
+    let overflow_path = dir.path().join("overflow.log");
+    std::fs::write(
+        &overflow_path,
+        "ERROR |zellij_server::screen| 2026-07-20 00:00:01.000 [screen] zellij-server/src/screen.rs:1: fault one\n\
+         ERROR |zellij_server::screen| 2026-07-20 00:00:02.000 [screen] zellij-server/src/screen.rs:1: fault two\n\
+         ERROR |zellij_server::screen| 2026-07-20 00:00:03.000 [screen] zellij-server/src/screen.rs:1: fault three\n\
+         ERROR |zellij_server::screen| 2026-07-20 00:00:04.000 [screen] zellij-server/src/screen.rs:9730: Pane with id Terminal(336) not found\n",
+    )
+    .unwrap();
+    let overflow = scan_tail(
+        &overflow_path,
+        window(WINDOW_BYTES, 2),
+        parse_zellij_log_line,
+        diagnose_zellij_log_record,
+        LogText::Include,
+    )
+    .unwrap();
+    assert_eq!(overflow.omitted_issue_groups, 2);
+    let kept: Vec<_> = overflow
+        .issues
+        .iter()
+        .map(|issue| issue.summary.as_str())
+        .collect();
+    assert_eq!(
+        kept,
+        vec!["fault two", "fault three"],
+        "when investigate alone exceeds cap, keep the newest investigate groups"
+    );
 }
 
 #[test]

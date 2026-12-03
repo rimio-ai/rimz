@@ -148,7 +148,7 @@ fn hook_drainer_incidents_fold_agents_and_recovery_without_downgrading() {
             })
             .collect::<Option<Vec<_>>>();
         let Some(records) = records else { return false };
-        let incidents = diagnostic_incidents(records, 12, None, 2000);
+        let incidents = diagnostic_incidents(records, 12, None, 2000).incidents;
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].record_count, 2);
         let expected = if kind == "hook_drainer_reconnected" {
@@ -268,7 +268,7 @@ fn frozen_presence_roster_is_an_actionable_warning() {
         classify_diagnostic(&event, event.severity()),
         (model::DoctorState::Investigate, model::DoctorImpact::Warn)
     );
-    let incidents = diagnostic_incidents(vec![diag_record(1, event)], 12, None, 2);
+    let incidents = diagnostic_incidents(vec![diag_record(1, event)], 12, None, 2).incidents;
     assert_eq!(incidents.len(), 1);
     let summary = &incidents[0].summary;
     assert!(
@@ -807,7 +807,8 @@ fn diagnostic_incidents_collapse_same_episode_records() {
         12,
         None,
         0,
-    );
+    )
+    .incidents;
 
     assert_eq!(incidents.len(), 1);
     assert_eq!(incidents[0].last_at_ms, 2);
@@ -837,7 +838,8 @@ fn hook_lag_incidents_join_sparse_samples_and_keep_independent_peaks() {
         12,
         None,
         120_003 + 899_999,
-    );
+    )
+    .incidents;
     assert_eq!(
         incidents.len(),
         1,
@@ -856,7 +858,8 @@ fn hook_lag_incidents_join_sparse_samples_and_keep_independent_peaks() {
         json["drain_lag"],
         serde_json::json!({"worst_lag_ms": 1_399_944, "peak_pending_bytes": 5_474_624})
     );
-    let other = diagnostic_incidents(vec![diag_record(1, tick_breach(1, None, 5))], 12, None, 2);
+    let other =
+        diagnostic_incidents(vec![diag_record(1, tick_breach(1, None, 5))], 12, None, 2).incidents;
     assert!(
         serde_json::to_value(&other[0])
             .unwrap()
@@ -873,7 +876,8 @@ fn hook_lag_incidents_recover_at_fifteen_quiet_minutes() {
             12,
             None,
             100 + quiet_ms,
-        );
+        )
+        .incidents;
         let incident = &incidents[0];
         let expected = if quiet_ms < 900_000 {
             (model::DoctorState::Investigate, model::DoctorImpact::Warn)
@@ -903,7 +907,8 @@ fn hook_lag_incidents_split_at_fifteen_quiet_minutes() {
             12,
             None,
             2 + gap_ms,
-        );
+        )
+        .incidents;
         assert_eq!(
             incidents.len(),
             if gap_ms < 900_000 { 1 } else { 2 },
@@ -927,7 +932,8 @@ fn hook_lag_incidents_drop_records_at_or_before_watermark() {
         12,
         Some(10),
         12,
-    );
+    )
+    .incidents;
     assert_eq!(incidents.len(), 1);
     assert_eq!(incidents[0].record_count, 1);
     let json = serde_json::to_value(&incidents[0]).unwrap();
@@ -946,7 +952,7 @@ fn diagnostic_incidents_pair_recovery_and_keep_recurrence_distinct() {
     records.push(diag_record(20, tick_breach(10, Some(10), 13)));
     records.push(diag_record(21, tick_breach(30, None, 5)));
 
-    let incidents = diagnostic_incidents(records, 12, None, 0);
+    let incidents = diagnostic_incidents(records, 12, None, 0).incidents;
 
     assert_eq!(incidents.len(), 2);
     assert_eq!(incidents[0].record_count, 14);
@@ -988,7 +994,8 @@ fn diagnostic_incidents_pair_link_recovery_by_stable_episode_start() {
         12,
         None,
         0,
-    );
+    )
+    .incidents;
 
     assert_eq!(incidents.len(), 2);
     assert_eq!(incidents[0].record_count, 2);
@@ -1007,7 +1014,7 @@ fn diagnostic_incidents_collapse_cross_observer_frame_copies_only() {
     let mut recurrence = diag_record(3, frame_anomaly(901));
     recurrence.instance_id = second.instance_id.clone();
 
-    let incidents = diagnostic_incidents(vec![first, second, recurrence], 12, None, 0);
+    let incidents = diagnostic_incidents(vec![first, second, recurrence], 12, None, 0).incidents;
 
     assert_eq!(incidents.len(), 2);
     assert_eq!(incidents[0].record_count, 2);
@@ -1027,7 +1034,7 @@ fn diagnostic_incidents_collapse_cross_observer_presence_flaps() {
     let mut third = diag_record(3, presence_flap(900, 2_400));
     third.instance_id = Some(sidebar("sb_019ec1f0a25c7f9284d3b1e5c6a70b12"));
 
-    let incidents = diagnostic_incidents(vec![first, second, third], 12, None, 0);
+    let incidents = diagnostic_incidents(vec![first, second, third], 12, None, 0).incidents;
 
     assert_eq!(incidents.len(), 1);
     assert_eq!(incidents[0].record_count, 3);
@@ -1044,7 +1051,8 @@ fn diagnostic_incidents_split_same_identity_after_quiet_gap() {
         12,
         None,
         0,
-    );
+    )
+    .incidents;
 
     assert_eq!(incidents.len(), 2);
 
@@ -1060,7 +1068,8 @@ fn diagnostic_incidents_split_same_identity_after_quiet_gap() {
         12,
         None,
         0,
-    );
+    )
+    .incidents;
     assert_eq!(
         incidents.len(),
         2,
@@ -1156,7 +1165,8 @@ fn account_link_repeat_stays_investigate_when_quieter_upkeep_merges() {
         12,
         None,
         0,
-    );
+    )
+    .incidents;
     assert_eq!(incidents.len(), 1);
     assert_eq!(incidents[0].record_count, 2);
     assert_eq!(incidents[0].state, model::DoctorState::Investigate);
@@ -1196,7 +1206,8 @@ fn model_catalog_baked_fallback_stays_investigate_when_cached_catalog_merges() {
             12,
             None,
             0,
-        );
+        )
+        .incidents;
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].record_count, 2);
         assert_eq!(
@@ -1486,10 +1497,137 @@ fn diagnostic_incidents_drop_records_at_or_before_watermark() {
         12,
         Some(10),
         0,
-    );
+    )
+    .incidents;
 
     assert_eq!(incidents.len(), 1);
     assert_eq!(incidents[0].last_at_ms, 11);
+}
+
+fn fetch_cycle_stats() -> DiagEvent {
+    DiagEvent::FetchCycleStats {
+        interval_ms: 60_100,
+        cycles: 5,
+        content_reductions: 2,
+        unchanged_reductions: 3,
+        fold_ms: 4,
+        backstop_cycles: 1,
+        deadline_cycles: 0,
+        normal_request_cycles: 2,
+        fresh_panes_request_cycles: 1,
+        hard_refresh_request_cycles: 1,
+        unwatched_cycles: 0,
+    }
+}
+
+fn width_settle(cols: u16) -> DiagEvent {
+    DiagEvent::SidebarWidthSettle {
+        settled_cols: cols,
+        learned_step: None,
+        outcome: rimz::diag::record::SidebarWidthSettleOutcome::ReachedTolerance,
+    }
+}
+
+#[test]
+fn diagnostic_incidents_keep_older_investigate_behind_routine_flood() {
+    let mut records = vec![diag_record(1_000, frame_anomaly(1_000))];
+    for i in 1..=13_u64 {
+        records.push(diag_record(1_000 + i * 61_000, fetch_cycle_stats()));
+    }
+    records.push(diag_record(1_000 + 14 * 61_000, width_settle(32)));
+    records.push(diag_record(1_000 + 15 * 61_000, width_settle(34)));
+
+    let summary = diagnostic_incidents(records, 12, None, 2_000_000);
+
+    assert_eq!(summary.omitted_investigate, 0);
+    assert_eq!(summary.omitted_settled, 3);
+    assert_eq!(
+        summary.settled_counts,
+        BTreeMap::from([
+            ("fetch_cycle_stats".to_owned(), 13),
+            ("sidebar_width_settle".to_owned(), 2),
+        ])
+    );
+    assert_eq!(
+        summary.incidents.len(),
+        13,
+        "1 investigative + 12 newest settled: {:?}",
+        summary
+            .incidents
+            .iter()
+            .map(|i| (&i.kind, i.state, i.last_at_ms))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(summary.incidents[0].kind, "frame_anomaly");
+    assert_eq!(summary.incidents[0].state, model::DoctorState::Investigate);
+    assert_eq!(summary.incidents[0].last_at_ms, 1_000);
+    assert!(
+        summary
+            .incidents
+            .windows(2)
+            .all(|pair| pair[0].last_at_ms <= pair[1].last_at_ms),
+        "kept incidents stay in chronological order"
+    );
+}
+
+#[test]
+fn diagnostic_incidents_settle_quiet_hook_lag_before_per_class_cap() {
+    // 12 quiet hook_drain_lag episodes sit after an older Investigate incident.
+    // Settling them before trimming ensures they land in the settled class
+    // rather than evicting the older investigative incident.
+    let mut records = vec![diag_record(1_000, frame_anomaly(1_000))];
+    let step_ms = 16 * 60 * 1_000_u64;
+    for i in 1..=12_u64 {
+        records.push(diag_record(1_000 + i * step_ms, hook_lag(60_000, 1024)));
+    }
+    let now_ms = 1_000 + 13 * step_ms;
+
+    let summary = diagnostic_incidents(records, 12, None, now_ms);
+
+    assert_eq!(summary.omitted_investigate, 0);
+    assert_eq!(summary.omitted_settled, 0);
+    assert_eq!(
+        summary.settled_counts,
+        BTreeMap::from([("hook_drain_lag".to_owned(), 12)])
+    );
+    assert_eq!(summary.incidents.len(), 13);
+    assert_eq!(summary.incidents[0].kind, "frame_anomaly");
+    assert_eq!(summary.incidents[0].state, model::DoctorState::Investigate);
+    assert!(
+        summary.incidents[1..]
+            .iter()
+            .all(|incident| incident.kind == "hook_drain_lag"
+                && incident.state == model::DoctorState::Recovered),
+        "every quiet hook lag settled to recovered before the cap"
+    );
+}
+
+#[test]
+fn diagnostic_incidents_cap_each_class_independently_and_preserve_order() {
+    let mut records = Vec::new();
+    for i in 1..=14_u64 {
+        let at_ms = i * 61_000;
+        records.push(diag_record(at_ms, fetch_cycle_stats()));
+        records.push(diag_record(at_ms, frame_anomaly(at_ms)));
+    }
+
+    let summary = diagnostic_incidents(records, 12, None, 2_000_000);
+
+    assert_eq!(summary.omitted_investigate, 2);
+    assert_eq!(summary.omitted_settled, 2);
+    assert_eq!(
+        summary.settled_counts,
+        BTreeMap::from([("fetch_cycle_stats".to_owned(), 14)])
+    );
+    assert_eq!(summary.incidents.len(), 24);
+    assert_eq!(summary.incidents[0].last_at_ms, 3 * 61_000);
+    assert_eq!(
+        summary.incidents[0].kind, "fetch_cycle_stats",
+        "equal last_at_ms ties keep builder order"
+    );
+    assert_eq!(summary.incidents[1].last_at_ms, 3 * 61_000);
+    assert_eq!(summary.incidents[1].kind, "frame_anomaly");
+    assert_eq!(summary.incidents.last().unwrap().last_at_ms, 14 * 61_000);
 }
 
 #[test]

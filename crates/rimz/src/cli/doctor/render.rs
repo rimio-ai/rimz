@@ -2027,7 +2027,7 @@ fn render_mux_log_notes(w: &mut impl Write, log: &MuxLog, tally: &mut Tally) -> 
         detail(
             w,
             palette::muted(),
-            &format!("{omitted_issue_groups} older issue groups omitted"),
+            &format!("{} omitted", plural(*omitted_issue_groups, "issue group")),
         )?;
     }
     Ok(())
@@ -3520,24 +3520,45 @@ fn render_diagnostics(
     }
     match diagnostics {
         Diagnostics::Unavailable => writeln!(w, "  {}", paint(palette::faint(), "unavailable")),
-        Diagnostics::Ready { path, incidents } if incidents.is_empty() => writeln!(
-            w,
-            "  {}",
-            paint(palette::faint(), &format!("no recent records ({path})"))
-        ),
+        Diagnostics::Ready {
+            path,
+            incidents,
+            omitted_investigate,
+            omitted_settled,
+            settled_counts,
+        } if incidents.is_empty()
+            && *omitted_investigate == 0
+            && *omitted_settled == 0
+            && settled_counts.is_empty() =>
+        {
+            writeln!(
+                w,
+                "  {}",
+                paint(palette::faint(), &format!("no recent records ({path})"))
+            )
+        }
         // An incident RimZ already understood — expected, contained, or
         // recovered — is evidence that the machinery worked. Those earn a
         // summary by kind; audit includes them in the table as context.
-        Diagnostics::Ready { path, incidents } => {
-            let (settled, open): (Vec<_>, Vec<_>) = incidents
+        Diagnostics::Ready {
+            path,
+            incidents,
+            omitted_investigate,
+            omitted_settled,
+            settled_counts,
+        } => {
+            let open_count = incidents
                 .iter()
-                .partition(|incident| incident.state != DoctorState::Investigate);
+                .filter(|incident| incident.state == DoctorState::Investigate)
+                .count();
+            let total_settled: usize = settled_counts.values().sum();
+            let total = open_count + *omitted_investigate + total_settled;
             writeln!(
                 w,
                 "  {}",
                 paint(
                     palette::muted(),
-                    &format!("{} recent incidents ({path})", incidents.len())
+                    &format!("{} ({path})", plural(total, "recent incident"))
                 )
             )?;
             let now_ms = rimz::utils::time::unix_now_ms();
@@ -3566,25 +3587,46 @@ fn render_diagnostics(
                     cell(incident_summary(incident)).fg(palette::body()),
                 ]);
             }
-            if tally.audit || !open.is_empty() {
+            if (tally.audit && !incidents.is_empty()) || (!tally.audit && open_count > 0) {
                 table.render(w)?;
             }
-            if !tally.audit && !settled.is_empty() {
-                let mut kinds: Vec<_> = settled
-                    .iter()
-                    .map(|incident| incident.kind.as_str())
-                    .collect();
-                kinds.sort_unstable();
-                kinds.dedup();
-                note(
-                    w,
-                    Health::Info,
-                    &format!(
-                        "{} handled and closed themselves: {}",
-                        settled.len(),
-                        naming(kinds.into_iter())
-                    ),
-                )?;
+            if tally.audit {
+                let mut omitted_parts = Vec::new();
+                if *omitted_investigate > 0 {
+                    omitted_parts
+                        .push(plural(*omitted_investigate, "older investigative incident"));
+                }
+                if *omitted_settled > 0 {
+                    omitted_parts.push(plural(*omitted_settled, "older settled incident"));
+                }
+                if !omitted_parts.is_empty() {
+                    note(
+                        w,
+                        Health::Neutral,
+                        &format!("{} omitted", omitted_parts.join(" and ")),
+                    )?;
+                }
+            } else {
+                if *omitted_investigate > 0 {
+                    note(
+                        w,
+                        Health::Neutral,
+                        &format!(
+                            "{} omitted",
+                            plural(*omitted_investigate, "older investigative incident")
+                        ),
+                    )?;
+                }
+                if total_settled > 0 {
+                    note(
+                        w,
+                        Health::Info,
+                        &format!(
+                            "{total_settled} handled and closed themselves: {}",
+                            naming(settled_counts.keys().map(String::as_str))
+                        ),
+                    )?;
+                }
             }
             Ok(())
         }
