@@ -1426,7 +1426,7 @@ mod unloaded_hold_tests {
         let restored = nix::sys::termios::tcgetattr(&pty.slave).unwrap();
         assert_eq!(
             restored, original,
-            "hold loop must restore terminal modes before resuming"
+            "hold loop must restore termios before resuming"
         );
         // The wake keypress must have been consumed so it never leaks into the resumed provider.
         let pending = rustix::io::ioctl_fionread(&pty.slave).unwrap_or(0);
