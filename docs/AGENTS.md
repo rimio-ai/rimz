@@ -48,7 +48,7 @@ How to find the sentences a change made false.
 - A test whose body a change edits is grepped by name across `docs/` (`rg -n '<test_name>' docs`): a contributing page can cite it as the shape of a rule the edit breaks.
 - A changed argv is grepped with any separator between its tokens (`'attach.{1,4}--create'`): a test joins them with a tab or lists them as array elements.
 - Every `rg` names its path (`rg PATTERN .`): in an agent shell stdin is not a terminal, so a pathless `rg` reads stdin and hangs.
-- A tree-wide sweep passes `--no-ignore-dot`, since the root `.ignore` skips `docs/externals/`, `examples/`, `supply-chain/`, and `CHANGELOG.md`, and `--hidden` or `.github` when workflows are in scope.
+- A tree-wide sweep passes `--no-ignore-dot`, since the root `.ignore` skips `docs/externals/`, `examples/`, `supply-chain/`, and `CHANGELOG.md`, and `--hidden` or `.github` when workflows are in scope. Add `-g '!examples/**'` unless the user asked for `examples/` (root `AGENTS.md`).
 - Scan Markdown with `rg -o '.{0,80}PATTERN.{0,80}'`, never `cut -c`: a paragraph is one line.
 
 ## Documentation map
