@@ -555,18 +555,20 @@ fn focus_action_count(log: &Path) -> usize {
         .unwrap_or_default()
 }
 
+fn is_presence_plugin_pane(pane: &ListedPane) -> bool {
+    pane.is_plugin
+        && pane
+            .title
+            .as_deref()
+            .is_some_and(|title| title.contains("rimz-presence-zellij"))
+}
+
 fn presence_plugin_panes(xdg: &Path, session: &str) -> Result<Vec<ListedPane>, String> {
     list_panes(xdg, session).map(|snapshot| {
         snapshot
             .panes
             .into_iter()
-            .filter(|pane| {
-                pane.is_plugin
-                    && pane
-                        .title
-                        .as_deref()
-                        .is_some_and(|title| title.contains("rimz-presence-zellij"))
-            })
+            .filter(is_presence_plugin_pane)
             .collect()
     })
 }
@@ -628,6 +630,15 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
         project_root: sidebar.project_root.clone(),
         session_options: zellij::zellij_session_options(&sidebar.config.zellij),
     };
+    let has_expected_link = |panes: &[ListedPane]| {
+        panes.iter().any(|pane| {
+            pane.is_plugin
+                && pane
+                    .title
+                    .as_deref()
+                    .is_some_and(|title| title.ends_with(expected_link_title))
+        })
+    };
     let assert_background = || {
         let presence = presence_plugin_panes(room.path(), room.name()).unwrap();
         assert_eq!(presence.len(), 1, "{presence:?}");
@@ -636,17 +647,19 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
             "{presence:?}"
         );
         let panes = list_panes(room.path(), room.name()).unwrap();
-        assert!(
-            panes.panes.iter().any(|pane| {
-                pane.is_plugin
-                    && pane
-                        .title
-                        .as_deref()
-                        .is_some_and(|title| title.ends_with(expected_link_title))
-            }),
-            "{panes:?}"
-        );
+        assert!(has_expected_link(&panes.panes), "{panes:?}");
         presence[0].id
+    };
+    let wait_for_background_plugins = || {
+        poll_until(
+            SPAWN_TIMEOUT,
+            || list_panes(room.path(), room.name()),
+            |snapshot| {
+                snapshot.panes.iter().any(is_presence_plugin_pane)
+                    && has_expected_link(&snapshot.panes)
+            },
+            "birth background plugins materialize on first attach",
+        );
     };
     let (mut client, original_id) = if client_scoped_plugins {
         let before_attach = presence_plugin_panes(room.path(), room.name()).unwrap();
@@ -675,18 +688,26 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
             "detached re-entry must not spawn a duplicate presence plugin: {after_detached_reentry:?}"
         );
         let client = AttachedClient::attach(&room, 120, 40);
-        poll_until(
-            SPAWN_TIMEOUT,
-            || presence_plugin_panes(room.path(), room.name()),
-            |panes| !panes.is_empty(),
-            "birth presence plugin loads on first attach",
-        );
+        wait_for_background_plugins();
         let original_id = assert_background();
         (client, original_id)
     } else {
-        let original_id = assert_background();
+        // On Zellij < 0.46.0, a RemoveClient(1) landing between ApplyLayout(1) and AddPlugin
+        // empties active_tab_ids and parks load_plugins AddPlugin until the first real client
+        // attaches. Assert suppression when already materialized, then verify both plugins after
+        // attach (preserving the pane id when already materialized).
+        let before_attach = presence_plugin_panes(room.path(), room.name()).unwrap();
+        assert!(before_attach.len() <= 1, "{before_attach:?}");
+        let pre_attach_id = before_attach.first().map(|pane| {
+            assert!(pane.is_suppressed && !pane.is_floating, "{before_attach:?}");
+            pane.id
+        });
         let client = AttachedClient::attach(&room, 120, 40);
-        assert_eq!(assert_background(), original_id);
+        wait_for_background_plugins();
+        let original_id = assert_background();
+        if let Some(pre_id) = pre_attach_id {
+            assert_eq!(original_id, pre_id);
+        }
         (client, original_id)
     };
     let before: BTreeSet<_> = work_pane_geometry(room.path(), room.name())
