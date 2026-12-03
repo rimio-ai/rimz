@@ -190,9 +190,12 @@ pub(crate) fn read_cached_one(
     (record.kind.as_str() == kind && record.agent_id.as_str() == agent_id).then_some(record)
 }
 
-/// Merge transcript-derived local context into a sidecar record. Local refresh
-/// owns tokens, cost, model identity/display, observed reasoning effort, and
-/// the transcript stat gate; a tail that misses effort preserves the prior value.
+/// Merge transcript-derived local context into a sidecar record. Each patch
+/// updates tokens, cost, model identity/display, observed reasoning effort, and
+/// the transcript stat gate through its `FieldPatch` choices (setting, clearing,
+/// or keeping each field); when `LocalContextPatch::model_yields_to_rich` is
+/// set, model identity/display and effort yield once a rich-context push has
+/// landed (`AgentContextRecord::rich_observed_at`).
 pub fn merge_local_context(
     runtime: &RuntimePaths,
     definition: &AgentSpec,

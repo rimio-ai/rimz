@@ -408,7 +408,8 @@ fn since_label(since: jiff::Timestamp) -> String {
     )
 }
 
-/// The member's recorded model, verbatim, joined to its effort.
+/// The member's model (joined context first, else the durable record), verbatim,
+/// joined to its effort.
 fn model_label(member: &AttributionMember) -> String {
     match (member.model.as_deref(), member.effort.as_deref()) {
         (Some(model), Some(effort)) => format!("{model}@{effort}"),
