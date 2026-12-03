@@ -2281,6 +2281,79 @@ fn doctor_reports_outdated_claude_owned_handler_but_missing_events_are_not_insta
 }
 
 #[test]
+fn doctor_reports_outdated_antigravity_plugin_but_missing_events_or_mcp_are_not_installed() {
+    let env = Env::new();
+    let stub_dir = stub_agent_binaries(&env, &["agy"]);
+    env.install_agent_hooks("antigravity");
+    let plugin = env.home_root.join(".gemini/config/plugins/rimz");
+    let mcp_path = plugin.join("mcp_config.json");
+    let hooks_path = plugin.join("hooks.json");
+
+    let mut mcp: Value = serde_json::from_slice(&std::fs::read(&mcp_path).unwrap()).unwrap();
+    mcp["mcpServers"]["tools"]["description"] = json!("RimZ tools");
+    std::fs::write(&mcp_path, serde_json::to_vec(&mcp).unwrap()).unwrap();
+
+    let report = doctor_json(
+        &env.rimz()
+            .args(["doctor", "--json"])
+            .env("PATH", &stub_dir)
+            .output()
+            .unwrap(),
+    );
+    let row = hook(report["hooks"].as_array().unwrap(), "antigravity");
+    assert_eq!(row["status"]["state"], "outdated", "{row}");
+    assert_eq!(row["status"]["files"], json!([mcp_path]));
+    assert_eq!(
+        fix(row),
+        "run `rimz hooks install antigravity` to update ~/.gemini/config/plugins/rimz/mcp_config.json"
+    );
+
+    let canonical_hooks = std::fs::read(&hooks_path).unwrap();
+    let mut hooks: Value = serde_json::from_slice(&canonical_hooks).unwrap();
+    hooks["rimz"].as_object_mut().unwrap().remove("Stop");
+    std::fs::write(&hooks_path, serde_json::to_vec(&hooks).unwrap()).unwrap();
+    let report = doctor_json(
+        &env.rimz()
+            .args(["doctor", "--json"])
+            .env("PATH", &stub_dir)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        hook(report["hooks"].as_array().unwrap(), "antigravity")["status"]["state"],
+        "not_installed"
+    );
+
+    std::fs::write(&hooks_path, &canonical_hooks).unwrap();
+    mcp["mcpServers"]["tools"]["disabled"] = json!(true);
+    std::fs::write(&mcp_path, serde_json::to_vec(&mcp).unwrap()).unwrap();
+    let report = doctor_json(
+        &env.rimz()
+            .args(["doctor", "--json"])
+            .env("PATH", &stub_dir)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        hook(report["hooks"].as_array().unwrap(), "antigravity")["status"]["state"],
+        "not_installed"
+    );
+
+    std::fs::remove_file(&mcp_path).unwrap();
+    let report = doctor_json(
+        &env.rimz()
+            .args(["doctor", "--json"])
+            .env("PATH", &stub_dir)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        hook(report["hooks"].as_array().unwrap(), "antigravity")["status"]["state"],
+        "not_installed"
+    );
+}
+
+#[test]
 fn doctor_reports_outdated_named_claude_only_in_accounts_and_deduplicates_shared_files() {
     let env = Env::new();
     let stub_dir = stub_agent_binaries(&env, &["claude"]);
