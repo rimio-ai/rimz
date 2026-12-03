@@ -153,8 +153,15 @@ pub(super) fn send(tools: &Tools, args: &MessageArgs) -> Result<Answer, Failure>
     Ok(Answer::data(&answer(result, notices.into_lines())))
 }
 
-/// The dispatch's outcomes as rows, each interrupt the receiver did not confirm a warning.
+/// The dispatch's outcomes as rows, with a warning for each interrupt the receiver did not
+/// confirm and each receiver the dispatch left out.
 fn answer(result: DispatchResult, mut warnings: Vec<String>) -> Sent {
+    warnings.extend(
+        result
+            .missed
+            .iter()
+            .map(|(address, reason)| format!("not sent to {address}: {reason}")),
+    );
     let messages = result
         .outcomes
         .into_iter()

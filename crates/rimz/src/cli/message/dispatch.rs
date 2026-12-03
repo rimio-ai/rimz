@@ -194,6 +194,14 @@ pub(super) fn send_message_to(
         }
         Err(err) => return Err(map_dispatch_err(err, &ctx)),
     };
+    // A fan-out receiver the dispatch refused did not stop the rest, so it warns.
+    let warning = crate::cli::render::paint(crate::cli::render::palette::warn().bold(), "warning:");
+    for (address, reason) in &result.missed {
+        writeln!(
+            crate::cli::render::err(),
+            "{warning} not sent to {address}: {reason}"
+        )?;
+    }
     send::report_dispatch(kind, &target, &result.outcomes, &result.compacted)
 }
 
