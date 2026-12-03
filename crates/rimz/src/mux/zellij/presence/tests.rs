@@ -432,6 +432,140 @@ fn presence_upgrade_without_current_writer_boots_and_dumps() {
     assert!(log.contains("--name rimz:dump_topology -- dump"), "{log}");
 }
 
+#[cfg(unix)]
+#[test]
+fn clientless_046_convergence_and_upgrade_do_not_pipe_duplicate_presence_plugin() {
+    use crate::disk::paths::RuntimePaths;
+    use crate::mux::zellij::pane_topology::write_pane_topology_cache;
+
+    let make_shim = |version: &str, clients_line: &str, panes_json: &str| {
+        super::super::tests::support::zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    {clients_line}
+    ;;
+  *" action list-panes --all --json "*)
+    printf '%s\n' '{panes_json}'
+    ;;
+esac
+exit 0
+"#
+        ))
+    };
+
+    // 1. Clientless 0.46.1 with matching desired identity and no topology cache
+    //    (e.g. reload on a freshly born or long-detached room): neither upgrade
+    //    nor explicit convergence may send a `--plugin` pipe.
+    let (temp, shim) = make_shim("0.46.1", "", "[]");
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    backend.record_presence_desired(&opts);
+    assert_eq!(
+        backend
+            .upgrade_presence_plugin_with(&opts, Duration::ZERO, Duration::ZERO)
+            .expect("detached 0.46 upgrade with matching desired identity"),
+        PresenceUpgrade::Current,
+    );
+    backend
+        .converge_presence_plugin_for_with(&opts, Duration::ZERO, Duration::ZERO)
+        .expect("detached 0.46 convergence with matching desired identity");
+    let log = shim_log(&temp);
+    assert!(
+        !log.contains("--plugin"),
+        "clientless 0.46 matching reload/convergence must not pipe a duplicate plugin:\n{log}",
+    );
+
+    // 2. Clientless 0.46.1 right after detach: topology cache is still fresh
+    //    with the current writer, while live_presence_plugin_ids is empty
+    //    because 0.46 unloaded the plugin into plugin_metadata. Upgrade must
+    //    treat it as Current without piping a duplicate boot.
+    let (temp, shim) = make_shim("0.46.1", "", "[]");
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    write_pane_topology_cache(
+        &runtime,
+        &PaneTopologyCache {
+            session_name: opts.session_name.clone(),
+            produced_at_ms: unix_now_ms(),
+            writer: Some(current_writer(2, u64::MAX)),
+            focused_pane: None,
+            clients_withheld: false,
+            clients: None,
+            panes: Vec::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        backend
+            .upgrade_presence_plugin_with(&opts, Duration::ZERO, Duration::ZERO)
+            .expect("detached 0.46 upgrade after recent detach"),
+        PresenceUpgrade::Current,
+    );
+    let log = shim_log(&temp);
+    for forbidden in ["--plugin", "--name rimz:retire", "close-pane"] {
+        assert!(
+            !log.contains(forbidden),
+            "detached 0.46 fresh-writer cleanup must leave parked metadata alone ({forbidden}):\n{log}",
+        );
+    }
+
+    // 3. Clientless 0.46.1 with absent desired identity (upgrade to a new build
+    //    while detached): pipes boot once and skips the redundant `--plugin` dump.
+    let (temp, shim) = make_shim("0.46.1", "", "[]");
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    assert_eq!(
+        backend
+            .upgrade_presence_plugin_with(&opts, Duration::ZERO, Duration::ZERO)
+            .expect("detached 0.46 upgrade without matching desired identity"),
+        PresenceUpgrade::Upgraded,
+    );
+    let log = shim_log(&temp);
+    assert_eq!(
+        log.matches("--name rimz_presence_boot -- load").count(),
+        1,
+        "detached 0.46 upgrade should pipe boot once:\n{log}",
+    );
+    assert!(
+        !log.contains("--name rimz:dump_topology"),
+        "detached 0.46 upgrade must not send a second --plugin dump pipe:\n{log}",
+    );
+
+    // 4. Attached 0.46.1 and clientless 0.45.1 both keep the full boot + dump
+    //    convergence path.
+    for (version, clients) in [("0.46.1", "printf '2 terminal_1 sh\\n'"), ("0.45.1", "")] {
+        let (temp, shim) = make_shim(version, clients, "[]");
+        let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+        let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+        runtime.ensure_dirs().unwrap();
+        backend.record_presence_desired(&opts);
+        assert_eq!(
+            backend
+                .upgrade_presence_plugin_with(&opts, Duration::ZERO, Duration::ZERO)
+                .unwrap_or_else(|err| panic!("zellij {version} upgrade failed: {err}")),
+            PresenceUpgrade::Upgraded,
+        );
+        let log = shim_log(&temp);
+        assert!(
+            log.contains("--name rimz_presence_boot -- load"),
+            "zellij {version} must pipe boot:\n{log}",
+        );
+        assert!(
+            log.contains("--name rimz:dump_topology -- dump"),
+            "zellij {version} must pipe dump:\n{log}",
+        );
+    }
+}
+
 #[test]
 fn presence_plugin_gate_requires_fresh_matching_build_and_config() {
     use crate::mux::zellij::pane_topology::{PaneTopologyCache, TopologyWriter};

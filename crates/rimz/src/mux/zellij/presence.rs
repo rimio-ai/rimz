@@ -232,6 +232,18 @@ fn writer_matches(writer: &TopologyWriter, build: &str, config: &str) -> bool {
     writer.build.as_deref() == Some(build) && writer.config.as_deref() == Some(config)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresenceEnsure {
+    /// Piped into a session that executes plugins immediately (attached, or pre-0.46).
+    Piped,
+    /// Piped once into a clientless 0.46+ session whose desired identity did not
+    /// match; a second `--plugin` pipe (`dump`) would park a duplicate copy.
+    PipedDetached,
+    /// Skipped piping on a clientless 0.46+ session whose desired identity
+    /// already matched the parked plugin metadata.
+    DeferredDetached,
+}
+
 impl ZellijBackend {
     pub(super) fn live_presence_plugin_ids(&self, session_name: &str) -> Result<Vec<u32>> {
         let mut ids = self
@@ -285,8 +297,11 @@ impl ZellijBackend {
                 "presence live-id inspection failed; falling back to full convergence",
             ),
         }
-        self.converge_presence_plugin_for_with(opts, timeout, poll_step)?;
-        Ok(PresenceUpgrade::Upgraded)
+        let ensured = self.converge_presence_plugin_for_with(opts, timeout, poll_step)?;
+        Ok(match ensured {
+            PresenceEnsure::DeferredDetached => PresenceUpgrade::Current,
+            PresenceEnsure::Piped | PresenceEnsure::PipedDetached => PresenceUpgrade::Upgraded,
+        })
     }
 
     /// Explicit convergence for reload and live-session callers.
@@ -299,6 +314,7 @@ impl ZellijBackend {
             PRESENCE_RETIRE_PROOF_TIMEOUT,
             TOPOLOGY_CACHE_POLL_STEP,
         )
+        .map(|_| ())
     }
 
     fn converge_presence_plugin_for_with(
@@ -306,16 +322,23 @@ impl ZellijBackend {
         opts: &super::super::PresencePluginOptions,
         timeout: Duration,
         poll_step: Duration,
-    ) -> Result<()> {
+    ) -> Result<PresenceEnsure> {
         let floor_ms = unix_now_ms();
-        self.ensure_presence_plugin_for(opts)?;
+        let ensured = self.ensure_presence_plugin_outcome(opts)?;
+        if ensured != PresenceEnsure::Piped {
+            // While clientless on 0.46+, plugins stay parked/unloaded: a second
+            // `--plugin` pipe (`dump`) queues another parked copy instead of
+            // waking the existing one, and no plugin runs to prove replacement
+            // until a client attaches.
+            return Ok(ensured);
+        }
         match self.pipe_to_presence_plugin(opts, PRESENCE_TOPOLOGY_PIPE, "dump") {
             Ok(()) | Err(MuxErr::Timeout { .. }) => {}
             Err(err) => return Err(err),
         }
 
         self.retire_proven_presence_plugin_for(opts, floor_ms, timeout, poll_step);
-        Ok(())
+        Ok(ensured)
     }
 
     pub(super) fn record_presence_desired(&self, opts: &super::super::PresencePluginOptions) {
@@ -360,6 +383,13 @@ impl ZellijBackend {
         &self,
         opts: &super::super::PresencePluginOptions,
     ) -> Result<()> {
+        self.ensure_presence_plugin_outcome(opts).map(|_| ())
+    }
+
+    fn ensure_presence_plugin_outcome(
+        &self,
+        opts: &super::super::PresencePluginOptions,
+    ) -> Result<PresenceEnsure> {
         let identity = presence_plugin_identity(opts);
         let already_desired = self
             .runtime_paths_for_workspace(opts.workspace_id.clone())
@@ -369,20 +399,19 @@ impl ZellijBackend {
                 prior.build == presence_plugin_build() && prior.config == identity.config_hash
             });
         self.record_presence_identity(opts, &identity.config_hash);
-        if already_desired
-            && self.unloads_plugins_without_clients()
+        let detached_046 = self.unloads_plugins_without_clients()
             && self
-                .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT)
-        {
+                .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT);
+        if already_desired && detached_046 {
             // Zellij 0.46+ parks background plugins before first attach and
             // unloads them once detached while retaining `plugin_metadata` for
             // the next client. Piping `--plugin` while detached cannot
             // deduplicate against unloaded metadata and spawns another copy.
             self.seed_presence_permissions(opts);
-            return Ok(());
+            return Ok(PresenceEnsure::DeferredDetached);
         }
         match self.pipe_to_presence_plugin(opts, PRESENCE_BOOT_PIPE, "load") {
-            Ok(()) => Ok(()),
+            Ok(()) => {}
             // The held-CLI kill: the launch is delivered, the plugin is
             // waiting on the user's one-time permission answer (or the
             // session has no client yet to surface it). Expected, not an
@@ -392,10 +421,14 @@ impl ZellijBackend {
                     session = %opts.session_name,
                     "presence boot pipe held past its deadline (permission pending or no client attached yet); launch delivered",
                 );
-                Ok(())
             }
-            Err(err) => Err(err),
+            Err(err) => return Err(err),
         }
+        Ok(if detached_046 {
+            PresenceEnsure::PipedDetached
+        } else {
+            PresenceEnsure::Piped
+        })
     }
 
     /// Ask existing presence-plugin instances to publish topology. Readers
@@ -456,6 +489,16 @@ impl ZellijBackend {
     ) -> Result<PresenceUpgrade> {
         let live_ids = self.live_presence_plugin_ids(&opts.session_name)?;
         if live_ids.as_slice() == [writer.plugin_id] {
+            return Ok(PresenceUpgrade::Current);
+        }
+        if live_ids.is_empty()
+            && self.unloads_plugins_without_clients()
+            && self
+                .session_has_no_attached_clients(&opts.session_name, super::super::COMMAND_TIMEOUT)
+        {
+            // Zellij 0.46+ unloads plugins on full detach while keeping
+            // `plugin_metadata` for the next attach. Piping `--plugin` here
+            // would park a duplicate beside the unloaded instance.
             return Ok(PresenceUpgrade::Current);
         }
         self.retire_accepted_presence_plugin_for(opts, writer);
