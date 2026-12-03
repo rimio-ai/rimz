@@ -1422,6 +1422,49 @@ fn uninstall_restores_record_into_hand_reshaped_table_without_leaving_rimz_comma
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn install_and_uninstall_preserve_0600_config_and_create_0600_record() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = GrokHome::new_named();
+    let original = "[ui.status_line]\ntype = \"command\"\ncommand = \"secret-bar --token xyz\"\n";
+    std::fs::write(&home.config, original).unwrap();
+    std::fs::set_permissions(&home.config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let env = home.env();
+
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(&home.config)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600,
+        "config.toml must stay 0600 after install"
+    );
+    assert_eq!(
+        std::fs::metadata(&home.state).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "displaced statusline record must be created at 0600"
+    );
+
+    GrokManagedIntegration.uninstall(&env).unwrap();
+    assert_eq!(
+        std::fs::metadata(&home.config)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600,
+        "config.toml must stay 0600 after uninstall"
+    );
+    assert!(!home.state.exists());
+    assert_eq!(std::fs::read_to_string(&home.config).unwrap(), original);
+}
+
 #[test]
 fn uninstall_validates_config_and_record_before_touching_hooks_and_cycle_keeps_hooks_visible() {
     // Malformed config.toml fails uninstall before mutating hooks/rimz.json.
