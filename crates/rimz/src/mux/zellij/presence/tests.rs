@@ -890,3 +890,104 @@ fn materialize_presence_plugin_bytes_writes_stable_artifact_or_nothing() {
     materialize_presence_plugin_bytes(b"new-bytes", dir.path()).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"new-bytes");
 }
+
+#[cfg(unix)]
+#[test]
+fn failed_boot_pipe_restores_prior_presence_desired_so_next_call_retries() {
+    use crate::disk::paths::RuntimePaths;
+    use crate::mux::zellij::pane_topology::{
+        PresenceDesired, read_presence_desired, write_presence_desired,
+    };
+
+    let make_fail_once_shim = || {
+        super::super::tests::support::zellij_shim(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij 0.46.1\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    exit 0
+    ;;
+  *" --name rimz_presence_boot -- load "*)
+    if [ ! -f "$dir/failed-once" ]; then
+      touch "$dir/failed-once"
+      printf 'pipe failed\n' >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+"#,
+        )
+    };
+
+    // 1. No prior desired record: a non-timeout pipe error removes the premature
+    //    record so the next detached 0.46 call retries instead of deferring.
+    let (temp, shim) = make_fail_once_shim();
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+
+    assert!(
+        backend.ensure_presence_plugin_for(&opts).is_err(),
+        "first boot pipe must surface non-timeout failure"
+    );
+    assert!(
+        read_presence_desired(&runtime).is_none(),
+        "non-timeout pipe error must remove premature presence-desired.json"
+    );
+    backend
+        .ensure_presence_plugin_for(&opts)
+        .expect("retry after rollback succeeds");
+    assert_eq!(
+        shim_log(&temp)
+            .matches("--name rimz_presence_boot -- load")
+            .count(),
+        2,
+        "next call must retry the boot pipe instead of deferring:\n{}",
+        shim_log(&temp)
+    );
+    let desired = read_presence_desired(&runtime).expect("retry records desired identity");
+    assert_eq!(desired.build, presence_plugin_build());
+
+    // 2. Prior desired record from an older identity: a non-timeout pipe error
+    //    restores the prior record verbatim so the next detached call retries.
+    let (temp, shim) = make_fail_once_shim();
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let prior = PresenceDesired {
+        build: "older-build".to_owned(),
+        config: "older-config".to_owned(),
+        recorded_at_ms: 42,
+    };
+    write_presence_desired(&runtime, &prior).unwrap();
+
+    assert!(
+        backend.ensure_presence_plugin_for(&opts).is_err(),
+        "first boot pipe must surface non-timeout failure"
+    );
+    assert_eq!(
+        read_presence_desired(&runtime).as_ref(),
+        Some(&prior),
+        "non-timeout pipe error must restore the prior presence-desired.json"
+    );
+    backend
+        .ensure_presence_plugin_for(&opts)
+        .expect("retry after restoring prior record succeeds");
+    assert_eq!(
+        shim_log(&temp)
+            .matches("--name rimz_presence_boot -- load")
+            .count(),
+        2,
+        "next call must retry the boot pipe instead of deferring:\n{}",
+        shim_log(&temp)
+    );
+    let updated = read_presence_desired(&runtime).expect("retry writes new desired identity");
+    assert_eq!(updated.build, presence_plugin_build());
+    assert_ne!(updated.config, prior.config);
+}

@@ -198,6 +198,7 @@ impl ZellijBackend {
             if let Err(err) = super::super::room_settings::record_birth(&runtime, &opts.config) {
                 tracing::warn!(error = %err, "recording room birth settings failed");
             }
+            super::pane_topology::clear_birth_presence_state(&runtime)?;
             super::tab_owner::clear(&runtime)
         };
         let finish_birth = |created: bool| -> Result<bool> {

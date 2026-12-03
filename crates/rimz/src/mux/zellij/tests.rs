@@ -6444,6 +6444,150 @@ exit 0
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn birth_clears_inherited_topology_and_desired_presence_across_versions_and_missing_config() {
+    use super::pane_topology::{
+        PresenceDesired, read_pane_topology_cache, read_presence_desired, write_presence_desired,
+    };
+
+    let make_shim = |version: &str| {
+        zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
+  *" action list-panes "*)
+    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}}]\n' ;;
+esac
+exit 0
+"#
+        ))
+    };
+
+    // 1. Both 0.45.1 and 0.46.1 clear a previous incarnation's pane-topology.json
+    //    and presence-desired.json at birth (normal load_plugins path).
+    for (version, is_046) in [("0.45.1", false), ("0.46.1", true)] {
+        let room = TestRoom::new();
+        room.write_cache(
+            unix_now_ms(),
+            Some(99),
+            None,
+            vec![terminal_pane(99, 0, 100, 0, "dead-server-pane")],
+        );
+        write_presence_desired(
+            &room.runtime,
+            &PresenceDesired {
+                build: "dead-incarnation-build".to_owned(),
+                config: "dead-incarnation-config".to_owned(),
+                recorded_at_ms: 1,
+            },
+        )
+        .unwrap();
+        let (temp, shim) = make_shim(version);
+        let backend = room.backend(&shim);
+        let sidebar = room.sidebar_options(120);
+        backend
+            .create_session_with_sidebar(&sidebar, None)
+            .expect("session rebirth succeeds");
+
+        assert!(
+            read_pane_topology_cache(&room.runtime, "rimz-test").is_none(),
+            "zellij {version}: birth must clear dead incarnation's pane-topology.json"
+        );
+        let desired =
+            read_presence_desired(&room.runtime).expect("birth writes new presence-desired.json");
+        assert_eq!(desired.build, presence_plugin_build());
+        assert_ne!(desired.config, "dead-incarnation-config");
+
+        let log = shim_log(&temp);
+        if is_046 {
+            assert!(
+                !log.contains("rimz_presence_boot"),
+                "0.46 birth with load_plugins must not pipe a duplicate:\n{log}"
+            );
+            let listing = backend
+                .list_panes(PaneListOptions {
+                    session_name: Some("rimz-test".to_owned()),
+                    runtime_paths: Some(room.runtime.clone()),
+                    workspace_id: Some(room.workspace_id.clone()),
+                    consistency: PaneReadConsistency::Cached,
+                    ..Default::default()
+                })
+                .expect("post-rebirth detached cached read lists new server panes");
+            let pane_ids: Vec<&str> = listing.panes.iter().map(|p| p.pane_id.as_str()).collect();
+            assert_eq!(pane_ids, vec!["zellij:terminal_0", "zellij:terminal_1"]);
+        } else {
+            assert!(
+                log.contains("rimz_presence_boot"),
+                "0.45 birth must keep its boot pipe:\n{log}"
+            );
+        }
+    }
+
+    // 2. 0.46.1 rebirth when background_plugins::resolve returns None (explicit
+    //    missing ZELLIJ_CONFIG_FILE, so birth layout carries no load_plugins):
+    //    clearing the previous incarnation's matching presence-desired.json makes
+    //    the boot-pipe fallback fire once, and a follow-up ensure defers.
+    let room = TestRoom::new();
+    let (temp, shim) = make_shim("0.46.1");
+    let backend = room.backend(&shim);
+    let mut sidebar = room.sidebar_options(120);
+    sidebar.extra_env.insert(
+        "ZELLIJ_CONFIG_FILE".to_owned(),
+        temp.path()
+            .join("missing-zellij-config.kdl")
+            .display()
+            .to_string(),
+    );
+    let presence_opts = crate::mux::PresencePluginOptions::from_config(
+        &sidebar.session_name,
+        &sidebar.workspace_id,
+        ensure_presence_plugin_artifact().expect("embedded presence wasm"),
+        backend
+            .state_paths_for_workspace(room.workspace_id.clone())
+            .unwrap()
+            .room_bin,
+        &crate::config::MachineConfig::default(),
+        &sidebar.project_root,
+    );
+    // Pre-seed a matching desired identity and dead topology from the crashed room.
+    backend.record_presence_desired(&presence_opts);
+    room.write_cache(
+        unix_now_ms(),
+        Some(99),
+        None,
+        vec![terminal_pane(99, 0, 100, 0, "dead-server-pane")],
+    );
+
+    backend
+        .create_session_with_sidebar(&sidebar, None)
+        .expect("0.46 rebirth without load_plugins succeeds");
+
+    assert!(
+        read_pane_topology_cache(&room.runtime, "rimz-test").is_none(),
+        "0.46 rebirth without load_plugins must clear dead pane-topology.json"
+    );
+    let log = shim_log(&temp);
+    assert_eq!(
+        command_count(&log, "rimz_presence_boot"),
+        1,
+        "0.46 rebirth without load_plugins must fire boot pipe instead of deferring on inherited presence-desired.json:\n{log}"
+    );
+    backend
+        .ensure_presence_plugin_for(&presence_opts)
+        .expect("follow-up load_presence defers after boot pipe");
+    assert_eq!(
+        command_count(&shim_log(&temp), "rimz_presence_boot"),
+        1,
+        "follow-up load_presence must not pipe a second copy:\n{}",
+        shim_log(&temp)
+    );
+}
+
 #[test]
 fn zellij_session_options_respect_defaults_overrides_and_order() {
     use crate::config::{ZellijClipboard, ZellijForceClose};
