@@ -576,7 +576,7 @@ fn host_dir(tools: &Tools, cwd: &Path) -> Result<PathBuf, Failure> {
 }
 fn workflow_launch(worktree: Option<&str>, run: &BookedWorkflow) -> Result<Launch, Failure> {
     let name = run.name.as_str();
-    workflow_start::resolve_target(Path::new(name))?;
+    workflow_start::check_installed_args(name, run.args.as_ref())?;
     if let Some(timeout) = &run.timeout {
         crate::harness::duration::duration(timeout)
             .map_err(|err| Failure::new(format!("invalid arguments.timeout `{timeout}`: {err}")))?;

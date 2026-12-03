@@ -316,7 +316,7 @@ fn task_start(raw: &str) -> Result<StartBy> {
 }
 
 /// `rimz loop add --workflow`'s check: the tail names an installed script workflow by its name,
-/// and asks for nothing a task's fire decides.
+/// fits its `meta.args` schema if it declares one, and asks for nothing a task's fire decides.
 pub(super) fn check_loop_launch(
     args: &WorkflowArgs,
     place: &super::loop_launch::LoopLaunchPlace<'_>,
@@ -324,6 +324,7 @@ pub(super) fn check_loop_launch(
     let Command::Run {
         target,
         worktree,
+        args,
         detach,
         loop_fire_json,
         ..
@@ -338,16 +339,16 @@ pub(super) fn check_loop_launch(
         bail!("--detach drops the report a task's run owes it; remove --detach");
     }
     let mut components = target.components();
-    if !matches!(
-        (components.next(), components.next()),
-        (Some(std::path::Component::Normal(_)), None)
-    ) {
+    let Some(name) = (match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(name)), None) => name.to_str(),
+        _ => None,
+    }) else {
         bail!(
             "`{}` is a path; --workflow takes an installed workflow's name",
             target.display()
         );
-    }
-    workflow_start::resolve_target(target)?;
+    };
+    workflow_start::check_installed_args(name, args.as_ref())?;
     if worktree.is_some() && place.each_worktree {
         bail!("-w in the tail places the run, and --each-worktree places each fire");
     }

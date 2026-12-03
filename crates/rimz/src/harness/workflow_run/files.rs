@@ -101,6 +101,20 @@ pub(super) fn check_loads(at: &Path) -> Result<()> {
         .map_err(|error| anyhow!("the workflow's script does not load: {error}"))
 }
 
+/// Refuse `args` that do not fit the sealed root script's `meta.args`, read as data without
+/// QuickJS. A `meta` that does not parse is left to `check_loads`, or without it to the run's
+/// first pass.
+pub(super) fn check_meta_args(at: &Path, args: Option<&serde_json::Value>) -> Result<()> {
+    let root = root(at)?;
+    let Ok(meta) = crate::harness::workflow_script::Meta::parse(&root.text) else {
+        return Ok(());
+    };
+    if let Some(refusal) = meta.args_refusal(args) {
+        anyhow::bail!("{refusal}");
+    }
+    Ok(())
+}
+
 /// The reader a pass over the generation directory `at` hands its script engine, and the error
 /// that, once set, discards the pass: a copy that could not be read for a reason a later pass may
 /// not meet.

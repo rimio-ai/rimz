@@ -1250,3 +1250,134 @@ fn workflow_show_step_view_refreshes_summary_for_edited_same_block_dropped_call(
         .expect("dropped step 2 present");
     assert_eq!(step2["summary"], "pr=merged", "{step1_json:#}");
 }
+
+#[test]
+fn meta_args_is_checked_on_validate_and_run() {
+    let env = room();
+    let write_workflow = |name: &str, text: &str| {
+        let dir = env.rimz_home().join("workflows").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("workflow.js"), text).unwrap();
+    };
+    write_workflow(
+        "strict",
+        "export const meta = {\n\
+           name: 'strict',\n\
+           description: 'Strict args',\n\
+           args: {\n\
+             type: 'object',\n\
+             required: ['base'],\n\
+             properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
+           },\n\
+         }\n\
+         export default async function () { return args }\n",
+    );
+    write_workflow(
+        "triage",
+        "export const meta = {\n\
+           name: 'triage',\n\
+           description: 'All optional',\n\
+           args: { type: 'object', properties: { notes_dir: { type: 'string' } } },\n\
+         }\n\
+         export default async function () { return { undef: args === undefined } }\n",
+    );
+    write_workflow(
+        "bad-schema",
+        "export const meta = {\n\
+           name: 'bad-schema',\n\
+           description: 'Bad',\n\
+           args: { type: 'object', additionalProperties: false },\n\
+         }\n\
+         export default async function () { return 1 }\n",
+    );
+
+    // `validate` prints `name: description` for valid meta.args and refuses malformed schema.
+    let ok_val = command(&env, &["workflow", "validate", "strict"]);
+    assert!(ok_val.status.success(), "{}", text(&ok_val));
+    assert_eq!(
+        String::from_utf8_lossy(&ok_val.stdout),
+        "strict: Strict args\n"
+    );
+
+    let bad_val = command(&env, &["workflow", "validate", "bad-schema"]);
+    let bad_val_text = text(&bad_val);
+    assert_eq!(bad_val.status.code(), Some(1), "{bad_val_text}");
+    assert!(
+        bad_val_text.contains(
+            "line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+        ),
+        "{bad_val_text}"
+    );
+
+    // `run` refuses malformed schema, missing required, explicit null on object schemas, and
+    // unknown keys, leaving no run home.
+    for (label, argv, expected) in [
+        (
+            "malformed schema",
+            &["workflow", "run", "bad-schema"][..],
+            "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+        ),
+        (
+            "missing required absent",
+            &["workflow", "run", "strict"][..],
+            "the workflow's args do not fit its schema: `args` lacks the required `base`",
+        ),
+        (
+            "explicit null on strict object",
+            &["workflow", "run", "strict", "--args", "null"][..],
+            "the workflow's args do not fit its schema: `args` is not of type object",
+        ),
+        (
+            "explicit null on all-optional object",
+            &["workflow", "run", "triage", "--args", "null"][..],
+            "the workflow's args do not fit its schema: `args` is not of type object",
+        ),
+        (
+            "unknown key",
+            &[
+                "workflow",
+                "run",
+                "strict",
+                "--args",
+                r#"{"base":"main","bogus":1}"#,
+            ][..],
+            "the workflow's args do not fit its schema: `args` has unknown key `bogus`; expected one of `base`, `limit`",
+        ),
+    ] {
+        let out = command(&env, argv);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{label}: {said}");
+        assert!(
+            said.contains(expected),
+            "{label}: expected {expected:?} in {said}"
+        );
+    }
+    assert_eq!(homes(&env), 0, "refused starts must leave no run home");
+
+    // All-optional starts with no `--args` and sees `args === undefined`.
+    let id = start(&env, "triage");
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": { "undef": true } })
+    );
+
+    // Valid `--args` runs and returns them.
+    let ok_run = command(
+        &env,
+        &["workflow", "run", "strict", "--args", r#"{"base":"main"}"#],
+    );
+    assert!(ok_run.status.success(), "{}", text(&ok_run));
+    let id = String::from_utf8_lossy(&ok_run.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap()
+        .to_owned();
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    assert_eq!(
+        show(&env, &id)["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": { "base": "main" } })
+    );
+}

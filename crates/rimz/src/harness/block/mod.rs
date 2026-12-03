@@ -1215,12 +1215,21 @@ fn at_refusal(field: &str, raw: &str) -> Option<String> {
 }
 
 /// Why `answer` does not fit `schema`, a schema `schema_refusal` passed: the path of the first
-/// misfit (`answer` for the whole, then `.field` and `[index]`) and its reason.
+/// misfit (`answer` for the whole, then `.field` and `[index]`) and its reason. Keys a schema's
+/// `properties` does not list are ignored.
 pub(crate) fn answer_misfit(schema: &Map<String, Value>, answer: &Value) -> Option<String> {
-    misfit_at("answer", schema, answer)
+    misfit_at("answer", schema, answer, false)
 }
 
-fn misfit_at(at: &str, schema: &Map<String, Value>, value: &Value) -> Option<String> {
+/// Why a workflow start's `args` do not fit `schema`, a schema `schema_refusal` passed: the path
+/// of the first misfit (`args` for the whole, then `.field` and `[index]`) and its reason.
+/// Unknown keys are refused wherever the schema lists `properties`; an object with no listed
+/// `properties` stays open.
+pub(in crate::harness) fn args_misfit(schema: &Map<String, Value>, args: &Value) -> Option<String> {
+    misfit_at("args", schema, args, true)
+}
+
+fn misfit_at(at: &str, schema: &Map<String, Value>, value: &Value, strict: bool) -> Option<String> {
     if let Some(expected) = schema.get("type") {
         let types: Vec<&str> = match expected {
             Value::Array(types) => types.iter().filter_map(Value::as_str).collect(),
@@ -1236,6 +1245,12 @@ fn misfit_at(at: &str, schema: &Map<String, Value>, value: &Value) -> Option<Str
         return Some(format!("`{at}` is not one of the schema's `enum` values"));
     }
     if let Value::Object(fields) = value {
+        if strict
+            && let Some(Value::Object(properties)) = schema.get("properties")
+            && let Some(unknown) = fields.keys().find(|name| !properties.contains_key(*name))
+        {
+            return Some(unknown_key_refusal(at, unknown, properties));
+        }
         if let Some(Value::Array(required)) = schema.get("required")
             && let Some(missing) = required
                 .iter()
@@ -1249,7 +1264,7 @@ fn misfit_at(at: &str, schema: &Map<String, Value>, value: &Value) -> Option<Str
                 let (Value::Object(property), Some(field)) = (property, fields.get(name)) else {
                     return None;
                 };
-                misfit_at(&format!("{at}.{name}"), property, field)
+                misfit_at(&format!("{at}.{name}"), property, field, strict)
             })
         {
             return Some(misfit);
@@ -1259,9 +1274,21 @@ fn misfit_at(at: &str, schema: &Map<String, Value>, value: &Value) -> Option<Str
         return items
             .iter()
             .enumerate()
-            .find_map(|(index, value)| misfit_at(&format!("{at}[{index}]"), item, value));
+            .find_map(|(index, value)| misfit_at(&format!("{at}[{index}]"), item, value, strict));
     }
     None
+}
+
+fn unknown_key_refusal(at: &str, unknown: &str, properties: &Map<String, Value>) -> String {
+    let allowed: Vec<String> = properties.keys().map(|name| format!("`{name}`")).collect();
+    match allowed.as_slice() {
+        [] => format!("`{at}` has unknown key `{unknown}`; expected no keys"),
+        [only] => format!("`{at}` has unknown key `{unknown}`; expected only {only}"),
+        keys => format!(
+            "`{at}` has unknown key `{unknown}`; expected one of {}",
+            keys.join(", ")
+        ),
+    }
 }
 
 /// Whether a schema's `type` is a JSON type name or a non-empty array of them, so some answer
@@ -1326,11 +1353,12 @@ fn is_type(kind: &str, value: &Value) -> bool {
     }
 }
 
-/// The keywords an agent's answer schema may use.
+/// The keywords an agent's answer schema or a workflow's `meta.args` schema may use.
 const SCHEMA_KEYWORDS: [&str; 5] = ["type", "required", "properties", "enum", "items"];
 
-/// Why `schema`, given at `at`, is no answer schema: a keyword beyond `SCHEMA_KEYWORDS`, or one
-/// whose value is not that keyword's shape. `rimz agents --schema` checks with it too.
+/// Why `schema`, given at `at`, is no valid schema: a keyword beyond `SCHEMA_KEYWORDS`, or one
+/// whose value is not that keyword's shape. `rimz agents --schema` and `meta.args` check with it
+/// too.
 pub fn schema_refusal(at: &str, schema: &Map<String, Value>) -> Option<String> {
     schema.iter().find_map(|(keyword, value)| {
         if !SCHEMA_KEYWORDS.contains(&keyword.as_str()) {

@@ -440,6 +440,134 @@ fn an_answer_fits_its_schema_or_names_its_first_misfit() {
 }
 
 #[test]
+fn args_misfit_is_strict_on_listed_properties_and_keeps_open_objects_and_lenient_answers() {
+    let strict_schema = json!({
+        "type": "object",
+        "required": ["base"],
+        "properties": {
+            "base": { "type": "string" },
+            "limit": { "type": "integer" },
+            "nested": {
+                "type": "object",
+                "properties": {
+                    "only": { "type": "boolean" },
+                },
+            },
+            "meta": { "type": "object" },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                    },
+                },
+            },
+        },
+    });
+    let strict_schema = strict_schema.as_object().unwrap();
+    let empty_props = json!({ "type": "object", "properties": {} });
+    let empty_props = empty_props.as_object().unwrap();
+    let open_schema = json!({ "type": "object" });
+    let open_schema = open_schema.as_object().unwrap();
+    let open_required = json!({ "type": "object", "required": ["base"] });
+    let open_required = open_required.as_object().unwrap();
+
+    let cases: Vec<(&str, Option<String>, Option<&str>)> = vec![
+        (
+            "valid args with open nested object",
+            args_misfit(
+                strict_schema,
+                &json!({
+                    "base": "origin/main",
+                    "nested": { "only": true },
+                    "meta": { "anything": 1, "deep": [2] },
+                    "items": [{ "id": "a" }],
+                }),
+            ),
+            None,
+        ),
+        (
+            "unknown top-level key",
+            args_misfit(strict_schema, &json!({ "base": "main", "bogus": 1 })),
+            Some(
+                "`args` has unknown key `bogus`; expected one of `base`, `items`, `limit`, `meta`, `nested`",
+            ),
+        ),
+        (
+            "typo of required key names unknown key first",
+            args_misfit(strict_schema, &json!({ "baze": "main" })),
+            Some(
+                "`args` has unknown key `baze`; expected one of `base`, `items`, `limit`, `meta`, `nested`",
+            ),
+        ),
+        (
+            "missing required key",
+            args_misfit(strict_schema, &json!({})),
+            Some("`args` lacks the required `base`"),
+        ),
+        (
+            "unknown nested key with single property",
+            args_misfit(
+                strict_schema,
+                &json!({ "base": "main", "nested": { "only": true, "extra": 2 } }),
+            ),
+            Some("`args.nested` has unknown key `extra`; expected only `only`"),
+        ),
+        (
+            "unknown key in array item object",
+            args_misfit(
+                strict_schema,
+                &json!({ "base": "main", "items": [{ "id": "a" }, { "id": "b", "extra": 3 }] }),
+            ),
+            Some("`args.items[1]` has unknown key `extra`; expected only `id`"),
+        ),
+        (
+            "unknown key when properties is empty",
+            args_misfit(empty_props, &json!({ "extra": 1 })),
+            Some("`args` has unknown key `extra`; expected no keys"),
+        ),
+        (
+            "empty object accepted when properties is empty",
+            args_misfit(empty_props, &json!({})),
+            None,
+        ),
+        (
+            "open object with no properties stays open",
+            args_misfit(open_schema, &json!({ "anything": 1, "else": true })),
+            None,
+        ),
+        (
+            "open object with required key still stays open for extra keys",
+            args_misfit(open_required, &json!({ "base": "main", "extra": 1 })),
+            None,
+        ),
+        (
+            "agent answer stays lenient for unknown top-level and nested keys",
+            answer_misfit(
+                strict_schema,
+                &json!({
+                    "base": "main",
+                    "extra": 1,
+                    "nested": { "only": true, "nested_extra": 2 },
+                    "items": [{ "id": "a", "item_extra": 3 }],
+                }),
+            ),
+            None,
+        ),
+    ];
+    let got: Vec<_> = cases
+        .iter()
+        .map(|(label, got, _)| (*label, got.as_deref()))
+        .collect();
+    let want: Vec<_> = cases
+        .iter()
+        .map(|(label, _, want)| (*label, *want))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
 fn the_tool_refusals_hold_for_both_callers() {
     let agent = json!({ "profile": "p", "prompt": "x" });
     let booking = |extra: Value| {

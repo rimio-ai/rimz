@@ -90,13 +90,37 @@ pub fn refuse_embedded_trees(dir: &Path, installed_name: Option<&str>) -> Result
     crate::packs::refuse_embedded_trees(dir, installed_name).map_err(|refusal| anyhow!("{refusal}"))
 }
 
+/// The bare installed workflow name when `target` is a single normal path component (so a trailing
+/// separator such as `ship/` normalizes away).
+fn installed_name(target: &Path) -> Option<&str> {
+    let mut components = target.components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(name)), None) => name.to_str(),
+        _ => None,
+    }
+}
+
+/// Check `args` against the installed workflow `name`'s `meta.args` schema without running
+/// QuickJS, for booking-time checks (`schedule` and `rimz loop add --workflow`).
+pub fn check_installed_args(name: &str, args: Option<&Value>) -> Result<()> {
+    let target = Path::new(name);
+    let lookup = installed_name(target).ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+    let dir = installed_dir(lookup)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+    let script = require_script(&dir)?;
+    let text = std::fs::read_to_string(&script)
+        .with_context(|| format!("reading {}", script.display()))?;
+    let meta = crate::harness::workflow_script::Meta::parse(&text)
+        .map_err(|error| anyhow!("the workflow's script does not load: {error}"))?;
+    if let Some(refusal) = meta.args_refusal(args) {
+        bail!("{refusal}");
+    }
+    Ok(())
+}
+
 /// Where a start's target leads: a target of one bare path component is an installed name,
 /// and any other the directory or script file it spells.
 pub fn resolve_target(target: &Path) -> Result<Origin> {
-    let mut components = target.components();
-    if let (Some(std::path::Component::Normal(name)), None) = (components.next(), components.next())
-        && let Some(name) = name.to_str()
-    {
+    if let Some(name) = installed_name(target) {
         let dir = installed_dir(name)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
         require_script(&dir)?;
         return Ok(Origin::Name(name.to_owned()));
