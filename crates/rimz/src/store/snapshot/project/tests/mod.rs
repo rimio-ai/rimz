@@ -166,7 +166,7 @@ fn molt_link_survives_launch_registration_rotation_and_sparse_observations() {
 fn system_prompt_digest_survives_attach_and_absent_launch_values() {
     let digest = "a".repeat(64);
     let launch = |digest: Option<&str>| {
-        let mut event = launch_event("claude", launch_payload("session", "coder"));
+        let mut event = launch_event("claude", launch_payload("launch_session", "coder"));
         let mut params: serde_json::Value = serde_json::from_str(event.params.get()).unwrap();
         if let Some(digest) = digest {
             params["system_prompt_digest"] = json!(digest);
@@ -180,7 +180,14 @@ fn system_prompt_digest_survives_attach_and_absent_launch_values() {
     };
     let mut events = vec![launch(Some(&digest))];
     assert_eq!(folded_digest(&events), json!(digest));
-    events.push(attach_event("claude", "session", None, "tmux:%4", None, 7));
+    events.push(attach_event(
+        "claude",
+        "launch_session",
+        None,
+        "tmux:%4",
+        None,
+        7,
+    ));
     assert_eq!(folded_digest(&events), json!(digest));
     events.push(launch(None));
     assert_eq!(folded_digest(&events), json!(digest));
@@ -1325,7 +1332,7 @@ fn launch_record_is_verbatim_and_optional() {
 #[test]
 fn launch_events_replace_unknown_modes_while_sparse_hooks_preserve_them() {
     let launch = |mode| {
-        let mut payload = launch_payload("a1", "worker");
+        let mut payload = launch_payload("launch_a1", "worker");
         payload.launch.mode = mode;
         launch_event("codex", payload)
     };
@@ -1333,7 +1340,7 @@ fn launch_events_replace_unknown_modes_while_sparse_hooks_preserve_them() {
         "codex",
         2,
         json!({
-            "agent_id": "a1", "signal": {"signal": "registered"}
+            "agent_id": "launch_a1", "signal": {"signal": "registered"}
         }),
     );
     let mut events = vec![launch(Some(PermissionMode::Auto)), hook.clone()];
@@ -2455,6 +2462,411 @@ fn failed_launch_without_prior_or_owner_is_ignored() {
         agents.is_empty(),
         "a lone failed launch has no live provisional card to update"
     );
+}
+
+#[test]
+fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
+    let unseen_pane = PaneId::parse("tmux:%1").unwrap();
+    let existing_pane = PaneId::parse("tmux:%2").unwrap();
+    let higher_pane = PaneId::parse("tmux:%4").unwrap();
+    let other_launch_pane = PaneId::parse("tmux:%5").unwrap();
+    let stale_pane = PaneId::parse("tmux:%9").unwrap();
+    let prov_pane = PaneId::parse("tmux:%3").unwrap();
+
+    // 1. An unseen non-provisional session still takes its row and minted handle from Bound.
+    let unseen_bound = launch_event(
+        "claude",
+        AgentLaunchPayload {
+            state: AgentLaunchState::Bound,
+            pane_id: Some(unseen_pane.clone()),
+            ..launch_payload("unseen-sess", "minted-otter")
+        },
+    );
+    let seeded = reduce_agent_states(&[unseen_bound]);
+    assert_eq!(seeded.len(), 1);
+    assert_eq!(seeded[0].agent_id.as_str(), "unseen-sess");
+    assert!(seeded[0].launch_bound);
+    assert_eq!(seeded[0].name.as_deref(), Some("minted-otter"));
+    assert!(!seeded[0].name_explicit);
+    assert_eq!(
+        seeded[0].pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&unseen_pane)
+    );
+
+    // 2. A hook-registered (unbound) non-provisional session still folds Starting and its first Bound.
+    let unbound_setup = vec![
+        raw_lifecycle_at(
+            "claude",
+            1,
+            json!({
+                "agent_id": "real-sess",
+                "agent_name": "soft-otter",
+                "signal": { "signal": "registered" },
+            }),
+        ),
+        launch_event(
+            "claude",
+            AgentLaunchPayload {
+                state: AgentLaunchState::Starting,
+                launch: LaunchParams {
+                    isolation: Some(crate::config::Isolation::Host),
+                    ..LaunchParams::default()
+                },
+                ..launch_payload("real-sess", "soft-otter")
+            },
+        ),
+    ];
+    let started = reduce_agent_states(&unbound_setup)
+        .into_iter()
+        .find(|agent| agent.agent_id == "real-sess")
+        .expect("real-sess row after Starting");
+    assert_eq!(started.isolation, Some(crate::config::Isolation::Host));
+    assert!(!started.launch_bound);
+
+    let mut setup = unbound_setup;
+    setup.extend([
+        launch_event(
+            "claude",
+            AgentLaunchPayload {
+                state: AgentLaunchState::Bound,
+                launch_id: Some("launch_a".into()),
+                agent_name_explicit: true,
+                pane_id: Some(existing_pane.clone()),
+                launch: LaunchParams {
+                    epoch: Some(2),
+                    ..LaunchParams::default()
+                },
+                ..launch_payload("real-sess", "otter")
+            },
+        ),
+        raw_lifecycle_at(
+            "claude",
+            2,
+            json!({
+                "agent_id": "real-sess",
+                "pane_id": existing_pane.as_str(),
+                "signal": { "signal": "turn_started", "turn_id": "t1" },
+            }),
+        ),
+        raw_lifecycle_at(
+            "claude",
+            3,
+            json!({
+                "agent_id": "real-sess",
+                "pane_id": existing_pane.as_str(),
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false, "turn_id": "t1" },
+            }),
+        ),
+        raw_lifecycle_at(
+            "claude",
+            4,
+            json!({
+                "agent_id": "real-sess",
+                "pane_id": existing_pane.as_str(),
+                "signal": { "signal": "turn_started", "turn_id": "t2" },
+            }),
+        ),
+        raw_lifecycle_at(
+            "claude",
+            5,
+            json!({
+                "agent_id": "real-sess",
+                "pane_id": existing_pane.as_str(),
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false, "turn_id": "t2" },
+            }),
+        ),
+        raw_lifecycle_at(
+            "claude",
+            6,
+            json!({
+                "agent_id": "real-sess",
+                "pane_id": existing_pane.as_str(),
+                "signal": { "signal": "ended" },
+            }),
+        ),
+    ]);
+    let before = reduce_agent_states(&setup)
+        .into_iter()
+        .find(|agent| agent.agent_id == "real-sess")
+        .expect("real-sess row before duplicate Bound");
+    assert!(before.launch_bound);
+    assert_eq!(before.launch_id.as_deref(), Some("launch_a"));
+    assert_eq!(before.name.as_deref(), Some("otter"));
+    assert_eq!(before.epoch, 2);
+    assert_eq!(
+        before.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&existing_pane)
+    );
+    let ended_at = before.ended_at.expect("ended timestamp");
+
+    // 3. Duplicate (same epoch) and stale (lower / omitted epoch) Bounds for the same launch are ignored.
+    let mut replay = setup.clone();
+    for (offset, epoch_val) in [(10, Some(2)), (11, Some(1)), (12, None)] {
+        let mut bound = launch_event(
+            "claude",
+            AgentLaunchPayload {
+                state: AgentLaunchState::Bound,
+                launch_id: Some("launch_a".into()),
+                pane_id: Some(stale_pane.clone()),
+                prompt: Some("stale prompt".to_owned()),
+                launch: LaunchParams {
+                    epoch: epoch_val,
+                    ..LaunchParams::default()
+                },
+                ..launch_payload("real-sess", "other-handle")
+            },
+        );
+        bound.timestamp = ended_at + jiff::SignedDuration::from_secs(offset);
+        replay.push(bound);
+    }
+    let after_same_launch = reduce_agent_states(&replay)
+        .into_iter()
+        .find(|agent| agent.agent_id == "real-sess")
+        .expect("real-sess row after duplicate/stale Bound");
+    assert_eq!(after_same_launch, before);
+
+    // 4. A higher-epoch Bound, a Bound for another launch, and a non-Bound Failed event still fold.
+    let mut higher_epoch = setup.clone();
+    higher_epoch.push(launch_event(
+        "claude",
+        AgentLaunchPayload {
+            state: AgentLaunchState::Bound,
+            launch_id: Some("launch_a".into()),
+            pane_id: Some(higher_pane.clone()),
+            launch: LaunchParams {
+                epoch: Some(3),
+                ..LaunchParams::default()
+            },
+            ..launch_payload("real-sess", "otter")
+        },
+    ));
+    let raised = reduce_agent_states(&higher_epoch)
+        .into_iter()
+        .find(|agent| agent.agent_id == "real-sess")
+        .expect("real-sess row after higher-epoch Bound");
+    assert_eq!(raised.epoch, 3);
+    assert_eq!(
+        raised.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&higher_pane)
+    );
+
+    let mut other_launch = setup.clone();
+    other_launch.push(launch_event(
+        "claude",
+        AgentLaunchPayload {
+            state: AgentLaunchState::Bound,
+            launch_id: Some("launch_b".into()),
+            pane_id: Some(other_launch_pane.clone()),
+            launch: LaunchParams {
+                epoch: Some(1),
+                ..LaunchParams::default()
+            },
+            ..launch_payload("real-sess", "otter")
+        },
+    ));
+    let rebound = reduce_agent_states(&other_launch)
+        .into_iter()
+        .find(|agent| agent.agent_id == "real-sess")
+        .expect("real-sess row after other-launch Bound");
+    assert_eq!(rebound.launch_id.as_deref(), Some("launch_b"));
+    assert_eq!(
+        rebound.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&other_launch_pane)
+    );
+
+    let mut failed_replay = setup;
+    let mut failed = launch_event(
+        "claude",
+        AgentLaunchPayload {
+            state: AgentLaunchState::Failed,
+            launch_id: Some("launch_a".into()),
+            pane_id: Some(stale_pane),
+            ..launch_payload("real-sess", "otter")
+        },
+    );
+    failed.timestamp = ended_at + jiff::SignedDuration::from_secs(13);
+    failed_replay.push(failed);
+    let after_failed = reduce_agent_states(&failed_replay)
+        .into_iter()
+        .find(|agent| agent.agent_id == "real-sess")
+        .expect("real-sess row after Failed");
+    assert_eq!(after_failed.status, AgentStatus::Failed);
+
+    // 5. A provisional launch row still updates from Starting to Bound.
+    let prov = reduce_agent_states(&[
+        raw_launch(AgentLaunchState::Starting, "launch_p", "lucid-atlas", None),
+        launch_event(
+            "claude",
+            AgentLaunchPayload {
+                state: AgentLaunchState::Bound,
+                pane_id: Some(prov_pane.clone()),
+                ..launch_payload("launch_p", "lucid-atlas")
+            },
+        ),
+    ]);
+    assert_eq!(prov.len(), 1);
+    assert!(prov[0].launch_bound);
+    assert_eq!(
+        prov[0].pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&prov_pane)
+    );
+}
+
+#[test]
+fn absorbed_and_inherited_sessions_ignore_duplicate_bound() {
+    let pane_1 = PaneId::parse("tmux:%1").unwrap();
+    let pane_2 = PaneId::parse("tmux:%2").unwrap();
+    let stale_pane = PaneId::parse("tmux:%9").unwrap();
+
+    // 1. A hand-started session absorbing a bound swap reservation takes `launch_bound`, so a
+    // later reservationless resume `Bound` at that epoch or lower preserves turn state and epoch.
+    let absorb_setup = vec![
+        raw_lifecycle_at(
+            "claude",
+            1,
+            json!({
+                "agent_id": "hand-sess",
+                "agent_name": "otter",
+                "pane_id": pane_1.as_str(),
+                "signal": { "signal": "registered" },
+            }),
+        ),
+        launch_event(
+            "claude",
+            AgentLaunchPayload {
+                state: AgentLaunchState::Bound,
+                launch_id: Some("hand-sess".into()),
+                pane_id: Some(pane_2.clone()),
+                launch: LaunchParams {
+                    epoch: Some(1),
+                    ..LaunchParams::default()
+                },
+                ..launch_payload("launch_swap_1", "otter")
+            },
+        ),
+        EventEnvelope::agent_attached(
+            workspace(),
+            "session",
+            &AgentKind::new_unchecked("claude"),
+            AgentAttachPayload {
+                epoch: Some(1),
+                login: None,
+                record: None,
+                tier: None,
+                mode: None,
+                effective_isolation: None,
+                agent_id: "hand-sess".into(),
+                isolation: None,
+                launch_id: Some("hand-sess".into()),
+                pane_id: pane_2.clone(),
+                pane_pid: Some(42),
+                runtime_owner: RuntimeOwner::new(RuntimeOwnerKind::Agent, "hand-sess", 42, None),
+            },
+        ),
+        raw_lifecycle_at(
+            "claude",
+            2,
+            json!({
+                "agent_id": "hand-sess",
+                "pane_id": pane_2.as_str(),
+                "signal": { "signal": "turn_started", "turn_id": "ht1" },
+            }),
+        ),
+        raw_lifecycle_at(
+            "claude",
+            3,
+            json!({
+                "agent_id": "hand-sess",
+                "pane_id": pane_2.as_str(),
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false, "turn_id": "ht1" },
+            }),
+        ),
+    ];
+    let hand_before = reduce_agent_states(&absorb_setup)
+        .into_iter()
+        .find(|agent| agent.agent_id == "hand-sess")
+        .expect("hand-sess after swap attach");
+    assert!(hand_before.launch_bound);
+    assert_eq!(hand_before.epoch, 1);
+    assert!(hand_before.turn_ended_at.is_some());
+
+    let mut absorb_replay = absorb_setup;
+    absorb_replay.push(launch_event(
+        "claude",
+        AgentLaunchPayload {
+            state: AgentLaunchState::Bound,
+            launch_id: None,
+            pane_id: Some(stale_pane.clone()),
+            launch: LaunchParams {
+                epoch: Some(1),
+                ..LaunchParams::default()
+            },
+            ..launch_payload("hand-sess", "other-handle")
+        },
+    ));
+    let hand_after = reduce_agent_states(&absorb_replay)
+        .into_iter()
+        .find(|agent| agent.agent_id == "hand-sess")
+        .expect("hand-sess after duplicate Bound");
+    assert_eq!(hand_after, hand_before);
+
+    // 2. A `/clear` successor in the same process inherits `launch_bound` from its bound
+    // predecessor, so a reservationless resume `Bound` preserves its completed turn.
+    let mut initial = launch_payload("launch_root", "coder");
+    initial.launch_id = Some("launch_root".into());
+    initial.pane_id = Some(pane_1.clone());
+    initial.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        "launch_root",
+        100,
+        Some("agent-start".into()),
+    ));
+    let inherit_setup = vec![
+        launch_event("codex", initial),
+        same_process_registration("sess-1", "coder", 1, pane_1.as_str(), 100),
+        same_process_registration("sess-2", "coder", 2, pane_1.as_str(), 100),
+        raw_lifecycle_at(
+            "codex",
+            3,
+            json!({
+                "agent_id": "sess-2",
+                "pane_id": pane_1.as_str(),
+                "signal": { "signal": "turn_started", "turn_id": "ct1" },
+            }),
+        ),
+        raw_lifecycle_at(
+            "codex",
+            4,
+            json!({
+                "agent_id": "sess-2",
+                "pane_id": pane_1.as_str(),
+                "signal": { "signal": "turn_ended", "errored": false, "parked_on_background": false, "turn_id": "ct1" },
+            }),
+        ),
+    ];
+    let clear_before = reduce_agent_states(&inherit_setup)
+        .into_iter()
+        .find(|agent| agent.agent_id == "sess-2")
+        .expect("sess-2 after /clear");
+    assert_eq!(clear_before.launch_id.as_deref(), Some("launch_root"));
+    assert!(clear_before.launch_bound);
+    assert!(clear_before.turn_ended_at.is_some());
+
+    let mut inherit_replay = inherit_setup;
+    inherit_replay.push(launch_event(
+        "codex",
+        AgentLaunchPayload {
+            state: AgentLaunchState::Bound,
+            launch_id: Some("launch_root".into()),
+            pane_id: Some(stale_pane),
+            ..launch_payload("sess-2", "other-handle")
+        },
+    ));
+    let clear_after = reduce_agent_states(&inherit_replay)
+        .into_iter()
+        .find(|agent| agent.agent_id == "sess-2")
+        .expect("sess-2 after duplicate Bound");
+    assert_eq!(clear_after, clear_before);
 }
 
 #[test]

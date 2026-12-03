@@ -623,7 +623,7 @@ fn launch_and_attach_first_events_reduce_against_the_carried_agent() {
     let mut payload: AgentLaunchPayload = serde_json::from_str(relaunch.params.get()).unwrap();
     payload.launch.record = Some(Box::default());
     relaunch.params = serde_json::value::to_raw_value(&payload).unwrap();
-    let cleared = agent_rollup_with_carryover(&[relaunch], attached.clone());
+    let cleared = agent_rollup_with_carryover(std::slice::from_ref(&relaunch), attached.clone());
     let actual = [&launched, &attached, &cleared].map(|agents| {
         serde_json::to_value(crate::store::snapshot::AgentCard::from_agent(
             &agents[0],
@@ -633,6 +633,34 @@ fn launch_and_attach_first_events_reduce_against_the_carried_agent() {
             .as_u64()
     });
     assert_eq!(actual, [Some(200_000), Some(372_000), None]);
+
+    // A carried bound non-provisional session hydrates so the fold ignores a duplicate or stale
+    // `Bound` for the same launch, while a higher-epoch `Bound` still folds.
+    let mut carried_session = carried;
+    carried_session.launch_bound = true;
+    carried_session.epoch = 1;
+    let mut session_launch = relaunch;
+    let mut session_payload: AgentLaunchPayload =
+        serde_json::from_str(session_launch.params.get()).unwrap();
+    session_payload.agent_id = carried_session.agent_id.clone();
+    session_payload.launch_id = carried_session.launch_id.clone();
+    session_payload.launch.epoch = Some(1);
+    session_payload.launch.record = Some(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "model": null, "effort": null, "agent": null, "auto_compact": 200_000
+        }))
+        .unwrap(),
+    ));
+    session_launch.params = serde_json::value::to_raw_value(&session_payload).unwrap();
+    let ignored =
+        agent_rollup_with_carryover(&[session_launch.clone()], vec![carried_session.clone()]);
+    assert_eq!(ignored[0].record, carried_session.record);
+
+    session_payload.launch.epoch = Some(2);
+    session_launch.params = serde_json::value::to_raw_value(&session_payload).unwrap();
+    let raised = agent_rollup_with_carryover(&[session_launch], vec![carried_session]);
+    assert_eq!(raised[0].epoch, 2);
+    assert_eq!(raised[0].record, session_payload.launch.record);
 }
 
 #[test]
