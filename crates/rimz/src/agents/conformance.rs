@@ -235,7 +235,7 @@ fn message_keys_of(kind: &str) -> super::MessageKeys {
 }
 
 /// The keys of the first-tier agents, which their live probes checked.
-const FIRST_TIER: [&str; 4] = ["claude", "codex", "pi", "antigravity"];
+const FIRST_TIER: [&str; 5] = ["claude", "codex", "pi", "antigravity", "grok"];
 
 #[test]
 fn claude_sends_now_with_enter_ctrl_x_ctrl_s_and_queues_with_enter() {
@@ -298,6 +298,23 @@ fn antigravity_sends_now_with_enter_alt_m_and_queues_with_enter() {
         implemented: true,
     };
     assert_eq!(message_keys_of("antigravity"), EXPECTED);
+}
+
+#[test]
+fn grok_sends_now_with_enter_enter_queues_with_enter_and_interrupts_with_ctrl_c() {
+    use crate::pane::keys::{KeyStep, NamedKey};
+
+    const EXPECTED: super::MessageKeys = super::MessageKeys {
+        send_now: &[
+            KeyStep::now(NamedKey::Enter),
+            KeyStep::after_ms(1000, NamedKey::Enter),
+        ],
+        queue: &[KeyStep::now(NamedKey::Enter)],
+        interrupt: &[KeyStep::now(NamedKey::CtrlC)],
+        command: &[KeyStep::now(NamedKey::Enter)],
+        implemented: true,
+    };
+    assert_eq!(message_keys_of("grok"), EXPECTED);
 }
 
 /// OpenCode waits on a live probe of its composer, so it takes the defaults until then.

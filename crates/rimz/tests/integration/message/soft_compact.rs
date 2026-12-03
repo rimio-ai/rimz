@@ -2391,8 +2391,8 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
     // 4. A kind whose command does not steer: the interrupt key, then, once the stop it made
     //    shows, the command typed into the rested row, since the premise ends at RimZ's key; the
     //    continue owed past that stop is typed after the compaction.
-    {
-        let fixture = Fixture::new("pi");
+    for kind in ["pi", "grok"] {
+        let fixture = Fixture::new(kind);
         stamp_ceiling(&fixture, 100_000);
         let started = Instant::now();
         let child = ceiling_cmd(&fixture)
@@ -2401,30 +2401,45 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        while !fixture.trace().iter().any(|line| is_escape_key(line)) {
+        while !fixture
+            .trace()
+            .iter()
+            .any(|line| is_interrupt_key(kind, line))
+        {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
-                "{:?}",
+                "{kind}: {:?}",
                 fixture.trace()
             );
             std::thread::sleep(Duration::from_millis(10));
         }
         fixture.end_turn();
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
+        assert!(output.status.success(), "{kind}: {output:?}");
         let trace = fixture.trace();
-        let escape = trace.iter().position(|line| is_escape_key(line));
+        let interrupt = trace.iter().position(|line| is_interrupt_key(kind, line));
         let typed = trace.iter().position(|line| is_compact_command(line));
-        assert!(escape.is_some() && typed > escape, "{trace:?}");
+        assert!(
+            interrupt.is_some() && typed > interrupt,
+            "{kind}: {trace:?}"
+        );
         let (command, continuation) = fixture.command_and_continue();
         assert_eq!(
             (command.status, continuation.status, continuation.past_stop),
-            (MessageStatus::Sent, MessageStatus::Queued, true)
+            (MessageStatus::Sent, MessageStatus::Queued, true),
+            "{kind}"
         );
-        assert!(command.premises.is_empty(), "{:?}", command.premises);
-        assert!(fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()));
+        assert!(
+            command.premises.is_empty(),
+            "{kind}: {:?}",
+            command.premises
+        );
+        assert!(
+            fixture.agent().ends_turn_for_rimz(jiff::Timestamp::now()),
+            "{kind}"
+        );
         let stats = fixture.stats();
-        assert_eq!(stats["rollup"]["compacts"], 1, "{stats}");
+        assert_eq!(stats["rollup"]["compacts"], 1, "{kind}: {stats}");
         fixture.lifecycle(LifecycleSignal::Compacting);
         fixture.lifecycle(LifecycleSignal::CompactionEnded {
             auto: None,
@@ -2435,14 +2450,15 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
         fixture.deliver(&continuation.message_id);
         assert_eq!(
             fixture.status_of(&continuation.message_id),
-            MessageStatus::Sent
+            MessageStatus::Sent,
+            "{kind}"
         );
     }
 
     // 5. The premise breaks before RimZ's first key (the turn ends, or the reading falls below
     //    the line, while the write waits for the pane lock): nothing is pressed or typed, neither
     //    command nor continue stays queued, and the assist records the miss.
-    for kind in ["antigravity", "pi"] {
+    for kind in ["antigravity", "pi", "grok"] {
         for drop_context in [false, true] {
             let fixture = Fixture::new(kind);
             stamp_ceiling(&fixture, 100_000);

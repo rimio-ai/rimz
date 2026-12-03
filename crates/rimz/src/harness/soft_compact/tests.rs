@@ -1275,9 +1275,11 @@ fn ceiling_due_checks_every_condition_and_excludes_native_and_unsupported_kinds(
     ] {
         assert_eq!(check(&changed), None, "{name}");
     }
-    let mut pi = candidate.clone();
-    pi.kind = AgentKind::new_unchecked("pi");
-    assert_eq!(check(&pi), Some(372_000), "pi has no native window");
+    for kind in ["pi", "grok"] {
+        let mut row = candidate.clone();
+        row.kind = AgentKind::new_unchecked(kind);
+        assert_eq!(check(&row), Some(372_000), "{kind} has no native window");
+    }
     for kind in ["copilot", "kimi", "omp", "droid"] {
         let mut row = candidate.clone();
         row.kind = AgentKind::new_unchecked(kind);
