@@ -14,7 +14,7 @@ use super::start::TaskKind;
 use crate::agents::AgentState;
 use crate::harness::schedule::catalog::TaskCatalog;
 use crate::launcher::agent_join::{self, TerminalPayload, WaitSet, WaitTarget};
-use crate::launcher::context::{current_channel, resolve_me};
+use crate::launcher::context::{current_channel, resolve_live_caller};
 use crate::launcher::team_join::{self, TeamTarget};
 use crate::mcp::catalog::JoinArgs;
 use crate::mcp::{Answer, Failure};
@@ -166,7 +166,7 @@ fn join_inner(
     };
     let room = Room::open(&tools.start_dir)?;
     let snapshot = room.alive_snapshot()?;
-    let caller = resolve_me(&room.store, &snapshot)?;
+    let caller = resolve_live_caller(&room.store, &snapshot)?;
     let audit = room.store.audit_rows().map_err(anyhow::Error::from)?;
     let owners = Owners::new(caller, &snapshot.agents, &audit, room.store.paths());
     let root = room.workspace.project_root.clone();

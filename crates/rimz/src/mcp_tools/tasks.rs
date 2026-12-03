@@ -21,7 +21,7 @@ use crate::harness::schedule::catalog::TaskCatalog;
 use crate::harness::schedule::run_log::{self, LoopRunRecord};
 use crate::harness::schedule::strikes;
 use crate::harness::schedule::task_record::{self, TaskRecords};
-use crate::launcher::context::resolve_me;
+use crate::launcher::context::resolve_live_caller;
 use crate::mcp::catalog::TasksArgs;
 use crate::mcp::{Answer, Failure};
 use crate::store::workflow_run::{Hold, OpenStep, StepAgents, Work, waits_on_user};
@@ -106,7 +106,7 @@ pub(super) fn tasks(tools: &Tools, args: &TasksArgs) -> Result<Answer, Failure> 
         .store
         .snapshot_cached()
         .context("reading agent snapshot")?;
-    let agent = resolve_me(&room.store, &snapshot)?;
+    let agent = resolve_live_caller(&room.store, &snapshot)?;
     let started = super::control::started(&room, agent)?;
     let audit = room.store.audit_rows().map_err(anyhow::Error::from)?;
     let runs = crate::harness::run::listing(room.store.paths()).map_err(anyhow::Error::from)?;

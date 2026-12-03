@@ -2794,12 +2794,19 @@ fn a_call_as_an_agent_resolves_its_home_room_and_caller() {
     );
 }
 
-/// A starting agent whose row still holds a provisional launch id arms both `shell` and `watch`
-/// MCP tools under its launch key.
+/// A starting agent whose row still holds a provisional launch id arms `shell` and `watch` MCP
+/// tools under its launch key, lists them through `tasks`, joins and stops them through `join` and
+/// `stop` (while another agent's waits stay hidden and refused), and keeps acting on the same ids
+/// after its first hook adopts the row onto the registered session id.
 #[test]
 fn provisional_caller_arms_shell_and_watch_tools() {
+    use rimz::agents::{AgentLifecycleObservation, LifecycleSignal};
+    use rimz::ids::AgentKind;
+    use rimz::store::writer::AgentLifecycleIntent;
+
     let env = Env::new();
     env.record(&env.project_root);
+    let workspace = env.resolve_workspace(&env.project_root);
     let launch_id = "launch_mcp_fresh";
     crate::common::wait::seed_provisional_launch(
         &env,
@@ -2808,33 +2815,97 @@ fn provisional_caller_arms_shell_and_watch_tools() {
         "planner",
         rimz::agents::LaunchParams::default(),
     );
+    crate::common::wait::register_agent(
+        &env,
+        "other-session",
+        "launch-other",
+        "other",
+        rimz::agents::LaunchParams::default(),
+    );
+    let other_watch_out =
+        crate::common::wait::agent_wait_for(&env, "claude", "launch-other", "other")
+            .args(["watch", "pr=merged", "--label", "other watch", "--json"])
+            .output()
+            .expect("arm other agent watch");
+    assert!(
+        other_watch_out.status.success(),
+        "arm other watch: {}",
+        String::from_utf8_lossy(&other_watch_out.stderr)
+    );
+    let other_watch_json: Value =
+        serde_json::from_slice(&other_watch_out.stdout).unwrap_or_else(|err| {
+            panic!(
+                "parse other watch json ({err}): {:?}",
+                other_watch_out.stdout
+            )
+        });
+    let other_watch_name = other_watch_json["name"]
+        .as_str()
+        .unwrap_or_else(|| panic!("other watch name: {other_watch_json}"))
+        .to_owned();
+    let other_watch_id = format!("watch:{other_watch_name}");
+
     let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
     command.args(["mcp", "serve"]);
     let mut server = McpServer::spawn(command);
     server.initialize();
 
-    let (watch_start, watch_err) = server.answer(
+    let release = env.home_root.join("release-provisional-join");
+    let join_command = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; printf provisional-joined; exit 3",
+        release.display()
+    );
+    let (watch_keep, watch_keep_err) = server.answer(
         1,
         "watch",
         json!({"when": "pr=merged", "label": "provisional watch"}),
     );
-    let (shell_start, shell_err) = server.answer(
+    let (watch_stop, watch_stop_err) = server.answer(
         2,
+        "watch",
+        json!({"when": "ci=passed", "label": "provisional watch stop"}),
+    );
+    let (shell_join, shell_join_err) = server.answer(
+        3,
         "shell",
-        json!({"command": "sleep 60", "label": "provisional shell"}),
+        json!({"command": join_command, "label": "provisional shell join", "timeout": "5m"}),
+    );
+    let (shell_stop, shell_stop_err) = server.answer(
+        4,
+        "shell",
+        json!({"command": "sleep 300", "label": "provisional shell stop", "timeout": "5m"}),
     );
     assert_eq!(
-        [("watch", watch_err), ("shell", shell_err)],
-        [("watch", false), ("shell", false)],
-        "watch={watch_start} shell={shell_start}"
+        [
+            ("watch_keep", watch_keep_err),
+            ("watch_stop", watch_stop_err),
+            ("shell_join", shell_join_err),
+            ("shell_stop", shell_stop_err),
+        ],
+        [
+            ("watch_keep", false),
+            ("watch_stop", false),
+            ("shell_join", false),
+            ("shell_stop", false),
+        ],
+        "watch_keep={watch_keep} watch_stop={watch_stop} shell_join={shell_join} shell_stop={shell_stop}"
     );
-    let watch_id = watch_start["id"].as_str().unwrap();
-    let shell_id = shell_start["id"].as_str().unwrap();
-    let watch_name = watch_id.strip_prefix("watch:").unwrap();
-    let shell_name = shell_id.strip_prefix("shell:").unwrap();
+    let watch_keep_id = watch_keep["id"].as_str().unwrap().to_owned();
+    let watch_stop_id = watch_stop["id"].as_str().unwrap().to_owned();
+    let shell_join_id = shell_join["id"].as_str().unwrap().to_owned();
+    let shell_stop_id = shell_stop["id"].as_str().unwrap().to_owned();
+    let watch_keep_name = watch_keep_id.strip_prefix("watch:").unwrap().to_owned();
+    let watch_stop_name = watch_stop_id.strip_prefix("watch:").unwrap().to_owned();
+    let shell_join_name = shell_join_id.strip_prefix("shell:").unwrap().to_owned();
+    let shell_stop_name = shell_stop_id.strip_prefix("shell:").unwrap().to_owned();
 
     let instances = crate::common::wait::wait_instances(&env);
-    for name in [watch_name, shell_name] {
+    for name in [
+        &watch_keep_name,
+        &watch_stop_name,
+        &shell_join_name,
+        &shell_stop_name,
+    ] {
         let target = instances
             .0
             .get(name)
@@ -2849,19 +2920,838 @@ fn provisional_caller_arms_shell_and_watch_tools() {
         );
     }
 
-    for (verb, name) in [("watch", watch_name), ("shell", shell_name)] {
-        let cancel = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner")
-            .args([verb, "cancel", name])
-            .output()
-            .expect("cancel armed wait");
+    let (listed, listed_err) = server.answer(5, "tasks", json!({}));
+    let (watch_joined, watch_joined_err) = server.answer(6, "join", json!({"id": watch_keep_id}));
+    let (shell_stopped, shell_stopped_err) = server.answer(7, "stop", json!({"id": shell_stop_id}));
+    let (watch_stopped, watch_stopped_err) = server.answer(8, "stop", json!({"id": watch_stop_id}));
+    assert_eq!(
+        [
+            ("tasks", listed_err, listed["error"].as_str()),
+            ("join", watch_joined_err, watch_joined["error"].as_str()),
+            (
+                "stop_shell",
+                shell_stopped_err,
+                shell_stopped["error"].as_str()
+            ),
+            (
+                "stop_watch",
+                watch_stopped_err,
+                watch_stopped["error"].as_str()
+            ),
+        ],
+        [
+            ("tasks", false, None),
+            ("join", false, None),
+            ("stop_shell", false, None),
+            ("stop_watch", false, None),
+        ],
+        "tasks={listed} join={watch_joined} stop_shell={shell_stopped} stop_watch={watch_stopped}"
+    );
+    let ids = task_ids(&listed);
+    for expected_id in [
+        watch_keep_id.as_str(),
+        watch_stop_id.as_str(),
+        shell_join_id.as_str(),
+        shell_stop_id.as_str(),
+    ] {
         assert!(
-            cancel.status.success(),
-            "{verb} cancel {name}: {}",
-            String::from_utf8_lossy(&cancel.stderr)
+            ids.contains(&expected_id),
+            "missing {expected_id}: {listed}"
         );
     }
+    assert!(
+        !ids.contains(&other_watch_id.as_str()),
+        "other agent's wait must stay hidden: {listed}"
+    );
+    assert_eq!(
+        watch_joined,
+        json!({
+            "id": watch_keep_id,
+            "status": "running",
+            "report": "its outcome comes to you as a message; join does not wait for it",
+        })
+    );
+    assert_eq!(
+        shell_stopped,
+        json!({"id": shell_stop_id, "status": "stopped"})
+    );
+    assert_eq!(
+        watch_stopped,
+        json!({"id": watch_stop_id, "status": "stopped"})
+    );
+
+    // Another agent's wait stays refused for a provisional caller.
+    let (other_stop, other_stop_err) = server.answer(9, "stop", json!({"id": other_watch_id}));
+    let (other_join, other_join_err) = server.answer(10, "join", json!({"id": other_watch_id}));
+    assert_eq!(
+        [
+            ("stop", other_stop_err, other_stop["error"].as_str()),
+            ("join", other_join_err, other_join["error"].as_str()),
+        ],
+        [
+            (
+                "stop",
+                true,
+                Some(format!("{other_watch_id} was started by another agent").as_str()),
+            ),
+            (
+                "join",
+                true,
+                Some(format!("{other_watch_id} was started by another agent").as_str()),
+            ),
+        ],
+        "other_stop={other_stop} other_join={other_join}"
+    );
+
+    // `join` on the provisional caller's shell claims its outcome, blocks until exit, and delivers
+    // no duplicate message.
+    server.start_call(11, "join", json!({"id": shell_join_id, "timeout": "5m"}));
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while crate::common::wait::wait_instances(&env)
+        .0
+        .get(&shell_join_name)
+        .and_then(|entry| entry.wait_meta.as_ref())
+        .and_then(|meta| meta.joined_until)
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "provisional join never claimed {shell_join_name}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::write(&release, "").unwrap();
+    let (shell_joined, shell_joined_err) = tool_answer("join", &server.reply(&json!(11)));
+    assert!(!shell_joined_err, "{shell_joined}");
+    let output = shell_joined["result"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected output path: {shell_joined}"));
+    assert_eq!(
+        std::fs::read_to_string(output).unwrap(),
+        "provisional-joined"
+    );
+    let detail = shell_joined["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("exit 3 after ") && detail.ends_with(" · <1k tokens, 1 line"),
+        "{shell_joined}"
+    );
+    assert_eq!(
+        shell_joined,
+        json!({"id": shell_join_id, "status": "done", "result": output, "detail": detail}),
+        "{shell_joined}"
+    );
+    let messages = all_messages(&env);
+    assert!(
+        messages.is_empty(),
+        "claimed shell queued a message: {messages:?}"
+    );
+
+    // Adopt the provisional launch onto the provider's real session id.
+    let mut registered = AgentLifecycleObservation::new(
+        Some("real-mcp-session".into()),
+        LifecycleSignal::Registered,
+    );
+    registered.agent_name = Some("planner".to_owned());
+    registered.launch_id = Some(launch_id.into());
+    env.store()
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionStart",
+            observation: &registered,
+            spawned_subagents: &[],
+        })
+        .expect("adopt provisional launch");
+    let rows = env.store().audit_rows().unwrap();
+    let adopted = rows
+        .iter()
+        .find(|row| row.agent_id == "real-mcp-session")
+        .unwrap_or_else(|| panic!("expected adopted real-mcp-session row: {rows:#?}"));
+    assert_eq!(adopted.launch_id.as_deref(), Some(launch_id), "{rows:#?}");
+    assert!(
+        !rows.iter().any(|row| row.agent_id == launch_id),
+        "adoption removes provisional row: {rows:#?}"
+    );
+
+    // After adoption, the same ids still resolve for `tasks`, `join` (ended shell history), and
+    // `stop` on the surviving watch.
+    let (listed_after, listed_after_err) = server.answer(12, "tasks", json!({}));
+    assert!(!listed_after_err, "{listed_after}");
+    assert_eq!(
+        task_ids(&listed_after),
+        [watch_keep_id.as_str()],
+        "{listed_after}"
+    );
+    let (joined_after, joined_after_err) = server.answer(13, "join", json!({"id": shell_join_id}));
+    assert!(!joined_after_err, "{joined_after}");
+    assert_eq!(joined_after, shell_joined, "{joined_after}");
+    let (stopped_after, stopped_after_err) =
+        server.answer(14, "stop", json!({"id": watch_keep_id}));
+    assert!(!stopped_after_err, "{stopped_after}");
+    assert_eq!(
+        stopped_after,
+        json!({"id": watch_keep_id, "status": "stopped"})
+    );
+    let (empty_after, empty_after_err) = server.answer(15, "tasks", json!({}));
+    assert!(!empty_after_err, "{empty_after}");
+    assert_eq!(empty_after, json!({"tasks": []}), "{empty_after}");
+
+    let remaining = crate::common::wait::wait_instances(&env);
+    assert_eq!(
+        remaining.0.keys().cloned().collect::<Vec<_>>(),
+        vec![other_watch_name],
+        "only the other agent's watch remains: {remaining:#?}"
+    );
     let (_, lines) = server.close();
     assert_protocol_lines(&lines);
+}
+
+/// Starts an epoch-1 swap reservation `swap_id` from `source` and binds it onto a pane.
+#[track_caller]
+fn bind_swap_reservation(
+    env: &Env,
+    source: &rimz::agents::AgentState,
+    swap_id: &str,
+    name: &str,
+) -> rimz::store::writer::AgentLaunchIdentity {
+    use rimz::ids::{AgentKind, MuxName, PaneId};
+    use rimz::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope, LaunchLogin};
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    let reservation = store
+        .begin_agent_swap(
+            source,
+            &AgentLaunchRequest {
+                kind: AgentKind::new_unchecked("claude"),
+                agent_id: swap_id.into(),
+                name: AgentLaunchName::Explicit(name.into()),
+                login: LaunchLogin::RoomDefault,
+                launch: rimz::agents::LaunchParams {
+                    lane: source.lane.clone(),
+                    ..rimz::agents::LaunchParams::default()
+                },
+                run_id: None,
+                prompt: None,
+            },
+            AgentLaunchScope {
+                session_name: workspace.session_name.clone(),
+                cwd: env.project_root.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .expect("begin swap reservation")
+        .single_identity()
+        .expect("single swap identity")
+        .clone();
+    store
+        .bind_agent_launch(
+            &reservation,
+            &workspace.session_name,
+            &env.project_root,
+            &PaneId::from_parts(MuxName::Tmux, "%9"),
+            None,
+        )
+        .expect("bind swap reservation");
+    reservation
+}
+
+/// A bound swap reservation (provisional epoch-1 row under the launch's stable key) arms a watch
+/// and a shell under that launch key, lists them through `tasks`, joins both through `join`, and
+/// stops the watch through `stop`, while `stop` on an open `ask:` raised by the launch's previous
+/// session refuses the caller as still starting and leaves the ask open.
+#[test]
+fn provisional_bound_swap_reservation_uses_tasks_join_and_stop_and_refuses_stop_ask() {
+    use rimz::ids::AgentKind;
+    use rimz::store::raised;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let launch_id = "launch_mcp_swap_key";
+    let swap_id = "launch_mcp_swap_row";
+    crate::common::wait::register_agent(
+        &env,
+        "provider-session",
+        launch_id,
+        "planner",
+        rimz::agents::LaunchParams::default(),
+    );
+    let store = env.store();
+    let source = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|row| row.agent_id == "provider-session")
+        .cloned()
+        .unwrap();
+
+    // Seed an open ask raised under the previous session before the resumed restart's swap.
+    let prev_ask = raised::prepare_raise(
+        store.paths(),
+        &source,
+        false,
+        Some("Previous session question?".into()),
+        None,
+        jiff::Timestamp::now(),
+    )
+    .unwrap();
+    let prev_ask_id = raised::raise_audited(&store, &workspace.session_name, prev_ask).unwrap();
+    let prev_ask_ref = format!("ask:{}", prev_ask_id.shown().strip_prefix("ask_").unwrap());
+    let before_record = raised::read(store.paths());
+    assert!(
+        before_record
+            .asks
+            .iter()
+            .any(|ask| ask.value.ask_id == prev_ask_id && before_record.is_open(ask)),
+        "previous session's ask must start open: {before_record:?}"
+    );
+
+    bind_swap_reservation(&env, &source, swap_id, "planner");
+
+    let snapshot = store.snapshot_cached().unwrap();
+    let resolved = rimz::harness::ancestry::resolve_launch_caller(
+        &snapshot.agents,
+        &rimz::harness::ancestry::CallerIdentity {
+            kind: AgentKind::new_unchecked("claude"),
+            launch_id: Some(launch_id.into()),
+            pane_id: None,
+            name: None,
+            profile: None,
+            role: None,
+        },
+    )
+    .expect("resolve bound swap reservation");
+    assert_eq!(
+        (
+            resolved.agent_id.as_str(),
+            resolved.launch_id.as_deref(),
+            resolved.epoch,
+            resolved.launch_bound,
+        ),
+        (swap_id, Some(launch_id), 1, true),
+        "{resolved:#?}"
+    );
+
+    let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
+    command.args(["mcp", "serve"]);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let release = env.home_root.join("release-swap-join");
+    let join_command = format!(
+        "while [ ! -e {} ]; do sleep 0.05; done; printf swap-joined; exit 2",
+        release.display()
+    );
+    let (watch, watch_err) = server.answer(
+        1,
+        "watch",
+        json!({"when": "ci=passed", "label": "swap watch"}),
+    );
+    let (shell, shell_err) = server.answer(
+        2,
+        "shell",
+        json!({"command": join_command, "label": "swap shell", "timeout": "5m"}),
+    );
+    assert_eq!(
+        [("watch", watch_err), ("shell", shell_err)],
+        ["watch", "shell"].map(|tool| (tool, false)),
+        "watch={watch} shell={shell}"
+    );
+    let watch_id = watch["id"].as_str().unwrap().to_owned();
+    let shell_id = shell["id"].as_str().unwrap().to_owned();
+    let watch_name = watch_id.strip_prefix("watch:").unwrap().to_owned();
+    let shell_name = shell_id.strip_prefix("shell:").unwrap().to_owned();
+
+    let instances = crate::common::wait::wait_instances(&env);
+    for name in [&watch_name, &shell_name] {
+        let target = instances
+            .0
+            .get(name)
+            .unwrap_or_else(|| panic!("missing armed wait {name}: {instances:#?}"))
+            .wait
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (target.kind.as_str(), target.session.as_str()),
+            ("claude", launch_id),
+            "{name}: {target:?}"
+        );
+    }
+
+    let (listed, listed_err) = server.answer(3, "tasks", json!({}));
+    let (watch_joined, watch_joined_err) = server.answer(4, "join", json!({"id": watch_id}));
+    let (watch_stopped, watch_stopped_err) = server.answer(5, "stop", json!({"id": watch_id}));
+    assert_eq!(
+        [
+            ("tasks", listed_err, listed["error"].as_str()),
+            (
+                "join_watch",
+                watch_joined_err,
+                watch_joined["error"].as_str()
+            ),
+            (
+                "stop_watch",
+                watch_stopped_err,
+                watch_stopped["error"].as_str(),
+            ),
+        ],
+        ["tasks", "join_watch", "stop_watch"].map(|tool| (tool, false, None)),
+        "tasks={listed} join_watch={watch_joined} stop_watch={watch_stopped}"
+    );
+    let ids = task_ids(&listed);
+    for expected_id in [watch_id.as_str(), shell_id.as_str()] {
+        assert!(
+            ids.contains(&expected_id),
+            "missing {expected_id}: {listed}"
+        );
+    }
+    assert_eq!(
+        watch_joined,
+        json!({
+            "id": watch_id,
+            "status": "running",
+            "report": "its outcome comes to you as a message; join does not wait for it",
+        })
+    );
+    assert_eq!(watch_stopped, json!({"id": watch_id, "status": "stopped"}));
+
+    server.start_call(6, "join", json!({"id": shell_id, "timeout": "5m"}));
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while crate::common::wait::wait_instances(&env)
+        .0
+        .get(&shell_name)
+        .and_then(|entry| entry.wait_meta.as_ref())
+        .and_then(|meta| meta.joined_until)
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "swap join never claimed {shell_name}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::write(&release, "").unwrap();
+    let (shell_joined, shell_joined_err) = tool_answer("join", &server.reply(&json!(6)));
+    assert!(!shell_joined_err, "{shell_joined}");
+    let output = shell_joined["result"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected output path: {shell_joined}"));
+    assert_eq!(std::fs::read_to_string(output).unwrap(), "swap-joined");
+    let detail = shell_joined["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("exit 2 after ") && detail.ends_with(" · <1k tokens, 1 line"),
+        "{shell_joined}"
+    );
+    assert_eq!(
+        shell_joined,
+        json!({"id": shell_id, "status": "done", "result": output, "detail": detail}),
+        "{shell_joined}"
+    );
+    let messages = all_messages(&env);
+    assert!(
+        messages.is_empty(),
+        "claimed shell queued a message: {messages:?}"
+    );
+
+    let (empty_after, empty_after_err) = server.answer(7, "tasks", json!({}));
+    assert!(!empty_after_err, "{empty_after}");
+    assert_eq!(empty_after, json!({"tasks": []}), "{empty_after}");
+
+    // `stop` on an ask raised by the launch's previous session refuses the still-starting caller
+    // rather than answering that another agent raised it, and leaves the ask open.
+    let (stop_ask, stop_ask_err) = server.answer(8, "stop", json!({"id": prev_ask_ref}));
+    assert_eq!(
+        (stop_ask_err, stop_ask["error"].as_str()),
+        (
+            true,
+            Some("@me requires a registered session; the calling agent is still starting"),
+        ),
+        "stop_ask={stop_ask}"
+    );
+    let after_record = raised::read(store.paths());
+    assert!(
+        after_record
+            .asks
+            .iter()
+            .any(|ask| ask.value.ask_id == prev_ask_id && after_record.is_open(ask)),
+        "previous session's ask must stay open: {after_record:?}"
+    );
+
+    let (_, lines) = server.close();
+    assert_protocol_lines(&lines);
+}
+
+/// A starting agent on a provisional launch id lists and stops a live subagent it launched, and is
+/// still refused on another agent's live subagent.
+#[test]
+fn provisional_caller_lists_and_stops_its_live_subagent_and_refuses_anothers() {
+    use rimz::ids::{AgentKind, AgentSessionId};
+    use rimz::store::run::RunStatus;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let launch_id = "launch_mcp_parent";
+    crate::common::wait::seed_provisional_launch(
+        &env,
+        "claude",
+        launch_id,
+        "planner",
+        rimz::agents::LaunchParams::default(),
+    );
+    let child_of = |parent: &str| rimz::agents::LaunchParams {
+        parent_agent_id: Some(AgentSessionId::from(parent)),
+        parent_agent_kind: Some(AgentKind::new_unchecked("claude")),
+        launch_depth: Some(1),
+        ..rimz::agents::LaunchParams::default()
+    };
+    let mut kid = live_seat(&env, "otter", 3, child_of(launch_id));
+    let mut rival = live_seat(&env, "rival", 4, child_of("launch-other"));
+    let run = seed_subagent_run(&env, "otter");
+
+    let mut command = live_server(&env, &[3, 4]);
+    command.env("RIMZ_AGENT_ID", launch_id);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let (listed, listed_err) = server.answer(1, "tasks", json!({}));
+    let (stopped, stopped_err) = server.answer(2, "stop", json!({"id": "subagent:otter"}));
+    let (again, again_err) = server.answer(3, "stop", json!({"id": "subagent:otter"}));
+    let (refused, refused_err) = server.answer(4, "stop", json!({"id": "subagent:rival"}));
+
+    let kid_exited = kid.try_wait().unwrap().is_some();
+    let rival_still_running = rival.try_wait().unwrap().is_none();
+    if !kid_exited {
+        let _ = kid.kill();
+        let _ = kid.wait();
+    }
+    let _ = rival.kill();
+    let _ = rival.wait();
+
+    assert_eq!(
+        [
+            ("tasks", listed_err, listed["error"].as_str()),
+            ("stop_kid", stopped_err, stopped["error"].as_str()),
+            ("stop_kid_again", again_err, again["error"].as_str()),
+            ("stop_rival", refused_err, refused["error"].as_str()),
+        ],
+        [
+            ("tasks", false, None),
+            ("stop_kid", false, None),
+            ("stop_kid_again", false, None),
+            (
+                "stop_rival",
+                true,
+                Some("subagent:rival was started by another agent"),
+            ),
+        ],
+        "tasks={listed} stop_kid={stopped} stop_kid_again={again} stop_rival={refused}"
+    );
+    assert_eq!(task_ids(&listed), ["subagent:otter"], "{listed}");
+    assert_eq!(
+        stopped,
+        json!({"id": "subagent:otter", "status": "stopped"})
+    );
+    assert_eq!(again, json!({"id": "subagent:otter", "status": "ended"}));
+    assert!(kid_exited, "the caller's subagent process is gone");
+    assert!(rival_still_running, "another agent's subagent runs on");
+    assert_eq!(
+        rimz::harness::run::load(env.store().paths(), &run)
+            .unwrap()
+            .status,
+        RunStatus::Canceled
+    );
+}
+
+/// `tasks`, `join`, and `stop` refuse a failed provisional launch (fresh in the snapshot, fresh
+/// kept only by Audit, and a failed bound swap reservation kept visible in the snapshot without
+/// `ended_at`), an ended registered caller, and an unidentified caller.
+#[test]
+fn tasks_join_and_stop_refuse_failed_provisional_ended_and_unidentified_callers() {
+    use crate::common::ScrubSessionEnvExt;
+    use rimz::agents::AgentStatus;
+    use rimz::ids::{AgentKind, AgentSessionId};
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let call_three = |server: &mut McpServer| -> Vec<(&'static str, bool, Option<String>)> {
+        let (t, te) = server.answer(1, "tasks", json!({}));
+        let (j, je) = server.answer(2, "join", json!({"id": "shell:never"}));
+        let (s, se) = server.answer(3, "stop", json!({"id": "shell:never"}));
+        vec![
+            ("tasks", te, t["error"].as_str().map(str::to_owned)),
+            ("join", je, j["error"].as_str().map(str::to_owned)),
+            ("stop", se, s["error"].as_str().map(str::to_owned)),
+        ]
+    };
+
+    let seed_failed_provisional =
+        |env: &Env, launch_id: &str, runtime_owner: Option<rimz::pane::RuntimeOwner>| {
+            let workspace = env.resolve_workspace(&env.project_root);
+            let kind = AgentKind::new_unchecked("claude");
+            for state in [AgentLaunchState::Starting, AgentLaunchState::Failed] {
+                let event = EventEnvelope::agent_launched(
+                    workspace.workspace_id.clone(),
+                    workspace.session_name.clone(),
+                    &kind,
+                    AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: AgentSessionId::from(launch_id),
+                        launch_id: Some(AgentSessionId::from(launch_id)),
+                        agent_name: "planner".to_owned(),
+                        agent_name_explicit: false,
+                        launch: rimz::agents::LaunchParams::default(),
+                        state,
+                        run_id: None,
+                        pane_id: None,
+                        runtime_owner: runtime_owner.clone(),
+                        worktree_path: Some(env.project_root.display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                );
+                env.store().append_event(&event).expect("append launch");
+            }
+        };
+
+    let mut observed = Vec::new();
+
+    // 1. Failed provisional launch visible in the runtime snapshot (status Failed, no ended_at).
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let launch_id = "launch_mcp_failed";
+        seed_failed_provisional(&env, launch_id, None);
+        let snapshot = env.store().snapshot_cached().unwrap();
+        let row = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id == launch_id)
+            .unwrap_or_else(|| panic!("expected failed provisional row in snapshot: {snapshot:?}"));
+        assert_eq!(row.status, AgentStatus::Failed, "{row:?}");
+        assert_eq!(row.ended_at, None, "{row:?}");
+
+        let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
+        command.args(["mcp", "serve"]);
+        let mut server = McpServer::spawn(command);
+        server.initialize();
+        observed.push(("failed_provisional_snapshot", call_three(&mut server)));
+    }
+
+    // 2. Failed provisional launch whose dead owner dropped it from Runtime so only Audit keeps it.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let launch_id = "launch_mcp_failed_audit";
+        let mut dead = Command::new("true").scrub_session_env().spawn().unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        let owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            launch_id,
+            dead_pid,
+        );
+        seed_failed_provisional(&env, launch_id, Some(owner));
+        let snapshot = env.store().snapshot_cached().unwrap();
+        assert!(
+            snapshot.agents.is_empty(),
+            "dead owner drops failed provisional row from snapshot: {snapshot:?}"
+        );
+        let audit = env.store().audit_rows().unwrap();
+        assert!(
+            audit.iter().any(|row| row.agent_id == launch_id
+                && row.status == AgentStatus::Failed
+                && row.ended_at.is_none()),
+            "audit keeps failed provisional row: {audit:?}"
+        );
+
+        let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
+        command.args(["mcp", "serve"]);
+        let mut server = McpServer::spawn(command);
+        server.initialize();
+        observed.push(("failed_provisional_audit", call_three(&mut server)));
+    }
+
+    // 3. Failed bound swap reservation kept visible in the runtime snapshot even after its owner
+    //    process exits (epoch 1, launch_bound, status Failed, no ended_at).
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let workspace = env.resolve_workspace(&env.project_root);
+        let launch_id = "launch_mcp_swap_failed_key";
+        let swap_id = "launch_mcp_swap_failed_row";
+        crate::common::wait::register_agent(
+            &env,
+            "provider-session",
+            launch_id,
+            "planner",
+            rimz::agents::LaunchParams::default(),
+        );
+        let source = env
+            .store()
+            .audit_rows()
+            .unwrap()
+            .iter()
+            .find(|row| row.agent_id == "provider-session")
+            .cloned()
+            .unwrap();
+        let reservation = bind_swap_reservation(&env, &source, swap_id, "planner");
+        let mut dead = Command::new("true").scrub_session_env().spawn().unwrap();
+        let dead_pid = dead.id();
+        dead.wait().unwrap();
+        let owner = rimz::store::runtime::process_owner(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            swap_id,
+            dead_pid,
+        );
+        let failed = EventEnvelope::agent_launched(
+            workspace.workspace_id,
+            workspace.session_name,
+            &reservation.kind,
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: reservation.agent_id,
+                launch_id: reservation.launch_id,
+                agent_name: reservation.name,
+                agent_name_explicit: reservation.name_explicit,
+                launch: reservation.launch,
+                state: AgentLaunchState::Failed,
+                run_id: reservation.run_id,
+                pane_id: None,
+                runtime_owner: Some(owner),
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: reservation.prompt,
+                description: None,
+            },
+        );
+        env.store()
+            .append_event(&failed)
+            .expect("fail bound swap reservation");
+        let snapshot = env.store().snapshot_cached().unwrap();
+        let row = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id == swap_id)
+            .unwrap_or_else(|| {
+                panic!("expected failed bound swap reservation in snapshot: {snapshot:?}")
+            });
+        assert_eq!(
+            (
+                row.launch_id.as_deref(),
+                row.epoch,
+                row.launch_bound,
+                row.status,
+                row.ended_at,
+            ),
+            (Some(launch_id), 1, true, AgentStatus::Failed, None),
+            "{row:?}"
+        );
+        assert!(
+            !snapshot
+                .agents
+                .iter()
+                .any(|agent| agent.agent_id == "provider-session"),
+            "replaced session stays out of runtime snapshot: {snapshot:?}"
+        );
+
+        let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
+        command.args(["mcp", "serve"]);
+        let mut server = McpServer::spawn(command);
+        server.initialize();
+        observed.push(("failed_bound_swap_reservation", call_three(&mut server)));
+    }
+
+    // 4. Ended registered caller.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        crate::common::wait::register_calling_agent(&env);
+        end_session(&env, "provider-session");
+        let mut server = serve_as_agent(&env);
+        server.initialize();
+        observed.push(("ended_registered", call_three(&mut server)));
+    }
+
+    // 5. Unidentified caller.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let mut server = serve(&env, &[]);
+        server.initialize();
+        observed.push(("unidentified", call_three(&mut server)));
+    }
+
+    let refused = |error: &str| {
+        ["tasks", "join", "stop"]
+            .map(|tool| (tool, true, Some(error.to_owned())))
+            .to_vec()
+    };
+    let ended = refused("@me requires a live agent; the calling agent has ended");
+    assert_eq!(
+        observed,
+        vec![
+            ("failed_provisional_snapshot", ended.clone()),
+            ("failed_provisional_audit", ended.clone()),
+            ("failed_bound_swap_reservation", ended.clone()),
+            ("ended_registered", ended),
+            (
+                "unidentified",
+                refused(
+                    "@me requires an agent RimZ can identify; run this command from an agent pane"
+                ),
+            ),
+        ]
+    );
+}
+
+/// `message` to `@me`, `ask`, `self_stop`, and `stop` on an `ask:` id refuse a starting agent
+/// whose session has not registered, and write no message or ask.
+#[test]
+fn provisional_caller_still_refused_by_message_me_and_session_tools() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let launch_id = "launch_mcp_me_guard";
+    crate::common::wait::seed_provisional_launch(
+        &env,
+        "claude",
+        launch_id,
+        "planner",
+        rimz::agents::LaunchParams::default(),
+    );
+    let mut command = crate::common::wait::agent_wait_for(&env, "claude", launch_id, "planner");
+    command.args(["mcp", "serve"]);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let (msg, msg_err) =
+        server.answer(1, "message", json!({"to": "@me", "text": "must not queue"}));
+    let (ask, ask_err) = server.answer(2, "ask", json!({"brief": "Ship now?"}));
+    let (self_stop, self_stop_err) = server.answer(3, "self_stop", json!({}));
+    let (stop_ask, stop_ask_err) = server.answer(4, "stop", json!({"id": "ask:0123abcd"}));
+    let still_starting =
+        Some("@me requires a registered session; the calling agent is still starting");
+    assert_eq!(
+        [
+            ("message", msg_err, msg["error"].as_str()),
+            ("ask", ask_err, ask["error"].as_str()),
+            ("self_stop", self_stop_err, self_stop["error"].as_str()),
+            ("stop_ask", stop_ask_err, stop_ask["error"].as_str()),
+        ],
+        ["message", "ask", "self_stop", "stop_ask"].map(|tool| (tool, true, still_starting)),
+        "message={msg} ask={ask} self_stop={self_stop} stop_ask={stop_ask}"
+    );
+    assert!(
+        env.store().list_messages().unwrap().is_empty(),
+        "provisional message @me must not queue"
+    );
+    assert!(
+        rimz::store::raised::read(env.store().paths())
+            .asks
+            .is_empty(),
+        "provisional ask must not arm"
+    );
 }
 
 /// A wait or booked-shell label is one non-empty trimmed line, cut to 59 characters plus `…` past
