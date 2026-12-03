@@ -11244,6 +11244,777 @@ fn configure_launch_settings_adds_git_common_dir_read_rule_at_every_isolation() 
     assert_eq!(actual_by_isolation, expected_by_isolation);
 }
 
+/// `configure_launch_settings` adds one canonical `read_file` rule per distinct skill parent
+/// folder at every isolation level (never `write_file`), emits none when `permission_roots` is
+/// `None`, drops broad parents (any folder that is or contains `$HOME`, the RimZ home, or the
+/// agents home), and skips project skills.
+#[cfg(unix)]
+#[test]
+fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
+    use crate::agents::skills::SkillChain;
+    use crate::config::Isolation;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let rimz_home = root.join("rimz");
+    let agents_home = root.join("agents");
+    let skill_home = home.join(".gemini/config/skills");
+    let foreign = home.join(".agents/skills");
+    let library = agents_home.join("skills");
+    let checkout = root.join("checkout");
+    let external_project_skills = root.join("external-proj");
+    let write_skill = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Skill.\n---\n").unwrap();
+    };
+    std::fs::create_dir_all(&skill_home).unwrap();
+    std::fs::create_dir_all(&rimz_home).unwrap();
+    std::fs::create_dir_all(&agents_home).unwrap();
+    std::fs::create_dir_all(checkout.join(".agents/skills")).unwrap();
+
+    // Two foreign skills plus a `_shared` sibling under `~/.agents/skills`, linked from `skill_home`.
+    write_skill(&foreign.join("commit"));
+    write_skill(&foreign.join("rebase"));
+    std::fs::create_dir_all(foreign.join("_shared")).unwrap();
+    std::fs::write(foreign.join("_shared/helper.sh"), "#!/bin/sh\n").unwrap();
+    std::os::unix::fs::symlink("../../../.agents/skills/commit", skill_home.join("commit"))
+        .unwrap();
+    std::os::unix::fs::symlink(foreign.join("rebase"), skill_home.join("rebase")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../../.agents/skills/_shared",
+        skill_home.join("_shared"),
+    )
+    .unwrap();
+
+    // Broad-parent traps: skills linked directly under `$HOME`, the RimZ home, or the agents home.
+    write_skill(&home.join("home-skill"));
+    write_skill(&rimz_home.join("rimz-root-skill"));
+    write_skill(&agents_home.join("agents-root-skill"));
+    std::os::unix::fs::symlink("../../../home-skill", skill_home.join("home-skill")).unwrap();
+    std::os::unix::fs::symlink(
+        rimz_home.join("rimz-root-skill"),
+        skill_home.join("rimz-root-skill"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        agents_home.join("agents-root-skill"),
+        skill_home.join("agents-root-skill"),
+    )
+    .unwrap();
+
+    // Chain library skills (one also linked as a RimZ-owned symlink in `skill_home`).
+    write_skill(&library.join("rimz-lsp"));
+    write_skill(&library.join("rimz-teams"));
+    std::os::unix::fs::symlink(library.join("rimz-lsp"), skill_home.join("rimz-lsp")).unwrap();
+
+    // Project skill linking outside the checkout stays out of scope (`None` project tier).
+    write_skill(&external_project_skills.join("proj-ext"));
+    std::os::unix::fs::symlink(
+        external_project_skills.join("proj-ext"),
+        checkout.join(".agents/skills/proj-ext"),
+    )
+    .unwrap();
+
+    let state = root.join("state");
+    let runtime = root.join("runtime");
+    let shared = root.join("shared");
+    for path in [&state, &runtime, &shared] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let roots = [state.clone(), runtime.clone(), shared.clone()];
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), rimz_home.display().to_string()),
+        (
+            "RIMZ_AGENTS_HOME".to_owned(),
+            agents_home.display().to_string(),
+        ),
+    ]);
+    let chain = SkillChain::from_home(&agents_home);
+
+    let mut actual_by_isolation = Vec::new();
+    for isolation in [Isolation::Host, Isolation::Scoped, Isolation::Sandbox] {
+        let mut args = Vec::new();
+        let mut artifact = None;
+        agy_settings((&checkout, &root), &mut args, &mut artifact, |r| {
+            r.login_env = &env;
+            r.skill_home = Some(&skill_home);
+            r.skill_chain = Some(&chain);
+            r.permission_roots = Some(&roots);
+            r.isolation = isolation;
+        })
+        .unwrap();
+        let doc: Value = serde_json::from_str(&args[1]).unwrap();
+        actual_by_isolation.push((isolation, doc));
+    }
+    let expected_doc = json!({
+        "queuedMessages": "queue",
+        "permissions": {
+            "allow": [
+                format!("write_file({})", state.display()),
+                format!("write_file({})", runtime.display()),
+                format!("write_file({})", shared.display()),
+                format!("read_file({})", library.display()),
+                format!("read_file({})", foreign.display()),
+            ]
+        }
+    });
+    let expected_by_isolation: Vec<_> = [Isolation::Host, Isolation::Scoped, Isolation::Sandbox]
+        .into_iter()
+        .map(|isolation| (isolation, expected_doc.clone()))
+        .collect();
+    assert_eq!(actual_by_isolation, expected_by_isolation);
+
+    // Preflight compile (`permission_roots: None`) emits no skill rules.
+    let mut preflight_args = Vec::new();
+    let mut preflight_artifact = None;
+    agy_settings(
+        (&checkout, &root),
+        &mut preflight_args,
+        &mut preflight_artifact,
+        |r| {
+            r.login_env = &env;
+            r.skill_home = Some(&skill_home);
+            r.skill_chain = Some(&chain);
+            r.permission_roots = None;
+        },
+    )
+    .unwrap();
+    let preflight_doc: Value = serde_json::from_str(&preflight_args[1]).unwrap();
+    assert_eq!(preflight_doc, json!({"queuedMessages": "queue"}));
+}
+
+/// Skill-folder read rules skip enumeration errors without refusing launch, handle missing roots,
+/// drop canonical ancestors of a symlinked RimZ home, deduplicate against bridged saved rules,
+/// and cover a symlinked skill root itself.
+#[cfg(unix)]
+#[test]
+fn configure_launch_settings_skill_read_rules_skip_errors_and_symlinked_broad_parents() {
+    use crate::agents::skills::SkillChain;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let dotfiles = root.join("dotfiles");
+    let real_rimz = dotfiles.join("rimz");
+    let rimz_link = home.join(".rimz");
+    let state = root.join("state");
+    let runtime = root.join("runtime");
+    let shared = root.join("shared");
+    for path in [&home, &real_rimz, &state, &runtime, &shared] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    std::os::unix::fs::symlink(&real_rimz, &rimz_link).unwrap();
+    let roots = [state.clone(), runtime.clone(), shared.clone()];
+
+    let env = BTreeMap::from([("HOME".to_owned(), home.display().to_string())]);
+    let write_rules = || {
+        vec![
+            format!("write_file({})", state.display()),
+            format!("write_file({})", runtime.display()),
+            format!("write_file({})", shared.display()),
+        ]
+    };
+
+    // Missing provider root and missing library yield no skill rules and no error.
+    let missing_home = home.join(".gemini/config/skills");
+    let missing_chain = SkillChain::from_home(&rimz_link);
+    let mut args = Vec::new();
+    let mut artifact = None;
+    agy_settings((&root, &root), &mut args, &mut artifact, |r| {
+        r.login_env = &env;
+        r.skill_home = Some(&missing_home);
+        r.skill_chain = Some(&missing_chain);
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&args[1]).unwrap(),
+        json!({"queuedMessages": "queue", "permissions": {"allow": write_rules()}})
+    );
+
+    // Enumeration failure (`ELOOP` on `SKILL.md`) skips every skill rule without failing launch,
+    // dropping valid skills in other folders as well.
+    let control_agents = root.join("control-agents");
+    let control_library = control_agents.join("skills");
+    std::fs::create_dir_all(control_library.join("valid")).unwrap();
+    std::fs::write(
+        control_library.join("valid/SKILL.md"),
+        "---\ndescription: Valid.\n---\n",
+    )
+    .unwrap();
+    let control_chain = SkillChain::from_home(&control_agents);
+    let mut control_args = Vec::new();
+    agy_settings((&root, &root), &mut control_args, &mut None, |r| {
+        r.login_env = &env;
+        r.skill_home = None;
+        r.skill_chain = Some(&control_chain);
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
+    let mut expected_control = write_rules();
+    expected_control.push(format!("read_file({})", control_library.display()));
+    assert_eq!(
+        serde_json::from_str::<Value>(&control_args[1]).unwrap(),
+        json!({"queuedMessages": "queue", "permissions": {"allow": expected_control}})
+    );
+
+    let broken_root = root.join("broken-skills");
+    std::fs::create_dir_all(broken_root.join("loop")).unwrap();
+    std::os::unix::fs::symlink(
+        broken_root.join("loop/SKILL.md"),
+        broken_root.join("loop/SKILL.md"),
+    )
+    .unwrap();
+    let mut args = Vec::new();
+    let mut artifact = None;
+    agy_settings((&root, &root), &mut args, &mut artifact, |r| {
+        r.login_env = &env;
+        r.skill_home = Some(&broken_root);
+        r.skill_chain = Some(&control_chain);
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&args[1]).unwrap(),
+        json!({"queuedMessages": "queue", "permissions": {"allow": write_rules()}})
+    );
+
+    // Symlinked `~/.rimz -> dotfiles/rimz`: a skill under `dotfiles/` has parent `dotfiles`, an
+    // ancestor of canonical `~/.rimz`, so it is dropped; a symlinked skill root pointing at
+    // `~/.agents/skills` still grants `~/.agents/skills`, deduplicated against saved settings.
+    let stray = dotfiles.join("stray");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("SKILL.md"), "---\ndescription: Stray.\n---\n").unwrap();
+    let agents_skills = home.join(".agents/skills");
+    std::fs::create_dir_all(agents_skills.join("commit")).unwrap();
+    std::fs::write(
+        agents_skills.join("commit/SKILL.md"),
+        "---\ndescription: Commit.\n---\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&stray, agents_skills.join("stray")).unwrap();
+    std::fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    std::os::unix::fs::symlink(&agents_skills, &missing_home).unwrap();
+
+    let mut args = Vec::new();
+    let mut artifact = None;
+    agy_settings((&root, &root), &mut args, &mut artifact, |r| {
+        r.login_env = &env;
+        r.skill_home = Some(&missing_home);
+        r.skill_chain = Some(&missing_chain);
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
+    let mut expected_without_saved = write_rules();
+    expected_without_saved.push(format!("read_file({})", agents_skills.display()));
+    assert_eq!(
+        serde_json::from_str::<Value>(&args[1]).unwrap(),
+        json!({"queuedMessages": "queue", "permissions": {"allow": expected_without_saved}})
+    );
+
+    // A saved `permissions.allow` rule with the same canonical target deduplicates cleanly.
+    std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+    std::fs::write(
+        home.join(".gemini/antigravity-cli/settings.json"),
+        json!({
+            "permissions": {
+                "allow": [format!("read_file({})", agents_skills.display())]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut args = Vec::new();
+    let mut artifact = None;
+    agy_settings((&root, &root), &mut args, &mut artifact, |r| {
+        r.login_env = &env;
+        r.skill_home = Some(&missing_home);
+        r.skill_chain = Some(&missing_chain);
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
+    let mut expected_allow = vec![format!("read_file({})", agents_skills.display())];
+    expected_allow.extend(write_rules());
+    assert_eq!(
+        serde_json::from_str::<Value>(&args[1]).unwrap(),
+        json!({"queuedMessages": "queue", "permissions": {"allow": expected_allow}})
+    );
+}
+
+/// A skill reached through an intermediate symlink hop receives both its canonical parent rule
+/// and the as-written lexical parent rule (never canonicalized), while a non-hop relative link
+/// emits only the single canonical folder rule.
+#[cfg(unix)]
+#[test]
+fn configure_launch_settings_skill_read_rules_include_symlink_hop_folders() {
+    use crate::agents::skills::SkillChain;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let rimz_home = root.join("rimz");
+    let state = root.join("state");
+    let runtime = root.join("runtime");
+    let shared = root.join("shared");
+    for path in [&home, &rimz_home, &state, &runtime, &shared] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let roots = [state.clone(), runtime.clone(), shared.clone()];
+    let write_skill = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Skill.\n---\n").unwrap();
+    };
+    let read_rules = |skill_home: &Path, chain: Option<&SkillChain>, env: &BTreeMap<_, _>| {
+        let mut args = Vec::new();
+        agy_settings((&root, &root), &mut args, &mut None, |r| {
+            r.login_env = env;
+            r.skill_home = Some(skill_home);
+            r.skill_chain = chain;
+            r.permission_roots = Some(&roots);
+        })
+        .unwrap();
+        let doc: Value = serde_json::from_str(&args[1]).unwrap();
+        let allow: Vec<String> = doc["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_owned())
+            .collect();
+        let writes: Vec<&String> = allow
+            .iter()
+            .filter(|rule| rule.starts_with("write_file("))
+            .collect();
+        assert_eq!(writes.len(), 3, "no skill write_file rule: {allow:?}");
+        allow
+            .into_iter()
+            .filter(|rule| rule.starts_with("read_file("))
+            .collect::<Vec<_>>()
+    };
+
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), rimz_home.display().to_string()),
+    ]);
+
+    // Case 1: pack-style hop through `<root>/packs/entry -> <root>/real-pack`.
+    let skill_home_1 = home.join("case1/.gemini/config/skills");
+    let real_pack = root.join("real-pack");
+    let packs_entry = root.join("packs/entry");
+    std::fs::create_dir_all(&skill_home_1).unwrap();
+    std::fs::create_dir_all(packs_entry.parent().unwrap()).unwrap();
+    write_skill(&real_pack.join("skills/s"));
+    std::os::unix::fs::symlink(&real_pack, &packs_entry).unwrap();
+    std::os::unix::fs::symlink(packs_entry.join("skills/s"), skill_home_1.join("s")).unwrap();
+
+    // Case 2: relative link through symlinked `$HOME/.agents -> <root>/dotfiles/agents`.
+    let skill_home_2 = home.join(".gemini/config/skills");
+    let real_agents = root.join("dotfiles/agents");
+    std::fs::create_dir_all(&skill_home_2).unwrap();
+    write_skill(&real_agents.join("skills/rel"));
+    std::os::unix::fs::symlink(&real_agents, home.join(".agents")).unwrap();
+    std::os::unix::fs::symlink("../../../.agents/skills/rel", skill_home_2.join("rel")).unwrap();
+    // Plus a non-hop relative link whose lexical and canonical parents match.
+    let plain_skills = home.join("plain-skills");
+    write_skill(&plain_skills.join("plain"));
+    std::os::unix::fs::symlink("../../../plain-skills/plain", skill_home_2.join("plain")).unwrap();
+
+    // Case 3: real installed pack via SkillChain (before and after host link exists).
+    let agents_home = root.join("agents");
+    let chain_pack = root.join("chain-pack");
+    std::fs::create_dir_all(&agents_home).unwrap();
+    write_skill(&chain_pack.join("skills/pack-skill"));
+    std::fs::write(
+        chain_pack.join("rimz-packs.toml"),
+        "[[pack]]\nname = 'demo'\ndescription = 'Skills'\npath = '.'\n",
+    )
+    .unwrap();
+    let installed = crate::packs::install(&agents_home, &chain_pack).unwrap();
+    let chain = SkillChain::from_home(&agents_home);
+    let skill_home_3 = home.join("case3/.gemini/config/skills");
+    std::fs::create_dir_all(&skill_home_3).unwrap();
+    let chain_hop_dir = agents_home
+        .join("packs")
+        .join(&installed.entry)
+        .join("skills");
+
+    let actual_case3_before = read_rules(&skill_home_3, Some(&chain), &env);
+    std::os::unix::fs::symlink(
+        chain_hop_dir.join("pack-skill"),
+        skill_home_3.join("pack-skill"),
+    )
+    .unwrap();
+    let actual_case3_after = read_rules(&skill_home_3, Some(&chain), &env);
+
+    let sorted = |mut rules: Vec<String>| {
+        rules.sort();
+        rules
+    };
+    let actual = vec![
+        ("pack-style hop", read_rules(&skill_home_1, None, &env)),
+        (
+            "relative symlinked hop + plain",
+            read_rules(&skill_home_2, None, &env),
+        ),
+        ("chain pack before host link", actual_case3_before),
+        ("chain pack after host link", actual_case3_after),
+    ];
+    let expected = vec![
+        (
+            "pack-style hop",
+            sorted(vec![
+                format!("read_file({})", packs_entry.join("skills").display()),
+                format!("read_file({})", real_pack.join("skills").display()),
+            ]),
+        ),
+        (
+            "relative symlinked hop + plain",
+            sorted(vec![
+                format!("read_file({})", home.join(".agents/skills").display()),
+                format!("read_file({})", real_agents.join("skills").display()),
+                format!("read_file({})", plain_skills.display()),
+            ]),
+        ),
+        (
+            "chain pack before host link",
+            sorted(vec![
+                format!("read_file({})", chain_hop_dir.display()),
+                format!("read_file({})", chain_pack.join("skills").display()),
+            ]),
+        ),
+        (
+            "chain pack after host link",
+            sorted(vec![
+                format!("read_file({})", chain_hop_dir.display()),
+                format!("read_file({})", chain_pack.join("skills").display()),
+            ]),
+        ),
+    ];
+    assert_eq!(actual, expected);
+}
+
+/// Secret anchors (`<rimz_home>/accounts`, including through a symlink or hop path, and the
+/// login's credential home) and broad anchors (`$HOME/.agents` included, canonicalized through
+/// their deepest existing ancestor) are never granted.
+#[cfg(unix)]
+#[test]
+fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot_agents() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join("state");
+    let runtime = root.join("runtime");
+    let shared = root.join("shared");
+    for path in [&state, &runtime, &shared] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let roots = [state.clone(), runtime.clone(), shared.clone()];
+    let write_skill = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Skill.\n---\n").unwrap();
+    };
+    let read_rules = |skill_home: &Path, env: &BTreeMap<String, String>| {
+        let mut args = Vec::new();
+        agy_settings((&root, &root), &mut args, &mut None, |r| {
+            r.login_env = env;
+            r.skill_home = Some(skill_home);
+            r.skill_chain = None;
+            r.permission_roots = Some(&roots);
+        })
+        .unwrap();
+        let doc: Value = serde_json::from_str(&args[1]).unwrap();
+        doc["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_owned())
+            .filter(|rule| rule.starts_with("read_file("))
+            .collect::<Vec<_>>()
+    };
+
+    // Setup A: real accounts dir, `$HOME/.agents`, default credential home, hop into accounts,
+    // hop written inside accounts pointing out to safe folder, plus a positive control skill.
+    let home = root.join("home");
+    let rimz_home = root.join("rimz");
+    let skill_home = home.join(".gemini/config/skills");
+    std::fs::create_dir_all(&skill_home).unwrap();
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), rimz_home.display().to_string()),
+    ]);
+
+    let link_case = |name: &str, target: &Path| {
+        let case_root = root.join("cases").join(name);
+        std::fs::create_dir_all(&case_root).unwrap();
+        std::os::unix::fs::symlink(target, case_root.join("s")).unwrap();
+        read_rules(&case_root, &env)
+    };
+
+    let accounts = rimz_home.join("accounts");
+    let accounts_kind = accounts.join("antigravity");
+    let accounts_named = accounts_kind.join("work");
+    write_skill(&accounts.join("s0"));
+    write_skill(&accounts_kind.join("s1"));
+    write_skill(&accounts_named.join("s2"));
+
+    let hop_to_accounts = root.join("hop-to-accounts");
+    std::os::unix::fs::symlink(&accounts_named, &hop_to_accounts).unwrap();
+
+    let safe_skills = root.join("safe-skills");
+    write_skill(&safe_skills.join("escaped"));
+    std::os::unix::fs::symlink(safe_skills.join("escaped"), accounts_named.join("escaped"))
+        .unwrap();
+
+    let dot_agents = home.join(".agents");
+    write_skill(&dot_agents.join("s-dot-agents"));
+    let good_skills = dot_agents.join("skills");
+    write_skill(&good_skills.join("good"));
+
+    let default_cred_home = home.join(".gemini/antigravity-cli");
+    write_skill(&default_cred_home.join("s-cred"));
+    write_skill(&home.join(".gemini/s-gemini-root"));
+
+    // Setup B: symlinked `accounts -> vault/accounts`.
+    let rimz_sym = root.join("rimz-sym");
+    let vault = root.join("vault");
+    let vault_accounts = vault.join("accounts");
+    std::fs::create_dir_all(&rimz_sym).unwrap();
+    write_skill(&vault_accounts.join("antigravity/work/s-vault"));
+    write_skill(&vault.join("s-vault-parent"));
+    std::os::unix::fs::symlink(&vault_accounts, rimz_sym.join("accounts")).unwrap();
+    let env_sym = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), rimz_sym.display().to_string()),
+    ]);
+    let case_sym_inside = root.join("cases/sym-inside");
+    std::fs::create_dir_all(&case_sym_inside).unwrap();
+    std::os::unix::fs::symlink(
+        vault_accounts.join("antigravity/work/s-vault"),
+        case_sym_inside.join("s"),
+    )
+    .unwrap();
+    let case_sym_parent = root.join("cases/sym-parent");
+    std::fs::create_dir_all(&case_sym_parent).unwrap();
+    std::os::unix::fs::symlink(vault.join("s-vault-parent"), case_sym_parent.join("s")).unwrap();
+
+    // Setup C: symlinked `$HOME` whose `.agents` anchor resolves through its existing ancestor.
+    let real_home_c = root.join("real-home-c");
+    let link_home_c = root.join("link-home-c");
+    write_skill(&real_home_c.join(".agents/s-c"));
+    std::os::unix::fs::symlink(&real_home_c, &link_home_c).unwrap();
+    let env_c = BTreeMap::from([("HOME".to_owned(), link_home_c.display().to_string())]);
+    let case_sym_dot_agents = root.join("cases/sym-dot-agents");
+    std::fs::create_dir_all(&case_sym_dot_agents).unwrap();
+    std::os::unix::fs::symlink(
+        link_home_c.join(".agents/s-c"),
+        case_sym_dot_agents.join("s"),
+    )
+    .unwrap();
+
+    // Setup D: custom standalone (`RIMZ_ANTIGRAVITY_HOME`) and shared (`RIMZ_ANTIGRAVITY_LOGIN_HOME`)
+    // credential homes outside `accounts/`.
+    let custom_standalone = root.join("custom-standalone");
+    write_skill(&custom_standalone.join("s-standalone"));
+    write_skill(&custom_standalone.join("nested/s-nested"));
+    let env_standalone = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), rimz_home.display().to_string()),
+        (
+            "RIMZ_ANTIGRAVITY_HOME".to_owned(),
+            custom_standalone.display().to_string(),
+        ),
+    ]);
+    let case_standalone = root.join("cases/custom-standalone");
+    std::fs::create_dir_all(&case_standalone).unwrap();
+    std::os::unix::fs::symlink(
+        custom_standalone.join("s-standalone"),
+        case_standalone.join("s1"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        custom_standalone.join("nested/s-nested"),
+        case_standalone.join("s2"),
+    )
+    .unwrap();
+
+    let custom_shared = root.join("custom-shared");
+    write_skill(&custom_shared.join("s-shared"));
+    let env_shared = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), rimz_home.display().to_string()),
+        (
+            "RIMZ_ANTIGRAVITY_LOGIN_HOME".to_owned(),
+            custom_shared.display().to_string(),
+        ),
+    ]);
+    let case_shared = root.join("cases/custom-shared");
+    std::fs::create_dir_all(&case_shared).unwrap();
+    std::os::unix::fs::symlink(custom_shared.join("s-shared"), case_shared.join("s")).unwrap();
+
+    let actual = vec![
+        ("accounts", link_case("accounts", &accounts.join("s0"))),
+        (
+            "accounts/<kind>",
+            link_case("accounts-kind", &accounts_kind.join("s1")),
+        ),
+        (
+            "accounts/<kind>/<name>",
+            link_case("accounts-named", &accounts_named.join("s2")),
+        ),
+        (
+            "hop resolving into accounts",
+            link_case("hop-into-accounts", &hop_to_accounts.join("s2")),
+        ),
+        (
+            "hop written inside accounts linking to safe dir",
+            link_case("hop-written-in-accounts", &accounts_named.join("escaped")),
+        ),
+        (
+            "symlinked accounts descendant",
+            read_rules(&case_sym_inside, &env_sym),
+        ),
+        (
+            "symlinked accounts parent",
+            read_rules(&case_sym_parent, &env_sym),
+        ),
+        (
+            "$HOME/.agents",
+            link_case("dot-agents", &dot_agents.join("s-dot-agents")),
+        ),
+        (
+            "symlinked $HOME/.agents",
+            read_rules(&case_sym_dot_agents, &env_c),
+        ),
+        (
+            "default credential home",
+            link_case("default-cred", &default_cred_home.join("s-cred")),
+        ),
+        (
+            "parent of default credential home",
+            link_case("default-cred-parent", &home.join(".gemini/s-gemini-root")),
+        ),
+        (
+            "custom RIMZ_ANTIGRAVITY_HOME",
+            read_rules(&case_standalone, &env_standalone),
+        ),
+        (
+            "custom RIMZ_ANTIGRAVITY_LOGIN_HOME",
+            read_rules(&case_shared, &env_shared),
+        ),
+        (
+            "positive control $HOME/.agents/skills",
+            link_case("good-skills", &good_skills.join("good")),
+        ),
+    ];
+    let expected = vec![
+        ("accounts", Vec::new()),
+        ("accounts/<kind>", Vec::new()),
+        ("accounts/<kind>/<name>", Vec::new()),
+        ("hop resolving into accounts", Vec::new()),
+        (
+            "hop written inside accounts linking to safe dir",
+            vec![format!("read_file({})", safe_skills.display())],
+        ),
+        ("symlinked accounts descendant", Vec::new()),
+        ("symlinked accounts parent", Vec::new()),
+        ("$HOME/.agents", Vec::new()),
+        ("symlinked $HOME/.agents", Vec::new()),
+        ("default credential home", Vec::new()),
+        ("parent of default credential home", Vec::new()),
+        ("custom RIMZ_ANTIGRAVITY_HOME", Vec::new()),
+        ("custom RIMZ_ANTIGRAVITY_LOGIN_HOME", Vec::new()),
+        (
+            "positive control $HOME/.agents/skills",
+            vec![format!("read_file({})", good_skills.display())],
+        ),
+    ];
+    assert_eq!(actual, expected);
+}
+
+/// Process `rimz_home()` and its `accounts/` stay protected even when `login_env` overrides
+/// `RIMZ_HOME` (as trusted `[[agents]] env` can).
+#[cfg(unix)]
+#[test]
+fn configure_launch_settings_skill_read_rules_protect_process_rimz_home_under_login_env_override() {
+    if std::env::var_os("RIMZ_TEST_AGY_PROCESS_RIMZ_HOME").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agents::adapters::antigravity::tests::configure_launch_settings_skill_read_rules_protect_process_rimz_home_under_login_env_override",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", dir.path().join("process-rimz"))
+            .env("RIMZ_TEST_AGY_PROCESS_RIMZ_HOME", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let process_rimz = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(&process_rimz).unwrap();
+    let process_rimz = process_rimz.canonicalize().unwrap();
+
+    let home = root.join("home");
+    let override_rimz = root.join("override-rimz");
+    let skill_home = home.join(".gemini/config/skills");
+    let good = home.join(".agents/skills");
+    for path in [&skill_home, &override_rimz] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let write_skill = |dir: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "---\ndescription: Skill.\n---\n").unwrap();
+    };
+    write_skill(&process_rimz.join("root-skill"));
+    write_skill(&process_rimz.join("accounts/antigravity/work/secret-skill"));
+    write_skill(&good.join("good-skill"));
+    std::os::unix::fs::symlink(
+        process_rimz.join("root-skill"),
+        skill_home.join("root-skill"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        process_rimz.join("accounts/antigravity/work/secret-skill"),
+        skill_home.join("secret-skill"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(good.join("good-skill"), skill_home.join("good-skill")).unwrap();
+
+    let env = BTreeMap::from([
+        ("HOME".to_owned(), home.display().to_string()),
+        ("RIMZ_HOME".to_owned(), override_rimz.display().to_string()),
+    ]);
+    let state = root.join("state");
+    let runtime = root.join("runtime");
+    let shared = root.join("shared");
+    for path in [&state, &runtime, &shared] {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let roots = [state, runtime, shared];
+    let mut args = Vec::new();
+    agy_settings((&root, &root), &mut args, &mut None, |r| {
+        r.login_env = &env;
+        r.skill_home = Some(&skill_home);
+        r.skill_chain = None;
+        r.permission_roots = Some(&roots);
+    })
+    .unwrap();
+    let doc: Value = serde_json::from_str(&args[1]).unwrap();
+    let read_rules: Vec<String> = doc["permissions"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap().to_owned())
+        .filter(|rule| rule.starts_with("read_file("))
+        .collect();
+    assert_eq!(read_rules, vec![format!("read_file({})", good.display())]);
+}
+
 #[test]
 fn decode_hook_reads_antigravity_home_from_passed_login_env() {
     let homes = crate::agents::testkit::AccountHomes::new("RIMZ_ANTIGRAVITY_HOME");
