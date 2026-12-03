@@ -28,10 +28,7 @@ fn empty_dir_fix_names_only_the_machine_wide_grant() {
     let gap = FolderTrustGap {
         path: "/config".into(),
         key: "/empty".into(),
-        grant: Ok(FolderTrustPreview {
-            original: None,
-            candidate: String::new(),
-        }),
+        grant: Ok(FolderTrustPreview::new(None, String::new())),
     };
     assert_eq!(
         gap.empty_dir_fix("claude"),
@@ -234,10 +231,7 @@ fn grants_refuse_changed_bytes_and_non_grantable_gaps() {
     let mut gap = FolderTrustGap {
         path: path.clone(),
         key: dir.path().into(),
-        grant: Ok(FolderTrustPreview {
-            original: None,
-            candidate: "approved".into(),
-        }),
+        grant: Ok(FolderTrustPreview::new(None, "approved".into())),
     };
     std::fs::write(&path, "concurrent write").unwrap();
     assert!(matches!(
@@ -268,10 +262,7 @@ fn grants_publish_approved_bytes_for_missing_and_existing_files() {
         let gap = FolderTrustGap {
             path: path.clone(),
             key: dir.path().into(),
-            grant: Ok(FolderTrustPreview {
-                original,
-                candidate: candidate.into(),
-            }),
+            grant: Ok(FolderTrustPreview::new(original, candidate.into())),
         };
         grant_folder_trust(&gap).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), candidate);
@@ -289,7 +280,8 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
     std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     let home = dir.path().join("work");
     let accounts = toml::from_str(&format!(
-        "[claude.work]\nhome = {}\n[codex.work]\nhome = {}\n",
+        "[claude.work]\nhome = {}\n[codex.work]\nhome = {}\n[grok.work]\nhome = {}\n",
+        toml::Value::String(home.display().to_string()),
         toml::Value::String(home.display().to_string()),
         toml::Value::String(home.display().to_string())
     ))
@@ -298,6 +290,7 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
     let selection = RoomLogins::from([
         (AgentKind::new_unchecked("claude"), "work".parse().unwrap()),
         (AgentKind::new_unchecked("codex"), "work".parse().unwrap()),
+        (AgentKind::new_unchecked("grok"), "work".parse().unwrap()),
     ]);
     for overrides in [false, true] {
         let mut env = BTreeMap::from([(
@@ -318,7 +311,7 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
         let rows = rows_with_locator(&logins, dir.path(), dir.path(), |_| {
             Some("/detected".into())
         });
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
         for row in rows {
             assert_eq!(
                 row.login.as_str(),
@@ -334,6 +327,7 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
             let expected = match (row.kind, overrides) {
                 ("codex", false) => home.join("config.toml"),
                 ("claude", false) => home.join(".claude.json"),
+                ("grok", _) => home.join("trusted_folders.toml"),
                 ("codex", true) => dir.path().join("override.toml"),
                 ("claude", true) => dir.path().join("override.json"),
                 ("qoder", _) => dir.path().join("ambient/.qoder/settings.json"),
@@ -367,4 +361,57 @@ fn rows_require_detection_and_a_model_and_use_the_room_login() {
             ["default", "work"]
         );
     }
+}
+
+#[test]
+fn grok_grant_creates_0600_and_preserves_existing_mode_and_symlink() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let shared_home = dir.path().join("native-grok");
+    let named_home = dir.path().join("named-grok");
+    std::fs::create_dir_all(&shared_home).unwrap();
+    std::fs::create_dir_all(&named_home).unwrap();
+    let target = shared_home.join("trusted_folders.toml");
+    let link = named_home.join("trusted_folders.toml");
+    symlink(&target, &link).unwrap();
+
+    let env = BTreeMap::from([("GROK_HOME".into(), named_home.display().to_string())]);
+    let grok = crate::agents::definition_by_kind("grok").unwrap();
+    let Some(FolderTrust::Undecided(gap)) = grok.folder_trust(&project, None, &env) else {
+        panic!("missing grok trust file must be undecided");
+    };
+    assert_eq!(gap.path, link);
+    grant_folder_trust(&gap).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "new Grok trusted_folders.toml must be created at mode 0600"
+    );
+    assert_eq!(
+        grok.folder_trust(&project, None, &env),
+        Some(FolderTrust::Decided)
+    );
+
+    // An existing file with another mode keeps its mode and symlink across grants.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let second = dir.path().join("second");
+    std::fs::create_dir(&second).unwrap();
+    let Some(FolderTrust::Undecided(second_gap)) = grok.folder_trust(&second, None, &env) else {
+        panic!("second folder must be undecided");
+    };
+    grant_folder_trust(&second_gap).unwrap();
+    assert_eq!(std::fs::read_link(&link).unwrap(), target);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640,
+        "existing Grok trusted_folders.toml must keep its mode"
+    );
+    assert_eq!(
+        grok.folder_trust(&second, None, &env),
+        Some(FolderTrust::Decided)
+    );
 }

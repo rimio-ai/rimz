@@ -14,8 +14,19 @@ pub(super) fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> atomic::
 /// provider settings. Preserves the permission bits of an existing target file;
 /// a newly created file uses the process umask.
 pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
+    write_bytes_with_create_mode(path, bytes, None)
+}
+
+/// Atomically replace the resolved target of `path` with fsync, for user or
+/// provider settings. Preserves the permission bits of an existing target file;
+/// a newly created file uses `create_mode` when given, else the process umask.
+pub(super) fn write_bytes_with_create_mode(
+    path: &Path,
+    bytes: &[u8],
+    create_mode: Option<u32>,
+) -> atomic::Result<()> {
     let (target, existing_mode) = resolve_write_target(path)?;
-    match existing_mode {
+    match existing_mode.or(create_mode) {
         Some(mode) => atomic::write_bytes_atomically_mode(&target, bytes, mode),
         None => atomic::write_bytes_atomically(&target, bytes),
     }
@@ -196,6 +207,54 @@ mod tests {
             fs::metadata(&created).unwrap().permissions().mode() & 0o777,
             umask_mode,
             "newly created file keeps default umask permissions"
+        );
+    }
+
+    #[test]
+    fn write_bytes_with_create_mode_sets_new_file_mode_and_preserves_existing_mode() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let created = dir.path().join("trusted_folders.toml");
+        write_bytes_with_create_mode(&created, b"new", Some(0o600)).unwrap();
+        assert_eq!(fs::read(&created).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&created).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "newly created file must take create_mode 0600"
+        );
+
+        let existing = dir.path().join("existing.toml");
+        fs::write(&existing, b"before").unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o640)).unwrap();
+        write_bytes_with_create_mode(&existing, b"after", Some(0o600)).unwrap();
+        assert_eq!(fs::read(&existing).unwrap(), b"after");
+        assert_eq!(
+            fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o640,
+            "existing file must keep its own mode instead of create_mode"
+        );
+
+        let target = dir.path().join("shared/trusted_folders.toml");
+        let link = dir.path().join("account/trusted_folders.toml");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&target, &link).unwrap();
+        write_bytes_with_create_mode(&link, b"first", Some(0o600)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "newly created symlink target must take create_mode 0600"
+        );
+
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        write_bytes_with_create_mode(&link, b"second", Some(0o600)).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640,
+            "existing symlink target must keep its mode and symlink"
         );
     }
 

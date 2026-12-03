@@ -69,8 +69,5 @@ fn preview(original: Option<String>, key: &Path) -> Result<FolderTrustPreview, S
         .ok_or("expected permissions.trustDirectories array")?;
     entries.push(Value::String(key.to_string_lossy().into_owned()));
     let candidate = serde_json::to_string_pretty(&root).map_err(|err| err.to_string())? + "\n";
-    Ok(FolderTrustPreview {
-        original,
-        candidate,
-    })
+    Ok(FolderTrustPreview::new(original, candidate))
 }

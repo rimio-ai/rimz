@@ -134,10 +134,7 @@ pub(super) fn trust_gap_at(config: &Path, cwd: &Path, repo_root: Option<&Path>) 
                     config.display()
                 ));
             }
-            Ok(FolderTrustPreview {
-                original,
-                candidate,
-            })
+            Ok(FolderTrustPreview::new(original, candidate))
         });
     FolderTrust::Undecided(FolderTrustGap {
         path: config.into(),

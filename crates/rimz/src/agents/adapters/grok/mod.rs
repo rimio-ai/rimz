@@ -2,6 +2,7 @@
 //! quota probe, and completed-turn spend.
 
 mod account;
+mod folder_trust;
 mod install;
 mod paths;
 mod payloads;
@@ -693,6 +694,15 @@ impl crate::agents::capabilities::HookCapability for GrokAdapter {
 }
 
 impl crate::agents::capabilities::InstallationCapability for GrokAdapter {
+    fn folder_trust(
+        &self,
+        cwd: &Path,
+        repo_root: Option<&Path>,
+        login_env: &BTreeMap<String, String>,
+    ) -> Option<crate::agents::FolderTrust> {
+        Some(folder_trust::folder_trust(cwd, repo_root, login_env))
+    }
+
     fn managed_integration(&self) -> Option<&'static dyn super::ManagedIntegration> {
         Some(&install::GrokManagedIntegration)
     }

@@ -186,10 +186,7 @@ fn preview(saved: Saved, key: &Path) -> Result<FolderTrustPreview, String> {
         .push(Value::String(key.display().to_string()));
     let candidate = crate::agents::settings_json::render_json("antigravity", &root)
         .map_err(|err| err.to_string())?;
-    Ok(FolderTrustPreview {
-        original: saved.original,
-        candidate,
-    })
+    Ok(FolderTrustPreview::new(saved.original, candidate))
 }
 
 fn canonical(path: &Path) -> PathBuf {

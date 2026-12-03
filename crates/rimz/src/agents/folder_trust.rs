@@ -28,6 +28,22 @@ pub struct FolderTrustGap {
 pub struct FolderTrustPreview {
     pub original: Option<String>,
     pub candidate: String,
+    pub(super) create_mode: Option<u32>,
+}
+
+impl FolderTrustPreview {
+    pub fn new(original: Option<String>, candidate: String) -> Self {
+        Self {
+            original,
+            candidate,
+            create_mode: None,
+        }
+    }
+
+    pub(super) const fn with_create_mode(mut self, mode: u32) -> Self {
+        self.create_mode = Some(mode);
+        self
+    }
 }
 
 impl FolderTrustGap {
@@ -99,7 +115,11 @@ pub fn grant_folder_trust(gap: &FolderTrustGap) -> Result<(), FolderTrustErr> {
             source,
         })?;
     }
-    super::provider_file::write_bytes(&gap.path, preview.candidate.as_bytes())?;
+    super::provider_file::write_bytes_with_create_mode(
+        &gap.path,
+        preview.candidate.as_bytes(),
+        preview.create_mode,
+    )?;
     Ok(())
 }
 
