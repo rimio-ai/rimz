@@ -175,12 +175,26 @@ interface CasesResult {
   /** The reading of each key the condition names, at the look the case won on: `null` unread. */
   readings: Record<string, string | null>;
 }
+
+/**
+ * Calls `probe()` until `until(result)` is true, sleeping `every` (a duration such as `5m`)
+ * between misses, and gives that result. With `timeout`, one deadline for the whole call is set
+ * from a `now` call at entry, each miss reads `now` and cuts the last sleep to what is left
+ * (rounded up to whole seconds), and running out throws a `Failure` with cause `timeout` (which
+ * `onCause('timeout', ...)` catches) at that first `now` call's step; the deadline does not
+ * pause for a user wait. A failure of `probe` propagates untouched. Bad options throw before any
+ * call.
+ */
+declare function poll<T>(
+  probe: () => T | Promise<T>,
+  options: { until: (result: T) => boolean; every: string; timeout?: string },
+): Promise<T>;
 ";
 
 /// The declarations of every global a workflow script reaches: `args`, `file`, `brief`,
 /// `pipeline`, `parallel`, `onCause`, `pool`, `dag`, `check`, `ms`, `reads`, `phase`, `log`,
-/// `describe`, `cases`, the eight blocks and their objects and results, and the failure a call
-/// throws.
+/// `describe`, `cases`, `poll`, the eight blocks and their objects and results, and the failure a
+/// call throws.
 pub fn typescript() -> String {
     let mut out = String::from(GLOBALS_HEAD);
     out.push('\n');
@@ -195,7 +209,18 @@ pub fn typescript() -> String {
     declare_block::<Schedule>(&mut out);
     declare_block::<Now>(&mut out);
     declare_block::<Sleep>(&mut out);
-    let failure = schema::<Failure>();
+    let mut failure = schema::<Failure>();
+    // `schema()` drops `null` from optional fields, while a `poll` timeout throws `block: null`.
+    if let Some(values) = failure
+        .get_mut("properties")
+        .and_then(Value::as_object_mut)
+        .and_then(|properties| properties.get_mut("block"))
+        .and_then(Value::as_object_mut)
+        .and_then(|block| block.get_mut("enum"))
+        .and_then(Value::as_array_mut)
+    {
+        values.push(Value::Null);
+    }
     out.push('\n');
     doc(&mut out, &failure, "");
     interface(&mut out, "Failure", &failure, " extends Error");

@@ -10,8 +10,8 @@
 //! `brief`, and `args`.
 //! Its `ms`, `reads`, `describe`, `onCause`, `pool`, and `dag` are pure, so they make no call,
 //! `check` runs an executable workflow file as a `shell` call and validates its JSON stdout and
-//! `outcome`, `phase` and `log` only mark the pass for display, and `cases` calls only `watch` and
-//! `now`. A `workflow` call runs the body of
+//! `outcome`, `phase` and `log` only mark the pass for display, `cases` calls only `watch` and
+//! `now`, and `poll` calls only its probe, `now`, and `sleep`. A `workflow` call runs the body of
 //! the script it names in the same context, at once, its calls numbered in the run beside the
 //! caller's and its return or throw settling the call.
 

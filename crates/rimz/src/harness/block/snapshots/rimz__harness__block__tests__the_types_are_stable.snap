@@ -170,6 +170,20 @@ interface CasesResult {
 }
 
 /**
+ * Calls `probe()` until `until(result)` is true, sleeping `every` (a duration such as `5m`)
+ * between misses, and gives that result. With `timeout`, one deadline for the whole call is set
+ * from a `now` call at entry, each miss reads `now` and cuts the last sleep to what is left
+ * (rounded up to whole seconds), and running out throws a `Failure` with cause `timeout` (which
+ * `onCause('timeout', ...)` catches) at that first `now` call's step; the deadline does not
+ * pause for a user wait. A failure of `probe` propagates untouched. Bad options throw before any
+ * call.
+ */
+declare function poll<T>(
+  probe: () => T | Promise<T>,
+  options: { until: (result: T) => boolean; every: string; timeout?: string },
+): Promise<T>;
+
+/**
  * Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
  * in its body's base (the run's checkout, or the enclosing `workflow` call's `cwd`). A script's
  * call resolves when a staying agent's session has closed, a rest's included, or when a
@@ -472,8 +486,11 @@ interface Failure extends Error {
   cause: "exit" | "died" | "timeout" | "capacity" | "invalid" | "replay" | "stuck" | "launches" | "steps";
   /** What happened, in a sentence. */
   reason: string;
-  /** The block whose call failed; none for a run that ended without a call. */
-  block?: "agent" | "team" | "shell" | "watch" | "workflow" | "schedule" | "now" | "sleep";
+  /**
+   * The block whose call failed; `null` for a `poll` timeout, or absent for a run that ended
+   * without a call.
+   */
+  block?: "agent" | "team" | "shell" | "watch" | "workflow" | "schedule" | "now" | "sleep" | null;
   /** A command's exit code. */
   code?: number;
   /** An agent's handle. */
