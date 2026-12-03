@@ -272,3 +272,43 @@ fn a_plugin_kind_with_a_prompt_flag_runs_on_the_claude_body_of_the_built_in_base
         [(Some("kind base testbot"), false), (None, true)]
     );
 }
+
+#[test]
+fn hooks_install_and_uninstall_for_plugin_point_at_setup_doc() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let register = env
+        .rimz()
+        .args(["agents", "register", "testbot"])
+        .bounded_output()
+        .expect("register plugin");
+    assert!(
+        register.status.success(),
+        "register failed: {}",
+        String::from_utf8_lossy(&register.stderr)
+    );
+    let setup_doc = env.rimz_home().join("agents.d/testbot/README.md");
+    let expected = format!("hook wiring is self-managed; see {}", setup_doc.display());
+
+    for args in [
+        &["hooks", "install", "testbot"][..],
+        &["hooks", "install", "--dry-run", "testbot"][..],
+        &["hooks", "uninstall", "testbot"][..],
+    ] {
+        let output = env
+            .rimz()
+            .args(args)
+            .bounded_output()
+            .expect("run hooks command");
+        assert!(!output.status.success(), "{args:?} unexpectedly succeeded");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&expected),
+            "{args:?} stderr missing setup doc guidance ({expected:?}): {stderr}"
+        );
+        assert!(
+            !stderr.contains("not implemented for this adapter"),
+            "{args:?} stderr kept generic message: {stderr}"
+        );
+    }
+}

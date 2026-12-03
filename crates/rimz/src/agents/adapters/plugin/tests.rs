@@ -517,3 +517,33 @@ fn context_event_stamps_source_and_observation_time() {
         Some(1.25)
     );
 }
+
+#[test]
+fn hook_install_and_uninstall_report_self_managed_setup_doc() {
+    let adapter = adapter();
+    let expected = format!(
+        "hook wiring is self-managed; see {}",
+        adapter.plugin_dir.join("README.md").display()
+    );
+    let env = BTreeMap::new();
+
+    for result in [
+        adapter
+            .install_hooks(&env, Default::default())
+            .expect_err("install_hooks should refuse"),
+        adapter
+            .preview_hook_install(&env, Default::default())
+            .expect_err("preview_hook_install should refuse"),
+        adapter
+            .uninstall_hooks(&env)
+            .expect_err("uninstall_hooks should refuse"),
+    ] {
+        match result {
+            crate::agents::AgentErr::Install { agent, reason } => {
+                assert_eq!(agent, "testbot");
+                assert_eq!(reason, expected);
+            }
+            other => panic!("expected AgentErr::Install, got {other:?}"),
+        }
+    }
+}
