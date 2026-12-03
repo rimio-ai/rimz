@@ -49,6 +49,9 @@ impl WaitKind {
 /// Whether a wait pinned to `kind`/`session` is for `agent`. A target armed
 /// since targets hold launch ids names the agent's launch, which every session
 /// of the agent carries whatever its kind; an older target names one session.
+/// It reads only the row's current launch id, so a wait armed under an earlier
+/// launch of a resumed row matches only after `SessionWaits::following` or
+/// `SessionWaits::attach_row` refiles it by `holder_key`.
 pub fn wait_for(kind: &AgentKind, session: &AgentSessionId, agent: &AgentState) -> bool {
     agent.launch_id.as_ref() == Some(session) || (&agent.kind == kind && &agent.agent_id == session)
 }
