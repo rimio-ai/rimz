@@ -609,7 +609,7 @@ impl ZellijBackend {
         Ok(())
     }
 
-    pub(super) fn broadcast_presence_pipe(
+    fn broadcast_presence_pipe(
         &self,
         session_name: &str,
         pipe_name: &str,

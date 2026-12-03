@@ -48,8 +48,6 @@ pub enum Effect {
     SetTimeout(u64),
     /// Ask Zellij to deliver focused client panes via `Event::ListClients`.
     ListClients,
-    /// Toggle fullscreen for the host-selected pane id.
-    TogglePaneFullscreen(ProjectedPaneId),
     /// Close this pane by id, for this replica's client.
     ClosePane(ProjectedPaneId),
     /// Move this client's focused pane, as the native `MovePane`.
@@ -1145,16 +1143,6 @@ impl Engine {
                     _ => true,
                 }
             })
-    }
-
-    pub fn on_toggle_fullscreen_pipe(&mut self, payload: Option<&str>) -> Vec<Effect> {
-        if self.muted || !self.granted {
-            return Vec::new();
-        }
-        wire::fullscreen_pane(payload)
-            .map(Effect::TogglePaneFullscreen)
-            .into_iter()
-            .collect()
     }
 
     pub fn on_dump_topology_pipe(&mut self, now: u64, host: &impl Host) -> Vec<Effect> {

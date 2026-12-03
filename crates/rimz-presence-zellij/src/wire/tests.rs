@@ -661,20 +661,6 @@ fn runtime_reconfigure_kdl_skips_empty_payload() {
 }
 
 #[test]
-fn fullscreen_payload_parses_terminal_and_plugin_ids() {
-    assert_eq!(
-        fullscreen_pane(Some("terminal_7")),
-        Some(policy::ClientPaneId::Terminal(7))
-    );
-    assert_eq!(
-        fullscreen_pane(Some("plugin_9")),
-        Some(policy::ClientPaneId::Plugin(9))
-    );
-    assert_eq!(fullscreen_pane(Some("terminal_nope")), None);
-    assert_eq!(fullscreen_pane(None), None);
-}
-
-#[test]
 fn retire_generation_parses_writer_payload() {
     let writer =
         retire_generation(Some(r#"{"plugin_id":9,"loaded_at_ms":1000}"#)).expect("writer parses");

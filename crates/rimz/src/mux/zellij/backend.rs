@@ -1434,7 +1434,15 @@ impl MuxBackend for ZellijBackend {
         ensure_pane_backend(pane, MuxName::Zellij)?;
         let session =
             session.ok_or_else(|| output_error("fullscreen toggle requires a session name"))?;
-        self.broadcast_presence_pipe(session, super::PRESENCE_TOGGLE_FULLSCREEN_PIPE, pane.raw())
+        let target = ZellijPaneId::try_from(pane)
+            .map_err(output_error)?
+            .action_target();
+        // One server action: a presence pipe reaches every plugin copy, and each
+        // unmuted copy would toggle the pane again.
+        self.zellij_action(session)
+            .args(["toggle-fullscreen", "--pane-id", &target])
+            .run()
+            .map(|_| ())
     }
 
     fn nudge_sidebar_width(
