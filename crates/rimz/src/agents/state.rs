@@ -2692,9 +2692,11 @@ impl AgentState {
         self.parent_agent_id.is_some()
     }
 
-    /// The model the agent's next request runs on: the context's model id when the provider
-    /// reported one (an idle `/model` moves only that), else the lifecycle model. The card's
-    /// model label reads the same precedence (`model_display::model_label_source`).
+    /// The session's reported model: the context's `model_id` when the provider reported one, else
+    /// the lifecycle model. For providers with a statusline, an idle `/model` moves the context;
+    /// for an Antigravity session with hooks and no statusline, the context holds the previous
+    /// response's model until the next response row lands. The card's model label reads the same
+    /// precedence (`model_display::model_label_source`).
     pub fn current_model(&self) -> Option<&str> {
         self.context
             .as_ref()
