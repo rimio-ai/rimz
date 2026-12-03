@@ -1755,6 +1755,79 @@ fn head_facts_reads_live_branch_and_detached_head() {
 }
 
 #[test]
+fn head_facts_and_refresh_entry_read_branch_being_rebased() {
+    let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
+    if !repo.initialized {
+        assert_eq!(head_facts(repo.path()).branch, None);
+        return;
+    }
+    let _ = repo.git(&["config", "commit.gpgsign", "false"]);
+    repo.write("conflict.txt", "base\n");
+    assert!(repo.git(&["add", "conflict.txt"]));
+    assert!(repo.git(&["commit", "-q", "-m", "base"]));
+
+    assert!(repo.git(&["checkout", "-q", "-b", "feat/rebase-me"]));
+    repo.write("conflict.txt", "feature\n");
+    assert!(repo.git(&["commit", "-aqm", "feature"]));
+
+    assert!(repo.git(&["checkout", "-q", "main"]));
+    repo.write("conflict.txt", "main\n");
+    assert!(repo.git(&["commit", "-aqm", "main"]));
+
+    // Default merge-backend rebase paused on conflict leaves HEAD detached with
+    // `rebase-merge/head-name`.
+    assert!(repo.git(&["checkout", "-q", "feat/rebase-me"]));
+    assert!(!repo.git(&["rebase", "main"]));
+    let merge_facts = head_facts(repo.path());
+    assert_eq!(merge_facts.branch.as_deref(), Some("feat/rebase-me"));
+    assert_eq!(merge_facts.merge_in_progress, Some(true));
+    let entry = refresh_entry(repo.path_str(), None, DueFacts::all(), None);
+    assert_eq!(entry.branch.as_deref(), Some("feat/rebase-me"));
+    assert_eq!(entry.merge_in_progress, Some(true));
+    assert!(repo.git(&["rebase", "--abort"]));
+
+    // `--apply` rebase paused on conflict writes `rebase-apply/head-name`.
+    assert!(!repo.git(&["rebase", "--apply", "main"]));
+    let apply_facts = head_facts(repo.path());
+    assert_eq!(apply_facts.branch.as_deref(), Some("feat/rebase-me"));
+    assert_eq!(apply_facts.merge_in_progress, Some(true));
+    assert!(repo.git(&["rebase", "--abort"]));
+
+    // Rebase started from detached HEAD keeps no branch.
+    assert!(repo.git(&["checkout", "-q", "--detach", "feat/rebase-me"]));
+    assert!(!repo.git(&["rebase", "main"]));
+    let detached_facts = head_facts(repo.path());
+    assert_eq!(detached_facts.branch, None);
+    assert_eq!(detached_facts.merge_in_progress, Some(true));
+    assert!(repo.git(&["rebase", "--abort"]));
+
+    // Linked worktree paused mid-rebase reads its own per-worktree gitdir.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt = wt_parent.path().join("wt");
+    assert!(repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "wt/rebase",
+        wt.to_str().unwrap(),
+        "feat/rebase-me",
+    ]));
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(&wt)
+            .args(["rebase", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wt_facts = head_facts(&wt);
+    assert_eq!(wt_facts.branch.as_deref(), Some("wt/rebase"));
+    assert_eq!(wt_facts.merge_in_progress, Some(true));
+}
+
+#[test]
 fn worktree_diff_stats_total_committed_staged_and_unstaged_over_trunk() {
     let repo = GitFixture::init(&["init", "-q", "-b", "main"]);
     // `-b main` needs Git >= 2.28; an older git fails init and the helper
