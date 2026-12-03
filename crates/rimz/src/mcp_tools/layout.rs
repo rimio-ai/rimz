@@ -42,7 +42,7 @@ struct Launch {
 }
 
 /// Launch one agent in a new background tab, started by the caller: a persistent peer, or with
-/// `stay: false` a run that closes itself once its turn ends.
+/// `stay: false` a run that closes itself once a turn ends with nothing owed.
 pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failure> {
     let cwd = args
         .cwd
@@ -164,7 +164,7 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
 }
 
 /// A `stay: false` agent: the background run `rimz agents <profile> --stay false` starts, which
-/// reports to the caller by default and closes once its turn ends.
+/// reports to the caller by default and closes once a turn ends with nothing owed.
 fn launch_worker(
     room: &Room,
     machine: Arc<MachineConfig>,
@@ -205,10 +205,10 @@ fn launch_worker(
 }
 
 /// How a `stay: false` agent's result reaches the caller.
-const WORKER_REPORT: &str = "an AGENT_REPORT message to you once its turn ends, then it closes; keep working or end your \
-     turn";
+const WORKER_REPORT: &str = "an AGENT_REPORT message to you once a turn ends with nothing owed, then it closes; keep \
+     working or end your turn";
 const WORKER_NO_REPORT: &str = "no report comes (`report: false`); `join` on the id is the way to its \
-                                answer, and it closes once its turn ends";
+                                answer, and it closes once a turn ends with nothing owed";
 
 fn timeout(raw: Option<&str>) -> Result<Option<std::time::Duration>, Failure> {
     raw.map(|raw| {

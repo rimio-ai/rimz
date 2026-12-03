@@ -506,6 +506,72 @@ fn a_team_step_waits_on_the_user_when_any_of_its_seats_asks() {
 }
 
 #[test]
+fn an_open_raised_ask_counts_as_asking_for_waits_on_user_and_timeout_agent() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+
+    let (_dir, state, _paths) = home();
+    let checkout = Path::new("/repo");
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let opened = t0 + jiff::SignedDuration::from_secs(30);
+    let ask = RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: t0 + jiff::SignedDuration::from_secs(10),
+        basis_at: t0 + jiff::SignedDuration::from_secs(10),
+        opened_at: Some(opened),
+        raised_by: None,
+        text: Some("Ship now or wait?".to_owned()),
+        brief: Some("Ship now?".to_owned()),
+    };
+
+    let mut leader = crate::testkit::agent_state("claude", "leader", t0);
+    leader.launch_id = Some("launch-leader".to_owned().into());
+    leader.name = Some("fixer".to_owned());
+    leader.status = crate::agents::AgentStatus::Idle;
+    leader.raised_ask = Some(ask.clone());
+    let mut run = crate::store::run::RunRecord::new(
+        crate::ids::WorkspaceId::from_project_root(checkout),
+        leader.kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "fix".to_owned(),
+        checkout.to_path_buf(),
+    );
+    run.launch_id = leader.launch_id.clone();
+    let record = Record::sample(WorkflowRunId::new(), checkout).with_step(
+        1,
+        "fixer",
+        Work::Launch {
+            launches: vec![run.run_id.to_string()],
+            handle: Some("@fixer".to_owned()),
+        },
+    );
+    let runs = [run];
+
+    let live = [leader.clone()];
+    let step_agents = StepAgents::new(&runs, &live);
+    assert!(
+        step_agents.asking(runs[0].run_id.as_str()),
+        "live resting agent with open raised ask must count as asking"
+    );
+    assert_eq!(waits_on_user(&record, &step_agents), Some(1));
+
+    let classified = TimeoutAgent::from_agent(&state, Some(&leader));
+    assert_eq!(classified.state, TimeoutAgentState::AskingUser);
+    assert_eq!(classified.since, Some(opened));
+    assert_eq!(classified.ask.as_deref(), Some("Ship now?"));
+
+    let mut ended = leader;
+    ended.ended_at = Some(opened + jiff::SignedDuration::from_secs(5));
+    let ended_list = [ended];
+    let ended_agents = StepAgents::new(&runs, &ended_list);
+    assert!(
+        !ended_agents.asking(runs[0].run_id.as_str()),
+        "ended agent with raised_ask must not count as asking"
+    );
+    assert_eq!(waits_on_user(&record, &ended_agents), None);
+}
+
+#[test]
 fn a_line_carrying_every_new_fact_decodes_in_an_older_binary() {
     #[allow(dead_code)]
     #[derive(Deserialize)]
@@ -1454,4 +1520,104 @@ fn display_calls_and_steps_skip_malformed_lines_while_reading_good_lines() {
         steps(&paths, &committed).unwrap(),
         [Step::Called(call_1), Step::Called(call_2)]
     );
+}
+
+#[test]
+fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat() {
+    use crate::agents::state::{AgentState, AgentStatus, RaisedAsk, RaisedAskState};
+    use crate::ids::{AgentKind, AgentSessionId, AskId};
+    use crate::store::run::RunRecord;
+
+    let ts = |s: i64| Timestamp::from_second(s).unwrap();
+    let launch_id = AgentSessionId::from("launch-swap");
+
+    let mut run = RunRecord::new(
+        crate::ids::WorkspaceId::from_project_root(Path::new("/repo")),
+        AgentKind::new_unchecked("claude"),
+        crate::agents::PermissionMode::Auto,
+        "task".to_owned(),
+        PathBuf::from("/repo"),
+    );
+    run.launch_id = Some(launch_id.clone());
+
+    let make_ask = || RaisedAsk {
+        ask_id: AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: ts(50),
+        basis_at: ts(50),
+        opened_at: Some(ts(50)),
+        raised_by: None,
+        text: Some("Continue?".to_owned()),
+        brief: None,
+    };
+
+    // Case 1: supervised run with ended predecessor before live successor (same epoch) + raised ask.
+    let mut old_row = AgentState::stub("claude", "sess-old", AgentStatus::Idle);
+    old_row.launch_id = Some(launch_id.clone());
+    old_row.ended_at = Some(ts(20));
+
+    let mut new_row = AgentState::stub("claude", "sess-new", AgentStatus::Idle);
+    new_row.launch_id = Some(launch_id.clone());
+    new_row.raised_ask = Some(make_ask());
+
+    let rows = vec![old_row.clone(), new_row.clone()];
+    let runs = vec![run.clone()];
+    let step_agents = StepAgents::new(&runs, &rows);
+    assert_eq!(
+        step_agents
+            .agent(run.run_id.as_str())
+            .map(|a| a.agent_id.as_str()),
+        Some("sess-new"),
+        "StepAgents::agent must select live successor over ended predecessor"
+    );
+    assert!(step_agents.asking(run.run_id.as_str()));
+    let wf = Record::sample(WorkflowRunId::new(), Path::new("/repo")).with_step(
+        1,
+        "worker",
+        Work::Launch {
+            launches: vec![run.run_id.to_string()],
+            handle: Some("@worker".to_owned()),
+        },
+    );
+    assert_eq!(waits_on_user(&wf, &step_agents), Some(1));
+
+    // Case 2: supervised run swapped to newer epoch with native Waiting while older epoch precedes it.
+    let mut prior_epoch = AgentState::stub("claude", "sess-e0", AgentStatus::Idle);
+    prior_epoch.launch_id = Some(launch_id.clone());
+    prior_epoch.epoch = 0;
+
+    let mut next_epoch = AgentState::stub("codex", "sess-e1", AgentStatus::Waiting);
+    next_epoch.launch_id = Some(launch_id.clone());
+    next_epoch.epoch = 1;
+
+    let epoch_rows = vec![prior_epoch, next_epoch];
+    let epoch_agents = StepAgents::new(&runs, &epoch_rows);
+    assert_eq!(
+        epoch_agents
+            .agent(run.run_id.as_str())
+            .map(|a| a.agent_id.as_str()),
+        Some("sess-e1"),
+        "StepAgents::agent must select higher-epoch launch holder"
+    );
+    assert!(epoch_agents.asking(run.run_id.as_str()));
+    assert_eq!(waits_on_user(&wf, &epoch_agents), Some(1));
+
+    // Case 3: team seat with ended predecessor before live swapped successor.
+    let seat_id = seat_launch(&old_row);
+    assert_eq!(seat_id, seat_launch(&new_row));
+    assert_eq!(
+        step_agents.agent(&seat_id).map(|a| a.agent_id.as_str()),
+        Some("sess-new"),
+        "StepAgents::agent must select live team seat holder over ended predecessor"
+    );
+    assert!(step_agents.asking(&seat_id));
+    let team_wf = Record::sample(WorkflowRunId::new(), Path::new("/repo")).with_step(
+        2,
+        "team",
+        Work::Launch {
+            launches: vec![seat_id],
+            handle: Some("@team".to_owned()),
+        },
+    );
+    assert_eq!(waits_on_user(&team_wf, &step_agents), Some(2));
 }

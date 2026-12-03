@@ -1231,3 +1231,43 @@ fn an_owed_compaction_continue_holds_on_its_message_row() {
         [(RowKind::Message, "1 system message")]
     );
 }
+
+#[test]
+fn an_open_raised_ask_lists_an_open_question_row_in_holding() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    let (dir, store) = fixture();
+    let (agent, _) = rested();
+    register(&store, "session-1", None);
+    let ask_at = ts(1_150);
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: ask_at,
+                basis_at: ask_at,
+                opened_at: Some(ask_at),
+                raised_by: None,
+                text: Some("Need input".to_owned()),
+                brief: Some("Need input".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+    let (verdict, read) = both(
+        &store,
+        dir.path(),
+        std::slice::from_ref(&agent),
+        &agent,
+        DUE,
+    );
+    assert_eq!(verdict, Verdict::Hold(Hold::Owed(OwedWake::Ask)));
+    assert_eq!(rows(&read.holding), [(RowKind::Question, "open question")]);
+    assert_eq!(read.holding[0].since, Some(ask_at));
+}

@@ -557,8 +557,27 @@ fn parked_on_round_trips_and_defaults_when_absent() {
     }
     record.status = RunStatus::Running;
     record.parked_at = Some(Timestamp::now());
+    record.parked_on = Some(ParkCause::Message);
+    record.parked_on_ask = true;
+    let mut ask_wire = serde_json::to_value(&record).unwrap();
+    assert_eq!(ask_wire["parked_on"], "message");
+    assert_eq!(ask_wire["parked_on_ask"], true);
+    let decoded: RunRecord = serde_json::from_value(ask_wire.clone()).unwrap();
+    assert!(decoded.parked_on_ask);
+    ask_wire.as_object_mut().unwrap().remove("parked_on_ask");
+    let decoded: RunRecord = serde_json::from_value(ask_wire).unwrap();
+    assert!(!decoded.parked_on_ask);
     assert!(record.mark_terminal(RunStatus::Completed, Timestamp::now()));
-    assert_eq!((record.parked_at, record.parked_on), (None, None));
+    assert_eq!(
+        (record.parked_at, record.parked_on, record.parked_on_ask),
+        (None, None, false)
+    );
+    assert!(
+        serde_json::to_value(&record)
+            .unwrap()
+            .get("parked_on_ask")
+            .is_none()
+    );
 }
 
 #[test]

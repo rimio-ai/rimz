@@ -233,6 +233,464 @@ fn typed_prompt_closes_a_supervised_childs_raised_ask_and_its_run_prompt_does_no
 }
 
 #[test]
+fn clean_stop_hook_with_armed_ask_parks_run_skips_answer_notice_and_opens_ask_in_one_frame() {
+    use rimz::agents::state::{RaisedAsk, RaisedAskState};
+    use rimz::harness::block::Stay;
+    use rimz::harness::call::CallSpec;
+    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
+    use rimz::store::call::Seat;
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use rimz::store::run::{ParkCause, RunRecord, RunStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = rimz::workspace::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let paths =
+        rimz::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state")).unwrap();
+    let runtime =
+        rimz::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+            .unwrap();
+    let store = rimz::Store::open(paths, runtime).unwrap();
+    store.record_workspace(&workspace).unwrap();
+    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let kind = agent.spec().kind_id();
+    let launch_id = rimz::ids::AgentSessionId::from("launch-ask-hook");
+    let session_id = rimz::ids::AgentSessionId::from("session-ask-hook");
+
+    let mut run = RunRecord::new(
+        workspace.workspace_id.clone(),
+        kind.clone(),
+        rimz::agents::PermissionMode::Auto,
+        "fix the bug".to_owned(),
+        workspace.project_root.clone(),
+    );
+    run.status = RunStatus::Running;
+    run.agent_id = Some(session_id.clone());
+    run.launch_id = Some(launch_id.clone());
+    rimz::harness::run::create(store.paths(), &run).unwrap();
+
+    let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(10);
+    CallSpec {
+        stay: Stay::TurnEnd,
+        schema: serde_json::json!({"type": "object", "required": ["ok"]})
+            .as_object()
+            .cloned(),
+        timeout: None,
+    }
+    .publish(
+        store.paths(),
+        vec![Seat {
+            kind: kind.clone(),
+            launch_id: launch_id.clone(),
+        }],
+        t0,
+    )
+    .unwrap();
+
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            AgentLaunchPayload {
+                agent_id: session_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                system_prompt_digest: None,
+                agent_name: "fixer".to_owned(),
+                agent_name_explicit: false,
+                launch: rimz::agents::LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: Some(run.run_id.clone()),
+                pane_id: Some(rimz::ids::PaneId::parse("tmux:%1").unwrap()),
+                runtime_owner: None,
+                worktree_path: Some(workspace.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("fix the bug".to_owned()),
+                description: None,
+            },
+        ))
+        .unwrap();
+
+    rimz::store::raised::raise(
+        store.paths(),
+        rimz::store::raised::Entry {
+            kind: kind.clone(),
+            agent_id: session_id.clone(),
+            value: RaisedAsk {
+                ask_id: rimz::ids::AskId::new(),
+                state: RaisedAskState::Armed,
+                raised_at: t0 + std::time::Duration::from_secs(1),
+                basis_at: t0 + std::time::Duration::from_secs(1),
+                opened_at: None,
+                text: None,
+                brief: Some("Keep legacy flag?".to_owned()),
+                raised_by: None,
+            },
+        },
+    )
+    .unwrap();
+
+    let apply = |event: &str, at: jiff::Timestamp, payload: serde_json::Value| {
+        let env = std::collections::BTreeMap::from([
+            ("RIMZ_AGENT_KIND".into(), "claude".into()),
+            ("RIMZ_AGENT_ID".into(), session_id.to_string()),
+            ("RIMZ_AGENT_NAME".into(), "fixer".into()),
+            (
+                rimz::harness::launch::ENV_RUN_ID.into(),
+                run.run_id.to_string(),
+            ),
+        ]);
+        let mut decoded = decode_hook(agent, event, &payload);
+        let frame = rimz::store::ingress::HookIngress {
+            soft_compact_claim: None,
+            boot_id: None,
+            schema_version: "1".into(),
+            event_id: rimz::EventId::new(),
+            ts: at,
+            source: kind.clone(),
+            event: Some(event.into()),
+            payload: payload.to_string(),
+            cwd: workspace.project_root.clone(),
+            hook_pid: std::process::id(),
+            env,
+        };
+        let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
+        let recovered = store.read_events().unwrap();
+        with_frame_env(&frame, FrameAttempt::First, || {
+            super::lifecycle::handle_lifecycle_frame(
+                &workspace,
+                &frame.cwd,
+                &scoped,
+                agent,
+                &mut decoded,
+                &payload,
+                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+                &crate::cli::GlobalFlags {
+                    root: None,
+                    mux: None,
+                    zellij: false,
+                    tmux: false,
+                    color: crate::cli::ColorWhen::Never,
+                },
+                &recovered,
+            )
+        })
+        .unwrap();
+    };
+
+    // Frame 1: clean Stop with Armed raised ask parks on ask, suppresses answer notice, opens ask.
+    apply(
+        "Stop",
+        t0 + std::time::Duration::from_secs(2),
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "last_assistant_message": "Should we keep the legacy flag?"
+        }),
+    );
+    let after_stop1 = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert_eq!(
+        (
+            after_stop1.status,
+            after_stop1.parked_at.is_some(),
+            after_stop1.parked_on
+        ),
+        (RunStatus::Running, true, Some(ParkCause::Message)),
+        "clean Stop with armed ask must park the run"
+    );
+    assert!(
+        store.list_messages().unwrap().is_empty(),
+        "submit reminder must stay suppressed while ask is open"
+    );
+    let raised_after_stop1 = rimz::store::raised::read(store.paths());
+    assert_eq!(raised_after_stop1.asks.len(), 1);
+    assert_eq!(raised_after_stop1.asks[0].value.state, RaisedAskState::Open);
+    assert_eq!(
+        raised_after_stop1.asks[0].value.text.as_deref(),
+        Some("Should we keep the legacy flag?")
+    );
+
+    // Frame 2: human answer opens turn 2, unparking the run and closing the raised ask.
+    apply(
+        "UserPromptSubmit",
+        t0 + std::time::Duration::from_secs(5),
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "prompt": "Yes, keep it."
+        }),
+    );
+    let after_answer = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert_eq!(
+        (
+            after_answer.status,
+            after_answer.parked_at,
+            after_answer.parked_answer.as_deref()
+        ),
+        (
+            RunStatus::Running,
+            None,
+            Some("Should we keep the legacy flag?")
+        )
+    );
+    assert!(
+        rimz::store::raised::read(store.paths())
+            .asks
+            .iter()
+            .all(|ask| !rimz::store::raised::read(store.paths()).is_open(ask)),
+        "human reply must close the raised ask"
+    );
+
+    // Frame 3: clean Stop without submit now parks on Answer and queues one submit reminder.
+    apply(
+        "Stop",
+        t0 + std::time::Duration::from_secs(8),
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "last_assistant_message": "Kept it and ran tests."
+        }),
+    );
+    let after_stop2 = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert_eq!(
+        (
+            after_stop2.status,
+            after_stop2.parked_at.is_some(),
+            after_stop2.parked_on
+        ),
+        (RunStatus::Running, true, Some(ParkCause::Wait))
+    );
+    assert_eq!(
+        store.list_messages().unwrap().len(),
+        1,
+        "submit reminder must queue once the ask is closed"
+    );
+}
+
+#[test]
+fn superseded_turn_clean_stop_with_armed_ask_does_not_park_run_while_ask_stays_armed() {
+    use rimz::agents::state::{RaisedAsk, RaisedAskState};
+    use rimz::harness::block::Stay;
+    use rimz::harness::call::CallSpec;
+    use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
+    use rimz::store::call::Seat;
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use rimz::store::run::{ParkCause, RunRecord, RunStatus};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = rimz::workspace::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let paths =
+        rimz::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state")).unwrap();
+    let runtime =
+        rimz::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+            .unwrap();
+    let store = rimz::Store::open(paths, runtime).unwrap();
+    store.record_workspace(&workspace).unwrap();
+    let agent = rimz::agents::definition_by_kind("muse").unwrap();
+    let kind = agent.spec().kind_id();
+    let launch_id = rimz::ids::AgentSessionId::from("launch-a2");
+    let session_id = rimz::ids::AgentSessionId::from("session-a2");
+
+    let mut run = RunRecord::new(
+        workspace.workspace_id.clone(),
+        kind.clone(),
+        rimz::agents::PermissionMode::Auto,
+        "fix the bug".to_owned(),
+        workspace.project_root.clone(),
+    );
+    run.status = RunStatus::Running;
+    run.agent_id = Some(session_id.clone());
+    run.launch_id = Some(launch_id.clone());
+    rimz::harness::run::create(store.paths(), &run).unwrap();
+
+    let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
+    // Schema call keeps the run open across the pre-existing superseded-turn Stop fold so this
+    // test exercises the `at >= raised_at` gate on Turn A's late Stop and Turn B's ask park on
+    // the same run.
+    CallSpec {
+        stay: Stay::TurnEnd,
+        schema: serde_json::json!({"type": "object", "required": ["ok"]})
+            .as_object()
+            .cloned(),
+        timeout: None,
+    }
+    .publish(
+        store.paths(),
+        vec![Seat {
+            kind: kind.clone(),
+            launch_id: launch_id.clone(),
+        }],
+        t0,
+    )
+    .unwrap();
+
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            AgentLaunchPayload {
+                agent_id: session_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                system_prompt_digest: None,
+                agent_name: "fixer".to_owned(),
+                agent_name_explicit: false,
+                launch: rimz::agents::LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: Some(run.run_id.clone()),
+                pane_id: Some(rimz::ids::PaneId::parse("tmux:%1").unwrap()),
+                runtime_owner: None,
+                worktree_path: Some(workspace.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("fix the bug".to_owned()),
+                description: None,
+            },
+        ))
+        .unwrap();
+
+    let apply = |event: &str, at: jiff::Timestamp, payload: serde_json::Value| {
+        let env = std::collections::BTreeMap::from([
+            ("RIMZ_AGENT_KIND".into(), "muse".into()),
+            ("RIMZ_AGENT_ID".into(), launch_id.to_string()),
+            ("RIMZ_AGENT_NAME".into(), "fixer".into()),
+            (
+                rimz::harness::launch::ENV_RUN_ID.into(),
+                run.run_id.to_string(),
+            ),
+        ]);
+        let mut decoded = decode_hook(agent, event, &payload);
+        let frame = rimz::store::ingress::HookIngress {
+            soft_compact_claim: None,
+            boot_id: None,
+            schema_version: "1".into(),
+            event_id: rimz::EventId::new(),
+            ts: at,
+            source: kind.clone(),
+            event: Some(event.into()),
+            payload: payload.to_string(),
+            cwd: workspace.project_root.clone(),
+            hook_pid: std::process::id(),
+            env,
+        };
+        let scoped = store.for_hook_ingress(frame.event_id.clone(), frame.ts);
+        let recovered = store.read_events().unwrap();
+        with_frame_env(&frame, FrameAttempt::First, || {
+            super::lifecycle::handle_lifecycle_frame(
+                &workspace,
+                &frame.cwd,
+                &scoped,
+                agent,
+                &mut decoded,
+                &payload,
+                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+                &crate::cli::GlobalFlags {
+                    root: None,
+                    mux: None,
+                    zellij: false,
+                    tmux: false,
+                    color: crate::cli::ColorWhen::Never,
+                },
+                &recovered,
+            )
+        })
+        .unwrap();
+    };
+
+    // Turn A starts, then Turn B supersedes Turn A.
+    apply(
+        "UserPromptSubmit",
+        t0,
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "turn_id": "turn-a",
+            "prompt": "first"
+        }),
+    );
+    apply(
+        "UserPromptSubmit",
+        t0 + std::time::Duration::from_secs(1),
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "turn_id": "turn-b",
+            "prompt": "second"
+        }),
+    );
+
+    // During Turn B, the agent arms a raised ask at t0 + 3s.
+    rimz::store::raised::raise(
+        store.paths(),
+        rimz::store::raised::Entry {
+            kind: kind.clone(),
+            agent_id: session_id.clone(),
+            value: RaisedAsk {
+                ask_id: rimz::ids::AskId::new(),
+                state: RaisedAskState::Armed,
+                raised_at: t0 + std::time::Duration::from_secs(3),
+                basis_at: t0 + std::time::Duration::from_secs(3),
+                opened_at: None,
+                text: None,
+                brief: Some("Keep legacy flag?".to_owned()),
+                raised_by: None,
+            },
+        },
+    )
+    .unwrap();
+
+    // Late clean Stop for superseded Turn A ingressed at t0 + 2s (after Turn B started at
+    // t0 + 1s and before `raised_at` at t0 + 3s): the `at` gate skips the Armed ask, so the
+    // Stop takes no ask park and `store::raised::observe` leaves the ask Armed.
+    apply(
+        "Stop",
+        t0 + std::time::Duration::from_secs(2),
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "turn_id": "turn-a",
+            "last_assistant_message": "partial from turn a"
+        }),
+    );
+    let after_stale = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert!(
+        !after_stale.parked_on_ask,
+        "superseded turn Stop before raised_at must not take an ask park: {after_stale:?}"
+    );
+    assert_eq!(
+        (after_stale.status, after_stale.parked_on),
+        (RunStatus::Running, Some(ParkCause::Wait)),
+        "schema call keeps the run parked on Answer rather than Ask: {after_stale:?}"
+    );
+    let raised_after_stale = rimz::store::raised::read(store.paths());
+    assert_eq!(raised_after_stale.asks.len(), 1);
+    assert_eq!(
+        raised_after_stale.asks[0].value.state,
+        RaisedAskState::Armed
+    );
+
+    // Clean Stop for live Turn B parks the run on the ask AND opens the ask in the same frame.
+    apply(
+        "Stop",
+        t0 + std::time::Duration::from_secs(5),
+        serde_json::json!({
+            "session_id": session_id.as_str(),
+            "turn_id": "turn-b",
+            "last_assistant_message": "Should we keep the legacy flag?"
+        }),
+    );
+    let after_live = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
+    assert_eq!(
+        (
+            after_live.status,
+            after_live.parked_at.is_some(),
+            after_live.parked_on,
+            after_live.parked_on_ask,
+        ),
+        (RunStatus::Running, true, Some(ParkCause::Message), true)
+    );
+    let raised_after_live = rimz::store::raised::read(store.paths());
+    assert_eq!(raised_after_live.asks.len(), 1);
+    assert_eq!(raised_after_live.asks[0].value.state, RaisedAskState::Open);
+    assert_eq!(
+        raised_after_live.asks[0].value.text.as_deref(),
+        Some("Should we keep the legacy flag?")
+    );
+}
+
+#[test]
 fn opencode_snapshot_frames_leave_edge_consumers_untouched_on_apply_and_replay() {
     use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
     use rimz::store::message::{DeliveryGate, MessageRecord, MessageStatus};

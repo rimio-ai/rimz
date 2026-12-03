@@ -269,6 +269,22 @@ pub fn queue_answer_notice(
     store.queue_message_once(&notice, session_name)
 }
 
+/// Queue run `run_id`'s owed-answer notice under the room's session name when a strand check
+/// discovers a park now owes `Answer` with no notice queued yet (for example after an open raised
+/// ask or queued prompt closed without starting a turn, or after a crash between stamping
+/// `CallRecord::asked` and queueing the notice).
+pub(super) fn requeue_answer_notice(store: &Store, run_id: &RunId) {
+    let result = crate::workspace::record::read(&store.paths().workspace_record)
+        .map_err(|error| error.to_string())
+        .and_then(|room| {
+            queue_answer_notice(store, &room.session_name, run_id)
+                .map_err(|error| error.to_string())
+        });
+    if let Err(error) = result {
+        tracing::warn!(%run_id, %error, "answer notice: could not queue the missing notice");
+    }
+}
+
 const ANSWER_OWED: &str = "Your launcher has no answer for this task yet: your turn ended without \
 submitting one. Hand in the answer as one JSON value that fits the schema in your launch reminder \
 with the `submit` tool (or `rimz submit '<answer>'` if you do not have that tool), then end your \

@@ -1815,7 +1815,8 @@ mod parse {
         for (argv, error) in [
             (
                 &["rimz", "claude", "hi", "-p", "--bg"][..],
-                "`-p --bg` is retired: `--stay false` starts the run that closes at its turn end",
+                "`-p --bg` is retired: `--stay false` starts the run that closes once a turn ends \
+                 with nothing owed",
             ),
             (
                 &["rimz", "claude", "--schema", r#"{"type": "object"}"#],
@@ -1977,22 +1978,23 @@ mod parse {
         for (argv, error) in [
             (
                 &["rimz", "claude", "hi", "--stdin"][..],
-                "--stdin reads the prompt of a run that closes at its turn end; add `-p` or \
-                 `--stay false`",
+                "--stdin reads the prompt of a run that closes once a turn ends with nothing \
+                 owed; add `-p` or `--stay false`",
             ),
             (
                 &["rimz", "claude", "hi", "--stay", "10m", "--max-turns", "3"],
-                "--max-turns caps a run that closes at its turn end; add `-p` or `--stay false`",
+                "--max-turns caps a run that closes once a turn ends with nothing owed; add `-p` \
+                 or `--stay false`",
             ),
             (
                 &["rimz", "claude", "--input-format", "stream-json"],
-                "--input-format reads the prompt of a run that closes at its turn end; add `-p` or \
-                 `--stay false`",
+                "--input-format reads the prompt of a run that closes once a turn ends with \
+                 nothing owed; add `-p` or `--stay false`",
             ),
             (
                 &["rimz", "claude", "--stay", "false"],
-                "--stay false needs a prompt: the run it starts closes at the end of the turn the \
-                 prompt opens",
+                "--stay false needs a prompt: the run it starts closes once a turn ends with \
+                 nothing owed",
             ),
         ] {
             let refused = call_options(&parse_agents(argv).launch).expect_err("refuse the call");

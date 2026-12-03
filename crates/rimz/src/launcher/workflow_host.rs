@@ -296,8 +296,9 @@ impl WorkflowRoom {
                 resume: None,
                 reminder_section: None,
                 // A team keeps its leader's run until its board reads done, and an agent that
-                // stays keeps its run until its session closes; any other agent's ends with its
-                // first turn, its pane closing then.
+                // stays keeps its run until its session closes; any other agent's closes at a
+                // clean turn end once nothing is owed (harness wakes, raised asks, schema
+                // answers, or prompts).
                 lifecycle: if team || stay {
                     RunLifecycle::Session
                 } else {
@@ -625,7 +626,7 @@ impl Room for WorkflowRoom {
         let needs_rows = pinned.iter().any(|(_, record)| {
             !record.status.is_terminal() || record.lifecycle == RunLifecycle::Session
         });
-        let rows = if needs_rows {
+        let mut rows = if needs_rows {
             self.ctx()?
                 .store
                 .runtime_projection(crate::RuntimeScope::Audit)?
@@ -633,6 +634,9 @@ impl Room for WorkflowRoom {
         } else {
             Vec::new()
         };
+        if !rows.is_empty() {
+            crate::store::raised::attach_slice(&mut rows, &self.state);
+        }
         Ok(seen_launches(&self.state, &pinned, &rows, self.now()))
     }
 
@@ -679,6 +683,9 @@ impl Room for WorkflowRoom {
             })
             .map(|projection| projection.agents)
             .unwrap_or_default();
+        if !agents.is_empty() {
+            crate::store::raised::attach_slice(&mut agents, &self.state);
+        }
         if let Some(runtime) = &runtime {
             crate::store::agent_context::attach_rest_certificates(runtime, &mut agents);
             if timeout {
@@ -1162,10 +1169,18 @@ fn layout_launch(
 /// read by the same [`StepAgents`] rule `waits_on_user` and the views use.
 fn asking_at(agents: &StepAgents<'_>, launch: &str, now: Timestamp) -> Option<Timestamp> {
     agents.asking(launch).then(|| {
-        agents
-            .agent(launch)
-            .and_then(|agent| agent.waiting_since)
-            .unwrap_or(now)
+        let Some(agent) = agents.agent(launch) else {
+            return now;
+        };
+        let native = (agent.status == crate::agents::AgentStatus::Waiting)
+            .then_some(agent.waiting_since)
+            .flatten();
+        let raised = agent.raised_ask.as_ref().map(|ask| ask.since());
+        match (native, raised) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(ts), None) | (None, Some(ts)) => ts,
+            (None, None) => now,
+        }
     })
 }
 

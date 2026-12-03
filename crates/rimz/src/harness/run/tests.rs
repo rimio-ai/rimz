@@ -7568,3 +7568,1168 @@ fn result_file_seen_and_queue_reminder_fall_back_to_audit_row_when_runtime_row_i
         notice.text
     );
 }
+
+#[test]
+fn clean_turn_end_with_armed_raised_ask_parks_unparks_and_completes_with_both_turns() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    let (dir, paths, mut record) = setup();
+    let runtime = RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let agent_id = AgentSessionId::from("fixer-session");
+    let kind = record.kind.clone();
+    record.status = RunStatus::Running;
+    record.agent_id = Some(agent_id.clone());
+    record.self_cleanup = true;
+    create(store.paths(), &record).unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "ask-run",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let t1 = Timestamp::now();
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Armed,
+                raised_at: t1,
+                basis_at: t1,
+                opened_at: None,
+                raised_by: None,
+                text: None,
+                brief: Some("Keep the old flag?".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+
+    let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+    let clean_end = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    let settled_turn1 = settle_lifecycle(
+        &store,
+        &record.run_id,
+        def,
+        &clean_end,
+        Some("Should we keep the old flag?".to_owned()),
+        None,
+    )
+    .unwrap();
+    assert!(
+        settled_turn1.is_none(),
+        "clean turn end with an armed raised ask must park instead of completing"
+    );
+    let parked = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(
+        (
+            parked.status,
+            parked.parked_at.is_some(),
+            parked.parked_on,
+            parked.last_message.as_deref()
+        ),
+        (
+            RunStatus::Running,
+            true,
+            Some(ParkCause::Message),
+            Some("Should we keep the old flag?")
+        )
+    );
+
+    // Promote Armed -> Open as `record_raised_attention` does after the run fold.
+    let end_receipt = store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "ask-run",
+            agent_kind: kind.clone(),
+            event_name: "Stop",
+            observation: &clean_end,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    raised::observe(
+        store.paths(),
+        &kind,
+        &clean_end,
+        end_receipt.transition,
+        t1 + Duration::from_secs(1),
+        false,
+        Some("Should we keep the old flag?"),
+    )
+    .unwrap();
+    assert_eq!(
+        settle_stranded_park(&store, &parked, parked.parked_at).unwrap(),
+        ParkCheck::Live,
+        "park must stay live while raised ask remains open"
+    );
+
+    // User reply starts turn 2, unparking the run and closing the raised ask.
+    let turn2_start = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    assert!(
+        settle_lifecycle(&store, &record.run_id, def, &turn2_start, None, None)
+            .unwrap()
+            .is_none()
+    );
+    let unparked = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(
+        (
+            unparked.status,
+            unparked.parked_at,
+            unparked.parked_on,
+            unparked.parked_answer.as_deref()
+        ),
+        (
+            RunStatus::Running,
+            None,
+            None,
+            Some("Should we keep the old flag?")
+        )
+    );
+    let start_receipt = store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "ask-run",
+            agent_kind: kind.clone(),
+            event_name: "UserPromptSubmit",
+            observation: &turn2_start,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    raised::observe(
+        store.paths(),
+        &kind,
+        &turn2_start,
+        start_receipt.transition,
+        t1 + Duration::from_secs(5),
+        true,
+        None,
+    )
+    .unwrap();
+
+    // Turn 2 ends cleanly with no open ask -> completes with both turns composed.
+    let terminal = settle_lifecycle(
+        &store,
+        &record.run_id,
+        def,
+        &clean_end,
+        Some("Kept the flag and finished the fix.".to_owned()),
+        None,
+    )
+    .unwrap()
+    .expect("second clean turn end after answer must settle the run");
+    assert_eq!(terminal.status, RunStatus::Completed);
+    assert_eq!(
+        terminal.last_message.as_deref(),
+        Some("Should we keep the old flag?\n\n---\n\nKept the flag and finished the fix.")
+    );
+}
+
+#[test]
+fn answered_in_turn_armed_ask_does_not_park_clean_turn_end() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry, HumanTurn};
+
+    let (dir, paths, mut record) = setup();
+    let runtime = RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let agent_id = AgentSessionId::from("answered-same-turn");
+    let kind = record.kind.clone();
+    record.status = RunStatus::Running;
+    record.agent_id = Some(agent_id.clone());
+    create(store.paths(), &record).unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "ask-run",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let t1 = Timestamp::now();
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Armed,
+                raised_at: t1,
+                basis_at: t1,
+                opened_at: None,
+                raised_by: None,
+                text: None,
+                brief: Some("Need input".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+    // Human turn strictly after basis_at answers the Armed ask before the turn ends.
+    let mut raised_record = raised::read(store.paths());
+    raised_record.human_turns.push(Entry {
+        kind: kind.clone(),
+        agent_id: agent_id.clone(),
+        value: HumanTurn {
+            at: t1 + Duration::from_secs(1),
+        },
+    });
+    crate::disk::atomic::write_temp_then_rename(&store.paths().raised, &raised_record).unwrap();
+
+    let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+    let clean_end = AgentLifecycleObservation::new(
+        Some(agent_id),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    let settled = settle_lifecycle(
+        &store,
+        &record.run_id,
+        def,
+        &clean_end,
+        Some("Done after same-turn reply.".to_owned()),
+        None,
+    )
+    .unwrap()
+    .expect("answered-in-turn ask must not hold the run");
+    assert_eq!(settled.status, RunStatus::Completed);
+    assert_eq!(settled.parked_at, None);
+}
+
+#[test]
+fn stranded_park_on_withdrawn_ask_completes_with_parked_answer() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    let (dir, paths, mut record) = setup();
+    let runtime = RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    let agent_id = AgentSessionId::from("withdrawn-ask");
+    let kind = record.kind.clone();
+    record.status = RunStatus::Running;
+    record.agent_id = Some(agent_id.clone());
+    create(store.paths(), &record).unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "ask-run",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let t1 = Timestamp::now();
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Armed,
+                raised_at: t1,
+                basis_at: t1,
+                opened_at: None,
+                raised_by: None,
+                text: None,
+                brief: Some("Review this?".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+
+    let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+    let clean_end = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    assert!(
+        settle_lifecycle(
+            &store,
+            &record.run_id,
+            def,
+            &clean_end,
+            Some("Draft ready for review.".to_owned()),
+            None,
+        )
+        .unwrap()
+        .is_none()
+    );
+    let parked = load(store.paths(), &record.run_id).unwrap();
+    let parked_at = parked.parked_at.expect("run parked on ask");
+
+    // Withdrawing the ask with no new turn strands the park and settles it Completed.
+    raised::withdraw(store.paths(), &kind, &agent_id, None).unwrap();
+    assert_eq!(
+        settle_stranded_park(&store, &parked, None).unwrap(),
+        ParkCheck::Stranded(parked_at)
+    );
+    assert_eq!(
+        settle_stranded_park(&store, &parked, Some(parked_at)).unwrap(),
+        ParkCheck::Settled
+    );
+    let settled = load(store.paths(), &record.run_id).unwrap();
+    assert_eq!(
+        (
+            settled.status,
+            settled.last_message.as_deref(),
+            settled.failure_tail.as_deref()
+        ),
+        (RunStatus::Completed, Some("Draft ready for review."), None)
+    );
+}
+
+#[test]
+fn errored_and_interrupted_turn_ends_settle_even_with_open_raised_ask() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    for (name, signal, expected_status) in [
+        (
+            "errored-with-ask",
+            LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: None,
+            },
+            RunStatus::Failed,
+        ),
+        (
+            "interrupted-with-ask",
+            LifecycleSignal::TurnInterrupted { turn_id: None },
+            RunStatus::Canceled,
+        ),
+    ] {
+        let (dir, paths, mut record) = setup();
+        let runtime =
+            RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        let agent_id = AgentSessionId::from(name);
+        let kind = record.kind.clone();
+        record.status = RunStatus::Running;
+        record.agent_id = Some(agent_id.clone());
+        create(store.paths(), &record).unwrap();
+
+        let mut reg =
+            AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+        reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+        store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: "ask-run",
+                agent_kind: kind.clone(),
+                event_name: "SessionStart",
+                observation: &reg,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+
+        let t1 = Timestamp::now();
+        raised::raise(
+            store.paths(),
+            Entry {
+                kind: kind.clone(),
+                agent_id: agent_id.clone(),
+                value: RaisedAsk {
+                    ask_id: AskId::new(),
+                    state: RaisedAskState::Open,
+                    raised_at: t1,
+                    basis_at: t1,
+                    opened_at: Some(t1),
+                    raised_by: None,
+                    text: Some("Need input".to_owned()),
+                    brief: None,
+                },
+            },
+        )
+        .unwrap();
+
+        let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+        let observation = AgentLifecycleObservation::new(Some(agent_id), signal);
+        let settled = settle_lifecycle(&store, &record.run_id, def, &observation, None, None)
+            .unwrap()
+            .expect("errored or interrupted turn end must settle despite an open raised ask");
+        assert_eq!(settled.status, expected_status, "case {name}");
+        assert_eq!(settled.parked_at, None, "case {name}");
+    }
+}
+
+#[test]
+fn stranded_ask_park_on_schema_call_queues_answer_notice_once_when_ask_closes_without_turn() {
+    use crate::WorkspaceResolver;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::harness::block::Stay;
+    use crate::harness::call::CallSpec;
+    use crate::ids::AskId;
+    use crate::store::call::Seat;
+    use crate::store::message::MessageSender;
+    use crate::store::raised::{self, Entry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let paths =
+        StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state")).unwrap();
+    let runtime =
+        RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    store.record_workspace(&workspace).unwrap();
+
+    let kind = AgentKind::new_unchecked("claude");
+    let launch_id = AgentSessionId::from("launch-b1");
+    let agent_id = AgentSessionId::from("session-b1");
+    let mut record = RunRecord::new(
+        workspace.workspace_id.clone(),
+        kind.clone(),
+        PermissionMode::Auto,
+        "return json".to_owned(),
+        workspace.project_root.clone(),
+    );
+    record.status = RunStatus::Running;
+    record.agent_id = Some(agent_id.clone());
+    record.launch_id = Some(launch_id.clone());
+    create(store.paths(), &record).unwrap();
+
+    let t0 = Timestamp::now() - Duration::from_secs(10);
+    CallSpec {
+        stay: Stay::TurnEnd,
+        schema: serde_json::json!({"type": "object", "required": ["ok"]})
+            .as_object()
+            .cloned(),
+        timeout: None,
+    }
+    .publish(
+        store.paths(),
+        vec![Seat {
+            kind: kind.clone(),
+            launch_id: launch_id.clone(),
+        }],
+        t0,
+    )
+    .unwrap();
+
+    store
+        .append_event(&crate::store::event::EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            crate::store::event::AgentLaunchPayload {
+                agent_id: agent_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                system_prompt_digest: None,
+                agent_name: "b1".to_owned(),
+                agent_name_explicit: false,
+                launch: crate::agents::LaunchParams::default(),
+                state: crate::store::event::AgentLaunchState::Bound,
+                run_id: Some(record.run_id.clone()),
+                pane_id: Some(PaneId::from_parts(MuxName::Tmux, "%1")),
+                runtime_owner: None,
+                worktree_path: None,
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.launch_id = Some(launch_id.clone());
+    reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: t0 + Duration::from_secs(1),
+                basis_at: t0 + Duration::from_secs(1),
+                opened_at: Some(t0 + Duration::from_secs(1)),
+                raised_by: None,
+                text: Some("Need input?".to_owned()),
+                brief: None,
+            },
+        },
+    )
+    .unwrap();
+
+    let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+    let clean_end = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    assert!(
+        settle_lifecycle(
+            &store,
+            &record.run_id,
+            def,
+            &clean_end,
+            Some("Question for user.".to_owned()),
+            None,
+        )
+        .unwrap()
+        .is_none()
+    );
+    let parked = load(store.paths(), &record.run_id).unwrap();
+    let parked_at = parked.parked_at.expect("run parked on ask");
+    assert!(store.list_messages().unwrap().is_empty());
+    assert!(
+        crate::store::call::load(store.paths(), &launch_id)
+            .unwrap()
+            .unwrap()
+            .asked
+            .is_none()
+    );
+
+    // Withdraw the ask with no new turn: the first strand check sees Answer owed and queues
+    // ANSWER_OWED once; repeated strand checks keep the park Live without duplicating it.
+    raised::withdraw(store.paths(), &kind, &agent_id, None).unwrap();
+    assert_eq!(
+        settle_stranded_park(&store, &parked, None).unwrap(),
+        ParkCheck::Live
+    );
+    let messages = store.list_messages().unwrap();
+    assert_eq!(
+        messages.len(),
+        1,
+        "withdrawn ask on schema call must queue one ANSWER_OWED notice: {messages:?}"
+    );
+    assert_eq!(messages[0].sender, MessageSender::System);
+    let asked_id = crate::store::call::load(store.paths(), &launch_id)
+        .unwrap()
+        .unwrap()
+        .asked
+        .expect("call.asked must be stamped when notice queues");
+    assert_eq!(messages[0].message_id, asked_id);
+
+    assert_eq!(
+        settle_stranded_park(&store, &parked, Some(parked_at)).unwrap(),
+        ParkCheck::Live
+    );
+    assert_eq!(
+        store.list_messages().unwrap().len(),
+        1,
+        "repeated strand checks must not queue a second ANSWER_OWED notice"
+    );
+}
+
+#[test]
+fn answer_raised_human_message_in_flight_precedes_answer_notice_on_strand() {
+    use crate::WorkspaceResolver;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::harness::block::Stay;
+    use crate::harness::call::CallSpec;
+    use crate::ids::AskId;
+    use crate::store::call::Seat;
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageSender};
+    use crate::store::raised::{self, Entry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let paths =
+        StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state")).unwrap();
+    let runtime =
+        RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = Store::open(paths, runtime).unwrap();
+    store.record_workspace(&workspace).unwrap();
+
+    let kind = AgentKind::new_unchecked("claude");
+    let launch_id = AgentSessionId::from("launch-b1-answer");
+    let agent_id = AgentSessionId::from("session-b1-answer");
+    let mut record = RunRecord::new(
+        workspace.workspace_id.clone(),
+        kind.clone(),
+        PermissionMode::Auto,
+        "return json".to_owned(),
+        workspace.project_root.clone(),
+    );
+    record.status = RunStatus::Running;
+    record.agent_id = Some(agent_id.clone());
+    record.launch_id = Some(launch_id.clone());
+    create(store.paths(), &record).unwrap();
+
+    let t0 = Timestamp::now() - Duration::from_secs(10);
+    CallSpec {
+        stay: Stay::TurnEnd,
+        schema: serde_json::json!({"type": "object", "required": ["ok"]})
+            .as_object()
+            .cloned(),
+        timeout: None,
+    }
+    .publish(
+        store.paths(),
+        vec![Seat {
+            kind: kind.clone(),
+            launch_id: launch_id.clone(),
+        }],
+        t0,
+    )
+    .unwrap();
+
+    store
+        .append_event(&crate::store::event::EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            crate::store::event::AgentLaunchPayload {
+                agent_id: agent_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                system_prompt_digest: None,
+                agent_name: "b1-answer".to_owned(),
+                agent_name_explicit: false,
+                launch: crate::agents::LaunchParams::default(),
+                state: crate::store::event::AgentLaunchState::Bound,
+                run_id: Some(record.run_id.clone()),
+                pane_id: Some(PaneId::from_parts(MuxName::Tmux, "%1")),
+                runtime_owner: None,
+                worktree_path: None,
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+    reg.launch_id = Some(launch_id.clone());
+    reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: kind.clone(),
+            agent_id: agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: t0 + Duration::from_secs(1),
+                basis_at: t0 + Duration::from_secs(1),
+                opened_at: Some(t0 + Duration::from_secs(1)),
+                raised_by: None,
+                text: Some("Need input?".to_owned()),
+                brief: None,
+            },
+        },
+    )
+    .unwrap();
+
+    let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+    let clean_end = AgentLifecycleObservation::new(
+        Some(agent_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    assert!(
+        settle_lifecycle(&store, &record.run_id, def, &clean_end, None, None)
+            .unwrap()
+            .is_none()
+    );
+    let parked = load(store.paths(), &record.run_id).unwrap();
+
+    // Simulate `rimz answer`: dispatch a Human prompt first, then withdraw the ask.
+    let agent_row = store
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|row| row.agent_id == agent_id)
+        .cloned()
+        .unwrap();
+    let human_reply = MessageRecord::new(
+        workspace.workspace_id.clone(),
+        &agent_row,
+        "Yes, proceed.".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_sender(MessageSender::Human);
+    store
+        .queue_message(&human_reply, &workspace.session_name)
+        .unwrap();
+    raised::withdraw(store.paths(), &kind, &agent_id, None).unwrap();
+
+    // While the human answer message is in flight, strand check must NOT queue ANSWER_OWED.
+    assert_eq!(
+        settle_stranded_park(&store, &parked, None).unwrap(),
+        ParkCheck::Live
+    );
+    assert!(
+        crate::store::call::load(store.paths(), &launch_id)
+            .unwrap()
+            .unwrap()
+            .asked
+            .is_none(),
+        "in-flight human answer must precede ANSWER_OWED"
+    );
+    assert_eq!(store.list_messages().unwrap().len(), 1);
+
+    // If that prompt is canceled before opening a turn, strand check falls through to Answer
+    // and queues ANSWER_OWED once.
+    store
+        .cancel_message(
+            &human_reply.message_id,
+            &workspace.session_name,
+            "withdrawn before turn",
+        )
+        .unwrap();
+    assert_eq!(
+        settle_stranded_park(&store, &parked, None).unwrap(),
+        ParkCheck::Live
+    );
+    let asked_id = crate::store::call::load(store.paths(), &launch_id)
+        .unwrap()
+        .unwrap()
+        .asked
+        .expect("canceling the in-flight prompt must let strand check queue ANSWER_OWED");
+    let live = store.list_messages().unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].message_id, asked_id);
+    assert_eq!(live[0].sender, MessageSender::System);
+}
+
+#[test]
+fn stranded_ask_park_on_result_file_subagent_queues_reminder_before_completing() {
+    use crate::WorkspaceResolver;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    for result_present in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
+        let paths =
+            StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state")).unwrap();
+        let runtime =
+            RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        store.record_workspace(&workspace).unwrap();
+
+        let kind = AgentKind::new_unchecked("claude");
+        let agent_id = AgentSessionId::from(format!("child-a4-{result_present}"));
+        let mut record = RunRecord::new(
+            workspace.workspace_id.clone(),
+            kind.clone(),
+            PermissionMode::Auto,
+            "write result".to_owned(),
+            workspace.project_root.clone(),
+        );
+        record.status = RunStatus::Running;
+        record.subagent = true;
+        record.agent_id = Some(agent_id.clone());
+        let result_path = dir.path().join(format!("result-{result_present}.md"));
+        record.result_file = Some(result_path.clone());
+        create(store.paths(), &record).unwrap();
+
+        let mut reg =
+            AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+        reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%2"));
+        store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: &workspace.session_name,
+                agent_kind: kind.clone(),
+                event_name: "SessionStart",
+                observation: &reg,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+
+        let t0 = Timestamp::now() - Duration::from_secs(10);
+        raised::raise(
+            store.paths(),
+            Entry {
+                kind: kind.clone(),
+                agent_id: agent_id.clone(),
+                value: RaisedAsk {
+                    ask_id: AskId::new(),
+                    state: RaisedAskState::Open,
+                    raised_at: t0,
+                    basis_at: t0,
+                    opened_at: Some(t0),
+                    raised_by: Some("user".to_owned()),
+                    text: Some("Check this?".to_owned()),
+                    brief: None,
+                },
+            },
+        )
+        .unwrap();
+
+        let def = crate::agents::definition_by_kind(kind.as_str()).unwrap();
+        let clean_end = AgentLifecycleObservation::new(
+            Some(agent_id.clone()),
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+        );
+        assert!(
+            settle_lifecycle(&store, &record.run_id, def, &clean_end, None, None)
+                .unwrap()
+                .is_none()
+        );
+        let parked = load(store.paths(), &record.run_id).unwrap();
+        let parked_at = parked.parked_at.expect("subagent parked on outside ask");
+        assert!(parked.result_reminder.is_none());
+
+        if result_present {
+            std::fs::create_dir_all(result_path.parent().unwrap()).unwrap();
+            std::fs::write(&result_path, "final result").unwrap();
+        }
+        raised::withdraw(store.paths(), &kind, &agent_id, None).unwrap();
+
+        assert_eq!(
+            settle_stranded_park(&store, &parked, None).unwrap(),
+            ParkCheck::Stranded(parked_at)
+        );
+        if result_present {
+            assert_eq!(
+                settle_stranded_park(&store, &parked, Some(parked_at)).unwrap(),
+                ParkCheck::Settled
+            );
+            let done = load(store.paths(), &record.run_id).unwrap();
+            assert_eq!(done.status, RunStatus::Completed);
+            assert!(done.result_reminder.is_none());
+            assert!(store.list_messages().unwrap().is_empty());
+        } else {
+            assert_eq!(
+                settle_stranded_park(&store, &parked, Some(parked_at)).unwrap(),
+                ParkCheck::Live,
+                "result-file subagent with no result must hold for one reminder before completing"
+            );
+            let reminded = load(store.paths(), &record.run_id).unwrap();
+            assert_eq!(reminded.status, RunStatus::Running);
+            let reminder = reminded
+                .result_reminder
+                .as_ref()
+                .expect("result reminder must be armed");
+            assert!(!reminder.spent);
+            let messages = store.list_messages().unwrap();
+            assert_eq!(messages.len(), 1);
+            assert_eq!(messages[0].message_id, reminder.message_id);
+
+            // While the reminder is live, strand checks stay Live.
+            assert_eq!(
+                settle_stranded_park(&store, &reminded, reminded.parked_at).unwrap(),
+                ParkCheck::Live
+            );
+            // Once the reminder is withdrawn without a turn, the next two strand checks settle
+            // Completed without queueing a second reminder.
+            store
+                .cancel_message(
+                    &reminder.message_id,
+                    &workspace.session_name,
+                    "reminder dropped",
+                )
+                .unwrap();
+            let reminded_at = reminded.parked_at.expect("still parked on reminder");
+            assert_eq!(
+                settle_stranded_park(&store, &reminded, None).unwrap(),
+                ParkCheck::Stranded(reminded_at)
+            );
+            assert_eq!(
+                settle_stranded_park(&store, &reminded, Some(reminded_at)).unwrap(),
+                ParkCheck::Settled
+            );
+            let done = load(store.paths(), &record.run_id).unwrap();
+            assert_eq!(done.status, RunStatus::Completed);
+            assert!(
+                store.list_messages().unwrap().is_empty(),
+                "canceled reminder must not queue a second reminder"
+            );
+        }
+    }
+}
+
+#[test]
+fn ask_park_keeps_run_deadline_across_unpark_and_emits_ask_strand_verdict() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::message::{DeliveryGate, MessageRecord, MessageSender};
+    use crate::store::raised::{self, Entry};
+
+    let build_subagent = |name: &str| {
+        let (dir, paths, mut record) = setup();
+        let runtime =
+            RuntimePaths::under(record.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+        let store = Store::open(paths, runtime).unwrap();
+        let agent_id = AgentSessionId::from(name);
+        let kind = record.kind.clone();
+        let now = Timestamp::now();
+        let deadline = now + Duration::from_secs(120);
+        let notice = now + Duration::from_secs(60);
+        record.status = RunStatus::Running;
+        record.subagent = true;
+        record.agent_id = Some(agent_id.clone());
+        record.timeout = Some(Duration::from_secs(600));
+        record.deadline_at = Some(deadline);
+        record.deadline_notice_at = Some(notice);
+        create(store.paths(), &record).unwrap();
+
+        let mut reg =
+            AgentLifecycleObservation::new(Some(agent_id.clone()), LifecycleSignal::Registered);
+        reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+        store
+            .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+                session_name: "b2-run",
+                agent_kind: kind.clone(),
+                event_name: "SessionStart",
+                observation: &reg,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+        (dir, store, record, agent_id, deadline, notice)
+    };
+
+    // Case 1: Ask park keeps original deadline_at and deadline_notice_at on unpark.
+    let (_dir_ask, store_ask, rec_ask, agent_ask, orig_deadline_ask, orig_notice_ask) =
+        build_subagent("b2-ask");
+    let t0 = Timestamp::now() - Duration::from_secs(5);
+    raised::raise(
+        store_ask.paths(),
+        Entry {
+            kind: rec_ask.kind.clone(),
+            agent_id: agent_ask.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: t0,
+                basis_at: t0,
+                opened_at: Some(t0),
+                raised_by: Some("user".to_owned()),
+                text: Some("Proceed?".to_owned()),
+                brief: None,
+            },
+        },
+    )
+    .unwrap();
+    let def = crate::agents::definition_by_kind(rec_ask.kind.as_str()).unwrap();
+    let clean_end = |id: &AgentSessionId| {
+        AgentLifecycleObservation::new(
+            Some(id.clone()),
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            },
+        )
+    };
+    let turn_start = |id: &AgentSessionId| {
+        AgentLifecycleObservation::new(
+            Some(id.clone()),
+            LifecycleSignal::TurnStarted { turn_id: None },
+        )
+    };
+    assert!(
+        settle_lifecycle(
+            &store_ask,
+            &rec_ask.run_id,
+            def,
+            &clean_end(&agent_ask),
+            None,
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        settle_lifecycle(
+            &store_ask,
+            &rec_ask.run_id,
+            def,
+            &turn_start(&agent_ask),
+            None,
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+    let after_ask_unpark = load(store_ask.paths(), &rec_ask.run_id).unwrap();
+    assert_eq!(
+        after_ask_unpark.deadline_at,
+        Some(orig_deadline_ask),
+        "ask park must keep the original run deadline on unpark"
+    );
+    assert_eq!(
+        after_ask_unpark.deadline_notice_at,
+        Some(orig_notice_ask),
+        "ask park must keep deadline_notice_at on unpark"
+    );
+
+    // Case 2: Message park still rearms deadline_at and clears deadline_notice_at on unpark.
+    let (_dir_msg, store_msg, rec_msg, agent_msg, orig_deadline_msg, _) = build_subagent("b2-msg");
+    let row = store_msg
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|row| row.agent_id == agent_msg)
+        .cloned()
+        .unwrap();
+    let prompt = MessageRecord::new(
+        rec_msg.workspace_id.clone(),
+        &row,
+        "follow up".to_owned(),
+        DeliveryGate::Done,
+    )
+    .with_sender(MessageSender::Human);
+    store_msg.queue_message(&prompt, "b2-run").unwrap();
+    assert!(
+        settle_lifecycle(
+            &store_msg,
+            &rec_msg.run_id,
+            def,
+            &clean_end(&agent_msg),
+            None,
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+    assert!(
+        settle_lifecycle(
+            &store_msg,
+            &rec_msg.run_id,
+            def,
+            &turn_start(&agent_msg),
+            None,
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+    let after_msg_unpark = load(store_msg.paths(), &rec_msg.run_id).unwrap();
+    assert!(
+        after_msg_unpark
+            .deadline_at
+            .is_some_and(|rearmed| rearmed > orig_deadline_msg),
+        "message park must still rearm the deadline: {:?}",
+        after_msg_unpark.deadline_at
+    );
+    assert_eq!(after_msg_unpark.deadline_notice_at, None);
+
+    // Case 3: Stranded ask park emits `parked_on: "ask"` in its StrandVerdict diagnostic.
+    let (_dir_diag, store_diag, rec_diag, agent_diag, _, _) = build_subagent("b2-diag");
+    raised::raise(
+        store_diag.paths(),
+        Entry {
+            kind: rec_diag.kind.clone(),
+            agent_id: agent_diag.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: t0,
+                basis_at: t0,
+                opened_at: Some(t0),
+                raised_by: Some("user".to_owned()),
+                text: Some("Check?".to_owned()),
+                brief: None,
+            },
+        },
+    )
+    .unwrap();
+    assert!(
+        settle_lifecycle(
+            &store_diag,
+            &rec_diag.run_id,
+            def,
+            &clean_end(&agent_diag),
+            None,
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+    let parked = load(store_diag.paths(), &rec_diag.run_id).unwrap();
+    let parked_at = parked.parked_at.expect("parked on ask");
+    raised::withdraw(store_diag.paths(), &rec_diag.kind, &agent_diag, None).unwrap();
+    assert_eq!(
+        settle_stranded_park_with_clock(&store_diag, &parked, None, || 42_000).unwrap(),
+        ParkCheck::Stranded(parked_at)
+    );
+    assert_eq!(
+        settle_stranded_park_with_clock(&store_diag, &parked, Some(parked_at), || 42_000).unwrap(),
+        ParkCheck::Settled
+    );
+    let diag_path = crate::diag::DiagSink::under(
+        store_diag.paths().root.clone(),
+        store_diag.paths().workspace_id.clone(),
+        "",
+        None,
+    )
+    .log_path()
+    .unwrap();
+    let diag_lines: Vec<serde_json::Value> = std::fs::read_to_string(diag_path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(diag_lines.len(), 1, "{diag_lines:?}");
+    assert_eq!(diag_lines[0]["event"]["parked_on"], "ask");
+}

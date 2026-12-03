@@ -531,11 +531,23 @@ fn recent_runs(history: &run_log::TaskHistory, now: Timestamp) -> Vec<RecentRunR
 }
 
 fn ask_phrase(agent: &AgentState, now: Timestamp) -> Option<String> {
-    let ask = agent.attention_ask(now)?;
-    ask.detail
+    if let Some(ask) = agent.attention_ask(now) {
+        return ask
+            .detail
+            .as_deref()
+            .and_then(one_line)
+            .or_else(|| Some(ask.kind.short_label().to_owned()));
+    }
+    let raised = agent
+        .ended_at
+        .is_none()
+        .then_some(agent.raised_ask.as_ref())
+        .flatten()?;
+    raised
+        .detail()
         .as_deref()
         .and_then(one_line)
-        .or_else(|| Some(ask.kind.short_label().to_owned()))
+        .or_else(|| Some("question".to_owned()))
 }
 
 fn step_waiting_on_user(step: &OpenStep, step_agents: &StepAgents<'_>) -> bool {
@@ -653,5 +665,31 @@ mod tests {
         assert_eq!(rows[0].detail.as_deref(), Some("exit 1"));
         assert_eq!(rows[1].detail.as_deref(), Some("1 quiet fire · 1 in a row"));
         assert_eq!(rows[2].detail.as_deref(), Some("exit 2"));
+    }
+
+    #[test]
+    fn ask_phrase_reads_live_raised_ask_brief_and_skips_ended_rows() {
+        use crate::agents::state::{RaisedAsk, RaisedAskState};
+        use crate::ids::AskId;
+
+        let now = Timestamp::now();
+        let mut agent = AgentState::stub("claude", "fixer", AgentStatus::Success);
+        agent.raised_ask = Some(RaisedAsk {
+            ask_id: AskId::new(),
+            state: RaisedAskState::Open,
+            raised_at: now,
+            basis_at: now,
+            opened_at: Some(now),
+            raised_by: None,
+            text: Some("Full question body".to_owned()),
+            brief: Some("Keep legacy flag?".to_owned()),
+        });
+        assert_eq!(
+            ask_phrase(&agent, now).as_deref(),
+            Some("Keep legacy flag?")
+        );
+
+        agent.ended_at = Some(now);
+        assert_eq!(ask_phrase(&agent, now), None);
     }
 }

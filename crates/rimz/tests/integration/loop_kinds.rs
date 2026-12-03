@@ -256,7 +256,7 @@ fn loop_add_refuses_what_a_launch_task_cannot_carry() {
         ),
         (
             &["--agent", "worker", "--", "-p", "go", "--bg"],
-            "loop task `t`: --agent `worker`: `-p --bg` is retired: `--stay false` starts the run that closes at its turn end",
+            "loop task `t`: --agent `worker`: `-p --bg` is retired: `--stay false` starts the run that closes once a turn ends with nothing owed",
         ),
         (
             &["--workflow", "smoke", "--", "--bogus"],

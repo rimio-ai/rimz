@@ -545,8 +545,8 @@ pub(crate) struct AgentLaunchArgs {
     )]
     pub(crate) timeout: Option<Duration>,
     /// How long one launched agent stays: `true` until stopped, `false` for one task (a
-    /// background run that closes at its turn end), or a rest such as `10m`, after which its
-    /// first turn end closes it unless you type to it.
+    /// background run that closes once a turn ends with nothing owed), or a rest such as `10m`,
+    /// after which its first turn end closes it unless you type to it.
     #[arg(
         long,
         value_name = "true|false|DURATION",
@@ -1512,7 +1512,8 @@ fn call_options(launch: &AgentLaunchArgs) -> Result<Option<rimz::harness::call::
     let usage = |text: &str| -> anyhow::Error { UsageError::new(text.to_owned()).into() };
     if launch.print && launch.cohort.bg && !launch.subagent {
         return Err(usage(
-            "`-p --bg` is retired: `--stay false` starts the run that closes at its turn end",
+            "`-p --bg` is retired: `--stay false` starts the run that closes once a turn ends \
+             with nothing owed",
         ));
     }
     let stay = launch.stay.unwrap_or_default();
@@ -1532,14 +1533,15 @@ fn call_options(launch: &AgentLaunchArgs) -> Result<Option<rimz::harness::call::
     ];
     if !one_task && let Some((_, flag)) = one_task_flags.into_iter().find(|(set, _)| *set) {
         return Err(usage(&format!(
-            "{flag} a run that closes at its turn end; add `-p` or `--stay false`"
+            "{flag} a run that closes once a turn ends with nothing owed; add `-p` or `--stay \
+             false`"
         )));
     }
     let prompted = launch.prompted();
     if stay == Stay::TurnEnd && !prompted {
         return Err(usage(
-            "--stay false needs a prompt: the run it starts closes at the end of the turn the \
-             prompt opens",
+            "--stay false needs a prompt: the run it starts closes once a turn ends with nothing \
+             owed",
         ));
     }
     let schema = launch.schema.as_deref().map(answer_schema).transpose()?;
@@ -1786,8 +1788,8 @@ fn into_supervised_request(
             None,
             rimz::agents::ManagedLaunchState::PendingResolution,
         );
-        // A `--stay false` run is the background run that closes at its turn end; a `-p` run
-        // closes there too, after printing its answer.
+        // A `--stay false` run is the background run that closes once a turn ends with nothing
+        // owed; a `-p` run closes there too, after printing its answer.
         request.background = args.launch.cohort.bg || !args.launch.print;
         request.self_cleanup_on_completion =
             request.background || args.launch.self_cleanup_on_completion;

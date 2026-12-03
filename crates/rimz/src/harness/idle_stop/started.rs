@@ -386,7 +386,14 @@ impl<'a> List<'a> {
     fn holding(&mut self, store: &Store) -> Result<(), StoreErr> {
         let agent = self.agent;
         let now = self.now;
-        if agent.is_awaiting_input() {
+        let raised = crate::store::raised::read(store.paths());
+        let raised_ask = raised.awaiting_ask(&agent.kind, &agent.agent_id, None);
+        if agent.is_awaiting_input() || raised_ask.is_some() {
+            let since = if agent.is_awaiting_input() {
+                agent.waiting_since
+            } else {
+                raised_ask.map(|ask| ask.since())
+            };
             self.started.holding.push(StartedRow {
                 kind: RowKind::Question,
                 name: "open question".to_owned(),
@@ -394,7 +401,7 @@ impl<'a> List<'a> {
                 tone: AgentStatus::Waiting,
                 phase: TurnPhase::Idle,
                 provider: None,
-                since: agent.waiting_since,
+                since,
                 due: None,
                 detail: Vec::new(),
                 key: None,

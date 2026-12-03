@@ -1004,4 +1004,63 @@ fn pings_neither_defer_a_stop_nor_let_keep_warm_hold_against_it() {
     );
 }
 
+#[test]
+fn an_open_raised_ask_holds_idle_stop_until_closed() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    let (_dir, store) = fixture();
+    let (agent, stop) = rested();
+    let mut reg =
+        AgentLifecycleObservation::new(Some(agent.agent_id.clone()), LifecycleSignal::Registered);
+    reg.pane_id = Some(PaneId::from_parts(MuxName::Tmux, "%1"));
+    store
+        .append_agent_lifecycle(crate::store::writer::AgentLifecycleIntent {
+            session_name: "idle-stop-test",
+            agent_kind: agent.kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    assert_eq!(
+        verdict(&store, &agent, &stop, DUE),
+        Verdict::Stop { idle_secs: 180 }
+    );
+
+    let now = Timestamp::now();
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: now,
+                basis_at: now,
+                opened_at: Some(now),
+                raised_by: None,
+                text: Some("Need review".to_owned()),
+                brief: Some("Need review".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        verdict(&store, &agent, &stop, DUE),
+        Verdict::Hold(Hold::Owed(OwedWake::Ask)),
+        "rest agent with an open raised ask must hold idle stop"
+    );
+
+    raised::withdraw(store.paths(), &agent.kind, &agent.agent_id, None).unwrap();
+    assert_eq!(
+        verdict(&store, &agent, &stop, DUE),
+        Verdict::Stop { idle_secs: 180 },
+        "withdrawing the ask releases the idle-stop hold"
+    );
+}
+
 mod started;

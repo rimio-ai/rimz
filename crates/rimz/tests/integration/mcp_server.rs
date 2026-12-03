@@ -1192,8 +1192,8 @@ fn an_agent_call_for_one_task_records_its_deadline() {
     assert_eq!(
         answer["report"],
         json!(
-            "an AGENT_REPORT message to you once its turn ends, then it closes; keep working or \
-             end your turn"
+            "an AGENT_REPORT message to you once a turn ends with nothing owed, then it closes; \
+             keep working or end your turn"
         ),
         "{answer}"
     );
@@ -1250,7 +1250,7 @@ fn an_agent_call_for_one_task_records_its_deadline() {
         silent["report"],
         json!(
             "no report comes (`report: false`); `join` on the id is the way to its answer, and \
-             it closes once its turn ends"
+             it closes once a turn ends with nothing owed"
         ),
         "{silent}"
     );

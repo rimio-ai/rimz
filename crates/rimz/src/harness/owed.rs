@@ -37,6 +37,19 @@ pub(super) enum OwedReading<T> {
 /// run queues the report before it strikes it, so a reader that finds it struck
 /// finds the report in the later queue read.
 ///
+/// The ask term reads `records/raised.json` lock-free before `TurnWaitView::load`,
+/// matching `cli::answer::answer_raised`'s write order (dispatch the human answer
+/// message first, then withdraw the ask): a reader that misses the withdrawn ask
+/// sees the dispatched message in the later queue read. A live (`ended_at.is_none()`)
+/// session with a raised ask that is `Open`, or `Armed` at or before the hook ingress
+/// instant and unanswered by a strictly later human turn, holds the run open before
+/// both `Message` and `Answer` so a `stay: false` agent with a schema can ask the
+/// user before any submit reminder is queued.
+///
+/// The prompt term (`Message`) precedes `Answer`, so an in-flight human or peer
+/// prompt (including a `rimz answer` reply after the ask closes) wakes the agent
+/// before any submit reminder queues.
+///
 /// The answer term reads the agent's call record: a `stay: false` agent whose call has a
 /// schema and no answer owes it until it hands one in or its deadline stops it.
 ///
@@ -48,7 +61,7 @@ pub(super) enum OwedReading<T> {
 /// wake publishes its message record before it consumes its catalog row, and a
 /// provider's turn start lands before the delivery ack settles that record, so
 /// every wake in flight shows in at least one of the three reads. The prompt
-/// term comes last, from the same queue read.
+/// term reads from the same queue snapshot, ahead of `Answer`.
 ///
 /// The row-gated terms read the runtime snapshot's row, else the retained
 /// Audit row with its context sidecar (read after the catalog and queue) when
@@ -111,6 +124,9 @@ pub(super) fn read_owed_wake<T>(
             return Ok(OwedReading::Owed(OwedWake::Workflow));
         }
     }
+    // Read `raised.json` before `TurnWaitView::load` so the read order follows
+    // `answer_raised`'s write order (dispatch the human message, then withdraw the ask).
+    let raised = crate::store::raised::read(store.paths());
     let mut view = TurnWaitView::load(store)?;
     let (agent, card_in_snapshot) =
         if let Some(card) = find_agent(&view.snapshot.agents, kind, agent_id) {
@@ -141,13 +157,20 @@ pub(super) fn read_owed_wake<T>(
     if view.wake_in_flight(&agent, true) {
         return Ok(OwedReading::Owed(OwedWake::WakeInFlight));
     }
+    if agent.ended_at.is_none()
+        && raised
+            .awaiting_ask(&agent.kind, &agent.agent_id, store.hook_ingress_at())
+            .is_some()
+    {
+        return Ok(OwedReading::Owed(OwedWake::Ask));
+    }
+    if view.message_in_flight(&agent) {
+        return Ok(OwedReading::Owed(OwedWake::Message));
+    }
     if let Some(launch_id) = agent.launch_id.as_ref()
         && crate::store::call::owes_answer(store.paths(), launch_id)?
     {
         return Ok(OwedReading::Owed(OwedWake::Answer));
-    }
-    if view.message_in_flight(&agent) {
-        return Ok(OwedReading::Owed(OwedWake::Message));
     }
     let card = card_in_snapshot.then_some(agent.as_ref());
     Ok(OwedReading::None(evidence(row, card, None)))
@@ -212,6 +235,8 @@ pub enum OwedWake {
     SoftCompact,
     Message,
     Workflow,
+    /// An open or armed raised ask awaiting the user.
+    Ask,
     /// A `stay: false` agent's answer to its call's schema.
     Answer,
 }
@@ -226,6 +251,7 @@ impl OwedWake {
             Self::SoftCompact => "soft compaction",
             Self::Message => "message",
             Self::Workflow => "workflow run",
+            Self::Ask => "raised ask",
             Self::Answer => "answer",
         }
     }
@@ -238,7 +264,7 @@ impl OwedWake {
             Self::Subagents => ParkCause::Subagents,
             Self::Team => ParkCause::Team,
             Self::SoftCompact => ParkCause::SoftCompact,
-            Self::Message => ParkCause::Message,
+            Self::Message | Self::Ask => ParkCause::Message,
             Self::Workflow | Self::Answer => ParkCause::Wait,
         }
     }

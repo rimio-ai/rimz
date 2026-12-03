@@ -829,6 +829,157 @@ fn seen_launches_reports_asking_for_live_agents_leaders_and_follower_seats() {
     );
 }
 
+#[test]
+fn workflow_room_launches_attaches_raised_asks_and_reports_ask_time() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
+    use crate::ids::{AgentKind, AgentSessionId, AskId};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use crate::store::raised::{self, Entry};
+    use crate::store::workflow_run::TimeoutAgentState;
+    use crate::store::writer::AgentLifecycleIntent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _runtime, store, project_root) = test_room_store(dir.path());
+    let now = Timestamp::now();
+    let stale_waiting = now - jiff::SignedDuration::from_secs(300);
+    let raised_at = now - jiff::SignedDuration::from_secs(60);
+    let opened_at = now - jiff::SignedDuration::from_secs(40);
+    let kind = AgentKind::new_unchecked("claude");
+    let launch_id = AgentSessionId::from("launch-fixer");
+    let session_id = AgentSessionId::from("sess-fixer");
+
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            state.workspace_id.clone(),
+            "test-session",
+            &kind,
+            AgentLaunchPayload {
+                agent_id: session_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                system_prompt_digest: None,
+                agent_name: "fixer".to_owned(),
+                agent_name_explicit: false,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: Some("fix".to_owned()),
+                description: None,
+            },
+        ))
+        .unwrap();
+    let mut obs =
+        AgentLifecycleObservation::new(Some(session_id.clone()), LifecycleSignal::Registered);
+    obs.agent_name = Some("fixer".to_owned());
+    obs.launch_id = Some(launch_id.clone());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "test-session",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let await_obs = AgentLifecycleObservation::new(
+        Some(session_id.clone()),
+        LifecycleSignal::AwaitingInput {
+            detail: Some("Old prompt".to_owned()),
+            kind: crate::agents::AskKind::Question,
+            ask_id: None,
+            native_key: None,
+            extra_questions: 0,
+        },
+    );
+    let mut await_env = crate::store::event::EventEnvelope::agent_lifecycle(
+        state.workspace_id.clone(),
+        "test-session",
+        kind.as_str(),
+        "Notification",
+        &await_obs,
+    );
+    await_env.timestamp = stale_waiting;
+    store.append_event(&await_env).unwrap();
+    let end_obs = AgentLifecycleObservation::new(
+        Some(session_id.clone()),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+    );
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "test-session",
+            agent_kind: kind.clone(),
+            event_name: "Stop",
+            observation: &end_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let wf_id = WorkflowRunId::new();
+    let pin = Pin {
+        run: wf_id.clone(),
+        step: 1,
+        attempt: 1,
+    };
+    let mut record = RunRecord::new(
+        state.workspace_id.clone(),
+        kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "fix".to_owned(),
+        project_root,
+    );
+    record.agent_id = Some(session_id.clone());
+    record.launch_id = Some(launch_id);
+    record.status = RunStatus::Running;
+    record.workflow_step = Some(pin.clone());
+    crate::harness::run::create(&state, &record).unwrap();
+
+    raised::raise(
+        &state,
+        Entry {
+            kind: kind.clone(),
+            agent_id: session_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at,
+                basis_at: raised_at,
+                opened_at: Some(opened_at),
+                raised_by: None,
+                text: Some("Need a decision on the schema.".to_owned()),
+                brief: Some("Schema decision?".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+
+    let room = WorkflowRoom::new(&state, &wf_id);
+    let seen = room.launches(&wf_id).unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].asking,
+        Some(opened_at),
+        "WorkflowRoom::launches must attach raised asks onto Audit rows and use the ask's open time"
+    );
+
+    let facts = room.step_facts(BlockName::Agent, &pin, true);
+    let at_timeout = facts.at_timeout.expect("timeout snapshot");
+    assert_eq!(at_timeout.agent.state, TimeoutAgentState::AskingUser);
+    assert_eq!(at_timeout.agent.since, Some(opened_at));
+    assert_eq!(at_timeout.agent.ask.as_deref(), Some("Schema decision?"));
+
+    raised::withdraw(&state, &kind, &session_id, None).unwrap();
+    let after = room.launches(&wf_id).unwrap();
+    assert_eq!(after[0].asking, None);
+}
+
 fn test_room_store(dir: &Path) -> (StatePaths, RuntimePaths, Store, PathBuf) {
     let project_root = dir.join("project");
     std::fs::create_dir_all(&project_root).unwrap();

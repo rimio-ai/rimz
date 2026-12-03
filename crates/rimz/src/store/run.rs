@@ -231,7 +231,9 @@ pub enum ParkCause {
     Subagents,
     Team,
     SoftCompact,
-    /// A person's or an agent's prompt on its way to the session.
+    /// A person's or an agent's prompt on its way to the session, a raised ask awaiting the user
+    /// (distinguished on the record by `parked_on_ask`, so older binaries still decode it), or a
+    /// result-file reminder.
     Message,
 }
 
@@ -446,6 +448,13 @@ pub struct RunRecord {
     /// A park an older binary took has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_on: Option<ParkCause>,
+    /// Whether the park at `parked_at` was taken on a raised ask (stored beside
+    /// `ParkCause::Message` so older binaries sharing the store still decode the
+    /// record). Written and cleared with `parked_on`. Keeps the run's deadline
+    /// instead of rearming on unpark and distinguishes ask parks in
+    /// `pending_result_reminder` and `StrandVerdict`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parked_on_ask: bool,
     /// The answer text through the most recent park, sealed when an in-turn
     /// signal proves work resumed; each later turn's final message joins after
     /// it in `last_message`. Kept by the terminal write, cleared by a reopen.
@@ -536,6 +545,7 @@ impl RunRecord {
                     && !self.status.is_terminal()
                     && self.parked_at.is_some()
                     && self.parked_on == Some(ParkCause::Message)
+                    && !self.parked_on_ask
             })
             .map(|reminder| &reminder.message_id)
     }
@@ -712,6 +722,7 @@ impl RunRecord {
             completed_at: None,
             parked_at: None,
             parked_on: None,
+            parked_on_ask: false,
             parked_answer: None,
             park_noticed_activity: None,
             limit_hold: None,
@@ -734,6 +745,7 @@ impl RunRecord {
         self.completed_at = Some(now);
         self.parked_at = None;
         self.parked_on = None;
+        self.parked_on_ask = false;
         self.updated_at = now;
         true
     }

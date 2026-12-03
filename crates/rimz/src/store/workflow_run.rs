@@ -300,13 +300,16 @@ impl<'a> StepAgents<'a> {
         Self { runs, agents }
     }
 
-    /// The agent of `launch`: a supervised run's, or a team seat's.
+    /// The agent of `launch`: a supervised run's, or a team seat's. When swaps leave multiple
+    /// rows sharing the launch, returns the current live holder row rather than an ended
+    /// predecessor.
     pub fn agent(&self, launch: &str) -> Option<&'a crate::agents::AgentState> {
         if is_seat_launch(launch) {
-            return self
-                .agents
-                .iter()
-                .find(|agent| seat_launch(agent) == launch);
+            return select_launch_holder(
+                self.agents
+                    .iter()
+                    .filter(|agent| !agent.is_provider_subagent() && seat_launch(agent) == launch),
+            );
         }
         let id = self
             .runs
@@ -314,17 +317,42 @@ impl<'a> StepAgents<'a> {
             .find(|run| run.run_id.as_str() == launch)?
             .launch_id
             .as_ref()?;
-        self.agents
-            .iter()
-            .find(|agent| agent.launch_id.as_ref() == Some(id))
+        select_launch_holder(
+            self.agents.iter().filter(|agent| {
+                !agent.is_provider_subagent() && agent.launch_id.as_ref() == Some(id)
+            }),
+        )
     }
 
-    /// Whether the agent of `launch` asks or awaits the user.
+    /// Whether the agent of `launch` asks or awaits the user: a live row whose native status is
+    /// `Waiting`, or that carries an open raised ask (`AgentState::raised_ask`, attached from
+    /// `store::raised`). Ended rows never count.
     pub fn asking(&self, launch: &str) -> bool {
         self.agent(launch).is_some_and(|agent| {
-            agent.ended_at.is_none() && agent.status == crate::agents::AgentStatus::Waiting
+            agent.ended_at.is_none()
+                && (agent.status == crate::agents::AgentStatus::Waiting
+                    || agent.raised_ask.is_some())
         })
     }
+}
+
+fn select_launch_holder<'a>(
+    mut matched: impl Iterator<Item = &'a crate::agents::AgentState>,
+) -> Option<&'a crate::agents::AgentState> {
+    let first = matched.next()?;
+    let Some(second) = matched.next() else {
+        return Some(first);
+    };
+    let mut rows = Vec::with_capacity(2);
+    rows.push(first);
+    rows.push(second);
+    rows.extend(matched);
+    let holders = crate::agents::state::launch_holder(&rows);
+    holders
+        .iter()
+        .copied()
+        .find(|agent| !agent.session_over())
+        .or_else(|| holders.into_iter().next())
 }
 
 const SEAT_LAUNCH_PREFIX: &str = "seat:";
@@ -744,13 +772,22 @@ impl TimeoutAgent {
             .filter(|name| !name.is_empty())
             .map(|name| format!("@{name}"));
         let provider = Some(row.kind.to_string());
-        if row.status == crate::agents::AgentStatus::Waiting {
-            let since = row
-                .open_ask
-                .as_ref()
-                .map(|ask| ask.since)
-                .or(row.waiting_since)
-                .or_else(|| row.actionable_asks().next().map(|(ask, _)| ask.since));
+        let native_waiting = row.status == crate::agents::AgentStatus::Waiting;
+        let raised_ask = row
+            .ended_at
+            .is_none()
+            .then_some(row.raised_ask.as_ref())
+            .flatten();
+        if native_waiting || raised_ask.is_some() {
+            let since = if native_waiting {
+                row.open_ask
+                    .as_ref()
+                    .map(|ask| ask.since)
+                    .or(row.waiting_since)
+                    .or_else(|| row.actionable_asks().next().map(|(ask, _)| ask.since))
+            } else {
+                raised_ask.map(|ask| ask.since())
+            };
             let ask = open_ask_text(state, row);
             return Self {
                 handle,
