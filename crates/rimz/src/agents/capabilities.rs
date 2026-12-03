@@ -576,6 +576,14 @@ pub trait InstallationCapability: CoreCapability {
         None
     }
 
+    /// Whether a folder-trust grant on a non-Git parent directory covers its
+    /// subdirectories. Providers that trust each non-Git directory separately
+    /// return `false`, so `empty-dir` cannot cover per-agent folders by
+    /// granting the empty root.
+    fn folder_trust_covers_children(&self) -> bool {
+        true
+    }
+
     /// Provider-owned files whose contents determine sidebar wiring admission,
     /// reporting blockers, or the default launch model. Covers every file read by
     /// [`Self::hooks_installed`], managed [`ManagedIntegration::hooks_disabled`]

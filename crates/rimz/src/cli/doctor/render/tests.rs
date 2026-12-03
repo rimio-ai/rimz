@@ -40,12 +40,26 @@ fn empty_dir_merges_only_matching_rows_and_keeps_remedies_in_the_closing_block()
         fix: "grant explicitly".into(),
     };
     wider.cause = EmptyDirCause::WiderKey;
+    let exact = EmptyDirRow {
+        trust: Row {
+            kind: "grok",
+            login: "default".parse().unwrap(),
+            state: State::Undecided {
+                key: "/empty".into(),
+                path: "/grok/trusted_folders.toml".into(),
+                fix: rimz::agents::empty_dir::exact_key_fix("grok"),
+            },
+        },
+        profiles: vec!["critic".into(), "newcomer".into()],
+        cause: EmptyDirCause::ExactKey,
+    };
     let empty = EmptyDir {
         rows: vec![
             row("default", "repair same"),
             row("work", "repair same"),
             row("spare", "repair spare"),
             wider,
+            exact,
         ],
         check: Probe::Ready(()),
         check_fix: "repair",
@@ -55,14 +69,14 @@ fn empty_dir_merges_only_matching_rows_and_keeps_remedies_in_the_closing_block()
     let text = strip(|w| render_empty_dir(w, &empty, &mut tally));
     assert_eq!(
         tally.warns.len(),
-        3,
+        4,
         "merge matching logins, never different fixes: {text}"
     );
     assert!(text.contains("default, work"), "{text}");
     assert_eq!(
         text.matches("start in your project, not the empty folder")
             .count(),
-        3,
+        4,
         "{text}"
     );
     assert!(tally.warns.iter().all(|finding| {
@@ -75,6 +89,11 @@ fn empty_dir_merges_only_matching_rows_and_keeps_remedies_in_the_closing_block()
             .text
             .contains("needs a grant that would also trust /home")
     }));
+    assert!(tally.warns.iter().any(|finding| {
+        finding
+            .text
+            .contains("grok (default) trusts each folder separately")
+    }));
     assert!(
         !text.contains("repair same") && !text.contains("repair spare"),
         "{text}"
@@ -82,6 +101,10 @@ fn empty_dir_merges_only_matching_rows_and_keeps_remedies_in_the_closing_block()
     let closing = strip(|w| render_tally(w, &tally));
     assert_eq!(closing.matches("fix: repair same").count(), 1, "{closing}");
     assert_eq!(closing.matches("fix: repair spare").count(), 1, "{closing}");
+    assert!(
+        !closing.contains("rimz trust grant --empty-dir"),
+        "{closing}"
+    );
 }
 
 #[test]

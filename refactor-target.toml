@@ -575,7 +575,8 @@ upward-dependencies = [
 # TranscriptCapability::session_turns lets adapters override per-turn history pairing (Grok order join) (+1).
 # pane_title::card_handle shares the card handle precedence rule across snapshot cards and unloaded hold builders (+1).
 # HookCapability::sampled_hook_class lets the hook frontend and lifecycle apply classify nested tool hooks (+1).
-surface-budget = 1468
+# InstallationCapability::folder_trust_covers_children, empty_dir::{AccountRow, AccountRow::empty_dir_fix, exact_key_fix} carry exact-key non-Git folder-trust fallback across empty-dir, trust, and doctor (+4).
+surface-budget = 1472
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

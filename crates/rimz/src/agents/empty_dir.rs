@@ -15,11 +15,49 @@ use crate::ids::AgentKind;
 /// upgrade that adds a name extends this list.
 const CODEX_SANDBOX_STUBS: [&str; 4] = [".agents", ".aws", ".codex", ".git"];
 
+/// Synthetic child path probed beneath the empty root for providers whose
+/// non-Git folder trust does not cover subdirectories. Never leaked as a key.
+const CHILD_PROBE: &str = ".rimz-empty-dir-probe";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {
     Applies,
     Grant(super::FolderTrustGap),
     Fallback(FolderTrust),
+    /// The provider keys non-Git folder trust on each exact directory, so
+    /// granting the empty root cannot cover per-agent folders.
+    ExactKey(super::FolderTrustGap),
+}
+
+/// One declared account's folder-trust reading for the machine-wide empty root.
+#[derive(Debug)]
+pub struct AccountRow {
+    pub row: FolderTrustRow,
+    /// True when the provider keys non-Git folder trust on each exact directory,
+    /// so granting the empty root cannot cover per-agent folders.
+    pub exact_key: bool,
+}
+
+impl AccountRow {
+    /// The fix text for an undecided empty-root row.
+    pub fn empty_dir_fix(&self, gap: &super::FolderTrustGap) -> String {
+        if self.exact_key {
+            exact_key_fix(self.row.kind)
+        } else {
+            gap.empty_dir_fix(self.row.kind)
+        }
+    }
+}
+
+/// Why a grant on the empty root cannot help a provider that keys each folder.
+const EXACT_KEY_REASON: &str = "trusts each folder separately outside Git, so granting the empty \
+                                folder cannot cover per-agent directories";
+
+/// Actionable guidance for an exact-key provider's empty-dir row.
+pub fn exact_key_fix(kind: &str) -> String {
+    format!(
+        "{kind} {EXACT_KEY_REASON}; disable {kind}'s folder trust for this account to use `empty-dir`"
+    )
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -103,14 +141,15 @@ pub fn verdict(kind: &AgentKind, login_env: &BTreeMap<String, String>) -> Verdic
 }
 
 fn verdict_at(root: &Path, kind: &AgentKind, login_env: &BTreeMap<String, String>) -> Verdict {
-    match trust_at(root, kind, login_env) {
-        None | Some(FolderTrust::Decided) => Verdict::Applies,
-        Some(FolderTrust::Undecided(gap))
+    match probe_at(root, kind, login_env) {
+        None | Some((FolderTrust::Decided, _)) => Verdict::Applies,
+        Some((FolderTrust::Undecided(gap), true)) => Verdict::ExactKey(gap),
+        Some((FolderTrust::Undecided(gap), false))
             if gap.grant.is_ok() && gap.key == resolved_root(root) =>
         {
             Verdict::Grant(gap)
         }
-        Some(trust) => Verdict::Fallback(trust),
+        Some((trust, _)) => Verdict::Fallback(trust),
     }
 }
 
@@ -127,6 +166,9 @@ fn settle_trust(
             Verdict::Applies | Verdict::Fallback(FolderTrust::Decided) => return Ok(None),
             Verdict::Fallback(FolderTrust::Restricted { .. }) => {
                 return Err("saved the empty folder as untrusted (see rimz doctor)".into());
+            }
+            Verdict::ExactKey(_) => {
+                return Err(format!("{EXACT_KEY_REASON} (see rimz doctor)"));
             }
             Verdict::Fallback(FolderTrust::Undecided(gap)) => {
                 let cause = match gap.grant {
@@ -158,7 +200,7 @@ fn settle_trust(
 }
 
 /// Machine-wide folder-trust rows for detected providers and every declared login.
-pub fn rows(logins: &RoomLoginSet) -> Vec<FolderTrustRow> {
+pub fn rows(logins: &RoomLoginSet) -> Vec<AccountRow> {
     let root = crate::disk::paths::empty_dir_root();
     super::all_definitions()
         .filter(|adapter| super::locate_binary(adapter.spec()).is_some())
@@ -166,22 +208,25 @@ pub fn rows(logins: &RoomLoginSet) -> Vec<FolderTrustRow> {
             let kind = adapter.spec().kind;
             let root = &root;
             logins.declared(kind).into_iter().filter_map(move |login| {
-                let trust = trust_at(root, login.kind(), &logins.env(&login))?;
-                Some(FolderTrustRow {
-                    kind,
-                    login: login.name().clone(),
-                    trust,
+                let (trust, exact_key) = probe_at(root, login.kind(), &logins.env(&login))?;
+                Some(AccountRow {
+                    row: FolderTrustRow {
+                        kind,
+                        login: login.name().clone(),
+                        trust,
+                    },
+                    exact_key,
                 })
             })
         })
         .collect()
 }
 
-fn trust_at(
+fn probe_at(
     root: &Path,
     kind: &AgentKind,
     login_env: &BTreeMap<String, String>,
-) -> Option<FolderTrust> {
+) -> Option<(FolderTrust, bool)> {
     let adapter = super::find_definition(kind.as_str())?;
     let root = resolved_root(root);
     // A grant can precede directory creation. Probe Git at the nearest existing ancestor.
@@ -198,7 +243,33 @@ fn trust_at(
                 .success()
                 .then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
         });
-    adapter.folder_trust(&root, repo_root.as_deref(), login_env)
+    if adapter.folder_trust_covers_children() {
+        return adapter
+            .folder_trust(&root, repo_root.as_deref(), login_env)
+            .map(|trust| (trust, false));
+    }
+    // For providers whose non-Git grants do not cover subdirectories, probe a
+    // synthetic child: a Decided child means trust is off (or an enclosing Git
+    // root is trusted), a wider key means an enclosing untrusted Git root, and
+    // a key equal to the child itself means granting the empty root cannot help.
+    let child = root.join(CHILD_PROBE);
+    match adapter.folder_trust(&child, repo_root.as_deref(), login_env)? {
+        FolderTrust::Undecided(mut gap) if gap.key == child => {
+            gap.key = root;
+            gap.grant = Err(format!("{} {EXACT_KEY_REASON}", adapter.spec().kind));
+            Some((FolderTrust::Undecided(gap), true))
+        }
+        trust => Some((trust, false)),
+    }
+}
+
+#[cfg(test)]
+fn trust_at(
+    root: &Path,
+    kind: &AgentKind,
+    login_env: &BTreeMap<String, String>,
+) -> Option<FolderTrust> {
+    probe_at(root, kind, login_env).map(|(trust, _)| trust)
 }
 
 fn resolved_root(root: &Path) -> PathBuf {

@@ -264,28 +264,35 @@ pub(super) fn collect_empty_dir(ws: Option<&rimz::ResolvedWorkspace>) -> super::
         profiles.sort();
         profiles.dedup();
         for login in logins.declared(kind.as_str()) {
-            let empty_dir::Verdict::Fallback(trust) =
-                empty_dir::verdict(&kind, &logins.env(&login))
-            else {
-                continue;
-            };
-            let cause = match &trust {
-                FolderTrust::Restricted { .. } => EmptyDirCause::Restricted,
-                FolderTrust::Undecided(gap) if gap.grant.is_ok() => EmptyDirCause::WiderKey,
-                FolderTrust::Undecided(_) => EmptyDirCause::NotGrantable,
-                FolderTrust::Decided => continue,
+            let (trust, cause, exact_key) = match empty_dir::verdict(&kind, &logins.env(&login)) {
+                empty_dir::Verdict::Applies | empty_dir::Verdict::Grant(_) => continue,
+                empty_dir::Verdict::ExactKey(gap) => {
+                    (FolderTrust::Undecided(gap), EmptyDirCause::ExactKey, true)
+                }
+                empty_dir::Verdict::Fallback(trust) => {
+                    let cause = match &trust {
+                        FolderTrust::Restricted { .. } => EmptyDirCause::Restricted,
+                        FolderTrust::Undecided(gap) if gap.grant.is_ok() => EmptyDirCause::WiderKey,
+                        FolderTrust::Undecided(_) => EmptyDirCause::NotGrantable,
+                        FolderTrust::Decided => continue,
+                    };
+                    (trust, cause, false)
+                }
             };
             // resolve_profile rejects unknown terminal providers before grouping by kind.
-            let row = rimz::agents::FolderTrustRow {
-                kind: rimz::agents::find_definition(kind.as_str())
-                    .expect("resolved profile has a known provider")
-                    .spec()
-                    .kind,
-                login: login.name().clone(),
-                trust,
+            let entry = empty_dir::AccountRow {
+                row: rimz::agents::FolderTrustRow {
+                    kind: rimz::agents::find_definition(kind.as_str())
+                        .expect("resolved profile has a known provider")
+                        .spec()
+                        .kind,
+                    login: login.name().clone(),
+                    trust,
+                },
+                exact_key,
             };
             rows.push(EmptyDirRow {
-                trust: crate::cli::folder_trust::Row::for_empty_dir(&row),
+                trust: crate::cli::folder_trust::Row::for_empty_dir(&entry),
                 profiles: profiles.clone(),
                 cause,
             });

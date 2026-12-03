@@ -32,7 +32,7 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
     ));
     assert!(matches!(
         verdict_at(&root, &grok, &env),
-        Verdict::Grant(gap) if gap.grant.is_ok() && gap.key == root
+        Verdict::ExactKey(gap) if gap.grant.is_err() && gap.key == root
     ));
     fs::write(&config, serde_json::to_vec(&serde_json::json!({"projects": {root.display().to_string(): {"hasTrustDialogAccepted": true}}})).unwrap()).unwrap();
     assert_eq!(verdict_at(&root, &claude, &env), Verdict::Applies);
@@ -51,7 +51,10 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
         ),
     )
     .unwrap();
-    assert_eq!(verdict_at(&root, &grok, &env), Verdict::Applies);
+    assert!(matches!(
+        verdict_at(&root, &grok, &env),
+        Verdict::ExactKey(gap) if gap.grant.is_err() && gap.key == root
+    ));
     fs::write(
         &grok_trust,
         format!(
@@ -62,7 +65,7 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
     .unwrap();
     assert!(matches!(
         verdict_at(&root, &grok, &env),
-        Verdict::Grant(gap) if gap.grant.is_ok() && gap.key == root
+        Verdict::ExactKey(gap) if gap.grant.is_err() && gap.key == root
     ));
     fs::write(
         temp.path().join("codex.toml"),
@@ -138,6 +141,126 @@ fn grok_empty_dir_inside_linked_worktree_falls_back_to_main_checkout_key() {
         Verdict::Fallback(FolderTrust::Undecided(gap))
             if gap.grant.is_ok() && gap.key == main_canon
     ));
+}
+
+#[test]
+fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(temp.path());
+    let root = paths.empty_dir_root();
+    let grok_home = temp.path().join("grok");
+    let grok_trust = grok_home.join("trusted_folders.toml");
+    fs::create_dir_all(&grok_home).unwrap();
+    let grok = AgentKind::new_unchecked("grok");
+    let adapter = super::super::find_definition("grok").unwrap();
+
+    let env = BTreeMap::from([
+        ("HOME".into(), temp.path().display().to_string()),
+        ("GROK_HOME".into(), grok_home.display().to_string()),
+    ]);
+
+    // Trust on and undecided: falls back naming per-folder trust (not wider-key), writes nothing.
+    let result = settle_trust(&root, &grok, &env, |_| {
+        panic!("exact-key provider must never grant the empty root")
+    });
+    let err = result.unwrap_err();
+    assert!(
+        err.contains("trusts each folder separately") && !err.contains("would also trust"),
+        "expected exact-key fallback cause, got: {err}"
+    );
+    assert!(!grok_trust.exists());
+
+    // Hand-trusting the empty root still leaves a per-agent child undecided, so empty-dir
+    // must still fall back rather than apply.
+    fs::write(
+        &grok_trust,
+        format!(
+            "[folders.{}]\ntrusted = true\ndecided_at = 1700000000\n",
+            toml::Value::String(resolved_root(&root).display().to_string())
+        ),
+    )
+    .unwrap();
+    let child_probe = paths.empty_agent_dir("calm-fox");
+    assert!(
+        matches!(
+            adapter.folder_trust(&child_probe, None, &env),
+            Some(FolderTrust::Undecided(_))
+        ),
+        "hand-trusting the empty root must leave Grok's per-agent child undecided"
+    );
+    let result = settle_trust(&root, &grok, &env, |_| {
+        panic!("hand-trusted empty root must not trigger a write")
+    });
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|err| err.contains("trusts each folder separately")),
+        "hand-trusted empty root must still fall back for exact-key provider: {result:?}"
+    );
+
+    // Trust off via env or config: applies, and the prepared per-agent child reads Decided.
+    let mut env_off = env.clone();
+    env_off.insert("GROK_FOLDER_TRUST".into(), "0".into());
+    assert_eq!(verdict_at(&root, &grok, &env_off), Verdict::Applies);
+    assert_eq!(
+        settle_trust(&root, &grok, &env_off, |_| {
+            panic!("trust-off account needs no grant")
+        }),
+        Ok(None)
+    );
+    let prepared = prepare(&paths, &[], Some("calm-fox")).unwrap();
+    assert_eq!(
+        adapter.folder_trust(&prepared.cwd, None, &env_off),
+        Some(FolderTrust::Decided),
+        "prepared child directory must pass Grok folder trust when trust is off"
+    );
+
+    fs::write(
+        grok_home.join("config.toml"),
+        "[folder_trust]\nenabled = false\n",
+    )
+    .unwrap();
+    assert_eq!(verdict_at(&root, &grok, &env), Verdict::Applies);
+    assert_eq!(
+        adapter.folder_trust(&prepared.cwd, None, &env),
+        Some(FolderTrust::Decided),
+        "prepared child directory must pass Grok folder trust when config disables trust"
+    );
+
+    // Re-enabling trust on a previously prepared empty-dir child produces fixes targeting
+    // that child directory directly, never `rimz trust grant --empty-dir`.
+    fs::remove_file(grok_home.join("config.toml")).unwrap();
+    let real_empty_child = crate::disk::paths::empty_dir_root()
+        .join("ws-exact-key-check")
+        .join("calm-fox");
+    let refusal = super::super::preflight_launch_dir(
+        adapter,
+        &real_empty_child,
+        None,
+        &env,
+        super::super::LaunchDirMode::Supervised,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        !refusal.contains("rimz trust grant --empty-dir")
+            && refusal.contains("rimz trust grant --agents grok"),
+        "preflight_launch_dir must not offer --empty-dir for an exact-key provider: {refusal}"
+    );
+    let notice = crate::launcher::trust::preflight(
+        "grok",
+        &real_empty_child,
+        adapter.folder_trust(&real_empty_child, None, &env),
+        None,
+    )
+    .unwrap()
+    .unwrap()
+    .to_string();
+    assert!(
+        !notice.contains("rimz trust grant --empty-dir")
+            && notice.contains("rimz trust grant --agents grok"),
+        "launcher::trust::preflight must not offer --empty-dir for an exact-key provider: {notice}"
+    );
 }
 
 #[test]

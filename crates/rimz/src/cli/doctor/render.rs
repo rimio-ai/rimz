@@ -2141,6 +2141,7 @@ fn render_empty_dir(
             EmptyDirCause::Restricted => "saved the empty folder as untrusted".to_owned(),
             EmptyDirCause::NotGrantable => "cannot write its folder trust".to_owned(),
             EmptyDirCause::WiderKey => format!("needs a grant that would also trust {key}"),
+            EmptyDirCause::ExactKey => "trusts each folder separately".to_owned(),
         };
         table.row([
             counted(

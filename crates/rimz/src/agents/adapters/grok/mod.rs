@@ -849,6 +849,10 @@ impl crate::agents::capabilities::InstallationCapability for GrokAdapter {
         Some(folder_trust::folder_trust(cwd, repo_root, login_env))
     }
 
+    fn folder_trust_covers_children(&self) -> bool {
+        false
+    }
+
     fn managed_integration(&self) -> Option<&'static dyn super::ManagedIntegration> {
         Some(&install::GrokManagedIntegration)
     }
