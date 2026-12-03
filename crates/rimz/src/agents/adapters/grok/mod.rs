@@ -173,7 +173,22 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             ])),
             ..super::PresetMatchers::EMPTY
         },
-        message_keys: crate::agents::MessageKeys::NOT_YET_IMPLEMENTED,
+        message_keys: crate::agents::MessageKeys {
+            send_now: &[
+                crate::pane::keys::KeyStep::now(crate::pane::keys::NamedKey::Enter),
+                crate::pane::keys::KeyStep::after_ms(1000, crate::pane::keys::NamedKey::Enter),
+            ],
+            queue: &[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )],
+            interrupt: &[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::CtrlC,
+            )],
+            command: &[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )],
+            implemented: true,
+        },
         ..super::LaunchSpec::EMPTY
     },
 };

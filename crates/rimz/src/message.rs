@@ -332,7 +332,8 @@ fn provider_start_pending(
 }
 
 /// `send_now` without its leading `queue`, when a chord follows it: the keys of a forced steer
-/// onto an open prompt, which could take the `queue` key as its answer.
+/// onto an open prompt, which could take the `queue` key as its answer. Grok's remaining chord
+/// is itself a delayed Enter, which an open card takes as its answer under `--force`.
 fn prompt_chord(keys: crate::agents::MessageKeys) -> Option<&'static [crate::pane::keys::KeyStep]> {
     keys.send_now
         .strip_prefix(keys.queue)

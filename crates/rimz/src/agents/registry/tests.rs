@@ -143,7 +143,7 @@ fn auto_compact_enforcer_pins_every_builtin() {
             let kind = adapter.spec().kind;
             let enforcer = match kind {
                 "claude" | "codex" => Some(AutoCompactEnforcer::Native),
-                "antigravity" | "pi" => Some(AutoCompactEnforcer::Rimz),
+                "antigravity" | "grok" | "pi" => Some(AutoCompactEnforcer::Rimz),
                 _ => None,
             };
             (kind, enforcer)

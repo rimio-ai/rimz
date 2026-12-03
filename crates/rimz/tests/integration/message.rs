@@ -553,11 +553,20 @@ fn is_escape_key(line: &str) -> bool {
     line.ends_with(&format!("\taction\twrite\t--pane-id\t{TRACE_PANE}\t27"))
 }
 
+fn is_interrupt_key(kind: &str, line: &str) -> bool {
+    let key = match kind {
+        "grok" => "3",
+        _ => "27",
+    };
+    line.ends_with(&format!("\taction\twrite\t--pane-id\t{TRACE_PANE}\t{key}"))
+}
+
 /// The trace bytes of each key `kind`'s send-now sequence presses, in order.
 fn send_now_keys(kind: &str) -> &'static [&'static str] {
     match kind {
         "claude" => &["13", "24", "19"],
         "antigravity" => &["13", "27\t109"],
+        "grok" => &["13", "13"],
         _ => &["13"],
     }
 }
@@ -589,8 +598,8 @@ fn interrupt_order_case(kind: &str, queued_agent_id: Option<&str>, force: bool) 
     );
 }
 
-/// An interrupt to `kind`'s running receiver presses Escape, types nothing until `stop` is
-/// appended, then types the text and presses send-now, and reads the stop as confirmed.
+/// An interrupt to `kind`'s running receiver presses its interrupt key, types nothing until `stop`
+/// is appended, then types the text and presses send-now, and reads the stop as confirmed.
 fn interrupt_stop_case(
     kind: &str,
     queued_agent_id: Option<&str>,
@@ -667,7 +676,10 @@ fn interrupt_stop_case(
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    while !trace_lines(&trace).iter().any(|line| is_escape_key(line)) {
+    while !trace_lines(&trace)
+        .iter()
+        .any(|line| is_interrupt_key(kind, line))
+    {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -690,13 +702,19 @@ fn interrupt_stop_case(
     );
     let lines = trace_lines(&trace);
     assert_eq!(
-        lines.iter().filter(|line| is_escape_key(line)).count(),
+        lines
+            .iter()
+            .filter(|line| is_interrupt_key(kind, line))
+            .count(),
         1,
         "{lines:?}"
     );
-    let escape = lines.iter().position(|line| is_escape_key(line)).unwrap();
+    let interrupt = lines
+        .iter()
+        .position(|line| is_interrupt_key(kind, line))
+        .unwrap();
     assert_eq!(
-        keys_after_text(&lines[escape..], "new direction"),
+        keys_after_text(&lines[interrupt..], "new direction"),
         send_now_keys(kind),
         "{lines:?}"
     );
@@ -784,21 +802,27 @@ fn is_paste_start(line: &str) -> bool {
     ))
 }
 
-/// A deadline stop interrupts every kind with its declared keys: Escape, the stop wait, then
-/// the text and send-now; a child waiting on input gets no key.
+/// A deadline stop interrupts every kind with its declared keys: interrupt key, the stop wait,
+/// then the text and send-now; a child waiting on input gets no key.
 #[test]
 fn deadline_stop_interrupts_every_kind_and_spares_a_waiting_child() {
-    for kind in ["claude", "antigravity", "kimi"] {
+    for kind in ["claude", "antigravity", "grok", "kimi"] {
         let (_env, lines) = deadline_stop_trace(kind, false);
         assert_eq!(
-            lines.iter().filter(|line| is_escape_key(line)).count(),
+            lines
+                .iter()
+                .filter(|line| is_interrupt_key(kind, line))
+                .count(),
             1,
             "{kind}: {lines:?}"
         );
-        let escape = lines.iter().position(|line| is_escape_key(line)).unwrap();
+        let interrupt = lines
+            .iter()
+            .position(|line| is_interrupt_key(kind, line))
+            .unwrap();
         let paste = lines.iter().position(|line| is_paste_start(line));
         assert!(
-            paste.is_some_and(|paste| escape < paste),
+            paste.is_some_and(|paste| interrupt < paste),
             "{kind}: {lines:?}"
         );
         assert_eq!(
@@ -1155,6 +1179,11 @@ fn interrupt_pi_presses_escape_then_types() {
     interrupt_order_case("pi", None, false);
 }
 
+#[test]
+fn interrupt_grok_presses_ctrl_c_then_types() {
+    interrupt_order_case("grok", None, false);
+}
+
 /// Another turn starting reads as the stop even while a turn stays open.
 #[test]
 fn interrupt_confirms_on_a_new_turn() {
@@ -1204,6 +1233,7 @@ fn steer_presses_send_now_and_a_boundary_send_presses_queue() {
         ("codex", "9"),
         ("pi", "27\t91\t49\t51\t59\t51\t117"),
         ("antigravity", "13"),
+        ("grok", "13"),
     ] {
         for resting in [false, true] {
             let lines = steer_key_case(kind, resting, &["--steer"], "new direction");
@@ -1240,12 +1270,14 @@ fn open_permission_prompt(env: &Env, kind: &str) {
 }
 
 /// A forced steer onto an open prompt presses send-now without its leading Enter, which the
-/// prompt could take as its answer; keys that are Enter alone stay.
+/// prompt could take as its answer; keys that are Enter alone stay. Grok's chord is itself a
+/// delayed Enter, which an open card takes as its answer under `--force`.
 #[test]
 fn forced_steer_onto_an_open_prompt_presses_only_the_chord() {
     for (kind, keys) in [
         ("claude", &["24", "19"][..]),
         ("antigravity", &["27\t109"]),
+        ("grok", &["13"]),
         ("codex", &["13"]),
         ("pi", &["13"]),
         ("opencode", &["13"]),
@@ -1281,6 +1313,7 @@ fn a_forced_steer_retry_waits_for_the_open_prompt() {
         ("claude", "queued", None),
         ("claude", "queued failed", None),
         ("antigravity", "unconfirmed", None),
+        ("grok", "unconfirmed", None),
         ("codex", "unconfirmed", Some("9")),
         ("pi", "unconfirmed", Some("27\t91\t49\t51\t59\t51\t117")),
         ("opencode", "unconfirmed", Some("13")),
@@ -1446,7 +1479,7 @@ fn auto_review_permission_refuses_steer_and_interrupt_with_review_wording() {
 
 #[test]
 fn interrupt_idle_skips_escape() {
-    for kind in ["claude", "antigravity"] {
+    for kind in ["claude", "antigravity", "grok"] {
         let (env, panes) = interrupt_fixture(kind);
         append_lifecycle(
             &env,
@@ -1470,7 +1503,10 @@ fn interrupt_idle_skips_escape() {
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("sent to"));
         let lines = trace_lines(&trace);
-        assert!(!lines.iter().any(|line| is_escape_key(line)), "{kind}");
+        assert!(
+            !lines.iter().any(|line| is_interrupt_key(kind, line)),
+            "{kind}"
+        );
         assert_eq!(
             keys_after_text(&lines, "new direction"),
             send_now_keys(kind),
@@ -20311,7 +20347,7 @@ fn slash_led_paste_presses_command_keys_only_at_a_boundary_unless_a_header_leads
         "Type: AGENT_MESSAGE\nFrom: @brisk-heron (claude)\nContent:\n/status",
         &["9"],
     );
-    for kind in ["claude", "antigravity"] {
+    for kind in ["claude", "antigravity", "grok"] {
         let lines = steer_key_case(kind, false, &["--steer"], "/tmp/build.log is ready");
         assert_eq!(
             keys_after_text(&lines, "/tmp/build.log is ready"),
