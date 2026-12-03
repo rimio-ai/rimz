@@ -2830,7 +2830,7 @@ path = "crates/rimz/src/harness"
 # prompt of a launch with no channel for it (+1).
 # `block::summary`, the one summary of a call that `rimz workflow try` prints and a run's answer
 # log keeps (+1).
-# `workflow_script::{Calling, Called, Reader}` and `block::WorkflowSource`: the reader of a called
+# `workflow_script::{Calling, Called, Reader}` and `block::WorkflowTarget`: the reader of a called
 # workflow's script a run hands its script engine (+4).
 # `Stay` and `Stay::rest`, the `stay` value the block, the call spec, and `rimz agents --stay`
 # share, and `call::book_rest` with its error, which the lifecycle hook calls at a rest stay's
@@ -6685,7 +6685,8 @@ allowed-dependencies = [
 # parses with (+1).
 # `Cause::catchable`, the one list of catchable causes that `answers` and the script prelude read
 # (+1).
-surface-budget = 47
+# `Workflow::target` and `WorkflowTarget::text` derive and read the workflow target carrier (+2).
+surface-budget = 49
 
 [[module]]
 path = "crates/rimz/src/mcp"

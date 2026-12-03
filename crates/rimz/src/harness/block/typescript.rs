@@ -268,6 +268,19 @@ fn declare_block<B: Block>(out: &mut String) {
         ));
         return;
     }
+    if B::NAME == BlockName::Workflow {
+        out.push_str(&format!(
+            "declare function {name}(block: {object}): Promise<{result}>;\n"
+        ));
+        out.push('\n');
+        one_of_object(
+            out,
+            &object,
+            &mut object_schema,
+            &["name", "path", "script"],
+        );
+        return;
+    }
     if B::NAME == BlockName::Agent {
         out.push_str(&format!(
             "declare function {name}(block: {object} & {{ schema: object }}): Promise<any>;\n"
@@ -288,6 +301,37 @@ fn interface(out: &mut String, name: &str, schema: &Value, extends: &str) {
     out.push_str(&format!("interface {name}{extends} "));
     out.push_str(&object_type(schema, ""));
     out.push('\n');
+}
+
+/// A type alias whose object requires exactly one of `exclusive` (forbidding the others with
+/// `never`) and intersects it with the remaining properties of `schema`.
+fn one_of_object(out: &mut String, name: &str, schema: &mut Value, exclusive: &[&str]) {
+    let mut arms = Vec::with_capacity(exclusive.len());
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        for &field in exclusive {
+            if let Some(property) = properties.remove(field) {
+                arms.push((field, property));
+            }
+        }
+    }
+    out.push_str(&format!("type {name} = (\n"));
+    for (field, property) in &arms {
+        out.push_str("  | {\n");
+        doc(out, property, "      ");
+        out.push_str(&format!(
+            "      {field}: {};\n",
+            type_of(property, "      ")
+        ));
+        for (other, _) in &arms {
+            if other != field {
+                out.push_str(&format!("      {other}?: never;\n"));
+            }
+        }
+        out.push_str("    }\n");
+    }
+    out.push_str(") & ");
+    out.push_str(&object_type(schema, ""));
+    out.push_str(";\n");
 }
 
 /// A schema's `description` as a doc comment at `indent`.

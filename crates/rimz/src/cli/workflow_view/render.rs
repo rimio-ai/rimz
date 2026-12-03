@@ -689,15 +689,18 @@ fn format_what_ran(step: &StepItem, show_provider: bool, budget: Option<usize>) 
                 .input
                 .as_ref()
                 .and_then(|input| {
-                    let source = input.get("source").and_then(Value::as_str)?;
-                    match source {
-                        "name" | "path" => input
-                            .get("value")
-                            .and_then(Value::as_str)
-                            .map(one_line)
-                            .filter(|s| !s.is_empty()),
-                        "script" => Some("(script)".to_owned()),
-                        _ => None,
+                    if let Some(target) = input
+                        .get("name")
+                        .or_else(|| input.get("path"))
+                        .and_then(Value::as_str)
+                        .map(one_line)
+                        .filter(|s| !s.is_empty())
+                    {
+                        Some(target)
+                    } else if input.get("script").and_then(Value::as_str).is_some() {
+                        Some("(script)".to_owned())
+                    } else {
+                        None
                     }
                 })
                 .unwrap_or_else(|| {

@@ -409,7 +409,7 @@ fn a_room_hold_waits_and_fails_capacity_at_give_up_and_skip_capacity_passes_it()
     h.fake
         .set_admit(Admit::Hold("5h headroom is 3%".to_owned(), None));
     h.start(script(
-        "return await workflow({ source: 'script', value: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
+        "return await workflow({ script: \"export default async function () { return (await agent({ profile: 'opus', prompt: 'p' })).report }\", skip_capacity: true })",
     ));
     assert_eq!(
         (h.fake.live().len(), h.fake.calls("admit")),
@@ -436,7 +436,7 @@ fn a_called_workflow_runs_in_the_run_with_no_line_of_its_own() {
     let child = h.workflow("child", "const at = await now()\nreturn { at, n: args.n }");
     h.fake.install("child", &child);
     h.start(script(
-        "return await workflow({ source: 'name', value: 'child', args: { n: 2 } })",
+        "return await workflow({ name: 'child', args: { n: 2 } })",
     ));
     assert_eq!(
         h.done(),
@@ -454,7 +454,7 @@ fn a_called_workflow_runs_in_the_run_with_no_line_of_its_own() {
 fn a_workflow_calls_timeout_drops_the_steps_under_it_and_stops_their_work() {
     let h = Harness::new();
     h.start(script(
-        "try { await workflow({ source: 'script', value: \"export default async function () { await agent({ profile: 'opus', prompt: 'p' }) }\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
+        "try { await workflow({ script: \"export default async function () { await agent({ profile: 'opus', prompt: 'p' }) }\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
     ));
     assert_eq!(h.fake.live().len(), 1);
     h.fake.later(jiff::SignedDuration::from_mins(2));
@@ -468,7 +468,7 @@ fn a_workflow_calls_timeout_drops_the_steps_under_it_and_stops_their_work() {
 fn a_step_still_open_when_its_workflow_call_returns_is_stopped() {
     let h = Harness::new();
     h.start(script(
-        "return await workflow({ source: 'script', value: \"export default async function () { agent({ profile: 'opus', prompt: 'p' }); await now(); return 'early' }\" })",
+        "return await workflow({ script: \"export default async function () { agent({ profile: 'opus', prompt: 'p' }); await now(); return 'early' }\" })",
     ));
     assert_eq!(h.done(), json!("early"));
     assert_eq!(h.fake.stopped(), ["L1"]);
@@ -478,7 +478,7 @@ fn a_step_still_open_when_its_workflow_call_returns_is_stopped() {
 fn a_workflow_call_whose_read_is_refused_fails_invalid_at_its_number_and_the_refusal_is_kept() {
     let h = Harness::new();
     h.start(script(
-        "try { await workflow({ source: 'name', value: 'missing' }) } catch (e) { return [e.cause, e.reason, e.step] }",
+        "try { await workflow({ name: 'missing' }) } catch (e) { return [e.cause, e.reason, e.step] }",
     ));
     assert_eq!(
         h.done(),
@@ -496,10 +496,7 @@ fn a_workflow_call_whose_read_is_refused_fails_invalid_at_its_number_and_the_ref
 #[test]
 fn a_called_workflow_reads_its_own_files_and_a_relative_path_against_its_callers_directory() {
     let h = Harness::new();
-    let root = h.workflow(
-        "flow",
-        "return await workflow({ source: 'path', value: 'inner' })",
-    );
+    let root = h.workflow("flow", "return await workflow({ path: 'inner' })");
     std::fs::create_dir_all(root.join("inner")).unwrap();
     std::fs::write(
         root.join("inner/workflow.js"),
@@ -517,8 +514,8 @@ fn a_called_directory_with_no_script_fails_its_call_invalid() {
     let dir = h.workflow(
         "flow",
         "const out = []
-         for (const value of ['checks', 'old']) {
-           try { await workflow({ source: 'path', value }) } catch (e) { out.push([e.cause, e.step, e.reason]) }
+         for (const path of ['checks', 'old']) {
+           try { await workflow({ path }) } catch (e) { out.push([e.cause, e.step, e.reason]) }
          }
          return out",
     );
@@ -592,7 +589,7 @@ fn the_room_admits_each_launch_by_its_call() {
 fn a_workflow_call_and_its_child_expiring_together_owe_the_childs_stop_once() {
     let h = Harness::new();
     h.start(script(
-        "try { await workflow({ source: 'script', value: \"export default async function () { return (await agent({ profile: 'c', prompt: 'c', timeout: '1m' })).report }\", timeout: '1m' }) } catch (e) { return e.cause }",
+        "try { await workflow({ script: \"export default async function () { return (await agent({ profile: 'c', prompt: 'c', timeout: '1m' })).report }\", timeout: '1m' }) } catch (e) { return e.cause }",
     ));
     h.fake.later(jiff::SignedDuration::from_mins(2));
     h.advance();
@@ -648,7 +645,7 @@ fn a_called_script_the_run_cannot_read_fails_its_call_invalid() {
     let flow = h.workflow(
         "flow",
         &format!(
-            "try {{ await workflow({{ source: 'path', value: '{}' }}); return null }} \
+            "try {{ await workflow({{ path: '{}' }}); return null }} \
              catch (e) {{ return [e.cause, e.reason] }}",
             linked.display()
         ),
@@ -708,8 +705,8 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         &format!(
             "await agent({{ profile: 'root-agent', prompt: 'p' }})\n\
              await schedule({{ name: 'root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'root-agent', prompt: 'p' }} }})\n\
-             await workflow({{ source: 'script', value: {} }})\n\
-             return await workflow({{ source: 'name', value: 'child' }})",
+             await workflow({{ script: {} }})\n\
+             return await workflow({{ name: 'child' }})",
             serde_json::to_string(&inline_under_root).unwrap()
         ),
     );
@@ -718,9 +715,9 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         &format!(
             "await agent({{ profile: 'child-agent', prompt: 'p' }})\n\
              await schedule({{ name: 'child-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'child-agent', prompt: 'p' }} }})\n\
-             await workflow({{ source: 'script', value: {} }})\n\
-             await workflow({{ source: 'name', value: 'grandchild' }})\n\
-             return await workflow({{ source: 'path', value: 'rel.js' }})",
+             await workflow({{ script: {} }})\n\
+             await workflow({{ name: 'grandchild' }})\n\
+             return await workflow({{ path: 'rel.js' }})",
             serde_json::to_string(&inline_under_child).unwrap()
         ),
     );
@@ -735,7 +732,7 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         module(&format!(
             "await agent({{ profile: 'path-agent', prompt: 'p' }})\n\
              await schedule({{ name: 'path-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'path-agent', prompt: 'p' }} }})\n\
-             await workflow({{ source: 'script', value: {} }})\n\
+             await workflow({{ script: {} }})\n\
              return 'ok'",
             serde_json::to_string(&inline_under_path).unwrap()
         )),
@@ -777,7 +774,7 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
         "by-path",
         "await agent({ profile: 'path-root-agent', prompt: 'p' })\n\
          await schedule({ name: 'path-root-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'path-root-agent', prompt: 'p' } })\n\
-         return await workflow({ source: 'name', value: 'callee' })",
+         return await workflow({ name: 'callee' })",
     );
     let callee = h2.workflow(
         "callee",
@@ -816,6 +813,100 @@ fn step_owner_reaches_admit_launch_and_book_across_nested_calls() {
 }
 
 #[test]
+fn step_under_old_shape_open_workflow_call_fails_invalid_without_launching_or_booking() {
+    // Held agent step under an open `workflow` call rewritten to the old `{ source, value }` shape
+    // fails `invalid` without calling `admit` or `launch` unowned.
+    let h = Harness::new();
+    let child = h.workflow(
+        "child",
+        "await agent({ profile: 'child-agent', prompt: 'p' })\nreturn 'done'",
+    );
+    h.fake.install("child", &child);
+    h.fake.set_admit(Admit::Hold("busy".to_owned(), None));
+    h.start(script("return await workflow({ name: 'child' })"));
+    let admits_before = h.fake.admit_owners().len();
+    assert!(admits_before >= 1);
+    assert!(h.fake.launch_owners().is_empty());
+
+    h.edit_record(|record| {
+        record.open.get_mut(&1).unwrap().object = json!({ "source": "name", "value": "child" });
+    });
+    h.fake.set_admit(Admit::Go);
+    h.advance();
+
+    assert_eq!(
+        h.fake.admit_owners().len(),
+        admits_before,
+        "admit must not run for a step under an old-shape workflow call"
+    );
+    assert!(
+        h.fake.launch_owners().is_empty(),
+        "step under an old-shape workflow call must never launch unowned"
+    );
+    let (reason, step, failure) = h.failed();
+    assert_eq!(step, Some(2));
+    assert_eq!(
+        failure.as_ref().and_then(|f| f["cause"].as_str()),
+        Some("invalid"),
+        "{failure:?}"
+    );
+    assert!(
+        reason.contains("old call shape")
+            && reason.contains("`name`")
+            && reason.contains("`path`")
+            && reason.contains("`script`")
+            && reason.contains("update the script"),
+        "unexpected old-shape agent refusal: {reason}"
+    );
+
+    // Due schedule step nested through an inner `script` call under an old-shape outer `workflow`
+    // call fails `invalid` without calling `book` unowned.
+    let h2 = Harness::new();
+    let sched_child = h2.workflow(
+        "sched-child",
+        "return await workflow({ script: \"export default async function () { \
+           return await schedule({ name: 'later', trigger: 'at', value: '5m', tool: 'agent', \
+             arguments: { profile: 'p', prompt: 'p' } }) }\" })",
+    );
+    h2.fake.install("sched-child", &sched_child);
+    h2.fake.crash_at("book", 1, false);
+    assert!(
+        h2.start(script("return await workflow({ name: 'sched-child' })"))
+            .is_none()
+    );
+    assert!(h2.fake.booking_owners().is_empty());
+    assert_eq!(h2.fake.calls("book"), 1);
+
+    h2.edit_record(|record| {
+        record.open.get_mut(&1).unwrap().object =
+            json!({ "source": "name", "value": "sched-child" });
+    });
+    h2.advance();
+
+    assert_eq!(
+        h2.fake.calls("book"),
+        1,
+        "book must not run for a step under an old-shape workflow call"
+    );
+    assert!(h2.fake.booking_owners().is_empty());
+    let (reason, step, failure) = h2.failed();
+    assert_eq!(step, Some(3));
+    assert_eq!(
+        failure.as_ref().and_then(|f| f["cause"].as_str()),
+        Some("invalid"),
+        "{failure:?}"
+    );
+    assert!(
+        reason.contains("old call shape")
+            && reason.contains("`name`")
+            && reason.contains("`path`")
+            && reason.contains("`script`")
+            && reason.contains("update the script"),
+        "unexpected old-shape schedule refusal: {reason}"
+    );
+}
+
+#[test]
 fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
     let h = Harness::new();
     let path_flow = h.workflow("path-flow", "return 'ok'");
@@ -839,11 +930,11 @@ fn seal_allows_name_call_with_embedded_trees_and_refuses_path_or_unsafe_name() {
 
     let root = h.workflow(
         "land",
-        "const installed = await workflow({ source: 'name', value: 'child-installed' })\n\
+        "const installed = await workflow({ name: 'child-installed' })\n\
          const refused = []\n\
          for (const call of [\n\
-           { source: 'path', value: 'child-rel' },\n\
-           { source: 'name', value: 'pr.child' },\n\
+           { path: 'child-rel' },\n\
+           { name: 'pr.child' },\n\
          ]) {\n\
            try { await workflow(call) } catch (e) { refused.push([e.cause, e.reason]) }\n\
          }\n\
@@ -1023,7 +1114,7 @@ fn a_sleep_fails_invalid_on_a_bad_duration_and_drops_under_a_workflow_timeout_an
     // A workflow call's timeout drops a sleep under it.
     let timed = Harness::new();
     timed.start(script(
-        "try { await workflow({ source: 'script', value: \"export default async function () { await sleep('15m') }\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
+        "try { await workflow({ script: \"export default async function () { await sleep('15m') }\", timeout: '1m' }) } catch (e) { return [e.cause, e.step] }",
     ));
     assert!(matches!(timed.work(2), Work::Sleep { .. }));
     timed.fake.later(jiff::SignedDuration::from_mins(2));
@@ -1103,11 +1194,11 @@ fn workflow_cwd_sets_the_base_for_admit_launch_watch_and_book_across_nested_call
         "await agent({ profile: 'root-agent', prompt: 'p' })\n\
          await watch({ when: 'ci=passed' })\n\
          await schedule({ name: 'root-sched', trigger: 'at', value: '5m', tool: 'shell', arguments: { command: 'true' } })\n\
-         return await workflow({ source: 'name', value: 'outer', cwd: 'a' })",
+         return await workflow({ name: 'outer', cwd: 'a' })",
     );
     let outer = h.workflow(
         "outer",
-        "return await workflow({ source: 'name', value: 'inner', cwd: 'b' })",
+        "return await workflow({ name: 'inner', cwd: 'b' })",
     );
     let inner = h.workflow(
         "inner",
@@ -1117,13 +1208,13 @@ fn workflow_cwd_sets_the_base_for_admit_launch_watch_and_book_across_nested_call
              await watch({{ when: 'pr=closed', cwd: 'sub' }})\n\
              await schedule({{ name: 'ab-sched', trigger: 'at', value: '5m', tool: 'shell', arguments: {{ command: 'true' }} }})\n\
              await team({{ team: 'ab-team', prompt: 'p', worktree: 'wt' }})\n\
-             return await workflow({{ source: 'name', value: 'abs', cwd: {} }})",
+             return await workflow({{ name: 'abs', cwd: {} }})",
             serde_json::to_string(&outside.path().display().to_string()).unwrap()
         ),
     );
     let abs = h.workflow(
         "abs",
-        "return await workflow({ source: 'name', value: 'leaf', cwd: 'leaf' })",
+        "return await workflow({ name: 'leaf', cwd: 'leaf' })",
     );
     let leaf = h.workflow(
         "leaf",
@@ -1216,7 +1307,7 @@ fn workflow_cwd_missing_or_file_fails_invalid_and_starts_nothing_under_it() {
     );
     let nested_bad = h.workflow(
         "nested-bad",
-        "try { await workflow({ source: 'name', value: 'with-work', cwd: 'missing-inner' }) }\n\
+        "try { await workflow({ name: 'with-work', cwd: 'missing-inner' }) }\n\
          catch (e) { return [e.block, e.cause, e.reason] }",
     );
     h.fake.install("zero", &zero_step);
@@ -1226,12 +1317,12 @@ fn workflow_cwd_missing_or_file_fails_invalid_and_starts_nothing_under_it() {
     h.start(script(
         "const caught = []\n\
          for (const call of [\n\
-           { source: 'name', value: 'zero', cwd: 'no-such-dir' },\n\
-           { source: 'name', value: 'with-work', cwd: 'plain.txt' },\n\
+           { name: 'zero', cwd: 'no-such-dir' },\n\
+           { name: 'with-work', cwd: 'plain.txt' },\n\
          ]) {\n\
            try { await workflow(call) } catch (e) { caught.push([e.block, e.cause, e.reason]) }\n\
          }\n\
-         const nested = await workflow({ source: 'name', value: 'nested-bad', cwd: 'a' })\n\
+         const nested = await workflow({ name: 'nested-bad', cwd: 'a' })\n\
          return { caught, nested }",
     ));
 
@@ -1280,7 +1371,7 @@ fn workflow_cwd_missing_or_file_fails_invalid_and_starts_nothing_under_it() {
     let child = h2.workflow("child", "return 'ok'");
     h2.fake.install("child", &child);
     h2.start(script(
-        "return await workflow({ source: 'name', value: 'child', cwd: 'gone' })",
+        "return await workflow({ name: 'child', cwd: 'gone' })",
     ));
     match h2.ending() {
         Some(Ending::Failed { reason, .. }) => {
@@ -1351,7 +1442,7 @@ fn settled_steps_record_opened_parent_input_and_generation_attempts() {
          await watch({ when: 'pr=merged' })\n\
          await agent({ profile: 'sweeper', prompt: 'p' })\n\
          await team({ team: 'spot', prompt: 't', worktree: 'w' })\n\
-         return await workflow({ source: 'script', value: 'export default async function () { return await now() }' })",
+         return await workflow({ script: 'export default async function () { return await now() }' })",
     ));
     h.run_hosts();
     // Restart agent step 5 once so its generation attempts count is 2.
@@ -1469,11 +1560,11 @@ fn a_called_workflow_is_stored_in_the_display_log_both_at_once_and_after_rounds(
 
     let h = Harness::new();
     h.start(script(
-        "const immediate = await workflow({ source: 'script', value: 'export default () => ({ fast: 1 })' })\n\
-         const delayed = await workflow({ source: 'script', value: 'export default async function () { const t = await now(); return { slow: t } }' })\n\
+        "const immediate = await workflow({ script: 'export default () => ({ fast: 1 })' })\n\
+         const delayed = await workflow({ script: 'export default async function () { const t = await now(); return { slow: t } }' })\n\
          let threw\n\
          try {\n\
-           await workflow({ source: 'script', value: 'export default async function () { agent({ profile: \"opus\", prompt: \"bg\" }); await now(); throw new Error(\"child boom\") }' })\n\
+           await workflow({ script: 'export default async function () { agent({ profile: \"opus\", prompt: \"bg\" }); await now(); throw new Error(\"child boom\") }' })\n\
          } catch (e) { threw = e.message }\n\
          await now()\n\
          return [immediate, delayed, threw]",
@@ -1695,7 +1786,7 @@ fn a_timed_out_watch_keeps_its_open_last_look_when_the_timeout_look_fails() {
 fn parent_mutating_returned_workflow_object_after_later_step_appends_no_replacement_row() {
     let h = Harness::new();
     h.start(script(
-        "const r = await workflow({ source: 'script', value: 'export default () => ({ a: 1 })' })\n\
+        "const r = await workflow({ script: 'export default () => ({ a: 1 })' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          r.extra = 1\n\
          return [r, b.report]",

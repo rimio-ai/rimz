@@ -234,14 +234,14 @@ fn shell_under_workflow_cwd_runs_in_the_base_and_joins_its_own_cwd() {
 
     let outer = h.workflow(
         "outer",
-        "return await workflow({ source: 'name', value: 'inner', cwd: 'b' })",
+        "return await workflow({ name: 'inner', cwd: 'b' })",
     );
     let inner = h.workflow(
         "inner",
         &format!(
             "const base = (await shell({{ command: 'pwd -P' }})).stdout.trim()\n\
              const sub = (await shell({{ command: 'pwd -P', cwd: 'sub' }})).stdout.trim()\n\
-             const abs = await workflow({{ source: 'name', value: 'abs', cwd: {} }})\n\
+             const abs = await workflow({{ name: 'abs', cwd: {} }})\n\
              return {{ base, sub, abs }}",
             serde_json::to_string(&outside.path().display().to_string()).unwrap()
         ),
@@ -258,7 +258,7 @@ fn shell_under_workflow_cwd_runs_in_the_base_and_joins_its_own_cwd() {
 
     h.start(script(
         "const root = (await shell({ command: 'pwd -P' })).stdout.trim()\n\
-         const nested = await workflow({ source: 'name', value: 'outer', cwd: 'a' })\n\
+         const nested = await workflow({ name: 'outer', cwd: 'a' })\n\
          return { root, nested }",
     ));
     for _ in 0..8 {

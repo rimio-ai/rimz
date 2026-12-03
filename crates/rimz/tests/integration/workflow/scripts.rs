@@ -665,8 +665,8 @@ fn try_reads_a_nested_call_against_its_callers_directory() {
         flow.join("workflow.js"),
         format!(
             "{meta}export default async function () {{\n\
-               const old = await workflow({{ source: 'path', value: 'old' }}).catch(e => e.reason)\n\
-               return [await workflow({{ source: 'path', value: 'sub/one.js' }}), old]\n\
+               const old = await workflow({{ path: 'old' }}).catch(e => e.reason)\n\
+               return [await workflow({{ path: 'sub/one.js' }}), old]\n\
              }}\n"
         ),
     )
@@ -674,7 +674,7 @@ fn try_reads_a_nested_call_against_its_callers_directory() {
     fs::write(
         flow.join("sub/one.js"),
         format!(
-            "{meta}export default async function () {{ return await workflow({{ source: 'path', value: 'two.js' }}) }}\n"
+            "{meta}export default async function () {{ return await workflow({{ path: 'two.js' }}) }}\n"
         ),
     )
     .unwrap();
@@ -869,11 +869,11 @@ fn try_refuses_path_workflow_call_with_embedded_trees_and_allows_name_call() {
         caller.join("workflow.js"),
         "export const meta = { name: 'caller', description: 'Calls nested workflows' }\n\
          export default async function () {\n\
-           const named = await workflow({ source: 'name', value: 'child-embedded' })\n\
+           const named = await workflow({ name: 'child-embedded' })\n\
            let path_err = null\n\
-           try { await workflow({ source: 'path', value: 'child-rel' }) } catch (e) { path_err = [e.cause, e.reason] }\n\
+           try { await workflow({ path: 'child-rel' }) } catch (e) { path_err = [e.cause, e.reason] }\n\
            let unsafe_err = null\n\
-           try { await workflow({ source: 'name', value: 'pr.bad' }) } catch (e) { unsafe_err = [e.cause, e.reason] }\n\
+           try { await workflow({ name: 'pr.bad' }) } catch (e) { unsafe_err = [e.cause, e.reason] }\n\
            return { named, path_err, unsafe_err }\n\
          }\n",
     )
@@ -923,8 +923,7 @@ fn try_does_not_check_workflow_call_cwd() {
         "export const meta = { name: 'try-cwd', description: 'Calls workflow with missing cwd' }\n\
          export default async function () {\n\
            return await workflow({\n\
-             source: 'script',\n\
-             value: 'export default () => \"ok\"',\n\
+             script: 'export default () => \"ok\"',\n\
              cwd: '/no/such/workflow-cwd-dir',\n\
            })\n\
          }\n",

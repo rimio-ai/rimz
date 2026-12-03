@@ -81,13 +81,12 @@ pub(super) fn book(tools: &Tools, booking: &Booking) -> Result<Answer, Failure> 
     Ok(Answer::data(&start))
 }
 
-/// A workflow booked from a workflow script's `schedule` block, which keeps the block's
-/// `(source: "name", value, give_up, skip_capacity)` shape.
+/// A workflow booked from a workflow script's `schedule` block: an installed `name` plus the
+/// block's `give_up` and `skip_capacity` fields that the MCP `workflow` tool omits.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScriptBookedWorkflow {
-    source: ScriptWorkflowSource,
-    value: String,
+    name: String,
     #[serde(default, deserialize_with = "present")]
     args: Option<Value>,
     worktree: Option<String>,
@@ -100,12 +99,6 @@ struct ScriptBookedWorkflow {
     detach: bool,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ScriptWorkflowSource {
-    Name,
-}
-
 fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
     use serde::Deserialize;
     Value::deserialize(deserializer).map(Some)
@@ -114,13 +107,12 @@ fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<V
 impl Booked for ScriptBookedWorkflow {
     fn parse_call(object: Value) -> Result<Self, String> {
         let parsed = serde_json::from_value::<Self>(object).map_err(|err| err.to_string())?;
-        let _ = parsed.source;
-        let mut components = Path::new(&parsed.value).components();
+        let mut components = Path::new(&parsed.name).components();
         if !matches!(
             (components.next(), components.next()),
             (Some(std::path::Component::Normal(_)), None)
         ) {
-            return Err("`value` is an installed workflow's name, not a path".to_owned());
+            return Err("`name` is an installed workflow's name, not a path".to_owned());
         }
         if parsed
             .worktree
@@ -133,11 +125,11 @@ impl Booked for ScriptBookedWorkflow {
     }
 
     fn booking_refusal(&self) -> Option<String> {
-        if self.value.trim().is_empty() {
-            return Some("`arguments.value` is blank".to_owned());
+        if self.name.trim().is_empty() {
+            return Some("`arguments.name` is blank".to_owned());
         }
-        nul_refusal("arguments.value", Some(&self.value))
-            .or_else(|| flag_refusal("arguments.value", &self.value))
+        nul_refusal("arguments.name", Some(&self.name))
+            .or_else(|| flag_refusal("arguments.name", &self.name))
             .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
             .or_else(|| nul_refusal("arguments.give_up", self.give_up.as_deref()))
             .or_else(|| {
@@ -150,7 +142,7 @@ impl Booked for ScriptBookedWorkflow {
 impl From<ScriptBookedWorkflow> for BookedWorkflow {
     fn from(wf: ScriptBookedWorkflow) -> Self {
         Self {
-            name: wf.value,
+            name: wf.name,
             args: wf.args,
             timeout: wf.timeout,
             max_launches: wf.max_launches,
@@ -708,5 +700,107 @@ mod tests {
             );
         }
         assert!(NO_REPORT.starts_with("no report comes") && NO_REPORT.contains("cannot report"));
+    }
+
+    #[test]
+    fn script_booked_workflow_takes_name_with_script_fields_and_refuses_old_and_non_name_shapes() {
+        let schedule_of = |arguments: Value| {
+            block::parse::<Schedule>(
+                serde_json::json!({
+                    "name": "nightly",
+                    "trigger": "cron",
+                    "value": "0 9 * * *",
+                    "tool": "workflow",
+                    "arguments": arguments,
+                }),
+                Caller::Tool,
+            )
+            .expect("top-level schedule parses")
+        };
+
+        let ok = schedule_of(serde_json::json!({
+            "name": "land",
+            "args": null,
+            "give_up": "18:00",
+            "skip_capacity": true,
+            "timeout": "2h",
+            "max_launches": 5,
+        }))
+        .booked::<ScriptBookedWorkflow>()
+        .map(BookedWorkflow::from);
+        let booked = ok.expect("new script workflow booking shape must parse");
+        assert_eq!(booked.name, "land");
+        assert_eq!(booked.args, Some(Value::Null));
+        assert_eq!(booked.give_up.as_deref(), Some("18:00"));
+        assert!(booked.skip_capacity);
+        assert_eq!(booked.timeout.as_deref(), Some("2h"));
+        assert_eq!(booked.max_launches, Some(5));
+
+        let expected_fields = "expected one of `name`, `args`, `timeout`, `max_launches`, \
+                               `give_up`, `skip_capacity`, `detach`";
+        let refusals = [
+            (
+                "old source object",
+                serde_json::json!({ "source": "name", "value": "land" }),
+                format!("`arguments`: unknown field `source`, {expected_fields}"),
+            ),
+            (
+                "path",
+                serde_json::json!({ "path": "child.js" }),
+                format!("`arguments`: unknown field `path`, {expected_fields}"),
+            ),
+            (
+                "script",
+                serde_json::json!({ "script": "export default () => 1" }),
+                format!("`arguments`: unknown field `script`, {expected_fields}"),
+            ),
+            (
+                "cwd",
+                serde_json::json!({ "name": "land", "cwd": "sub" }),
+                format!("`arguments`: unknown field `cwd`, {expected_fields}"),
+            ),
+            (
+                "missing name",
+                serde_json::json!({}),
+                "`arguments`: missing field `name`".to_owned(),
+            ),
+            (
+                "path in name",
+                serde_json::json!({ "name": "a/b" }),
+                "`arguments`: `name` is an installed workflow's name, not a path".to_owned(),
+            ),
+            (
+                "blank name",
+                serde_json::json!({ "name": " " }),
+                "`arguments.name` is blank".to_owned(),
+            ),
+            (
+                "flag name",
+                serde_json::json!({ "name": "-land" }),
+                "`arguments.name` starts with `-`, which a fire's launch reads as a flag"
+                    .to_owned(),
+            ),
+            (
+                "detach",
+                serde_json::json!({ "name": "land", "detach": true }),
+                "`arguments.detach`: a fire's run owes its task a report".to_owned(),
+            ),
+        ];
+        let got: Vec<_> = refusals
+            .iter()
+            .map(|(label, args, _)| {
+                (
+                    *label,
+                    schedule_of(args.clone())
+                        .booked::<ScriptBookedWorkflow>()
+                        .err(),
+                )
+            })
+            .collect();
+        let want: Vec<_> = refusals
+            .iter()
+            .map(|(label, _, expected)| (*label, Some(expected.clone())))
+            .collect();
+        assert_eq!(got, want);
     }
 }

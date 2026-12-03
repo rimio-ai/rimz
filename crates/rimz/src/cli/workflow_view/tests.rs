@@ -2664,8 +2664,7 @@ fn render_new_facts_fixture_screens() -> RenderedFixtureScreens {
     s5_call.at = ts("2026-11-30T02:16:40Z");
     s5_call.attempts = None;
     s5_call.input = Some(json!({
-        "source": "name",
-        "value": "review-change",
+        "name": "review-change",
         "args": { "base": "origin/main" },
     }));
 
@@ -2720,8 +2719,7 @@ fn render_new_facts_fixture_screens() -> RenderedFixtureScreens {
     s8_call_timeout.at = ts("2026-11-30T03:55:00Z");
     s8_call_timeout.attempts = None;
     s8_call_timeout.input = Some(json!({
-        "source": "name",
-        "value": "deep-audit",
+        "name": "deep-audit",
         "timeout": "30m",
     }));
     s8_call_timeout.dropped = vec![DroppedStep {
@@ -3797,7 +3795,7 @@ fn settled_step_conversation_and_last_message_stay_within_step_window() {
 }
 
 #[test]
-fn workflow_call_what_ran_names_source_and_value() {
+fn workflow_call_what_ran_renders_name_path_and_script_label() {
     let (_dir, state, root) = setup_room();
     let id = sample_run_id();
     let mut record = base_record(id, root);
@@ -3809,7 +3807,7 @@ fn workflow_call_what_ran_names_source_and_value() {
         "name review-change",
         Settled::Result(json!({ "ok": true })),
     );
-    c1.input = Some(json!({ "source": "name", "value": "review-change" }));
+    c1.input = Some(json!({ "name": "review-change" }));
 
     let mut c2 = blank_answer(
         2,
@@ -3818,7 +3816,7 @@ fn workflow_call_what_ran_names_source_and_value() {
         "path ./sub.js",
         Settled::Result(json!({ "ok": true })),
     );
-    c2.input = Some(json!({ "source": "path", "value": "./sub.js" }));
+    c2.input = Some(json!({ "path": "./sub.js" }));
 
     let mut c3 = blank_answer(
         3,
@@ -3827,7 +3825,7 @@ fn workflow_call_what_ran_names_source_and_value() {
         "script return 1",
         Settled::Result(json!(1)),
     );
-    c3.input = Some(json!({ "source": "script", "value": "return 1" }));
+    c3.input = Some(json!({ "script": "return 1" }));
 
     commit_fixture(&state, &mut record, &[], &[c1, c2, c3]);
     let now = ts("2026-11-30T06:00:00Z");
@@ -4273,7 +4271,7 @@ fn views_succeed_with_malformed_display_log_line_beside_good_line() {
         "name review",
         Settled::Result(json!({ "ok": true })),
     );
-    c1.input = Some(json!({ "source": "name", "value": "review" }));
+    c1.input = Some(json!({ "name": "review" }));
     commit_fixture(&state, &mut record, &[], &[c1]);
 
     // Prepend a malformed line beside the good display row.
@@ -4656,8 +4654,7 @@ fn workflow_call_cwd_shows_unwrapped_in_input_and_json() {
     c1.input = Some(json!({
         "args": { "pr": 42 },
         "cwd": long_cwd,
-        "source": "name",
-        "value": "callee",
+        "name": "callee",
     }));
     commit_fixture(&state, &mut record, &[], &[c1]);
 
@@ -4720,7 +4717,7 @@ fn paused_run_and_step_timers_show_paused_state_rather_than_stale_expiry() {
             number: 1,
             parent: None,
             block: "workflow".into(),
-            object: json!({ "source": "name", "value": "review", "timeout": "1h" }),
+            object: json!({ "name": "review", "timeout": "1h" }),
             digest: "d1".into(),
             phase: Some("review".into()),
             summary: "name review".into(),
@@ -4941,7 +4938,7 @@ fn paused_timeout_elapsed_agrees_across_run_row_step_title_and_duration_column()
     s2.opened = Some(ts("2026-11-30T01:00:00Z"));
     s2.at = ts("2026-11-30T01:15:00Z");
     s2.attempts = None;
-    s2.input = Some(json!({ "source": "name", "value": "child", "timeout": "10m" }));
+    s2.input = Some(json!({ "name": "child", "timeout": "10m" }));
 
     // 3. Team step: 2h budget, paused 1h, expired at +3h (whole-hour elapsed prints short `3h`).
     let mut s3 = blank_answer(

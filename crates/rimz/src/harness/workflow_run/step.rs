@@ -891,28 +891,39 @@ fn now(run: &Run<'_>, step: &OpenStep) -> Result<bool> {
 }
 
 /// The installed workflow that owns `step`: the nearest enclosing `name` call, inheriting across
-/// `script` calls, `None` under a `path` call, and the run's `Origin::Name` at the root.
-fn owner<'a>(record: &'a Record, step: &OpenStep) -> Option<&'a str> {
+/// `script` calls, `None` under a `path` call, and the run's `Origin::Name` at the root. An
+/// enclosing open `workflow` call carrying none of `name`, `path`, or `script` (recorded under
+/// the old call shape) is refused so the step never launches or books unowned.
+fn owner<'a>(record: &'a Record, step: &OpenStep) -> std::result::Result<Option<&'a str>, String> {
     for number in ancestors(record, step.number) {
-        let call = record.open.get(&number)?;
-        match call.object.get("source").and_then(Value::as_str) {
-            Some("name") => return call.object.get("value").and_then(Value::as_str),
-            Some("script") => continue,
-            _ => return None,
+        let Some(call) = record.open.get(&number) else {
+            return Ok(None);
+        };
+        if let Some(name) = call.object.get("name").and_then(Value::as_str) {
+            return Ok(Some(name));
         }
+        if call.object.get("script").and_then(Value::as_str).is_some() {
+            continue;
+        }
+        if call.object.get("path").and_then(Value::as_str).is_some() {
+            return Ok(None);
+        }
+        return Err(format!(
+            "enclosing workflow call {number} uses the old call shape without `name`, `path`, or \
+             `script`; update the script to pass `name`, `path`, or `script`"
+        ));
     }
-    match &record.origin {
+    Ok(match &record.origin {
         Origin::Name(name) => Some(name.as_str()),
         Origin::Path(_) | Origin::Script(_) => None,
-    }
+    })
 }
 
 /// R2: a booking, under the call's name, so a booking again replaces it.
 fn schedule(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool> {
     let base = record.base(step);
-    let settled = match run
-        .room
-        .book(run.id, &step.object, &base, owner(record, step))
+    let settled = match owner(record, step)
+        .and_then(|owner| run.room.book(run.id, &step.object, &base, owner))
     {
         Ok(id) => Settled::Result(to_value(&ScheduleResult { id })),
         Err(reason) => failed(&failure(step, Cause::Invalid, reason)),
@@ -953,7 +964,13 @@ fn start_launch(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool>
     // Some: this is a launch step (`begin` matched its block).
     let block = block_of(step).expect("a launch step names its block");
     let base = record.base(step);
-    let owner = owner(record, step);
+    let owner = match owner(record, step) {
+        Ok(owner) => owner,
+        Err(reason) => {
+            let settled = failed(&failure(step, Cause::Invalid, reason));
+            return settle_unchanged(run, step, settled, now);
+        }
+    };
     match run.room.admit(block, &step.object, &base, skip, owner) {
         Admit::Go => {}
         Admit::Hold(reason, _) if give_up.is_some_and(|at| at <= now) => {

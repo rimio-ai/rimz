@@ -7156,7 +7156,7 @@ fn a_scripts_schedule_books_as_its_runs_starter() {
         "export const meta = { name: 'booker', description: 'books a run of held' }\n\
          export default async function () {\n\
            return await schedule({ name: args, trigger: 'at', value: '1h', tool: 'workflow', \
-           arguments: { source: 'name', value: 'held' } })\n\
+           arguments: { name: 'held' } })\n\
          }\n",
     );
     let mut server = serve_as_agent(&env);

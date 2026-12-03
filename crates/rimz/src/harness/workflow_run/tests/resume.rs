@@ -181,7 +181,7 @@ fn a_resume_past_an_edit_inside_a_workflow_call_whose_timeout_was_caught_runs_th
     let h = Harness::new();
     let dir = h.workflow(
         "flow",
-        "let called\ntry { called = await workflow({ source: 'path', value: 'child', timeout: '1m' }) } catch (e) { called = e.cause }\n\
+        "let called\ntry { called = await workflow({ path: 'child', timeout: '1m' }) } catch (e) { called = e.cause }\n\
          const last = await agent({ profile: 'z', prompt: 'z' })\nreturn [called, last.report]",
     );
     let child = |command: &str| {
@@ -215,7 +215,7 @@ fn a_resume_past_an_edit_inside_a_workflow_call_whose_timeout_was_caught_runs_th
 fn a_resume_with_a_workflow_call_open_at_the_end_keeps_its_finished_childrens_answers() {
     let h = Harness::new();
     h.start(script(
-        "return await workflow({ source: 'script', value: \"export default async function () { await shell({ command: 'echo a' }); return (await agent({ profile: 'c', prompt: 'c' })).report }\" })",
+        "return await workflow({ script: \"export default async function () { await shell({ command: 'echo a' }); return (await agent({ profile: 'c', prompt: 'c' })).report }\" })",
     ));
     h.run_hosts();
     assert_eq!(h.fake.live().len(), 1);
@@ -273,7 +273,7 @@ fn a_resume_runs_the_workflow_a_call_past_the_cut_names_now() {
     h.start(script(
         "const a = agent({ profile: 'a', prompt: 'p' })\n\
          const s = await shell({ command: 'cat mode' })\n\
-         const w = await workflow({ source: 'name', value: s.stdout })\n\
+         const w = await workflow({ name: s.stdout })\n\
          return [w, (await a).report]",
     ));
     h.run_hosts();
@@ -482,9 +482,9 @@ fn resume_keeps_display_calls_below_the_cut_and_tolerates_a_missing_display_log(
     let h = Harness::new();
     let dir = h.workflow(
         "flow",
-        "const a = await workflow({ source: 'script', value: 'export default async function () { const t = await now(); return { first: t } }' })\n\
+        "const a = await workflow({ script: 'export default async function () { const t = await now(); return { first: t } }' })\n\
          const b = await agent({ profile: 'b', prompt: 'v1' })\n\
-         const c = await workflow({ source: 'script', value: 'export default () => \"after\"' })\n\
+         const c = await workflow({ script: 'export default () => \"after\"' })\n\
          return [a, b.report, c]",
     );
     h.start(Origin::Path(dir.clone()));
@@ -521,7 +521,7 @@ fn resume_keeps_display_calls_below_the_cut_and_tolerates_a_missing_display_log(
     // Scenario B: display log deleted before resume; resume still succeeds and replays cleanly.
     let h = Harness::new();
     h.start(script(
-        "const a = await workflow({ source: 'script', value: 'export default async function () { const t = await now(); return t }' })\n\
+        "const a = await workflow({ script: 'export default async function () { const t = await now(); return t }' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     ));
@@ -600,10 +600,7 @@ fn resume_replaces_stale_display_row_when_fixed_or_edited_child_settles_differen
     // Fixing the child and resuming replays with first_to_run == None; the display row must follow
     // the replay (showing the new result) while preserving the stored `opened` timestamp.
     let h = Harness::new();
-    let dir = h.workflow(
-        "fixed-child",
-        "return await workflow({ source: 'path', value: 'child.js' })",
-    );
+    let dir = h.workflow("fixed-child", "return await workflow({ path: 'child.js' })");
     std::fs::write(
         dir.join("child.js"),
         module("throw new Error('child broke')"),
@@ -640,7 +637,7 @@ fn resume_replaces_stale_display_row_when_fixed_or_edited_child_settles_differen
     let h = Harness::new();
     let dir = h.workflow(
         "edited-child",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -700,7 +697,7 @@ fn malformed_display_log_does_not_block_advance_or_resume() {
     // 1) Advance succeeds even if calls.<gen>.jsonl holds a full-length malformed JSON line.
     let h = Harness::new();
     h.start(script(
-        "const a = await workflow({ source: 'script', value: 'export default () => 1' })\n\
+        "const a = await workflow({ script: 'export default () => 1' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     ));
@@ -719,7 +716,7 @@ fn malformed_display_log_does_not_block_advance_or_resume() {
     // 2) Resume succeeds even if calls.<gen>.jsonl holds a full-length malformed JSON line.
     let h = Harness::new();
     h.start(script(
-        "const a = await workflow({ source: 'script', value: 'export default () => 2' })\n\
+        "const a = await workflow({ script: 'export default () => 2' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     ));
@@ -742,10 +739,7 @@ fn resume_case1_reopened_thrown_call_reads_open_and_cancels_without_old_failure(
     use crate::store::workflow_run::{self as store, Step};
 
     let h = Harness::new();
-    let dir = h.workflow(
-        "case1",
-        "return await workflow({ source: 'path', value: 'child.js' })",
-    );
+    let dir = h.workflow("case1", "return await workflow({ path: 'child.js' })");
     std::fs::write(
         dir.join("child.js"),
         module("throw new Error('old child failure')"),
@@ -803,7 +797,7 @@ fn resume_no_cut_drops_display_row_for_unsettled_workflow_call() {
     let h = Harness::new();
     let dir = h.workflow(
         "no-cut-unsettled",
-        "return await workflow({ source: 'path', value: 'child.js' })",
+        "return await workflow({ path: 'child.js' })",
     );
     std::fs::write(
         dir.join("child.js"),
@@ -838,8 +832,8 @@ fn resume_case2_edited_parallel_sibling_drops_stale_returned_row_while_new_child
     let dir = h.workflow(
         "case2",
         "return await Promise.all([\n\
-           workflow({ source: 'path', value: 'a.js' }),\n\
-           workflow({ source: 'path', value: 'b.js' }),\n\
+           workflow({ path: 'a.js' }),\n\
+           workflow({ path: 'b.js' }),\n\
          ])",
     );
     std::fs::write(dir.join("a.js"), module("await now()\nreturn 'a-v1'")).unwrap();
@@ -894,7 +888,7 @@ fn resume_case3_removed_call_leaves_no_display_row_or_step() {
     let h = Harness::new();
     let dir = h.workflow(
         "case3",
-        "await workflow({ source: 'script', value: 'export default () => \"early\"' })\n\
+        "await workflow({ script: 'export default () => \"early\"' })\n\
          await watch({ when: 'ci=passed' })\n\
          return 'done'",
     );
@@ -942,8 +936,8 @@ fn resume_case4_sibling_below_cut_reopened_by_dropping_post_cut_child_drops_old_
     let dir = h.workflow(
         "case4",
         "return await Promise.all([\n\
-           workflow({ source: 'path', value: 'a.js' }),\n\
-           workflow({ source: 'path', value: 'b.js' }),\n\
+           workflow({ path: 'a.js' }),\n\
+           workflow({ path: 'b.js' }),\n\
          ])",
     );
     std::fs::write(
@@ -1005,7 +999,7 @@ fn resume_replacement_display_row_preserves_earlier_dropped_steps() {
     let h = Harness::new();
     let dir = h.workflow(
         "keep-dropped",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -1076,7 +1070,7 @@ fn malformed_display_log_keeps_good_lines_and_does_not_grow_on_later_passes() {
 
     let h = Harness::new();
     h.start(script(
-        "const a = await workflow({ source: 'script', value: 'export default () => \"kept\"' })\n\
+        "const a = await workflow({ script: 'export default () => \"kept\"' })\n\
          const b = await agent({ profile: 'b', prompt: 'p1' })\n\
          const c = await agent({ profile: 'c', prompt: 'p2' })\n\
          return [a, b.report, c.report]",
@@ -1150,7 +1144,7 @@ fn resume_edited_child_dropping_prior_calls_clears_stale_dropped_steps() {
     let h = Harness::new();
     let dir = h.workflow(
         "drop-stale",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -1227,7 +1221,7 @@ fn resume_edited_child_dropping_calls_with_same_return_value_clears_dropped_step
     let h = Harness::new();
     let dir = h.workflow(
         "same-value-cut",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -1274,7 +1268,7 @@ fn resume_edited_child_dropping_calls_with_same_return_value_clears_dropped_step
     let h2 = Harness::new();
     let dir2 = h2.workflow(
         "same-value-no-cut",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          throw new Error('after ' + a)",
     );
     std::fs::write(
@@ -1313,7 +1307,7 @@ fn resume_edited_child_dropping_calls_with_same_return_value_clears_dropped_step
     let h3 = Harness::new();
     let dir3 = h3.workflow(
         "pass-shrink-dropped",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -1358,7 +1352,7 @@ fn resume_different_call_digest_at_kept_number_does_not_reuse_opened_or_row() {
     let h = Harness::new();
     let dir = h.workflow(
         "diff-digest",
-        "const a = await workflow({ source: 'path', value: 'a.js' })\n\
+        "const a = await workflow({ path: 'a.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -1380,7 +1374,7 @@ fn resume_different_call_digest_at_kept_number_does_not_reuse_opened_or_row() {
     std::fs::write(
         dir.join("workflow.js"),
         module(
-            "const a = await workflow({ source: 'path', value: 'b.js' })\n\
+            "const a = await workflow({ path: 'b.js' })\n\
              const b = await agent({ profile: 'b', prompt: 'p' })\n\
              return [a, b.report]",
         ),
@@ -1443,14 +1437,14 @@ fn resume_r4_1_edited_inner_that_settles_clears_stale_dropped_steps() {
     let h = Harness::new();
     let dir = h.workflow(
         "r4-1-inner-settles",
-        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+        "const out = await workflow({ path: 'outer.js' })\n\
          const last = await agent({ profile: 'last', prompt: 'p' })\n\
          return [out, last.report]",
     );
     std::fs::write(
         dir.join("outer.js"),
         module(
-            "workflow({ source: 'path', value: 'mid.js' })\n\
+            "workflow({ path: 'mid.js' })\n\
              await now()\n\
              return 'outer'",
         ),
@@ -1458,7 +1452,7 @@ fn resume_r4_1_edited_inner_that_settles_clears_stale_dropped_steps() {
     .unwrap();
     std::fs::write(
         dir.join("mid.js"),
-        module("return await workflow({ source: 'path', value: 'inner.js' })"),
+        module("return await workflow({ path: 'inner.js' })"),
     )
     .unwrap();
     std::fs::write(
@@ -1537,7 +1531,7 @@ fn resume_r4_1_edited_inner_that_settles_clears_stale_dropped_steps() {
     let h2 = Harness::new();
     let dir2 = h2.workflow(
         "r4-1-inner-drops-agent",
-        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+        "const out = await workflow({ path: 'outer.js' })\n\
          const last = await agent({ profile: 'last', prompt: 'p' })\n\
          return [out, last.report]",
     );
@@ -1545,7 +1539,7 @@ fn resume_r4_1_edited_inner_that_settles_clears_stale_dropped_steps() {
         dir2.join("outer.js"),
         module(
             "const t = now()\n\
-             workflow({ source: 'path', value: 'mid.js' })\n\
+             workflow({ path: 'mid.js' })\n\
              await t\n\
              return 'outer'",
         ),
@@ -1553,7 +1547,7 @@ fn resume_r4_1_edited_inner_that_settles_clears_stale_dropped_steps() {
     .unwrap();
     std::fs::write(
         dir2.join("mid.js"),
-        module("return await workflow({ source: 'path', value: 'inner.js' })"),
+        module("return await workflow({ path: 'inner.js' })"),
     )
     .unwrap();
     std::fs::write(
@@ -1601,7 +1595,7 @@ fn resume_r4_2_timed_out_workflow_answer_filters_stale_dropped_steps() {
         "r4-2-timeout-cut",
         "let out\n\
          try {\n\
-           out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+           out = await workflow({ path: 'child.js', timeout: '1m' })\n\
          } catch (e) {\n\
            out = e.cause\n\
          }\n\
@@ -1672,7 +1666,7 @@ fn resume_r4_2_timed_out_workflow_answer_filters_stale_dropped_steps() {
         "r4-2-timeout-no-cut",
         "let out\n\
          try {\n\
-           out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+           out = await workflow({ path: 'child.js', timeout: '1m' })\n\
          } catch (e) {\n\
            out = e.cause\n\
          }\n\
@@ -1720,7 +1714,7 @@ fn resume_nested_closes_attribute_dropped_steps_to_the_closing_call_and_filter_m
     let h = Harness::new();
     let dir = h.workflow(
         "nested-same-pass",
-        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+        "const out = await workflow({ path: 'outer.js' })\n\
          const last = await agent({ profile: 'last', prompt: 'p' })\n\
          return [out, last.report]",
     );
@@ -1728,7 +1722,7 @@ fn resume_nested_closes_attribute_dropped_steps_to_the_closing_call_and_filter_m
         dir.join("outer.js"),
         module(
             "agent({ profile: 'outer-bg', prompt: 'obg' })\n\
-             return await workflow({ source: 'path', value: 'inner.js' })",
+             return await workflow({ path: 'inner.js' })",
         ),
     )
     .unwrap();
@@ -1805,7 +1799,7 @@ fn resume_nested_closes_attribute_dropped_steps_to_the_closing_call_and_filter_m
     let h2 = Harness::new();
     let dir2 = h2.workflow(
         "nested-reordered-close",
-        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+        "const out = await workflow({ path: 'outer.js' })\n\
          const last = await agent({ profile: 'last', prompt: 'p' })\n\
          return [out, last.report]",
     );
@@ -1814,7 +1808,7 @@ fn resume_nested_closes_attribute_dropped_steps_to_the_closing_call_and_filter_m
         module(
             "agent({ profile: 'outer-bg', prompt: 'obg' })\n\
              const t = now()\n\
-             workflow({ source: 'path', value: 'inner.js' })\n\
+             workflow({ path: 'inner.js' })\n\
              await t\n\
              return 'outer'",
         ),
@@ -1871,7 +1865,7 @@ fn resume_same_block_edited_object_at_carried_dropped_number_refreshes_summary()
     let h = Harness::new();
     let dir = h.workflow(
         "refresh-summary-cut",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          const b = await agent({ profile: 'b', prompt: 'p' })\n\
          return [a, b.report]",
     );
@@ -1922,7 +1916,7 @@ fn resume_same_block_edited_object_at_carried_dropped_number_refreshes_summary()
     let h2 = Harness::new();
     let dir2 = h2.workflow(
         "refresh-summary-no-cut",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          throw new Error('after ' + a)",
     );
     std::fs::write(
@@ -1970,7 +1964,7 @@ fn resume_same_block_edited_object_at_carried_dropped_number_refreshes_summary()
         "refresh-summary-timeout",
         "let out\n\
          try {\n\
-           out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+           out = await workflow({ path: 'child.js', timeout: '1m' })\n\
          } catch (e) {\n\
            out = e.cause\n\
          }\n\
@@ -2020,7 +2014,7 @@ fn resume_drops_unused_timeout_line_when_edited_child_settles() {
     let h = Harness::new();
     let dir = h.workflow(
         "unused-timeout-no-cut",
-        "return await workflow({ source: 'path', value: 'child.js', timeout: '1m' })",
+        "return await workflow({ path: 'child.js', timeout: '1m' })",
     );
     std::fs::write(
         dir.join("child.js"),
@@ -2070,7 +2064,7 @@ fn resume_drops_unused_timeout_line_when_edited_child_settles() {
     let dir2 = h2.workflow(
         "unused-timeout-keeps-earlier-answer",
         "const t = await now()\n\
-         const out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+         const out = await workflow({ path: 'child.js', timeout: '1m' })\n\
          return [t, out]",
     );
     std::fs::write(
@@ -2119,7 +2113,7 @@ fn resume_drops_unused_timeout_line_when_edited_child_settles() {
         "unused-timeout-cut-arm",
         "let out\n\
          try {\n\
-           out = await workflow({ source: 'path', value: 'child.js', timeout: '1m' })\n\
+           out = await workflow({ path: 'child.js', timeout: '1m' })\n\
          } catch (e) {\n\
            out = e.cause\n\
          }\n\

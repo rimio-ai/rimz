@@ -453,7 +453,7 @@ fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() 
         "caller",
         "const results = {}\n\
          try { await agent({ profile: 'callee~callee_only', prompt: 'p' }) } catch (e) { results.cross_caller = [e.cause, e.reason] }\n\
-         results.callee = await workflow({ source: 'name', value: 'callee' })\n\
+         results.callee = await workflow({ name: 'callee' })\n\
          return results",
     );
     write_def(
@@ -475,7 +475,7 @@ fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() 
              try {{ await agent({{ profile: 'broken', prompt: 'p' }}) }} catch (e) {{ out.broken = [e.cause, e.reason] }}\n\
              try {{ await schedule({{ name: 'bad-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'callee_only', prompt: 'p' }} }}) }} catch (e) {{ out.sched_bad = [e.cause, e.reason] }}\n\
              out.sched_ok = (await schedule({{ name: 'ok-sched', trigger: 'at', value: '5m', tool: 'agent', arguments: {{ profile: 'shared_only', prompt: 'p' }} }})).id\n\
-             out.inline = await workflow({{ source: 'script', value: {} }})\n\
+             out.inline = await workflow({{ script: {} }})\n\
              return out",
             serde_json::to_string(inline).unwrap()
         ),
@@ -546,7 +546,7 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
         &env,
         "caller",
         &format!(
-            "return await workflow({{ source: 'name', value: 'callee', cwd: {} }})",
+            "return await workflow({{ name: 'callee', cwd: {} }})",
             serde_json::to_string(&other.display().to_string()).unwrap()
         ),
     );
@@ -559,9 +559,9 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
          out.agent_default = (await schedule({ name: 'agent-default', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'worker', prompt: 'hi' } })).id\n\
          out.agent_rel = (await schedule({ name: 'agent-rel', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'worker', prompt: 'hi', cwd: 'sub' } })).id\n\
          out.agent_wt = (await schedule({ name: 'agent-wt', trigger: 'at', value: '5m', tool: 'agent', worktree: 'feat', arguments: { profile: 'worker', prompt: 'hi' } })).id\n\
-         out.wf_default = (await schedule({ name: 'wf-default', trigger: 'at', value: '5m', tool: 'workflow', arguments: { source: 'name', value: 'callee' } })).id\n\
+         out.wf_default = (await schedule({ name: 'wf-default', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'callee' } })).id\n\
          try {\n\
-           await schedule({ name: 'wf-bad', trigger: 'at', value: '5m', tool: 'workflow', arguments: { source: 'name', value: 'callee', cwd: 'sub' } })\n\
+           await schedule({ name: 'wf-bad', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'callee', cwd: 'sub' } })\n\
          } catch (e) {\n\
            out.wf_bad = [e.cause, e.reason]\n\
          }\n\
@@ -983,7 +983,7 @@ fn workflow_show_step_view_r4_1_omits_settled_grandchild_from_dropped_steps() {
     install(
         &env,
         "r4-1",
-        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+        "const out = await workflow({ path: 'outer.js' })\n\
          await shell({ command: 'exit 1', timeout: '1m' })\n\
          return out",
     );
@@ -991,7 +991,7 @@ fn workflow_show_step_view_r4_1_omits_settled_grandchild_from_dropped_steps() {
         &env,
         "r4-1",
         "outer.js",
-        "workflow({ source: 'path', value: 'mid.js' })\n\
+        "workflow({ path: 'mid.js' })\n\
          await now()\n\
          return 'outer'",
     );
@@ -999,7 +999,7 @@ fn workflow_show_step_view_r4_1_omits_settled_grandchild_from_dropped_steps() {
         &env,
         "r4-1",
         "mid.js",
-        "return await workflow({ source: 'path', value: 'inner.js' })",
+        "return await workflow({ path: 'inner.js' })",
     );
     write_child(
         &env,
@@ -1057,7 +1057,7 @@ fn workflow_show_step_view_r4_2_omits_stale_dropped_steps_from_timed_out_child_a
         "r4-2",
         "let out\n\
          try {\n\
-           out = await workflow({ source: 'path', value: 'child.js', timeout: '10m' })\n\
+           out = await workflow({ path: 'child.js', timeout: '10m' })\n\
          } catch (e) {\n\
            out = e.cause\n\
          }\n\
@@ -1133,7 +1133,7 @@ fn workflow_show_step_view_nested_closes_keep_each_closing_calls_own_dropped_ste
     install(
         &env,
         "nested-close",
-        "const out = await workflow({ source: 'path', value: 'outer.js' })\n\
+        "const out = await workflow({ path: 'outer.js' })\n\
          await shell({ command: 'exit 1', timeout: '1m' })\n\
          return out",
     );
@@ -1143,7 +1143,7 @@ fn workflow_show_step_view_nested_closes_keep_each_closing_calls_own_dropped_ste
         "outer.js",
         "watch({ when: 'ci=passed' })\n\
          const t = now()\n\
-         workflow({ source: 'path', value: 'inner.js' })\n\
+         workflow({ path: 'inner.js' })\n\
          await t\n\
          return 'outer'",
     );
@@ -1210,7 +1210,7 @@ fn workflow_show_step_view_refreshes_summary_for_edited_same_block_dropped_call(
     install(
         &env,
         "refresh-summary",
-        "const a = await workflow({ source: 'path', value: 'child.js' })\n\
+        "const a = await workflow({ path: 'child.js' })\n\
          await shell({ command: 'exit 1', timeout: '1m' })\n\
          return a",
     );
