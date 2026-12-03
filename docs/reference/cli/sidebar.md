@@ -19,7 +19,7 @@ Every command accepts `--session-name S`, and [`split`](#split-from-the-sidebar)
 
 `walk`, `slot`, `last`, `filter`, and `close` ask the room's sidebar host to act on its current view, including its selection, order, and layout freeze. The acting card is the highlight: it follows the focused card, but stays on the last card while focus is on the sidebar or another non-card pane. All attached clients must share one view. With no attached client, a client on a tab without a sidebar, or clients on different tabs, the command is a no-op rather than a guess at whose selection to change.
 
-A focus that `walk`, `slot`, or `last` moves onto an agent's card follows the [card click](../../interface/sidebar.md#mouse): when the agent has left the card's pane, focus stays where it was and the sidebar shows a `focus failed` notice with the reason, while the command still exits 0, since the host answers before the focus runs.
+A focus that `walk`, `slot`, or `last` moves onto an agent's card follows the [card click](../../interface/sidebar.md#mouse): when the agent has left the card's pane, focus stays where it was and the sidebar shows an amber `focus failed` chip on the footer while recording the reason in `rimz doctor`. The command still exits 0, since the host answers before the focus runs.
 
 An open help panel closes before the command acts. An unfinished search draft is cancelled; a committed search remains part of the lens.
 
@@ -125,4 +125,4 @@ All six commands keep stdout empty, so a key binding never opens tmux's `run-she
 | `reopen` | `no closed card to reopen` |
 | Any but `reopen` | `no attached clients`, `client's tab has no sidebar`, `clients view different tabs; focus one client`, `sidebar view is not ready; try again`, `sidebar busy; try again`, `request expired; try again`, `view changed while the request was queued; try again` |
 
-A reason from a per-command row also appears as a fading notice in the sidebar, unless another alert is already showing there. The reasons in the `Any but reopen` row are decided before the request reaches a view, so they appear only on stderr. A sidebar key that runs `close --pane` shows that command's first stderr line as the notice.
+A reason from a per-command row also appears as a muted chip in the sidebar footer's `⚠` group until the next key or `Esc` (or appended after `·` on an active `sidebar degraded` alarm when it fits). The reasons in the `Any but reopen` row are decided before the request reaches a view, so they appear only on stderr. A sidebar key that runs `close --pane` shows an amber `close failed` chip on the footer when that command writes to stderr or exits nonzero, and records the error in `rimz doctor`.

@@ -326,23 +326,59 @@ rimz sidebar repair    # remount a missing, duplicate, wedged, or mis-docked sid
 
 On Zellij, a silent or stale presence-plugin warning does not stop repair: it uses Zellij's live pane list. Run `rimz doctor`, then reattach or restart to reload the plugin. A detached session defers pane changes until you attach; a busy repair asks you to re-run after the other pass finishes. The command exits 1 if repair is incomplete, even when other rooms were repaired successfully ([repair results](../reference/cli/maintenance.md#repair-sidebars)).
 
-### The "Sidebar degraded" banner
+### The "sidebar degraded" alert
 
-A banner such as `⚠ Sidebar degraded for 8s: snapshot failed` means a render could not read a fresh snapshot, usually because the binary moved on disk or the durable state directory vanished mid-write. Nothing is lost: the durable store stays the source of truth, so fixing the underlying cause (reinstall or repoint the binary, confirm the state directory exists) clears the banner on the next good frame.
+`⚠ sidebar degraded 8s: snapshot failed: …` on the footer line means two consecutive renders could not read a fresh snapshot, usually because the binary moved on disk or the durable state directory vanished mid-write. Nothing is lost: the durable store stays the source of truth, and the cards keep showing the last good read.
 
-Once it recovers, the banner steps down to a dim, dismissable notice (`⚠ last alert 8s ago: …  ·  Esc dismiss`), so a failure that flickered past is still visible after the fact. Press `Esc` to clear it (after any search or notice it clears first; the next press dismisses a `settings skipped at start` notice); two consecutive failed renders re-arm it, which is why a single bad frame does not.
+Run `rimz doctor` for the `fetch_failure` and `health_alert` details, then fix the underlying cause (reinstall or repoint the binary, or confirm the state directory exists). The alarm clears on the next good read, `R` reloads the tab, and `Esc` dismisses the alarm while you inspect.
 
-### The "hook drainer unreachable" alert
+### The "drainer down" notice
 
-`⚠ hook drainer unreachable for 40s · coder's card may be stale` means an agent's updates may not be reaching the room: its hook drainer has been unreachable for at least 10 seconds. The agent keeps running, and the sidebar's dashboard, footer, and search still work. The label matches the card when present; with several affected agents the line names the earliest one and counts the other cards.
+`⚠ drainer down 40s: coder` (or `3 cards` when several agents are affected) means an agent's hook updates have not reached the room for at least 10 seconds, so its card may be stale. The agent keeps running, and the sidebar's dashboard, footer, and search stay usable.
 
-Run `rimz doctor` for the outage and reconnect error. The incident stays Investigate with Warn impact even after recovery. The alert stays active for about 3 seconds after recovery, then becomes a dim `last alert … ago: hook drainer unreachable for … · Esc dismiss` line until you press `Esc`; `Esc` cannot dismiss it while active. A refresh failure's active `Sidebar degraded` alert takes precedence over this line.
+Run `rimz doctor` for the outage and reconnect error: the incident stays Investigate with Warn impact even after recovery. After reconnect the chip stays for about 3 seconds and then clears; `Esc` cannot dismiss it. Reconnect attempts never print into the agent's pane. A gap closed under 10 seconds raises no chip and records a Contained diagnostic (`rimz doctor` summarizes settled incidents as one `handled and closed themselves` line; `rimz doctor --audit` lists each one).
 
-Reconnect attempts never print into the agent's pane. A gap closed under 10 seconds leaves only a Contained diagnostic, detailed under `rimz doctor --audit`, and no sidebar alert. Doctor also retains outages that start and finish while a sidebar view is hidden, or whose lingering notice is lost when the host restarts.
+### The "drain behind" notice
 
-### The "hook drain behind" alert
+`⚠ drain 3m behind` means hook updates reach the room but wait to be applied: the oldest waiting update arrived 3 minutes ago, and cards show what the last applied update said until the drainer catches up. A burst of tool calls, such as thousands of file reads in a few minutes, is the usual cause, and the chip clears by itself once the oldest waiting update is under 30 seconds old.
 
-`⚠ hook drain 3m behind, 20fps` means hook updates reach the room but wait to be applied: the oldest waiting update arrived 3 minutes ago, and the drainer applies about 20 per second. Cards show what the last applied update said, so a card can read a stale or wrong status until the drainer catches up. A burst of tool calls, such as thousands of file reads in a few minutes, is the usual cause, and the line clears by itself once the oldest waiting update is under 30 seconds old. `0fps` means the drainer is making no progress: run `rimz doctor`, which reports the worst lag and the pending backlog. `Esc` does not dismiss this line, and an active "hook drainer unreachable" alert takes its place.
+`⚠ drain 3m stuck` means two readings at least 5 seconds apart applied zero frames: run `rimz doctor` for the worst lag and pending backlog. `Esc` does not dismiss this chip.
+
+### Starts held
+
+`⚠ start held: capacity check`, `start held: low disk`, or `start held: limit check` (`N starts held: …` for several) means automated starts in this room are waiting on something you must fix: `[throttle] check` is failing, free disk is under `[throttle] min-disk`, or the limit check cannot read the open-agent count or launch stagger stamp.
+
+Run `rimz doctor` and check `LOOP TASKS` for `[throttle] check` failures, unreadable open-agent counts, and loop-task disk-floor holds. Two cases do not appear in `LOOP TASKS`: a workflow step held because its own checkout is under `[throttle] min-disk`, and a `limit check` hold caused by an unreadable stagger stamp (`~/.rimz/loops/start-stamps.json`). Run `rimz workflow list` and `rimz workflow show <run>` to see each held step's exact reason and checkout path, then free disk space on that checkout or repair or remove `~/.rimz/loops/start-stamps.json`. Self-clearing holds add no chip; inspect them with `rimz loop list` or `rimz workflow list`. The chip clears on the next fold after the holds clear.
+
+### Settings skipped
+
+`⚠ 1 setting skipped` (or `N settings skipped`) means the room opened as if some settings were absent because they could not be used.
+
+Run `rimz doctor` and check `MULTIPLEXER` for each skipped setting, its warning, and its fix, then start or attach again. `Esc` dismisses the chip for this view once no higher layer remains, without changing what `rimz doctor` reports.
+
+### Panes stale
+
+`⚠ 1 pane stale 8s` (or `N panes stale 8s`) means a read of the multiplexer's panes came back partial, so RimZ kept showing those panes from the last good read.
+
+It clears on the next good read (or when the carried pane closes). If it stays, run `rimz doctor` (settled carries appear under the `handled and closed themselves` line in the default view; `rimz doctor --audit` lists each one, and an expired carry is listed directly) and `rimz sidebar repair`.
+
+### Pane updates held
+
+`⚠ pane updates held` means RimZ held back an update that would have emptied the rows, dropped a pane frame, or demoted an agent card to a process row, keeping the last good rows instead.
+
+It clears on the next good read. If it stays, run `rimz doctor` (settled holds appear under the `handled and closed themselves` line in the default view; `rimz doctor --audit` lists each one).
+
+### A sidebar key failed
+
+`⚠ close failed`, `commands failed`, `new agent failed`, `repeat failed`, `reopen failed`, or `focus failed` means a command started by a sidebar key (`dd`, `:`, `o`/`O`, `.`, or reopen) exited nonzero (or `dd` wrote a refusal to stderr), or a focus jump failed or was refused because the agent left its pane.
+
+Run `rimz doctor` and check `DIAGNOSTICS` (`sidebar_key_failed`) for the target and error. The chip clears on the next key or `Esc`.
+
+### A paste upload failed
+
+`⚠ upload failed` means a paste or file drop sent through `rimz remote connect` did not land, most often because the total size is over `paste_max`.
+
+Run `rimz doctor` and check `DIAGNOSTICS` (`upload_failed`) for the reason, or raise `[remote] paste_max` in your configuration. The chip clears after eight seconds.
 
 ### Colors, glyphs, or pets don't render
 
