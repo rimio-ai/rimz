@@ -27,7 +27,7 @@ pub(crate) struct EditLock {
 }
 
 impl EditLock {
-    pub(crate) fn acquire() -> Result<Self> {
+    pub(crate) fn acquire() -> crate::disk::lock::Result<Self> {
         let file = if EDITS_HELD.get() == 0 {
             Some(crate::disk::lock::WorkspaceLock::acquire(
                 &crate::disk::paths::loops_dir().join(EDIT_LOCK),
@@ -354,6 +354,37 @@ mod tests {
         drop(held);
         writer.join().unwrap().unwrap();
         assert!(written());
+    }
+
+    /// A forced `config init` / `setup --reset` write of `loop.toml` waits for a held edit lock.
+    #[test]
+    fn forced_config_init_waits_for_the_edit_lock() {
+        if reran_in_own_home("forced_config_init_waits_for_the_edit_lock") {
+            return;
+        }
+        let entry = TaskEntry {
+            cron: Some("0 9 * * *".to_owned()),
+            root: PathBuf::from("/repo"),
+            ..TaskEntry::default()
+        };
+        set_entry(TaskStore::Machine, "before-reset", &entry).unwrap();
+        let held = EditLock::acquire().unwrap();
+        let writer =
+            std::thread::spawn(|| crate::config::ConfigEditor::machine().write_defaults(true));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let kept_before_release = std::fs::read_to_string(MachineConfig::loop_path())
+            .is_ok_and(|text| text.contains("[tasks.before-reset]"));
+        assert!(
+            !writer.is_finished() && kept_before_release,
+            "forced write_defaults overwrote loop.toml under the held edit lock"
+        );
+        drop(held);
+        assert!(writer.join().unwrap().unwrap());
+        let after = std::fs::read_to_string(MachineConfig::loop_path()).unwrap();
+        assert!(
+            !after.contains("[tasks.before-reset]"),
+            "forced write_defaults did not replace loop.toml after release: {after}"
+        );
     }
 
     /// Removing a row the store does not hold opens no lock, so `rimz shell` arms where a

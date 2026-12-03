@@ -305,7 +305,7 @@ fn book_as(
     shape
         .action()
         .map_err(|err| Failure::new(err.to_string()))?;
-    let _held = TaskCatalog::lock_edits()?;
+    let _held = TaskCatalog::lock_edits().map_err(anyhow::Error::from)?;
     let catalog = TaskCatalog::load(Some(&root))?;
     refuse_held_name(&catalog, &args.name, &entry.booked_by)?;
     catalog.replace_machine(&args.name, &entry)?;
