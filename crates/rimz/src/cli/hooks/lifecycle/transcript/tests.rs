@@ -925,7 +925,10 @@ fn peer_hook_enrolls_launcher_delivery_and_fails_it_on_session_end() {
     );
 }
 
-fn sender_context_room(two_members: bool) -> (tempfile::TempDir, Store) {
+fn sender_context_room(
+    two_members: bool,
+    receiver_launch: rimz::agents::LaunchParams,
+) -> (tempfile::TempDir, Store) {
     let (dir, store) = store();
     append_launched_agent(
         &store,
@@ -951,7 +954,7 @@ fn sender_context_room(two_members: bool) -> (tempfile::TempDir, Store) {
         "sess-1",
         Some("receiver-launch"),
         "receiver",
-        Default::default(),
+        receiver_launch,
     );
     for index in 0..4 {
         let id = format!("unrelated-{index}");
@@ -1028,7 +1031,7 @@ fn certify_sender_rest(store: &Store) -> rimz::ids::AgentSessionId {
 fn record_agent_prompt_context(two_members: bool) {
     use rimz::store::message::{DeliveryGate, MessageRecord, MessageSender};
 
-    let (_dir, store) = sender_context_room(two_members);
+    let (_dir, store) = sender_context_room(two_members, Default::default());
     let expected_sender = if two_members {
         certify_sender_rest(&store)
     } else {
@@ -1102,14 +1105,8 @@ fn agent_prompt_context_keeps_rest_certified_launch_occupant() {
 
 #[test]
 fn launcher_prompt_context_is_limited_to_parent_launch() {
-    let (_dir, store) = sender_context_room(true);
-    let expected_sender = certify_sender_rest(&store);
-    append_launched_agent(
-        &store,
-        "claude",
-        "sess-1",
-        Some("receiver-launch"),
-        "receiver",
+    let (_dir, store) = sender_context_room(
+        true,
         rimz::agents::LaunchParams {
             launched_by: Some(Box::new(rimz::agents::LaunchedBy {
                 kind: rimz::ids::AgentKind::new_unchecked("codex"),
@@ -1119,6 +1116,7 @@ fn launcher_prompt_context_is_limited_to_parent_launch() {
             ..Default::default()
         },
     );
+    let expected_sender = certify_sender_rest(&store);
     let full = store.snapshot_cached().unwrap();
     let parent = rimz::address::launch_row(
         full.agents.iter(),

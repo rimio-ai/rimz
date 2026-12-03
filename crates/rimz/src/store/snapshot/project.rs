@@ -832,6 +832,7 @@ impl ReducerState {
         {
             let existing = agent_mut(existing);
             existing.epoch = existing.epoch.max(provisional.epoch);
+            existing.launch_bound |= provisional.launch_bound;
             if let Some(launch_id) = &provisional.launch_id {
                 existing.set_launch_id(launch_id.clone());
             }
@@ -878,13 +879,28 @@ impl ReducerState {
         if self.identity.launch_consumed(&payload.agent_id) {
             return;
         }
+        let launch = payload.launch_id.as_ref().unwrap_or(&payload.agent_id);
+        let epoch = payload.launch.epoch.unwrap_or(0);
+        // A reservationless resume re-emits `Bound` under the resumed session's
+        // own key. Once that non-provisional row has already folded a bind for
+        // the same launch at this epoch or later, skip it: `agent.attached`
+        // places it behind its epoch fence and `rimz.agent-resumed` revives it,
+        // without wiping turn state, epoch, or handle. An unseen or unbound
+        // session, another launch, a higher epoch, or a non-`Bound` state still
+        // folds.
+        if !payload.agent_id.is_provisional()
+            && payload.state == AgentLaunchState::Bound
+            && self.map.get(&key).is_some_and(|row| {
+                row.launch_bound && row.launch_key() == launch && row.epoch >= epoch
+            })
+        {
+            return;
+        }
         // A launch a row of it already holds at this epoch or later is a
         // re-announce, whichever of its rows owns the handle. A swap's
         // reservation, at an epoch above every row of its launch, keeps its
         // agent's handle. A launch under a handle another launch owns is
         // consumed.
-        let launch = payload.launch_id.as_ref().unwrap_or(&payload.agent_id);
-        let epoch = payload.launch.epoch.unwrap_or(0);
         if payload.agent_id.is_provisional()
             && (self.map.iter().any(|(row_key, row)| {
                 row_key.0 == *kind
@@ -1651,6 +1667,7 @@ fn inherit_launch_identity(
         .prior_launch_ids
         .clone_from(&predecessor.prior_launch_ids);
     successor.epoch = predecessor.epoch;
+    successor.launch_bound |= predecessor.launch_bound;
     successor
         .launch_warnings
         .clone_from(&predecessor.launch_warnings);

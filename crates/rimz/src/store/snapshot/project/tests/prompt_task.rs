@@ -169,7 +169,7 @@ fn launch_prompts_keep_first_and_latest_labels() {
             "codex",
             AgentLaunchPayload {
                 prompt: Some(prompt.to_owned()),
-                ..launch_payload("launch-a", "lucid-atlas")
+                ..launch_payload("launch_a", "lucid-atlas")
             },
         );
         event.timestamp = Timestamp::from_second(epoch().as_second() + offset).unwrap();

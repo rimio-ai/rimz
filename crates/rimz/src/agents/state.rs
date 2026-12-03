@@ -1598,10 +1598,11 @@ pub struct AgentState {
     /// continuation on a shared session row, and never lowered.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub epoch: u32,
-    /// A provisional row's wrapper recorded its pane bind, so the launch
-    /// stood: set by the `Bound` launch event or an `agent.attached` bind and
-    /// kept through a later failure or pane close. Registered session rows
-    /// stand without it.
+    /// Whether this row folded a `Bound` launch (or a provisional
+    /// `agent.attached` bind), kept through failure, pane close, provisional
+    /// adoption/absorption, and same-instance launch inheritance. A provisional
+    /// row needs it to stand; registered session rows stand without it and use
+    /// it to skip duplicate or stale same-launch `Bound` events on resume.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub launch_bound: bool,
     /// The fresh launch's configured system-prompt baseline, unchanged by resume.
