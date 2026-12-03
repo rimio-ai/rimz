@@ -1434,6 +1434,10 @@ fn classify_diagnostic(
         | DiagEvent::WorkflowRetry { .. }
         | DiagEvent::WorkflowRerun { .. }
         | DiagEvent::WorkflowRunsEnded { .. }
+        | DiagEvent::StrandVerdict {
+            outcome: rimz::diag::record::StrandVerdictOutcome::Completed,
+            ..
+        }
         | DiagEvent::FrameRejected { .. }
         | DiagEvent::PaneCarryForward { .. }
         | DiagEvent::GateHold { .. }
@@ -1525,6 +1529,12 @@ fn classify_diagnostic(
         | DiagEvent::SubagentOrphanRepairFailed { .. }
         | DiagEvent::SubagentZoneLookupFailed { .. }
         | DiagEvent::SubagentPaneBindTimeout { .. }
+        | DiagEvent::StrandVerdict {
+            outcome:
+                rimz::diag::record::StrandVerdictOutcome::HeldUnread
+                | rimz::diag::record::StrandVerdictOutcome::Failed,
+            ..
+        }
         | DiagEvent::ProviderStartupExit { .. }
         | DiagEvent::ScopedBindRestoreFailed { .. }
         | DiagEvent::HostRelayRefused { .. }

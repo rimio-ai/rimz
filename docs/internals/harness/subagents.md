@@ -461,7 +461,7 @@ A live launcher with open team runs whose entire cohort has ended is a digest ca
 
 Row stamps make repeated passes and races idempotent. Each diagnostic means the normal wrapper path was missed ([diagnostics.md](../diagnostics.md)).
 
-The sweep reads no message queue, so the peer helper verifies on both checks that nothing is owed and keeps a racing wake turn intact. A provider can die before its first hook, so the peer scan also checks the recorded process's liveness, including for a `Pending` launch run. Unknown liveness is not death.
+The sweep reads no message queue, so the peer helper checks on both passes that the current peer has not ended or died before asking the [strand settle](./scripting.md#parked-runs) whether anything is owed. A peer that dies between checks fails with `peer session ended`, and a racing wake turn stays intact. A provider can die before its first hook, so the peer scan also checks the recorded process's liveness, including for a `Pending` launch run. Unknown liveness is not death.
 
 ### The deadline ladder
 

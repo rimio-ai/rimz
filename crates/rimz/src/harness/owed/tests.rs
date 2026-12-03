@@ -46,6 +46,124 @@ fn register(store: &Store, name: &str, parent: Option<&str>) {
 }
 
 #[test]
+fn owed_read_distinguishes_unread_from_no_wake() {
+    use crate::agents::SessionOrigin;
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::event::EventEnvelope;
+    use jiff::Timestamp;
+    use std::time::Duration;
+
+    let kind = AgentKind::new_unchecked("codex");
+    let mut actual = Vec::new();
+    for case in [
+        "unread",
+        "no row",
+        "visible",
+        "replaced",
+        "superseded",
+        "ghost",
+    ] {
+        let (_dir, store) = fixture();
+        let id = AgentSessionId::from("parent");
+        let now = Timestamp::now();
+        let session = |name: &str, at: Timestamp| {
+            let mut observation =
+                AgentLifecycleObservation::new(Some(name.into()), LifecycleSignal::Registered);
+            observation.agent_name = Some(name.to_owned());
+            observation.origin = Some(SessionOrigin::Fresh);
+            observation.pane_id = Some(crate::ids::PaneId::parse("tmux:%1").unwrap());
+            let mut event = EventEnvelope::agent_lifecycle(
+                store.paths().workspace_id.clone(),
+                "owed-test",
+                kind.as_str(),
+                "SessionStart",
+                &observation,
+            );
+            event.timestamp = at;
+            // Keep the durable row open: this test exercises the snapshot reap only.
+            crate::store::event_log::append(&store.paths().events_log, &event).unwrap();
+        };
+        match case {
+            "unread" | "visible" => {
+                register(&store, id.as_str(), None);
+                if case == "unread" {
+                    let mut observation = AgentLifecycleObservation::new(
+                        Some(id.clone()),
+                        LifecycleSignal::TurnStarted { turn_id: None },
+                    );
+                    observation.runtime_owner = Some(RuntimeOwner::new(
+                        RuntimeOwnerKind::Agent,
+                        id.as_str(),
+                        u32::MAX,
+                        None,
+                    ));
+                    store
+                        .append_agent_lifecycle(AgentLifecycleIntent {
+                            session_name: "owed-test",
+                            agent_kind: kind.clone(),
+                            event_name: "test",
+                            observation: &observation,
+                            spawned_subagents: &[],
+                        })
+                        .unwrap();
+                }
+            }
+            "superseded" => {
+                session(id.as_str(), now - Duration::from_secs(2));
+                session("successor", now);
+            }
+            "ghost" => session(id.as_str(), now - Duration::from_secs(4 * 60 * 60)),
+            "replaced" => {
+                for (agent_id, epoch, pane_id) in [
+                    (id.as_str(), 0, "tmux:%1"),
+                    ("launch_replacement", 1, "tmux:%2"),
+                ] {
+                    store.append_event(&EventEnvelope::new(
+                        store.paths().workspace_id.clone(), "owed-test", kind.as_str(),
+                        "agent", "agent.launched", serde_json::json!({
+                            "agent_id": agent_id, "launch_id": "launch_original",
+                            "agent_name": "parent", "epoch": epoch, "state": "bound", "pane_id": pane_id
+                        }),
+                    )).unwrap();
+                }
+            }
+            "no row" => {}
+            _ => unreachable!("all fixture cases are listed"),
+        }
+        if case != "no row" {
+            assert!(
+                store
+                    .audit_rows()
+                    .unwrap()
+                    .find(&kind, &id)
+                    .is_some_and(|row| row.ended_at.is_none()),
+                "{case} must still have an open durable row"
+            );
+        }
+        assert_eq!(
+            find_agent(&store.snapshot_cached().unwrap().agents, &kind, &id).is_some(),
+            case == "visible",
+            "{case}"
+        );
+        actual.push((
+            case,
+            read_owed_wake(&store, &kind, &id, |_, _, _| ()).unwrap(),
+        ));
+    }
+    assert_eq!(
+        actual,
+        [
+            ("unread", OwedReading::Unread(())),
+            ("no row", OwedReading::None(())),
+            ("visible", OwedReading::None(())),
+            ("replaced", OwedReading::None(())),
+            ("superseded", OwedReading::None(())),
+            ("ghost", OwedReading::None(())),
+        ]
+    );
+}
+
+#[test]
 fn compaction_continue_keeps_only_its_live_card_owed_until_it_settles_or_clears() {
     use crate::store::message::SoftCompactStep;
 

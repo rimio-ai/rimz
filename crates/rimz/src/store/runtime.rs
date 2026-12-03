@@ -4,6 +4,8 @@
 //! recorded owner process is still the same live process. Audit views bypass
 //! this filter and read durable history as written.
 
+use jiff::Timestamp;
+
 use crate::agents::state::LaunchHolders;
 use crate::agents::{AgentState, AgentStatus};
 use crate::ids::{AgentKind, AgentSessionId};
@@ -13,10 +15,19 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use super::session_death;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeScope {
     Runtime,
     Audit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RuntimeDropReason {
+    Replaced,
+    Superseded,
+    GhostTtl,
 }
 
 /// Shared durable rows, including ended sessions, without derived replaced marks.
@@ -42,6 +53,23 @@ impl AuditRows {
 
     pub fn find(&self, kind: &str, agent_id: &AgentSessionId) -> Option<&AgentState> {
         self.agents.find(kind, agent_id)
+    }
+
+    /// The snapshot exclusions the durable rows can explain for a missing open card.
+    pub(crate) fn runtime_drop_reason(
+        &self,
+        row: &AgentState,
+        now: Timestamp,
+    ) -> Option<RuntimeDropReason> {
+        if LaunchHolders::new(self.iter()).replaced(row) {
+            Some(RuntimeDropReason::Replaced)
+        } else if session_death::runtime_superseded(row, self.iter()) {
+            Some(RuntimeDropReason::Superseded)
+        } else if session_death::runtime_ghost(now, row) {
+            Some(RuntimeDropReason::GhostTtl)
+        } else {
+            None
+        }
     }
 
     /// Copy one row with the same replaced mark as the full Audit projection.

@@ -1220,6 +1220,36 @@ fn model_catalog_baked_fallback_stays_investigate_when_cached_catalog_merges() {
 
 #[test]
 fn diagnostic_classification_covers_retained_and_reason_sensitive_events() {
+    let strand = [
+        (
+            "held_unread",
+            model::DoctorState::Investigate,
+            model::DoctorImpact::Warn,
+        ),
+        (
+            "failed",
+            model::DoctorState::Investigate,
+            model::DoctorImpact::Warn,
+        ),
+        (
+            "completed",
+            model::DoctorState::Contained,
+            model::DoctorImpact::Info,
+        ),
+    ];
+    for (outcome, state, impact) in strand {
+        let event: DiagEvent = serde_json::from_value(serde_json::json!({
+            "kind": "strand_verdict", "run_id": rimz::RunId::new(), "agent_kind": "codex",
+            "agent_id": "session", "parked_at": "2026-01-01T00:00:00Z",
+            "outcome": outcome, "card_in_snapshot": outcome == "completed"
+        }))
+        .unwrap();
+        assert_eq!(
+            classify_diagnostic(&event, event.severity()),
+            (state, impact),
+            "{outcome}"
+        );
+    }
     let retained_line = serde_json::to_string(&serde_json::json!({
         "v": "rimz.diag.v1",
         "workspace_id": "ws-test",

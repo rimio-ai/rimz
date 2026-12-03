@@ -151,17 +151,8 @@ impl SidebarSnapshot {
     /// hours. Recent ownerless sessions are kept.
     pub fn reap_stale_sessions(&mut self) {
         let now = self.now;
-        retain_unsuperseded(Arc::make_mut(&mut self.agents), session_death::supersedes);
-        Arc::make_mut(&mut self.agents).retain(|agent| {
-            // Provider-native subagents are kept until their parent leaves.
-            // Pane-backed launched children follow ordinary session liveness.
-            if agent.is_provider_subagent() {
-                return true;
-            }
-            !(session_death::agent_is_pidless(agent)
-                && session_death::session_age_secs(now, agent)
-                    > session_death::GHOST_SESSION_TTL_SECS)
-        });
+        retain_unsuperseded(Arc::make_mut(&mut self.agents));
+        Arc::make_mut(&mut self.agents).retain(|agent| !session_death::runtime_ghost(now, agent));
     }
 
     /// Whether every live, non-sidebar view in `panes` is the `rimzd` daemon
@@ -209,30 +200,17 @@ impl SidebarSnapshot {
     }
 }
 
-/// Retain only full sessions not superseded under `supersedes(older, newer)`;
-/// provider-native subagents leave transitively with their parent.
-fn retain_unsuperseded(
-    agents: &mut Vec<AgentState>,
-    supersedes: impl Fn(&AgentState, &AgentState) -> bool,
-) {
+fn retain_unsuperseded(agents: &mut Vec<AgentState>) {
     // Mark each superseded older session by position, borrowing `agents`
     // read-only. Runs on every snapshot rebuild, so an owned key set would add
     // avoidable string allocations per call; the parallel `Vec<bool>` keeps it
     // allocation-free per agent.
     let superseded: Vec<bool> = agents
         .iter()
-        .map(|older| {
-            !older.is_provider_subagent()
-                && agents
-                    .iter()
-                    .any(|newer| !newer.is_provider_subagent() && supersedes(older, newer))
-        })
+        .map(|older| session_death::runtime_superseded(older, agents.iter()))
         .collect();
     // `Vec::retain` visits each element once, front to back, so a cursor over
     // `superseded` stays aligned with `agents` without a hand-rolled index.
     let mut superseded = superseded.into_iter();
-    agents.retain(|agent| {
-        let is_superseded = superseded.next().unwrap_or(false);
-        agent.is_provider_subagent() || !is_superseded
-    });
+    agents.retain(|_| !superseded.next().unwrap_or(false));
 }

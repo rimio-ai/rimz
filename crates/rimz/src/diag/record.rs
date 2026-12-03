@@ -296,6 +296,42 @@ impl HostedCarryDropReason {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum StrandVerdictOutcome {
+    HeldUnread,
+    Failed,
+    Completed,
+}
+
+impl StrandVerdictOutcome {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::HeldUnread => "held_unread",
+            Self::Failed => "failed",
+            Self::Completed => "completed",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrandOwnerLiveness {
+    Live,
+    Dead,
+    ForeignNamespace,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StrandDropReason {
+    Replaced,
+    Superseded,
+    GhostTtl,
+    DeadOwner,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LocalSessionBindRejectReason {
     StaleLaunchClock,
     PaneReserved,
@@ -673,6 +709,28 @@ pub enum DiagEvent {
         polls: u64,
         last_read: SubagentPaneBindRead,
     },
+    StrandVerdict {
+        run_id: RunId,
+        agent_kind: AgentKind,
+        agent_id: AgentSessionId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch_id: Option<AgentSessionId>,
+        parked_at: jiff::Timestamp,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parked_on: Option<String>,
+        outcome: StrandVerdictOutcome,
+        card_in_snapshot: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_process_start: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        owner_liveness: Option<StrandOwnerLiveness>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped_by: Option<StrandDropReason>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_waits: Option<usize>,
+    },
     SidebarViewRepaired {
         view: String,
         closed: Vec<PaneId>,
@@ -921,6 +979,10 @@ impl DiagEvent {
             | Self::SubagentOrphanRepairFailed { .. }
             | Self::SubagentZoneLookupFailed { .. }
             | Self::SubagentPaneBindTimeout { .. }
+            | Self::StrandVerdict {
+                outcome: StrandVerdictOutcome::HeldUnread | StrandVerdictOutcome::Failed,
+                ..
+            }
             | Self::SidebarViewRepairFailed { .. }
             | Self::ProviderStartupExit { .. }
             | Self::PaneCacheDivergence { .. }
@@ -972,6 +1034,10 @@ impl DiagEvent {
             | Self::MixedBuildWriters { .. }
             | Self::TopologyWriterChanged { .. }
             | Self::SubagentDigestBackstopped { .. }
+            | Self::StrandVerdict {
+                outcome: StrandVerdictOutcome::Completed,
+                ..
+            }
             | Self::SoftCompactReminderWithheld { .. }
             | Self::RecoverySeatRefilled { .. }
             | Self::RecoveryChildEnded { .. }
@@ -1057,6 +1123,7 @@ impl DiagEvent {
             Self::SubagentOrphanRepairFailed { .. } => "subagent_orphan_repair_failed",
             Self::SubagentZoneLookupFailed { .. } => "subagent_zone_lookup_failed",
             Self::SubagentPaneBindTimeout { .. } => "subagent_pane_bind_timeout",
+            Self::StrandVerdict { .. } => "strand_verdict",
             Self::ProviderStartupExit { .. } => "provider_startup_exit",
             Self::ScopedBindRestored { .. } => "scoped_bind_restored",
             Self::ScopedBindRestoreFailed { .. } => "scoped_bind_restore_failed",
@@ -1358,6 +1425,16 @@ impl DiagEvent {
             Self::SubagentPaneBindTimeout { run_id, .. } => {
                 format!("{}:{run_id}", self.kind_name())
             }
+            Self::StrandVerdict {
+                run_id,
+                parked_at,
+                outcome,
+                ..
+            } => format!(
+                "{}:{run_id}:{parked_at}:{}",
+                self.kind_name(),
+                outcome.as_str()
+            ),
             Self::ProviderStartupExit {
                 agent_kind,
                 agent_name,
@@ -2005,6 +2082,16 @@ impl DiagEvent {
                     SubagentPaneBindCaller::Launch => "launch",
                     SubagentPaneBindCaller::Resume => "resume",
                 }
+            ),
+            Self::StrandVerdict {
+                run_id,
+                agent_kind,
+                agent_id,
+                outcome,
+                ..
+            } => format!(
+                "strand verdict {} for run {run_id} ({agent_kind}/{agent_id})",
+                outcome.as_str()
             ),
             Self::PaneCacheDivergence {
                 pane_id,
