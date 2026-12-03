@@ -8,7 +8,7 @@ This page covers running workflows and the shape of a workflow script. `rimz wor
 
 ## Write a workflow script
 
-A workflow's `workflow.js` is an ES module. It starts with `export const meta = { name, description }` and exports its flow as its default function:
+A workflow's `workflow.js` is an ES module. It starts with `export const meta = { name, description }` (with an optional `args` schema) and exports its flow as its default function:
 
 ```js
 export const meta = { name: 'check', description: 'Run checks and report' }
@@ -20,6 +20,8 @@ export default async function () {
   return result
 }
 ```
+
+To check inputs before anything runs, add an optional `args` schema to `meta` as a plain literal in the five keywords an agent answer schema uses (`type`, `required`, `properties`, `enum`, and `items`). Unknown keys are refused wherever the schema lists `properties`, while an object with no listed `properties` stays open. Omitted start args are checked as `{}`, so a workflow whose fields are all optional starts without `--args` while the script sees `args` as `undefined`; an explicit top-level or booked value (`null` included) is checked as passed (in a nested `workflow` call, `args: null` reaches the callee as `undefined` and checks as `{}`). RimZ checks `meta.args` shape whenever the script loads, and checks start args on `rimz workflow run`, the MCP `workflow` tool, nested `workflow` calls, and workflow bookings (`schedule` and `rimz loop add --workflow`).
 
 Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell`, `watch`, `workflow`, `schedule`, `now`, `sleep`, `cases`, `poll`, `check`, `file`, `brief`, `phase`, `args`, `pipeline`, `parallel`, `onCause`, `pool`, `dag`, `ms`, `reads`, `log`, and `describe`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
 
@@ -51,7 +53,7 @@ rimz workflow run land -w feat-x --timeout 3d
 
 What it does on your machine, in order:
 
-1. Loads the script and refuses one that does not load, creating nothing.
+1. Loads the script and checks `--args` against `meta.args` (when declared), refusing a script that does not load or args that do not fit without creating a run.
 2. Copies the workflow's files into `~/.rimz/ws/<workspace-dir>/owned/workflow-runs/<run-id>/files/`. The run reads this copy, so an edit you make to the workflow afterwards does not reach a run already going (`resume` takes it).
 3. Writes the run's record beside it and runs the script until it waits: on an agent, a command, a watch, or a sleep.
 4. Prints the run id and `→ rimz workflow show <run>`, and exits.

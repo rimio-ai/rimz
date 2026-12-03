@@ -1851,8 +1851,8 @@ fn call_numbered<'js, B: Block>(
 }
 
 /// Start the body of `workflow` call `number` at once, its calls numbered in the caller's run,
-/// or fail the call `invalid` at its number when its script cannot be read, does not load, or
-/// runs too deep.
+/// or fail the call `invalid` at its number when its script cannot be read, does not load, refuses
+/// its `args` against `meta.args`, or runs too deep.
 fn start_called<'js>(
     ctx: &Ctx<'js>,
     state: &Rc<RefCell<State>>,
@@ -1901,8 +1901,15 @@ fn start_called<'js>(
         Ok(called) => called,
         Err(reason) => return refused(reason),
     };
-    if let Err(reason) = super::load::body(&text, matches!(target, WorkflowTarget::Script(_))) {
-        return refused(format!("{name}: {reason}"));
+    let meta = match super::load::body(&text, matches!(target, WorkflowTarget::Script(_))) {
+        Ok(meta) => meta,
+        Err(reason) => return refused(format!("{name}: {reason}")),
+    };
+    if let Some(refusal) = meta
+        .as_ref()
+        .and_then(|meta| meta.args_refusal(workflow.args.as_ref()))
+    {
+        return refused(refusal);
     }
     let label = match target {
         WorkflowTarget::Name(value) | WorkflowTarget::Path(value) => {

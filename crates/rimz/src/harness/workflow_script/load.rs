@@ -9,6 +9,33 @@ use serde_json::{Map, Value};
 pub struct Meta {
     pub name: String,
     pub description: String,
+    #[serde(default, deserialize_with = "schema_map")]
+    pub args: Option<Map<String, Value>>,
+}
+
+fn schema_map<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Map<String, Value>>, D::Error> {
+    Map::<String, Value>::deserialize(deserializer).map(Some)
+}
+
+impl Meta {
+    /// Parse the leading `meta` statement of `text` as data, without running QuickJS.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        load(text)
+    }
+
+    /// Why `args` do not fit this workflow's `meta.args` schema, or `None` when the workflow
+    /// declares none or `args` fits. Absent `args` (`None`) are checked as `{}` so a workflow
+    /// whose args are all optional starts with none, while `Some(value)` (`null` included) is
+    /// checked as passed so the check tests the value the script receives.
+    pub fn args_refusal(&self, args: Option<&Value>) -> Option<String> {
+        let schema = self.args.as_ref()?;
+        let none = Value::Object(Map::new());
+        let args = args.unwrap_or(&none);
+        crate::harness::block::args_misfit(schema, args)
+            .map(|reason| format!("the workflow's args do not fit its schema: {reason}"))
+    }
 }
 
 const SHAPE: &str = "a workflow script starts with `export const meta = { name, description }`";
@@ -43,16 +70,23 @@ pub(super) fn load(text: &str) -> Result<Meta, String> {
             cursor.line()
         ));
     }
-    serde_json::from_value(value).map_err(|error| format!("line {line}: `meta`: {error}"))
+    let meta: Meta =
+        serde_json::from_value(value).map_err(|error| format!("line {line}: `meta`: {error}"))?;
+    if let Some(schema) = &meta.args
+        && let Some(refusal) = crate::harness::block::schema_refusal("meta.args", schema)
+    {
+        return Err(format!("line {line}: {refusal}"));
+    }
+    Ok(meta)
 }
 
 /// Check the `meta` statement of a called workflow's script: required for file and name calls,
 /// and checked when inline `script` text starts with `export const meta`.
-pub(super) fn body(text: &str, meta_optional: bool) -> Result<(), String> {
+pub(super) fn body(text: &str, meta_optional: bool) -> Result<Option<Meta>, String> {
     if meta_optional && !starts_with_meta(text)? {
-        return Ok(());
+        return Ok(None);
     }
-    load(text).map(drop)
+    load(text).map(Some)
 }
 
 fn starts_with_meta(text: &str) -> Result<bool, String> {

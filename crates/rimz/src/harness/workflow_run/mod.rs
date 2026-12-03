@@ -116,8 +116,9 @@ pub(crate) fn start(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Re
     step::advance(&Run::new(state, room, &id))
 }
 
-/// Create a run: seal its script and write its record, advancing nothing. Under `check_loads`, a
-/// script that does not load refuses the start and leaves no home.
+/// Create a run: seal its script, check `args` against `meta.args`, and write its record,
+/// advancing nothing. Under `check_loads`, a script that does not load refuses the start and
+/// leaves no home.
 pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> Result<()> {
     let run = Run::new(state, room, &input.id);
     let now = room.now();
@@ -135,9 +136,11 @@ pub(crate) fn create(state: &StatePaths, room: &Rc<dyn Room>, input: Start) -> R
     let checkout = input.checkout.clone();
     let first = files::generation(&staged, 1);
     let root = files::seal_root(&first, &input.origin, &checkout, &**room);
-    let root = root.and_then(|()| match input.check_loads {
-        true => files::check_loads(&first),
-        false => Ok(()),
+    let root = root.and_then(|()| {
+        if input.check_loads {
+            files::check_loads(&first)?;
+        }
+        files::check_meta_args(&first, input.args.as_ref())
     });
     if let Err(error) = root {
         let _ = std::fs::remove_dir_all(&staged);

@@ -3331,7 +3331,8 @@ path = "crates/rimz/src/launcher"
 # `checkout::caller_host_path` removed in favor of `sandbox::map_caller_path` (-1).
 # `agent_pane::find_for_close` thaws swap-frozen panes and withdraws unloaded entries without resuming them (+1).
 # `context::resolve_live_caller` lets the MCP tasks, join, and non-ask stop tools resolve a starting caller on a provisional launch id (+1).
-surface-budget = 219
+# `workflow_start::check_installed_args` checks booked workflow args against `meta.args` without QuickJS (+1).
+surface-budget = 220
 
 [[verdict]]
 kind = "item"
@@ -6686,7 +6687,8 @@ allowed-dependencies = [
 # `Cause::catchable`, the one list of catchable causes that `answers` and the script prelude read
 # (+1).
 # `Workflow::target` and `WorkflowTarget::text` derive and read the workflow target carrier (+2).
-surface-budget = 49
+# `args_misfit` is the strict variant of `answer_misfit` for workflow `meta.args` (+1).
+surface-budget = 50
 
 [[module]]
 path = "crates/rimz/src/mcp"

@@ -1344,7 +1344,8 @@ fn meta_is_read_without_running_the_body() {
         loaded,
         Meta {
             name: "try".to_owned(),
-            description: "A script under test".to_owned()
+            description: "A script under test".to_owned(),
+            args: None,
         }
     );
 }
@@ -1380,6 +1381,234 @@ fn a_meta_that_is_not_a_literal_is_refused_with_its_line() {
         refused("export const meta = { name: 'a' }\n"),
         "line 1: `meta`: missing field `description`"
     );
+}
+
+#[test]
+fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_object_and_null_as_null()
+ {
+    let valid = load::load(
+        "export const meta = {\n\
+           name: 'triage',\n\
+           description: 'All optional args',\n\
+           args: {\n\
+             type: 'object',\n\
+             properties: { notes_dir: { type: 'string' } },\n\
+           },\n\
+         }\n\
+         export default async function () { return 1 }\n",
+    )
+    .expect("valid meta.args loads");
+    assert_eq!(
+        valid.args,
+        Some(
+            json!({
+                "type": "object",
+                "properties": { "notes_dir": { "type": "string" } },
+            })
+            .as_object()
+            .unwrap()
+            .clone()
+        )
+    );
+
+    let shape_cases = [
+        (
+            "sixth keyword",
+            "export const meta = { name: 'a', description: 'b', args: { type: 'object', additionalProperties: false } }\n\
+             export default async function () {}\n",
+            "line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+        ),
+        (
+            "nested unknown keyword",
+            "\nexport const meta = { name: 'a', description: 'b', args: { properties: { x: { minLength: 1 } } } }\n\
+             export default async function () {}\n",
+            "line 2: `meta.args.properties.x` uses `minLength`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+        ),
+        (
+            "bad type",
+            "export const meta = { name: 'a', description: 'b', args: { type: 'bogus' } }\n\
+             export default async function () {}\n",
+            "line 1: `meta.args.type` names no JSON type: one of `object`, `array`, `string`, `number`, `integer`, `boolean`, and `null`, or an array of them",
+        ),
+        (
+            "null args schema",
+            "export const meta = { name: 'a', description: 'b', args: null }\n\
+             export default async function () {}\n",
+            "line 1: `meta`: invalid type: null, expected a map",
+        ),
+        (
+            "string args schema",
+            "export const meta = { name: 'a', description: 'b', args: 'object' }\n\
+             export default async function () {}\n",
+            "line 1: `meta`: invalid type: string \"object\", expected a map",
+        ),
+    ];
+    let got_shape: Vec<_> = shape_cases
+        .iter()
+        .map(|(label, text, _)| {
+            (
+                *label,
+                load::load(text).err(),
+                loads("workflow.js", text, None).err(),
+            )
+        })
+        .collect();
+    let want_shape: Vec<_> = shape_cases
+        .iter()
+        .map(|(label, _, expected)| {
+            (
+                *label,
+                Some((*expected).to_owned()),
+                Some((*expected).to_owned()),
+            )
+        })
+        .collect();
+    assert_eq!(got_shape, want_shape);
+
+    let required = load::load(
+        "export const meta = {\n\
+           name: 'review',\n\
+           description: 'Needs base',\n\
+           args: {\n\
+             type: 'object',\n\
+             required: ['base'],\n\
+             properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
+           },\n\
+         }\n",
+    )
+    .unwrap();
+    let open = load::load(
+        "export const meta = { name: 'open', description: 'Open', args: { type: 'object' } }\n",
+    )
+    .unwrap();
+    let scalar = load::load(
+        "export const meta = { name: 'scalar', description: 'String', args: { type: 'string' } }\n",
+    )
+    .unwrap();
+    let nullable_object = load::load(
+        "export const meta = {\n\
+           name: 'nullable',\n\
+           description: 'Object or null',\n\
+           args: { type: ['object', 'null'], properties: { notes_dir: { type: 'string' } } },\n\
+         }\n",
+    )
+    .unwrap();
+    let nullable_enum = load::load(
+        "export const meta = {\n\
+           name: 'mode',\n\
+           description: 'Nullable enum',\n\
+           args: { enum: [null, 'fast'] },\n\
+         }\n",
+    )
+    .unwrap();
+    let none = load::load("export const meta = { name: 'none', description: 'None' }\n").unwrap();
+
+    let null = Value::Null;
+    let valid_notes = json!({ "notes_dir": ".rimz/team" });
+    let bogus = json!({ "bogus": 1 });
+    let good_review = json!({ "base": "origin/main" });
+    let extra_review = json!({ "base": "origin/main", "extra": true });
+    let arbitrary = json!({ "anything": 1 });
+    let hi = json!("hi");
+    let fast = json!("fast");
+
+    let check_cases: Vec<(&str, Option<String>, Option<&str>)> = vec![
+        ("all-optional absent", valid.args_refusal(None), None),
+        (
+            "all-optional null",
+            valid.args_refusal(Some(&null)),
+            Some("the workflow's args do not fit its schema: `args` is not of type object"),
+        ),
+        (
+            "all-optional valid",
+            valid.args_refusal(Some(&valid_notes)),
+            None,
+        ),
+        (
+            "all-optional unknown",
+            valid.args_refusal(Some(&bogus)),
+            Some(
+                "the workflow's args do not fit its schema: `args` has unknown key `bogus`; expected only `notes_dir`",
+            ),
+        ),
+        (
+            "required absent",
+            required.args_refusal(None),
+            Some("the workflow's args do not fit its schema: `args` lacks the required `base`"),
+        ),
+        (
+            "required null",
+            required.args_refusal(Some(&null)),
+            Some("the workflow's args do not fit its schema: `args` is not of type object"),
+        ),
+        (
+            "required valid",
+            required.args_refusal(Some(&good_review)),
+            None,
+        ),
+        (
+            "required unknown",
+            required.args_refusal(Some(&extra_review)),
+            Some(
+                "the workflow's args do not fit its schema: `args` has unknown key `extra`; expected one of `base`, `limit`",
+            ),
+        ),
+        (
+            "open object extra",
+            open.args_refusal(Some(&arbitrary)),
+            None,
+        ),
+        ("open object absent", open.args_refusal(None), None),
+        (
+            "scalar absent",
+            scalar.args_refusal(None),
+            Some("the workflow's args do not fit its schema: `args` is not of type string"),
+        ),
+        ("scalar valid", scalar.args_refusal(Some(&hi)), None),
+        (
+            "nullable object absent",
+            nullable_object.args_refusal(None),
+            None,
+        ),
+        (
+            "nullable object null",
+            nullable_object.args_refusal(Some(&null)),
+            None,
+        ),
+        (
+            "nullable object valid",
+            nullable_object.args_refusal(Some(&valid_notes)),
+            None,
+        ),
+        (
+            "nullable enum null",
+            nullable_enum.args_refusal(Some(&null)),
+            None,
+        ),
+        (
+            "nullable enum absent",
+            nullable_enum.args_refusal(None),
+            Some(
+                "the workflow's args do not fit its schema: `args` is not one of the schema's `enum` values",
+            ),
+        ),
+        (
+            "nullable enum valid",
+            nullable_enum.args_refusal(Some(&fast)),
+            None,
+        ),
+        ("no schema absent", none.args_refusal(None), None),
+        ("no schema arbitrary", none.args_refusal(Some(&hi)), None),
+    ];
+    let got_check: Vec<_> = check_cases
+        .iter()
+        .map(|(label, got, _)| (*label, got.as_deref()))
+        .collect();
+    let want_check: Vec<_> = check_cases
+        .iter()
+        .map(|(label, _, want)| (*label, *want))
+        .collect();
+    assert_eq!(got_check, want_check);
 }
 
 #[test]
@@ -2547,6 +2776,131 @@ fn a_called_workflow_that_cannot_be_read_fails_at_its_number() {
             .as_str()
             .is_some_and(|reason| reason.starts_with("broken.js: line 2: ")),
         "{tried}"
+    );
+}
+
+#[test]
+fn nested_workflow_call_refuses_bad_args_invalid_before_callee_starts() {
+    let strict = "\
+        export const meta = {\n\
+          name: 'strict',\n\
+          description: 'Needs base',\n\
+          args: {\n\
+            type: 'object',\n\
+            required: ['base'],\n\
+            properties: { base: { type: 'string' } },\n\
+          },\n\
+        }\n\
+        export default async function () {\n\
+          await shell({ command: 'echo should-not-run' })\n\
+          return args.base\n\
+        }\n";
+    let optional = "\
+        export const meta = {\n\
+          name: 'optional',\n\
+          description: 'Optional args',\n\
+          args: {\n\
+            type: 'object',\n\
+            properties: { notes_dir: { type: 'string' } },\n\
+          },\n\
+        }\n\
+        export default async function () {\n\
+          return { undef: args === undefined, dir: args?.notes_dir ?? null }\n\
+        }\n";
+    let bad_schema = "\
+        export const meta = {\n\
+          name: 'bad-schema',\n\
+          description: 'Malformed schema',\n\
+          args: { type: 'object', additionalProperties: false },\n\
+        }\n\
+        export default async function () {\n\
+          await shell({ command: 'echo should-not-run' })\n\
+        }\n";
+    let inline_strict = "\
+        export const meta = {\n\
+          name: 'inline',\n\
+          description: 'Inline schema',\n\
+          args: { type: 'object', required: ['k'], properties: { k: { type: 'string' } } },\n\
+        }\n\
+        export default async function () {\n\
+          await shell({ command: 'echo should-not-run' })\n\
+          return args.k\n\
+        }\n";
+
+    let body = format!(
+        "const missing = await workflow({{ name: 'strict' }})\n\
+           .catch(onCause('invalid', f => [f.block, f.cause, f.step, f.reason]))\n\
+         const nullArgs = await workflow({{ name: 'strict', args: null }})\n\
+           .catch(onCause('invalid', f => [f.block, f.cause, f.step, f.reason]))\n\
+         const unknown = await workflow({{ name: 'strict', args: {{ base: 'main', extra: 1 }} }})\n\
+           .catch(onCause('invalid', f => [f.block, f.cause, f.step, f.reason]))\n\
+         const malformed = await workflow({{ name: 'bad-schema' }})\n\
+           .catch(onCause('invalid', f => [f.block, f.cause, f.step, f.reason]))\n\
+         const inlineBad = await workflow({{ script: {inline_strict:?}, args: {{}} }})\n\
+           .catch(onCause('invalid', f => [f.block, f.cause, f.step, f.reason]))\n\
+         const optAbsent = await workflow({{ name: 'optional' }})\n\
+         const optNull = await workflow({{ name: 'optional', args: null }})\n\
+         const optGiven = await workflow({{ name: 'optional', args: {{ notes_dir: 'd' }} }})\n\
+         return {{ missing, nullArgs, unknown, malformed, inlineBad, optAbsent, optNull, optGiven }}"
+    );
+
+    let replay = called(
+        &body,
+        Vec::new(),
+        reading(&[
+            ("strict", "strict.js", strict),
+            ("optional", "optional.js", optional),
+            ("bad-schema", "bad-schema.js", bad_schema),
+        ]),
+    );
+    assert!(
+        replay
+            .calls
+            .iter()
+            .all(|call| call.block == BlockName::Workflow),
+        "no child block may run under a refused nested call: {:?}",
+        replay.calls
+    );
+    let End::Returned(result) = replay.end else {
+        panic!("expected return, got {:?}", replay.end);
+    };
+    assert_eq!(
+        result,
+        json!({
+            "missing": [
+                "workflow",
+                "invalid",
+                1,
+                "the workflow's args do not fit its schema: `args` lacks the required `base`"
+            ],
+            "nullArgs": [
+                "workflow",
+                "invalid",
+                2,
+                "the workflow's args do not fit its schema: `args` lacks the required `base`"
+            ],
+            "unknown": [
+                "workflow",
+                "invalid",
+                3,
+                "the workflow's args do not fit its schema: `args` has unknown key `extra`; expected only `base`"
+            ],
+            "malformed": [
+                "workflow",
+                "invalid",
+                4,
+                "bad-schema.js: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+            ],
+            "inlineBad": [
+                "workflow",
+                "invalid",
+                5,
+                "the workflow's args do not fit its schema: `args` lacks the required `k`"
+            ],
+            "optAbsent": { "undef": true, "dir": null },
+            "optNull": { "undef": true, "dir": null },
+            "optGiven": { "undef": false, "dir": "d" },
+        })
     );
 }
 

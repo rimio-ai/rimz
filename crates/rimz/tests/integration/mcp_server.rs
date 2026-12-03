@@ -7487,6 +7487,276 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
     server.close();
 }
 
+#[test]
+fn the_workflow_and_schedule_tools_check_meta_args() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    deploy_workflow(
+        &env,
+        "strict",
+        "export const meta = {\n\
+           name: 'strict',\n\
+           description: 'Strict args',\n\
+           args: {\n\
+             type: 'object',\n\
+             required: ['base'],\n\
+             properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
+           },\n\
+         }\n\
+         export default async function () { return await watch({ when: 'pr=merged' }) }\n",
+    );
+    deploy_workflow(
+        &env,
+        "triage",
+        "export const meta = {\n\
+           name: 'triage',\n\
+           description: 'Optional args',\n\
+           args: { type: 'object', properties: { notes_dir: { type: 'string' } } },\n\
+         }\n\
+         export default async function () { return await watch({ when: 'pr=merged' }) }\n",
+    );
+    deploy_workflow(
+        &env,
+        "bad-schema",
+        "export const meta = {\n\
+           name: 'bad-schema',\n\
+           description: 'Bad',\n\
+           args: { type: 'object', additionalProperties: false },\n\
+         }\n\
+         export default async function () { return 1 }\n",
+    );
+    deploy_workflow(
+        &env,
+        "booker",
+        "export const meta = { name: 'booker', description: 'Books strict' }\n\
+         export default async function () {\n\
+           return await schedule({\n\
+             name: 'script-bad',\n\
+             trigger: 'at',\n\
+             value: '1h',\n\
+             tool: 'workflow',\n\
+             arguments: { name: 'strict', args: { bogus: 1 } },\n\
+           }).catch(onCause('invalid', f => ({ cause: f.cause, reason: f.reason })))\n\
+         }\n",
+    );
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    let refuse = |server: &mut McpServer, id: i64, tool: &str, arguments: Value| {
+        let (answer, is_error) = server.answer(id, tool, arguments);
+        assert!(is_error, "{tool} should refuse: {answer}");
+        answer["error"].as_str().unwrap().to_owned()
+    };
+
+    // MCP `schedule` tool checks meta.args at book time (including names with a trailing slash).
+    assert_eq!(
+        refuse(
+            &mut server,
+            1,
+            "schedule",
+            json!({
+                "name": "s-slash",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "strict/" },
+            })
+        ),
+        "the workflow's args do not fit its schema: `args` lacks the required `base`"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            2,
+            "schedule",
+            json!({
+                "name": "s1",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "strict" },
+            })
+        ),
+        "the workflow's args do not fit its schema: `args` lacks the required `base`"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            3,
+            "schedule",
+            json!({
+                "name": "s2",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "strict", "args": null },
+            })
+        ),
+        "the workflow's args do not fit its schema: `args` is not of type object"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            4,
+            "schedule",
+            json!({
+                "name": "s2b",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "triage", "args": null },
+            })
+        ),
+        "the workflow's args do not fit its schema: `args` is not of type object"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            5,
+            "schedule",
+            json!({
+                "name": "s3",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "strict", "args": { "base": "main", "extra": 1 } },
+            })
+        ),
+        "the workflow's args do not fit its schema: `args` has unknown key `extra`; expected one of `base`, `limit`"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            6,
+            "schedule",
+            json!({
+                "name": "s4",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "bad-schema" },
+            })
+        ),
+        "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+    );
+
+    // MCP `workflow` tool checks meta.args before creating a run.
+    assert_eq!(
+        refuse(&mut server, 7, "workflow", json!({ "name": "strict" })),
+        "the workflow's args do not fit its schema: `args` lacks the required `base`"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            8,
+            "workflow",
+            json!({ "name": "strict", "args": null })
+        ),
+        "the workflow's args do not fit its schema: `args` is not of type object"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            9,
+            "workflow",
+            json!({ "name": "triage", "args": null })
+        ),
+        "the workflow's args do not fit its schema: `args` is not of type object"
+    );
+    assert_eq!(
+        refuse(
+            &mut server,
+            10,
+            "workflow",
+            json!({ "name": "strict", "args": { "base": "main", "bogus": 1 } })
+        ),
+        "the workflow's args do not fit its schema: `args` has unknown key `bogus`; expected one of `base`, `limit`"
+    );
+    assert!(
+        live_run_ids(&env).is_empty(),
+        "refused workflow tool calls must create no run"
+    );
+
+    // Valid bookings (including trailing-slash installed names) and all-optional workflow calls
+    // with absent args succeed.
+    for (id, tool, arguments) in [
+        (11, "workflow", json!({ "name": "triage" })),
+        (
+            12,
+            "schedule",
+            json!({
+                "name": "ok-triage",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "triage" },
+            }),
+        ),
+        (
+            13,
+            "schedule",
+            json!({
+                "name": "ok-triage-slash",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "triage/" },
+            }),
+        ),
+        (
+            14,
+            "schedule",
+            json!({
+                "name": "ok-strict",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "strict", "args": { "base": "main" } },
+            }),
+        ),
+        (
+            15,
+            "schedule",
+            json!({
+                "name": "ok-strict-slash",
+                "trigger": "at",
+                "value": "1h",
+                "tool": "workflow",
+                "arguments": { "name": "strict/", "args": { "base": "main" } },
+            }),
+        ),
+    ] {
+        let (answer, is_error) = server.answer(id, tool, arguments);
+        assert!(!is_error, "{id} {tool}: {answer}");
+    }
+    server.close();
+
+    // Script `schedule` call booking a workflow with bad args fails `invalid` at book time.
+    let booked = env
+        .rimz()
+        .args(["workflow", "run", "booker"])
+        .output()
+        .unwrap();
+    assert!(booked.status.success(), "{booked:?}");
+    let run = String::from_utf8_lossy(&booked.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        run_record(&env, &run).0["ended"]["ending"],
+        json!({
+            "state": "done",
+            "result": {
+                "cause": "invalid",
+                "reason": "the workflow's args do not fit its schema: `args` has unknown key `bogus`; expected one of `base`, `limit`"
+            }
+        })
+    );
+}
+
 /// A caller RimZ cannot identify starts nothing.
 #[test]
 fn the_workflow_tool_starts_nothing_for_a_caller_it_could_not_own_it_for() {

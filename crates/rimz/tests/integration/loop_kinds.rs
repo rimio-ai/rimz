@@ -2670,3 +2670,151 @@ fn window_terms_default_to_the_kind_an_agent_task_launches() {
         );
     }
 }
+
+#[test]
+fn loop_add_workflow_checks_meta_args_at_book_time() {
+    let env = live_room();
+    let write_workflow = |name: &str, text: &str| {
+        let dir = env.rimz_home().join("workflows").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("workflow.js"), text).unwrap();
+    };
+    write_workflow(
+        "strict",
+        "export const meta = {\n\
+           name: 'strict',\n\
+           description: 'Strict args',\n\
+           args: {\n\
+             type: 'object',\n\
+             required: ['base'],\n\
+             properties: { base: { type: 'string' } },\n\
+           },\n\
+         }\n\
+         export default async function () { return args }\n",
+    );
+    write_workflow(
+        "triage",
+        "export const meta = {\n\
+           name: 'triage',\n\
+           description: 'Optional args',\n\
+           args: { type: 'object', properties: { notes_dir: { type: 'string' } } },\n\
+         }\n\
+         export default async function () { return 1 }\n",
+    );
+    write_workflow(
+        "bad-schema",
+        "export const meta = {\n\
+           name: 'bad-schema',\n\
+           description: 'Malformed',\n\
+           args: { type: 'object', additionalProperties: false },\n\
+         }\n\
+         export default async function () { return 1 }\n",
+    );
+
+    let refusals: [(&str, &[&str], &str); 5] = [
+        (
+            "missing required absent",
+            &["--workflow", "strict", "--cron", "0 * * * *"],
+            "loop task `t`: --workflow `strict`: the workflow's args do not fit its schema: `args` lacks the required `base`",
+        ),
+        (
+            "explicit null on strict object",
+            &[
+                "--workflow",
+                "strict",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--args",
+                "null",
+            ],
+            "loop task `t`: --workflow `strict`: the workflow's args do not fit its schema: `args` is not of type object",
+        ),
+        (
+            "explicit null on all-optional object",
+            &[
+                "--workflow",
+                "triage",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--args",
+                "null",
+            ],
+            "loop task `t`: --workflow `triage`: the workflow's args do not fit its schema: `args` is not of type object",
+        ),
+        (
+            "unknown key",
+            &[
+                "--workflow",
+                "strict",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--args",
+                r#"{"base":"main","extra":1}"#,
+            ],
+            "loop task `t`: --workflow `strict`: the workflow's args do not fit its schema: `args` has unknown key `extra`; expected only `base`",
+        ),
+        (
+            "malformed schema",
+            &["--workflow", "bad-schema", "--cron", "0 * * * *"],
+            "loop task `t`: --workflow `bad-schema`: the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+        ),
+    ];
+    for (label, flags, expected) in refusals {
+        let output = env
+            .rimz()
+            .args(["loop", "add", "t"])
+            .args(flags)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{label}: {stderr}");
+        assert!(
+            stderr.contains(expected),
+            "{label}: expected {expected:?} in {stderr}"
+        );
+    }
+
+    // Valid args and all-optional with absent args (including a trailing-slash name) succeed.
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "ok-strict",
+            "--workflow",
+            "strict",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "--args",
+            r#"{"base":"main"}"#,
+        ],
+    );
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "ok-triage",
+            "--workflow",
+            "triage",
+            "--cron",
+            "0 * * * *",
+        ],
+    );
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "ok-triage-slash",
+            "--workflow",
+            "triage/",
+            "--cron",
+            "0 * * * *",
+        ],
+    );
+}
