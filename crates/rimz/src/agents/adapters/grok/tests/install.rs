@@ -10,6 +10,7 @@ struct GrokHome {
     hooks: PathBuf,
     config: PathBuf,
     state: PathBuf,
+    mcp_state: PathBuf,
 }
 
 impl GrokHome {
@@ -25,6 +26,7 @@ impl GrokHome {
             hooks: grok_home.join("hooks/rimz.json"),
             config: grok_home.join("config.toml"),
             state: grok_home.join("rimz-statusline.toml"),
+            mcp_state: grok_home.join("rimz-mcp-server.toml"),
             _dir: dir,
             home,
             grok_home,
@@ -46,11 +48,12 @@ impl GrokHome {
         ])
     }
 
-    fn snapshot(&self) -> [Option<Vec<u8>>; 3] {
+    fn snapshot(&self) -> [Option<Vec<u8>>; 4] {
         [
             std::fs::read(&self.hooks).ok(),
             std::fs::read(&self.config).ok(),
             std::fs::read(&self.state).ok(),
+            std::fs::read(&self.mcp_state).ok(),
         ]
     }
 }
@@ -377,6 +380,26 @@ fn statusline_install_and_uninstall_preserve_existing_toml_byte_for_byte() {
         assert_eq!(
             parsed["ui"]["status_line"]["command"].as_str(),
             Some(STATUS_LINE_COMMAND),
+            "{case}"
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["rimz"]["command"].as_str(),
+            Some("rimz"),
+            "{case}"
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["rimz"]["args"],
+            toml::Value::try_from(["mcp", "serve", "--launch-env", "--parent-env"]).unwrap(),
+            "{case}"
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["rimz"]["env"]["RIMZ_MCP_SERVE"].as_str(),
+            Some("${RIMZ_MCP_SERVE:-}"),
+            "{case}"
+        );
+        assert_eq!(
+            parsed["mcp_servers"]["rimz"]["env"]["RIMZ_MCP_CWD"].as_str(),
+            Some("${RIMZ_MCP_CWD:-}"),
             "{case}"
         );
         assert!(
@@ -714,9 +737,16 @@ fn builtin_and_other_statusline_modes_stay_untouched_and_count_as_satisfied() {
             .find(|f| f.path == home.config)
             .expect("preview includes config.toml");
         assert!(config_row.existed, "{case}");
+        let preview_parsed: toml::Value = toml::from_str(&config_row.candidate).unwrap();
+        let original_parsed: toml::Value = toml::from_str(original).unwrap();
         assert_eq!(
-            config_row.candidate, original,
-            "{case}: candidate unchanged"
+            preview_parsed["ui"]["status_line"], original_parsed["ui"]["status_line"],
+            "{case}: preview leaves non-command statusline untouched"
+        );
+        assert_eq!(
+            preview_parsed["mcp_servers"]["rimz"]["command"].as_str(),
+            Some("rimz"),
+            "{case}: preview adds [mcp_servers.rimz]"
         );
         assert!(
             !preview.files.iter().any(|f| f.path == home.state),
@@ -727,20 +757,23 @@ fn builtin_and_other_statusline_modes_stay_untouched_and_count_as_satisfied() {
             leftover_marker,
             "{case}: managed_artifacts_present before install"
         );
-        assert!(
-            GrokManagedIntegration
-                .outdated_files(&env, Default::default())
-                .is_empty(),
-            "{case}: non-owned statusline is not outdated before install"
+        assert_eq!(
+            GrokManagedIntegration.outdated_files(&env, Default::default()),
+            if leftover_marker {
+                vec![home.config.clone()]
+            } else {
+                Vec::new()
+            },
+            "{case}: missing [mcp_servers.rimz] is outdated only when a RimZ artifact is present"
         );
 
         GrokManagedIntegration
             .install(&env, Default::default())
             .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&home.config).unwrap(),
-            original,
-            "{case}: config.toml untouched"
+        let installed_text = std::fs::read_to_string(&home.config).unwrap();
+        assert!(
+            installed_text.starts_with(original),
+            "{case}: non-command statusline stays intact before appended [mcp_servers.rimz]:\n{installed_text}"
         );
         assert!(!home.state.exists(), "{case}: no record written");
         assert!(GrokManagedIntegration.installed(&env), "{case}");
@@ -790,6 +823,11 @@ fn builtin_and_other_statusline_modes_stay_untouched_and_count_as_satisfied() {
         "type = \"builtin\"\n",
         "command = \"rimz statusline feed --source grok\" # kept inline\n",
         "items = [\"cwd\", \"model\"]\n",
+        "\n",
+        "[mcp_servers.rimz]\n",
+        "command = \"rimz\"\n",
+        "args = [\"mcp\", \"serve\", \"--launch-env\", \"--parent-env\"]\n",
+        "env = { RIMZ_MCP_SERVE = \"${RIMZ_MCP_SERVE:-}\", RIMZ_MCP_CWD = \"${RIMZ_MCP_CWD:-}\" }\n",
     );
     std::fs::write(&home.config, switched).unwrap();
     assert!(GrokManagedIntegration.installed(&env));
@@ -928,14 +966,14 @@ fn installed_managed_artifacts_and_outdated_track_both_artifacts() {
     assert!(!GrokManagedIntegration.installed(&env));
     assert!(!GrokManagedIntegration.managed_artifacts_present(&env));
 
-    // Only hooks installed (no config.toml): not installed, but managed artifact present.
+    // Only hooks installed (no config.toml): not installed, managed artifact present,
+    // and missing `[mcp_servers.rimz]` flags config.toml as outdated.
     MANAGED_SOURCE.install(&env).unwrap();
     assert!(!GrokManagedIntegration.installed(&env));
     assert!(GrokManagedIntegration.managed_artifacts_present(&env));
-    assert!(
-        GrokManagedIntegration
-            .outdated_files(&env, Default::default())
-            .is_empty()
+    assert_eq!(
+        GrokManagedIntegration.outdated_files(&env, Default::default()),
+        vec![home.config.clone()]
     );
 
     // Strip hooks and put only an owned statusline in config.toml: still artifact present.
@@ -999,10 +1037,10 @@ fn a_statusline_the_user_replaced_is_left_by_uninstall_and_wrapped_by_install() 
     let replaced = "[ui.status_line]\ntype = \"command\"\ncommand = \"user-statusline\"\n";
     std::fs::write(&home.config, replaced).unwrap();
     assert!(!GrokManagedIntegration.installed(&env));
-    assert!(
-        GrokManagedIntegration
-            .outdated_files(&env, Default::default())
-            .is_empty()
+    assert_eq!(
+        GrokManagedIntegration.outdated_files(&env, Default::default()),
+        vec![home.config.clone()],
+        "hooks remain installed while [mcp_servers.rimz] was removed from config.toml"
     );
 
     GrokManagedIntegration.uninstall(&env).unwrap();
@@ -1107,6 +1145,12 @@ fn reinstall_after_the_statusline_table_is_deleted_drops_the_stale_record() {
         .install(&env, Default::default())
         .unwrap();
     assert!(!home.state.exists(), "stale record removed under builtin");
+    let after_builtin_install = std::fs::read_to_string(&home.config).unwrap();
+    assert!(
+        after_builtin_install.starts_with(builtin),
+        "builtin statusline stays intact while [mcp_servers.rimz] is installed:\n{after_builtin_install}"
+    );
+    GrokManagedIntegration.uninstall(&env).unwrap();
     assert_eq!(std::fs::read_to_string(&home.config).unwrap(), builtin);
 }
 
@@ -1583,5 +1627,263 @@ fn uninstall_removes_symlinked_record_target_and_preserves_link() {
     assert!(
         std::fs::symlink_metadata(&home.state).unwrap().is_symlink(),
         "uninstall must preserve the record symlink"
+    );
+}
+
+#[test]
+fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_state() {
+    use crate::agents::ShippedMcpState;
+
+    // 1. Existing sibling `[mcp_servers.other]` and comments survive byte-for-byte.
+    let home = GrokHome::new_named();
+    let original = concat!(
+        "# Existing servers\n",
+        "[mcp_servers.other]\n",
+        "command = \"other-mcp\"\n",
+        "args = [\"--stdio\"]\n",
+    );
+    std::fs::write(&home.config, original).unwrap();
+    let env = home.env();
+    let shipped = GrokManagedIntegration.shipped_mcp_server(&env).unwrap();
+    assert_eq!(
+        (shipped.name, shipped.config, shipped.state),
+        ("rimz", home.config.clone(), ShippedMcpState::Missing)
+    );
+
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert!(GrokManagedIntegration.installed(&env));
+    assert_eq!(
+        GrokManagedIntegration
+            .shipped_mcp_server(&env)
+            .unwrap()
+            .state,
+        ShippedMcpState::Current
+    );
+    assert!(!home.mcp_state.exists());
+
+    // Drifted owned `[mcp_servers.rimz]` (RimZ's `--launch-env` entry without its env table) is
+    // flagged as Drifted and outdated, and repaired without creating a displaced-user record.
+    let drifted = format!(
+        "{original}\n[ui.status_line]\ntype = \"command\"\ncommand = \"{STATUS_LINE_COMMAND}\"\n\
+         \n[mcp_servers.rimz]\ncommand = \"rimz\"\nargs = [\"mcp\", \"serve\", \"--launch-env\"]\n"
+    );
+    std::fs::write(&home.config, &drifted).unwrap();
+    assert!(!GrokManagedIntegration.installed(&env));
+    assert!(GrokManagedIntegration.managed_artifacts_present(&env));
+    assert_eq!(
+        GrokManagedIntegration.outdated_files(&env, Default::default()),
+        vec![home.config.clone()]
+    );
+    assert_eq!(
+        GrokManagedIntegration
+            .shipped_mcp_server(&env)
+            .unwrap()
+            .state,
+        crate::agents::ShippedMcpState::Drifted
+    );
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert!(!home.mcp_state.exists());
+    assert!(GrokManagedIntegration.installed(&env));
+    assert_eq!(
+        GrokManagedIntegration
+            .shipped_mcp_server(&env)
+            .unwrap()
+            .state,
+        ShippedMcpState::Current
+    );
+
+    GrokManagedIntegration.uninstall(&env).unwrap();
+    assert_eq!(std::fs::read_to_string(&home.config).unwrap(), original);
+    assert_eq!(
+        GrokManagedIntegration
+            .shipped_mcp_server(&env)
+            .unwrap()
+            .state,
+        ShippedMcpState::Missing
+    );
+
+    // 2. Displaced user `[mcp_servers.rimz]` (including nested subtable and comments) is saved
+    //    to mode-0600 `rimz-mcp-server.toml`, kept across reinstall, and restored byte-for-byte.
+    let home = GrokHome::new_named();
+    let user_mcp = concat!(
+        "# User config\n",
+        "model = \"grok-4.7\"\n",
+        "\n",
+        "# My own rimz MCP server\n",
+        "[mcp_servers.rimz]\n",
+        "command = \"/opt/custom-rimz-mcp\"\n",
+        "args = [\"--port\", \"9000\"]\n",
+        "\n",
+        "[mcp_servers.rimz.env]\n",
+        "API_TOKEN = \"secret\"\n",
+        "\n",
+        "[sandbox]\n",
+        "profile = \"off\"\n",
+    );
+    std::fs::write(&home.config, user_mcp).unwrap();
+    let env = home.env();
+    assert_eq!(
+        GrokManagedIntegration
+            .shipped_mcp_server(&env)
+            .unwrap()
+            .state,
+        crate::agents::ShippedMcpState::Drifted
+    );
+    let preview = GrokManagedIntegration
+        .preview(&env, Default::default())
+        .unwrap();
+    assert!(
+        preview
+            .files
+            .iter()
+            .any(|file| file.path == home.mcp_state && !file.existed && !file.candidate.is_empty()),
+        "preview must record displaced user [mcp_servers.rimz]"
+    );
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert!(home.mcp_state.is_file());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&home.mcp_state)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let saved_record = std::fs::read_to_string(&home.mcp_state).unwrap();
+    let installed_config = std::fs::read_to_string(&home.config).unwrap();
+    let parsed: toml::Value = toml::from_str(&installed_config).unwrap();
+    assert_eq!(
+        parsed["mcp_servers"]["rimz"]["command"].as_str(),
+        Some("rimz")
+    );
+    assert!(
+        parsed["mcp_servers"]["rimz"]["env"]
+            .get("API_TOKEN")
+            .is_none()
+    );
+
+    // Reinstall is idempotent and preserves the displaced user record.
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&home.mcp_state).unwrap(),
+        saved_record
+    );
+    assert_eq!(
+        std::fs::read_to_string(&home.config).unwrap(),
+        installed_config
+    );
+
+    // Uninstall restores the user's original `[mcp_servers.rimz]` byte-for-byte.
+    GrokManagedIntegration.uninstall(&env).unwrap();
+    assert!(!home.mcp_state.exists());
+    assert_eq!(std::fs::read_to_string(&home.config).unwrap(), user_mcp);
+
+    // 3. A hand-written `rimz mcp serve` entry without `--launch-env` is the user's too: it is
+    //    recorded on install and restored byte-for-byte, never repaired in place or deleted.
+    let home = GrokHome::new_named();
+    let plain_serve = concat!(
+        "[mcp_servers.rimz]\n",
+        "command = \"rimz\"\n",
+        "args = [\"mcp\", \"serve\", \"--only\", \"rimz-lsp\"]\n",
+    );
+    std::fs::write(&home.config, plain_serve).unwrap();
+    let env = home.env();
+    assert!(!GrokManagedIntegration.managed_artifacts_present(&env));
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert!(home.mcp_state.is_file());
+    assert!(GrokManagedIntegration.installed(&env));
+    GrokManagedIntegration.uninstall(&env).unwrap();
+    assert!(!home.mcp_state.exists());
+    assert_eq!(std::fs::read_to_string(&home.config).unwrap(), plain_serve);
+}
+
+#[test]
+fn outdated_files_reports_config_when_mcp_table_is_missing_beside_other_rimz_artifacts() {
+    let home = GrokHome::new_named();
+    let env = home.env();
+
+    // Fresh home with no RimZ artifacts is not outdated.
+    assert!(
+        GrokManagedIntegration
+            .outdated_files(&env, Default::default())
+            .is_empty()
+    );
+
+    // Wave-3 install (hooks + current statusline, missing `[mcp_servers.rimz]`) flags config.toml.
+    MANAGED_SOURCE.install(&env).unwrap();
+    std::fs::write(
+        &home.config,
+        format!("[ui.status_line]\ntype = \"command\"\ncommand = \"{STATUS_LINE_COMMAND}\"\n"),
+    )
+    .unwrap();
+    assert!(GrokManagedIntegration.managed_artifacts_present(&env));
+    assert!(!GrokManagedIntegration.installed(&env));
+    assert_eq!(
+        GrokManagedIntegration.outdated_files(&env, Default::default()),
+        vec![home.config.clone()]
+    );
+}
+
+#[test]
+fn canonical_mcp_table_includes_parent_env_and_repairs_older_launch_env_in_place() {
+    let home = GrokHome::new_named();
+    let env = home.env();
+
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    let parsed: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&home.config).unwrap()).unwrap();
+    assert_eq!(
+        parsed["mcp_servers"]["rimz"]["args"],
+        toml::Value::try_from(["mcp", "serve", "--launch-env", "--parent-env"]).unwrap(),
+    );
+
+    // An older RimZ entry with `--launch-env` (and its env table) but without `--parent-env`
+    // reads as owned and drifted, and reinstall repairs it in place with no displaced record.
+    let older = format!(
+        "[ui.status_line]\ntype = \"command\"\ncommand = \"{STATUS_LINE_COMMAND}\"\n\n\
+         [mcp_servers.rimz]\ncommand = \"rimz\"\nargs = [\"mcp\", \"serve\", \"--launch-env\"]\n\
+         env = {{ RIMZ_MCP_SERVE = \"${{RIMZ_MCP_SERVE:-}}\", RIMZ_MCP_CWD = \"${{RIMZ_MCP_CWD:-}}\" }}\n"
+    );
+    std::fs::write(&home.config, &older).unwrap();
+    assert!(!GrokManagedIntegration.installed(&env));
+    assert!(GrokManagedIntegration.managed_artifacts_present(&env));
+    assert_eq!(
+        GrokManagedIntegration
+            .shipped_mcp_server(&env)
+            .unwrap()
+            .state,
+        crate::agents::ShippedMcpState::Drifted
+    );
+    assert_eq!(
+        GrokManagedIntegration.outdated_files(&env, Default::default()),
+        vec![home.config.clone()]
+    );
+
+    GrokManagedIntegration
+        .install(&env, Default::default())
+        .unwrap();
+    assert!(!home.mcp_state.exists());
+    assert!(GrokManagedIntegration.installed(&env));
+    let repaired: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&home.config).unwrap()).unwrap();
+    assert_eq!(
+        repaired["mcp_servers"]["rimz"]["args"],
+        toml::Value::try_from(["mcp", "serve", "--launch-env", "--parent-env"]).unwrap(),
     );
 }

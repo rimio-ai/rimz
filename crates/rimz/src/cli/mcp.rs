@@ -1,4 +1,4 @@
-//! `rimz mcp` — the stdio MCP server a Claude, Codex, Antigravity, OpenCode, or Pi launch starts.
+//! `rimz mcp` — the stdio MCP server a Claude, Codex, Antigravity, OpenCode, Pi, or Grok launch starts.
 
 use std::io::{IsTerminal, Write};
 
@@ -56,15 +56,15 @@ enum McpSubcmd {
 
 /// What `serve` prints instead of serving when a person runs it at a terminal.
 const TERMINAL_NOTE: &str = "\
-rimz mcp serve is the MCP server RimZ hands to Claude, Codex, Antigravity, OpenCode, and Pi launches.
+rimz mcp serve is the MCP server RimZ hands to Claude, Codex, Antigravity, OpenCode, Pi, and Grok launches.
 The provider starts it over stdio, so there is nothing to serve here.
 To see its tools and their sizes: rimz mcp tools
 To see what one launch passes it and the text of each tool: rimz agents explain <profile> --mcps";
 
-/// What `serve --launch-env` writes before it exits when the launch serves nothing. agy shows
-/// it in `/mcp` as the server's error.
+/// What `serve --launch-env` writes before it exits when the launch serves nothing. Antigravity
+/// shows it in `/mcp` as the server's error, and Grok logs it to `logs/mcp/rimz.stderr.log`.
 const NOTHING_SERVED: &str = "rimz mcp serve: RimZ serves no tools in this session, as expected \
-in an Antigravity session RimZ did not launch or a launch whose profile serves none";
+in a session RimZ did not launch or a launch whose profile serves none";
 
 pub fn run(args: McpArgs) -> Result<()> {
     match args.command {

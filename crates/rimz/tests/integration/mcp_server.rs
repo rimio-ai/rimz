@@ -2129,7 +2129,7 @@ fn assert_terminal_note(pair: portable_pty::PtyPair, command: portable_pty::Comm
     assert!(status.success(), "{status:?}");
     let output = output.join().unwrap();
     assert!(
-        output.contains("Claude, Codex, Antigravity, OpenCode, and Pi launches"),
+        output.contains("Claude, Codex, Antigravity, OpenCode, Pi, and Grok launches"),
         "{output}"
     );
     assert!(
@@ -2210,7 +2210,7 @@ fn launch_env_with_nothing_served_exits_at_once() {
         assert!(output.stdout.is_empty(), "{output:?}");
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            "rimz mcp serve: RimZ serves no tools in this session, as expected in an Antigravity \
+            "rimz mcp serve: RimZ serves no tools in this session, as expected in a \
              session RimZ did not launch or a launch whose profile serves none\n"
         );
     }

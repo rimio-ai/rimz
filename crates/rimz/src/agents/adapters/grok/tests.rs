@@ -2893,3 +2893,12 @@ fn configure_launch_args_disables_native_subagents_and_ask_and_merges_disallowed
     GrokAdapter.configure_launch_args(&make_request(false, true), &mut args);
     assert_eq!(args, ["--disallowed-tools", "Shell,AskQuestion"]);
 }
+
+#[test]
+fn mcp_tool_load_reports_default_regardless_of_launch_env_marks() {
+    use crate::agents::capabilities::LaunchCapability;
+
+    let env = BTreeMap::from([("RIMZ_MCP_SERVE".to_owned(), "rimz-lsp:always".to_owned())]);
+    assert_eq!(GrokAdapter.mcp_tool_load(&env, "lsp"), Some("default"));
+    assert_eq!(GrokAdapter.mcp_tool_load(&env, "guide"), Some("default"));
+}

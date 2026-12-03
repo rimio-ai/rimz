@@ -1,8 +1,9 @@
-//! Additive global Grok Build hook and reversible `[ui.status_line]`
-//! installation, refused while Grok's managed policy keeps the hooks from
-//! running or when the installed `grok` binary is older than the 2.0.0 unified
-//! floor.
+//! Additive global Grok Build hook, reversible `[ui.status_line]`, and
+//! reversible `[mcp_servers.rimz]` installation, refused while Grok's managed
+//! policy keeps the hooks from running or when the installed `grok` binary is
+//! older than the 2.0.0 unified floor.
 
+mod mcp;
 mod statusline;
 
 use std::collections::BTreeMap;
@@ -16,13 +17,15 @@ use crate::agents::managed_source::{ManagedIntegration, ManagedSource};
 use crate::agents::settings_json::{self, PendingWrite};
 use crate::agents::{
     AgentErr, AgentSpec, HookInstallFilePreview, HookInstallPreview, HookInstallReport,
-    HookPreflightErr, HookUninstallReport, Result,
+    HookPreflightErr, HookUninstallReport, Result, ShippedMcpServer, ShippedMcpState,
+    StatusLineChange, provider_file, read_optional_file,
 };
 
 use super::super::install_report::report_files;
 use super::{
     GROK_HOOKS, RIMZ_HOOK_COMMAND, RIMZ_HOOK_MARKER, RIMZ_STATUS_LINE_MARKER, STATUS_LINE_COMMAND,
 };
+use mcp::OwnedTomlMcpServer;
 use statusline::{OwnedTomlStatusLine, StateChange};
 
 const AGENT: &str = "grok";
@@ -42,6 +45,8 @@ const STATUS_LINE: OwnedTomlStatusLine = OwnedTomlStatusLine {
     marker: RIMZ_STATUS_LINE_MARKER,
 };
 
+const MCP_SERVER: OwnedTomlMcpServer = OwnedTomlMcpServer;
+
 pub(super) static MANAGED_SOURCE: ManagedSource =
     ManagedSource::json(&SPEC, super::paths::hooks_path);
 
@@ -54,17 +59,43 @@ struct Paths {
     hooks: PathBuf,
     config: PathBuf,
     state: PathBuf,
+    mcp_state: PathBuf,
 }
 
 fn resolve_paths(env: &BTreeMap<String, String>) -> Result<Paths> {
     let hooks = super::paths::hooks_path(env)?;
     let config = super::paths::config_path(env)?;
-    let state =
-        super::paths::statusline_record_path(&config, env, &crate::disk::paths::rimz_home())?;
+    let rimz_home = crate::disk::paths::rimz_home();
+    let state = super::paths::statusline_record_path(&config, env, &rimz_home)?;
+    let mcp_state = super::paths::mcp_record_path(&config, env, &rimz_home)?;
     Ok(Paths {
         hooks,
         config,
         state,
+        mcp_state,
+    })
+}
+
+struct ConfigPlan {
+    original_text: Option<String>,
+    write: Option<String>,
+    statusline_state: StateChange,
+    statusline_change: Option<StatusLineChange>,
+    mcp_state: StateChange,
+}
+
+fn plan_config(paths: &Paths) -> Result<ConfigPlan> {
+    let original_text = read_optional_file(AGENT, &paths.config)?;
+    let mut doc = statusline::parse_doc(&paths.config, original_text.as_deref().unwrap_or(""))?;
+    let sl = STATUS_LINE.plan_in_doc(&paths.config, &paths.state, &mut doc)?;
+    let mcp = MCP_SERVER.plan_in_doc(&paths.config, &paths.mcp_state, &mut doc)?;
+    let write = (sl.changed || mcp.changed).then(|| doc.to_string());
+    Ok(ConfigPlan {
+        original_text,
+        write,
+        statusline_state: sl.state,
+        statusline_change: sl.change,
+        mcp_state: mcp.state,
     })
 }
 
@@ -90,22 +121,27 @@ impl ManagedIntegration for GrokManagedIntegration {
                 reason: "managed hook preview produced no candidate".to_owned(),
             });
         };
-        let statusline = STATUS_LINE.plan(&paths.config, &paths.state)?;
+        let config = plan_config(&paths)?;
         let state_existed = paths.state.exists();
-        STATUS_LINE.apply_state(&paths.state, &statusline.state)?;
+        let mcp_state_existed = paths.mcp_state.exists();
+        statusline::apply_state(&paths.state, &config.statusline_state)?;
+        statusline::apply_state(&paths.mcp_state, &config.mcp_state)?;
         settings_json::commit_pair(
             AGENT,
-            PendingWrite::optional(&paths.config, statusline.write.as_deref()),
+            PendingWrite::optional(&paths.config, config.write.as_deref()),
             PendingWrite::required(&paths.hooks, hook_candidate),
-            statusline.original_text.as_deref().map(str::as_bytes),
+            config.original_text.as_deref().map(str::as_bytes),
             hooks_original.as_deref(),
         )?;
         let mut files = vec![
             (paths.hooks.as_path(), hooks_original.is_some()),
-            (paths.config.as_path(), statusline.original_text.is_some()),
+            (paths.config.as_path(), config.original_text.is_some()),
         ];
-        if !matches!(statusline.state, StateChange::Keep) {
+        if !matches!(config.statusline_state, StateChange::Keep) {
             files.push((paths.state.as_path(), state_existed));
+        }
+        if !matches!(config.mcp_state, StateChange::Keep) {
+            files.push((paths.mcp_state.as_path(), mcp_state_existed));
         }
         Ok(HookInstallReport {
             plugin_dir: None,
@@ -123,29 +159,53 @@ impl ManagedIntegration for GrokManagedIntegration {
         refuse_install(env)?;
         let paths = resolve_paths(env)?;
         let mut preview = MANAGED_SOURCE.preview_at(&paths.hooks)?;
-        let statusline = STATUS_LINE.plan(&paths.config, &paths.state)?;
-        let config_existed = statusline.original_text.is_some();
+        let config = plan_config(&paths)?;
+        let config_existed = config.original_text.is_some();
         preview.files.push(HookInstallFilePreview {
             path: paths.config,
             existed: config_existed,
-            candidate: statusline
+            candidate: config
                 .write
-                .or_else(|| statusline.original_text.clone())
+                .or_else(|| config.original_text.clone())
                 .unwrap_or_default(),
-            original: statusline.original_text,
+            original: config.original_text,
         });
-        preview
-            .files
-            .extend(STATUS_LINE.state_preview(&paths.state, &statusline.state)?);
-        preview.status_line_change = statusline.change;
+        preview.files.extend(statusline::state_preview(
+            &paths.state,
+            &config.statusline_state,
+        )?);
+        preview.files.extend(statusline::state_preview(
+            &paths.mcp_state,
+            &config.mcp_state,
+        )?);
+        preview.status_line_change = config.statusline_change;
         Ok(preview)
     }
 
     fn uninstall(&self, env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         let paths = resolve_paths(env)?;
-        let config_changed = STATUS_LINE.strip(&paths.config, &paths.state)?;
+        let config_changed = if let Some(original_text) = read_optional_file(AGENT, &paths.config)?
+        {
+            let mut doc = statusline::parse_doc(&paths.config, &original_text)?;
+            let sl_strip = STATUS_LINE.prepare_strip(&paths.config, &paths.state, &doc)?;
+            let mcp_strip = MCP_SERVER.prepare_strip(&paths.config, &paths.mcp_state, &doc)?;
+            let changed = STATUS_LINE.apply_strip(&mut doc, sl_strip)
+                | MCP_SERVER.apply_strip(&mut doc, mcp_strip);
+            if changed {
+                provider_file::write_bytes(&paths.config, doc.to_string().as_bytes())?;
+            }
+            changed
+        } else {
+            false
+        };
         let state_removed = if paths.state.exists() {
-            STATUS_LINE.remove_state(&paths.state)?;
+            statusline::remove_state(&paths.state)?;
+            true
+        } else {
+            false
+        };
+        let mcp_state_removed = if paths.mcp_state.exists() {
+            statusline::remove_state(&paths.mcp_state)?;
             true
         } else {
             false
@@ -162,6 +222,9 @@ impl ManagedIntegration for GrokManagedIntegration {
         if state_removed {
             files.push((paths.state.as_path(), true));
         }
+        if mcp_state_removed {
+            files.push((paths.mcp_state.as_path(), true));
+        }
         Ok(HookUninstallReport {
             agent: AGENT,
             files: report_files(files),
@@ -176,15 +239,18 @@ impl ManagedIntegration for GrokManagedIntegration {
         ) else {
             return false;
         };
-        MANAGED_SOURCE.installed_at(&hooks) && STATUS_LINE.installed_or_satisfied_at(&config)
+        MANAGED_SOURCE.installed_at(&hooks)
+            && STATUS_LINE.installed_or_satisfied_at(&config)
+            && MCP_SERVER.installed_at(&config)
     }
 
     fn managed_artifacts_present(&self, env: &BTreeMap<String, String>) -> bool {
         let hooks_present = super::paths::hooks_path(env)
             .is_ok_and(|hooks| MANAGED_SOURCE.managed_artifacts_at(&hooks));
-        let statusline_present =
-            super::paths::config_path(env).is_ok_and(|config| STATUS_LINE.artifact_at(&config));
-        hooks_present || statusline_present
+        let config_present = super::paths::config_path(env).is_ok_and(|config| {
+            STATUS_LINE.artifact_at(&config) || MCP_SERVER.artifact_at(&config)
+        });
+        hooks_present || config_present
     }
 
     fn outdated_files(
@@ -199,11 +265,24 @@ impl ManagedIntegration for GrokManagedIntegration {
             .map(|hooks| MANAGED_SOURCE.outdated_files_at(&hooks))
             .unwrap_or_default();
         if let Ok(config) = super::paths::config_path(env)
-            && STATUS_LINE.outdated_at(&config)
+            && (STATUS_LINE.outdated_at(&config)
+                || MCP_SERVER.outdated_at(&config)
+                || (self.managed_artifacts_present(env)
+                    && MCP_SERVER.shipped_state_at(&config) == ShippedMcpState::Missing))
         {
             files.push(config);
         }
         files
+    }
+
+    fn shipped_mcp_server(&self, env: &BTreeMap<String, String>) -> Option<ShippedMcpServer> {
+        let config = super::paths::config_path(env).ok()?;
+        let state = MCP_SERVER.shipped_state_at(&config);
+        Some(ShippedMcpServer {
+            name: crate::mcp::catalog::SERVER_NAME,
+            config,
+            state,
+        })
     }
 
     fn wiring_input_paths(

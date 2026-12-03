@@ -119,6 +119,40 @@ pub(super) fn statusline_record_path(
     login_env: &BTreeMap<String, String>,
     rimz_home: &Path,
 ) -> Result<PathBuf> {
+    config_record_path(
+        config_path,
+        login_env,
+        rimz_home,
+        "grok-statusline.toml",
+        "rimz-statusline.toml",
+    )
+}
+
+/// Displaced `[mcp_servers.rimz]` record path following the real `config.toml`
+/// target: `rimz_home/grok-mcp-server.toml` when `config_path` resolves to
+/// `HOME/.grok/config.toml`, otherwise `rimz-mcp-server.toml` beside the
+/// resolved `config.toml`.
+pub(super) fn mcp_record_path(
+    config_path: &Path,
+    login_env: &BTreeMap<String, String>,
+    rimz_home: &Path,
+) -> Result<PathBuf> {
+    config_record_path(
+        config_path,
+        login_env,
+        rimz_home,
+        "grok-mcp-server.toml",
+        "rimz-mcp-server.toml",
+    )
+}
+
+fn config_record_path(
+    config_path: &Path,
+    login_env: &BTreeMap<String, String>,
+    rimz_home: &Path,
+    default_name: &str,
+    sibling_name: &str,
+) -> Result<PathBuf> {
     let resolved = crate::agents::provider_file::resolve_write_path(config_path)?;
     let real_config = canonicalize_prefix(&resolved);
     let default_home = login_env
@@ -131,14 +165,14 @@ pub(super) fn statusline_record_path(
         .as_ref()
         .is_some_and(|default| real_config == default.join("config.toml"))
     {
-        return Ok(rimz_home.join("grok-statusline.toml"));
+        return Ok(rimz_home.join(default_name));
     }
     let sibling_base = if resolved == config_path {
         config_path
     } else {
         real_config.as_path()
     };
-    Ok(sibling_base.with_file_name("rimz-statusline.toml"))
+    Ok(sibling_base.with_file_name(sibling_name))
 }
 
 pub(super) fn canonicalize_prefix(path: &Path) -> PathBuf {
