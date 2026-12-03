@@ -840,8 +840,14 @@ fn nested_start_account_refusal_matches_the_room_situation() {
 fn start_inside_its_pinned_room_reports_the_current_room_without_writing() {
     let env = Env::new();
     let workspace = env.resolve_workspace(&env.project_root);
+    let empty_bin = env.home_root.join("empty-bin");
+    std::fs::create_dir(&empty_bin).expect("mkdir empty PATH");
     let output = env
         .rimz()
+        // Bare `rimz` probes both multiplexers before the pinned-room check:
+        // keep `zellij` and `tmux` off PATH so `auto_detect_backend` selects
+        // Zellij from `ZELLIJ` alone instead of racing host probes.
+        .env("PATH", &empty_bin)
         .env("ZELLIJ", "1")
         .env("RIMZ_WORKSPACE_ID", workspace.workspace_id.as_str())
         .env("RIMZ_PROJECT_ROOT", &workspace.project_root)
