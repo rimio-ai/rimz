@@ -3635,6 +3635,436 @@ fn rejections_after_accepted_topology_still_mute() {
     assert!(!effects.contains(&Effect::ListClients), "{effects:?}");
 }
 
+#[track_caller]
+fn muted_after_stale_rejections(
+    engine_config: EngineConfig,
+    initial_clients: Option<usize>,
+    host: &FakeHost,
+) -> Engine {
+    let mut engine = Engine::new(0, engine_config);
+    grant(&mut engine, 1, host);
+    seed_manifest(&mut engine, tabs(vec![pane(1), pane(2)]), 2, host);
+    let _ = engine.on_list_clients(Vec::new(), 3, host);
+    let _ = engine.on_list_clients(Vec::new(), 4, host);
+    if let Some(count) = initial_clients {
+        let _ = engine.on_session_update(Some(count), 5, host);
+        let _ = engine.on_list_clients(
+            vec![
+                client(17, ProjectedPaneId::Terminal(1)),
+                client(57, ProjectedPaneId::Terminal(2)),
+            ],
+            6,
+            host,
+        );
+    }
+    for issued_at in [10, 20, 30] {
+        let _ = engine.on_run_command_result(
+            Some(wire::STALE_WRITER_EXIT_CODE),
+            Some(issued_at),
+            issued_at,
+            host,
+            false,
+        );
+    }
+    assert!(engine.muted);
+    engine
+}
+
+#[test]
+fn client_count_drop_revives_muted_copy_and_withholds_clients_until_fresh_reply() {
+    let host = FakeHost::default();
+    let cases = [("stale-writer mute", false), ("retire mute", true)];
+    let mut outcomes = Vec::new();
+    for (label, retire_mute) in cases {
+        let mut engine = if retire_mute {
+            let mut engine = Engine::new(0, config());
+            grant(&mut engine, 1, &host);
+            seed_manifest(&mut engine, tabs(vec![pane(1), pane(2)]), 2, &host);
+            let _ = engine.on_list_clients(Vec::new(), 3, &host);
+            let _ = engine.on_list_clients(Vec::new(), 4, &host);
+            let _ = engine.on_session_update(Some(2), 5, &host);
+            let _ = engine.on_list_clients(
+                vec![
+                    client(17, ProjectedPaneId::Terminal(1)),
+                    client(57, ProjectedPaneId::Terminal(2)),
+                ],
+                6,
+                &host,
+            );
+            let _ = engine.on_retire_pipe(Some(r#"{"plugin_id":9,"loaded_at_ms":10}"#));
+            assert!(engine.muted, "{label}");
+            engine
+        } else {
+            muted_after_stale_rejections(config(), Some(2), &host)
+        };
+
+        let revived = engine.on_session_update(Some(1), 200, &host);
+        let revived_reasons: Vec<String> =
+            reasons(&revived).into_iter().map(str::to_owned).collect();
+        let revived_withheld = run_commands(&revived)
+            .first()
+            .map(|argv| {
+                let topology = topology_json(argv);
+                topology["clients_withheld"] == true && topology.get("clients").is_none()
+            })
+            .unwrap_or(false);
+        let revived_queried = revived.contains(&Effect::ListClients);
+        let revived_rearmed = revived
+            .iter()
+            .any(|effect| matches!(effect, Effect::SetTimeout(_)));
+        let unmuted = !engine.muted;
+
+        // A stale-writer rejection of the withheld alive wake does not re-mute
+        // because revival resets the rejection streak.
+        let _ = engine.on_run_command_result(
+            Some(wire::STALE_WRITER_EXIT_CODE),
+            Some(200),
+            205,
+            &host,
+            false,
+        );
+        let still_unmuted_after_one_rejection = !engine.muted;
+
+        let fresh =
+            engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 210, &host);
+        let fresh_reasons: Vec<String> = reasons(&fresh).into_iter().map(str::to_owned).collect();
+        let fresh_client_ids = run_commands(&fresh).first().map(|argv| {
+            let topology = topology_json(argv);
+            let cleared = topology.get("clients_withheld").is_none();
+            let ids: Vec<u64> = topology["clients"]["views"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["client_id"].as_u64())
+                .collect();
+            (cleared, ids)
+        });
+
+        outcomes.push((
+            label,
+            unmuted,
+            revived_reasons,
+            revived_withheld,
+            revived_queried,
+            revived_rearmed,
+            still_unmuted_after_one_rejection,
+            fresh_reasons,
+            fresh_client_ids,
+        ));
+    }
+
+    assert_eq!(
+        outcomes,
+        cases
+            .map(|(label, _)| (
+                label,
+                true,
+                vec!["alive".to_owned()],
+                true,
+                true,
+                true,
+                true,
+                vec!["panes-changed".to_owned()],
+                Some((true, vec![17])),
+            ))
+            .to_vec()
+    );
+}
+
+#[test]
+fn client_count_drop_with_in_flight_query_withholds_until_post_revival_reply() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 10, &host);
+    seed_manifest(&mut engine, tabs(vec![pane(1)]), 20, &host);
+    let _ = engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 30, &host);
+    let _ = engine.on_session_update(Some(2), 40, &host);
+    // Keep the second query from `seed_manifest` in flight across the mute.
+    for issued_at in [50, 60, 70] {
+        let _ = engine.on_run_command_result(
+            Some(wire::STALE_WRITER_EXIT_CODE),
+            Some(issued_at),
+            issued_at,
+            &host,
+            false,
+        );
+    }
+    assert!(engine.muted);
+
+    let revived = engine.on_session_update(Some(1), 200, &host);
+    assert_eq!(reasons(&revived), vec!["alive"], "{revived:?}");
+    assert_eq!(
+        topology_json(run_commands(&revived)[0])["clients_withheld"],
+        true
+    );
+    assert!(
+        !revived.contains(&Effect::ListClients),
+        "the pre-revival query is still in flight: {revived:?}",
+    );
+
+    let pre_revival_reply =
+        engine.on_list_clients(vec![client(57, ProjectedPaneId::Terminal(1))], 210, &host);
+    assert!(
+        pre_revival_reply.contains(&Effect::ListClients),
+        "pre-revival reply must issue the post-revival query: {pre_revival_reply:?}",
+    );
+    let mid = engine.on_dump_topology_pipe(220, &host);
+    assert_eq!(
+        topology_json(run_commands(&mid)[0])["clients_withheld"],
+        true
+    );
+
+    let post_revival_reply =
+        engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 350, &host);
+    let topology = topology_json(run_commands(&post_revival_reply)[0]);
+    assert!(topology.get("clients_withheld").is_none(), "{topology}");
+    assert_eq!(topology["clients"]["views"][0]["client_id"], 17);
+}
+
+#[test]
+fn non_dropping_session_updates_leave_muted_copy_muted() {
+    let host = FakeHost::default();
+    let cases = [
+        ("count rise", Some(2), Some(3)),
+        ("unchanged count", Some(2), Some(2)),
+        ("absent session count", Some(2), None),
+        ("first known count without prior", None, Some(1)),
+        ("first known zero without prior", None, Some(0)),
+    ];
+    let mut outcomes = Vec::new();
+    for (label, prior, next) in cases {
+        let mut engine = muted_after_stale_rejections(config(), prior, &host);
+        let effects = engine.on_session_update(next, 200, &host);
+        outcomes.push((
+            label,
+            engine.muted,
+            run_commands(&effects).is_empty(),
+            !effects.contains(&Effect::ListClients),
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        cases
+            .map(|(label, _, _)| (label, true, true, true))
+            .to_vec()
+    );
+
+    // An absent session update preserves the prior count so a later drop still revives.
+    let mut engine = muted_after_stale_rejections(config(), Some(2), &host);
+    assert!(run_commands(&engine.on_session_update(None, 200, &host)).is_empty());
+    let revived = engine.on_session_update(Some(1), 210, &host);
+    assert!(!engine.muted, "{revived:?}");
+    assert_eq!(reasons(&revived), vec!["alive"], "{revived:?}");
+    assert!(revived.contains(&Effect::ListClients), "{revived:?}");
+
+    // Attach replay on a count rise remains active without unmuting.
+    let mut reconfigure = muted_after_stale_rejections(reconfigure_config(), Some(1), &host);
+    let rise = reconfigure.on_session_update(Some(2), 200, &host);
+    assert!(reconfigure.muted, "{rise:?}");
+    assert!(
+        rise.iter()
+            .any(|effect| matches!(effect, Effect::Reconfigure(_))),
+        "attach must still replay runtime configuration: {rise:?}",
+    );
+    assert!(run_commands(&rise).is_empty(), "{rise:?}");
+    assert!(!rise.contains(&Effect::ListClients), "{rise:?}");
+}
+
+#[test]
+fn client_count_drop_to_zero_while_muted_clears_viewed_tabs_and_revives_once() {
+    let host = FakeHost::default();
+    let mut engine = muted_after_stale_rejections(config(), Some(1), &host);
+    let _ = engine.on_tab_update(
+        Some(0),
+        BTreeMap::new(),
+        &BTreeMap::from([(0, 0)]),
+        &BTreeSet::new(),
+        0,
+        50,
+        &host,
+    );
+    assert!(engine.muted);
+
+    let effects = engine.on_session_update(Some(0), 200, &host);
+    assert!(!engine.muted, "{effects:?}");
+    assert_eq!(reasons(&effects), vec!["alive"], "{effects:?}");
+    assert!(effects.contains(&Effect::ListClients), "{effects:?}");
+    assert!(
+        !has_timeout(&effects, 0) && has_timeout(&effects, KEEPALIVE_MS - 200),
+        "revival must consume the queued zero-client change instead of arming a second withheld publish: {effects:?}",
+    );
+    let topology = topology_json(run_commands(&effects)[0]);
+    assert_eq!(topology["clients_withheld"], true, "{topology}");
+    assert!(
+        topology["panes"][0].get("tab_viewed").is_none(),
+        "drop to zero must clear viewed-tab latches before publishing: {topology}",
+    );
+    assert!(
+        run_commands(&engine.on_timer(200, &host)).is_empty(),
+        "stepping the timer immediately after drop-to-zero revival must not publish a second withheld wake",
+    );
+    assert!(
+        run_commands(&engine.on_timer(300, &host)).is_empty(),
+        "no floor-deferred withheld publish may fire after drop-to-zero revival",
+    );
+    let settled = engine.on_list_clients(Vec::new(), 310, &host);
+    assert_eq!(
+        reasons(&settled),
+        vec!["panes-changed"],
+        "fresh empty client reply must publish immediately without floor delay: {settled:?}",
+    );
+    let settled_topology = topology_json(run_commands(&settled)[0]);
+    assert!(
+        settled_topology.get("clients_withheld").is_none(),
+        "{settled_topology}"
+    );
+    assert!(
+        settled_topology["panes"][0].get("tab_viewed").is_none(),
+        "{settled_topology}"
+    );
+}
+
+#[test]
+fn client_count_drop_fences_pre_drop_rejections_for_unmuted_survivor() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 1, &host);
+    seed_manifest(&mut engine, tabs(vec![pane(1), pane(2)]), 2, &host);
+    let _ = engine.on_list_clients(Vec::new(), 3, &host);
+    let _ = engine.on_list_clients(Vec::new(), 4, &host);
+    let _ = engine.on_session_update(Some(2), 110, &host);
+    let _ = engine.on_list_clients(
+        vec![
+            client(17, ProjectedPaneId::Terminal(1)),
+            client(57, ProjectedPaneId::Terminal(2)),
+        ],
+        115,
+        &host,
+    );
+
+    for issued_at in [150, 180] {
+        let _ = engine.on_run_command_result(
+            Some(wire::STALE_WRITER_EXIT_CODE),
+            Some(issued_at),
+            issued_at,
+            &host,
+            false,
+        );
+    }
+    assert!(!engine.muted);
+
+    // P3 issued while the second client is still attached.
+    let p3 = engine.on_dump_topology_pipe(200, &host);
+    let p3_issued_at = p3.iter().find_map(|effect| match effect {
+        Effect::RunCommand {
+            topology_issued_at, ..
+        } => *topology_issued_at,
+        _ => None,
+    });
+    assert_eq!(p3_issued_at, Some(200), "{p3:?}");
+
+    // Client 2 detaches before P3's exit 73 returns.
+    let drop = engine.on_session_update(Some(1), 250, &host);
+    assert!(drop.contains(&Effect::ListClients), "{drop:?}");
+    let _ = engine.on_run_command_result(
+        Some(wire::STALE_WRITER_EXIT_CODE),
+        p3_issued_at,
+        260,
+        &host,
+        false,
+    );
+    assert!(
+        !engine.muted,
+        "a pre-drop rejection arriving after a client-count drop must not mute the survivor",
+    );
+
+    let reply = engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 270, &host);
+    assert_eq!(reasons(&reply), vec!["panes-changed"], "{reply:?}");
+    let topology = topology_json(run_commands(&reply)[0]);
+    let client_ids: Vec<u64> = topology["clients"]["views"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["client_id"].as_u64())
+        .collect();
+    assert_eq!(client_ids, vec![17], "{topology}");
+
+    // Three genuine post-drop rejections still mute the copy.
+    for issued_at in [271, 272, 273] {
+        let _ = engine.on_run_command_result(
+            Some(wire::STALE_WRITER_EXIT_CODE),
+            Some(issued_at),
+            issued_at,
+            &host,
+            false,
+        );
+    }
+    assert!(engine.muted);
+}
+
+#[test]
+fn revival_fences_pre_revival_and_withheld_alive_rejections() {
+    let host = FakeHost::default();
+    let cases = [("client-count drop", true), ("dump_topology pipe", false)];
+    let mut outcomes = Vec::new();
+    for (label, via_drop) in cases {
+        let mut engine = muted_after_stale_rejections(config(), Some(2), &host);
+        let revived = if via_drop {
+            engine.on_session_update(Some(1), 200, &host)
+        } else {
+            engine.on_dump_topology_pipe(200, &host)
+        };
+        assert_eq!(reasons(&revived), vec!["alive"], "{label}: {revived:?}");
+
+        // Two pre-revival rejections plus the withheld revival `alive` (issued at 200).
+        for (issued_at, now) in [(180, 201), (190, 202), (200, 203)] {
+            let _ = engine.on_run_command_result(
+                Some(wire::STALE_WRITER_EXIT_CODE),
+                Some(issued_at),
+                now,
+                &host,
+                false,
+            );
+        }
+        let unmuted_after_fenced = !engine.muted;
+        let reply =
+            engine.on_list_clients(vec![client(17, ProjectedPaneId::Terminal(1))], 210, &host);
+        let published_clients = run_commands(&reply).first().map(|argv| {
+            let topology = topology_json(argv);
+            topology["clients"]["views"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry["client_id"].as_u64())
+                .collect::<Vec<_>>()
+        });
+
+        // Three post-revival rejections still re-mute.
+        for issued_at in [210, 220, 230] {
+            let _ = engine.on_run_command_result(
+                Some(wire::STALE_WRITER_EXIT_CODE),
+                Some(issued_at),
+                issued_at,
+                &host,
+                false,
+            );
+        }
+        let remuted_after_post_revival = engine.muted;
+        outcomes.push((
+            label,
+            unmuted_after_fenced,
+            published_clients,
+            remuted_after_post_revival,
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        cases
+            .map(|(label, _)| (label, true, Some(vec![17]), true))
+            .to_vec()
+    );
+}
+
 #[test]
 fn retire_pipe_ignores_equal_newer_and_invalid_generations() {
     let mut engine = Engine::new(10, config());

@@ -338,6 +338,16 @@ impl PokePolicy {
         }
     }
 
+    /// Consume any queued change (and an already-due keepalive) that an
+    /// immediate revival `alive` dump already published, without moving
+    /// `last_changed_poke` so the follow-up client sample is not floor-delayed.
+    pub(crate) fn absorb_revival_dump(&mut self, now_ms: u64) {
+        self.pending_since = None;
+        if now_ms >= self.next_keepalive {
+            self.next_keepalive = now_ms + KEEPALIVE_MS;
+        }
+    }
+
     /// The pokes due at `now_ms`, consuming them. A pending change fires
     /// immediately unless it arrived inside the duplicate floor; the keepalive
     /// fires on its own cadence regardless of change traffic.

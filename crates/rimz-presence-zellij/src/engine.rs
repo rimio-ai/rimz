@@ -598,7 +598,9 @@ pub struct Engine {
     muted: bool,
     wake_fork_failures: u32,
     stale_writer_rejections: u32,
-    latest_accepted_topology_at: Option<u64>,
+    /// Rejections of publications issued at or before this stamp do not count;
+    /// raised by accepted topology publishes, connected-client drops, and revival.
+    stale_writer_rejection_floor: Option<u64>,
     last_input_published_at: Option<u64>,
     pending_input_ms: Option<u64>,
     last_mode: Option<(String, u64)>,
@@ -626,7 +628,7 @@ impl Engine {
             muted: false,
             wake_fork_failures: 0,
             stale_writer_rejections: 0,
-            latest_accepted_topology_at: None,
+            stale_writer_rejection_floor: None,
             last_input_published_at: None,
             pending_input_ms: None,
             last_mode: None,
@@ -945,11 +947,11 @@ impl Engine {
         host: &impl Host,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
+        let previous_clients = self.focus.connected_clients;
         // Attaching reloads the client's config, replacing runtime bindings
         // that a clientless plugin already applied. Replay them once per attach.
         if self.granted
-            && connected_clients
-                .is_some_and(|count| count > self.focus.connected_clients.unwrap_or(0))
+            && connected_clients.is_some_and(|count| count > previous_clients.unwrap_or(0))
         {
             self.apply_runtime_reconfigure(&mut effects);
         }
@@ -958,6 +960,16 @@ impl Engine {
         if connected_clients == Some(0) && !self.viewed_tabs.is_empty() {
             self.viewed_tabs.clear();
             self.signal_change(now);
+        }
+        let client_count_dropped = previous_clients
+            .zip(connected_clients)
+            .is_some_and(|(prior, current)| current < prior);
+        if client_count_dropped {
+            if self.muted {
+                self.revive_muted(now);
+                return self.finish_dump(now, host, effects);
+            }
+            self.fence_stale_writer_rejections(now);
         }
         self.finish_update(now, host, effects)
     }
@@ -1146,24 +1158,14 @@ impl Engine {
     }
 
     pub fn on_dump_topology_pipe(&mut self, now: u64, host: &impl Host) -> Vec<Effect> {
-        let mut effects = Vec::new();
         if self.muted {
-            self.muted = false;
-            self.stale_writer_rejections = 0;
-            self.timer_gate = TimerGate::default();
-            self.focus.invalidate_client_sample(now);
+            self.revive_muted(now);
         }
         if !self.granted {
             self.pending_pregrant_change = true;
-            return effects;
+            return Vec::new();
         }
-        self.room.probe_missing_pids(host);
-        self.poke(Poke::Alive, now, host, &mut effects);
-        if self.focus.drive_due_query(now, !self.muted) == Some(FocusWork::ListClients) {
-            effects.push(Effect::ListClients);
-        }
-        self.rearm(now, &mut effects);
-        effects
+        self.finish_dump(now, host, Vec::new())
     }
 
     pub fn on_retire_pipe(&mut self, payload: Option<&str>) -> Vec<Effect> {
@@ -1202,8 +1204,8 @@ impl Engine {
             (topology_issued_at, exit_code)
         {
             if self
-                .latest_accepted_topology_at
-                .is_some_and(|accepted_at| issued_at <= accepted_at)
+                .stale_writer_rejection_floor
+                .is_some_and(|floor| issued_at <= floor)
             {
                 return Vec::new();
             }
@@ -1211,7 +1213,8 @@ impl Engine {
             if self.stale_writer_rejections >= STALE_WRITER_MUTE_THRESHOLD {
                 self.muted = true;
                 // `close_self()` unloads the accepted same-id clone too; this
-                // muted copy stays revivable through `rimz:dump_topology`.
+                // muted copy stays revivable through `rimz:dump_topology`, a
+                // connected-client drop, or an accepted topology publish.
                 return Vec::new();
             }
             return Vec::new();
@@ -1219,11 +1222,7 @@ impl Engine {
         if exit_code == Some(0) {
             self.wake_fork_failures = 0;
             if let Some(issued_at) = topology_issued_at {
-                self.latest_accepted_topology_at = Some(
-                    self.latest_accepted_topology_at
-                        .map_or(issued_at, |accepted_at| accepted_at.max(issued_at)),
-                );
-                self.stale_writer_rejections = 0;
+                self.fence_stale_writer_rejections(issued_at);
                 if self.muted {
                     self.muted = false;
                     // Pokes that fell due while muted were spent unpublished.
@@ -1242,6 +1241,34 @@ impl Engine {
         self.wake_fork_failures = 0;
         let mut effects = Vec::new();
         self.poke(Poke::Alive, now, host, &mut effects);
+        effects
+    }
+
+    fn fence_stale_writer_rejections(&mut self, at: u64) {
+        self.stale_writer_rejection_floor = Some(
+            self.stale_writer_rejection_floor
+                .map_or(at, |floor| floor.max(at)),
+        );
+        self.stale_writer_rejections = 0;
+    }
+
+    fn revive_muted(&mut self, now: u64) {
+        self.muted = false;
+        self.fence_stale_writer_rejections(now);
+        self.timer_gate = TimerGate::default();
+        self.focus.invalidate_client_sample(now);
+        if self.granted {
+            self.policy.absorb_revival_dump(now);
+        }
+    }
+
+    fn finish_dump(&mut self, now: u64, host: &impl Host, mut effects: Vec<Effect>) -> Vec<Effect> {
+        self.room.probe_missing_pids(host);
+        self.poke(Poke::Alive, now, host, &mut effects);
+        if self.focus.drive_due_query(now, !self.muted) == Some(FocusWork::ListClients) {
+            effects.push(Effect::ListClients);
+        }
+        self.rearm(now, &mut effects);
         effects
     }
 
