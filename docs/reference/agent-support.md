@@ -75,7 +75,7 @@ One row per agent, in tier order. Run `rimz coverage` for the limit behind every
 | OMP | ◐ | ◐ | ◐ | ◐ | ◐ | ✗ |
 | Muse | ● | ✗ | ✗ | ✗ | ◐ | ✗ |
 | MiniMax Code | ◐ | ◐ | ✗ | ✗ | ◐ | ✗ |
-| DeepSeek | ◐ | ◐ | ◐ | ✗ | ◐ | ✗ |
+| DeepSeek | ● | ◐ | ◐ | ✗ | ◐ | ● |
 
 <sub>● full · ◐ partial · ✗ unsupported</sub>
 
@@ -211,11 +211,12 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 ### DeepSeek
 
 - Runs stock `dsh-tui` (and recognizes `dst` and `node <path>/dsh-tui`) on its native `dsh` backend. Non-interactive subcommands and `--backend` values other than `dsh` (`claude`, `codex`) stay plain process rows, and RimZ refuses non-`dsh` `--backend` flags in profile `args` or `--` launch arguments.
-- No hooks or plugin are installed. Turns, file-editing activity, failures, pending tool approvals, plan reviews, and native questions, model, effort, context fill, and history are read directly from `$DSH_HOME/sessions/` v4 logs (`session.v4.jsonl.zstd` or `session.v4.jsonl`). Sessions stored under `DSH_TUI_SESSION_ROOT` are not read.
-- [`rimz message`](./cli/message.md#when-a-message-lands) refuses DeepSeek until the plugin can confirm delivery. Type in the agent's pane instead.
-- Turn transitions trail dsh's 200 ms log flush window, and a crashed turn stays open on disk until resumed. A fresh pane shows an idle row until its first prompt creates the session directory. `/new`, rewind, and session-tree branches rebind a fresh pane on the new session's first prompt (panes launched with `--resume <id>` stay pinned to that resumed session id instead), while a detached `/fork` leaves the card on the source session until you work in or resume the fork. Resuming a session from disk (`-c`, `--continue`, bare `--resume`, or `/resume`) rebinds through its flushed `session/end-seed` record (except when re-resuming an idle session whose trailing record is already `session/end-seed`); switching back to an earlier session still mounted in the same TUI writes no `session/end-seed` and leaves the card on the later session. Dispatching a background session from the TUI's agent view in the same working directory can move the card to that background session, and two fresh `dsh-tui` panes sharing one working directory can swap bindings.
-- Pending tool approvals, `exit_plan_mode` plan reviews, and `ask_user_question` calls raise Waiting and route you to DeepSeek's pane. Answer there, since `rimz asks` and `rimz answer` do not carry them; opt-in `timed` mode clears Waiting once its pending `tool/result` lands. Compaction and subagent child cards are not tracked.
-- Live details show model, effort, and context fill; fill clears after compaction until the next assistant reply. `rimz agents history` reads live bound sessions end to end, while post-exit history, tokens, dollars, and account probes are unavailable.
+- `rimz hooks install deepseek` writes RimZ's observation-only Cordis plugin to `$DSH_HOME/profiles/dsh-tui/rimz.mjs` and adds one `insert` entry to `$DSH_HOME/profiles/dsh-tui/cordis.patch.yml`, requiring `@deepseek-ai/dsh` 0.2.2-rc.5 or later when `dsh` is on `PATH`. With the plugin active, turns, tool activity, compaction, subagent child cards, approvals, plan reviews, native questions, and session end arrive live through hooks, and `rimz agents history` reads both live and exited sessions from `$DSH_HOME/sessions/` v4 logs (`session.v4.jsonl.zstd` or `session.v4.jsonl`). Sessions stored under `DSH_TUI_SESSION_ROOT` are not read.
+- With the plugin installed, `/new` and `/rewind` rebind the pane's card immediately, while detached `/fork` copies created and disposed without a turn are skipped so the source pane's card and launch identity stay untouched (resuming a fork via `--resume <id>` emits `session_start` with `forked: true`). Switching back to an earlier session still mounted in the same TUI (`/agentview` or `/resume`) keeps the card on the prior session while idle and rebinds on the returned-to session's next prompt. Concurrent background sessions in the same TUI process (`/bg` or background dispatch) share the pane's process identity, so an active or later-finishing background session can take over the card until the foreground starts its next turn.
+- Without the plugin installed, RimZ falls back to reading `$DSH_HOME/sessions/` v4 logs (`FullScan`), which trails dsh's 200 ms flush window (and leaves a crashed turn open on disk until resumed), shows an idle row until the first prompt hits disk, omits compaction and subagent child cards, keeps pending waits pane-only (outside `rimz asks`; opt-in `timed` mode clears Waiting once its pending `tool/result` lands), and resolves `rimz agents history` only while the pane is live. In fallback mode, `/new`, rewind, and session-tree branches rebind a fresh pane only on the new session's first prompt (`--resume <id>` panes stay pinned to that resumed id, and detached `/fork` stays on the source session until worked in or resumed); re-resuming an idle session whose trailing record is already `session/end-seed` or switching back to a still-mounted session leaves the card on the prior session; and a background session or two fresh panes sharing one working directory can move or swap bindings.
+- Tool approvals, `exit_plan_mode` plan reviews, and `ask_user_question` calls enter `rimz asks` and route you to DeepSeek's pane. Answer in DeepSeek's own UI, since `rimz answer` is unsupported.
+- [`rimz message`](./cli/message.md#when-a-message-lands) delivers through DeepSeek's composer keys (`Enter` for steer and command, `Tab`, `Space` 100 ms later, `Backspace` 100 ms later, then `Enter` 100 ms later for queue and boundary, `Esc` for interrupt). RimZ launches `dsh-tui` with `DSH_TUI_NO_LAUNCHPAD=1` and `DSH_TUI_WORKSPACE_TARGET=.` so fresh panes open directly in the chat composer (avoiding Launchpad's single-line paste flattening and the one-shot workspace home browser on fresh homes); hand-started panes left on Launchpad still submit single-line prompts through the same queue chord without opening the model picker, though `dsh-tui`'s Launchpad flattens newlines in multi-line pastes.
+- Live details show model, effort, engine version (from plugin hooks), and context fill; fill clears after compaction until the next assistant reply. Token totals, dollars, and account probes are unavailable.
 - RimZ passes no permission-mode, model, effort, or compact flags. Prompts launch through `dsh-tui -- <prompt>`, and recorded or store-only sessions resume through `dsh-tui --resume <id>`.
 
 ## Config homes and skills
@@ -467,6 +468,7 @@ Every message RimZ delivers presses keys from the receiving agent's declaration:
 | Pi | Enter | Alt+Enter | Esc | Enter |
 | Antigravity | Enter, then Alt+M 1 s later | Enter | Esc | Enter |
 | Grok | Enter, then Enter 1 s later | Enter | Ctrl+C | Enter |
+| DeepSeek | Enter | Tab, Space 100 ms later, Backspace 100 ms later, then Enter 100 ms later | Esc | Enter |
 | Every other agent and process plugins | Enter | Enter | Esc | Enter |
 
 Claude Code, Antigravity, and Grok press Enter before their send-now chord, so a chord that does nothing leaves the text submitted behind the running turn rather than unsent in the composer. A `--steer --force` to an agent RimZ shows with an open prompt presses the chord without that leading Enter, which on Claude Code and Antigravity avoids pressing Enter on the prompt; on Grok the remaining chord is itself the delayed Enter, which an open permission card takes as its focused option (just as a forced steer on Codex or Pi presses Enter). The last row is not yet implemented: those keys were not checked against each agent. Antigravity's two keys hold because RimZ launches it with `queuedMessages` set to `"queue"` ([permission modes](../internals/agents/adapter_antigravity.md#permission-rules-sandbox-and-added-dirs)); an agy started by hand with `send-immediately` saved swaps them.
@@ -509,7 +511,7 @@ The wiring matrix is the mechanism under the six capabilities: nineteen integrat
 | OMP | ✓ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✓ | ◐ | ✓ | ✓ | ◐ | ✓ | ✗ |
 | Muse | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ | ✗ | ✗ | ✗ |
 | MiniMax Code | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ✗ | ✓ | ✗ | ✗ | ✓ | ◐ | ✗ | ✗ | ◐ | ✓ | ✗ | ✓ | ✗ |
-| DeepSeek | ◐ | ◐ | ◐ | ◐ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ◐ | ◐ | ✓ | ✗ | ◐ | ✗ | ✗ | ✗ | ✗ |
+| DeepSeek | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | ◐ | ✓ | ✗ | ◐ | ✓ | ✗ | ◐ | ✗ |
 
 <sub>✓ wired (the concern reaches a user-complete state) · ◐ partial (the adapter names the gap) · ✗ unsupported (out of reach of the agent's protocol). `rimz coverage --wiring` prints the gap behind every cell.</sub>
 
@@ -560,11 +562,11 @@ RimZ folds eleven lifecycle signals into every agent's state. The table names th
 | OMP | `session_start` | `before_agent_start` | `agent_end` without `willContinue` | `tool_execution_end` | `tool_call`, or `tool_approval_requested` | ✗ | ✗ | `session_before_compact` | `session_compact`, or failed `auto_compaction_end` | `session_shutdown` | ◐ derived |
 | Muse | `SessionStart` | `UserPromptSubmit` | `Stop` / `StopFailure` / `Interrupt` (interrupted) | Model `PreToolUse` / `PostToolUse` / `PostToolUseFailure` | `PermissionRequest` | ✗ | ✗ | ✗ | ✗ | `SessionEnd` | ◐ derived |
 | MiniMax Code | `SessionStart` | `UserPromptSubmit` | `Stop` | `PostToolUse` | `PermissionRequest` | ✗ | ✗ | `PreCompact` | `PostCompact` | `SessionEnd` | ◐ derived |
-| DeepSeek | ◐ session header | ◐ `turn/start` | ◐ `turn/end` | ◐ `tool/call` (file edits) | ◐ unresolved `approval/asked`, `ask_user_question`, or `exit_plan_mode` | ✗ | ✗ | ✗ | ✗ | ◐ derived | ◐ derived |
+| DeepSeek | `session_start` | `turn_start` | `turn_end` | `tool_end` | `approval_request` / `user_questions_request` | `subagent_start` | `subagent_end` | `compaction_start` | `compaction_end` | `session_end` | ◐ derived |
 
 `lost` means the agent's multiplexer session died under it. No agent reports that, because its hooks stop firing at the moment of death, so RimZ derives it from the `rimz exec` launch wrapper for every agent.
 
-Where `ended` is derived from pane liveness (Codex, Antigravity, Amp, DeepSeek), RimZ clears the card on the next snapshot tick after the pane is gone, not at the instant the agent exits. Hermes's `ended` also comes from the `rimz exec` wrapper, because Hermes fires its session-finalize hook on `/new` as well as at exit.
+Where `ended` is derived from pane liveness (Codex, Antigravity, Amp), RimZ clears the card on the next snapshot tick after the pane is gone, not at the instant the agent exits. Hermes's `ended` also comes from the `rimz exec` wrapper, because Hermes fires its session-finalize hook on `/new` as well as at exit.
 
 Codex's `Interrupt` hook ends the turn with an interrupted outcome. RimZ does not install Codex's `SessionEnd` hook, because Codex also fires it when an idle app server unloads while the pane stays open.
 
