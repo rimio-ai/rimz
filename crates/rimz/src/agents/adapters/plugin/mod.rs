@@ -375,7 +375,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
         "hook wiring is self-managed; see {}",
         setup_doc.display()
     ));
-    let coverage = derive_coverage(manifest, hook_reason);
+    let coverage = derive_coverage(manifest, plugin_dir, hook_reason);
     let user_coverage = derive_user_coverage(manifest, &coverage);
     let lifecycle_hooks = derive_lifecycle_hooks(manifest);
     let launch = manifest
@@ -482,17 +482,39 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
     }
 }
 
-fn derive_coverage(manifest: &PluginManifest, hook_reason: &'static str) -> CoverageAnnotations {
+fn derive_coverage(
+    manifest: &PluginManifest,
+    plugin_dir: &Path,
+    hook_reason: &'static str,
+) -> CoverageAnnotations {
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
-    let turn = has("session_start") && has("turn_start") && has("turn_end");
+    let missing_turn = ["session_start", "turn_start", "turn_end"]
+        .into_iter()
+        .filter(|event| !has(event))
+        .collect::<Vec<_>>();
+    let turn_lifecycle = if missing_turn.is_empty() {
+        ConcernCoverage::Wired {
+            via: "canonical session_start/turn_start/turn_end",
+        }
+    } else {
+        let missing = missing_turn.join(", ");
+        let pronoun = if missing_turn.len() == 1 {
+            "it"
+        } else {
+            "them"
+        };
+        let manifest_path = plugin_dir.join("agent.toml");
+        ConcernCoverage::Unsupported {
+            reason: leak_string(format!(
+                "missing {missing} in emits: declare and emit {pronoun} in {}",
+                manifest_path.display()
+            )),
+        }
+    };
     let asks = has("awaiting_input") && manifest.capabilities.native_ask_ui;
     let subagents = manifest.capabilities.subagents && has("subagent_start") && has("subagent_end");
     CoverageAnnotations {
-        turn_lifecycle: coverage(
-            turn,
-            "canonical session_start/turn_start/turn_end",
-            "canonical turn events not declared",
-        ),
+        turn_lifecycle,
         permission: coverage(
             asks,
             "canonical awaiting_input",
@@ -586,9 +608,7 @@ fn derive_user_coverage(manifest: &PluginManifest, coverage: &CoverageAnnotation
                 shows: "turns land as the plugin reports them",
                 limit: "part of the canonical turn protocol stays undeclared",
             },
-            ConcernCoverage::Unsupported { .. } => CapabilityLevel::Unsupported {
-                reason: "the plugin declares no canonical turn events",
-            },
+            ConcernCoverage::Unsupported { reason } => CapabilityLevel::Unsupported { reason },
         },
         live: if has("context") {
             CapabilityLevel::Partial {
@@ -866,496 +886,4 @@ impl crate::agents::capabilities::SessionCapability for PluginAdapter {}
 impl crate::agents::capabilities::TranscriptCapability for PluginAdapter {}
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use serde_json::json;
-    use tempfile::TempDir;
-
-    use super::*;
-    use crate::agents::AskKind;
-    use crate::agents::capabilities::*;
-    use crate::agents::definition::IntegrationConcern;
-    use crate::agents::lifecycle::LifecycleSignalKind;
-
-    fn adapter() -> &'static PluginAdapter {
-        let root = TempDir::new().unwrap();
-        let root = root.keep();
-        let dir = root.join("testbot");
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("README.md"), "setup").unwrap();
-        let manifest = PluginManifest::parse(
-            &dir.join("agent.toml"),
-            r#"protocol = 1
-kind = "testbot"
-display-name = "Test Bot"
-process-names = ["testbot"]
-emits = ["session_start", "turn_start", "turn_end", "tool_use", "awaiting_input", "compaction_start", "compaction_end", "subagent_start", "subagent_end", "session_end", "context"]
-setup-doc = "README.md"
-[capabilities]
-native-ask-ui = true
-subagents = true
-[tools]
-mutating = ["write", "shell"]
-editing = ["write"]
-[launch]
-bin = "testbot"
-args = ["--interactive"]
-model-flag = "--model"
-effort-flag = "--effort"
-resume = ["testbot", "--resume", "{session_id}"]
-compact-command = "/compact"
-"#,
-        )
-        .unwrap();
-        build_adapter(manifest, dir)
-    }
-
-    fn minimal_adapter() -> &'static PluginAdapter {
-        let root = TempDir::new().unwrap();
-        let root = root.keep();
-        let dir = root.join("minimalbot");
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("README.md"), "setup").unwrap();
-        let manifest = PluginManifest::parse(
-            &dir.join("agent.toml"),
-            r#"protocol = 1
-kind = "minimalbot"
-display-name = "Minimal Bot"
-process-names = ["minimalbot"]
-emits = ["session_start"]
-setup-doc = "README.md"
-"#,
-        )
-        .unwrap();
-        build_adapter(manifest, dir)
-    }
-
-    #[test]
-    fn soft_compact_participation_follows_the_plugin_manifest() {
-        use crate::agents::{AgentDefinition, SoftCompactSkip, soft_compact_skip};
-
-        let adapter = adapter();
-        for (emits, command, expected) in [
-            (
-                vec!["context"],
-                Some("/compact"),
-                Some(SoftCompactSkip::NoCompactionSignal),
-            ),
-            (
-                vec!["compaction_start", "compaction_end"],
-                Some("/compact"),
-                Some(SoftCompactSkip::NoLiveContextReading),
-            ),
-            (
-                vec!["context", "compaction_start", "compaction_end"],
-                None,
-                Some(SoftCompactSkip::NoCompactCommand),
-            ),
-            (
-                vec!["context", "compaction_start", "compaction_end"],
-                Some("/compact"),
-                Some(SoftCompactSkip::NoTurnStartHook),
-            ),
-            (
-                vec![
-                    "turn_start",
-                    "context",
-                    "compaction_start",
-                    "compaction_end",
-                ],
-                Some("/compact"),
-                None,
-            ),
-        ] {
-            let mut manifest = adapter.manifest.clone();
-            manifest.emits = emits.into_iter().map(str::to_owned).collect();
-            manifest.launch.as_mut().unwrap().compact_command = command.map(str::to_owned);
-            let plugin = build_adapter(manifest, adapter.plugin_dir.to_path_buf());
-            let def = AgentDefinition::new(plugin);
-            assert_eq!(soft_compact_skip(&def), expected);
-            assert_eq!(
-                crate::agents::auto_compact_enforcer(&def),
-                None,
-                "a plugin's message keys were never checked against its agent"
-            );
-            if let Some(compact) = def.spec().launch.compact_command {
-                assert_eq!(
-                    compact.instruction,
-                    crate::agents::CompactInstruction::Unsupported
-                );
-                assert!(!compact.steer_checked);
-            }
-        }
-    }
-
-    fn account_adapter(marker: &Path) -> &'static PluginAdapter {
-        let root = TempDir::new().unwrap();
-        let root = root.keep();
-        let dir = root.join("accountbot");
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("README.md"), "setup").unwrap();
-        let manifest = PluginManifest::parse(
-            &dir.join("agent.toml"),
-            &format!(
-                r#"protocol = 1
-kind = "accountbot"
-display-name = "Account Bot"
-process-names = ["accountbot"]
-emits = ["session_start"]
-setup-doc = "README.md"
-[probes]
-account = ["sh", "-c", "touch {}; printf '{{}}'"]
-"#,
-                marker.display()
-            ),
-        )
-        .unwrap();
-        build_adapter(manifest, dir)
-    }
-
-    fn transcript_adapter(with_spend: bool) -> &'static PluginAdapter {
-        let root = TempDir::new().unwrap();
-        let root = root.keep();
-        let dir = root.join(if with_spend {
-            "spendbot"
-        } else {
-            "transcriptbot"
-        });
-        fs::create_dir(&dir).unwrap();
-        fs::create_dir_all(dir.join("history/archive")).unwrap();
-        fs::write(dir.join("README.md"), "setup").unwrap();
-        fs::write(dir.join("history/archive/session.jsonl"), "{}\n").unwrap();
-        let probe = if with_spend {
-            "[probes]\nspend = [\"sh\", \"-c\", \"printf '{}'\"]\n"
-        } else {
-            ""
-        };
-        let manifest = PluginManifest::parse(
-            &dir.join("agent.toml"),
-            &format!(
-                r#"protocol = 1
-kind = "{}"
-display-name = "Transcript Bot"
-process-names = ["transcriptbot"]
-emits = ["session_start"]
-setup-doc = "README.md"
-[transcripts]
-globs = ["history/**/*.jsonl"]
-{probe}"#,
-                if with_spend {
-                    "spendbot"
-                } else {
-                    "transcriptbot"
-                },
-            ),
-        )
-        .unwrap();
-        build_adapter(manifest, dir)
-    }
-
-    fn payload(event: &str) -> Value {
-        json!({
-            "protocol": 1,
-            "hook_event_name": event,
-            "session_id": "root",
-            "model": "model-1",
-            "context_pct": 42
-        })
-    }
-
-    #[test]
-    fn an_errored_turn_end_classes_its_marker_from_the_error_text() {
-        use crate::agents::TurnErrorClass;
-
-        let adapter = adapter();
-        for (message, class) in [
-            ("API Error: Overloaded", TurnErrorClass::PausedOverloaded),
-            ("Rate limit exceeded", TurnErrorClass::PausedRateLimit),
-            ("invalid tool schema", TurnErrorClass::Failed),
-        ] {
-            let mut value = payload("turn_end");
-            value["errored"] = json!(true);
-            value["error_message"] = json!(message);
-            let decoded = adapter
-                .decode_hook("turn_end", &value, &BTreeMap::new())
-                .expect("test hook decodes");
-            let marker = decoded.turn_error().expect("errored turn end marker");
-            assert_eq!(
-                (marker.class, marker.label.as_deref()),
-                (class, Some(message)),
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn maps_every_canonical_lifecycle_event() {
-        let adapter = adapter();
-        let cases = [
-            ("session_start", LifecycleSignalKind::Registered),
-            ("turn_start", LifecycleSignalKind::TurnStarted),
-            ("turn_end", LifecycleSignalKind::TurnEnded),
-            ("tool_use", LifecycleSignalKind::ToolUsed),
-            ("awaiting_input", LifecycleSignalKind::AwaitingInput),
-            ("compaction_start", LifecycleSignalKind::Compacting),
-            ("compaction_end", LifecycleSignalKind::CompactionEnded),
-            ("session_end", LifecycleSignalKind::Ended),
-        ];
-        for (event, signal) in cases {
-            let mut value = payload(event);
-            if event == "awaiting_input" {
-                value["ask"] = json!("question");
-            }
-            assert_eq!(
-                adapter
-                    .decode_hook(event, &value, &BTreeMap::new())
-                    .expect("test hook decodes")
-                    .lifecycle()
-                    .unwrap()
-                    .signal
-                    .kind(),
-                signal,
-                "{event}"
-            );
-        }
-
-        let mut child = payload("subagent_start");
-        child["agent_id"] = json!("child");
-        let observed = adapter
-            .decode_hook("subagent_start", &child, &BTreeMap::new())
-            .expect("test hook decodes")
-            .lifecycle()
-            .cloned()
-            .unwrap();
-        assert_eq!(observed.signal.kind(), LifecycleSignalKind::SubagentStarted);
-        assert_eq!(observed.agent_id.as_deref(), Some("child"));
-        assert_eq!(observed.parent_agent_id.as_deref(), Some("root"));
-
-        let mut child_end = payload("subagent_end");
-        child_end["agent_id"] = json!("child");
-        assert_eq!(
-            adapter
-                .decode_hook("subagent_end", &child_end, &BTreeMap::new())
-                .expect("test hook decodes")
-                .lifecycle()
-                .unwrap()
-                .signal
-                .kind(),
-            LifecycleSignalKind::SubagentStopped
-        );
-    }
-
-    #[test]
-    fn historical_discovery_requires_transcripts_and_spend_probe() {
-        let transcript_only = transcript_adapter(false);
-        assert_eq!(
-            transcript_only
-                .transcript_files(&std::collections::BTreeMap::new())
-                .len(),
-            1
-        );
-        assert!(
-            transcript_only
-                .spending_sources(&std::collections::BTreeMap::new())
-                .is_empty()
-        );
-        assert_eq!(
-            transcript_adapter(true)
-                .spending_sources(&std::collections::BTreeMap::new())
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn classifies_asks_and_rejects_malformed_or_unknown_events() {
-        let adapter = adapter();
-        let mut ask = payload("awaiting_input");
-        ask["ask"] = json!("permission");
-        let decoded = adapter
-            .decode_hook("awaiting_input", &ask, &BTreeMap::new())
-            .expect("test hook decodes");
-        assert_eq!(decoded.class(), AgentHookClass::AwaitingUser);
-        assert_eq!(decoded.ask_kind(), Some(AskKind::Permission));
-        assert_eq!(decoded.event_name(), "awaiting_input");
-        assert_eq!(
-            adapter
-                .decode_hook("future", &payload("future"), &BTreeMap::new())
-                .expect("test hook decodes")
-                .class(),
-            AgentHookClass::Unknown
-        );
-        assert_eq!(
-            adapter
-                .decode_hook(
-                    "turn_end",
-                    &json!({ "protocol": 2, "hook_event_name": "turn_end" }),
-                    &BTreeMap::new(),
-                )
-                .expect("test hook decodes")
-                .class(),
-            AgentHookClass::Unknown
-        );
-        assert!(
-            adapter
-                .decode_hook("turn_end", &json!({}), &BTreeMap::new())
-                .expect("test hook decodes")
-                .lifecycle()
-                .is_none()
-        );
-        assert_eq!(
-            adapter
-                .decode_hook("awaiting_input", &Value::Null, &BTreeMap::new())
-                .expect("test hook decodes")
-                .json_reply(),
-            None
-        );
-    }
-
-    #[test]
-    fn undeclared_canonical_events_still_ingest() {
-        let adapter = minimal_adapter();
-        let turn = payload("turn_start");
-        assert_eq!(
-            adapter
-                .decode_hook("turn_start", &turn, &BTreeMap::new())
-                .expect("test hook decodes")
-                .class(),
-            AgentHookClass::Lifecycle
-        );
-        assert_eq!(
-            adapter
-                .decode_hook("turn_start", &turn, &BTreeMap::new())
-                .expect("test hook decodes")
-                .lifecycle()
-                .unwrap()
-                .signal
-                .kind(),
-            LifecycleSignalKind::TurnStarted
-        );
-        assert!(
-            adapter
-                .observe_context("minimalbot", &payload("context"))
-                .is_some()
-        );
-        assert!(matches!(
-            adapter
-                .spec()
-                .concern_coverage(IntegrationConcern::RichContext),
-            ConcernCoverage::Unsupported { .. }
-        ));
-    }
-
-    #[test]
-    fn account_usage_support_discovery_does_not_execute_probe() {
-        let root = TempDir::new().unwrap();
-        let marker = root.path().join("probe-ran");
-        let adapter = account_adapter(&marker);
-        assert!(adapter.spec().capabilities.direct_account_usage);
-        assert!(!marker.exists());
-    }
-
-    #[test]
-    fn renders_launch_resume_and_presets() {
-        let adapter = adapter();
-        assert_eq!(
-            adapter.skills_home(&std::collections::BTreeMap::from([(
-                "HOME".into(),
-                "/fixture/home".into()
-            )])),
-            None
-        );
-        assert_eq!(adapter.manual_skill(), ManualSkill::Unsupported);
-        assert_eq!(
-            adapter.config_home(&std::collections::BTreeMap::from([(
-                "HOME".into(),
-                "/fixture/home".into()
-            )])),
-            None
-        );
-        assert_eq!(
-            adapter.launch_command(&["--extra".into()], Some("hello")),
-            Some(vec![
-                "testbot".into(),
-                "--interactive".into(),
-                "--extra".into(),
-                "--".into(),
-                "hello".into()
-            ])
-        );
-        assert_eq!(
-            adapter.resume_command("sess-1", Path::new(".")),
-            Some(vec!["testbot".into(), "--resume".into(), "sess-1".into()])
-        );
-        assert_eq!(
-            adapter
-                .spec()
-                .render_preset(&LaunchPreset {
-                    model: Some("m".into()),
-                    effort: Some("high".into()),
-                    ..LaunchPreset::default()
-                })
-                .unwrap(),
-            vec!["--model", "m", "--effort", "high"]
-        );
-        assert_eq!(
-            adapter.spec().launch.preset_arg_matcher(PresetField::Model),
-            Some(PresetArgMatcher::Flag(vec!["--model".into()]))
-        );
-        assert_eq!(
-            adapter
-                .spec()
-                .launch
-                .preset_arg_matcher(PresetField::Effort),
-            Some(PresetArgMatcher::Flag(vec!["--effort".into()]))
-        );
-    }
-
-    #[test]
-    fn derives_complete_coverage_tables() {
-        let spec = adapter().spec();
-        let coverage = spec.coverage.iter().fold([0; 3], |mut totals, (_, row)| {
-            totals[match row {
-                ConcernCoverage::Wired { .. } => 0,
-                ConcernCoverage::Partial { .. } => 1,
-                ConcernCoverage::Unsupported { .. } => 2,
-            }] += 1;
-            totals
-        });
-        assert_eq!(coverage, [10, 1, 8]);
-        let lifecycle = spec
-            .lifecycle_hooks
-            .iter()
-            .fold([0; 3], |mut totals, (_, row)| {
-                totals[match row {
-                    HookCoverage::Native { .. } => 0,
-                    HookCoverage::Derived { .. } => 1,
-                    HookCoverage::Absent { .. } => 2,
-                }] += 1;
-                totals
-            });
-        assert_eq!(lifecycle, [10, 1, 0]);
-        assert!(
-            spec.concern_coverage(IntegrationConcern::RichContext)
-                .is_wired()
-        );
-        assert!(!spec.has_wired_hook_install());
-    }
-
-    #[test]
-    fn context_event_stamps_source_and_observation_time() {
-        let adapter = adapter();
-        let mut value = payload("context");
-        value["total_cost_usd"] = json!(1.25);
-        let observation = adapter.observe_context("testbot", &value).unwrap();
-        assert_eq!(observation.agent_id.as_str(), "root");
-        let context = observation.context;
-        assert_eq!(context.source, "testbot");
-        assert_eq!(context.model_id.as_deref(), Some("model-1"));
-        assert_eq!(
-            context.cost.and_then(|cost| cost.total_cost_usd),
-            Some(1.25)
-        );
-    }
-}
+mod tests;
