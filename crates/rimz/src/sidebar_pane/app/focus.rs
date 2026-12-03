@@ -329,8 +329,9 @@ fn spawn_focus_worker() -> std::io::Result<(Sender<FocusWorkerMsg>, JoinHandle<(
 /// `/proc` repair (confirming once authoritatively when absent/stale or before
 /// refusing a runtime-visible agent). An automatic Zellij repair keeps live
 /// `list-clients` sampling and re-samples a mismatching fence until its strand
-/// deadline. Errors return to the attachment via non-blocking `try_send` for
-/// selection rollback and a recovered health notice. A superseded request or
+/// deadline. Errors emit `DiagEvent::SidebarKeyFailed` on the worker and return
+/// to the attachment via non-blocking `try_send` for selection rollback and a
+/// `focus failed` pane notice. A superseded request or
 /// dispatch releases its input without a failure alert. A cross-tab user
 /// request pushes the stored anchor to the host attachments that own its target
 /// in the host's fold and waits for the destination's frame until click + 500 ms
