@@ -827,7 +827,7 @@ fn parse_token_usage(value: Option<&Value>) -> Option<TokenUsage> {
     })
 }
 
-fn parse_turn_end_reason(data: Option<&Value>) -> TurnEndReason {
+pub(super) fn parse_turn_end_reason(data: Option<&Value>) -> TurnEndReason {
     let Some(reason) = data
         .and_then(Value::as_object)
         .and_then(|obj| obj.get("reason"))

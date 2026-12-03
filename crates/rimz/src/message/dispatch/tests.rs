@@ -558,7 +558,7 @@ fn queue_preflight_checks_the_target_account_home() {
 }
 
 #[test]
-fn log_derived_turn_start_refuses_a_resume_follow_up_before_queueing() {
+fn deepseek_resume_follow_up_uses_hook_preflight_and_reported_resume_start() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = ResolvedWorkspace {
         workspace_id: WorkspaceId::from_project_root(dir.path()),
@@ -577,6 +577,10 @@ fn log_derived_turn_start_refuses_a_resume_follow_up_before_queueing() {
     .unwrap();
     let mut receiver = agent("session", AgentStatus::Idle);
     receiver.kind = AgentKind::new_unchecked("deepseek");
+    assert_eq!(ResumeStart::of(&receiver.kind), ResumeStart::Reported);
+
+    // Without DeepSeek plugin hooks in the disposable test home, queued resume
+    // follow-up refuses with `HooksMissing` rather than an unacknowledged-kind error.
     let result = dispatch(
         &workspace,
         &store,
@@ -598,21 +602,28 @@ fn log_derived_turn_start_refuses_a_resume_follow_up_before_queueing() {
                 after: Vec::new(),
                 when: Vec::new(),
             },
-            resuming_recipient: Some(receiver),
+            resuming_recipient: Some(receiver.clone()),
             reply_wanted: false,
             premises: Premise::NONE,
             about_run: None,
             selected: Vec::new(),
         },
     );
-    assert_eq!(
-        result.err().map(|err| err.to_string()).as_deref(),
-        Some(
-            "cannot deliver messages to DeepSeek yet: delivery arrives with the DeepSeek plugin, which this version does not include; type in the agent's pane meanwhile"
-        )
-    );
-    assert!(store.list_messages().unwrap().is_empty());
-    assert!(!store.runtime_paths().message_wake_path().exists());
+    assert!(matches!(
+        result,
+        Err(DispatchErr::HooksMissing { kind }) if kind == "deepseek"
+    ));
+
+    // Once the DeepSeek plugin is installed under its login env, queue preflight passes.
+    let login_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), dir.path().to_string_lossy().into_owned()),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    crate::agents::find_definition("deepseek")
+        .unwrap()
+        .install_hooks(&login_env, Default::default())
+        .unwrap();
+    assert!(preflight_queue_hooks(&receiver, &login_env).is_ok());
 }
 
 #[test]
@@ -1281,7 +1292,33 @@ fn unloaded_wake_target(id: &str, name: &str, pane: &str) -> ResolvedTarget {
     }
 }
 
+/// Queue preflight reads the receiver's account from the process env, so the DeepSeek wake
+/// targets need its plugin installed under a `DSH_HOME` this test process owns.
+fn install_deepseek_hooks_for_this_process(dir: &Path) {
+    let dsh_home = dir.join("dsh");
+    let login_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), dir.to_string_lossy().into_owned()),
+        (
+            "DSH_HOME".to_owned(),
+            dsh_home.to_string_lossy().into_owned(),
+        ),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    crate::agents::find_definition("deepseek")
+        .unwrap()
+        .install_hooks(&login_env, Default::default())
+        .unwrap();
+    #[expect(
+        unsafe_code,
+        reason = "nextest runs each test in its own process, so process env edits are isolated"
+    )]
+    unsafe {
+        std::env::set_var("DSH_HOME", &dsh_home);
+    }
+}
+
 fn wake_test_store(dir: &Path) -> (ResolvedWorkspace, Store) {
+    install_deepseek_hooks_for_this_process(dir);
     let workspace = ResolvedWorkspace {
         workspace_id: WorkspaceId::from_project_root(dir),
         project_root: dir.into(),

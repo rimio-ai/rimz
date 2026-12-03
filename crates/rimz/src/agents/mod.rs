@@ -64,6 +64,7 @@ pub mod transcript;
 pub(crate) mod transcript_fs;
 pub mod turns;
 pub mod version;
+mod yaml_splice;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

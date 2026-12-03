@@ -784,28 +784,28 @@ impl ProviderLogin {
         self.health(ambient)
     }
 
-    /// Whether this account's home is a directory carrying trusted RimZ
-    /// hooks (or, for an adapter without wired hook install, whether any
-    /// declared named home is a directory). Interactive launches, relaunches,
-    /// recovery, and account rows use this check, `default` included;
-    /// supervised preflight checks named accounts. Pass the ambient
-    /// environment; a catalog-issued default drops an exported declared
-    /// account home itself.
+    /// Whether this account's home is a directory carrying trusted RimZ hooks.
+    /// Interactive launches, relaunches, recovery, and account rows use this
+    /// check, `default` included; supervised preflight checks named accounts.
+    /// Pass the ambient environment; a catalog-issued default drops an exported
+    /// declared account home itself.
     pub fn health(&self, ambient: &BTreeMap<String, String>) -> Result<(), BirthLoginErr> {
         let Some(adapter) = crate::agents::find_definition(&self.kind) else {
             return Ok(());
         };
-        if !adapter.spec().has_wired_hook_install() {
-            return match self.home() {
-                Some(path) if !path.is_dir() => Err(BirthLoginErr::MissingHome {
-                    kind: self.kind.clone(),
-                    name: self.name.clone(),
-                    home: path.to_path_buf(),
-                }),
-                _ => Ok(()),
-            };
-        }
         let env = self.env(ambient);
+        let kind = self.kind.clone();
+        let name = self.name.clone();
+        if self.home().is_none()
+            && let Some((reason, fix)) = adapter.invalid_config_home(&env)
+        {
+            return Err(BirthLoginErr::HooksDisabled {
+                kind,
+                name,
+                reason: reason.into(),
+                fix: fix.into(),
+            });
+        }
         let Some(path) = self
             .home()
             .map(Path::to_path_buf)
@@ -813,8 +813,6 @@ impl ProviderLogin {
         else {
             return Ok(());
         };
-        let kind = self.kind.clone();
-        let name = self.name.clone();
         if !path.is_dir() {
             return Err(BirthLoginErr::MissingHome {
                 kind,

@@ -1652,3 +1652,111 @@ fn a_fresh_local_session_takes_its_workspaces_own_lane_and_a_stored_row_keeps_it
         "a row stored without a lane stays lane-less"
     );
 }
+
+#[test]
+fn hooked_deepseek_row_keeps_native_open_ask_within_flush_lag_and_yields_when_stale() {
+    let pane = pane("%1", "dsh-tui", "/repo/main");
+    let make_waiting = || {
+        let mut durable = agent("deepseek", "ds-session", AgentStatus::Waiting, 20)
+            .active_ago(20)
+            .worktree("/repo/main")
+            .in_pane("%1");
+        durable.task = Some("bash: run git push".to_owned());
+        durable.waiting_since = Some(ago(20));
+        durable.open_ask = Some(crate::agents::OpenAsk {
+            id: "ask_0123456789abcdef".parse().unwrap(),
+            kind: crate::agents::AskKind::Permission,
+            detail: Some("bash: run git push".to_owned()),
+            extra_questions: 0,
+            native_key: Some("call-approve".to_owned()),
+            since: ago(20),
+        });
+        durable
+    };
+
+    // Older (25s ago), equal (20s ago), and within the 1s flush lag (19s ago)
+    // keep the native OpenAsk and Waiting status while attaching transcript_path.
+    for local_secs_ago in [25, 20, 19] {
+        let mut local = observation("ds-session", 30, Some(local_secs_ago), None);
+        local.kind = AgentKind::new_unchecked("deepseek");
+        local.transcript_path =
+            PathBuf::from("/dsh/sessions/bucket/ds-session/session.v4.jsonl.zstd");
+        let projected = lifecycle_state(&mut local);
+        projected.status = AgentStatus::Running;
+        projected.phase = TurnPhase::Reasoning;
+
+        let snapshot = room(vec![make_waiting()])
+            .with_local_sessions(std::slice::from_ref(&pane), vec![local])
+            .with_live_panes(vec![pane.clone()], None);
+        let agent = rollup_agent(&snapshot, "ds-session");
+        assert_eq!(agent.status, AgentStatus::Waiting, "lag={local_secs_ago}");
+        assert!(
+            agent.open_ask.is_some(),
+            "local log fold within flush lag must keep DeepSeek's native OpenAsk (lag={local_secs_ago})"
+        );
+        assert_eq!(agent.task.as_deref(), Some("bash: run git push"));
+        assert_eq!(
+            agent.transcript_path.as_deref(),
+            Some("/dsh/sessions/bucket/ds-session/session.v4.jsonl.zstd")
+        );
+    }
+
+    // Strictly past the 1s flush lag (e.g. plugin disabled mid-session and a later turn ran),
+    // the fresher local log overrides Waiting and clears the stale OpenAsk.
+    let mut fresher = observation("ds-session", 30, Some(15), None);
+    fresher.kind = AgentKind::new_unchecked("deepseek");
+    fresher.transcript_path =
+        PathBuf::from("/dsh/sessions/bucket/ds-session/session.v4.jsonl.zstd");
+    let projected = lifecycle_state(&mut fresher);
+    projected.status = AgentStatus::Success;
+    projected.phase = TurnPhase::Idle;
+    let snapshot = room(vec![make_waiting()])
+        .with_local_sessions(std::slice::from_ref(&pane), vec![fresher])
+        .with_live_panes(vec![pane.clone()], None);
+    let updated = rollup_agent(&snapshot, "ds-session");
+    assert_eq!(updated.status, AgentStatus::Success);
+    assert!(
+        updated.open_ask.is_none(),
+        "stale native OpenAsk must clear"
+    );
+
+    // A stale Running row (dropped turn_end) also falls back to the fresher local log fold.
+    let mut running = agent("deepseek", "ds-run", AgentStatus::Running, 20)
+        .active_ago(20)
+        .worktree("/repo/main")
+        .in_pane("%1");
+    running.compacting_since = Some(ago(20));
+    let mut ended = observation("ds-run", 30, Some(15), None);
+    ended.kind = AgentKind::new_unchecked("deepseek");
+    ended.transcript_path = PathBuf::from("/dsh/sessions/bucket/ds-run/session.v4.jsonl.zstd");
+    let projected = lifecycle_state(&mut ended);
+    projected.status = AgentStatus::Success;
+    projected.phase = TurnPhase::Idle;
+    let snapshot = room(vec![running])
+        .with_local_sessions(std::slice::from_ref(&pane), vec![ended])
+        .with_live_panes(vec![pane], None);
+    let row = rollup_agent(&snapshot, "ds-run");
+    assert_eq!(row.status, AgentStatus::Success);
+    assert_eq!(row.compacting_since, None);
+}
+
+#[test]
+fn pluginless_deepseek_row_still_projects_local_log_lifecycle() {
+    let mut pane = pane("%1", "dsh-tui", "/repo/main");
+    pane.pane_process_start = Some(ago(25));
+    let mut local = event_observation("11111111-1111-4111-8111-111111111111", 20, 5);
+    local.kind = AgentKind::new_unchecked("deepseek");
+    local.transcript_path = PathBuf::from(
+        "/dsh/sessions/bucket/11111111-1111-4111-8111-111111111111/session.v4.jsonl.zstd",
+    );
+    let projected = lifecycle_state(&mut local);
+    projected.status = AgentStatus::Running;
+    projected.phase = TurnPhase::Acting;
+
+    let snapshot = room(Vec::new())
+        .with_local_sessions(std::slice::from_ref(&pane), vec![local])
+        .with_live_panes(vec![pane], None);
+    let agent = rollup_agent(&snapshot, "11111111-1111-4111-8111-111111111111");
+    assert_eq!(agent.status, AgentStatus::Running);
+    assert_eq!(agent.phase, TurnPhase::Acting);
+}

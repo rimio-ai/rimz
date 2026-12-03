@@ -259,15 +259,23 @@ fn lifecycle_event_projection_owns_carry_forward_wire_fields() {
     assert_eq!(projected.worktree_branch.as_deref(), Some("feature"));
     assert_eq!(projected.worktree_path.as_deref(), Some("/tmp/project"));
 
-    full.signal = LifecycleSignal::TurnEnded {
-        errored: false,
-        parked_on_background: false,
-        turn_id: None,
-    };
-    assert_eq!(
-        observation_for_event(&full).transcript_path.as_deref(),
-        Some("/tmp/transcript.jsonl")
-    );
+    for signal in [
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        },
+        LifecycleSignal::TurnInterrupted { turn_id: None },
+        LifecycleSignal::Ended,
+    ] {
+        full.signal = signal;
+        assert_eq!(
+            observation_for_event(&full).transcript_path.as_deref(),
+            Some("/tmp/transcript.jsonl"),
+            "signal must preserve transcript_path: {:?}",
+            full.signal
+        );
+    }
     full.signal = LifecycleSignal::ToolUsed {
         effect: ToolEffect::Observed,
         name: None,

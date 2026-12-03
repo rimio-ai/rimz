@@ -296,10 +296,6 @@ pub enum DispatchErr {
     #[error("unknown agent kind `{0}`")]
     UnknownAgentKind(AgentKind),
     #[error(
-        "cannot deliver messages to {name} yet: delivery arrives with the {name} plugin, which this version does not include; type in the agent's pane meanwhile"
-    )]
-    NoDeliveryAcknowledgement { name: &'static str },
-    #[error(
         "cannot deliver messages to {kind}: it declares no `turn_start` event to confirm delivery; type in the agent's pane instead"
     )]
     NoTurnStartEvent { kind: AgentKind },
@@ -1163,12 +1159,11 @@ fn drop_unacknowledged_targets(
         };
         let err = match spec.lifecycle_hooks.turn_started {
             HookCoverage::Native { .. } => return true,
-            HookCoverage::Derived { .. } => DispatchErr::NoDeliveryAcknowledgement {
-                name: spec.display_name,
-            },
-            HookCoverage::Absent { .. } => DispatchErr::NoTurnStartEvent {
-                kind: spec.kind_id(),
-            },
+            HookCoverage::Derived { .. } | HookCoverage::Absent { .. } => {
+                DispatchErr::NoTurnStartEvent {
+                    kind: spec.kind_id(),
+                }
+            }
         };
         missed.push((target.label(snapshot), err.to_string()));
         refusal = Some(err);

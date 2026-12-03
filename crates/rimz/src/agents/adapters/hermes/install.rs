@@ -3,6 +3,10 @@
 use super::*;
 use crate::agents::provider_file;
 use crate::agents::version::{CliVersion, probe_cli_version};
+use crate::agents::yaml_splice::{
+    comments_and_blank_lines_only, event_is_forbidden_yaml, extend_span_to_line_end,
+    marker_byte_offset,
+};
 use serde_json::{Map, Value, json};
 use serde_saphyr::granit_parser::{Event, Parser, StructureStyle};
 use std::collections::BTreeMap;
@@ -319,20 +323,8 @@ impl Config {
         let mut styles = Vec::new();
         for item in Parser::new_from_str(text) {
             let (event, span) = item.map_err(|_| refusal())?;
-            let offset = |marker: serde_saphyr::granit_parser::Marker| {
-                marker.byte_offset().unwrap_or_else(|| {
-                    text.char_indices()
-                        .nth(marker.index())
-                        .map_or(text.len(), |(offset, _)| offset)
-                })
-            };
-            let forbidden = matches!(&event, Event::Alias(_))
-                || match &event {
-                    Event::Scalar(_, _, anchor, tag)
-                    | Event::MappingStart(_, anchor, tag)
-                    | Event::SequenceStart(_, anchor, tag) => *anchor != 0 || tag.is_some(),
-                    _ => false,
-                };
+            let offset = |marker| marker_byte_offset(text, marker);
+            let forbidden = event_is_forbidden_yaml(&event);
             if inside && forbidden {
                 return Err(refusal());
             }
@@ -400,22 +392,10 @@ impl Config {
                 _ => {}
             }
         }
-        if !root.is_object()
-            && !text
-                .lines()
-                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
-        {
+        if !root.is_object() && !comments_and_blank_lines_only(text) {
             return Err(refusal());
         }
-        let range = start.map(|start| {
-            // Consume only the value's final line, not the following comments.
-            if end > start && text.as_bytes().get(end.wrapping_sub(1)) != Some(&b'\n') {
-                end = text[end..]
-                    .find('\n')
-                    .map_or(text.len(), |index| end + index + 1);
-            }
-            start..end
-        });
+        let range = start.map(|start| extend_span_to_line_end(text, start, end));
         Ok(Self {
             hooks,
             range,

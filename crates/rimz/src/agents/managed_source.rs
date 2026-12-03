@@ -454,7 +454,7 @@ impl ManagedIntegration for ManagedSource {
 
 /// Whether the on-disk source is RimZ-owned: the ownership marker rides the
 /// first line of every managed build.
-fn file_is_rimz_managed(content: &str) -> bool {
+pub(super) fn file_is_rimz_managed(content: &str) -> bool {
     content
         .lines()
         .next()

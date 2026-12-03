@@ -578,7 +578,9 @@ upward-dependencies = [
 # InstallationCapability::folder_trust_covers_children, empty_dir::{AccountRow, AccountRow::empty_dir_fix, exact_key_fix} carry exact-key non-Git folder-trust fallback across empty-dir, trust, and doctor (+4).
 # RaisedAsk::since gives the open-else-raise wait start one home for cards, owed holds, and
 # workflow timers (+1).
-surface-budget = 1473
+# LaunchCapability::invalid_config_home lets adapters report an invalid home override so
+# ProviderLogin::health fails fast instead of inspecting a fallback directory (+1).
+surface-budget = 1474
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

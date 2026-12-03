@@ -163,6 +163,27 @@ pub(super) fn conventional_cli_version(stdout: &str, stderr: &str) -> Option<Str
         .map(|version| version.to_string())
 }
 
+/// Run `<binary> --version` and parse the first full semver token (including
+/// prerelease tags such as `0.2.2-rc.5`) across both streams.
+pub(super) fn probe_semver_version(binary: impl AsRef<OsStr>) -> Option<semver::Version> {
+    probe_cli_version_with(binary, |stdout, stderr| {
+        parse_semver_version(stdout, stderr).map(|version| version.to_string())
+    })
+    .and_then(|raw| semver::Version::parse(&raw).ok())
+}
+
+/// Pick the first full semver token across stdout and stderr, stripping a
+/// leading `v` prefix when present.
+pub(super) fn parse_semver_version(stdout: &str, stderr: &str) -> Option<semver::Version> {
+    stdout
+        .split_whitespace()
+        .chain(stderr.split_whitespace())
+        .find_map(|token| {
+            let trimmed = token.strip_prefix('v').unwrap_or(token);
+            semver::Version::parse(trimmed).ok()
+        })
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error(
     "{kind} {found} at {path} is older than {minimum}, the oldest release RimZ supports; {fix}"
@@ -290,6 +311,16 @@ mod tests {
         assert_eq!(probe_cli_version(&binary), None);
         assert_eq!(probe_cli_version(&binary), None);
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn semver_probe_parses_and_orders_prerelease_versions() {
+        let rc4 = parse_semver_version("0.2.2-rc.4\n", "").expect("rc.4");
+        let rc5 = parse_semver_version("v0.2.2-rc.5\n", "").expect("rc.5");
+        let release = parse_semver_version("", "dsh 0.2.2\n").expect("0.2.2");
+        assert!(rc4 < rc5);
+        assert!(rc5 < release);
+        assert_eq!(parse_semver_version("no version here", ""), None);
     }
 
     #[test]

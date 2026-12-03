@@ -779,9 +779,37 @@ fn pane_may_host_kind(pane: &PaneRef, kind: &str) -> bool {
             .is_some_and(|hosted| hosted.as_str() == kind)
 }
 
+/// Flush-lag cushion before a local session-log fold overrides a hook-backed
+/// row for a kind that owns native lifecycle hooks (5x DeepSeek's 200 ms live
+/// flush timer).
+const NATIVE_HOOK_FALLBACK_LAG: jiff::SignedDuration = jiff::SignedDuration::from_secs(1);
+
+/// Whether a kind owns native hook signals for turns and blocking asks, so a
+/// hook-backed durable row stays authoritative inside its local-log flush-lag
+/// window before yielding to a strictly fresher log fold.
+fn kind_owns_native_lifecycle(kind: &str) -> bool {
+    use crate::agents::HookCoverage;
+    crate::agents::spec_by_kind(kind).is_some_and(|spec| {
+        matches!(
+            spec.lifecycle_hooks.turn_started,
+            HookCoverage::Native { .. }
+        ) && matches!(spec.lifecycle_hooks.turn_ended, HookCoverage::Native { .. })
+            && matches!(
+                spec.lifecycle_hooks.awaiting_input,
+                HookCoverage::Native { .. }
+            )
+    })
+}
+
 fn local_observation_is_current(agent: &AgentState, observation: &LocalSessionObservation) -> bool {
-    matches!(observation.projection, LocalSessionProjection::Lifecycle(_))
-        && observation.last_activity.as_second() >= agent.last_activity.as_second()
+    if !matches!(observation.projection, LocalSessionProjection::Lifecycle(_)) {
+        return false;
+    }
+    if kind_owns_native_lifecycle(observation.kind.as_str()) {
+        observation.last_activity > agent.last_activity + NATIVE_HOOK_FALLBACK_LAG
+    } else {
+        observation.last_activity.as_second() >= agent.last_activity.as_second()
+    }
 }
 
 fn unique_closest_pane<'a>(viable: &[&'a PaneRef]) -> Option<&'a PaneRef> {
@@ -887,6 +915,7 @@ fn apply_local_lifecycle(
         .map(|since| since.max(observation.last_activity));
     // Provider-native approvals are observable but remain pane-only.
     state.open_ask = None;
+    state.compacting_since = None;
     state.last_seen = observation.last_activity;
     state.last_activity = observation.last_activity;
 }
