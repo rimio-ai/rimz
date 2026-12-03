@@ -1266,3 +1266,332 @@ fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
         HibernateErr::Record(HibernateRecordErr::Atomic(atomic_err()))
     ))));
 }
+
+fn unloaded_wake_target(id: &str, name: &str, pane: &str) -> ResolvedTarget {
+    let mut receiver = agent(id, AgentStatus::Idle);
+    receiver.kind = AgentKind::new_unchecked("deepseek");
+    receiver.name = Some(name.to_owned());
+    receiver.unload_transition = true;
+    let mut pane_agent = pane_only(pane, "coder");
+    pane_agent.kind = AgentKind::new_unchecked("deepseek");
+    pane_agent.name = Some(name.to_owned());
+    ResolvedTarget {
+        pane: Some(pane_agent),
+        agent: Some(receiver),
+    }
+}
+
+fn wake_test_store(dir: &Path) -> (ResolvedWorkspace, Store) {
+    let workspace = ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(dir),
+        project_root: dir.into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.into(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let store = Store::open(
+        crate::StatePaths::under(workspace.workspace_id.clone(), dir).unwrap(),
+        crate::RuntimePaths::under(workspace.workspace_id.clone(), dir).unwrap(),
+    )
+    .unwrap();
+    (workspace, store)
+}
+
+fn steer_prepared_mode() -> PreparedMode {
+    PreparedMode {
+        kind: DeliveryKind::Steer,
+        resuming: false,
+        draft: MessageDraft {
+            about_run: None,
+            premises: crate::store::message::Premise::NONE,
+            body: MessageBody::Prompt,
+            gate: DeliveryGate::Done,
+            sender: MessageSender::Human,
+            automated: false,
+            force: false,
+            auto_compact: None,
+            not_before: None,
+            after: Vec::new(),
+            when: Vec::new(),
+            reply_wanted: false,
+        },
+    }
+}
+
+#[test]
+fn fanout_wake_failure_keeps_queued_outcome_records_warning_and_continues() {
+    use crate::harness::hibernate::HibernateErr;
+    use crate::proc::cgroup::CgroupErr;
+
+    // Fan-out across two unloaded targets: first wake hits UnloadTimeout, second succeeds.
+    let dir = tempfile::tempdir().unwrap();
+    let (workspace, store) = wake_test_store(dir.path());
+    let first = unloaded_wake_target("sess-asleep-a", "asleep-a", "terminal_1");
+    let second = unloaded_wake_target("sess-asleep-b", "asleep-b", "terminal_2");
+    let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let state = DispatchState {
+        workspace: &workspace,
+        store: &store,
+        snapshot: &snapshot,
+        card_status: &card_status,
+        pending: &[],
+        scope_channel: None,
+        in_reply_to: &[],
+        compact_defaults: None,
+    };
+    let mode = steer_prepared_mode();
+    let targets = [first, second];
+    let first_pane = targets[0].pane.as_ref().unwrap().pane_id.clone();
+    let second_pane = targets[1].pane.as_ref().unwrap().pane_id.clone();
+    let expected_label = targets[0].label(&snapshot);
+    let expected_err = DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
+        HibernateErr::UnloadTimeout,
+    )))
+    .to_string();
+    let mut missed = Vec::new();
+    let mut woken = Vec::new();
+
+    let batch = dispatch_targets_with_wake(
+        &state,
+        &targets,
+        "status?",
+        &mode,
+        false,
+        &mut missed,
+        |_, pane_id, _, _| {
+            woken.push(pane_id.clone());
+            if *pane_id == first_pane {
+                Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
+                    send::SendErr::Hibernate(HibernateErr::UnloadTimeout),
+                )))
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .unwrap();
+
+    assert_eq!(woken, vec![first_pane, second_pane]);
+    assert!(
+        missed.is_empty(),
+        "wake warning must stay out of missed: {missed:?}"
+    );
+    assert_eq!(batch.outcomes.len(), 2);
+    let first_id = match &batch.outcomes[0] {
+        DispatchOutcome::Queued {
+            label,
+            message_id,
+            reason,
+            ..
+        } => {
+            assert_eq!(label, &expected_label);
+            assert_eq!(*reason, Some(ParkReason::ProviderStarting));
+            message_id.clone()
+        }
+        other => panic!("expected first outcome to remain Queued, got {other:?}"),
+    };
+    assert!(matches!(
+        &batch.outcomes[1],
+        DispatchOutcome::Queued {
+            reason: Some(ParkReason::ProviderStarting),
+            ..
+        }
+    ));
+    assert_eq!(
+        batch.wake_warnings,
+        vec![(
+            expected_label,
+            format!("queued ({}), wake failed: {expected_err}", first_id.shown()),
+        )]
+    );
+    let pending = store.list_pending_messages().unwrap();
+    assert_eq!(
+        pending.len(),
+        2,
+        "both targets must have persisted queued records: {pending:?}"
+    );
+
+    // Selection with one target also keeps the queued outcome and records a Cgroup wake warning.
+    let sel_dir = tempfile::tempdir().unwrap();
+    let (sel_workspace, sel_store) = wake_test_store(sel_dir.path());
+    let selected = [unloaded_wake_target(
+        "sess-asleep-sel",
+        "asleep-sel",
+        "terminal_3",
+    )];
+    let sel_state = DispatchState {
+        workspace: &sel_workspace,
+        store: &sel_store,
+        snapshot: &snapshot,
+        card_status: &card_status,
+        pending: &[],
+        scope_channel: None,
+        in_reply_to: &[],
+        compact_defaults: None,
+    };
+    let sel_label = selected[0].label(&snapshot);
+    let cgroup_err = DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
+        HibernateErr::Cgroup(CgroupErr::FreezeTimeout),
+    )))
+    .to_string();
+    let mut sel_missed = Vec::new();
+    let sel_batch = dispatch_targets_with_wake(
+        &sel_state,
+        &selected,
+        "ping",
+        &mode,
+        true,
+        &mut sel_missed,
+        |_, _, _, _| {
+            Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
+                send::SendErr::Hibernate(HibernateErr::Cgroup(CgroupErr::FreezeTimeout)),
+            )))
+        },
+    )
+    .unwrap();
+    assert!(
+        sel_missed.is_empty(),
+        "selection wake warning must not count as missed: {sel_missed:?}"
+    );
+    assert_eq!(sel_batch.outcomes.len(), 1);
+    let sel_id = match &sel_batch.outcomes[0] {
+        DispatchOutcome::Queued { message_id, .. } => message_id.clone(),
+        other => panic!("expected selection outcome to remain Queued, got {other:?}"),
+    };
+    assert_eq!(
+        sel_batch.wake_warnings,
+        vec![(
+            sel_label,
+            format!("queued ({}), wake failed: {cgroup_err}", sel_id.shown()),
+        )]
+    );
+    assert_eq!(sel_store.list_pending_messages().unwrap().len(), 1);
+}
+
+#[test]
+fn single_target_non_selection_wake_failure_returns_err() {
+    use crate::harness::hibernate::HibernateErr;
+    use crate::proc::cgroup::CgroupErr;
+
+    let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let mode = steer_prepared_mode();
+
+    for make_err in [
+        || HibernateErr::UnloadTimeout,
+        || HibernateErr::Cgroup(CgroupErr::FreezeTimeout),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, store) = wake_test_store(dir.path());
+        let targets = [unloaded_wake_target(
+            "sess-single",
+            "asleep-one",
+            "terminal_1",
+        )];
+        let state = DispatchState {
+            workspace: &workspace,
+            store: &store,
+            snapshot: &snapshot,
+            card_status: &card_status,
+            pending: &[],
+            scope_channel: None,
+            in_reply_to: &[],
+            compact_defaults: None,
+        };
+        let mut missed = Vec::new();
+        let err = dispatch_targets_with_wake(
+            &state,
+            &targets,
+            "status?",
+            &mode,
+            false,
+            &mut missed,
+            |_, _, _, _| {
+                Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
+                    send::SendErr::Hibernate(make_err()),
+                )))
+            },
+        )
+        .expect_err("single-target non-selection wake failure must return Err");
+        assert!(
+            is_per_target_err(&err),
+            "expected per-target wake error, got {err:?}"
+        );
+        assert!(
+            missed.is_empty(),
+            "single-target Err must not push to missed: {missed:?}"
+        );
+    }
+}
+
+#[test]
+fn room_wide_hibernate_error_aborts_fanout_wake() {
+    use crate::harness::hibernate::HibernateErr;
+    use crate::store::StoreErr;
+    use std::path::PathBuf;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (workspace, store) = wake_test_store(dir.path());
+    let targets = [
+        unloaded_wake_target("sess-wide-a", "wide-a", "terminal_1"),
+        unloaded_wake_target("sess-wide-b", "wide-b", "terminal_2"),
+    ];
+    let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
+    let card_status = CardStatus::from_demotion(crate::agents::ParkDemotion::default());
+    let state = DispatchState {
+        workspace: &workspace,
+        store: &store,
+        snapshot: &snapshot,
+        card_status: &card_status,
+        pending: &[],
+        scope_channel: None,
+        in_reply_to: &[],
+        compact_defaults: None,
+    };
+    let mode = steer_prepared_mode();
+    let mut missed = Vec::new();
+    let mut wake_calls = 0usize;
+
+    let err = dispatch_targets_with_wake(
+        &state,
+        &targets,
+        "status?",
+        &mode,
+        false,
+        &mut missed,
+        |_, _, _, _| {
+            wake_calls += 1;
+            Err(DispatchErr::Deliver(deliver::DeliverErr::Send(
+                send::SendErr::Hibernate(HibernateErr::Store(StoreErr::Io {
+                    path: PathBuf::from("store"),
+                    source: std::io::Error::other("disk full"),
+                })),
+            )))
+        },
+    )
+    .expect_err("room-wide HibernateErr must abort fan-out");
+
+    assert!(
+        matches!(
+            err,
+            DispatchErr::Deliver(deliver::DeliverErr::Send(send::SendErr::Hibernate(
+                HibernateErr::Store(_)
+            )))
+        ),
+        "expected HibernateErr::Store, got {err:?}"
+    );
+    assert_eq!(
+        wake_calls, 1,
+        "subsequent target must not run after room-wide abort"
+    );
+    assert!(missed.is_empty());
+    assert_eq!(
+        store.list_pending_messages().unwrap().len(),
+        1,
+        "second target must not be enqueued after room-wide abort"
+    );
+}
