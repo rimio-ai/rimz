@@ -565,9 +565,14 @@ pub struct ExecIdentity {
     /// Stable RimZ launch id. Fresh launches also carry `name`; resumed
     /// provider sessions may have only their durable session identity.
     pub launch_id: Option<String>,
-    /// The provisional key of the row this launch binds, fails and reads card
-    /// evidence by, when it is not `launch_id`: a swap reserves a fresh key
-    /// under the agent's launch id. Absent means the launch id.
+    /// The provisional key of the row this launch binds, fails, and reads card
+    /// evidence by when a reservation exists outside the default: a swap
+    /// reserves a fresh key under the agent's launch id, and a resumed
+    /// `LeaderRun` names its fresh provisional key. When absent, a `Resume`
+    /// keys and binds the resumed session id (the fold seeds an unseen session
+    /// with its minted handle and ignores `Bound` once that non-provisional row
+    /// already folded a bind for the same launch at that epoch or later); every
+    /// other action uses `launch_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub row_key: Option<String>,
     /// Canonical launch parameters. `kind_ordinal` remains display-only and is

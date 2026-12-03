@@ -200,6 +200,14 @@ fn resumed_workflow_leader_keeps_supervision_and_companions_start_fresh() {
         "{:?}",
         requests[0].action
     );
+    assert!(
+        requests[0].identity.row_key.is_some(),
+        "a resumed fresh leader carries its fresh provisional key as row_key"
+    );
+    assert_eq!(
+        requests[0].identity.row_key, requests[0].identity.launch_id,
+        "a resumed fresh leader binds its own fresh provisional reservation"
+    );
     assert_eq!(requests[0].run_id, Some(run.record.run_id));
     assert_eq!(requests[0].reminder_section, fixture.fresh.reminder_section);
     assert!(requests[0].close_pane_on_exit && requests[0].exit_on_run_completion);
@@ -207,6 +215,7 @@ fn resumed_workflow_leader_keeps_supervision_and_companions_start_fresh() {
         requests[1].action,
         crate::harness::launch::ExecAction::Launch { .. }
     ));
+    assert_eq!(requests[1].identity.row_key, None);
     assert!(requests[1].run_id.is_none());
     assert!(
         requests

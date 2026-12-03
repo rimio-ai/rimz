@@ -1808,22 +1808,22 @@ fn exec_launch_identity(
         (None, Some(_)) => Ok(None),
         (Some(launch_id), Some(name)) => {
             validate_agent_name(name)?;
-            // A minted launch id keys the launch's provisional row; a session-id
-            // launch names the first session's real row, so resuming a successor
-            // without a swap reservation binds the resumed session's own row.
-            let row_key =
-                request
-                    .identity
-                    .row_key
-                    .as_deref()
-                    .unwrap_or_else(|| match &request.action {
-                        rimz::harness::launch::ExecAction::Resume { session_id, .. }
-                            if !AgentSessionId::from(launch_id).is_provisional() =>
-                        {
-                            session_id.as_str()
-                        }
-                        _ => launch_id,
-                    });
+            // Key a reservationless resume by the resumed session's own row
+            // while carrying the launch id, so binding seeds an unseen session
+            // with its minted handle, the fold ignores `Bound` once that row
+            // already folded a bind for the same launch at this epoch or later,
+            // and wrapper readers never mistake it for a provisional launch row
+            // or an earlier session's row.
+            let row_key = request
+                .identity
+                .row_key
+                .as_deref()
+                .unwrap_or(match &request.action {
+                    rimz::harness::launch::ExecAction::Resume { session_id, .. } => {
+                        session_id.as_str()
+                    }
+                    _ => launch_id,
+                });
             Ok(Some(LaunchIdentity {
                 kind: request.kind.clone(),
                 agent_id: AgentSessionId::from(row_key),

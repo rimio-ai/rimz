@@ -349,8 +349,57 @@ fn a_swap_wrapper_keys_its_row_by_its_provisional_key_under_the_launch() {
     );
 }
 
+/// The store writes `launch_and_supervise` makes, in its order, before it spawns a resumed
+/// provider: the launch bind, the resume attach, and the resumed registration.
+fn resume_start_writes(
+    invocation: &ExecInvocationContext<'_>,
+    request: &rimz::harness::launch::ExecRequest,
+    identity: &LaunchIdentity,
+    pane: &rimz::ids::PaneId,
+) -> Result<bool> {
+    let store = invocation.store()?;
+    let session_name = &invocation.workspace.session_name;
+    store.bind_agent_launch(identity, session_name, &invocation.cwd, pane, None)?;
+    let target = exec_attach_target(request).expect("a resume has an attach target");
+    let params = &request.identity.params;
+    let attached = store
+        .attach_agent_pane(
+            &target.0,
+            &target.1,
+            request
+                .identity
+                .launch_id
+                .as_deref()
+                .map(AgentSessionId::from)
+                .as_ref(),
+            &params.login.clone().unwrap_or_default(),
+            session_name,
+            pane,
+            rimz::store::runtime::current_process_owner(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                target.1.as_str(),
+            ),
+            params.isolation,
+            invocation.effective_isolation,
+            Some(params),
+        )
+        .is_ok();
+    append_agent_lifecycle_trace(
+        invocation,
+        &request.identity,
+        target.0.clone(),
+        target.1.clone(),
+        rimz::agents::LifecycleSignal::Registered,
+        AGENT_RESUMED_EVENT,
+        "agent resume start stamp",
+    );
+    Ok(attached)
+}
+
 #[test]
-fn a_resume_under_a_session_id_launch_binds_the_resumed_session_row() {
+fn a_resume_without_a_reservation_binds_the_resumed_session_row() {
+    use rimz::store::event::{AgentLaunchState, EventKind};
+
     let mut request = exit_request(Some("sess-1"), Some("sess-2"));
     request.identity.name = Some("coder".to_owned());
     let identity = exec_launch_identity(&request).unwrap().unwrap();
@@ -366,23 +415,97 @@ fn a_resume_under_a_session_id_launch_binds_the_resumed_session_row() {
     assert_eq!(identity.launch_id, None);
     assert_eq!(identity.launch_id().as_str(), "sess-1");
 
-    // A minted launch id still binds its provisional key on resume.
+    // A minted launch id follows the same rule: a resume without a swap reservation keys and
+    // binds the resumed session's own row while carrying the minted launch id.
     let mut minted = exit_request(Some("launch_a"), Some("sess-2"));
     minted.identity.name = Some("coder".to_owned());
     let identity = exec_launch_identity(&minted).unwrap().unwrap();
-    assert_eq!(identity.agent_id.as_str(), "launch_a");
-    assert_eq!(identity.launch_id, None);
+    assert_eq!(identity.agent_id.as_str(), "sess-2");
+    assert_eq!(identity.launch_id.as_deref(), Some("launch_a"));
+    assert_eq!(identity.launch_id().as_str(), "launch_a");
 
-    // An explicit swap reservation row key still overrides the default.
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = test_workspace(dir.path());
+    let paths = rimz::StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let runtime =
+        rimz::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = rimz::Store::open(paths, runtime).unwrap();
+    let invocation = ExecInvocationContext {
+        workspace: &workspace,
+        cwd: dir.path().to_owned(),
+        store: RefCell::new(Some(store.clone())),
+        effective_isolation: None,
+    };
+    let pane = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    assert!(resume_start_writes(&invocation, &minted, &identity, &pane).unwrap());
+    assert!(
+        store.read_events().unwrap().iter().any(|event| matches!(
+            event.kind(),
+            EventKind::AgentLaunch(payload)
+                if payload.agent_id.as_str() == "sess-2"
+                    && payload.launch_id.as_deref() == Some("launch_a")
+                    && payload.state == AgentLaunchState::Bound
+        )),
+        "a reservationless resume must bind keyed by the resumed session row"
+    );
+
+    // Adopting an unseen provider session (`plan_provider_resume` -> `resume_command` sends
+    // `launch_id = session_id` with `row_key: None`) seeds its row and minted handle from `Bound`.
+    let mut unseen = exit_request(Some("sess-unseen"), Some("sess-unseen"));
+    unseen.identity.name = Some("minted-otter".to_owned());
+    let unseen_id = exec_launch_identity(&unseen).unwrap().unwrap();
+    assert_eq!(unseen_id.agent_id.as_str(), "sess-unseen");
+    assert_eq!(unseen_id.launch_id, None);
+    let unseen_pane = rimz::ids::PaneId::parse("tmux:%5").unwrap();
+    let events_before_unseen = store.read_events().unwrap().len();
+    assert!(resume_start_writes(&invocation, &unseen, &unseen_id, &unseen_pane).unwrap());
+    assert!(
+        store.read_events().unwrap()[events_before_unseen..]
+            .iter()
+            .any(|event| matches!(
+                event.kind(),
+                EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == "sess-unseen"
+                        && payload.launch_id.as_deref() == Some("sess-unseen")
+                        && payload.agent_name == "minted-otter"
+                        && payload.state == AgentLaunchState::Bound
+            )),
+        "resuming an unseen provider session must bind its session row"
+    );
+    let unseen_rows = store.audit_rows().unwrap();
+    let unseen_row = unseen_rows
+        .iter()
+        .find(|agent| agent.agent_id == "sess-unseen")
+        .expect("unseen provider session row");
+    assert_eq!(unseen_row.name.as_deref(), Some("minted-otter"));
+    assert!(!unseen_row.name_explicit);
+    assert_eq!(
+        unseen_row.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&unseen_pane)
+    );
+    assert!(unseen_row.ended_at.is_none());
+
+    // An explicit swap reservation row key still overrides the default and writes a launch Bound.
     request.identity.row_key = Some("launch_swap".to_owned());
     let identity = exec_launch_identity(&request).unwrap().unwrap();
     assert_eq!(identity.agent_id.as_str(), "launch_swap");
     assert_eq!(identity.launch_id.as_deref(), Some("sess-1"));
+    assert!(resume_start_writes(&invocation, &request, &identity, &pane).unwrap());
+    assert!(
+        store.read_events().unwrap().iter().any(|event| matches!(
+            event.kind(),
+            EventKind::AgentLaunch(payload)
+                if payload.agent_id.as_str() == "launch_swap"
+                    && payload.state == AgentLaunchState::Bound
+        )),
+        "a resume carrying an explicit swap row_key must bind its reservation"
+    );
 }
 
 #[test]
-fn binding_a_resumed_session_id_launch_revives_only_the_resumed_session() {
+fn resuming_a_session_id_launch_revives_only_the_resumed_session() {
     use rimz::agents::{AgentLifecycleObservation, AgentStatus, LifecycleSignal};
+    use rimz::store::event::EventKind;
 
     for epoch in [0_u32, 1_u32] {
         let dir = tempfile::tempdir().unwrap();
@@ -442,13 +565,37 @@ fn binding_a_resumed_session_id_launch_revives_only_the_resumed_session() {
         record("sess-2", "successor-card", LifecycleSignal::Registered);
         record("sess-2", "successor-card", LifecycleSignal::Ended);
 
+        let events_before = store.read_events().unwrap().len();
         let mut request = exit_request(Some("sess-1"), Some("sess-2"));
         request.identity.name = Some("successor-card".to_owned());
         request.identity.params.epoch = (epoch > 0).then_some(epoch);
         let identity = exec_launch_identity(&request).unwrap().unwrap();
-        store
-            .bind_agent_launch(&identity, "room", dir.path(), &resume_pane, None)
-            .unwrap();
+        let invocation = ExecInvocationContext {
+            workspace: &workspace,
+            cwd: dir.path().to_owned(),
+            store: RefCell::new(Some(store.clone())),
+            effective_isolation: None,
+        };
+        assert!(resume_start_writes(&invocation, &request, &identity, &resume_pane).unwrap());
+        let written = store.read_events().unwrap();
+        let launch_events: Vec<_> = written[events_before..]
+            .iter()
+            .filter_map(|event| match event.kind() {
+                EventKind::AgentLaunch(payload) => Some(payload),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            launch_events.len(),
+            1,
+            "epoch {epoch}: resume must write one agent.launched Bound event"
+        );
+        assert_eq!(launch_events[0].agent_id.as_str(), "sess-2");
+        assert_eq!(launch_events[0].launch_id.as_deref(), Some("sess-1"));
+        assert_eq!(
+            launch_events[0].state,
+            rimz::store::event::AgentLaunchState::Bound
+        );
 
         let rows = store.audit_rows().unwrap();
         let root = rows
@@ -476,17 +623,11 @@ fn binding_a_resumed_session_id_launch_revives_only_the_resumed_session() {
         assert_eq!(
             resumed.pane.as_ref().map(|pane| &pane.pane_id),
             Some(&resume_pane),
-            "epoch {epoch}: resumed session must bind the resume pane"
+            "epoch {epoch}: resumed session must attach the resume pane"
         );
         assert_eq!(resumed.launch_id.as_deref(), Some("sess-1"));
         assert_eq!(resumed.epoch, epoch);
 
-        let invocation = ExecInvocationContext {
-            workspace: &workspace,
-            cwd: dir.path().to_owned(),
-            store: RefCell::new(Some(store.clone())),
-            effective_isolation: None,
-        };
         assert!(
             !mark_launch_failed_if_provisional(&invocation, Some(&identity)),
             "epoch {epoch}: a real resumed session must never be marked Failed as provisional"
@@ -498,6 +639,648 @@ fn binding_a_resumed_session_id_launch_revives_only_the_resumed_session() {
             .expect("resumed row");
         assert_ne!(resumed_after.status, AgentStatus::Failed);
     }
+}
+
+#[test]
+fn resuming_a_minted_launch_after_provisional_restart_places_the_session_row() {
+    use rimz::agents::{AgentLifecycleObservation, AgentStatus, LifecycleSignal};
+    use rimz::store::event::EventKind;
+    use rimz::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope, LaunchLogin};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = test_workspace(dir.path());
+    let paths = rimz::StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let runtime =
+        rimz::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = rimz::Store::open(paths, runtime).unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let old_pane = rimz::ids::PaneId::parse("tmux:%1").unwrap();
+    let swap_pane = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    let resume_pane = rimz::ids::PaneId::parse("tmux:%3").unwrap();
+    let scope = AgentLaunchScope {
+        session_name: "room".to_owned(),
+        cwd: dir.path().to_path_buf(),
+        branch: None,
+        description: None,
+    };
+    let launch_req = |id: &str, name: AgentLaunchName| AgentLaunchRequest {
+        kind: kind.clone(),
+        login: LaunchLogin::RoomDefault,
+        agent_id: AgentSessionId::from(id),
+        name,
+        launch: LaunchParams::default(),
+        run_id: None,
+        prompt: None,
+    };
+
+    // 1. Minted launch L starts and binds on `%1`, staying provisional (no provider session yet).
+    let initial = store
+        .begin_agent_launch_batch(
+            &[launch_req(
+                "launch_a",
+                AgentLaunchName::Explicit("otter".into()),
+            )],
+            scope.clone(),
+        )
+        .unwrap();
+    store
+        .bind_agent_launch(
+            initial.single_identity().unwrap(),
+            "room",
+            dir.path(),
+            &old_pane,
+            None,
+        )
+        .unwrap();
+    let provisional = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "launch_a")
+        .cloned()
+        .expect("provisional launch row");
+
+    // 2. Restart/molt while provisional: reserve swap K at epoch 1, bind K on `%2`, end L on `%1`.
+    let swap = store
+        .begin_agent_swap(
+            &provisional,
+            &launch_req("launch_swap", AgentLaunchName::Mint),
+            scope.clone(),
+        )
+        .unwrap();
+    let swap_identity = swap.single_identity().unwrap();
+    assert_eq!(swap_identity.launch.epoch, Some(1));
+    store
+        .bind_agent_launch(swap_identity, "room", dir.path(), &swap_pane, None)
+        .unwrap();
+
+    let mut end_provisional =
+        AgentLifecycleObservation::new(Some("launch_a".into()), LifecycleSignal::Ended);
+    end_provisional.pane_id = Some(old_pane.clone());
+    end_provisional.launch_id = Some("launch_a".into());
+    store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: "room",
+            agent_kind: kind.clone(),
+            event_name: "test",
+            observation: &end_provisional,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    // 3. Replacement registers session S stamped with L at epoch 1 (absorbing K) and finishes a turn.
+    let record_session = |signal: LifecycleSignal| {
+        let mut observation = AgentLifecycleObservation::new(Some("sess-1".into()), signal);
+        observation.pane_id = Some(swap_pane.clone());
+        observation.launch_id = Some("launch_a".into());
+        observation.launch.epoch = Some(1);
+        store
+            .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+                session_name: "room",
+                agent_kind: kind.clone(),
+                event_name: "test",
+                observation: &observation,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    };
+    record_session(LifecycleSignal::Registered);
+    record_session(LifecycleSignal::TurnStarted { turn_id: None });
+    record_session(LifecycleSignal::TurnEnded {
+        errored: false,
+        parked_on_background: false,
+        turn_id: None,
+    });
+
+    let before_rows = store.audit_rows().unwrap();
+    let prior_session = before_rows
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .cloned()
+        .expect("replacement session row");
+    assert_eq!(prior_session.launch_id.as_deref(), Some("launch_a"));
+    assert_eq!(prior_session.epoch, 1);
+    let prior_turn_ended_at = prior_session.turn_ended_at;
+    assert!(
+        prior_turn_ended_at.is_some(),
+        "completed turn must stamp turn_ended_at before resume"
+    );
+    assert!(
+        before_rows
+            .iter()
+            .any(|agent| agent.agent_id == "launch_a" && agent.ended_at.is_some()),
+        "provisional launch L must survive as an ended provisional row"
+    );
+    assert!(
+        !before_rows
+            .iter()
+            .any(|agent| agent.agent_id == "launch_swap"),
+        "swap reservation K must be absorbed into sess-1"
+    );
+
+    // 4. Resume S under L at epoch 1 with no swap reservation (`row_key: None`) through the
+    // wrapper's recording path.
+    let events_before = store.read_events().unwrap().len();
+    let mut request = exit_request(Some("launch_a"), Some("sess-1"));
+    request.kind = kind.clone();
+    request.identity.name = Some("otter".to_owned());
+    request.identity.name_explicit = true;
+    request.identity.params.epoch = Some(1);
+    let identity = exec_launch_identity(&request).unwrap().unwrap();
+    let invocation = ExecInvocationContext {
+        workspace: &workspace,
+        cwd: dir.path().to_owned(),
+        store: RefCell::new(Some(store.clone())),
+        effective_isolation: None,
+    };
+    assert!(resume_start_writes(&invocation, &request, &identity, &resume_pane).unwrap());
+    let written = store.read_events().unwrap();
+    let launch_events: Vec<_> = written[events_before..]
+        .iter()
+        .filter_map(|event| match event.kind() {
+            EventKind::AgentLaunch(payload) => Some(payload),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        launch_events.len(),
+        1,
+        "resume must write one agent.launched Bound event"
+    );
+    assert_eq!(launch_events[0].agent_id.as_str(), "sess-1");
+    assert_eq!(launch_events[0].launch_id.as_deref(), Some("launch_a"));
+    assert_eq!(
+        launch_events[0].state,
+        rimz::store::event::AgentLaunchState::Bound
+    );
+
+    let rows = store.audit_rows().unwrap();
+    let provisional_after = rows
+        .iter()
+        .find(|agent| agent.agent_id == "launch_a")
+        .expect("ended provisional launch row");
+    let resumed = rows
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .expect("resumed session row");
+    assert!(
+        provisional_after.ended_at.is_some(),
+        "resuming sess-1 must keep provisional launch L ended"
+    );
+    assert_eq!(
+        provisional_after.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&old_pane),
+        "provisional launch L must stay on its old pane"
+    );
+    assert_eq!(provisional_after.epoch, 0);
+    assert!(
+        resumed.ended_at.is_none(),
+        "resumed session must stay unended"
+    );
+    assert_eq!(
+        resumed.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&resume_pane),
+        "resumed session must attach on the resume pane"
+    );
+    assert_eq!(resumed.launch_id.as_deref(), Some("launch_a"));
+    assert_eq!(resumed.epoch, 1);
+    assert_eq!(
+        resumed.turn_ended_at, prior_turn_ended_at,
+        "fold must ignore Bound over an existing session row so turn_ended_at survives"
+    );
+    assert_eq!(resumed.name.as_deref(), Some("otter"));
+    assert!(resumed.name_explicit);
+
+    assert!(
+        !mark_launch_failed_if_provisional(&invocation, Some(&identity)),
+        "a real resumed session must never be marked Failed as provisional"
+    );
+    let after = store.audit_rows().unwrap();
+    let resumed_after = after
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .expect("resumed session row");
+    assert_ne!(resumed_after.status, AgentStatus::Failed);
+
+    // 5. A swap resume carrying a cancelled reservation (`row_key: Some(K)`) still refuses.
+    let cancelled_swap = store
+        .begin_agent_swap(
+            &prior_session,
+            &launch_req("launch_cancelled", AgentLaunchName::Mint),
+            scope,
+        )
+        .unwrap();
+    let cancelled_epoch = cancelled_swap.single_identity().unwrap().launch.epoch;
+    assert_eq!(cancelled_epoch, Some(2));
+    assert!(
+        store
+            .cancel_unbound_agent_launch(
+                &kind,
+                &AgentSessionId::from("launch_cancelled"),
+                "room",
+                dir.path(),
+            )
+            .unwrap()
+    );
+    let mut cancelled_req = exit_request(Some("launch_a"), Some("sess-1"));
+    cancelled_req.kind = kind;
+    cancelled_req.identity.name = Some("otter".to_owned());
+    cancelled_req.identity.row_key = Some("launch_cancelled".to_owned());
+    cancelled_req.identity.params.epoch = cancelled_epoch;
+    let cancelled_id = exec_launch_identity(&cancelled_req).unwrap().unwrap();
+    let cancelled_pane = rimz::ids::PaneId::parse("tmux:%4").unwrap();
+    let err = resume_start_writes(&invocation, &cancelled_req, &cancelled_id, &cancelled_pane)
+        .expect_err("a cancelled swap reservation must still refuse to bind");
+    assert!(
+        err.to_string()
+            .contains("this restart or molt was cancelled or failed before its replacement bound"),
+        "{err:#}"
+    );
+}
+
+/// A reservationless resume must leave the session's turn ids, epoch, and handle
+/// (even when another row of the launch owns the handle) intact, and a stale
+/// lower-epoch resume must not lower epoch or repoint the pane.
+#[test]
+fn reservationless_resume_preserves_turn_ids_epoch_and_shared_handle_and_ignores_stale_epoch() {
+    use rimz::agents::{AgentLifecycleObservation, LifecycleSignal};
+    use rimz::store::event::{AgentLaunchState, EventKind};
+    use rimz::store::writer::{AgentLaunchName, AgentLaunchRequest, AgentLaunchScope, LaunchLogin};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = test_workspace(dir.path());
+    let paths = rimz::StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
+    let runtime =
+        rimz::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("rt")).unwrap();
+    let store = rimz::Store::open(paths, runtime).unwrap();
+    let kind = AgentKind::new_unchecked("claude");
+    let pane_0 = rimz::ids::PaneId::parse("tmux:%1").unwrap();
+    let pane_2 = rimz::ids::PaneId::parse("tmux:%2").unwrap();
+    let pane_3 = rimz::ids::PaneId::parse("tmux:%3").unwrap();
+    let pane_4 = rimz::ids::PaneId::parse("tmux:%4").unwrap();
+    let stale_pane = rimz::ids::PaneId::parse("tmux:%9").unwrap();
+    let scope = AgentLaunchScope {
+        session_name: "room".to_owned(),
+        cwd: dir.path().to_path_buf(),
+        branch: None,
+        description: None,
+    };
+    let launch_req = |id: &str, name: AgentLaunchName| AgentLaunchRequest {
+        kind: kind.clone(),
+        login: LaunchLogin::RoomDefault,
+        agent_id: AgentSessionId::from(id),
+        name,
+        launch: LaunchParams::default(),
+        run_id: None,
+        prompt: None,
+    };
+    let record_lifecycle = |session_id: &str,
+                            pane: &rimz::ids::PaneId,
+                            epoch: Option<u32>,
+                            signal: LifecycleSignal| {
+        let mut observation = AgentLifecycleObservation::new(Some(session_id.into()), signal);
+        observation.pane_id = Some(pane.clone());
+        observation.launch_id = Some("launch_a".into());
+        observation.launch.epoch = epoch;
+        store
+            .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+                session_name: "room",
+                agent_kind: kind.clone(),
+                event_name: "test",
+                observation: &observation,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    };
+
+    // 1. Minted launch `launch_a` registers epoch-0 session `sess-0` ("otter", explicit),
+    // completes two turns with explicit turn ids, and ends.
+    let initial = store
+        .begin_agent_launch_batch(
+            &[launch_req(
+                "launch_a",
+                AgentLaunchName::Explicit("otter".into()),
+            )],
+            scope.clone(),
+        )
+        .unwrap();
+    store
+        .bind_agent_launch(
+            initial.single_identity().unwrap(),
+            "room",
+            dir.path(),
+            &pane_0,
+            None,
+        )
+        .unwrap();
+    record_lifecycle("sess-0", &pane_0, None, LifecycleSignal::Registered);
+    record_lifecycle(
+        "sess-0",
+        &pane_0,
+        None,
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("s0-turn-1".into()),
+        },
+    );
+    record_lifecycle(
+        "sess-0",
+        &pane_0,
+        None,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("s0-turn-1".into()),
+        },
+    );
+    record_lifecycle(
+        "sess-0",
+        &pane_0,
+        None,
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("s0-turn-2".into()),
+        },
+    );
+    record_lifecycle(
+        "sess-0",
+        &pane_0,
+        None,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("s0-turn-2".into()),
+        },
+    );
+
+    let sess_0_before = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "sess-0")
+        .cloned()
+        .expect("sess-0 row");
+    assert_eq!(sess_0_before.name.as_deref(), Some("otter"));
+    assert!(sess_0_before.name_explicit);
+    assert_eq!(sess_0_before.started_turn_id.as_deref(), Some("s0-turn-2"));
+    assert_eq!(
+        sess_0_before.superseded_turn_id.as_deref(),
+        Some("s0-turn-1")
+    );
+    assert!(sess_0_before.turn_ended_at.is_some());
+
+    // 2. Molt/swap to `sess-1` at epoch 1 (taking handle "otter"), end `sess-0` on `%1`,
+    // run two turns with turn ids, then same-session restart `sess-1` to epoch 2 on `%2`.
+    let swap_1 = store
+        .begin_agent_swap(
+            &sess_0_before,
+            &launch_req("launch_swap_1", AgentLaunchName::Mint),
+            scope.clone(),
+        )
+        .unwrap();
+    store
+        .bind_agent_launch(
+            swap_1.single_identity().unwrap(),
+            "room",
+            dir.path(),
+            &pane_2,
+            None,
+        )
+        .unwrap();
+    record_lifecycle("sess-0", &pane_0, None, LifecycleSignal::Ended);
+    record_lifecycle("sess-1", &pane_2, Some(1), LifecycleSignal::Registered);
+    record_lifecycle(
+        "sess-1",
+        &pane_2,
+        Some(1),
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("s1-turn-1".into()),
+        },
+    );
+    record_lifecycle(
+        "sess-1",
+        &pane_2,
+        Some(1),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("s1-turn-1".into()),
+        },
+    );
+    record_lifecycle(
+        "sess-1",
+        &pane_2,
+        Some(1),
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("s1-turn-2".into()),
+        },
+    );
+    record_lifecycle(
+        "sess-1",
+        &pane_2,
+        Some(1),
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("s1-turn-2".into()),
+        },
+    );
+
+    let sess_1_epoch_1 = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .cloned()
+        .expect("sess-1 epoch 1 row");
+    let swap_2 = store
+        .begin_agent_swap(
+            &sess_1_epoch_1,
+            &launch_req("launch_swap_2", AgentLaunchName::Mint),
+            scope,
+        )
+        .unwrap();
+    let swap_2_id = swap_2.single_identity().unwrap();
+    assert_eq!(swap_2_id.launch.epoch, Some(2));
+    store
+        .bind_agent_launch(swap_2_id, "room", dir.path(), &pane_2, None)
+        .unwrap();
+    store
+        .attach_agent_pane(
+            &kind,
+            &AgentSessionId::from("sess-1"),
+            Some(&AgentSessionId::from("launch_a")),
+            &Default::default(),
+            "room",
+            &pane_2,
+            rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                "sess-1",
+                99,
+                Some("start-99".into()),
+            ),
+            None,
+            None,
+            Some(&LaunchParams {
+                epoch: Some(2),
+                ..LaunchParams::default()
+            }),
+        )
+        .unwrap();
+    let sess_1_before = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .cloned()
+        .expect("sess-1 epoch 2 row");
+    assert_eq!(sess_1_before.epoch, 2);
+    assert_eq!(sess_1_before.name.as_deref(), Some("otter"));
+    assert!(sess_1_before.name_explicit);
+    assert_eq!(sess_1_before.started_turn_id.as_deref(), Some("s1-turn-2"));
+    assert_eq!(
+        sess_1_before.superseded_turn_id.as_deref(),
+        Some("s1-turn-1")
+    );
+    assert!(sess_1_before.turn_ended_at.is_some());
+
+    let invocation = ExecInvocationContext {
+        workspace: &workspace,
+        cwd: dir.path().to_owned(),
+        store: RefCell::new(Some(store.clone())),
+        effective_isolation: None,
+    };
+
+    // 3. A stale epoch-1 reservationless resume of `sess-1` writes Bound but must not lower epoch
+    // or repoint pane.
+    let events_before_stale = store.read_events().unwrap().len();
+    let mut stale_req = exit_request(Some("launch_a"), Some("sess-1"));
+    stale_req.kind = kind.clone();
+    stale_req.identity.name = Some("otter".to_owned());
+    stale_req.identity.name_explicit = true;
+    stale_req.identity.params.epoch = Some(1);
+    let stale_id = exec_launch_identity(&stale_req).unwrap().unwrap();
+    resume_start_writes(&invocation, &stale_req, &stale_id, &stale_pane).unwrap();
+    assert!(
+        store.read_events().unwrap()[events_before_stale..]
+            .iter()
+            .any(|event| matches!(
+                event.kind(),
+                EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == "sess-1"
+                        && payload.state == AgentLaunchState::Bound
+            )),
+        "stale resume must write Bound (the fold ignores it)"
+    );
+    let after_stale = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .cloned()
+        .expect("sess-1 after stale resume");
+    assert_eq!(
+        after_stale.epoch, 2,
+        "stale lower-epoch resume must not lower epoch"
+    );
+    assert_eq!(
+        after_stale.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&pane_2),
+        "stale lower-epoch resume must not repoint the pane"
+    );
+    assert_eq!(after_stale.started_turn_id.as_deref(), Some("s1-turn-2"));
+    assert_eq!(after_stale.superseded_turn_id.as_deref(), Some("s1-turn-1"));
+    assert_eq!(after_stale.turn_ended_at, sess_1_before.turn_ended_at);
+
+    // 4. A current-epoch (epoch 2) reservationless resume of `sess-1` writes Bound and moves the
+    // pane while keeping turn ids, turn_ended_at, epoch, and handle.
+    let events_before_current = store.read_events().unwrap().len();
+    let mut current_req = exit_request(Some("launch_a"), Some("sess-1"));
+    current_req.kind = kind.clone();
+    current_req.identity.name = Some("otter".to_owned());
+    current_req.identity.name_explicit = true;
+    current_req.identity.params.epoch = Some(2);
+    let current_id = exec_launch_identity(&current_req).unwrap().unwrap();
+    resume_start_writes(&invocation, &current_req, &current_id, &pane_3).unwrap();
+    assert!(
+        store.read_events().unwrap()[events_before_current..]
+            .iter()
+            .any(|event| matches!(
+                event.kind(),
+                EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == "sess-1"
+                        && payload.state == AgentLaunchState::Bound
+            )),
+        "current-epoch resume must write Bound (the fold ignores it)"
+    );
+    let after_current = store
+        .audit_rows()
+        .unwrap()
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .cloned()
+        .expect("sess-1 after current resume");
+    assert_eq!(after_current.epoch, 2);
+    assert_eq!(
+        after_current.pane.as_ref().map(|pane| &pane.pane_id),
+        Some(&pane_3)
+    );
+    assert_eq!(after_current.started_turn_id.as_deref(), Some("s1-turn-2"));
+    assert_eq!(
+        after_current.superseded_turn_id.as_deref(),
+        Some("s1-turn-1")
+    );
+    assert_eq!(after_current.turn_ended_at, sess_1_before.turn_ended_at);
+    assert_eq!(after_current.name.as_deref(), Some("otter"));
+    assert!(after_current.name_explicit);
+
+    // 5. Resuming ended epoch-0 `sess-0` (epoch: None, as `resume_command` encodes epoch 0)
+    // while epoch-2 `sess-1` owns handle "otter" writes Bound yet keeps `sess-0`'s handle,
+    // name_explicit, epoch 0, turn ids, and turn_ended_at.
+    let events_before_epoch0 = store.read_events().unwrap().len();
+    let mut epoch0_req = exit_request(Some("launch_a"), Some("sess-0"));
+    epoch0_req.kind = kind;
+    epoch0_req.identity.name = Some("otter".to_owned());
+    epoch0_req.identity.name_explicit = true;
+    epoch0_req.identity.params.epoch = None;
+    let epoch0_id = exec_launch_identity(&epoch0_req).unwrap().unwrap();
+    resume_start_writes(&invocation, &epoch0_req, &epoch0_id, &pane_4).unwrap();
+    assert!(
+        store.read_events().unwrap()[events_before_epoch0..]
+            .iter()
+            .any(|event| matches!(
+                event.kind(),
+                EventKind::AgentLaunch(payload)
+                    if payload.agent_id.as_str() == "sess-0"
+                        && payload.state == AgentLaunchState::Bound
+            )),
+        "epoch-0 resume must write Bound (the fold ignores it)"
+    );
+    let rows = store.audit_rows().unwrap();
+    let s0 = rows
+        .iter()
+        .find(|agent| agent.agent_id == "sess-0")
+        .expect("sess-0 after epoch-0 resume");
+    let s1 = rows
+        .iter()
+        .find(|agent| agent.agent_id == "sess-1")
+        .expect("sess-1 after epoch-0 resume");
+    assert!(s0.ended_at.is_none(), "resumed epoch-0 session must revive");
+    assert_eq!(s0.pane.as_ref().map(|pane| &pane.pane_id), Some(&pane_4));
+    assert_eq!(s0.epoch, 0);
+    assert_eq!(
+        s0.name.as_deref(),
+        Some("otter"),
+        "shared handle owned by epoch-2 successor must survive an epoch-0 resume"
+    );
+    assert!(
+        s0.name_explicit,
+        "explicit handle provenance must survive an epoch-0 resume"
+    );
+    assert_eq!(s0.started_turn_id.as_deref(), Some("s0-turn-2"));
+    assert_eq!(s0.superseded_turn_id.as_deref(), Some("s0-turn-1"));
+    assert_eq!(s0.turn_ended_at, sess_0_before.turn_ended_at);
+    assert_eq!(s1.epoch, 2);
+    assert_eq!(s1.pane.as_ref().map(|pane| &pane.pane_id), Some(&pane_3));
+    assert_eq!(s1.name.as_deref(), Some("otter"));
 }
 
 #[test]
