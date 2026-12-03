@@ -777,6 +777,19 @@ fn calls_carry_their_arguments_as_data() {
         (record.section, record.text.as_str()),
         (RecordSection::Decisions, "-x `y`")
     );
+    for (raw, expected) in [
+        ("Goal", RecordSection::Goal),
+        ("Decisions", RecordSection::Decisions),
+        ("Result", RecordSection::Result),
+        ("rEsUlT", RecordSection::Result),
+    ] {
+        let Call::BlackboardRecord(record) =
+            call("blackboard_record", json!({"section": raw, "text": "t"}))
+        else {
+            panic!("a blackboard_record call for {raw}");
+        };
+        assert_eq!(record.section, expected);
+    }
 }
 
 /// Every tool but `lsp`, `blackboard_record`, and `guide` answers data and lists the object
@@ -937,7 +950,6 @@ fn arguments_outside_the_schema_shape_are_refused() {
             "blackboard_record",
             json!({"section": "progress", "text": "t"}),
         ),
-        ("blackboard_record", json!({"section": "Goal", "text": "t"})),
         ("agent", json!({"profile": " ", "prompt": "p"})),
         ("agent", json!({"profile": "coder", "prompt": "\n"})),
         (

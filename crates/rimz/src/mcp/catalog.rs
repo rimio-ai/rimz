@@ -1528,12 +1528,42 @@ impl ToolArgs for BlackboardFlipArgs {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(rename_all = "lowercase")]
 pub enum RecordSection {
     Goal,
     Decisions,
     Result,
+}
+
+// Match `BoardSection::from_str` by accepting any ASCII casing while keeping
+// the advertised schema enum lowercase.
+impl<'de> Deserialize<'de> for RecordSection {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordSectionVisitor;
+
+        impl serde::de::Visitor<'_> for RecordSectionVisitor {
+            type Value = RecordSection;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("one of `goal`, `decisions`, `result`")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, raw: &str) -> Result<RecordSection, E> {
+                if raw.eq_ignore_ascii_case("goal") {
+                    Ok(RecordSection::Goal)
+                } else if raw.eq_ignore_ascii_case("decisions") {
+                    Ok(RecordSection::Decisions)
+                } else if raw.eq_ignore_ascii_case("result") {
+                    Ok(RecordSection::Result)
+                } else {
+                    Err(E::unknown_variant(raw, &["goal", "decisions", "result"]))
+                }
+            }
+        }
+
+        deserializer.deserialize_str(RecordSectionVisitor)
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
