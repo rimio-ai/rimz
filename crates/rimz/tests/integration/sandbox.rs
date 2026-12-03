@@ -1371,6 +1371,7 @@ fn sandbox_ssh_config_captures_regular_targets_without_writes() {
         "# root\r\ninclude=\"system-ssh/*.conf\" missing.conf\nInclude ~/.ssh/config\nInclude absent-*.conf",
     )
     .unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o644)).unwrap();
     let regular = real.join("10-regular.conf");
     let nested_dir = env.home_root.join("nested config");
     std::fs::create_dir(&nested_dir).unwrap();
