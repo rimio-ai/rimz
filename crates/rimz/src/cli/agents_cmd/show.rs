@@ -235,18 +235,21 @@ fn collect_show_report(
         }
         None => (None, None),
     };
+    let tmp_dir = match agent.as_ref() {
+        Some(agent) => {
+            let audit = store.audit_rows()?;
+            Some(rimz::harness::launch_plan::agent_temp_unit(
+                agent,
+                &audit,
+                store.paths(),
+            ))
+            .filter(|dir| dir.exists())
+        }
+        None => None,
+    };
     Ok((
         ShowReport {
-            tmp_dir: agent
-                .as_ref()
-                .map(|agent| {
-                    rimz::harness::launch_plan::agent_temp_unit(
-                        agent,
-                        &snapshot.agents,
-                        store.paths(),
-                    )
-                })
-                .filter(|dir| dir.exists()),
+            tmp_dir,
             agent: report_agent,
             agent_state: agent,
             stale,

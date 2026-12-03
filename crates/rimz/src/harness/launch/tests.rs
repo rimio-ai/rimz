@@ -198,7 +198,7 @@ fn muse_managed_hook_passthrough_covers_host_and_sandbox_launch_environment() {
                 accounts: &machine.accounts,
                 isolation,
                 bwrap: (isolation.is_scoped()).then_some(Path::new("/bin/bwrap")),
-                agents: Ok(&[]),
+                agents: Ok(&crate::store::runtime::AuditRows::default()),
                 ambient_env: &inherited,
                 agent_shell: None,
                 hibernate: false,

@@ -278,6 +278,12 @@ fn launch_and_supervise(
             .map(|snapshot| std::sync::Arc::unwrap_or_clone(snapshot.agents))
             .map_err(|err| format!("{err:#}"))
     };
+    let audit_rows = || {
+        invocation
+            .store()
+            .and_then(|store| Ok(store.audit_rows()?))
+            .map_err(|err| format!("{err:#}"))
+    };
     #[cfg(unix)]
     let host_relay_path = rimz::StatePaths::for_project_root(&workspace.project_root)
         .and_then(|state| rimz::RuntimePaths::for_state(&state))
@@ -296,6 +302,7 @@ fn launch_and_supervise(
         &machine_config,
         effective.as_ref().ok(),
         &room_agents,
+        &audit_rows,
         // Before the plan compiles: it resolves the skill root through these links.
         |request, login| {
             let launching: Vec<AgentSessionId> = request

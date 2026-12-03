@@ -38,6 +38,7 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
         Some(team_run.clone())
     );
     let parent = crate::testkit::agent_state("claude", "parent", stamp);
+    let audit = crate::store::runtime::AuditRows::from(vec![parent.clone()]);
     let mut request = request("claude", action_with_args("launch", vec![]));
     request.identity.params.launched_by = Some(Box::new(crate::agents::LaunchedBy {
         kind: parent.kind.clone(),
@@ -62,7 +63,7 @@ fn a_team_seat_gets_its_checkout_team_run_on_host_and_in_the_sandbox() {
                 Isolation::Host
             },
             bwrap: scoped.then_some(Path::new("/bin/bwrap")),
-            agents: Ok(std::slice::from_ref(&parent)),
+            agents: Ok(&audit),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,

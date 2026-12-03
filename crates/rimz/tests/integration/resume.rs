@@ -205,6 +205,7 @@ fn bare_fallback_wrapper_attach_preserves_recorded_code_mode_across_resumes() {
         .runtime_projection(rimz::RuntimeScope::Audit)
         .unwrap()
         .agents;
+    let initial_audit = h.store.audit_rows().unwrap();
     let prepared = rimz::harness::launch_plan::prepare_exec(
         envelope,
         project_root.path(),
@@ -213,6 +214,7 @@ fn bare_fallback_wrapper_attach_preserves_recorded_code_mode_across_resumes() {
         &machine,
         None,
         &|| Ok(initial_agents.clone()),
+        &|| Ok(initial_audit.clone()),
         |_, _| Ok(None),
         None,
     );
@@ -354,6 +356,7 @@ fn keyless_record_stays_keyless_across_wrapper_attach_and_profile_revert() {
             .runtime_projection(rimz::RuntimeScope::Audit)
             .unwrap()
             .agents;
+        let initial_audit = h.store.audit_rows().unwrap();
         let prepared = rimz::harness::launch_plan::prepare_exec(
             envelope,
             project_root.path(),
@@ -362,6 +365,7 @@ fn keyless_record_stays_keyless_across_wrapper_attach_and_profile_revert() {
             &machine,
             None,
             &|| Ok(initial_agents.clone()),
+            &|| Ok(initial_audit.clone()),
             |_, _| Ok(None),
             None,
         );

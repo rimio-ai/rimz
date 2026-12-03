@@ -36,9 +36,9 @@ pub struct LaunchPlanInputs<'a> {
     pub accounts: &'a AccountsConfig,
     pub isolation: Isolation,
     pub bwrap: Option<&'a Path>,
-    /// The room's agent rows, where a launched child finds its parent's
+    /// The room's durable agent rows, where a launched child finds its parent's
     /// handle, or why they could not be read.
-    pub agents: Result<&'a [crate::agents::AgentState], &'a str>,
+    pub agents: Result<&'a crate::store::runtime::AuditRows, &'a str>,
     pub ambient_env: &'a BTreeMap<String, String>,
     /// The machine's `[agents] shell`, read from machine config directly since
     /// `effective` is absent when the effective config fails to load.
@@ -173,8 +173,9 @@ impl LaunchPlanWarning {
 }
 
 /// The handle whose temp unit an agent uses: a launched child shares its
-/// parent's, read from the parent's row; anyone else owns its own. `Err` names
-/// a parent with no row, and the agent falls back to its own unit.
+/// parent's, read from the parent launch's durable row (ended and dead-owner
+/// rows included); anyone else owns its own. `Err` names a parent launch with
+/// no durable row, and the agent falls back to its own unit.
 fn temp_owner<'a>(
     own: Option<&'a str>,
     parent: Option<(&crate::ids::AgentKind, &crate::ids::AgentSessionId)>,
@@ -194,10 +195,10 @@ fn temp_owner<'a>(
 /// The owner handle of the temp unit `agent` uses, as its launch resolved it.
 pub fn agent_temp_owner<'a>(
     agent: &'a crate::agents::AgentState,
-    agents: impl IntoIterator<Item = &'a crate::agents::AgentState> + Clone,
+    agents: &'a crate::store::runtime::AuditRows,
 ) -> Option<&'a str> {
     agent_temp_owner_with(agent, |kind, id| {
-        crate::address::launch_row(agents, kind, id)
+        crate::address::launch_row(agents.iter(), kind, id)
     })
 }
 
@@ -260,7 +261,7 @@ impl AgentTempOwners {
 /// The host temp unit `agent` uses, as its launch resolved it.
 pub fn agent_temp_unit(
     agent: &crate::agents::AgentState,
-    agents: &[crate::agents::AgentState],
+    agents: &crate::store::runtime::AuditRows,
     state: &StatePaths,
 ) -> PathBuf {
     state.temp_unit_dir(agent_temp_owner(agent, agents))
@@ -364,13 +365,15 @@ type ModelResolution = (
 
 /// Decide what the exec wrapper launches, from its decoded envelope to the
 /// compiled plan. Writes and prints nothing itself; `room_agents` reads the
-/// room's agent rows and is called only for a resume, a fork, or a child.
-/// `link_account` is the wrapper's account-home reconcile, the one write on
-/// this path: it runs once the login resolves and before the plan compiles,
-/// which resolves the skill root through those links.
+/// room's runtime agent rows and is called only for a resume or a fork, while
+/// `audit_rows` reads the room's durable rows (`Store::audit_rows`) and is
+/// called only for a child. `link_account` is the
+/// wrapper's account-home reconcile, the one write on this path: it runs once
+/// the login resolves and before the plan compiles, which resolves the skill
+/// root through those links.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the wrapper's launch inputs plus its two room-side steps and host relay path"
+    reason = "the wrapper's launch inputs plus its room-side steps and host relay path"
 )]
 pub fn prepare_exec(
     envelope: launch::ExecEnvelope,
@@ -380,6 +383,7 @@ pub fn prepare_exec(
     machine: &crate::config::MachineConfig,
     effective: Option<&LaunchAgents>,
     room_agents: &dyn Fn() -> Result<Vec<crate::agents::AgentState>, String>,
+    audit_rows: &dyn Fn() -> Result<crate::store::runtime::AuditRows, String>,
     link_account: impl Fn(&ExecRequest, &ProviderLogin) -> Result<Option<ShareReport>, ShareErr>,
     host_relay: Option<&Path>,
 ) -> ExecPreparation {
@@ -393,6 +397,7 @@ pub fn prepare_exec(
         machine,
         effective,
         room_agents,
+        audit_rows,
         link_account,
         &ambient_env,
         host_mnt_ns.as_deref(),
@@ -402,7 +407,7 @@ pub fn prepare_exec(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the wrapper's launch inputs plus its two room-side steps, ambient map, and host relay"
+    reason = "the wrapper's launch inputs plus its room-side steps, ambient map, and host relay"
 )]
 fn prepare_exec_in(
     envelope: launch::ExecEnvelope,
@@ -412,6 +417,7 @@ fn prepare_exec_in(
     machine: &crate::config::MachineConfig,
     effective: Option<&LaunchAgents>,
     room_agents: &dyn Fn() -> Result<Vec<crate::agents::AgentState>, String>,
+    audit_rows: &dyn Fn() -> Result<crate::store::runtime::AuditRows, String>,
     link_account: impl Fn(&ExecRequest, &ProviderLogin) -> Result<Option<ShareReport>, ShareErr>,
     ambient_env: &BTreeMap<String, String>,
     host_mnt_ns: Option<&str>,
@@ -514,14 +520,12 @@ fn prepare_exec_in(
         model_warnings = warnings;
         model_move = movement.map(|movement| (movement, login.key()));
         model_refresh_failure = refresh_failure;
-        // A child resolves its temp unit from its parent's row; a failed read
-        // falls back to its own unit, and the plan's warning carries the error.
-        let agents = if request.identity.params.parent_agent_id.is_some()
-            || request.identity.params.launched_by.is_some()
-        {
-            room_agents()
+        // A child resolves its temp unit from its parent's durable row; a failed
+        // read falls back to its own unit, and the plan's warning carries the error.
+        let agents = if request.identity.params.parent_agent_id.is_some() {
+            audit_rows()
         } else {
-            Ok(Vec::new())
+            Ok(crate::store::runtime::AuditRows::default())
         };
         let plan = compile(LaunchPlanInputs {
             recorded_system_prompt_digest: recorded_session
@@ -538,7 +542,7 @@ fn prepare_exec_in(
             accounts: &machine.accounts,
             isolation,
             bwrap: bwrap.as_deref(),
-            agents: agents.as_deref().map_err(String::as_str),
+            agents: agents.as_ref().map_err(String::as_str),
             ambient_env,
             agent_shell: machine.agents.shell.as_deref(),
             hibernate: machine.agents.hibernate.enabled()
@@ -943,7 +947,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
     let own = request.identity.name.as_deref();
     let (owner, caller) = match inputs.agents {
         Ok(agents) => temp_owner(own, parent, |kind, id| {
-            crate::address::launch_row(agents, kind, id)
+            crate::address::launch_row(agents.iter(), kind, id)
         })
         .unwrap_or_else(|parent| {
             warnings.push(LaunchPlanWarning::ParentUnitMissing(parent));
@@ -1794,7 +1798,7 @@ pub mod testkit {
             accounts: &machine.accounts,
             isolation: Isolation::Host,
             bwrap: None,
-            agents: Ok(&[]),
+            agents: Ok(&crate::store::runtime::AuditRows::default()),
             ambient_env: &BTreeMap::new(),
             agent_shell: None,
             hibernate: false,

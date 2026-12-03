@@ -21,7 +21,7 @@ pub(super) fn compile_seat(
         accounts: &machine.accounts,
         isolation: Isolation::Host,
         bwrap: None,
-        agents: Ok(&[]),
+        agents: Ok(&crate::store::runtime::AuditRows::default()),
         ambient_env: &BTreeMap::new(),
         agent_shell: None,
         hibernate: false,

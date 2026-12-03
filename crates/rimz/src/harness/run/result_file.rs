@@ -80,22 +80,21 @@ pub(super) fn written(paths: &StatePaths, run_id: &RunId) -> bool {
 
 /// `record`'s result file as its subagent sees it, through the temp view of the subagent's row:
 /// `/tmp/<name>.output` in a scoped view, the host path otherwise or when no row is found. Reads
-/// the room's snapshot and machine config, so call it with no workspace lock held.
+/// the room's durable rows (`Store::audit_rows`) and machine config, so call it with no workspace
+/// lock held.
 pub fn seen(store: &Store, record: &RunRecord) -> Option<PathBuf> {
     let host = record.result_file.as_deref()?;
-    let snapshot = store
-        .snapshot_cached()
+    let audit = store
+        .audit_rows()
         .inspect_err(|error| {
-            tracing::debug!(run_id = %record.run_id, %error, "result file view: no snapshot");
+            tracing::debug!(run_id = %record.run_id, %error, "result file view: no audit rows");
         })
         .ok();
-    let row = snapshot
+    let row = audit
         .as_ref()
         .zip(record.agent_id.as_ref())
-        .and_then(|(snapshot, id)| {
-            crate::store::snapshot::find_agent(&snapshot.agents, record.kind.as_str(), id)
-        });
-    let (Some(snapshot), Some(row)) = (&snapshot, row) else {
+        .and_then(|(audit, id)| audit.find(record.kind.as_str(), id));
+    let (Some(audit), Some(row)) = (&audit, row) else {
         return Some(host.to_path_buf());
     };
     let isolation = row.runs_in(
@@ -103,7 +102,7 @@ pub fn seen(store: &Store, record: &RunRecord) -> Option<PathBuf> {
             .agents
             .isolation,
     );
-    let owner = crate::harness::launch_plan::agent_temp_owner(row, snapshot.agents.iter());
+    let owner = crate::harness::launch_plan::agent_temp_owner(row, audit);
     Some(crate::sandbox::TmpView::current(isolation, owner, store.paths()).agent_path(host))
 }
 
@@ -180,5 +179,161 @@ pub(crate) fn remove(path: &Path) {
         Err(error) => {
             tracing::warn!(path = %path.display(), %error, "could not remove a subagent's result file");
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal, PermissionMode};
+    use crate::config::Isolation;
+    use crate::disk::paths::RuntimePaths;
+    use crate::ids::{AgentKind, AgentSessionId, WorkspaceId};
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    #[test]
+    fn seen_resolves_parent_temp_unit_when_runtime_projection_drops_parent() {
+        #[derive(Clone, Copy)]
+        enum ParentCase {
+            DeadOwner,
+            Ended,
+            Missing,
+        }
+
+        let mut actual = Vec::new();
+        for (label, case) in [
+            ("dead_owner_parent", ParentCase::DeadOwner),
+            ("ended_parent", ParentCase::Ended),
+            ("missing_parent", ParentCase::Missing),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let workspace_id = WorkspaceId::from_project_root(dir.path());
+            let state = StatePaths::under(workspace_id.clone(), &dir.path().join("state")).unwrap();
+            let runtime =
+                RuntimePaths::under(workspace_id.clone(), &dir.path().join("runtime")).unwrap();
+            let store = Store::open(state, runtime).unwrap();
+            let parent_kind = AgentKind::new_unchecked("claude");
+            let child_kind = AgentKind::new_unchecked("codex");
+            let parent_launch = AgentSessionId::from("launch_parent");
+
+            if !matches!(case, ParentCase::Missing) {
+                store
+                    .append_event(&EventEnvelope::agent_launched(
+                        workspace_id.clone(),
+                        "room",
+                        &parent_kind,
+                        AgentLaunchPayload {
+                            system_prompt_digest: None,
+                            agent_id: "parent-session".into(),
+                            launch_id: Some(parent_launch.clone()),
+                            agent_name: "otter".to_owned(),
+                            agent_name_explicit: true,
+                            launch: LaunchParams::default(),
+                            state: AgentLaunchState::Bound,
+                            run_id: None,
+                            pane_id: None,
+                            runtime_owner: matches!(case, ParentCase::DeadOwner).then(|| {
+                                RuntimeOwner::new(
+                                    RuntimeOwnerKind::Agent,
+                                    "parent-session",
+                                    u32::MAX,
+                                    None,
+                                )
+                            }),
+                            worktree_path: Some(dir.path().display().to_string()),
+                            worktree_branch: None,
+                            prompt: None,
+                            description: None,
+                        },
+                    ))
+                    .unwrap();
+                if matches!(case, ParentCase::Ended) {
+                    store
+                        .append_event(&EventEnvelope::agent_lifecycle(
+                            workspace_id.clone(),
+                            "room",
+                            parent_kind.as_str(),
+                            "SessionEnd",
+                            &AgentLifecycleObservation::new(
+                                Some("parent-session".into()),
+                                LifecycleSignal::Ended,
+                            ),
+                        ))
+                        .unwrap();
+                }
+            }
+
+            store
+                .append_event(&EventEnvelope::agent_launched(
+                    workspace_id.clone(),
+                    "room",
+                    &child_kind,
+                    AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: "child-session".into(),
+                        launch_id: Some("launch_child".into()),
+                        agent_name: "fox".to_owned(),
+                        agent_name_explicit: true,
+                        launch: LaunchParams {
+                            parent_agent_id: Some(parent_launch.clone()),
+                            parent_agent_kind: Some(parent_kind.clone()),
+                            launch_depth: Some(1),
+                            isolation: Some(Isolation::Scoped),
+                            ..Default::default()
+                        },
+                        state: AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: None,
+                        runtime_owner: None,
+                        worktree_path: Some(dir.path().display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                ))
+                .unwrap();
+
+            // Verify the runtime projection genuinely dropped the parent in every case.
+            let runtime_snapshot = store.snapshot_cached().unwrap();
+            assert!(
+                !runtime_snapshot
+                    .agents
+                    .iter()
+                    .any(|agent| agent.agent_id == "parent-session"),
+                "{label}: runtime snapshot must drop the parent row"
+            );
+
+            let parent_output = store
+                .paths()
+                .temp_unit_dir(Some("otter"))
+                .join("fox.output");
+            let own_output = store.paths().temp_unit_dir(Some("fox")).join("fox.output");
+            let mut record = RunRecord::new(
+                workspace_id,
+                child_kind,
+                PermissionMode::Auto,
+                "task".to_owned(),
+                dir.path().to_path_buf(),
+            );
+            record.agent_id = Some("child-session".into());
+            record.agent_name = Some("fox".to_owned());
+
+            record.result_file = Some(parent_output.clone());
+            let parent_mapped =
+                seen(&store, &record).map(|path| path == Path::new("/tmp/fox.output"));
+            record.result_file = Some(own_output.clone());
+            let own_mapped = seen(&store, &record).map(|path| path == Path::new("/tmp/fox.output"));
+            actual.push((label, parent_mapped, own_mapped));
+        }
+
+        assert_eq!(
+            actual,
+            vec![
+                ("dead_owner_parent", Some(true), Some(false)),
+                ("ended_parent", Some(true), Some(false)),
+                ("missing_parent", Some(false), Some(true)),
+            ]
+        );
     }
 }

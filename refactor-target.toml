@@ -6308,6 +6308,8 @@ allowed-dependencies = [
     "store::call",
     # Compile reads a launch's workflow step pin from its run record.
     "store::run",
+    # Compile and temp-owner lookups take durable rows (`AuditRows`) so runtime snapshots cannot be passed.
+    "store::runtime",
     "workspace",
     "worktree",
 ]
