@@ -6,7 +6,7 @@
 //! recovery to [`super::deliver`]. Agent-originated broadcasts exclude the
 //! caller after address resolution, before any fan-out work begins.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::DeliveryKind;
@@ -106,9 +106,10 @@ pub struct DispatchRequest {
 pub struct DispatchResult {
     pub outcomes: Vec<DispatchOutcome>,
     pub compacted: Vec<String>,
-    /// Each recipient the send left out, with why: a selected address that resolved to no
-    /// single agent it named, and a receiver `drop_unacknowledged_targets` refused while
-    /// the others were sent.
+    /// Each recipient the send left out (or queued with a failed unload wake), with why:
+    /// a selected address that resolved to no single agent it named, a receiver
+    /// `drop_unacknowledged_targets` refused, or a per-target preflight or pane failure
+    /// inside `dispatch_targets` while the other targets proceeded.
     pub missed: Vec<(String, String)>,
 }
 
@@ -458,7 +459,7 @@ pub fn dispatch(
     // Decided before a refused receiver leaves: the rest still read a group message.
     let grouped =
         !selecting && (targets.len() > 1 || crate::address::is_broadcast(&request.target));
-    let refusal = drop_unacknowledged_targets(&mut targets, &snapshot, &mut missed);
+    let mut refusal = drop_unacknowledged_targets(&mut targets, &snapshot, &mut missed);
     if targets.is_empty() {
         return match refusal {
             Some(refusal) if !selecting => Err(refusal),
@@ -491,7 +492,17 @@ pub fn dispatch(
         in_reply_to: &in_reply_to,
         compact_defaults: compact_defaults.as_ref(),
     };
-    let (outcomes, compacted) = dispatch_targets(&state, &targets, &text, &mode)?;
+    let (outcomes, compacted, dispatch_refusal) =
+        dispatch_targets(&state, &targets, &text, &mode, selecting, &mut missed)?;
+    if let Some(dispatch_refusal) = dispatch_refusal {
+        refusal = Some(dispatch_refusal);
+    }
+    if outcomes.is_empty()
+        && !selecting
+        && let Some(refusal) = refusal
+    {
+        return Err(refusal);
+    }
     Ok(DispatchResult {
         outcomes,
         compacted,
@@ -1161,13 +1172,106 @@ fn drop_unacknowledged_targets(
     refusal
 }
 
+enum PreflightMiss {
+    Error(DispatchErr),
+    Cached(String),
+}
+
+fn preflight_parked_target(
+    target: &ResolvedTarget,
+    handle: &str,
+    preflighted_logins: &mut BTreeMap<crate::ids::LoginKey, std::result::Result<(), String>>,
+) -> std::result::Result<(), PreflightMiss> {
+    let Some(agent) = target.agent.as_ref() else {
+        return Err(PreflightMiss::Error(DispatchErr::NoDurableSession {
+            label: handle.to_owned(),
+        }));
+    };
+    let key = agent.login_key();
+    if let Some(cached) = preflighted_logins.get(&key) {
+        return cached.clone().map_err(PreflightMiss::Cached);
+    }
+    let result = crate::agents::session_login_env(&agent.kind, agent.login.as_ref())
+        .map_err(DispatchErr::from)
+        .and_then(|login_env| preflight_queue_hooks(agent, &login_env));
+    match result {
+        Ok(()) => {
+            preflighted_logins.insert(key, Ok(()));
+            Ok(())
+        }
+        Err(err) => {
+            preflighted_logins.insert(key, Err(err.to_string()));
+            Err(PreflightMiss::Error(err))
+        }
+    }
+}
+
+fn is_per_target_err(err: &DispatchErr) -> bool {
+    match err {
+        DispatchErr::NoDurableSession { .. } => true,
+        DispatchErr::Deliver(deliver::DeliverErr::Send(send_err)) => match send_err {
+            send::SendErr::Mux(_)
+            | send::SendErr::TypingHeld { .. }
+            | send::SendErr::Deferred { .. } => true,
+            send::SendErr::Hibernate(err) => matches!(
+                err,
+                crate::harness::hibernate::HibernateErr::Cgroup(_)
+                    | crate::harness::hibernate::HibernateErr::UnloadTimeout
+            ),
+            send::SendErr::Store(_) => false,
+        },
+        _ => false,
+    }
+}
+
+fn wake_parked_pane(
+    state: &DispatchState<'_>,
+    pane_id: &crate::ids::PaneId,
+    mode: &PreparedMode,
+    outcome: &mut DispatchOutcome,
+) -> Result<()> {
+    match crate::harness::hibernate::wake_pane(state.store, pane_id)
+        .map_err(|err| deliver::DeliverErr::from(send::SendErr::from(err)))?
+    {
+        crate::harness::hibernate::Woken::Resuming { .. } => {}
+        crate::harness::hibernate::Woken::NotHibernating
+        | crate::harness::hibernate::Woken::Thawed { .. } => {
+            if let DispatchOutcome::Queued {
+                label,
+                name,
+                message_id,
+                ..
+            } = outcome
+                && let deliver::DeliveryReport::Sent { interrupt } = deliver::deliver_one_report(
+                    state.workspace,
+                    state.store,
+                    message_id,
+                    Some(pane_id.mux()),
+                    fallback_delivery_policy(mode),
+                )?
+            {
+                *outcome = DispatchOutcome::Sent {
+                    label: label.clone(),
+                    name: name.clone(),
+                    message_id: message_id.clone(),
+                    interrupt,
+                };
+            }
+        }
+    }
+    Ok(())
+}
+
 fn dispatch_targets(
     state: &DispatchState<'_>,
     targets: &[ResolvedTarget],
     text: &str,
     mode: &PreparedMode,
-) -> Result<(Vec<DispatchOutcome>, Vec<String>)> {
+    selecting: bool,
+    missed: &mut Vec<(String, String)>,
+) -> Result<(Vec<DispatchOutcome>, Vec<String>, Option<DispatchErr>)> {
     let now = Timestamp::now();
+    let fanout = targets.len() > 1 || !missed.is_empty() || selecting;
     let decisions = targets
         .iter()
         .map(|target| {
@@ -1182,9 +1286,10 @@ fn dispatch_targets(
         })
         .collect::<Vec<_>>();
     let mut live_send = send::LiveSend::new(mode.draft.force, mode.kind);
-    let mut preflighted_logins = BTreeSet::new();
+    let mut preflighted_logins = BTreeMap::new();
     let mut outcomes = Vec::with_capacity(targets.len());
     let mut compacted = Vec::new();
+    let mut refusal = None;
     for (target, decision) in targets.iter().zip(decisions) {
         let bound = target.bound(state.snapshot);
         let mut wake_after_park: Option<crate::ids::PaneId> = None;
@@ -1226,64 +1331,61 @@ fn dispatch_targets(
             }
             (decision, _) => decision,
         };
-        if matches!(decision, DispatchDecision::Parked { .. }) {
-            let agent = target
-                .agent
-                .as_ref()
-                .ok_or_else(|| DispatchErr::NoDurableSession {
-                    label: target.label(state.snapshot),
-                })?;
-            if preflighted_logins.insert(agent.login_key()) {
-                preflight_queue_hooks(
-                    agent,
-                    &crate::agents::session_login_env(&agent.kind, agent.login.as_ref())?,
-                )?;
-            }
-        }
-        outcomes.push(dispatch_one(
-            state,
-            &mut live_send,
-            &mut compacted,
-            target,
-            text,
-            mode,
-            decision,
-        )?);
-        if let Some(pane_id) = wake_after_park {
-            match crate::harness::hibernate::wake_pane(state.store, &pane_id)
-                .map_err(|err| deliver::DeliverErr::from(send::SendErr::from(err)))?
-            {
-                crate::harness::hibernate::Woken::Resuming { .. } => {}
-                crate::harness::hibernate::Woken::NotHibernating
-                | crate::harness::hibernate::Woken::Thawed { .. } => {
-                    if let Some(DispatchOutcome::Queued {
-                        label,
-                        name,
-                        message_id,
-                        ..
-                    }) = outcomes.last()
-                        && let deliver::DeliveryReport::Sent { interrupt } =
-                            deliver::deliver_one_report(
-                                state.workspace,
-                                state.store,
-                                message_id,
-                                Some(pane_id.mux()),
-                                fallback_delivery_policy(mode),
-                            )?
-                    {
-                        *outcomes.last_mut().expect("outcome just pushed") =
-                            DispatchOutcome::Sent {
-                                label: label.clone(),
-                                name: name.clone(),
-                                message_id: message_id.clone(),
-                                interrupt,
-                            };
-                    }
+        let handle = target.label(state.snapshot);
+        let outcome_result = match decision {
+            DispatchDecision::Parked { reason } => {
+                if let Err(miss) = preflight_parked_target(target, &handle, &mut preflighted_logins)
+                {
+                    let reason = match miss {
+                        PreflightMiss::Error(err) => {
+                            let reason = err.to_string();
+                            refusal = Some(err);
+                            reason
+                        }
+                        PreflightMiss::Cached(reason) => reason,
+                    };
+                    missed.push((handle, reason));
+                    continue;
                 }
+                dispatch_parked(state, target, text, mode, handle.clone(), reason)
+            }
+            DispatchDecision::Live => dispatch_live(
+                state,
+                &mut live_send,
+                &mut compacted,
+                target,
+                handle.clone(),
+                text,
+                mode,
+            ),
+        };
+        let mut outcome = match outcome_result {
+            Ok(outcome) => outcome,
+            Err(err) if is_per_target_err(&err) => {
+                missed.push((handle, err.to_string()));
+                refusal = Some(err);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if let Some(pane_id) = wake_after_park
+            && let Err(err) = wake_parked_pane(state, &pane_id, mode, &mut outcome)
+        {
+            if fanout && is_per_target_err(&err) {
+                let reason = match &outcome {
+                    DispatchOutcome::Queued { message_id, .. } => {
+                        format!("queued ({}), wake failed: {err}", message_id.shown())
+                    }
+                    _ => format!("wake failed: {err}"),
+                };
+                missed.push((handle, reason));
+            } else {
+                return Err(err);
             }
         }
+        outcomes.push(outcome);
     }
-    Ok((outcomes, compacted))
+    Ok((outcomes, compacted, refusal))
 }
 
 fn fallback_delivery_policy(mode: &PreparedMode) -> deliver::DeliveryPolicy {
@@ -1410,19 +1512,15 @@ fn dispatch_decision(
     DispatchDecision::Live
 }
 
-fn dispatch_one(
+fn dispatch_live(
     state: &DispatchState<'_>,
     live_send: &mut send::LiveSend,
     compacted: &mut Vec<String>,
     target: &ResolvedTarget,
+    handle: String,
     text: &str,
     mode: &PreparedMode,
-    decision: DispatchDecision,
 ) -> Result<DispatchOutcome> {
-    let handle = target.label(state.snapshot);
-    if let DispatchDecision::Parked { reason } = decision {
-        return dispatch_parked(state, target, text, mode, handle, reason);
-    }
     let Some(pane) = target.pane.as_ref() else {
         return Err(DispatchErr::NoDurableSession { label: handle });
     };
@@ -1527,10 +1625,7 @@ fn dispatch_parked(
     })
 }
 
-fn preflight_queue_hooks(
-    agent: &AgentState,
-    login_env: &std::collections::BTreeMap<String, String>,
-) -> Result<()> {
+fn preflight_queue_hooks(agent: &AgentState, login_env: &BTreeMap<String, String>) -> Result<()> {
     let Some(adapter) = crate::agents::find_definition(agent.kind.as_str()) else {
         return Err(DispatchErr::UnknownAgentKind(agent.kind.clone()));
     };

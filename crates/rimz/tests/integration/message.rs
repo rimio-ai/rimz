@@ -378,6 +378,512 @@ fn plugin_without_turn_start_refuses_live_send_and_is_skipped_in_fanout() {
 }
 
 #[test]
+fn fanout_skips_parked_plugin_without_turn_end_including_duplicate_login() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    write_plugin_bundle(
+        &env,
+        "triobot",
+        &["session_start", "turn_start", "turn_end"],
+    );
+    write_plugin_bundle(&env, "startbot", &["session_start", "turn_start"]);
+    register_role_agent(&env, "claude", "sess-coder", "coder", true, None);
+    register_role_agent(&env, "startbot", "sess-start-a", "start-a", true, None);
+    register_role_agent(&env, "startbot", "sess-start-b", "start-b", true, None);
+    register_role_agent(&env, "triobot", "sess-trio", "trio", true, None);
+
+    let expected_reason = format!(
+        "queued delivery cannot wait for startbot turn boundaries (missing turn_end in emits: declare and emit it in {}); send when the agent is idle or type in its pane",
+        env.rimz_home()
+            .join("agents.d/startbot/agent.toml")
+            .display()
+    );
+    let fanout = env
+        .rimz()
+        .args(["message", "@all", "status?"])
+        .output()
+        .expect("broadcast with parked plugins lacking turn_end");
+    let stdout = String::from_utf8_lossy(&fanout.stdout);
+    let stderr = String::from_utf8_lossy(&fanout.stderr);
+    assert!(
+        fanout.status.success(),
+        "broadcast must deliver to ready peers: stdout={stdout} stderr={stderr}"
+    );
+    let mut warning_lines = stderr.lines().collect::<Vec<_>>();
+    warning_lines.sort_unstable();
+    assert_eq!(
+        warning_lines,
+        [
+            format!("warning: not sent to @start-a#main: {expected_reason}"),
+            format!("warning: not sent to @start-b#main: {expected_reason}"),
+        ],
+        "unexpected warnings: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        !stderr.contains("rimz hooks install"),
+        "refusal must not suggest hooks install: {stderr}"
+    );
+    assert!(
+        stdout.contains("queued for @coder#main") && stdout.contains("queued for @trio#main"),
+        "expected queued receipts for both ready targets: stdout={stdout} stderr={stderr}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let mut records = live.into_iter().chain(history).collect::<Vec<_>>();
+    records.sort_by(|left, right| left.agent_id.cmp(&right.agent_id));
+    let summary = records
+        .iter()
+        .map(|record| {
+            (
+                record.agent_id.as_str(),
+                record.status,
+                record.text.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [
+            ("sess-coder", MessageStatus::Queued, "@all, status?"),
+            ("sess-trio", MessageStatus::Queued, "@all, status?"),
+        ],
+        "only ready peers may be queued: {records:?}"
+    );
+
+    let all_refused_env = Env::new();
+    all_refused_env.record(&all_refused_env.project_root);
+    write_plugin_bundle(
+        &all_refused_env,
+        "startbot",
+        &["session_start", "turn_start"],
+    );
+    register_role_agent(
+        &all_refused_env,
+        "startbot",
+        "sess-start-a",
+        "start-a",
+        true,
+        None,
+    );
+    register_role_agent(
+        &all_refused_env,
+        "startbot",
+        "sess-start-b",
+        "start-b",
+        true,
+        None,
+    );
+    let all_refused_reason = format!(
+        "queued delivery cannot wait for startbot turn boundaries (missing turn_end in emits: declare and emit it in {}); send when the agent is idle or type in its pane",
+        all_refused_env
+            .rimz_home()
+            .join("agents.d/startbot/agent.toml")
+            .display()
+    );
+    let refused = all_refused_env
+        .rimz()
+        .args(["message", "@all", "status?"])
+        .output()
+        .expect("all-refused broadcast");
+    assert_eq!(
+        (
+            refused.status.code(),
+            String::from_utf8_lossy(&refused.stdout).as_ref(),
+            String::from_utf8_lossy(&refused.stderr).trim(),
+        ),
+        (Some(1), "", format!("error: {all_refused_reason}").as_str()),
+        "all-refused broadcast must fail: {refused:?}"
+    );
+    let (live, history) = all_refused_env.store().list_messages_and_history().unwrap();
+    assert!(
+        live.is_empty() && history.is_empty(),
+        "all-refused broadcast must write no records: {live:?} {history:?}"
+    );
+}
+
+#[test]
+fn fanout_skips_parked_target_with_unknown_login_on_selector_fanout() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    for (event_name, signal) in [
+        ("SessionStart", LifecycleSignal::Registered),
+        (
+            "UserPromptSubmit",
+            LifecycleSignal::TurnStarted { turn_id: None },
+        ),
+    ] {
+        append_lifecycle(&env, "claude", event_name, "sess-bad", signal, |obs| {
+            obs.agent_name = Some("bad-agent".to_owned());
+            obs.launch.role = Some("bad".to_owned());
+            obs.launch.login = Some("removed".parse().unwrap());
+            obs.worktree_branch = Some("feature-bad".to_owned());
+        });
+    }
+    register_role_agent(&env, "claude", "sess-ok", "ok", true, None);
+
+    let expected_reason = "unknown claude account `removed`; configured: default; run `rimz accounts add claude removed`";
+    let fanout = env
+        .rimz()
+        .args(["message", "--all", "@claude", "status?"])
+        .output()
+        .expect("selector fanout with unknown login");
+    let stdout = String::from_utf8_lossy(&fanout.stdout);
+    let stderr = String::from_utf8_lossy(&fanout.stderr);
+    assert!(
+        fanout.status.success(),
+        "selector fanout must deliver to valid peer: stdout={stdout} stderr={stderr}"
+    );
+    assert_eq!(
+        stderr.trim(),
+        format!("warning: not sent to @bad#main: {expected_reason}"),
+        "unexpected stderr: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("queued for @ok#main"),
+        "expected queued receipt for @ok#main: stdout={stdout} stderr={stderr}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let summary = live
+        .iter()
+        .chain(&history)
+        .map(|record| {
+            (
+                record.agent_id.as_str(),
+                record.status,
+                record.text.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [("sess-ok", MessageStatus::Queued, "@claude, status?")],
+        "only valid peer may be queued: {live:?} {history:?}"
+    );
+
+    let single = env
+        .rimz()
+        .args(["message", "@bad", "status?"])
+        .output()
+        .expect("single-target unknown login");
+    assert_eq!(
+        (
+            single.status.code(),
+            String::from_utf8_lossy(&single.stdout).as_ref(),
+            String::from_utf8_lossy(&single.stderr).trim(),
+        ),
+        (Some(1), "", format!("error: {expected_reason}").as_str()),
+        "single-target unknown login must fail: {single:?}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    assert!(
+        live.iter()
+            .chain(&history)
+            .all(|record| record.agent_id != "sess-bad"),
+        "refused target must write no record: {live:?} {history:?}"
+    );
+}
+
+#[test]
+fn fanout_skips_sessionless_pane_when_parked_or_write_fails() {
+    const CODEX_LISTING: &str =
+        r#"[{"id":3,"is_plugin":false,"tab_id":1,"title":"sh","pane_command":"codex"}]"#;
+    let sessionless_pane = |env: &Env, session_name: &str| {
+        let mut pane = agent_pane(env, "codex");
+        pane.session_name = session_name.to_owned();
+        pane
+    };
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_role_agent(&env, "claude", "sess-coder", "coder", true, None);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let panes = env.write_pane_fixture(&[sessionless_pane(&env, &workspace.session_name)]);
+
+    let expected_park = "`@codex` cannot receive now and has no durable session to park";
+    let scheduled = traced_rimz(&env, "sessionless-park.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", CODEX_LISTING)
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .args(["message", "@all", "--schedule", "10m", "later"])
+        .output()
+        .expect("scheduled broadcast with sessionless pane");
+    let stdout = String::from_utf8_lossy(&scheduled.stdout);
+    let stderr = String::from_utf8_lossy(&scheduled.stderr);
+    assert!(
+        scheduled.status.success(),
+        "scheduled broadcast must queue durable peer: stdout={stdout} stderr={stderr}"
+    );
+    assert_eq!(
+        stderr.trim(),
+        format!("warning: not sent to @codex: {expected_park}"),
+        "unexpected stderr: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("queued for @coder#main"),
+        "expected queued receipt for @coder#main: stdout={stdout} stderr={stderr}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let receivers = live
+        .iter()
+        .chain(&history)
+        .map(|record| {
+            (
+                record.agent_id.as_str(),
+                record.status,
+                record.text.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        receivers,
+        [("sess-coder", MessageStatus::Queued, "@all, later")],
+        "only durable peer may be queued: {live:?} {history:?}"
+    );
+
+    let single_park = traced_rimz(&env, "single-sessionless-park.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", CODEX_LISTING)
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .args([
+            "message",
+            &format!("zellij:{TRACE_PANE}"),
+            "--schedule",
+            "10m",
+            "later",
+        ])
+        .output()
+        .expect("single-target scheduled sessionless pane");
+    assert_eq!(
+        (
+            single_park.status.code(),
+            String::from_utf8_lossy(&single_park.stdout).as_ref(),
+            String::from_utf8_lossy(&single_park.stderr).trim(),
+        ),
+        (Some(1), "", format!("error: {expected_park}").as_str()),
+        "single-target scheduled sessionless pane must fail: {single_park:?}"
+    );
+
+    let write_env = Env::new();
+    write_env.record(&write_env.project_root);
+    write_env.install_agent_hooks("claude");
+    register_role_agent(&write_env, "claude", "sess-coder", "coder", true, None);
+    let write_workspace = write_env.resolve_workspace(&write_env.project_root);
+    let write_panes = write_env
+        .write_pane_fixture(&[sessionless_pane(&write_env, &write_workspace.session_name)]);
+
+    let failed_write = traced_rimz(&write_env, "sessionless-fail-write.log")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            &write_workspace.session_name,
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", CODEX_LISTING)
+        .env("RIMZ_TEST_PANE_LIST", &write_panes)
+        .env("RIMZ_TEST_ZELLIJ_MODE", "fail-write")
+        .args(["message", "@all", "hello"])
+        .output()
+        .expect("broadcast with failing sessionless pane write");
+    let stdout = String::from_utf8_lossy(&failed_write.stdout);
+    let stderr = String::from_utf8_lossy(&failed_write.stderr);
+    assert!(
+        failed_write.status.success(),
+        "broadcast must continue after sessionless pane write error: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stderr.starts_with("warning: not sent to @codex: ")
+            && stderr.contains("simulated zellij write failure"),
+        "expected sessionless write warning: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("queued for @coder#main"),
+        "expected queued receipt for @coder#main: stdout={stdout} stderr={stderr}"
+    );
+    let (live, history) = write_env.store().list_messages_and_history().unwrap();
+    let all_records = live.into_iter().chain(history).collect::<Vec<_>>();
+    assert!(
+        all_records.iter().any(|record| {
+            record.agent_id == "sess-coder"
+                && record.status == MessageStatus::Queued
+                && record.text == "@all, hello"
+        }),
+        "expected queued record for durable peer: {all_records:?}"
+    );
+    assert!(
+        all_records.iter().any(|record| {
+            record.agent_id != "sess-coder" && record.status == MessageStatus::Errored
+        }),
+        "expected terminal errored record for sessionless pane: {all_records:?}"
+    );
+
+    let single_env = Env::new();
+    single_env.record(&single_env.project_root);
+    let single_workspace = single_env.resolve_workspace(&single_env.project_root);
+    let single_panes = single_env.write_pane_fixture(&[sessionless_pane(
+        &single_env,
+        &single_workspace.session_name,
+    )]);
+    let single_write = traced_rimz(&single_env, "single-fail-write.log")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            &single_workspace.session_name,
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", CODEX_LISTING)
+        .env("RIMZ_TEST_PANE_LIST", &single_panes)
+        .env("RIMZ_TEST_ZELLIJ_MODE", "fail-write")
+        .args(["message", &format!("zellij:{TRACE_PANE}"), "hello"])
+        .output()
+        .expect("single-target failing sessionless pane write");
+    let single_stderr = String::from_utf8_lossy(&single_write.stderr);
+    assert_eq!(
+        single_write.status.code(),
+        Some(1),
+        "single-target write failure must exit 1: {single_write:?}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&single_write.stdout),
+        "",
+        "single-target write failure must print no stdout: {single_write:?}"
+    );
+    assert!(
+        single_stderr.starts_with("error: ")
+            && single_stderr.contains("simulated zellij write failure"),
+        "unexpected single-target write failure stderr: {single_stderr}"
+    );
+}
+
+#[test]
+fn selection_reports_parked_preflight_miss_and_exits_one() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    write_plugin_bundle(&env, "startbot", &["session_start", "turn_start"]);
+    register_role_agent(
+        &env,
+        "startbot",
+        "sess-start",
+        "start",
+        true,
+        Some(TRACE_PANE),
+    );
+    register_role_agent(
+        &env,
+        "claude",
+        "sess-coder",
+        "coder",
+        true,
+        Some("terminal_4"),
+    );
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let mut start_pane = agent_pane(&env, "startbot");
+    start_pane.session_name = workspace.session_name.clone();
+    let mut coder_pane = agent_pane(&env, "claude");
+    coder_pane.pane_id = PaneId::from_parts(MuxName::Zellij, "terminal_4");
+    coder_pane.session_name = workspace.session_name.clone();
+    let runtime = env.runtime_paths();
+    runtime.ensure_dirs().expect("runtime dirs");
+    let frame = rimz::sidebar::frame::assemble_frame(
+        vec![start_pane.clone(), coder_pane.clone()],
+        rimz::utils::time::unix_now_ms(),
+        &workspace.session_name,
+    );
+    rimz::disk::atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &frame)
+        .expect("publish pane frame");
+    let panes = env.write_pane_fixture(&[start_pane, coder_pane]);
+
+    let expected_reason = format!(
+        "queued delivery cannot wait for startbot turn boundaries (missing turn_end in emits: declare and emit it in {}); send when the agent is idle or type in its pane",
+        env.rimz_home()
+            .join("agents.d/startbot/agent.toml")
+            .display()
+    );
+    let output = traced_rimz(&env, "selection-miss.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .args([
+            "--mux",
+            "zellij",
+            "message",
+            "--filter",
+            "status=running",
+            "--all",
+            "status?",
+        ])
+        .output()
+        .expect("selection fanout with parked plugin lacking turn_end");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "selection with missed target must exit 1: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == format!("error @start#main: {expected_reason}")),
+        "expected per-target error line on stdout: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("queued for @coder#main")),
+        "expected queued receipt on stdout: stdout={stdout} stderr={stderr}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let summary = live
+        .iter()
+        .chain(&history)
+        .map(|record| {
+            (
+                record.agent_id.as_str(),
+                record.status,
+                record.text.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [("sess-coder", MessageStatus::Queued, "status?")],
+        "selection must queue ready peer without group prefix: {live:?} {history:?}"
+    );
+
+    let single = traced_rimz(&env, "selection-single-miss.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_PANE_LIST", &panes)
+        .args([
+            "--mux",
+            "zellij",
+            "message",
+            "--filter",
+            "kind=startbot",
+            "status?",
+        ])
+        .output()
+        .expect("single-target selection with parked plugin lacking turn_end");
+    let single_stdout = String::from_utf8_lossy(&single.stdout);
+    let single_stderr = String::from_utf8_lossy(&single.stderr);
+    assert_eq!(
+        single.status.code(),
+        Some(1),
+        "single-target selection miss must exit 1: stdout={single_stdout} stderr={single_stderr}"
+    );
+    assert_eq!(
+        single_stdout.trim(),
+        format!("error @start#main: {expected_reason}"),
+        "expected per-target error line on stdout: stdout={single_stdout} stderr={single_stderr}"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    assert!(
+        live.iter()
+            .chain(&history)
+            .all(|record| record.agent_id != "sess-start"),
+        "refused selection target must write no record: {live:?} {history:?}"
+    );
+}
+
+#[test]
 fn role_send_reaches_only_the_holder_of_a_swapped_agent() {
     let env = Env::new();
     env.record(&env.project_root);
@@ -19137,22 +19643,66 @@ fn boundary_fanout_preserves_target_order_on_hook_failure() {
         )
     }
 
+    let expected_reason = "queued delivery requires claude hooks so messages can deliver at turn boundaries; run `rimz hooks install claude`";
     for live_first in [true, false] {
         let (output, trace, records) = scenario(live_first);
-        assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("hooks"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "live_first={live_first} must deliver to live peer: stdout={stdout} stderr={stderr}"
+        );
         assert_eq!(
+            stderr.trim(),
+            format!("warning: not sent to @parked#main: {expected_reason}"),
+            "live_first={live_first} unexpected stderr: stdout={stdout} stderr={stderr}"
+        );
+        assert!(
             trace
                 .iter()
                 .any(|line| { is_paste_to_any_pane(line, &user_message("@all, ordered effect")) }),
-            live_first
+            "live_first={live_first} missing live paste: {trace:?}"
         );
-        assert_eq!(records.len(), usize::from(live_first));
-        if let Some(record) = records.first() {
-            assert_eq!(record.status, MessageStatus::Sent);
-            assert_eq!(record.attempts, 1);
-        }
+        let expected_id = if live_first {
+            "sess-a-first"
+        } else {
+            "sess-z-second"
+        };
+        assert_eq!(records.len(), 1, "live_first={live_first}: {records:?}");
+        assert_eq!(records[0].agent_id.as_str(), expected_id);
+        assert_eq!(records[0].status, MessageStatus::Sent);
+        assert_eq!(records[0].attempts, 1);
     }
+
+    let both_parked = Env::new();
+    both_parked.record(&both_parked.project_root);
+    register_role_agent(&both_parked, "claude", "sess-a-first", "first", false, None);
+    register_role_agent(
+        &both_parked,
+        "claude",
+        "sess-z-second",
+        "second",
+        false,
+        None,
+    );
+    let refused = both_parked
+        .rimz()
+        .args(["message", "@all", "--", "ordered effect"])
+        .output()
+        .expect("both parked without hooks");
+    assert_eq!(
+        (
+            refused.status.code(),
+            String::from_utf8_lossy(&refused.stdout).as_ref(),
+            String::from_utf8_lossy(&refused.stderr).trim(),
+        ),
+        (Some(1), "", format!("error: {expected_reason}").as_str()),
+        "all-parked without hooks must fail: {refused:?}"
+    );
+    assert!(
+        both_parked.store().list_messages().unwrap().is_empty(),
+        "refused broadcast must write no records"
+    );
 }
 
 /// The listing the tracing Zellij shim answers for `TRACE_PANE` and the peer pane beside it:
