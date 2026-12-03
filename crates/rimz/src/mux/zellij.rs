@@ -97,11 +97,13 @@ const MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 /// detaches, retaining `plugin_metadata` to reload them for the next client.
 const MIN_CLIENT_SCOPED_PLUGINS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
-/// Maximum age of a non-empty pushed `clients` snapshot that
-/// `ZellijBackend::list_panes` trusts on Zellij 0.46+. Because Zellij unloads
-/// the presence plugin on full detach before any empty `ListClients` can run,
-/// older non-empty client snapshots are dropped so the periodic producer cycle
-/// samples `list-clients` and resolves full detach instead of stalling for
+/// Maximum age of a pushed topology cache that `ZellijBackend::cached_topology`
+/// trusts without revalidating clients on Zellij 0.46+. Because Zellij unloads
+/// non-shared plugins on full detach before any empty `ListClients` or detached
+/// pane update can publish, caches older than this window run one live
+/// `list-clients` check: zero clients fall back to `authoritative_pane_listing`,
+/// attached rooms keep cached panes and pass the live client view through, and
+/// a failed probe drops stale non-empty pushed clients instead of stalling for
 /// `PRESENCE_STAMP_FRESH`.
 pub(super) const CLIENT_SCOPED_CACHED_CLIENTS_FRESH: Duration = Duration::from_secs(3);
 
