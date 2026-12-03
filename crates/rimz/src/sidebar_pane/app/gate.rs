@@ -21,7 +21,7 @@ use crate::sidebar::timing::{ACCEPT_REGRESSION_AFTER, CARRY_COLLAPSED_SPEND_FOR}
 /// `Health` tracks a *failed fetch*, this tracks a fetch that *succeeded but
 /// regressed transiently* and was held. `Gate` never feeds
 /// `failure_streak`, so a sub-second binding glitch does not flash the
-/// degraded banner.
+/// degraded alarm.
 /// `reject_streak` and `rejecting_since` bound how long a regression may be held
 /// before the escape hatch releases it (see [`escape_hatch_open`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
