@@ -509,6 +509,9 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let init = rpc(&mut stream, &mut reader, 1, "initialize");
         let old_child = init["rimzFixture"]["pid"].as_u64().unwrap();
+        // Drop the phase-1 stream before recording and sleeping: the broker drops clients idle
+        // past `CLIENT_IO_TIMEOUT`, and a production client never holds a connection across I/O.
+        drop((reader, stream));
 
         builds.record(&env, &builds.first);
         std::thread::sleep(Duration::from_millis(300));
@@ -517,11 +520,23 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
             builds.first,
             "same-build check: broker unexpectedly exec'd"
         );
+        let mut stream = connect_broker(
+            &socket,
+            Duration::from_secs(10),
+            "same-build check reconnect",
+            &mut broker,
+            &stderr_path,
+        );
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
         assert_eq!(
             rpc(&mut stream, &mut reader, 2, "initialize")["rimzFixture"]["pid"],
             old_child,
             "same-build check: app-server pid changed"
         );
+        drop((reader, stream));
         builds.record(&env, &builds.second);
         let deadline = Instant::now() + Duration::from_secs(10);
         while executable(broker.id()) != builds.second && Instant::now() < deadline {
