@@ -24,7 +24,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::harness::block::{BlockName, Cause, Failure, WorkflowSource};
+use crate::harness::block::{BlockName, Cause, Failure, WorkflowTarget};
 
 mod engine;
 mod heap;
@@ -101,8 +101,7 @@ pub struct Calling<'a> {
     pub number: u64,
     /// The `workflow` call whose body made this one; none for a call of the run's own script.
     pub parent: Option<u64>,
-    pub source: WorkflowSource,
-    pub value: &'a str,
+    pub target: WorkflowTarget<'a>,
     /// The call's `cwd`, if given: absolute, or relative to its caller's base.
     pub cwd: Option<&'a Path>,
 }

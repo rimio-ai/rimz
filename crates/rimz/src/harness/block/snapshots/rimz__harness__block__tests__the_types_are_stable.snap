@@ -370,14 +370,29 @@ interface WatchResult {
 /** Runs a workflow; the call gives what its script returned, and fails with what it threw. */
 declare function workflow(block: Workflow): Promise<any>;
 
-interface Workflow {
-  /**
-   * What `value` is: an installed workflow's `name`, a workflow directory or file's
-   * `path`, or a `script`'s text.
-   */
-  source: "name" | "path" | "script";
-  /** The workflow's name, path, or script text. */
-  value: string;
+type Workflow = (
+  | {
+      /** Installed workflow name (not a path). */
+      name: string;
+      path?: never;
+      script?: never;
+    }
+  | {
+      /**
+       * Workflow directory or script file path, absolute or relative to the caller's workflow
+       * directory.
+       */
+      path: string;
+      name?: never;
+      script?: never;
+    }
+  | {
+      /** Inline workflow script text. */
+      script: string;
+      name?: never;
+      path?: never;
+    }
+) & {
   /** Any JSON value, which the script reads as the global `args`. */
   args?: unknown;
   /**
@@ -397,7 +412,7 @@ interface Workflow {
    * on the user. None by default.
    */
   timeout?: string;
-}
+};
 
 /**
  * Books a launch or a command for later; the call gives the booking's id at once, and a message

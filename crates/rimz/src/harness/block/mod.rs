@@ -7,8 +7,9 @@
 //! wake a calling agent are refused there. A field grammar this module cannot reach without
 //! the loop scheduler (a `schedule` block's `cron` value) is checked by the booking.
 //!
-//! A field doc on a block's type is also the text `rimz workflow types` prints, which
-//! `tests::the_types_are_stable` pins: a change to one accepts that snapshot in the same commit.
+//! A doc on a block's type or one of its fields is also the text `rimz workflow types` prints,
+//! which `tests::the_types_are_stable` pins: a change to one accepts that snapshot in the same
+//! commit, and a note for maintainers goes in a `//` comment instead.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -129,7 +130,16 @@ pub fn summary(block: BlockName, object: &Value) -> String {
             Some(timeout) => format!("{} (timeout {timeout})", field("when")),
             None => field("when").to_owned(),
         },
-        BlockName::Workflow => format!("{} {}", field("source"), field("value")),
+        BlockName::Workflow => match (
+            object.get("name").and_then(Value::as_str),
+            object.get("path").and_then(Value::as_str),
+            object.get("script").and_then(Value::as_str),
+        ) {
+            (Some(name), None, None) => format!("name {name}"),
+            (None, Some(path), None) => format!("path {path}"),
+            (None, None, Some(script)) => format!("script {script}"),
+            _ => String::new(),
+        },
         BlockName::Schedule => field("name").to_owned(),
         BlockName::Now => String::new(),
         BlockName::Sleep => field("for").to_owned(),
@@ -492,16 +502,35 @@ pub(crate) struct WatchResult {
     pub readings: BTreeMap<String, Option<String>>,
 }
 
-/// What a workflow's `value` is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkflowSource {
-    Name,
-    Path,
-    Script,
+/// Which workflow a `workflow` block names, and its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowTarget<'a> {
+    Name(&'a str),
+    Path(&'a str),
+    Script(&'a str),
+}
+
+impl<'a> WorkflowTarget<'a> {
+    /// The workflow's name, path, or script text.
+    pub(in crate::harness) const fn text(self) -> &'a str {
+        match self {
+            Self::Name(text) | Self::Path(text) | Self::Script(text) => text,
+        }
+    }
+
+    const fn field(self) -> &'static str {
+        match self {
+            Self::Name(_) => "name",
+            Self::Path(_) => "path",
+            Self::Script(_) => "script",
+        }
+    }
 }
 
 /// Runs a workflow; the call gives what its script returned, and fails with what it threw.
+// Read by key, or by a type of their own, where a change of this shape does not stop compiling:
+// `summary`, `workflow_run::step::owner`, `cli::workflow_view::render::format_what_ran`, and
+// `mcp_tools::schedule::ScriptBookedWorkflow`.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[expect(
@@ -509,11 +538,13 @@ pub enum WorkflowSource {
     reason = "the tools and the run steps of later changes read the fields no refusal reads"
 )]
 pub(in crate::harness) struct Workflow {
-    /// What `value` is: an installed workflow's `name`, a workflow directory or file's
-    /// `path`, or a `script`'s text.
-    pub source: WorkflowSource,
-    /// The workflow's name, path, or script text.
-    pub value: String,
+    /// Installed workflow name (not a path).
+    pub name: Option<String>,
+    /// Workflow directory or script file path, absolute or relative to the caller's workflow
+    /// directory.
+    pub path: Option<String>,
+    /// Inline workflow script text.
+    pub script: Option<String>,
     /// Any JSON value, which the script reads as the global `args`.
     pub args: Option<Value>,
     /// RimZ-owned worktree to run in, created when missing.
@@ -782,23 +813,43 @@ impl Block for Watch {
     }
 }
 
+impl Workflow {
+    /// The single workflow target this call names (`name`, `path`, or `script`), or `None` when
+    /// none or more than one is set.
+    pub(in crate::harness) fn target(&self) -> Option<WorkflowTarget<'_>> {
+        match (
+            self.name.as_deref(),
+            self.path.as_deref(),
+            self.script.as_deref(),
+        ) {
+            (Some(name), None, None) => Some(WorkflowTarget::Name(name)),
+            (None, Some(path), None) => Some(WorkflowTarget::Path(path)),
+            (None, None, Some(script)) => Some(WorkflowTarget::Script(script)),
+            _ => None,
+        }
+    }
+}
+
 impl Block for Workflow {
     const NAME: BlockName = BlockName::Workflow;
     const SCRIPT_REFUSED: &'static [&'static str] = &["worktree", "max_launches", "detach"];
     type Result = Value;
 
     fn refusal(&self, caller: Caller) -> Option<String> {
-        if let Some(blank) = blank_field(&[("value", &self.value)]) {
-            return Some(blank);
+        let Some(target) = self.target() else {
+            return Some("give exactly one of `name`, `path`, or `script`".to_owned());
+        };
+        if target.text().trim().is_empty() {
+            return Some(format!("`{}` is blank", target.field()));
         }
-        if self.source == WorkflowSource::Name {
-            let mut components = std::path::Path::new(&self.value).components();
+        if let WorkflowTarget::Name(name) = target {
+            let mut components = std::path::Path::new(name).components();
             if !matches!(
                 (components.next(), components.next()),
                 (Some(std::path::Component::Normal(_)), None)
             ) {
                 return Some(
-                    "`value` is an installed workflow's name, not a path; give `source` `path`"
+                    "`name` is an installed workflow's name, not a path; pass `path` instead"
                         .to_owned(),
                 );
             }
@@ -918,8 +969,10 @@ impl Schedule {
         match self.tool {
             ScheduleTool::Agent => self.booked::<Agent>().err(),
             ScheduleTool::Team => self.booked::<Team>().err(),
-            // The `schedule` tool books the `workflow` tool's own arguments, which its catalog
-            // parses, until that tool takes this block.
+            // For `Caller::Tool`, `mcp::catalog::parse_schedule` and
+            // `mcp_tools::schedule::book_for_run` parse the carried workflow arguments with their
+            // own booking types (`WorkflowArgs` and `ScriptBookedWorkflow`), which accept only an
+            // installed `name`.
             ScheduleTool::Workflow if caller == Caller::Tool => None,
             ScheduleTool::Workflow => self.booked::<Workflow>().err(),
             ScheduleTool::Shell => self.booked::<Shell>().err(),
@@ -1043,7 +1096,13 @@ impl Booked for Workflow {
     }
 
     fn booking_refusal(&self) -> Option<String> {
-        None
+        match self.target() {
+            Some(WorkflowTarget::Name(_)) | None => None,
+            Some(target) => Some(format!(
+                "`arguments.{}`: a booked workflow takes an installed `name`",
+                target.field()
+            )),
+        }
     }
 }
 

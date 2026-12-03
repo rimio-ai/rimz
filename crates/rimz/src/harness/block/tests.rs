@@ -47,11 +47,7 @@ fn minimal() -> Vec<(BlockName, Value, &'static [&'static str])> {
             &["command"],
         ),
         (BlockName::Watch, json!({ "when": "pr=merged" }), &["when"]),
-        (
-            BlockName::Workflow,
-            json!({ "source": "name", "value": "land" }),
-            &["source", "value"],
-        ),
+        (BlockName::Workflow, json!({ "name": "land" }), &[]),
         (
             BlockName::Schedule,
             json!({ "name": "triage", "trigger": "cron", "value": "0 9 * * mon-fri",
@@ -140,17 +136,17 @@ fn a_script_cannot_pass_the_fields_that_wake_a_calling_agent_or_own_its_run() {
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "name", "value": "land", "detach": true }),
+            json!({ "name": "land", "detach": true }),
             "detach",
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "name", "value": "land", "worktree": "pr-1" }),
+            json!({ "name": "land", "worktree": "pr-1" }),
             "worktree",
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "name", "value": "land", "max_launches": 4 }),
+            json!({ "name": "land", "max_launches": 4 }),
             "max_launches",
         ),
     ];
@@ -179,9 +175,11 @@ fn a_script_cannot_pass_the_fields_that_wake_a_calling_agent_or_own_its_run() {
 }
 
 #[test]
-fn workflow_source_rejects_run_for_both_callers_and_typescript_omits_it() {
-    let object = json!({ "source": "run", "value": "wf-123" });
-    let expected = "unknown variant `run`, expected one of `name`, `path`, `script`";
+fn workflow_rejects_run_for_both_callers_and_typescript_omits_it() {
+    let expected = "unknown field `run`, expected one of `name`, `path`, `script`, `args`, \
+                    `worktree`, `cwd`, `timeout`, `max_launches`, `give_up`, `skip_capacity`, \
+                    `detach`";
+    let object = json!({ "run": "wf-123" });
     let actual: Vec<_> = [Caller::Script, Caller::Tool]
         .into_iter()
         .map(|caller| (caller, parse::<Workflow>(object.clone(), caller).err()))
@@ -247,7 +245,7 @@ fn every_duration_field_is_parsed() {
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "name", "value": "land", "timeout": "soon" }),
+            json!({ "name": "land", "timeout": "soon" }),
             "`timeout`",
         ),
         (
@@ -507,17 +505,17 @@ fn the_tool_refusals_hold_for_both_callers() {
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "name", "value": "a/b" }),
-            "`value` is an installed workflow's name, not a path; give `source` `path`",
+            json!({ "name": "a/b" }),
+            "`name` is an installed workflow's name, not a path; pass `path` instead",
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "script", "value": " " }),
-            "`value` is blank",
+            json!({ "script": " " }),
+            "`script` is blank",
         ),
         (
             BlockName::Workflow,
-            json!({ "source": "name", "value": "land", "give_up": "soon" }),
+            json!({ "name": "land", "give_up": "soon" }),
             "`give_up`",
         ),
         (
@@ -640,7 +638,7 @@ fn the_tool_refusals_hold_for_both_callers() {
 #[test]
 fn a_booking_parses_its_carried_block_as_a_fresh_start() {
     let object = json!({ "name": "n", "trigger": "cron", "value": "0 9 * * *", "tool": "workflow",
-                         "worktree": "pr-1", "arguments": { "source": "name", "value": "land", "detach": true } });
+                         "worktree": "pr-1", "arguments": { "name": "land", "detach": true } });
     assert_eq!(refusal::<Schedule>(object, Caller::Script), None);
 }
 
@@ -669,15 +667,20 @@ fn a_booking_takes_what_the_loop_scheduler_takes() {
         .collect();
     assert_eq!(got, vec![(None, None); 2]);
 
-    // The `schedule` tool books the `workflow` tool's own arguments, which its catalog parses.
-    let tool_workflow = json!({ "name": "n", "trigger": "cron", "value": "0 9 * * *",
-                                "tool": "workflow", "arguments": { "name": "held" } });
+    // Both callers take `name` in workflow booking arguments; `Caller::Tool` defers workflow
+    // argument parsing to the catalog / book-time parser, while `Caller::Script` refuses `source`.
+    let named_workflow = json!({ "name": "n", "trigger": "cron", "value": "0 9 * * *",
+                                 "tool": "workflow", "arguments": { "name": "held" } });
+    let old_workflow = json!({ "name": "n", "trigger": "cron", "value": "0 9 * * *",
+                               "tool": "workflow", "arguments": { "source": "name", "value": "held" } });
     assert_eq!(
         (
-            refusal::<Schedule>(tool_workflow.clone(), Caller::Tool),
-            refusal::<Schedule>(tool_workflow, Caller::Script),
+            refusal::<Schedule>(named_workflow.clone(), Caller::Tool),
+            refusal::<Schedule>(named_workflow, Caller::Script),
+            refusal::<Schedule>(old_workflow.clone(), Caller::Tool),
+            refusal::<Schedule>(old_workflow, Caller::Script),
         ),
-        (None, Some("`arguments`".to_owned()))
+        (None, None, None, Some("`arguments`".to_owned()))
     );
 }
 
@@ -711,11 +714,16 @@ fn the_types_print_every_field_a_script_may_pass() {
             .collect()
     }
     let text = typescript();
+    let workflow_decl = text
+        .split("type Workflow = ")
+        .nth(1)
+        .and_then(|rest| rest.split("\n};").next())
+        .expect("Workflow type alias in typescript()");
     let mut missed = missing::<Agent>(&text);
     missed.extend(missing::<Team>(&text));
     missed.extend(missing::<Shell>(&text));
     missed.extend(missing::<Watch>(&text));
-    missed.extend(missing::<Workflow>(&text));
+    missed.extend(missing::<Workflow>(workflow_decl));
     missed.extend(missing::<Schedule>(&text));
     missed.extend(missing::<Now>(&text));
     let declared = [
@@ -880,19 +888,208 @@ fn a_blank_name_cron_or_condition_is_refused() {
 fn the_types_print_no_value_a_script_is_always_refused() {
     let text = typescript();
     let workflow = text
-        .split("interface Workflow ")
+        .split("type Workflow = ")
         .nth(1)
-        .and_then(|rest| rest.split("\n}").next())
+        .and_then(|rest| rest.split("\n};").next())
         .unwrap_or_default();
     assert!(
-        workflow.contains("source: \"name\" | \"path\" | \"script\";"),
+        workflow.contains("name: string;\n      path?: never;\n      script?: never;")
+            && workflow.contains("path: string;\n      name?: never;\n      script?: never;")
+            && workflow.contains("script: string;\n      name?: never;\n      path?: never;")
+            && !workflow.contains("source:")
+            && !workflow.contains("value:")
+            && !workflow.contains("worktree")
+            && !workflow.contains("max_launches")
+            && !workflow.contains("detach"),
         "{workflow}"
     );
 }
 
 #[test]
+fn workflow_requires_exactly_one_of_name_path_or_script_and_refuses_source() {
+    let exactly_one = "give exactly one of `name`, `path`, or `script`";
+    let expected_fields = "expected one of `name`, `path`, `script`, `args`, `worktree`, `cwd`, \
+                           `timeout`, `max_launches`, `give_up`, `skip_capacity`, `detach`";
+    let cases: Vec<(&str, Value, Option<String>)> = vec![
+        ("name only", json!({ "name": "land" }), None),
+        ("path only", json!({ "path": "child.js" }), None),
+        (
+            "script only",
+            json!({ "script": "export default () => 1" }),
+            None,
+        ),
+        ("none", json!({}), Some(exactly_one.to_owned())),
+        (
+            "name and path",
+            json!({ "name": "land", "path": "child.js" }),
+            Some(exactly_one.to_owned()),
+        ),
+        (
+            "name and script",
+            json!({ "name": "land", "script": "export default () => 1" }),
+            Some(exactly_one.to_owned()),
+        ),
+        (
+            "path and script",
+            json!({ "path": "child.js", "script": "export default () => 1" }),
+            Some(exactly_one.to_owned()),
+        ),
+        (
+            "all three",
+            json!({ "name": "land", "path": "child.js", "script": "export default () => 1" }),
+            Some(exactly_one.to_owned()),
+        ),
+        (
+            "old source object",
+            json!({ "source": "name", "value": "land" }),
+            Some(format!("unknown field `source`, {expected_fields}")),
+        ),
+        (
+            "old value only",
+            json!({ "value": "land" }),
+            Some(format!("unknown field `value`, {expected_fields}")),
+        ),
+        (
+            "blank name",
+            json!({ "name": " " }),
+            Some("`name` is blank".to_owned()),
+        ),
+        (
+            "blank path",
+            json!({ "path": " " }),
+            Some("`path` is blank".to_owned()),
+        ),
+        (
+            "blank script",
+            json!({ "script": " " }),
+            Some("`script` is blank".to_owned()),
+        ),
+        (
+            "path in name",
+            json!({ "name": "a/b" }),
+            Some(
+                "`name` is an installed workflow's name, not a path; pass `path` instead"
+                    .to_owned(),
+            ),
+        ),
+    ];
+    let got: Vec<_> = cases
+        .iter()
+        .map(|(label, object, _)| {
+            (
+                *label,
+                parse::<Workflow>(object.clone(), Caller::Script).err(),
+                parse::<Workflow>(object.clone(), Caller::Tool).err(),
+            )
+        })
+        .collect();
+    let want: Vec<_> = cases
+        .iter()
+        .map(|(label, _, expected)| (*label, expected.clone(), expected.clone()))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn script_workflow_booking_accepts_name_and_refuses_source_and_multi_target() {
+    let book = |arguments: Value| {
+        json!({
+            "name": "nightly",
+            "trigger": "cron",
+            "value": "0 9 * * *",
+            "tool": "workflow",
+            "arguments": arguments,
+        })
+    };
+    let cases = [
+        (
+            "name with script fields",
+            book(json!({ "name": "land", "give_up": "18:00", "skip_capacity": true })),
+        ),
+        (
+            "old source object",
+            book(json!({ "source": "name", "value": "land" })),
+        ),
+        ("path target", book(json!({ "path": "child.js" }))),
+        (
+            "script target",
+            book(json!({ "script": "export default () => 1" })),
+        ),
+        (
+            "two targets",
+            book(json!({ "name": "land", "path": "child.js" })),
+        ),
+        ("no target", book(json!({}))),
+    ];
+    let got: Vec<_> = cases
+        .iter()
+        .map(|(label, object)| {
+            (
+                *label,
+                parse::<Schedule>(object.clone(), Caller::Script).err(),
+            )
+        })
+        .collect();
+    let want = vec![
+        ("name with script fields", None),
+        (
+            "old source object",
+            Some(
+                "`arguments`: unknown field `source`, expected one of `name`, `path`, `script`, \
+                 `args`, `cwd`, `timeout`, `max_launches`, `give_up`, `skip_capacity`, `detach`"
+                    .to_owned(),
+            ),
+        ),
+        (
+            "path target",
+            Some("`arguments.path`: a booked workflow takes an installed `name`".to_owned()),
+        ),
+        (
+            "script target",
+            Some("`arguments.script`: a booked workflow takes an installed `name`".to_owned()),
+        ),
+        (
+            "two targets",
+            Some("`arguments`: give exactly one of `name`, `path`, or `script`".to_owned()),
+        ),
+        (
+            "no target",
+            Some("`arguments`: give exactly one of `name`, `path`, or `script`".to_owned()),
+        ),
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
+fn workflow_summary_derives_from_name_path_or_script_without_reading_source() {
+    let cases = [
+        ("name", json!({ "name": "review" }), "name review"),
+        ("path", json!({ "path": "mid.js" }), "path mid.js"),
+        (
+            "script",
+            json!({ "script": "export default () => 1" }),
+            "script export default () => 1",
+        ),
+        (
+            "old source ignored",
+            json!({ "source": "name", "value": "review" }),
+            "",
+        ),
+    ];
+    let got: Vec<_> = cases
+        .iter()
+        .map(|(label, object, _)| (*label, summary(BlockName::Workflow, object)))
+        .collect();
+    let want: Vec<_> = cases
+        .iter()
+        .map(|(label, _, expected)| (*label, (*expected).to_owned()))
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
 fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
-    let call = json!({ "source": "name", "value": "child", "cwd": "sub" });
+    let call = json!({ "name": "child", "cwd": "sub" });
     assert_eq!(
         by_name(BlockName::Workflow, call.clone(), Caller::Script),
         None
@@ -904,7 +1101,7 @@ fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
         "expected `cwd` refusal for tool: {tool_refusal}"
     );
 
-    let blank = json!({ "source": "name", "value": "child", "cwd": "" });
+    let blank = json!({ "name": "child", "cwd": "" });
     let blank_refusal = by_name(BlockName::Workflow, blank, Caller::Script)
         .expect("blank Workflow.cwd must be refused");
     assert!(
@@ -917,7 +1114,7 @@ fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
         "trigger": "at",
         "value": "5m",
         "tool": "workflow",
-        "arguments": { "source": "name", "value": "child", "cwd": "sub" }
+        "arguments": { "name": "child", "cwd": "sub" }
     });
     let booked_refusal = parse::<Schedule>(booking, Caller::Script)
         .expect_err("schedule booking workflow with cwd must be refused");
@@ -928,9 +1125,9 @@ fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
 
     let text = typescript();
     let workflow = text
-        .split("interface Workflow ")
+        .split("type Workflow = ")
         .nth(1)
-        .and_then(|rest| rest.split("\n}").next())
+        .and_then(|rest| rest.split("\n};").next())
         .unwrap_or_default();
     assert!(
         workflow.contains("cwd?: string;"),

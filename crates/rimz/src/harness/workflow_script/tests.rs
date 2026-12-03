@@ -1123,7 +1123,7 @@ fn poll_propagates_probe_failure_and_resume_reruns_whole_poll_from_first_now() {
          }}"
     );
     let nested_body = "await shell({ command: 'before' })\n\
-                       return await workflow({ source: 'name', value: 'poller' })";
+                       return await workflow({ name: 'poller' })";
     let nested = called(
         nested_body,
         vec![
@@ -1786,7 +1786,7 @@ fn a_refused_call_fails_with_invalid_and_takes_no_number() {
         "const tried = []\n\
          for (const call of [() => agent({ profile: 'opus', prompt: 'x', colour: 'red' }),\n\
                              () => shell({ command: 'a', on: 'fail' }),\n\
-                             () => workflow({ source: 'name', value: 'land' })]) {\n\
+                             () => workflow({ name: 'land' })]) {\n\
            try { await call() } catch (failure) { tried.push([failure.block, failure.cause, failure.step, failure.reason]) }\n\
          }\n\
          return tried",
@@ -2326,22 +2326,23 @@ fn reading(scripts: &[(&str, &str, &str)]) -> Rc<Reader> {
         .map(|(value, name, text)| ((*value).to_owned(), (*name).to_owned(), (*text).to_owned()))
         .collect();
     Rc::new(move |calling: &Calling<'_>| {
-        if calling.source == WorkflowSource::Script {
+        if let WorkflowTarget::Script(text) = calling.target {
             return Ok(Called {
                 name: "script.js".to_owned(),
-                text: calling.value.to_owned(),
+                text: text.to_owned(),
                 dir: None,
             });
         }
+        let target = calling.target.text();
         scripts
             .iter()
-            .find(|(value, _, _)| value == calling.value)
+            .find(|(value, _, _)| value == target)
             .map(|(_, name, text)| Called {
                 name: name.clone(),
                 text: text.clone(),
                 dir: None,
             })
-            .ok_or_else(|| format!("no workflow is installed as `{}`", calling.value))
+            .ok_or_else(|| format!("no workflow is installed as `{target}`"))
     })
 }
 
@@ -2386,7 +2387,7 @@ const CHILD: &str = "export const meta = { name: 'child', description: 'A called
 fn a_called_workflows_calls_take_the_callers_numbers_and_name_their_parent() {
     let replay = called(
         "const a = await shell({ command: 'a' })\n\
-         const b = await workflow({ source: 'name', value: 'child' })\n\
+         const b = await workflow({ name: 'child' })\n\
          return [a, b, await shell({ command: 'c' })]",
         vec![
             line(1, "a", result(json!(1))),
@@ -2426,7 +2427,8 @@ const LANE: &str = "export const meta = { name: 'lane', description: 'One lane' 
 
 #[test]
 fn called_workflows_side_by_side_keep_their_numbers_and_phases_on_a_second_replay() {
-    let body = "return await pipeline(['p', 'q'], lane => workflow({ source: 'name', value: 'lane', args: { lane } }))";
+    let body =
+        "return await pipeline(['p', 'q'], lane => workflow({ name: 'lane', args: { lane } }))";
     let lines = || {
         vec![
             line(4, "check q", result(json!("q ok"))),
@@ -2463,9 +2465,9 @@ fn called_workflows_side_by_side_keep_their_numbers_and_phases_on_a_second_repla
 #[test]
 fn a_called_body_settles_its_call_with_what_it_returns_or_throws() {
     let replay = called(
-        "const got = await workflow({ source: 'script', value: 'export default () => args.n + 1', args: { n: 1 } })\n\
+        "const got = await workflow({ script: 'export default () => args.n + 1', args: { n: 1 } })\n\
          let thrown\n\
-         try { await workflow({ source: 'script', value: \"export default () => { throw { why: 'no' } }\" }) } catch (value) { thrown = value }\n\
+         try { await workflow({ script: \"export default () => { throw { why: 'no' } }\" }) } catch (value) { thrown = value }\n\
          return [got, thrown]",
         Vec::new(),
         reading(&[]),
@@ -2497,11 +2499,7 @@ fn a_called_body_reads_its_own_files_and_throws_at_its_own_line() {
             dir: Some(files.clone()),
         })
     });
-    let replay = called(
-        "await workflow({ source: 'path', value: 'child' })",
-        Vec::new(),
-        reader,
-    );
+    let replay = called("await workflow({ path: 'child' })", Vec::new(), reader);
     assert_eq!(replay.end, End::Threw("boom (child.js:3)".to_owned()));
     assert_eq!(
         replay.marks.first().map(|mark| &mark.progress),
@@ -2513,8 +2511,8 @@ fn a_called_body_reads_its_own_files_and_throws_at_its_own_line() {
 fn a_called_workflow_that_cannot_be_read_fails_at_its_number() {
     let replay = called(
         "const tried = []\n\
-         for (const value of ['ghost', 'bare', 'broken']) {\n\
-           try { await workflow({ source: 'name', value }) } catch (failure) { tried.push([failure.block, failure.cause, failure.step, failure.reason]) }\n\
+         for (const name of ['ghost', 'bare', 'broken']) {\n\
+           try { await workflow({ name }) } catch (failure) { tried.push([failure.block, failure.cause, failure.step, failure.reason]) }\n\
          }\n\
          return tried",
         Vec::new(),
@@ -2561,10 +2559,10 @@ fn a_line_answers_a_workflow_call_only_with_a_failure_before_its_body_ends() {
                 }";
     let quick = "export const meta = { name: 'quick', description: 'Returns' }\n\
                  export default async function () { return 'quick' }";
-    let call = |value: &str| json!({ "source": "name", "value": value, "timeout": "1h" });
-    let body = |value: &str| {
+    let call = |name: &str| json!({ "name": name, "timeout": "1h" });
+    let body = |name: &str| {
         format!(
-            "try {{ return await workflow({{ source: 'name', value: '{value}', timeout: '1h' }}) }}\n\
+            "try {{ return await workflow({{ name: '{name}', timeout: '1h' }}) }}\n\
              catch (failure) {{ return [failure.cause, failure.step] }}"
         )
     };
@@ -2589,7 +2587,7 @@ fn a_line_answers_a_workflow_call_only_with_a_failure_before_its_body_ends() {
         (2, vec![], returned(json!(["timeout", 1])))
     );
     let ended = called(
-        "const got = await workflow({ source: 'name', value: 'quick', timeout: '1h' })\n\
+        "const got = await workflow({ name: 'quick', timeout: '1h' })\n\
          return [got, await shell({ command: 'y' })]",
         vec![logged(1, BlockName::Workflow, call("quick"), timeout)],
         Rc::clone(&reader),
@@ -2624,7 +2622,7 @@ fn a_line_answers_a_workflow_call_only_with_a_failure_before_its_body_ends() {
 #[test]
 fn a_step_left_open_under_a_settled_workflow_call_is_never_settled() {
     let replay = called(
-        "return await workflow({ source: 'script', value: \"export default async function () { shell({ command: 'left' }); return 'done' }\" })",
+        "return await workflow({ script: \"export default async function () { shell({ command: 'left' }); return 'done' }\" })",
         Vec::new(),
         reading(&[]),
     );
@@ -2637,7 +2635,7 @@ fn a_step_left_open_under_a_settled_workflow_call_is_never_settled() {
 #[test]
 fn a_body_makes_no_call_once_its_workflow_call_has_settled() {
     let replay = called(
-        "await workflow({ source: 'script', value: \"export default async function () { (async () => { await null; await null; await null; shell({ command: 'late' }) })(); return 'done' }\" })\nawait new Promise(() => {})",
+        "await workflow({ script: \"export default async function () { (async () => { await null; await null; await null; shell({ command: 'late' }) })(); return 'done' }\" })\nawait new Promise(() => {})",
         Vec::new(),
         reading(&[]),
     );
@@ -2658,7 +2656,7 @@ fn a_body_makes_no_call_once_its_workflow_call_has_settled() {
 #[test]
 fn a_script_waiting_only_on_a_workflow_call_is_stuck() {
     let replay = called(
-        "await workflow({ source: 'script', value: 'export default async function () { await new Promise(() => {}) }' })",
+        "await workflow({ script: 'export default async function () { await new Promise(() => {}) }' })",
         Vec::new(),
         reading(&[]),
     );
@@ -2678,9 +2676,9 @@ fn a_script_waiting_only_on_a_workflow_call_is_stuck() {
 #[test]
 fn a_workflow_call_past_eight_deep_fails_at_its_number() {
     let deep = "export const meta = { name: 'deep', description: 'Calls itself' }\n\
-                export default async function () { return await workflow({ source: 'name', value: 'deep' }) }";
+                export default async function () { return await workflow({ name: 'deep' }) }";
     let replay = called(
-        "return await workflow({ source: 'name', value: 'deep' })",
+        "return await workflow({ name: 'deep' })",
         Vec::new(),
         reading(&[("deep", "deep.js", deep)]),
     );
@@ -2726,7 +2724,7 @@ fn the_call_past_the_step_cap_is_not_made_and_ends_the_pass() {
 #[test]
 fn the_first_call_to_run_is_never_an_open_workflow_call() {
     let text = script(
-        "await workflow({ source: 'script', value: \"export default async function () { await shell({ command: 'x' }) }\" })",
+        "await workflow({ script: \"export default async function () { await shell({ command: 'x' }) }\" })",
     );
     let log = Log::Recorded(Vec::new());
     let first = |open_at_end: &[u64]| {
@@ -2742,7 +2740,7 @@ fn the_first_call_to_run_is_never_an_open_workflow_call() {
 
 #[test]
 fn a_line_for_a_call_under_a_workflow_call_that_settled_earlier_in_the_pass_is_consumed() {
-    let body = "const got = await workflow({ source: 'script', value: 'export default async function () { const a = now(); const b = now(); return await a }' })\n\
+    let body = "const got = await workflow({ script: 'export default async function () { const a = now(); const b = now(); return await a }' })\n\
                 return [got, await now()]";
     let now = |number: u64, value: Value| logged(number, BlockName::Now, json!({}), result(value));
     let consumed = called(
@@ -2781,9 +2779,9 @@ fn an_error_whose_stack_getter_logs_is_described() {
 
 #[test]
 fn a_line_for_a_dropped_workflow_call_answers_it_only_with_a_failure() {
-    let body = "const got = await workflow({ source: 'script', value: \"export default async function () { const w = workflow({ source: 'script', value: 'export default async function () { return await now() }' }); return 1 }\" })\n\
+    let body = "const got = await workflow({ script: \"export default async function () { const w = workflow({ script: 'export default async function () { return await now() }' }); return 1 }\" })\n\
                 return [got, await now()]";
-    let inner = json!({ "source": "script", "value": "export default async function () { return await now() }" });
+    let inner = json!({ "script": "export default async function () { return await now() }" });
     let timeout = Outcome::Failure(pass_failure(
         Cause::Timeout,
         "the workflow ran past its timeout".to_owned(),
@@ -2935,8 +2933,8 @@ fn a_helper_function_calls_a_block_with_its_bodys_parent_and_bindings() {
          import {{ run }} from './helper.js'\n\
          export default async function () {{\n\
            const a = await run('root-cmd')\n\
-           const b = await workflow({{ source: 'name', value: 'child', args: {{ who: 'child' }} }})\n\
-           const c = await workflow({{ source: 'script', value: 'export default () => args.n + 1', args: {{ n: 9 }} }})\n\
+           const b = await workflow({{ name: 'child', args: {{ who: 'child' }} }})\n\
+           const c = await workflow({{ script: 'export default () => args.n + 1', args: {{ n: 9 }} }})\n\
            return [a, b, c]\n\
          }}\n"
     );
@@ -2959,10 +2957,10 @@ fn a_helper_function_calls_a_block_with_its_bodys_parent_and_bindings() {
     );
     let child_path = child_dir.path().to_path_buf();
     let reader: Rc<Reader> = Rc::new(move |calling: &Calling<'_>| {
-        if calling.source == WorkflowSource::Script {
+        if let WorkflowTarget::Script(text) = calling.target {
             return Ok(Called {
                 name: "script.js".to_owned(),
-                text: calling.value.to_owned(),
+                text: text.to_owned(),
                 dir: None,
             });
         }
@@ -3005,12 +3003,12 @@ fn a_helper_function_calls_a_block_with_its_bodys_parent_and_bindings() {
 
 #[test]
 fn replay_records_settled_workflow_call_outcomes_without_touching_answers() {
-    let body = "const a = await workflow({ source: 'script', value: 'export default () => ({ ok: true, n: 2 })' })\n\
-                const b = await workflow({ source: 'script', value: 'export default async function () { const t = await now(); return [t, \"done\"] }' })\n\
+    let body = "const a = await workflow({ script: 'export default () => ({ ok: true, n: 2 })' })\n\
+                const b = await workflow({ script: 'export default async function () { const t = await now(); return [t, \"done\"] }' })\n\
                 let threw\n\
-                try { await workflow({ source: 'script', value: 'export default () => { throw new Error(\"boom\") }' }) } catch (e) { threw = e.message }\n\
+                try { await workflow({ script: 'export default () => { throw new Error(\"boom\") }' }) } catch (e) { threw = e.message }\n\
                 let failed\n\
-                try { await workflow({ source: 'script', value: 'export default async function () { await shell({ command: \"false\" }) }' }) } catch (e) { failed = e.cause }\n\
+                try { await workflow({ script: 'export default async function () { await shell({ command: \"false\" }) }' }) } catch (e) { failed = e.cause }\n\
                 return [a, b, threw, failed]";
     let lines = vec![
         logged(3, BlockName::Now, json!({}), result(json!(99))),
@@ -3094,8 +3092,8 @@ fn two_calls_of_one_workflow_keep_separate_module_state() {
     let root_text = format!(
         "{META}\
          export default async function () {{\n\
-           const first = await workflow({{ source: 'name', value: 'c' }})\n\
-           const second = await workflow({{ source: 'name', value: 'c' }})\n\
+           const first = await workflow({{ name: 'c' }})\n\
+           const second = await workflow({{ name: 'c' }})\n\
            return [first, second]\n\
          }}\n"
     );
@@ -3221,7 +3219,7 @@ fn static_import_resolution_and_refusals() {
         })
     });
     let caller_text = format!(
-        "{META}export default async function () {{ await workflow({{ source: 'name', value: 'child' }}) }}\n"
+        "{META}export default async function () {{ await workflow({{ name: 'child' }}) }}\n"
     );
     let called = replay(&Pass {
         reader: Some(child_reader),
@@ -3268,11 +3266,11 @@ fn static_import_resolution_and_refusals() {
 fn settled_workflow_call_serialization_degrades_cleanly_without_failing_the_pass() {
     // 1) Failing `toJSON`, cyclic values, and throwing `toString` degrade cleanly at settle
     // without leaving a pending exception, failing the pass, or poisoning later settled calls.
-    let body = "const a = await workflow({ source: 'script', value: 'export default () => ({ toJSON() { throw new Error(\"boom\") } })' })\n\
-                const b = await workflow({ source: 'script', value: 'export default () => { const o = {}; o.self = o; return o }' })\n\
+    let body = "const a = await workflow({ script: 'export default () => ({ toJSON() { throw new Error(\"boom\") } })' })\n\
+                const b = await workflow({ script: 'export default () => { const o = {}; o.self = o; return o }' })\n\
                 let bad_throw\n\
-                try { await workflow({ source: 'script', value: 'export default () => { throw { toString() { throw new Error(\"no text\") } } }' }) } catch { bad_throw = true }\n\
-                const c = await workflow({ source: 'script', value: 'export default () => ({ ok: 2 })' })\n\
+                try { await workflow({ script: 'export default () => { throw { toString() { throw new Error(\"no text\") } } }' }) } catch { bad_throw = true }\n\
+                const c = await workflow({ script: 'export default () => ({ ok: 2 })' })\n\
                 return [typeof a, typeof b, bad_throw, c.ok]";
     let got = called(body, Vec::new(), reading(&[]));
     assert_eq!(
@@ -3291,7 +3289,7 @@ fn settled_workflow_call_serialization_degrades_cleanly_without_failing_the_pass
     // 2) Display serialization stays off the pass's memory-cap charge: near a tight cap, display
     // serialization degrades to `null` without tripping the memory-cap latch, and records the
     // full value when the cap has headroom.
-    let big_body = "const s = await workflow({ source: 'script', value: 'export default () => \"x\".repeat(1200000)' })\n\
+    let big_body = "const s = await workflow({ script: 'export default () => \"x\".repeat(1200000)' })\n\
                     return s.length";
     let text = script(big_body);
     let log = Log::Recorded(Vec::new());
@@ -3383,14 +3381,8 @@ fn an_error_in_a_called_bodys_helper_names_the_called_workflow_and_file() {
     let empty = Log::Answers(Vec::new());
 
     for (call_js, expected_frame) in [
-        (
-            "workflow({ source: 'name', value: 'review' })",
-            "review/lib/x.js:3",
-        ),
-        (
-            "workflow({ source: 'path', value: './sub/' })",
-            "./sub/lib/x.js:3",
-        ),
+        ("workflow({ name: 'review' })", "review/lib/x.js:3"),
+        ("workflow({ path: './sub/' })", "./sub/lib/x.js:3"),
     ] {
         let root_text = format!("{META}export default async function () {{ await {call_js} }}\n");
         let replayed = replay(&Pass {
@@ -3515,7 +3507,7 @@ fn brief_formats_a_bodys_file_with_optional_json_data() {
            const explicitUndef = brief('prompts/fix.md', undefined)\n\
            const withNull = brief('prompts/fix.md', null)\n\
            const viaHelper = fromHelper({{ ok: true }})\n\
-           const fromChild = await workflow({{ source: 'name', value: 'child' }})\n\
+           const fromChild = await workflow({{ name: 'child' }})\n\
            let fnErr\n\
            try {{ brief('prompts/fix.md', () => {{}}) }} catch (e) {{ fnErr = e.message }}\n\
            return {{ withData, omitted, explicitUndef, withNull, viaHelper, fromChild, fnErr }}\n\
@@ -3858,7 +3850,7 @@ fn check_runs_quoted_shell_call_validates_json_outcome_and_refuses_bad_input() {
     let one_file_child = format!(
         "{META}export default async function () {{ try {{ await check('checks/a.py', [], {{ outcomes: ['ok'] }}) }} catch (e) {{ return e.message }} }}\n"
     );
-    let reader: Rc<Reader> = Rc::new(move |calling: &Calling<'_>| match calling.value {
+    let reader: Rc<Reader> = Rc::new(move |calling: &Calling<'_>| match calling.target.text() {
         "child" => Ok(Called {
             name: "child.js".to_owned(),
             text: child_text.clone(),
@@ -3876,8 +3868,8 @@ fn check_runs_quoted_shell_call_validates_json_outcome_and_refuses_bad_input() {
         ok_json,
     )]);
     let nested_text = script(
-        "const a = await workflow({ source: 'name', value: 'child' })\n\
-         const b = await workflow({ source: 'name', value: 'one' })\n\
+        "const a = await workflow({ name: 'child' })\n\
+         const b = await workflow({ name: 'one' })\n\
          return [a, b]",
     );
     let nested = replay(&Pass {
@@ -4837,7 +4829,7 @@ fn sleep_is_a_call_with_a_for_object_and_validates_its_duration() {
 
 #[test]
 fn settled_workflow_call_captures_value_at_settle_not_later_parent_mutation() {
-    let body = "const r = await workflow({ source: 'script', value: 'export default () => ({ a: 1 })' })\n\
+    let body = "const r = await workflow({ script: 'export default () => ({ a: 1 })' })\n\
                 r.extra = 1\n\
                 return r";
     let got = called(body, Vec::new(), reading(&[]));

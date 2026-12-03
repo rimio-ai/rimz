@@ -124,7 +124,7 @@ fn a_step_already_past_its_timeout_fails_timeout_before_any_cap_is_read() {
 fn a_step_under_a_workflow_call_past_its_timeout_fails_the_call_timeout_before_any_cap_is_read() {
     let h = Harness::new();
     let mut input = h.input(script(
-        "try { await workflow({ source: 'script', value: \"export default async function () { return (await agent({ profile: 'a', prompt: 'p' })).report }\", timeout: '0s' }) } catch (e) { return e.cause }",
+        "try { await workflow({ script: \"export default async function () { return (await agent({ profile: 'a', prompt: 'p' })).report }\", timeout: '0s' }) } catch (e) { return e.cause }",
     ));
     input.max_launches = Some(0);
     h.start_with(input);
@@ -237,7 +237,7 @@ fn a_calls_and_runs_timers_pause_for_a_waiting_step_while_a_sibling_shell_still_
     );
     let mut input = h.input(script(&format!(
         "return await parallel([\n\
-           () => workflow({{ source: 'script', value: {}, timeout: '4m' }}).catch(e => e.cause),\n\
+           () => workflow({{ script: {}, timeout: '4m' }}).catch(e => e.cause),\n\
            () => shell({{ command: 'sleep 30', timeout: '2m' }}).catch(e => e.cause),\n\
            () => sleep('2m'),\n\
          ])",
@@ -439,7 +439,7 @@ fn a_step_starts_under_a_workflow_call_whose_instant_passed_while_marked() {
          return [a.report, b.report]",
     );
     h.start(script(&format!(
-        "return await workflow({{ source: 'script', value: {}, timeout: '5m' }})",
+        "return await workflow({{ script: {}, timeout: '5m' }})",
         serde_json::to_string(&child).unwrap()
     )));
     let asked = t0 + SignedDuration::from_secs(100);
@@ -593,7 +593,7 @@ fn an_ask_at_or_after_the_instant_times_out_in_the_same_round() {
     let t0 = h.fake.now();
     let child = module("return (await agent({ profile: 'a', prompt: 'p' })).report");
     h.start(script(&format!(
-        "try {{ await workflow({{ source: 'script', value: {}, timeout: '5m' }}) }} catch (e) {{ return e.cause }}",
+        "try {{ await workflow({{ script: {}, timeout: '5m' }}) }} catch (e) {{ return e.cause }}",
         serde_json::to_string(&child).unwrap()
     )));
     h.fake
@@ -865,7 +865,7 @@ fn a_timed_out_workflow_call_records_the_open_steps_it_dropped() {
 
     let h = Harness::new();
     h.start(script(
-        "try { await workflow({ source: 'script', value: \"export default async function () { agent({ profile: 'opus', prompt: 'p' }); await watch({ when: 'pr=merged' }) }\", timeout: '1m' }) } catch (e) { return e.cause }",
+        "try { await workflow({ script: \"export default async function () { agent({ profile: 'opus', prompt: 'p' }); await watch({ when: 'pr=merged' }) }\", timeout: '1m' }) } catch (e) { return e.cause }",
     ));
     h.fake.later(jiff::SignedDuration::from_mins(2));
     h.advance();

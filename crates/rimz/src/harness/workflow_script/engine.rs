@@ -29,7 +29,7 @@ use super::{
 };
 use crate::harness::block::{
     Agent, Block, BlockName, Caller, Cause, Failure, Now, Schedule, Shell, Sleep, Team, Watch,
-    Workflow, WorkflowSource, digest, ms, parse, reads,
+    Workflow, WorkflowTarget, digest, ms, parse, reads,
 };
 
 const PRELUDE: &str = include_str!("prelude.js");
@@ -1890,30 +1890,26 @@ fn start_called<'js>(
             "call {number} would run a workflow {depth} calls deep, past the bound of {DEPTH}"
         ));
     }
+    let target = workflow.target().ok_or(rquickjs::Error::Unknown)?;
     let read = reader.ok_or(rquickjs::Error::Unknown)?(&Calling {
         number,
         parent,
-        source: workflow.source,
-        value: &workflow.value,
+        target,
         cwd: workflow.cwd.as_deref(),
     });
     let Called { name, text, dir } = match read {
         Ok(called) => called,
         Err(reason) => return refused(reason),
     };
-    if let Err(reason) = super::load::body(&text, workflow.source == WorkflowSource::Script) {
+    if let Err(reason) = super::load::body(&text, matches!(target, WorkflowTarget::Script(_))) {
         return refused(format!("{name}: {reason}"));
     }
-    let label = match workflow.source {
-        WorkflowSource::Name | WorkflowSource::Path => {
-            let trimmed = workflow.value.trim_end_matches('/');
-            Some(if trimmed.is_empty() {
-                workflow.value.as_str()
-            } else {
-                trimmed
-            })
+    let label = match target {
+        WorkflowTarget::Name(value) | WorkflowTarget::Path(value) => {
+            let trimmed = value.trim_end_matches('/');
+            Some(if trimmed.is_empty() { value } else { trimmed })
         }
-        WorkflowSource::Script => None,
+        WorkflowTarget::Script(_) => None,
     };
     let body = match start_body(
         ctx,

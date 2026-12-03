@@ -47,7 +47,7 @@ pub(super) fn load(text: &str) -> Result<Meta, String> {
 }
 
 /// Check the `meta` statement of a called workflow's script: required for file and name calls,
-/// and checked when a `script`-source text starts with `export const meta`.
+/// and checked when inline `script` text starts with `export const meta`.
 pub(super) fn body(text: &str, meta_optional: bool) -> Result<(), String> {
     if meta_optional && !starts_with_meta(text)? {
         return Ok(());

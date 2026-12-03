@@ -808,9 +808,7 @@ fn display_calls_round_trip_cut_torn_tails_and_tolerate_a_missing_file() {
         summary: "child".to_owned(),
         opened: Some(Timestamp::from_second(10).unwrap()),
         at: Timestamp::from_second(20).unwrap(),
-        input: Some(
-            json!({ "source": "name", "value": "child", "pad": "x".repeat(LINE_RESULT_CAP + 8) }),
-        ),
+        input: Some(json!({ "name": "child", "pad": "x".repeat(LINE_RESULT_CAP + 8) })),
         settled: Settled::Result(json!({ "out": "y".repeat(LINE_RESULT_CAP + 8) })),
         ..line(1, Value::Null)
     };
@@ -1239,7 +1237,7 @@ fn step_base_joins_enclosing_workflow_cwds_and_place_joins_the_steps_own() {
             last_look: None,
         };
     let wf = |number: u64, parent: Option<u64>, cwd: Option<&str>| {
-        let mut obj = json!({ "source": "name", "value": "child" });
+        let mut obj = json!({ "name": "child" });
         if let Some(cwd) = cwd {
             obj["cwd"] = json!(cwd);
         }

@@ -667,6 +667,24 @@ fn embedded_workflow_schedule_refuses_embedded_profile_and_agent_override() {
         )
         .is_ok()
     );
+    assert!(
+        refuse_embedded_schedule(
+            "land",
+            &booking("workflow", serde_json::json!({ "name": "land" })),
+            || Err("effective config must not load for non-agent schedules".to_owned()),
+        )
+        .is_ok()
+    );
+    let path_booking_err = refuse_embedded_schedule(
+        "land",
+        &booking("workflow", serde_json::json!({ "path": "child.js" })),
+        || Err("effective config must not load for non-agent schedules".to_owned()),
+    )
+    .unwrap_err();
+    assert!(
+        path_booking_err.contains("`arguments.path`") && path_booking_err.contains("`name`"),
+        "unexpected workflow path booking refusal: {path_booking_err}"
+    );
 }
 
 #[test]

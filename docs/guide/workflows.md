@@ -113,7 +113,7 @@ In `triage/workflow.js`, the script calls `agent({ profile: 'triager', prompt: '
 
 Embedded definitions follow the workflow that owns each step:
 
-- A step's owner is its nearest enclosing installed workflow: a `workflow` call with `source: 'name'` owns its own calls, a `source: 'script'` call inherits its caller's owner, a `source: 'path'` call has no owner, and a top-level step is owned by the run's installed name when started by name.
+- A step's owner is its nearest enclosing installed workflow: a `workflow` call with `name` owns its own calls, a `script` call inherits its caller's owner, a `path` call has no owner, and a top-level step is owned by the run's installed name when started by name.
 - An `agent` call resolves its owner's embedded definitions first, then your shared profiles, and never another workflow's (a caller cannot use a callee's embedded profiles and a callee cannot use its caller's).
 - Starting a folder that holds `agents/` or `subagents/` by path in a run, or calling one by path through `workflow` (in a run or in `rimz workflow try`), is refused; install the folder under `~/.rimz/workflows/` or in a pack and reference it by name.
 - A `team` call binds shared profiles, and a script `schedule` call whose target names an embedded profile of its owning workflow is refused because scheduled launches fire outside the run.

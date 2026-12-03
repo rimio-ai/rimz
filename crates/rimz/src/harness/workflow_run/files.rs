@@ -11,7 +11,7 @@ use std::rc::Rc;
 use anyhow::{Result, anyhow};
 
 use super::Room;
-use crate::harness::block::WorkflowSource;
+use crate::harness::block::WorkflowTarget;
 use crate::harness::workflow_script::{Called, Calling, Reader};
 use crate::store::workflow_run::{self as store, Origin, SealFrom, Sealed};
 
@@ -157,13 +157,13 @@ pub(super) fn reader(
                 let origin = sealed
                     .origin_dir
                     .as_deref()
-                    .unwrap_or(Path::new(calling.value));
+                    .unwrap_or(Path::new(calling.target.text()));
                 return Err(format!("{} holds no `workflow.js`", origin.display()));
             }
             Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
                 return Err(format!(
                     "the script of `{}` is not UTF-8 text",
-                    calling.value
+                    calling.target.text()
                 ));
             }
             Err(error) => {
@@ -198,18 +198,17 @@ fn callee(
     calling_dir: Option<&Path>,
     installed: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<Source, String> {
-    let value = calling.value;
-    let path = match calling.source {
-        WorkflowSource::Script => return Ok(Source::Text(value.to_owned())),
-        WorkflowSource::Name => {
-            installed(value).ok_or_else(|| format!("no installed workflow is named `{value}`"))?
+    let path = match calling.target {
+        WorkflowTarget::Script(text) => return Ok(Source::Text(text.to_owned())),
+        WorkflowTarget::Name(name) => {
+            installed(name).ok_or_else(|| format!("no installed workflow is named `{name}`"))?
         }
-        WorkflowSource::Path => match calling_dir {
-            _ if Path::new(value).is_absolute() => PathBuf::from(value),
-            Some(base) => base.join(value),
+        WorkflowTarget::Path(raw) => match calling_dir {
+            _ if Path::new(raw).is_absolute() => PathBuf::from(raw),
+            Some(base) => base.join(raw),
             None => {
                 return Err(format!(
-                    "`{value}` is a relative path, and the script that calls it has no directory to read it against"
+                    "`{raw}` is a relative path, and the script that calls it has no directory to read it against"
                 ));
             }
         },
@@ -237,7 +236,10 @@ pub(crate) fn read_called(
     calling_dir: Option<&Path>,
     installed: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> Result<(Called, Option<PathBuf>), String> {
-    let installed_name = (calling.source == WorkflowSource::Name).then_some(calling.value);
+    let installed_name = match calling.target {
+        WorkflowTarget::Name(name) => Some(name),
+        WorkflowTarget::Path(_) | WorkflowTarget::Script(_) => None,
+    };
     let (script, dir, origin) = match callee(calling, calling_dir, installed)? {
         Source::Text(text) => {
             let called = Called {
@@ -311,7 +313,10 @@ fn seal_call(
             Some(Source::Text(text)),
         ),
         Ok(Source::Dir(path)) => {
-            let installed_name = (calling.source == WorkflowSource::Name).then_some(calling.value);
+            let installed_name = match calling.target {
+                WorkflowTarget::Name(name) => Some(name),
+                WorkflowTarget::Path(_) | WorkflowTarget::Script(_) => None,
+            };
             match crate::packs::refuse_embedded_trees(&path, installed_name) {
                 Ok(()) => (
                     Sealed {

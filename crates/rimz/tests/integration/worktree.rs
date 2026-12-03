@@ -742,7 +742,7 @@ fn worktree_protections_cover_open_workflow_step_base_in_another_worktree() {
         format!(
             "export const meta = {{ name: 'outer-hold', description: 'Calls inner in target' }}\n\
              export default async function () {{\n\
-               return await workflow({{ source: 'name', value: 'inner-hold', cwd: {} }})\n\
+               return await workflow({{ name: 'inner-hold', cwd: {} }})\n\
              }}\n",
             serde_json::to_string(&target_path.display().to_string()).unwrap()
         ),
