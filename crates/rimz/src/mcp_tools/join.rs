@@ -18,7 +18,7 @@ use crate::launcher::context::{current_channel, resolve_live_caller};
 use crate::launcher::team_join::{self, TeamTarget};
 use crate::mcp::catalog::JoinArgs;
 use crate::mcp::{Answer, Failure};
-use crate::message::announce::WaitCaller;
+use crate::message::announce::{Announcement, WaitCaller};
 use crate::store::run::RunStatus;
 use crate::store::snapshot::SidebarSnapshot;
 
@@ -30,7 +30,6 @@ const TIMEOUT_MAX: Duration = Duration::from_secs(9 * 60);
 const BY_MESSAGE: &str = "its outcome comes to you as a message; join does not wait for it";
 /// What a booker hears of a schedule's fires: each one's outcome, as a message.
 const EACH_FIRE: &str = "a message comes after each fire; join does not wait for it";
-const QUEUED: &str = "a message waits for you: read it, then join again";
 /// At a join deadline when a message to the caller is certain however the item ends.
 const WILL_REPORT: &str = "a message will reach you when it ends; you can keep working or end \
      your turn instead of joining again";
@@ -95,7 +94,7 @@ impl Joined {
     /// message queued for the caller.
     fn stopped(id: &str, why: Option<Interrupt>, will_report: bool) -> Self {
         let hint = match why {
-            Some(Interrupt::Queued) => Some(QUEUED.to_owned()),
+            Some(Interrupt::Queued(announcement)) => Some(announcement.to_string()),
             Some(Interrupt::Cancelled) => None,
             None => Some(if will_report { WILL_REPORT } else { NO_REPORT }.to_owned()),
         };
@@ -107,10 +106,10 @@ impl Joined {
 }
 
 /// Why a join stopped before its deadline.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Interrupt {
     Cancelled,
-    Queued,
+    Queued(Announcement),
 }
 
 enum JoinErr {
@@ -178,7 +177,7 @@ fn join_inner(
         if cancelled() {
             return Some(Interrupt::Cancelled);
         }
-        announcer.queued(store, &session).map(|_| Interrupt::Queued)
+        announcer.queued(store, &session).map(Interrupt::Queued)
     };
     let joined = match named {
         Named::Gone if kind == TaskKind::Shell => ended_shell(&owners, &root, id, name)?,
@@ -766,7 +765,7 @@ mod tests {
         interrupt: Option<Interrupt>,
     ) -> serde_json::Value {
         let joined = join_shell("shell:otter", fake, timeout, claims, claims, &mut || {
-            interrupt
+            interrupt.clone()
         })
         .unwrap();
         serde_json::to_value(joined).unwrap()
@@ -856,13 +855,17 @@ mod tests {
         // A queued message interrupts the join after a fire took its claim.
         let mut taken = Fake::new(true, vec![true], vec![None, None, joined()]);
         taken.dropped = false;
+        let queued = Announcement {
+            count: 1,
+            senders: vec![crate::store::message::MessageSender::Human],
+        };
         let answers = [
             join(&mut late, true, Duration::from_secs(5), None),
             join(
                 &mut taken,
                 true,
                 Duration::from_secs(5),
-                Some(Interrupt::Queued),
+                Some(Interrupt::Queued(queued)),
             ),
         ];
         assert_eq!(answers, [done(&output, None), done(&output, None)]);
@@ -1109,12 +1112,16 @@ mod tests {
         assert!(!shell_reports_to_caller(true, None));
         assert!(!shell_reports_to_caller(false, Some(None)));
 
-        // Queued prompt overrides deadline hint; cancel carries no hint.
+        // Queued prompt overrides deadline hint, naming senders and turn-end delivery; cancel has none.
+        let queued = Announcement {
+            count: 1,
+            senders: vec![crate::store::message::MessageSender::Human],
+        };
         assert_eq!(
-            Joined::stopped("subagent:x", Some(Interrupt::Queued), true)
+            Joined::stopped("subagent:x", Some(Interrupt::Queued(queued)), true)
                 .hint
                 .as_deref(),
-            Some(QUEUED)
+            Some("1 message from user arrives when you end your turn")
         );
         assert_eq!(
             Joined::stopped("subagent:x", Some(Interrupt::Cancelled), true).hint,

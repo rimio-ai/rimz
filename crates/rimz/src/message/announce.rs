@@ -115,3 +115,60 @@ impl Announcement {
         })
     }
 }
+
+/// One clause naming how many messages wait, from whom, and when they arrive:
+/// `"1 message from @coder arrives when you end your turn"`.
+impl std::fmt::Display for Announcement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let senders = self
+            .senders
+            .iter()
+            .map(MessageSender::render)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (noun, verb) = if self.count == 1 {
+            ("message", "arrives")
+        } else {
+            ("messages", "arrive")
+        };
+        write!(
+            f,
+            "{} {noun} from {senders} {verb} when you end your turn",
+            self.count,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::AgentKind;
+
+    #[test]
+    fn display_formats_single_and_multiple_senders() {
+        let coder = MessageSender::Agent {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: None,
+            name: Some("swift-oak".into()),
+            profile: None,
+            role: Some("coder".into()),
+            channel: None,
+        };
+        let one = Announcement {
+            count: 1,
+            senders: vec![coder.clone()],
+        };
+        assert_eq!(
+            one.to_string(),
+            "1 message from @coder arrives when you end your turn"
+        );
+        let two = Announcement {
+            count: 2,
+            senders: vec![coder, MessageSender::Human],
+        };
+        assert_eq!(
+            two.to_string(),
+            "2 messages from @coder, user arrive when you end your turn"
+        );
+    }
+}

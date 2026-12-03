@@ -16,22 +16,9 @@ pub(crate) fn write_message_stop(
     err: &mut impl Write,
     announcement: &Announcement,
 ) -> std::io::Result<()> {
-    let senders = announcement
-        .senders
-        .iter()
-        .map(rimz::store::message::MessageSender::render)
-        .collect::<Vec<_>>()
-        .join(", ");
-    let (noun, verb) = if announcement.count == 1 {
-        ("message", "arrives")
-    } else {
-        ("messages", "arrive")
-    };
     writeln!(
         err,
-        "rimz: stopped waiting: {} {noun} from {senders} {verb} when you end your turn; \
-         what you waited on is still running",
-        announcement.count,
+        "rimz: stopped waiting: {announcement}; what you waited on is still running",
     )?;
     err.flush()
 }
