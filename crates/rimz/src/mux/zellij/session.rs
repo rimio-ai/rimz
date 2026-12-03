@@ -174,12 +174,21 @@ fn remove_path(path: &Path) -> bool {
 
 impl ZellijBackend {
     /// Compare a new plugin publication with a preceding live pane roster.
+    ///
+    /// On Zellij 0.46+, non-shared plugins stay unloaded while no client is
+    /// attached, so a healthy detached room cannot answer a dump pipe; treat it
+    /// as [`PresenceProbe::Current`] without waiting on the probe timeout.
     pub(crate) fn probe_presence(
         &self,
         runtime: &RuntimePaths,
         session: &str,
         timeout: Duration,
     ) -> PresenceProbe {
+        if self.unloads_plugins_without_clients()
+            && self.session_has_no_attached_clients(session, super::RECONCILE_LIST_TIMEOUT)
+        {
+            return PresenceProbe::Current;
+        }
         let live = match self.authoritative_pane_listing(
             session,
             Some(runtime),
