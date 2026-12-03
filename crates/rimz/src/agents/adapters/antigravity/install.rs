@@ -43,6 +43,8 @@ const PLUGIN_AUTHOR: &str = "RimZ";
 const MANIFEST: &str = "plugin.json";
 const PLUGIN_HOOKS: &str = "hooks.json";
 const PLUGIN_MCP: &str = "mcp_config.json";
+const PLUGIN_MCP_COMMAND: &str = "rimz";
+const PLUGIN_MCP_ARGS: [&str; 3] = ["mcp", "serve", "--launch-env"];
 const PLUGIN_FILE_NAMES: [&str; 3] = [PLUGIN_HOOKS, PLUGIN_MCP, MANIFEST];
 const ENABLE_FIX: &str = "agy plugin enable rimz";
 const INSTALL_FIX: &str = "rimz hooks install antigravity";
@@ -332,28 +334,60 @@ pub(super) fn settings_path(login_env: &BTreeMap<String, String>) -> Result<Path
     )
 }
 
-fn plugin_mcp_bytes_with_timeout(timeout_secs: Option<u32>) -> Vec<u8> {
-    let server = match timeout_secs {
-        Some(secs) => json!({"mcpServers": {"tools": {
-            "command": "rimz",
-            "args": ["mcp", "serve", "--launch-env"],
-            "timeoutSeconds": secs,
-        }}}),
-        None => json!({"mcpServers": {"tools": {
-            "command": "rimz",
-            "args": ["mcp", "serve", "--launch-env"],
-        }}}),
-    };
+fn plugin_mcp_bytes() -> Vec<u8> {
+    let server = json!({"mcpServers": {"tools": {
+        "command": PLUGIN_MCP_COMMAND,
+        "args": PLUGIN_MCP_ARGS,
+        "timeoutSeconds": crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS,
+    }}});
     // Holds only string keys and serializable primitives.
     serde_json::to_vec_pretty(&server).expect("embedded server entry serializes")
 }
 
-fn plugin_mcp_bytes() -> Vec<u8> {
-    plugin_mcp_bytes_with_timeout(Some(crate::mcp::catalog::SERVER_CALL_TIMEOUT_SECS))
+fn parse_plugin_mcp_server(bytes: &[u8], exclusive: bool) -> Option<Map<String, Value>> {
+    let Value::Object(mut root) = jsonc::from_slice::<Value>(bytes).ok()? else {
+        return None;
+    };
+    if exclusive && root.len() != 1 {
+        return None;
+    }
+    let Value::Object(mut servers) = root.remove("mcpServers")? else {
+        return None;
+    };
+    if exclusive && servers.len() != 1 {
+        return None;
+    }
+    let Value::Object(server) = servers.remove("tools")? else {
+        return None;
+    };
+    let is_rimz_entry = server.get("command").and_then(Value::as_str) == Some(PLUGIN_MCP_COMMAND)
+        && server
+            .get("args")
+            .and_then(Value::as_array)
+            .is_some_and(|args| {
+                args.len() == PLUGIN_MCP_ARGS.len()
+                    && args
+                        .iter()
+                        .zip(PLUGIN_MCP_ARGS)
+                        .all(|(arg, expected)| arg.as_str() == Some(expected))
+            });
+    is_rimz_entry.then_some(server)
 }
 
+/// Whether `bytes` is a RimZ-owned `mcp_config.json` with no sibling servers or extra root keys,
+/// used by manifest-less ownership checks so user servers are never overwritten or removed. Extra
+/// keys inside `tools` (including disable switches) stay owned.
 fn is_owned_plugin_mcp(bytes: &[u8]) -> bool {
-    bytes == plugin_mcp_bytes() || bytes == plugin_mcp_bytes_with_timeout(None)
+    parse_plugin_mcp_server(bytes, true).is_some()
+}
+
+/// Whether `bytes` defines an enabled RimZ `mcpServers.tools` entry (`rimz mcp serve
+/// --launch-env`), tolerating extra keys and version skew behind an owned manifest.
+fn plugin_mcp_installed(bytes: &[u8]) -> bool {
+    parse_plugin_mcp_server(bytes, false).is_some_and(|server| {
+        server.get("disabled") != Some(&Value::Bool(true))
+            && server.get("enabled") != Some(&Value::Bool(false))
+    })
 }
 
 /// The plugin's files, the manifest last so agy never discovers a manifest whose
@@ -409,8 +443,9 @@ fn rimz_hook() -> Map<String, Value> {
 /// that is not a regular file, a manifest another author wrote, or a
 /// manifest-less directory holding anything but the files the installer writes
 /// before the manifest, its hook file holding RimZ's handlers and its server
-/// file this or an earlier release's entry. An absent or empty directory, or
-/// one an install left before its manifest, is RimZ's to fill.
+/// file holding only RimZ's `mcpServers.tools` entry (no sibling servers or
+/// extra root keys). An absent or empty directory, or one an install left
+/// before its manifest, is RimZ's to fill.
 fn check_plugin(dir: &Path) -> Result<()> {
     let io_err = |source| AgentErr::InstallIo {
         agent: AGENT,
@@ -476,11 +511,16 @@ fn owned_plugin_present(dir: &Path) -> bool {
     std::fs::symlink_metadata(dir).is_ok() && check_plugin(dir).is_ok()
 }
 
+/// Structural presence check for launch preflight and status: the owned plugin directory holds
+/// RimZ's manifest, a strict-JSON `hooks.json` with at least one RimZ-owned handler inside an
+/// enabled hook object for every catalog event, and an enabled RimZ `mcpServers.tools` entry in
+/// `mcp_config.json`, tolerating version skew while `outdated_files` stays byte-strict.
 fn plugin_installed(dir: &Path) -> bool {
     owned_plugin_present(dir)
-        && plugin_files()
-            .iter()
-            .all(|(name, bytes)| regular_file_bytes(&dir.join(name)).as_ref() == Some(bytes))
+        && regular_file_bytes(&dir.join(MANIFEST)).is_some_and(|bytes| manifest_is_owned(&bytes))
+        && plugin_hooks_installed(&dir.join(PLUGIN_HOOKS))
+        && regular_file_bytes(&dir.join(PLUGIN_MCP))
+            .is_some_and(|bytes| plugin_mcp_installed(&bytes))
 }
 
 fn outdated_files(paths: &Paths) -> Vec<PathBuf> {
@@ -757,6 +797,39 @@ fn is_owned_handler(value: &Value) -> bool {
         .get("command")
         .and_then(Value::as_str)
         .is_some_and(|command| command.contains(RIMZ_HOOK_MARKER))
+}
+
+fn entry_has_owned_handler(entry: &Value) -> bool {
+    is_owned_handler(entry)
+        || entry
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|hooks| hooks.iter().any(is_owned_handler))
+}
+
+fn event_has_owned_handler(root: &Map<String, Value>, event: &str) -> bool {
+    root.values().any(|hook| {
+        hook.get("enabled") != Some(&Value::Bool(false))
+            && hook
+                .get(event)
+                .and_then(Value::as_array)
+                .is_some_and(|entries| entries.iter().any(entry_has_owned_handler))
+    })
+}
+
+fn plugin_hooks_installed(path: &Path) -> bool {
+    let Some(bytes) = regular_file_bytes(path) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let Ok(root) = settings_json::parse_json_object(AGENT, path, text) else {
+        return false;
+    };
+    ANTIGRAVITY_HOOKS
+        .iter()
+        .all(|hook| event_has_owned_handler(&root, hook.config_event))
 }
 
 /// Removes RimZ-owned handlers, and each entry, event, or hook they leave

@@ -1982,9 +1982,10 @@ fn outdated_files_name_each_drifted_file() {
     drift["rimz"]["Stop"][0]["timeout"] = json!(999);
     write_json(&home.plugin_hooks(), &drift);
     assert_eq!(outdated(), std::slice::from_ref(&home.plugin_hooks()));
-    assert!(!managed.installed(&env()));
+    assert!(managed.installed(&env()));
     std::fs::write(home.plugin_hooks(), &canonical).unwrap();
     std::fs::remove_file(home.manifest()).unwrap();
+    assert!(!managed.installed(&env()));
     assert_eq!(outdated(), [home.manifest()]);
     managed.install(&env(), Default::default()).unwrap();
     let mut settings = read_json(&home.paths.settings);
@@ -2000,16 +2001,358 @@ fn outdated_files_name_each_drifted_file() {
 }
 
 #[test]
-fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalled() {
+fn plugin_installed_accepts_version_skew_and_refuses_incomplete_or_foreign_plugins() {
+    type Setup = (&'static str, fn(&AgyHome), bool, &'static [&'static str]);
+    let cases: &[Setup] = &[
+        (
+            "newer mcp entry with extra description and reordered keys",
+            |home| {
+                std::fs::write(
+                    home.mcp_config(),
+                    r#"{"mcpServers":{"tools":{"description":"RimZ tools","args":["mcp","serve","--launch-env"],"timeoutSeconds":600,"command":"rimz"}}}"#,
+                )
+                .unwrap();
+            },
+            true,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json with JSONC comment and trailing comma",
+            |home| {
+                std::fs::write(
+                    home.mcp_config(),
+                    "// RimZ server\n{\"mcpServers\":{\"tools\":{\"command\":\"rimz\",\"args\":[\"mcp\",\"serve\",\"--launch-env\",],},}}\n",
+                )
+                .unwrap();
+            },
+            true,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json with sibling server behind owned manifest",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {
+                        "tools": {
+                            "command": "rimz",
+                            "args": ["mcp", "serve", "--launch-env"],
+                        },
+                        "mine": {"command": "my-server"},
+                    }}),
+                );
+            },
+            true,
+            &["mcp_config.json"],
+        ),
+        (
+            "pre-timeout mcp entry",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"tools": {
+                        "command": "rimz",
+                        "args": ["mcp", "serve", "--launch-env"],
+                    }}}),
+                );
+            },
+            true,
+            &["mcp_config.json"],
+        ),
+        (
+            "newer manifest with bumped version, extra key, and reordered keys",
+            |home| {
+                std::fs::write(
+                    home.manifest(),
+                    r#"{"author":"RimZ","extra":true,"version":"2.0.0","name":"rimz"}"#,
+                )
+                .unwrap();
+            },
+            true,
+            &["plugin.json"],
+        ),
+        (
+            "hooks with changed matcher, timeout, extra event, extra handler, and reordered keys",
+            |home| {
+                std::fs::write(
+                    home.plugin_hooks(),
+                    r#"{"rimz":{"Stop":[{"timeout":999,"command":"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source antigravity --event Stop","type":"command"},{"type":"command","command":"user-stop"}],"SessionStart":[{"type":"command","command":"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source antigravity --event SessionStart"}],"PostInvocation":[{"command":"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source antigravity --event PostInvocation","type":"command"}],"PostToolUse":[{"hooks":[{"command":"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source antigravity --event PostToolUse:edit","type":"command"}],"matcher":"^(write_file)$"}],"PreInvocation":[{"command":"RIMZ_AGENT_PID=$PPID exec rimz hooks feed --source antigravity --event PreInvocation","type":"command"}]}}"#,
+                )
+                .unwrap();
+            },
+            true,
+            &["hooks.json"],
+        ),
+        (
+            "hooks with leading UTF-8 BOM",
+            |home| {
+                let canonical = std::fs::read_to_string(home.plugin_hooks()).unwrap();
+                std::fs::write(home.plugin_hooks(), format!("\u{feff}{canonical}")).unwrap();
+            },
+            true,
+            &["hooks.json"],
+        ),
+        (
+            "hooks.json with JSONC comment",
+            |home| {
+                let canonical = std::fs::read_to_string(home.plugin_hooks()).unwrap();
+                std::fs::write(home.plugin_hooks(), format!("// comment\n{canonical}")).unwrap();
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "hooks.json with trailing comma",
+            |home| {
+                let canonical = std::fs::read_to_string(home.plugin_hooks()).unwrap();
+                let last_brace = canonical.rfind('}').unwrap();
+                let mut trailing = canonical.clone();
+                trailing.insert(last_brace, ',');
+                std::fs::write(home.plugin_hooks(), trailing).unwrap();
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "hooks.json with rimz hook object disabled",
+            |home| {
+                let mut hooks = read_json(&home.plugin_hooks());
+                hooks["rimz"]["enabled"] = json!(false);
+                write_json(&home.plugin_hooks(), &hooks);
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "hooks missing Stop event",
+            |home| {
+                let mut hooks = read_json(&home.plugin_hooks());
+                hooks["rimz"].as_object_mut().unwrap().remove("Stop");
+                write_json(&home.plugin_hooks(), &hooks);
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "hooks with Stop holding only a foreign handler",
+            |home| {
+                let mut hooks = read_json(&home.plugin_hooks());
+                hooks["rimz"]["Stop"] = json!([{"type": "command", "command": "user-stop"}]);
+                write_json(&home.plugin_hooks(), &hooks);
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "hooks with PostToolUse missing owned handler",
+            |home| {
+                let mut hooks = read_json(&home.plugin_hooks());
+                hooks["rimz"]["PostToolUse"] = json!([{"matcher": ".*", "hooks": []}]);
+                write_json(&home.plugin_hooks(), &hooks);
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "hooks with marker outside handler position",
+            |home| {
+                let mut hooks = read_json(&home.plugin_hooks());
+                hooks["rimz"]["Stop"] = json!([{
+                    "type": "command",
+                    "command": "user-stop",
+                    "meta": {"command": "rimz hooks feed --source antigravity --event Stop"},
+                }]);
+                write_json(&home.plugin_hooks(), &hooks);
+            },
+            false,
+            &["hooks.json"],
+        ),
+        (
+            "missing mcp_config.json",
+            |home| std::fs::remove_file(home.mcp_config()).unwrap(),
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "empty mcp_config.json",
+            |home| std::fs::write(home.mcp_config(), "").unwrap(),
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json with wrong command",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"tools": {
+                        "command": "other",
+                        "args": ["mcp", "serve", "--launch-env"],
+                    }}}),
+                );
+            },
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json missing --launch-env arg",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"tools": {
+                        "command": "rimz",
+                        "args": ["mcp", "serve"],
+                    }}}),
+                );
+            },
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json with extra arg",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"tools": {
+                        "command": "rimz",
+                        "args": ["mcp", "serve", "--launch-env", "--extra"],
+                    }}}),
+                );
+            },
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json under wrong server key",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"other": {
+                        "command": "rimz",
+                        "args": ["mcp", "serve", "--launch-env"],
+                    }}}),
+                );
+            },
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json with tools server disabled",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"tools": {
+                        "command": "rimz",
+                        "args": ["mcp", "serve", "--launch-env"],
+                        "disabled": true,
+                    }}}),
+                );
+            },
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "mcp_config.json with tools server enabled false",
+            |home| {
+                write_json(
+                    &home.mcp_config(),
+                    &json!({"mcpServers": {"tools": {
+                        "command": "rimz",
+                        "args": ["mcp", "serve", "--launch-env"],
+                        "enabled": false,
+                    }}}),
+                );
+            },
+            false,
+            &["mcp_config.json"],
+        ),
+        (
+            "foreign manifest",
+            |home| {
+                write_json(
+                    &home.manifest(),
+                    &json!({"name": "rimz", "author": "someone else"}),
+                );
+            },
+            false,
+            &[],
+        ),
+        (
+            "missing manifest",
+            |home| std::fs::remove_file(home.manifest()).unwrap(),
+            false,
+            &["plugin.json"],
+        ),
+        (
+            "symlinked mcp_config.json",
+            |home| {
+                let target = home.plugin.with_file_name("elsewhere-mcp.json");
+                std::fs::copy(home.mcp_config(), &target).unwrap();
+                std::fs::remove_file(home.mcp_config()).unwrap();
+                std::os::unix::fs::symlink(&target, home.mcp_config()).unwrap();
+            },
+            false,
+            &[],
+        ),
+    ];
+
+    let mut actual = Vec::with_capacity(cases.len());
+    let mut expected = Vec::with_capacity(cases.len());
+    for &(label, mutate, expect_installed, expect_outdated) in cases {
+        let home = AgyHome::new();
+        let managed = home.integration();
+        let definition =
+            crate::agents::AgentDefinition::new(Box::leak(Box::new(ScratchAgy { managed })));
+        managed.install(&env(), Default::default()).unwrap();
+        mutate(&home);
+        let installed = managed.installed(&env());
+        let preflight_ok = match crate::agents::preflight_hooks(
+            &definition,
+            &env(),
+            crate::agents::TurnLifecycleNeed::Wired,
+        ) {
+            Ok(()) => true,
+            Err(crate::agents::HookPreflightErr::HooksMissing) => false,
+            Err(other) => panic!("{label}: unexpected preflight error {other:?}"),
+        };
+        let outdated: Vec<String> = managed
+            .outdated_files(&env(), Default::default())
+            .into_iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        actual.push((label, installed, preflight_ok, outdated));
+        expected.push((
+            label,
+            expect_installed,
+            expect_installed,
+            expect_outdated
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        ));
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn a_plugin_lacking_rimz_mcp_config_is_missing_while_skewed_entries_stay_installed() {
     let pre_timeout = serde_json::to_string_pretty(&json!({"mcpServers": {"tools": {
         "command": "rimz",
         "args": ["mcp", "serve", "--launch-env"],
     }}}))
     .unwrap();
-    for stale in [
-        None,
-        Some(r#"{"mcpServers": {}}"#),
-        Some(pre_timeout.as_str()),
+    let newer_entry = serde_json::to_string_pretty(&json!({"mcpServers": {"tools": {
+        "command": "rimz",
+        "args": ["mcp", "serve", "--launch-env"],
+        "timeoutSeconds": 600,
+        "description": "RimZ tools",
+    }}}))
+    .unwrap();
+    for (stale, expect_installed) in [
+        (None, false),
+        (Some(""), false),
+        (Some(r#"{"mcpServers": {}}"#), false),
+        (Some(pre_timeout.as_str()), true),
+        (Some(newer_entry.as_str()), true),
     ] {
         let home = AgyHome::new();
         let managed = home.integration();
@@ -2019,7 +2362,7 @@ fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalle
             None => std::fs::remove_file(home.mcp_config()).unwrap(),
             Some(bytes) => std::fs::write(home.mcp_config(), bytes).unwrap(),
         }
-        assert!(!managed.installed(&env()), "{stale:?}");
+        assert_eq!(managed.installed(&env()), expect_installed, "{stale:?}");
         assert!(managed.managed_artifacts_present(&env()), "{stale:?}");
         assert_eq!(
             managed.outdated_files(&env(), Default::default()),
@@ -2064,7 +2407,7 @@ fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalle
     ));
 
     // An install stopped before its manifest leaves the hook and server files, which
-    // are RimZ's to finish — both for current and pre-timeout server entries.
+    // are RimZ's to finish — for current, pre-timeout, and newer server entries.
     let home = AgyHome::new();
     let managed = home.integration();
     managed.install(&env(), Default::default()).unwrap();
@@ -2079,73 +2422,98 @@ fn a_plugin_upgraded_from_one_without_its_mcp_config_is_missing_until_reinstalle
     managed.install(&env(), Default::default()).unwrap();
     assert!(managed.installed(&env()));
 
-    let home = AgyHome::new();
-    let managed = home.integration();
-    managed.install(&env(), Default::default()).unwrap();
-    let canonical = std::fs::read(home.mcp_config()).unwrap();
-    std::fs::remove_file(home.manifest()).unwrap();
-    std::fs::remove_file(&home.paths.settings).unwrap();
-    std::fs::write(home.mcp_config(), &pre_timeout).unwrap();
-    assert!(!managed.installed(&env()));
-    managed.preview(&env(), Default::default()).unwrap();
-    assert!(managed.managed_artifacts_present(&env()));
-    assert_eq!(
-        managed.outdated_files(&env(), Default::default()),
-        [home.mcp_config(), home.manifest()]
-    );
-    assert_eq!(
-        managed.shipped_mcp_server(&env()).unwrap().state,
-        crate::agents::ShippedMcpState::Drifted
-    );
-    managed.install(&env(), Default::default()).unwrap();
-    assert!(managed.installed(&env()));
-    assert_eq!(std::fs::read(home.mcp_config()).unwrap(), canonical);
-    assert_eq!(
-        managed.shipped_mcp_server(&env()).unwrap().state,
-        crate::agents::ShippedMcpState::Current
-    );
+    let disabled_entry = serde_json::to_string_pretty(&json!({"mcpServers": {"tools": {
+        "command": "rimz",
+        "args": ["mcp", "serve", "--launch-env"],
+        "disabled": true,
+    }}}))
+    .unwrap();
+    for skewed in [
+        pre_timeout.as_str(),
+        newer_entry.as_str(),
+        disabled_entry.as_str(),
+    ] {
+        let home = AgyHome::new();
+        let managed = home.integration();
+        managed.install(&env(), Default::default()).unwrap();
+        let canonical = std::fs::read(home.mcp_config()).unwrap();
+        std::fs::remove_file(home.manifest()).unwrap();
+        std::fs::remove_file(&home.paths.settings).unwrap();
+        std::fs::write(home.mcp_config(), skewed).unwrap();
+        assert!(!managed.installed(&env()), "{skewed}");
+        managed.preview(&env(), Default::default()).unwrap();
+        assert!(managed.managed_artifacts_present(&env()), "{skewed}");
+        assert_eq!(
+            managed.outdated_files(&env(), Default::default()),
+            [home.mcp_config(), home.manifest()],
+            "{skewed}"
+        );
+        assert_eq!(
+            managed.shipped_mcp_server(&env()).unwrap().state,
+            crate::agents::ShippedMcpState::Drifted,
+            "{skewed}"
+        );
+        managed.install(&env(), Default::default()).unwrap();
+        assert!(managed.installed(&env()), "{skewed}");
+        assert_eq!(std::fs::read(home.mcp_config()).unwrap(), canonical);
+        assert_eq!(
+            managed.shipped_mcp_server(&env()).unwrap().state,
+            crate::agents::ShippedMcpState::Current,
+            "{skewed}"
+        );
 
-    let home = AgyHome::new();
-    let managed = home.integration();
-    managed.install(&env(), Default::default()).unwrap();
-    std::fs::remove_file(home.manifest()).unwrap();
-    std::fs::remove_file(&home.paths.settings).unwrap();
-    std::fs::write(home.mcp_config(), &pre_timeout).unwrap();
-    managed.uninstall(&env()).unwrap();
-    assert!(!home.plugin.exists());
-    assert!(!managed.managed_artifacts_present(&env()));
+        let home = AgyHome::new();
+        let managed = home.integration();
+        managed.install(&env(), Default::default()).unwrap();
+        std::fs::remove_file(home.manifest()).unwrap();
+        std::fs::remove_file(&home.paths.settings).unwrap();
+        std::fs::write(home.mcp_config(), skewed).unwrap();
+        managed.uninstall(&env()).unwrap();
+        assert!(!home.plugin.exists(), "{skewed}");
+        assert!(!managed.managed_artifacts_present(&env()), "{skewed}");
+    }
 
-    // A manifest-less dir with RimZ's hooks plus a foreign mcp_config.json stays unowned.
-    let home = AgyHome::new();
-    let managed = home.integration();
-    managed.install(&env(), Default::default()).unwrap();
-    std::fs::remove_file(home.manifest()).unwrap();
-    std::fs::remove_file(&home.paths.settings).unwrap();
-    std::fs::write(home.mcp_config(), r#"{"mcpServers": {}}"#).unwrap();
-    assert!(!managed.managed_artifacts_present(&env()));
-    assert!(
-        managed
-            .outdated_files(&env(), Default::default())
-            .is_empty()
-    );
-    let preview_err = managed
-        .preview(&env(), Default::default())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        preview_err.contains("not a RimZ-owned agy plugin"),
-        "{preview_err}"
-    );
-    let install_err = managed
-        .install(&env(), Default::default())
-        .unwrap_err()
-        .to_string();
-    assert!(
-        install_err.contains("not a RimZ-owned agy plugin"),
-        "{install_err}"
-    );
-    managed.uninstall(&env()).unwrap();
-    assert!(home.plugin.exists());
+    // A manifest-less dir with RimZ's hooks plus a foreign mcp_config.json (missing
+    // tools, a sibling user server, or an extra root key) stays unowned.
+    let foreign_mcp_cases = [
+        r#"{"mcpServers": {}}"#,
+        r#"{"mcpServers":{"tools":{"command":"rimz","args":["mcp","serve","--launch-env"]},"mine":{"command":"my-server"}}}"#,
+        r#"{"mcpServers":{"tools":{"command":"rimz","args":["mcp","serve","--launch-env"]}},"extra":true}"#,
+    ];
+    for foreign in foreign_mcp_cases {
+        let home = AgyHome::new();
+        let managed = home.integration();
+        managed.install(&env(), Default::default()).unwrap();
+        std::fs::remove_file(home.manifest()).unwrap();
+        std::fs::remove_file(&home.paths.settings).unwrap();
+        std::fs::write(home.mcp_config(), foreign).unwrap();
+        assert!(!managed.managed_artifacts_present(&env()), "{foreign}");
+        assert!(
+            managed
+                .outdated_files(&env(), Default::default())
+                .is_empty(),
+            "{foreign}"
+        );
+        let preview_err = managed
+            .preview(&env(), Default::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            preview_err.contains("not a RimZ-owned agy plugin"),
+            "{foreign}: {preview_err}"
+        );
+        let install_err = managed
+            .install(&env(), Default::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            install_err.contains("not a RimZ-owned agy plugin"),
+            "{foreign}: {install_err}"
+        );
+        managed.uninstall(&env()).unwrap();
+        assert!(home.plugin.exists(), "{foreign}");
+        assert_eq!(std::fs::read_to_string(home.mcp_config()).unwrap(), foreign);
+    }
 }
 
 #[test]
