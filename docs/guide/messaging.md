@@ -6,7 +6,7 @@ To hand work to an agent that is already running, you switch to its pane and typ
 
 Every send becomes a durable record before a byte reaches the pane. A busy agent, a room you close and reopen, or a failed write all leave a record you can read back, with the outcome on it, so nothing you send disappears quietly.
 
-For [DeepSeek](../reference/agent-support.md#deepseek), or a [plugin](../reference/agent-plugins.md) agent that does not declare turn starts, type in the agent's pane: `rimz message` refuses to send there, because RimZ cannot confirm that a message arrived.
+For a [plugin](../reference/agent-plugins.md) agent that does not declare turn starts, type in the agent's pane: `rimz message` refuses to send there, because RimZ cannot confirm that a message arrived.
 
 Messages also wait for recent input to the receiving pane, until 30 seconds after the last counted input. On Linux, RimZ uses the terminal's input-read time, counts an advance only while a client views that pane, and keeps the hold after you leave it. On other platforms, the hold follows the last input of clients currently viewing the pane. The receipt says `held`, names the message and retry time, and `rimz message show <id>` explains the hold. Steer and interrupt wait too and retry as themselves after the pause; `--steer --force` still waits, while `--interrupt --force` goes through, and so does a cache keepalive sent 30 seconds before the cache expires. Set `harness.typing_hold` to another duration or `off`. A draft untouched longer than the hold can still be joined to the message: RimZ never reads your composer. Explicit `pane send` and `answer` do not wait.
 
