@@ -387,15 +387,26 @@ fn session_context_refresh_ignores_a_broker_that_cannot_name_its_child() {
 
 /// One JSON-RPC round-trip over the broker socket: write a framed request, then
 /// read frames until the one matching `id` and return its `result`.
+#[track_caller]
 fn rpc(writer: &mut UnixStream, reader: &mut impl BufRead, id: i64, method: &str) -> Value {
     let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method });
-    writeln!(writer, "{frame}").expect("write request");
-    writer.flush().expect("flush request");
+    if let Err(err) = writeln!(writer, "{frame}") {
+        panic!("write request id {id} ({method}): {err:?}");
+    }
+    if let Err(err) = writer.flush() {
+        panic!("flush request id {id} ({method}): {err:?}");
+    }
     let mut line = String::new();
     loop {
         line.clear();
-        let read = reader.read_line(&mut line).expect("read response");
-        assert!(read > 0, "broker closed before answering id {id}");
+        let read = match reader.read_line(&mut line) {
+            Ok(read) => read,
+            Err(err) => panic!("read response id {id} ({method}): {err:?}"),
+        };
+        assert!(
+            read > 0,
+            "broker closed before answering id {id} ({method})"
+        );
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
             continue;
         };
@@ -421,6 +432,41 @@ fn connect_with_deadline(socket: &Path, timeout: Duration) -> Option<UnixStream>
     }
 }
 
+#[cfg(target_os = "linux")]
+const BROKER_STDERR_TAIL_BYTES: usize = 4096;
+
+#[cfg(target_os = "linux")]
+fn read_stderr_tail(path: &Path) -> String {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let start = bytes.len().saturating_sub(BROKER_STDERR_TAIL_BYTES);
+            String::from_utf8_lossy(&bytes[start..]).into_owned()
+        }
+        Err(err) => format!("<unreadable {}: {err}>", path.display()),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn connect_broker(
+    socket: &Path,
+    timeout: Duration,
+    step: &str,
+    broker: &mut std::process::Child,
+    stderr_path: &Path,
+) -> UnixStream {
+    if let Some(stream) = connect_with_deadline(socket, timeout) {
+        return stream;
+    }
+    let status = broker.try_wait();
+    let stderr = read_stderr_tail(stderr_path);
+    panic!(
+        "{step}: broker socket {} did not accept within {timeout:?}; \
+         broker.try_wait() = {status:?}; stderr tail:\n{stderr}",
+        socket.display(),
+    );
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn broker_follows_room_build_and_reaps_the_old_app_server() {
@@ -431,6 +477,8 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         return;
     }
     let builds = RoomBuilds::new(&env);
+    let stderr_path = env.tmp_root().join("codex-broker.stderr");
+    let stderr_file = File::create(&stderr_path).expect("create broker stderr log");
     let mut broker = env
         .rimz_at(&builds.first)
         .args([
@@ -443,12 +491,18 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         .env("RIMZ_CODEX_BIN", codex_appserver_stub())
         .env("RIMZ_TEST_SIDEBAR_RECORD_POLL_MS", "50")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let socket = env.runtime_paths().codex_app_server_socket_path();
-        let mut stream = connect_with_deadline(&socket, Duration::from_secs(10)).unwrap();
+        let mut stream = connect_broker(
+            &socket,
+            Duration::from_secs(10),
+            "initial connect",
+            &mut broker,
+            &stderr_path,
+        );
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -458,10 +512,15 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
 
         builds.record(&env, &builds.first);
         std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(executable(broker.id()), builds.first);
+        assert_eq!(
+            executable(broker.id()),
+            builds.first,
+            "same-build check: broker unexpectedly exec'd"
+        );
         assert_eq!(
             rpc(&mut stream, &mut reader, 2, "initialize")["rimzFixture"]["pid"],
-            old_child
+            old_child,
+            "same-build check: app-server pid changed"
         );
         builds.record(&env, &builds.second);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -471,21 +530,35 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         assert_eq!(
             executable(broker.id()),
             builds.second,
-            "broker did not exec the room build"
+            "broker did not exec the room build; broker.try_wait() = {:?}; stderr tail:\n{}",
+            broker.try_wait(),
+            read_stderr_tail(&stderr_path),
         );
         assert!(
             !Path::new(&format!("/proc/{old_child}")).exists(),
             "old app-server was not reaped"
         );
-        let mut stream = connect_with_deadline(&socket, Duration::from_secs(10)).unwrap();
+        let mut stream = connect_broker(
+            &socket,
+            Duration::from_secs(10),
+            "post-exec reconnect",
+            &mut broker,
+            &stderr_path,
+        );
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let next = rpc(&mut stream, &mut reader, 3, "initialize");
-        assert_ne!(next["rimzFixture"]["pid"], old_child);
+        assert_ne!(
+            next["rimzFixture"]["pid"], old_child,
+            "post-exec initialize returned the old app-server pid"
+        );
         let limits = rpc(&mut stream, &mut reader, 4, "account/rateLimits/read");
-        assert_eq!(limits["rateLimits"]["primary"]["usedPercent"], 42);
+        assert_eq!(
+            limits["rateLimits"]["primary"]["usedPercent"], 42,
+            "post-exec rateLimits mismatch: {limits}"
+        );
     }));
     let _ = broker.kill();
     let _ = broker.wait();
