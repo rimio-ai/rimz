@@ -128,14 +128,14 @@ pub fn queue_reminder(
     };
     let snapshot = store.snapshot_cached()?;
     let Some(row) =
-        crate::store::snapshot::find_agent(&snapshot.agents, record.kind.as_str(), agent_id)
+        crate::harness::owed::resolve_agent(store, &snapshot.agents, &record.kind, agent_id)?
     else {
         tracing::warn!(%run_id, "result reminder: the subagent has no row to queue it for");
         return Ok(false);
     };
     let mut notice = MessageRecord::new(
         record.workspace_id.clone(),
-        row,
+        &row,
         reminder_text(&path),
         DeliveryGate::Done,
     )

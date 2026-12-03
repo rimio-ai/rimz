@@ -7373,3 +7373,198 @@ fn a_reminder_park_is_not_stranded_while_its_notice_is_live() {
         (RunStatus::Completed, None)
     );
 }
+
+#[test]
+fn result_file_seen_and_queue_reminder_fall_back_to_audit_row_when_runtime_row_is_missing() {
+    use crate::agents::{LaunchParams, PermissionMode};
+    use crate::config::Isolation;
+    use crate::ids::{AgentKind, AgentSessionId, PaneId};
+    use crate::pane::{RuntimeOwner, RuntimeOwnerKind};
+    use crate::store::message::{DeliveryGate, MessageSender};
+    use crate::store::writer::{AgentLaunchIdentity, AgentLifecycleIntent};
+    use crate::{RuntimePaths, WorkspaceResolver};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
+    let state = StatePaths::for_project_root(dir.path()).unwrap();
+    let runtime = RuntimePaths::for_state(&state).unwrap();
+    let store = Store::open(state, runtime).unwrap();
+    store.record_workspace(&workspace).unwrap();
+
+    let kind = AgentKind::new_unchecked("claude");
+    let parent_launch = AgentSessionId::from("launch_parent_result");
+    let parent_session = AgentSessionId::from("parent-result-session");
+    let parent_pane = PaneId::parse("tmux:%1").unwrap();
+    store
+        .bind_agent_launch(
+            &AgentLaunchIdentity {
+                kind: kind.clone(),
+                agent_id: parent_launch.clone(),
+                launch_id: None,
+                name: "lead".to_owned(),
+                name_explicit: false,
+                launch: LaunchParams::default(),
+                run_id: None,
+                prompt: None,
+            },
+            "result-test",
+            dir.path(),
+            &parent_pane,
+            None,
+        )
+        .unwrap();
+    let mut parent_reg =
+        AgentLifecycleObservation::new(Some(parent_session.clone()), LifecycleSignal::Registered);
+    parent_reg.agent_name = Some("lead".to_owned());
+    parent_reg.launch_id = Some(parent_launch.clone());
+    parent_reg.pane_id = Some(parent_pane);
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "result-test",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &parent_reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let child_launch = AgentSessionId::from("launch_hidden_result");
+    let child_session = AgentSessionId::from("hidden-result-session");
+    let child_pane = PaneId::parse("tmux:%2").unwrap();
+    let host_result = store
+        .paths()
+        .temp_unit_dir(Some("lead"))
+        .join("hidden.output");
+    let mut run = RunRecord::new(
+        store.paths().workspace_id.clone(),
+        kind.clone(),
+        PermissionMode::Auto,
+        "write result".to_owned(),
+        dir.path().to_owned(),
+    );
+    run.status = RunStatus::Running;
+    run.launch_id = Some(child_launch.clone());
+    run.agent_id = Some(child_session.clone());
+    run.result_file = Some(host_result);
+    create(store.paths(), &run).unwrap();
+
+    store
+        .bind_agent_launch(
+            &AgentLaunchIdentity {
+                kind: kind.clone(),
+                agent_id: child_launch.clone(),
+                launch_id: None,
+                name: "hidden".to_owned(),
+                name_explicit: false,
+                launch: LaunchParams {
+                    isolation: Some(Isolation::Scoped),
+                    parent_agent_id: Some(parent_launch),
+                    parent_agent_kind: Some(kind.clone()),
+                    ..LaunchParams::default()
+                },
+                run_id: Some(run.run_id.clone()),
+                prompt: None,
+            },
+            "result-test",
+            dir.path(),
+            &child_pane,
+            None,
+        )
+        .unwrap();
+    let mut child_reg =
+        AgentLifecycleObservation::new(Some(child_session.clone()), LifecycleSignal::Registered);
+    child_reg.agent_name = Some("hidden".to_owned());
+    child_reg.launch_id = Some(child_launch.clone());
+    child_reg.pane_id = Some(child_pane);
+    child_reg.runtime_owner = Some(RuntimeOwner::new(
+        RuntimeOwnerKind::Agent,
+        child_session.as_str(),
+        u32::MAX,
+        None,
+    ));
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "result-test",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &child_reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let snapshot = store.snapshot_cached().unwrap();
+    assert!(
+        crate::store::snapshot::find_agent(&snapshot.agents, kind.as_str(), &child_session)
+            .is_none(),
+        "precondition: dead owner hides child row from runtime snapshot"
+    );
+    assert!(
+        crate::store::snapshot::find_agent(&snapshot.agents, kind.as_str(), &parent_session)
+            .is_some(),
+        "precondition: parent row remains in runtime snapshot"
+    );
+    assert!(
+        store
+            .audit_rows()
+            .unwrap()
+            .find(kind.as_str(), &child_session)
+            .is_some(),
+        "precondition: audit rows retain hidden child"
+    );
+
+    assert_eq!(
+        result_file::seen(&store, &run),
+        Some(PathBuf::from("/tmp/hidden.output")),
+        "seen must resolve the hidden child through Audit and share its parent's temp unit"
+    );
+
+    let adapter = crate::agents::definition_by_kind("claude").unwrap();
+    let started = AgentLifecycleObservation::new(Some(child_session.clone()), turn_started());
+    assert!(
+        settle_lifecycle(&store, &run.run_id, adapter, &started, None, None)
+            .unwrap()
+            .is_none()
+    );
+    let ended = AgentLifecycleObservation::new(Some(child_session.clone()), turn_ended());
+    assert!(
+        settle_lifecycle(
+            &store,
+            &run.run_id,
+            adapter,
+            &ended,
+            Some("forgot to write file".to_owned()),
+            None,
+        )
+        .unwrap()
+        .is_none(),
+        "owed turn end with no result file must park on a reminder"
+    );
+    let parked = load(store.paths(), &run.run_id).unwrap();
+    let message_id = parked
+        .pending_result_reminder()
+        .cloned()
+        .expect("owed turn end with no result file must issue a reminder");
+
+    assert!(result_file::queue_reminder(&store, "result-test", &run.run_id).unwrap());
+    assert!(result_file::queue_reminder(&store, "result-test", &run.run_id).unwrap());
+
+    let notices: Vec<_> = store
+        .list_messages()
+        .unwrap()
+        .into_iter()
+        .filter(|msg| msg.sender == MessageSender::System)
+        .collect();
+    assert_eq!(notices.len(), 1, "expected one System notice: {notices:?}");
+    let notice = &notices[0];
+    assert_eq!(notice.message_id, message_id);
+    assert_eq!(notice.gate, DeliveryGate::Done);
+    assert_eq!(notice.kind, kind);
+    assert_eq!(notice.agent_id, child_session);
+    assert_eq!(notice.launch_id.as_ref(), Some(&child_launch));
+    assert_eq!(notice.about_run.as_ref(), Some(&run.run_id));
+    assert!(
+        notice.text.contains("/tmp/hidden.output"),
+        "reminder must name the subagent's scoped temp path: {}",
+        notice.text
+    );
+}
