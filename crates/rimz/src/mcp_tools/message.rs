@@ -154,13 +154,19 @@ pub(super) fn send(tools: &Tools, args: &MessageArgs) -> Result<Answer, Failure>
 }
 
 /// The dispatch's outcomes as rows, with a warning for each interrupt the receiver did not
-/// confirm and each receiver the dispatch left out.
+/// confirm, each receiver the dispatch left out, and each queued unload wake that failed.
 fn answer(result: DispatchResult, mut warnings: Vec<String>) -> Sent {
     warnings.extend(
         result
             .missed
             .iter()
             .map(|(address, reason)| format!("not sent to {address}: {reason}")),
+    );
+    warnings.extend(
+        result
+            .wake_warnings
+            .iter()
+            .map(|(address, reason)| format!("{address}: {reason}")),
     );
     let messages = result
         .outcomes
@@ -399,6 +405,39 @@ mod tests {
             format!(
                 "interrupted, text not sent: the receiver left its pane; send it: rimz message steer {id}"
             )
+        );
+    }
+
+    #[test]
+    fn answer_separates_missed_targets_from_wake_warnings() {
+        let message_id = crate::ids::MessageId::new();
+        let shown = message_id.shown();
+        let sent = answer(
+            DispatchResult {
+                outcomes: vec![DispatchOutcome::Queued {
+                    label: "@asleep".to_owned(),
+                    name: None,
+                    message_id,
+                    reason: Some(ParkReason::ProviderStarting),
+                }],
+                compacted: Vec::new(),
+                missed: vec![("@blocked".to_owned(), "hooks missing".to_owned())],
+                wake_warnings: vec![(
+                    "@asleep".to_owned(),
+                    format!("queued ({shown}), wake failed: unload timed out"),
+                )],
+            },
+            Vec::new(),
+        );
+        assert_eq!(sent.messages.len(), 1);
+        assert_eq!(sent.messages[0].to, "@asleep");
+        assert_eq!(sent.messages[0].status, "queued");
+        assert_eq!(
+            sent.warnings,
+            vec![
+                "not sent to @blocked: hooks missing".to_owned(),
+                format!("@asleep: queued ({shown}), wake failed: unload timed out"),
+            ]
         );
     }
 }

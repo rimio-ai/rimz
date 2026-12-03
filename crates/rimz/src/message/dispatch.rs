@@ -106,11 +106,14 @@ pub struct DispatchRequest {
 pub struct DispatchResult {
     pub outcomes: Vec<DispatchOutcome>,
     pub compacted: Vec<String>,
-    /// Each recipient the send left out (or queued with a failed unload wake), with why:
-    /// a selected address that resolved to no single agent it named, a receiver
-    /// `drop_unacknowledged_targets` refused, or a per-target preflight or pane failure
-    /// inside `dispatch_targets` while the other targets proceeded.
+    /// Each recipient the send left out, with why: a selected address that resolved to no
+    /// single agent it named, a receiver `drop_unacknowledged_targets` refused, or a
+    /// per-target preflight or pane failure inside `dispatch_targets` while the other
+    /// targets proceeded.
     pub missed: Vec<(String, String)>,
+    /// Each recipient whose message was queued in a fan-out or selection, with why waking
+    /// its unloaded pane failed while the other targets proceeded.
+    pub wake_warnings: Vec<(String, String)>,
 }
 
 /// Each outcome carries the target's bare address as `label` and the agent's name,
@@ -423,6 +426,7 @@ pub fn dispatch(
             outcomes: Vec::new(),
             compacted: Vec::new(),
             missed,
+            wake_warnings: Vec::new(),
         });
     }
     let caller_lane = request
@@ -467,6 +471,7 @@ pub fn dispatch(
                 outcomes: Vec::new(),
                 compacted: Vec::new(),
                 missed,
+                wake_warnings: Vec::new(),
             }),
         };
     }
@@ -492,21 +497,21 @@ pub fn dispatch(
         in_reply_to: &in_reply_to,
         compact_defaults: compact_defaults.as_ref(),
     };
-    let (outcomes, compacted, dispatch_refusal) =
-        dispatch_targets(&state, &targets, &text, &mode, selecting, &mut missed)?;
-    if let Some(dispatch_refusal) = dispatch_refusal {
+    let batch = dispatch_targets(&state, &targets, &text, &mode, selecting, &mut missed)?;
+    if let Some(dispatch_refusal) = batch.refusal {
         refusal = Some(dispatch_refusal);
     }
-    if outcomes.is_empty()
+    if batch.outcomes.is_empty()
         && !selecting
         && let Some(refusal) = refusal
     {
         return Err(refusal);
     }
     Ok(DispatchResult {
-        outcomes,
-        compacted,
+        outcomes: batch.outcomes,
+        compacted: batch.compacted,
         missed,
+        wake_warnings: batch.wake_warnings,
     })
 }
 
@@ -1262,6 +1267,13 @@ fn wake_parked_pane(
     Ok(())
 }
 
+struct DispatchBatch {
+    outcomes: Vec<DispatchOutcome>,
+    compacted: Vec<String>,
+    wake_warnings: Vec<(String, String)>,
+    refusal: Option<DispatchErr>,
+}
+
 fn dispatch_targets(
     state: &DispatchState<'_>,
     targets: &[ResolvedTarget],
@@ -1269,7 +1281,7 @@ fn dispatch_targets(
     mode: &PreparedMode,
     selecting: bool,
     missed: &mut Vec<(String, String)>,
-) -> Result<(Vec<DispatchOutcome>, Vec<String>, Option<DispatchErr>)> {
+) -> Result<DispatchBatch> {
     let now = Timestamp::now();
     let fanout = targets.len() > 1 || !missed.is_empty() || selecting;
     let decisions = targets
@@ -1289,6 +1301,7 @@ fn dispatch_targets(
     let mut preflighted_logins = BTreeMap::new();
     let mut outcomes = Vec::with_capacity(targets.len());
     let mut compacted = Vec::new();
+    let mut wake_warnings = Vec::new();
     let mut refusal = None;
     for (target, decision) in targets.iter().zip(decisions) {
         let bound = target.bound(state.snapshot);
@@ -1378,14 +1391,19 @@ fn dispatch_targets(
                     }
                     _ => format!("wake failed: {err}"),
                 };
-                missed.push((handle, reason));
+                wake_warnings.push((handle, reason));
             } else {
                 return Err(err);
             }
         }
         outcomes.push(outcome);
     }
-    Ok((outcomes, compacted, refusal))
+    Ok(DispatchBatch {
+        outcomes,
+        compacted,
+        wake_warnings,
+        refusal,
+    })
 }
 
 fn fallback_delivery_policy(mode: &PreparedMode) -> deliver::DeliveryPolicy {
