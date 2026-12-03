@@ -859,6 +859,15 @@ impl crate::agents::capabilities::LaunchCapability for AntigravityAdapter {
                     if let Some(common_dir) = crate::worktree::common_git_dir(cwd) {
                         permissions::apply_read_dirs(object, [common_dir.as_path()])?;
                     }
+                    let skill_dirs = permissions::skill_read_dirs(
+                        request.login_env,
+                        request.skill_home,
+                        request.skill_chain,
+                    );
+                    permissions::apply_read_dirs_as_written(
+                        object,
+                        skill_dirs.iter().map(PathBuf::as_path),
+                    )?;
                 }
                 Ok(())
             },

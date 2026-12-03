@@ -1875,6 +1875,32 @@ pub(crate) fn is_under_root(path: &Path, root: &Path) -> bool {
         )
 }
 
+/// Canonicalize `path` through its deepest existing ancestor, keeping any
+/// non-existent tail lexically normalized. Returns `Ok(None)` only when no
+/// ancestor exists, and `Err((failed_path, error))` on an I/O error other than
+/// `NotFound`.
+pub(crate) fn canonicalize_existing_prefix(
+    path: &Path,
+) -> std::result::Result<Option<PathBuf>, (PathBuf, io::Error)> {
+    let absolute = std::path::absolute(path).map_err(|error| (path.to_path_buf(), error))?;
+    for ancestor in absolute.ancestors() {
+        match fs::canonicalize(ancestor) {
+            Ok(existing) => {
+                // `ancestor` comes from this exact path's ancestors iterator.
+                let suffix = absolute
+                    .strip_prefix(ancestor)
+                    .expect("ancestor is a prefix");
+                return Ok(Some(crate::utils::path::normalize_path_lexical(
+                    &existing.join(suffix),
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err((ancestor.to_path_buf(), error)),
+        }
+    }
+    Ok(None)
+}
+
 /// The library unit-test home and XDG fallback: a process-unique, uncreated
 /// temp path. Read-only callers leave no residue; mutating tests normally own
 /// a [`tempfile::TempDir`] and use [`StatePaths::under`]. Re-exec tests needing

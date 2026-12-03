@@ -1083,21 +1083,11 @@ fn io_err(path: &Path, source: std::io::Error) -> PackErr {
 }
 
 fn canonical_home(home: &Path) -> Result<PathBuf> {
-    let absolute = std::path::absolute(home).map_err(|error| io_err(home, error))?;
-    for ancestor in absolute.ancestors() {
-        match fs::canonicalize(ancestor) {
-            Ok(existing) => {
-                // `ancestor` comes from this exact path's ancestors iterator.
-                let suffix = absolute
-                    .strip_prefix(ancestor)
-                    .expect("ancestor is a prefix");
-                return Ok(normalize_path_lexical(&existing.join(suffix)));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(io_err(ancestor, error)),
-        }
+    match paths::canonicalize_existing_prefix(home) {
+        Ok(Some(resolved)) => Ok(resolved),
+        Ok(None) => Err(problem(home, "agents home has no accessible ancestor").into()),
+        Err((failed, error)) => Err(io_err(&failed, error)),
     }
-    Err(problem(home, "agents home has no accessible ancestor").into())
 }
 
 fn entry_name(source: &Path, record: &Record) -> String {
