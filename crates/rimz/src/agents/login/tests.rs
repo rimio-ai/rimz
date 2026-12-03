@@ -994,33 +994,93 @@ fn default_health_checks_the_provider_home_and_names_the_hooks_fix() {
 }
 
 #[test]
-fn hookless_default_health_passes_while_hook_preflight_still_refuses() {
+fn deepseek_default_health_checks_home_and_plugin_install() {
     let temp = tempfile::tempdir().unwrap();
     let user = temp.path().join("u");
-    let ambient = BTreeMap::from([("HOME".to_owned(), user.to_string_lossy().into_owned())]);
+    let ambient = BTreeMap::from([
+        ("HOME".to_owned(), user.to_string_lossy().into_owned()),
+        ("PATH".to_owned(), String::new()),
+    ]);
     let default = ProviderLogin::default_for(kind("deepseek"));
 
-    assert_eq!(default.health(&ambient), Ok(()));
+    let missing = default.health(&ambient).unwrap_err();
+    assert_eq!(
+        AccountStatus::of(Some(&missing)),
+        AccountStatus::HomeMissing
+    );
+    assert!(
+        missing
+            .to_string()
+            .ends_with("run `rimz hooks install deepseek`"),
+        "{missing}"
+    );
+
     std::fs::create_dir_all(user.join(".dsh")).unwrap();
-    assert_eq!(default.health(&ambient), Ok(()));
+    let unhooked = default.health(&ambient).unwrap_err();
+    assert_eq!(AccountStatus::of(Some(&unhooked)).as_str(), "hooks missing");
 
     let adapter = crate::agents::find_definition("deepseek").unwrap();
     assert!(matches!(
         crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::Wired),
-        Err(crate::agents::HookPreflightErr::TurnLifecycleUnsupported { .. })
+        Err(crate::agents::HookPreflightErr::HooksMissing)
     ));
+    adapter.install_hooks(&ambient, Default::default()).unwrap();
+    assert_eq!(default.health(&ambient), Ok(()));
     assert!(
-        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::None)
+        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::Wired)
             .is_ok()
     );
-    assert!(
-        crate::agents::preflight_hooks(
-            adapter,
-            &ambient,
-            crate::agents::TurnLifecycleNeed::NotUnsupported,
-        )
-        .is_ok()
-    );
+
+    // Invalid DSH_HOME fails fast with HooksDisabled rather than falling back to ~/.dsh
+    // (both when ~/.dsh is installed and when ~/.dsh or HOME is absent).
+    let absent = temp.path().join("absent");
+    for (home_dir, bad, label) in [
+        (&user, "relative/dsh".to_owned(), "installed relative"),
+        (&user, "/".to_owned(), "installed root"),
+        (
+            &user,
+            user.to_string_lossy().into_owned(),
+            "installed eq HOME",
+        ),
+        (
+            &user,
+            temp.path().to_string_lossy().into_owned(),
+            "installed ancestor",
+        ),
+        (&absent, "relative/dsh".to_owned(), "absent relative"),
+        (&absent, "/".to_owned(), "absent root"),
+        (
+            &absent,
+            absent.to_string_lossy().into_owned(),
+            "absent eq HOME",
+        ),
+        (
+            &absent,
+            temp.path().to_string_lossy().into_owned(),
+            "absent ancestor",
+        ),
+    ] {
+        let env = BTreeMap::from([
+            ("HOME".to_owned(), home_dir.to_string_lossy().into_owned()),
+            ("DSH_HOME".to_owned(), bad.clone()),
+            ("PATH".to_owned(), String::new()),
+        ]);
+        assert!(
+            matches!(
+                default.health(&env),
+                Err(BirthLoginErr::HooksDisabled { .. })
+            ),
+            "{label}: expected HooksDisabled for DSH_HOME={bad}"
+        );
+    }
+    let no_home = BTreeMap::from([
+        ("DSH_HOME".to_owned(), "relative/dsh".to_owned()),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    assert!(matches!(
+        default.health(&no_home),
+        Err(BirthLoginErr::HooksDisabled { .. })
+    ));
 }
 
 #[test]

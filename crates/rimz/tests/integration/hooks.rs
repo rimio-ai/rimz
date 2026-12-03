@@ -4939,3 +4939,407 @@ fn claude_limit_refusal_keeps_the_card_cache_clock_on_the_last_request_that_ran(
         "{snapshot:#}"
     );
 }
+
+#[test]
+fn deepseek_hooks_install_feed_asks_subagents_and_uninstall_round_trip() {
+    let env = Env::new();
+    env.record(&env.project_root);
+
+    let patch_path = env.home_root.join(".dsh/profiles/dsh-tui/cordis.patch.yml");
+    let stock_patch = "# User patches for profile \"dsh-tui\".\n[]\n";
+    std::fs::create_dir_all(patch_path.parent().unwrap()).unwrap();
+    std::fs::write(&patch_path, stock_patch).unwrap();
+
+    env.install_agent_hooks("deepseek");
+    assert!(env.agent_hooks_installed("deepseek"));
+
+    let session_id = "sess-ds-e2e";
+    let pane = [("TMUX_PANE", "%42")];
+    let feed = |payload: Value| {
+        let out = env.run_installed_hook_in_pane("deepseek", &payload.to_string(), &pane);
+        assert!(
+            out.status.success(),
+            "deepseek hook failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "deepseek hook must stay silent: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    };
+
+    feed(json!({
+        "hook_event_name": "session_start",
+        "session_id": session_id,
+        "cwd": env.project_root,
+        "source": "create",
+        "agent_version": "0.2.2-rc.5"
+    }));
+    feed(json!({
+        "hook_event_name": "turn_start",
+        "session_id": session_id,
+        "cwd": env.project_root,
+        "turn": 1,
+        "prompt": "inspect the repo"
+    }));
+    feed(json!({
+        "hook_event_name": "approval_request",
+        "session_id": session_id,
+        "cwd": env.project_root,
+        "tool_name": "bash",
+        "call_id": "call-ask-1",
+        "reason": "run git status"
+    }));
+
+    let asks_out = env
+        .rimz()
+        .args(["asks", "--json"])
+        .output()
+        .expect("rimz asks");
+    assert!(asks_out.status.success(), "{asks_out:?}");
+    let asks: Value = serde_json::from_slice(&asks_out.stdout).expect("asks json");
+    let asks_list = asks
+        .as_array()
+        .or_else(|| asks.get("asks").and_then(Value::as_array))
+        .expect("asks array");
+    assert!(
+        asks_list.iter().any(|ask| {
+            ask["kind"] == "permission"
+                && ask["agent"]["kind"] == "deepseek"
+                && ask["delivery"] == "blocking"
+                && ask["detail"]
+                    .as_str()
+                    .is_some_and(|detail| detail.contains("bash: run git status"))
+        }),
+        "expected DeepSeek permission ask in `rimz asks`: {asks:#}"
+    );
+
+    feed(json!({
+        "hook_event_name": "approval_resolved",
+        "session_id": session_id,
+        "cwd": env.project_root,
+        "call_id": "call-ask-1"
+    }));
+    let asks_after = env
+        .rimz()
+        .args(["asks", "--json"])
+        .output()
+        .expect("rimz asks after resolve");
+    assert!(asks_after.status.success(), "{asks_after:?}");
+    let asks_after_json: Value =
+        serde_json::from_slice(&asks_after.stdout).expect("asks after json");
+    assert_eq!(
+        asks_after_json.as_array().map(Vec::len),
+        Some(0),
+        "approval_resolved must clear the ask: {asks_after_json:#}"
+    );
+    feed(json!({
+        "hook_event_name": "subagent_start",
+        "session_id": session_id,
+        "parent_session_id": session_id,
+        "child_id": "child-ds-1",
+        "cwd": env.project_root
+    }));
+    feed(json!({
+        "hook_event_name": "subagent_end",
+        "session_id": session_id,
+        "parent_session_id": session_id,
+        "child_id": "child-ds-1",
+        "cwd": env.project_root,
+        "stop_reason": "completed"
+    }));
+    feed(json!({
+        "hook_event_name": "turn_end",
+        "session_id": session_id,
+        "cwd": env.project_root,
+        "turn": 1,
+        "reason": { "kind": "completed" },
+        "last_assistant_message": "All clean."
+    }));
+    assert_eq!(
+        root_context(&env, session_id).agent_version.as_deref(),
+        Some("0.2.2-rc.5")
+    );
+    feed(json!({
+        "hook_event_name": "session_end",
+        "session_id": session_id,
+        "cwd": env.project_root
+    }));
+
+    let uninstall = env
+        .rimz()
+        .args(["hooks", "uninstall", "deepseek"])
+        .output()
+        .expect("hooks uninstall deepseek");
+    assert!(uninstall.status.success(), "{uninstall:?}");
+    assert!(!env.agent_hooks_installed("deepseek"));
+    assert_eq!(
+        std::fs::read_to_string(&patch_path).unwrap(),
+        stock_patch,
+        "uninstall must restore stock cordis.patch.yml byte-identical"
+    );
+}
+
+#[test]
+fn deepseek_post_exit_history_reads_lazily_created_logs() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let pane = [("TMUX_PANE", "%42")];
+
+    let feed = |payload: Value| {
+        let out = env.run_installed_hook_in_pane("deepseek", &payload.to_string(), &pane);
+        assert!(
+            out.status.success(),
+            "deepseek hook failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    let write_log = |session_id: &str, prompt: &str, reason_kind: &str| {
+        let log_path = env
+            .home_root
+            .join(".dsh/sessions/--project--")
+            .join(session_id)
+            .join("session.v4.jsonl");
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        let lines = [
+            json!({
+                "type": "session",
+                "version": 4,
+                "id": session_id,
+                "createdAt": 1_760_000_000_000_u64,
+                "cwd": env.project_root,
+                "isSeeded": false,
+                "delegationDepth": 0
+            }),
+            json!({
+                "type": "turn/start",
+                "seq": 0,
+                "time": 1_760_000_001_000_u64,
+                "data": { "turn": 1 }
+            }),
+            json!({
+                "type": "user/message",
+                "seq": 1,
+                "time": 1_760_000_001_100_u64,
+                "surfaceOp": "append",
+                "data": {
+                    "id": "m-1",
+                    "role": "user",
+                    "content": [{ "type": "text", "text": prompt }],
+                    "source": { "kind": "user" }
+                }
+            }),
+            json!({
+                "type": "assistant/message",
+                "seq": 2,
+                "time": 1_760_000_002_000_u64,
+                "surfaceOp": "append",
+                "data": {
+                    "turn": 1,
+                    "step": 1,
+                    "message": {
+                        "id": "a-1",
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": "OK" }],
+                        "source": {
+                            "kind": "model",
+                            "provider": "deepseek-account",
+                            "model": "deepseek-flash"
+                        }
+                    },
+                    "stream": []
+                }
+            }),
+            json!({
+                "type": "turn/end",
+                "seq": 3,
+                "time": 1_760_000_003_000_u64,
+                "data": { "turn": 1, "reason": { "kind": reason_kind } }
+            }),
+        ];
+        let mut body = String::new();
+        for line in lines {
+            body.push_str(&line.to_string());
+            body.push('\n');
+        }
+        std::fs::write(&log_path, body).unwrap();
+        log_path
+    };
+
+    let audit_row = |session_id: &str| {
+        env.store()
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .unwrap()
+            .agents
+            .into_iter()
+            .find(|agent| {
+                agent.kind.as_str() == "deepseek" && agent.agent_id.as_str() == session_id
+            })
+            .unwrap_or_else(|| panic!("missing audit row for {session_id}"))
+    };
+
+    let read_history = |session_id: &str| -> Value {
+        let out = env
+            .rimz()
+            .args(["agents", "history", session_id, "--json"])
+            .output()
+            .expect("rimz agents history");
+        assert!(
+            out.status.success(),
+            "post-exit history failed for {session_id}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("history json")
+    };
+
+    // 1. Fresh session whose log materializes after session_start (completed turn).
+    let completed = "sess-ds-completed";
+    feed(json!({
+        "hook_event_name": "session_start",
+        "session_id": completed,
+        "cwd": env.project_root,
+        "source": "create"
+    }));
+    feed(json!({
+        "hook_event_name": "turn_start",
+        "session_id": completed,
+        "cwd": env.project_root,
+        "turn": 1,
+        "prompt": "completed prompt"
+    }));
+    let completed_log = write_log(completed, "completed prompt", "completed");
+    feed(json!({
+        "hook_event_name": "turn_end",
+        "session_id": completed,
+        "cwd": env.project_root,
+        "turn": 1,
+        "reason": { "kind": "completed" }
+    }));
+    feed(json!({
+        "hook_event_name": "session_end",
+        "session_id": completed,
+        "cwd": env.project_root
+    }));
+    assert_eq!(
+        audit_row(completed).transcript_path.as_deref(),
+        completed_log.to_str()
+    );
+    let history = read_history(completed);
+    assert_eq!(history[0]["prompt"], "completed prompt");
+    assert_eq!(history[0]["outcome"], "done");
+
+    // 2. Fresh session whose only turn was interrupted (TurnInterrupted).
+    let interrupted = "sess-ds-interrupted";
+    feed(json!({
+        "hook_event_name": "session_start",
+        "session_id": interrupted,
+        "cwd": env.project_root,
+        "source": "create"
+    }));
+    feed(json!({
+        "hook_event_name": "turn_start",
+        "session_id": interrupted,
+        "cwd": env.project_root,
+        "turn": 1,
+        "prompt": "aborted prompt"
+    }));
+    let interrupted_log = write_log(interrupted, "aborted prompt", "aborted");
+    feed(json!({
+        "hook_event_name": "turn_end",
+        "session_id": interrupted,
+        "cwd": env.project_root,
+        "turn": 1,
+        "reason": { "kind": "aborted" }
+    }));
+    feed(json!({
+        "hook_event_name": "session_end",
+        "session_id": interrupted,
+        "cwd": env.project_root
+    }));
+    assert_eq!(
+        audit_row(interrupted).transcript_path.as_deref(),
+        interrupted_log.to_str()
+    );
+    assert_eq!(read_history(interrupted)[0]["prompt"], "aborted prompt");
+
+    // 3. Fast turn 1 whose log finishes draining only before session_end.
+    let late_flush = "sess-ds-late-flush";
+    feed(json!({
+        "hook_event_name": "session_start",
+        "session_id": late_flush,
+        "cwd": env.project_root,
+        "source": "create"
+    }));
+    feed(json!({
+        "hook_event_name": "turn_start",
+        "session_id": late_flush,
+        "cwd": env.project_root,
+        "turn": 1,
+        "prompt": "late flush prompt"
+    }));
+    feed(json!({
+        "hook_event_name": "turn_end",
+        "session_id": late_flush,
+        "cwd": env.project_root,
+        "turn": 1,
+        "reason": { "kind": "completed" }
+    }));
+    let late_log = write_log(late_flush, "late flush prompt", "completed");
+    feed(json!({
+        "hook_event_name": "session_end",
+        "session_id": late_flush,
+        "cwd": env.project_root
+    }));
+    assert_eq!(
+        audit_row(late_flush).transcript_path.as_deref(),
+        late_log.to_str()
+    );
+    assert_eq!(read_history(late_flush)[0]["prompt"], "late flush prompt");
+}
+
+#[cfg(unix)]
+#[test]
+fn unnamed_hooks_install_dry_run_skips_refusing_deepseek_patch() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let env = Env::new();
+    let bin = env.home_root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (name, script) in [
+        ("dsh", "#!/bin/sh\necho '0.2.2-rc.5'\n"),
+        ("dsh-tui", "#!/bin/sh\nexit 0\n"),
+        ("claude", "#!/bin/sh\nexit 0\n"),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let dsh_home = env.home_root.join(".dsh");
+    let patch_path = dsh_home.join("profiles/dsh-tui/cordis.patch.yml");
+    std::fs::create_dir_all(patch_path.parent().unwrap()).unwrap();
+    std::fs::write(&patch_path, "id: not-a-sequence\n").unwrap();
+
+    let unnamed = env
+        .rimz()
+        .args(["hooks", "install", "--dry-run"])
+        .env("PATH", &bin)
+        .output()
+        .expect("unnamed hooks install --dry-run");
+    assert!(
+        unnamed.status.success(),
+        "unnamed install must skip refusing deepseek patch: {unnamed:?}"
+    );
+
+    let named = env
+        .rimz()
+        .args(["hooks", "install", "--dry-run", "deepseek"])
+        .env("PATH", &bin)
+        .output()
+        .expect("named hooks install --dry-run deepseek");
+    assert!(
+        !named.status.success(),
+        "named install must refuse invalid deepseek patch: {named:?}"
+    );
+}

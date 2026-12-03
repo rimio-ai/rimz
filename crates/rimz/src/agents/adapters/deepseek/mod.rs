@@ -1,8 +1,11 @@
-//! DeepSeek (`dsh-tui`) built-in adapter: kind, pane recognition, and
-//! session-log-derived discovery, lifecycle, resume, history, and context fill.
+//! DeepSeek (`dsh-tui`) built-in adapter: in-process Cordis plugin hooks and
+//! installer, pane recognition, composer messaging keys, and session-log-derived
+//! discovery, fallback lifecycle, resume, history, and context fill.
 
 mod context;
+mod install;
 mod log;
+mod payloads;
 mod session;
 mod transcript;
 
@@ -13,13 +16,25 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
+use serde_json::Value;
+
 use crate::agents::capabilities::*;
 use crate::agents::definition::*;
+use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
+use crate::agents::lifecycle::{LifecycleSignal, ToolEffect};
+use crate::agents::managed_source::ManagedIntegration;
+use crate::agents::payload::decode_or_default;
+use crate::agents::question;
 use crate::agents::{
-    LocalContextRefresh, LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger,
-    TranscriptMessage, TranscriptPage, TranscriptPosition, TranscriptStat,
+    AgentContext, AgentLifecycleObservation, AgentTurnError, AskKind, ContextObservation,
+    HookOutput, HookRouting, LocalContextRefresh, LocalContextRefreshCtx, LocalSessionObservation,
+    MessageKeys, RefreshTrigger, Result, SanitizedPrompt, SessionOrigin, SubagentIdentity,
+    TranscriptMessage, TranscriptPage, TranscriptPosition, TranscriptStat, TurnErrorClass,
+    non_empty_trimmed, optional_payload_string, resolve_subagent_identity, sanitize_user_prompt,
 };
 use crate::ids::AgentSessionId;
+use crate::pane::keys::{KeyStep, NamedKey};
 
 static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
     kind: "deepseek",
@@ -62,8 +77,8 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         transcript_tail_context: true,
         context_lags_compaction: false,
         lifecycle_reports_fill: false,
-        registers_lazily: true,
-        reports_start_on_resume: false,
+        registers_lazily: false,
+        reports_start_on_resume: true,
         local_session_discovery: LocalSessionDiscovery::FullScan,
         daemon_hooked_sessions: false,
         direct_account_usage: false,
@@ -91,35 +106,49 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             home_series: Some("DeepSeek"),
             ..DefinitionSpec::EMPTY
         },
+        message_keys: MessageKeys {
+            send_now: &[KeyStep::now(NamedKey::Enter)],
+            // On Chat, Tab runs queueSend only while working (no-op when resting); Space
+            // then Backspace leaves the draft unchanged (even after a paste fold block),
+            // and Enter submits when resting or is a no-op on the cleared draft after Tab
+            // queues. On Launchpad, Tab moves focus off the input onto the first param
+            // chip, Space appends a space and returns focus to the input box, Backspace
+            // removes the space, and Enter submits instead of opening the model picker.
+            queue: &[
+                KeyStep::now(NamedKey::Tab),
+                KeyStep::after_ms(100, NamedKey::Space),
+                KeyStep::after_ms(100, NamedKey::Backspace),
+                KeyStep::after_ms(100, NamedKey::Enter),
+            ],
+            interrupt: &[KeyStep::now(NamedKey::Escape)],
+            command: &[KeyStep::now(NamedKey::Enter)],
+            implemented: true,
+        },
         ..LaunchSpec::EMPTY
     },
 };
 
 const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
-    turn_lifecycle: ConcernCoverage::Partial {
-        via: "dsh session.v4.jsonl[.zstd] turn/start and turn/end records",
-        gap: "no turn-start hook to acknowledge messages, so rimz message is refused; turn ends trail dsh's 200 ms flush window and crashed turns stay open until resume",
+    turn_lifecycle: ConcernCoverage::Wired {
+        via: "session_start/turn_start/turn_end via Cordis plugin",
     },
-    permission: ConcernCoverage::Partial {
-        via: "unresolved approval/asked records in session.v4.jsonl[.zstd]",
-        gap: "waiting shows on the card after log flush; answer in DeepSeek's pane",
+    permission: ConcernCoverage::Wired {
+        via: "approval_request and approval-intent user_questions_request",
     },
-    plan_approval: ConcernCoverage::Partial {
-        via: "unresolved exit_plan_mode tool/call records in session.v4.jsonl[.zstd]",
-        gap: "waiting shows on the card; answer in DeepSeek's pane and nothing enters rimz asks",
+    plan_approval: ConcernCoverage::Wired {
+        via: "plan-review user_questions_request",
     },
-    user_question: ConcernCoverage::Partial {
-        via: "unresolved ask_user_question tool/call records in session.v4.jsonl[.zstd]",
-        gap: "answer in DeepSeek's pane; timed mode clears once its pending tool/result lands and nothing enters rimz asks",
+    user_question: ConcernCoverage::Wired {
+        via: "user_questions_request",
     },
     answer: ConcernCoverage::Unsupported {
-        reason: "native prompt choreography is not mapped",
+        reason: "native prompt choreography is not mapped; answer in DeepSeek's pane",
     },
-    compaction: ConcernCoverage::Unsupported {
-        reason: "no compaction hook wired yet",
+    compaction: ConcernCoverage::Wired {
+        via: "compaction_start/compaction_end",
     },
-    subagents: ConcernCoverage::Unsupported {
-        reason: "subagent hooks and child cards are not wired yet",
+    subagents: ConcernCoverage::Wired {
+        via: "subagent_start/subagent_end",
     },
     launch_reminders: ConcernCoverage::Unsupported {
         reason: "no launch reminder channel wired yet",
@@ -130,13 +159,12 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
     background_shells: ConcernCoverage::Unsupported {
         reason: "background shells are not mapped",
     },
-    session_end: ConcernCoverage::Partial {
-        via: "pane liveness and rollup reaper",
-        gap: "no native session-end hook",
+    session_end: ConcernCoverage::Wired {
+        via: "session_end (agent/disposed and root-unloading plugin dispose) with pane liveness backstop",
     },
     idle_notification: ConcernCoverage::Partial {
-        via: "turn/end records in session.v4.jsonl[.zstd]",
-        gap: "no native idle notification event; waits for dsh's 200 ms log flush",
+        via: "turn_end",
+        gap: "no native idle notification event",
     },
     context_usage: ConcernCoverage::Wired {
         via: "dsh session.v4.jsonl[.zstd] assistant/message.usage and request/context.contextWindow",
@@ -145,17 +173,18 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         reason: "session spend and pricing are not wired yet",
     },
     rich_context: ConcernCoverage::Partial {
-        via: "model, effort, and context window from session.v4.jsonl[.zstd]",
-        gap: "no push transport or session title wiring",
+        via: "agent_version from plugin hooks plus model, effort, and context window from session.v4.jsonl[.zstd]",
+        gap: "no session title or spend wiring yet",
     },
-    hook_install: ConcernCoverage::Unsupported {
-        reason: "in-process dsh plugin is not wired yet",
+    hook_install: ConcernCoverage::Wired {
+        via: "$DSH_HOME/profiles/dsh-tui/rimz.mjs via cordis.patch.yml",
     },
     account_spend: ConcernCoverage::Unsupported {
         reason: "account probe and spend aggregation are not wired yet",
     },
-    tool_stats: ConcernCoverage::Unsupported {
-        reason: "tool statistics are not wired yet",
+    tool_stats: ConcernCoverage::Partial {
+        via: "tool_end tool_name on live turns",
+        gap: "historical session logs are not scanned for tool counts",
     },
     remote_control: ConcernCoverage::Unsupported {
         reason: "no stock-TUI remote-control surface",
@@ -163,72 +192,130 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
 };
 
 const DEEPSEEK_USER_COVERAGE: UserCoverage = UserCoverage {
-    state: CapabilityLevel::Partial {
-        shows: "the card follows turns, editing activity, and failures from the session log",
-        limit: "no live hooks yet, so turn ends trail dsh's 200 ms flush window",
+    state: CapabilityLevel::Full {
+        note: "the card follows turns, tool activity, compaction, and session end live through the DeepSeek plugin",
     },
     live: CapabilityLevel::Partial {
-        shows: "model, effort, and context fill from the session log",
+        shows: "model, effort, engine version, and context fill",
         limit: "no live dollar spend yet and fill clears after compaction until the next turn",
     },
     history: CapabilityLevel::Partial {
-        shows: "live sessions read end to end from the compressed log",
-        limit: "no post-exit history, tokens, or dollars until hooks and spend land",
+        shows: "live and exited sessions read end to end from the compressed log",
+        limit: "no token totals or dollar spend yet",
     },
     account: CapabilityLevel::Unsupported {
         reason: "account sign-in and usage probes are not wired yet",
     },
     ask: CapabilityLevel::Partial {
-        shows: "pending tool approvals, exit_plan_mode reviews, and ask_user_question calls raise waiting and route to the pane",
-        limit: "answer in DeepSeek's own UI; timed ask_user_question clears once its pending tool/result lands and rimz asks stays empty",
+        shows: "tool approvals, plan reviews, and questions enter rimz asks and route to the pane",
+        limit: "answer in DeepSeek's own UI; RimZ does not submit replies on its behalf",
     },
-    subagents: CapabilityLevel::Unsupported {
-        reason: "child sessions are skipped until subagent hooks land",
+    subagents: CapabilityLevel::Full {
+        note: "child subagent sessions open and close on the card through subagent_start and subagent_end",
     },
 };
 
 const DEEPSEEK_LIFECYCLE_HOOKS: LifecycleAnnotations = LifecycleAnnotations {
-    registered: HookCoverage::Derived {
-        via: "dsh session.v4.jsonl[.zstd] header discovery",
-        gap: "session directory appears only once dsh writes its first turn",
+    registered: HookCoverage::Native {
+        event: "session_start",
     },
-    turn_started: HookCoverage::Derived {
-        via: "dsh session.v4.jsonl[.zstd] turn/start",
-        gap: "log-derived with no native hook",
+    turn_started: HookCoverage::Native {
+        event: "turn_start",
     },
-    turn_ended: HookCoverage::Derived {
-        via: "dsh session.v4.jsonl[.zstd] turn/end",
-        gap: "waits for dsh's 200 ms flush window; crashed turns stay open until resume",
+    turn_ended: HookCoverage::Native { event: "turn_end" },
+    tool_used: HookCoverage::Native { event: "tool_end" },
+    awaiting_input: HookCoverage::Native {
+        event: "approval_request",
     },
-    tool_used: HookCoverage::Derived {
-        via: "dsh session.v4.jsonl[.zstd] tool/call",
-        gap: "drives acting phase for file edits only; no native tool hook",
+    subagent_started: HookCoverage::Native {
+        event: "subagent_start",
     },
-    awaiting_input: HookCoverage::Derived {
-        via: "unresolved approval/asked, ask_user_question, or exit_plan_mode tool/call in session.v4.jsonl[.zstd]",
-        gap: "pane-only native waits; no native ask hook or RimZ answer route",
+    subagent_stopped: HookCoverage::Native {
+        event: "subagent_end",
     },
-    subagent_started: HookCoverage::Absent {
-        reason: "subagent hooks are not wired yet",
+    compacting: HookCoverage::Native {
+        event: "compaction_start",
     },
-    subagent_stopped: HookCoverage::Absent {
-        reason: "subagent hooks are not wired yet",
+    compaction_ended: HookCoverage::Native {
+        event: "compaction_end",
     },
-    compacting: HookCoverage::Absent {
-        reason: "no compaction hook wired yet",
-    },
-    compaction_ended: HookCoverage::Absent {
-        reason: "no compaction hook wired yet",
-    },
-    ended: HookCoverage::Derived {
-        via: "pane liveness and rollup reaper",
-        gap: "no native session-end hook",
+    ended: HookCoverage::Native {
+        event: "session_end",
     },
     lost: HookCoverage::Derived {
         via: "rimz exec wrapper",
-        gap: "no native hook reports mux-session death",
+        gap: "native hooks do not report mux-session death",
     },
 };
+
+pub(super) const DEEPSEEK_HOOKS: &[HookEventSpec] = &[
+    HookEventSpec::lifecycle(
+        "session_start",
+        r#"{"session_id":"sess-1","cwd":"/work/repo","source":"create","agent_version":"0.2.2-rc.5"}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle(
+        "turn_start",
+        r#"{"session_id":"sess-1","cwd":"/work/repo","turn":1,"prompt":"fix auth"}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle(
+        "tool_start",
+        r#"{"session_id":"sess-1","tool_name":"edit","call_id":"call-1"}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle(
+        "tool_end",
+        r#"{"session_id":"sess-1","tool_name":"edit","call_id":"call-1","is_error":false}"#,
+    )
+    .progress(),
+    HookEventSpec::blocking(
+        "approval_request",
+        r#"{"session_id":"sess-1","tool_name":"bash","call_id":"call-2","reason":"run git push"}"#,
+        AskKind::Permission,
+    )
+    .synchronous(),
+    HookEventSpec::lifecycle(
+        "approval_resolved",
+        r#"{"session_id":"sess-1","tool_name":"bash","call_id":"call-2"}"#,
+    )
+    .progress(),
+    HookEventSpec::blocking(
+        "user_questions_request",
+        r#"{"session_id":"sess-1","ask_kind":"question","request_id":"q-1","questions":[{"question":"Proceed?"}]}"#,
+        AskKind::Question,
+    )
+    .synchronous(),
+    HookEventSpec::lifecycle(
+        "user_questions_resolved",
+        r#"{"session_id":"sess-1","ask_kind":"question","request_id":"q-1"}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle(
+        "compaction_start",
+        r#"{"session_id":"sess-1","compaction_id":"cmp-1","auto":true}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle(
+        "compaction_end",
+        r#"{"session_id":"sess-1","compaction_id":"cmp-1","auto":true,"failed":false}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle(
+        "subagent_start",
+        r#"{"session_id":"sess-1","parent_session_id":"sess-1","child_id":"child-1","cwd":"/work/repo"}"#,
+    ),
+    HookEventSpec::lifecycle(
+        "subagent_end",
+        r#"{"session_id":"sess-1","parent_session_id":"sess-1","child_id":"child-1","stop_reason":"completed"}"#,
+    ),
+    HookEventSpec::lifecycle(
+        "turn_end",
+        r#"{"session_id":"sess-1","turn":1,"reason":{"kind":"completed"}}"#,
+    )
+    .progress(),
+    HookEventSpec::lifecycle("session_end", r#"{"session_id":"sess-1"}"#).session_ended(),
+];
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::agents) struct DeepSeekAdapter;
@@ -240,7 +327,32 @@ impl CoreCapability for DeepSeekAdapter {
 
     #[cfg(test)]
     fn conformance(&self) -> crate::agents::AdapterConformance {
+        let mut classification =
+            crate::agents::hook_types::catalog_classification_corpus(DEEPSEEK_HOOKS);
+        classification.push(crate::agents::ClassificationSample::new(
+            "user_questions_request",
+            serde_json::json!({
+                "session_id": "sess-1",
+                "ask_kind": "plan_approval",
+                "request_id": "plan-1",
+                "detail": "Approve plan"
+            }),
+            crate::agents::AgentHookClass::AwaitingUser,
+            Some(AskKind::PlanApproval),
+        ));
+        classification.push(crate::agents::ClassificationSample::new(
+            "user_questions_request",
+            serde_json::json!({
+                "session_id": "sess-1",
+                "ask_kind": "permission",
+                "request_id": "perm-1",
+                "detail": "Allow write"
+            }),
+            crate::agents::AgentHookClass::AwaitingUser,
+            Some(AskKind::Permission),
+        ));
         crate::agents::AdapterConformance {
+            classification,
             local_session: Some(session::fixture_observation()),
             context_model: vec![context::context_model_fixture()],
             ..crate::agents::AdapterConformance::default()
@@ -254,19 +366,25 @@ impl LaunchCapability for DeepSeekAdapter {
     }
 
     fn config_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
-        let home = env
-            .get("HOME")
-            .filter(|home| !home.is_empty())
-            .map(|home| crate::utils::path::normalize_path_lexical(Path::new(home)));
-        env.get("DSH_HOME")
-            .filter(|value| !value.is_empty())
-            .map(Path::new)
-            .filter(|path| path.is_absolute())
-            .map(crate::utils::path::normalize_path_lexical)
-            .filter(|path| {
-                path.parent().is_some() && !home.as_ref().is_some_and(|home| home.starts_with(path))
-            })
-            .or_else(|| home.map(|home| home.join(".dsh")))
+        match classify_dsh_home(env) {
+            DshHome::Valid(path) => Some(path),
+            DshHome::Invalid { .. } => {
+                env.get("HOME").filter(|home| !home.is_empty()).map(|home| {
+                    crate::utils::path::normalize_path_lexical(Path::new(home)).join(".dsh")
+                })
+            }
+            DshHome::UnsetNoHome => None,
+        }
+    }
+
+    fn invalid_config_home(&self, env: &BTreeMap<String, String>) -> Option<(String, String)> {
+        match classify_dsh_home(env) {
+            DshHome::Invalid { raw, reason } => Some((
+                format!("invalid DSH_HOME `{raw}`: {reason}"),
+                DSH_HOME_FIX.to_owned(),
+            )),
+            DshHome::Valid(_) | DshHome::UnsetNoHome => None,
+        }
     }
 
     fn skills_home(&self, _env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -275,6 +393,16 @@ impl LaunchCapability for DeepSeekAdapter {
 
     fn project_skills(&self) -> ProjectSkills {
         ProjectSkills::Native
+    }
+
+    fn launch_env(&self) -> Vec<(&'static str, &'static str)> {
+        // Skip Launchpad (whose single-line paste flattens newlines needed for
+        // delivery alignment) and set the workspace target so fresh homes without
+        // ~/.dsh-tui/home.json skip the one-shot workspace home screen.
+        vec![
+            ("DSH_TUI_NO_LAUNCHPAD", "1"),
+            ("DSH_TUI_WORKSPACE_TARGET", "."),
+        ]
     }
 
     fn rejected_extra_arg(&self, extra_args: &[String]) -> Option<RejectedLaunchArg> {
@@ -295,6 +423,51 @@ impl LaunchCapability for DeepSeekAdapter {
         let argv = crate::proc::command::effective_argv(command);
         let args = argv.words.get(1..).unwrap_or(&[]);
         parse_tui_args(args).is_some()
+    }
+}
+
+pub(super) enum DshHome {
+    Valid(PathBuf),
+    Invalid { raw: String, reason: &'static str },
+    UnsetNoHome,
+}
+
+pub(super) const DSH_HOME_FIX: &str = "set DSH_HOME to an absolute directory that is neither `/` nor `$HOME` or an ancestor of `$HOME`, or unset `DSH_HOME`";
+
+pub(super) fn classify_dsh_home(env: &BTreeMap<String, String>) -> DshHome {
+    let home = env
+        .get("HOME")
+        .filter(|home| !home.is_empty())
+        .map(|home| crate::utils::path::normalize_path_lexical(Path::new(home)));
+    if let Some(raw) = env.get("DSH_HOME").filter(|value| !value.is_empty()) {
+        let path = Path::new(raw);
+        if !path.is_absolute() {
+            return DshHome::Invalid {
+                raw: raw.clone(),
+                reason: "must be an absolute path",
+            };
+        }
+        let normalized = crate::utils::path::normalize_path_lexical(path);
+        if normalized.parent().is_none() {
+            return DshHome::Invalid {
+                raw: raw.clone(),
+                reason: "cannot be the filesystem root `/`",
+            };
+        }
+        if home
+            .as_ref()
+            .is_some_and(|home| home.starts_with(&normalized))
+        {
+            return DshHome::Invalid {
+                raw: raw.clone(),
+                reason: "cannot equal or contain `$HOME`",
+            };
+        }
+        return DshHome::Valid(normalized);
+    }
+    match home {
+        Some(home) => DshHome::Valid(home.join(".dsh")),
+        None => DshHome::UnsetNoHome,
     }
 }
 
@@ -517,6 +690,24 @@ impl ContextCapability for DeepSeekAdapter {
             RefreshPathOutcome::Unchanged | RefreshPathOutcome::Miss => None,
         }
     }
+
+    fn observe_context(&self, source: &str, payload: &Value) -> Option<ContextObservation> {
+        let parsed: payloads::DeepSeekHookPayload = decode_or_default(payload);
+        let agent_version = parsed
+            .agent_version
+            .as_deref()
+            .and_then(non_empty_trimmed)?;
+        let session_id = parsed
+            .parent_session_id
+            .as_deref()
+            .and_then(non_empty_trimmed)
+            .or_else(|| parsed.session_id.as_deref().and_then(non_empty_trimmed))?;
+        let context = AgentContext {
+            agent_version: Some(agent_version),
+            ..AgentContext::new(source, Timestamp::now())
+        };
+        ContextObservation::new(session_id, context)
+    }
 }
 
 enum RefreshPathOutcome {
@@ -561,8 +752,251 @@ impl SpendingCapability for DeepSeekAdapter {
     }
 }
 
+impl HookCapability for DeepSeekAdapter {
+    fn decode_hook(
+        &self,
+        event_name: &str,
+        payload: &Value,
+        login_env: &BTreeMap<String, String>,
+    ) -> Result<HookOutput> {
+        let parsed: payloads::DeepSeekHookPayload = decode_or_default(payload);
+        let ask_kind = match event_name {
+            "approval_request" => Some(AskKind::Permission),
+            "user_questions_request" => Some(match parsed.ask_kind.as_deref() {
+                Some("plan_approval") => AskKind::PlanApproval,
+                Some("permission") => AskKind::Permission,
+                _ => AskKind::Question,
+            }),
+            _ => None,
+        };
+        let mut decoded = decode_catalog_hook(DEEPSEEK_HOOKS, event_name, ask_kind);
+        let worktree = optional_payload_string(payload, &["worktree_path", "cwd"]);
+
+        if matches!(event_name, "subagent_start" | "subagent_end") {
+            let parent_hint = parsed
+                .parent_session_id
+                .as_deref()
+                .or(parsed.session_id.as_deref());
+            match resolve_subagent_identity(
+                self.spec().kind,
+                event_name,
+                parsed.child_id.as_deref(),
+                parent_hint,
+                payload,
+            ) {
+                SubagentIdentity::Resolved {
+                    agent_id,
+                    parent_agent_id,
+                } => {
+                    decoded.set_routing(
+                        HookRouting::split(Some(agent_id.clone()), Some(parent_agent_id.clone()))
+                            .with_worktree(worktree),
+                    );
+                    decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
+                    let signal = if event_name == "subagent_start" {
+                        LifecycleSignal::SubagentStarted
+                    } else {
+                        decoded.set_final_message(
+                            parsed
+                                .last_assistant_message
+                                .as_deref()
+                                .and_then(non_empty_trimmed),
+                        );
+                        LifecycleSignal::SubagentStopped {
+                            errored: matches!(
+                                parsed.stop_reason.as_deref(),
+                                Some("error" | "max-tokens" | "refusal")
+                            ),
+                        }
+                    };
+                    let mut observation = AgentLifecycleObservation::new(Some(agent_id), signal)
+                        .with_worktree_from_payload(payload);
+                    observation.parent_agent_id = Some(parent_agent_id);
+                    decoded.attach_lifecycle(observation);
+                }
+                SubagentIdentity::Quarantined => {
+                    decoded.set_routing(
+                        HookRouting::session(
+                            parent_hint
+                                .and_then(non_empty_trimmed)
+                                .map(AgentSessionId::from),
+                        )
+                        .with_worktree(worktree),
+                    );
+                }
+            }
+            return Ok(decoded);
+        }
+
+        let session_id = parsed.session_id.as_deref().and_then(non_empty_trimmed);
+        decoded.set_routing(
+            HookRouting::session(session_id.as_deref().map(AgentSessionId::from))
+                .with_worktree(worktree),
+        );
+        decoded.set_observed_context(self.observe_context(self.spec().kind, payload));
+
+        let Some(session_id) = session_id else {
+            return Ok(decoded);
+        };
+        let turn_id = parsed.turn.map(|turn| turn.to_string());
+        if event_name == "turn_start" && parsed.state_snapshot == Some(true) {
+            let Some(prompt) = SanitizedPrompt::new(parsed.prompt.as_deref()) else {
+                return Ok(decoded);
+            };
+            let mut observation = AgentLifecycleObservation::new(
+                Some(AgentSessionId::from(session_id.as_str())),
+                LifecycleSignal::TurnStarted { turn_id },
+            )
+            .with_worktree_from_payload(payload);
+            observation.state_snapshot = Some(true);
+            observation.prompt = Some(prompt);
+            decoded.attach_lifecycle(observation);
+            return Ok(decoded);
+        }
+        let signal = match event_name {
+            "session_start" => LifecycleSignal::Registered,
+            "turn_start" => LifecycleSignal::TurnStarted { turn_id },
+            "tool_start" => LifecycleSignal::ToolUsed {
+                effect: self.spec().tool_effect(payload),
+                name: None,
+                native_key: Some(
+                    parsed
+                        .call_id
+                        .as_deref()
+                        .and_then(non_empty_trimmed)
+                        .unwrap_or_else(|| "deepseek:tool_start".to_owned()),
+                ),
+                turn_id: None,
+            },
+            "tool_end" => LifecycleSignal::ToolUsed {
+                effect: if parsed.is_error == Some(true) {
+                    ToolEffect::Observed
+                } else {
+                    self.spec().tool_effect(payload)
+                },
+                name: parsed.tool_name.as_deref().and_then(non_empty_trimmed),
+                native_key: Some(
+                    parsed
+                        .call_id
+                        .as_deref()
+                        .and_then(non_empty_trimmed)
+                        .unwrap_or_else(|| "deepseek:tool_end".to_owned()),
+                ),
+                turn_id: None,
+            },
+            "approval_request" => {
+                let detail = session::format_approval_detail(
+                    parsed.tool_name.as_deref(),
+                    parsed.approval_reason().as_deref(),
+                );
+                decoded.set_ask(Vec::new(), detail.clone());
+                LifecycleSignal::AwaitingInput {
+                    kind: AskKind::Permission,
+                    ask_id: None,
+                    detail,
+                    extra_questions: 0,
+                    native_key: parsed.call_id.as_deref().and_then(non_empty_trimmed),
+                }
+            }
+            "approval_resolved" => LifecycleSignal::AskResolved {
+                native_key: parsed.call_id.as_deref().and_then(non_empty_trimmed),
+            },
+            "user_questions_request" => {
+                let kind = ask_kind.unwrap_or(AskKind::Question);
+                let questions =
+                    question::questions(payload, question::PreviewPolicy::None).unwrap_or_default();
+                let total = questions.len();
+                let detail = parsed.detail.as_deref().and_then(non_empty_trimmed);
+                decoded.set_ask_with_total(
+                    questions.into_iter().take(4).collect(),
+                    total,
+                    detail.clone(),
+                );
+                LifecycleSignal::AwaitingInput {
+                    kind,
+                    ask_id: None,
+                    detail,
+                    extra_questions: 0,
+                    native_key: parsed.request_id.as_deref().and_then(non_empty_trimmed),
+                }
+            }
+            "user_questions_resolved" => LifecycleSignal::AskResolved {
+                native_key: parsed.request_id.as_deref().and_then(non_empty_trimmed),
+            },
+            "compaction_start" => LifecycleSignal::Compacting,
+            "compaction_end" => LifecycleSignal::CompactionEnded {
+                auto: parsed.auto,
+                failed: parsed.failed.unwrap_or(false),
+                echo: false,
+            },
+            "turn_end" => {
+                decoded.set_final_message(
+                    parsed
+                        .last_assistant_message
+                        .as_deref()
+                        .and_then(non_empty_trimmed),
+                );
+                let reason = log::parse_turn_end_reason(Some(payload));
+                match session::classify_turn_end(&reason) {
+                    session::TurnEndOutcome::Completed => LifecycleSignal::TurnEnded {
+                        errored: false,
+                        parked_on_background: false,
+                        turn_id,
+                    },
+                    session::TurnEndOutcome::Idle => LifecycleSignal::TurnInterrupted { turn_id },
+                    session::TurnEndOutcome::Failed(label) => {
+                        decoded.set_turn_error(Some(AgentTurnError {
+                            ended_turn: true,
+                            class: TurnErrorClass::Failed,
+                            at: Timestamp::now(),
+                            label,
+                            model: None,
+                            refill_at: None,
+                        }));
+                        LifecycleSignal::TurnEnded {
+                            errored: true,
+                            parked_on_background: false,
+                            turn_id,
+                        }
+                    }
+                }
+            }
+            "session_end" => LifecycleSignal::Ended,
+            _ => return Ok(decoded),
+        };
+
+        let mut observation =
+            AgentLifecycleObservation::new(Some(AgentSessionId::from(session_id.as_str())), signal)
+                .with_worktree_from_payload(payload);
+        if event_name == "session_start" {
+            observation.origin = if parsed.forked == Some(true) {
+                Some(SessionOrigin::Forked)
+            } else if parsed.source.as_deref() != Some("resume") {
+                Some(SessionOrigin::Fresh)
+            } else {
+                None
+            };
+        }
+        if event_name == "turn_start" {
+            observation.task = sanitize_user_prompt(parsed.prompt.as_deref());
+            observation.prompt = SanitizedPrompt::new(parsed.prompt.as_deref());
+        }
+        if matches!(event_name, "session_start" | "turn_end" | "session_end") {
+            observation.transcript_path = self
+                .session_transcript(&session_id, None, login_env)
+                .map(|path| path.to_string_lossy().into_owned());
+        }
+        decoded.attach_lifecycle(observation);
+        Ok(decoded)
+    }
+}
+
+impl InstallationCapability for DeepSeekAdapter {
+    fn managed_integration(&self) -> Option<&'static dyn ManagedIntegration> {
+        Some(&install::MANAGED_INTEGRATION)
+    }
+}
+
 // Capabilities this adapter has no wiring for; every method keeps its default.
 impl AccountCapability for DeepSeekAdapter {}
-impl HookCapability for DeepSeekAdapter {}
-impl InstallationCapability for DeepSeekAdapter {}
 impl RuntimeControlCapability for DeepSeekAdapter {}

@@ -30,12 +30,13 @@ mod typing_hold;
 
 #[cfg(unix)]
 #[test]
-fn running_deepseek_launch_refuses_messages_without_typing_or_queueing() {
+fn running_deepseek_launch_delivers_messages_to_its_pane() {
     use crate::common::{CommandTimeoutExt, exec_args, path_with_front, write_path_shim};
     use rimz::harness::launch::{ExecAction, ExecIdentity, ExecRequest, ProviderAccountState};
 
     let env = Env::new();
     env.record(&env.project_root);
+    env.install_agent_hooks("deepseek");
     let workspace = env.resolve_workspace(&env.project_root);
     let provider_pid = env.home_root.join("provider.pid");
     let shim = write_path_shim(
@@ -120,43 +121,36 @@ fn running_deepseek_launch_refuses_messages_without_typing_or_queueing() {
         "no live DeepSeek launch: {rows:?}"
     );
     let panes = env.write_pane_fixture(&[agent_pane(&env, "dsh-tui")]);
-    let output = traced_rimz(&env, "refusal.log")
+    let output = traced_rimz(&env, "deliver.log")
         .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
         .env("RIMZ_TEST_PANE_LIST", panes)
-        .args(["message", "@deepseat", "do not type this"])
+        .args(["message", "@deepseat", "deliver to deepseek"])
         .bounded_output()
         .unwrap();
     let (queued, history) = store.list_messages_and_history().unwrap();
-    let trace = trace_lines(&env.project_root.join("refusal.log"));
+    let trace = trace_lines(&env.project_root.join("deliver.log"));
     wrapper.kill().unwrap();
     wrapper.wait().unwrap();
-    assert_eq!(
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stdout).as_ref(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        (
-            Some(1),
-            "",
-            "error: cannot deliver messages to DeepSeek yet: delivery arrives with the DeepSeek plugin, which this version does not include; type in the agent's pane meanwhile"
-        )
+    assert!(
+        output.status.success(),
+        "expected DeepSeek message to deliver: {output:?}"
     );
     assert!(
-        queued.is_empty() && history.is_empty(),
-        "unexpected records: {queued:?}, {history:?}"
+        !queued.is_empty() || !history.is_empty(),
+        "expected recorded message for DeepSeek delivery"
     );
     assert!(
-        trace.iter().all(|line| !line.contains("\taction\twrite\t")),
-        "unexpected pane writes: {trace:?}"
+        trace.iter().any(|line| line.contains("\taction\twrite\t")),
+        "expected pane write in trace: {trace:?}"
     );
 }
 
 #[test]
-fn broadcast_skips_a_deepseek_receiver_and_reaches_the_rest() {
+fn broadcast_reaches_both_claude_and_deepseek_receivers() {
     let env = Env::new();
     env.record(&env.project_root);
     env.install_agent_hooks("claude");
+    env.install_agent_hooks("deepseek");
     register_role_agent(&env, "claude", "sess-coder", "coder", true, None);
     register_role_agent(&env, "deepseek", "sess-deep", "deep", true, None);
 
@@ -167,17 +161,15 @@ fn broadcast_skips_a_deepseek_receiver_and_reaches_the_rest() {
         .expect("broadcast");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "broadcast failed: {out:?}");
-    assert_eq!(
-        stderr.trim(),
-        "warning: not sent to @deep#main: cannot deliver messages to DeepSeek yet: delivery arrives with the DeepSeek plugin, which this version does not include; type in the agent's pane meanwhile"
-    );
+    assert!(stderr.trim().is_empty(), "unexpected stderr: {stderr}");
     let (live, history) = env.store().list_messages_and_history().unwrap();
-    let receivers = live
+    let mut receivers = live
         .iter()
         .chain(&history)
         .map(|record| record.agent_id.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(receivers, ["sess-coder"]);
+    receivers.sort_unstable();
+    assert_eq!(receivers, ["sess-coder", "sess-deep"]);
 }
 
 fn write_plugin_bundle(env: &Env, kind: &str, emits: &[&str]) {

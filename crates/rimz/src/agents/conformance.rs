@@ -287,7 +287,7 @@ fn message_keys_of(kind: &str) -> super::MessageKeys {
 }
 
 /// The keys of the first-tier agents, which their live probes checked.
-const FIRST_TIER: [&str; 5] = ["claude", "codex", "pi", "antigravity", "grok"];
+const FIRST_TIER: [&str; 6] = ["claude", "codex", "pi", "antigravity", "grok", "deepseek"];
 
 #[test]
 fn claude_sends_now_with_enter_ctrl_x_ctrl_s_and_queues_with_enter() {
@@ -367,6 +367,25 @@ fn grok_sends_now_with_enter_enter_queues_with_enter_and_interrupts_with_ctrl_c(
         implemented: true,
     };
     assert_eq!(message_keys_of("grok"), EXPECTED);
+}
+
+#[test]
+fn deepseek_sends_now_with_enter_and_queues_with_tab_space_backspace_enter() {
+    use crate::pane::keys::{KeyStep, NamedKey};
+
+    const EXPECTED: super::MessageKeys = super::MessageKeys {
+        send_now: &[KeyStep::now(NamedKey::Enter)],
+        queue: &[
+            KeyStep::now(NamedKey::Tab),
+            KeyStep::after_ms(100, NamedKey::Space),
+            KeyStep::after_ms(100, NamedKey::Backspace),
+            KeyStep::after_ms(100, NamedKey::Enter),
+        ],
+        interrupt: &[KeyStep::now(NamedKey::Escape)],
+        command: &[KeyStep::now(NamedKey::Enter)],
+        implemented: true,
+    };
+    assert_eq!(message_keys_of("deepseek"), EXPECTED);
 }
 
 /// OpenCode waits on a live probe of its composer, so it takes the defaults until then.
@@ -465,6 +484,7 @@ fn named_login_env_resolves_hook_install_under_the_named_home() {
         ("qoder", "settings.json"),
         ("grok", "hooks/rimz.json"),
         ("minimax", "plugins/rimz/hooks/rimz.json"),
+        ("deepseek", "profiles/dsh-tui/cordis.patch.yml"),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path().join("home");

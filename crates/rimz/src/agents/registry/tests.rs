@@ -473,6 +473,12 @@ fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported()
             assert!(!command.command.is_empty() && command.command.starts_with('/'));
             continue;
         }
+        // DeepSeek observes compaction through plugin hooks while declaring no
+        // manual compact command; `soft_compact_skip` skips it via
+        // `NoCompactCommand`.
+        if adapter.spec().kind == "deepseek" {
+            continue;
+        }
         assert!(
             matches!(
                 adapter

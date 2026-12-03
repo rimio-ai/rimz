@@ -282,16 +282,18 @@ fn coverage_pins_agent_matrix() {
     );
 
     let deepseek = agent_cells(&matrix, "deepseek");
-    assert_eq!(count(&deepseek, MatrixCellState::Ok), 1);
-    assert_eq!(count(&deepseek, MatrixCellState::Partial), 7);
-    assert_eq!(count(&deepseek, MatrixCellState::Absent), 11);
+    assert_eq!(count(&deepseek, MatrixCellState::Ok), 9);
+    assert_eq!(count(&deepseek, MatrixCellState::Partial), 3);
+    assert_eq!(count(&deepseek, MatrixCellState::Absent), 7);
     assert_eq!(
         agent_labels(&matrix, "deepseek", MatrixCellState::Ok),
-        ["usage"]
+        [
+            "turn", "perm", "plan", "ask", "compact", "sub", "end", "usage", "install"
+        ]
     );
     assert_eq!(
         agent_labels(&matrix, "deepseek", MatrixCellState::Partial),
-        ["turn", "perm", "plan", "ask", "end", "idle", "rich"]
+        ["idle", "rich", "tools"]
     );
 }
 
@@ -356,7 +358,7 @@ fn hook_matrix_pins_lifecycle_signals() {
             MatrixCellState::Ok,      // omp
             MatrixCellState::Ok,      // muse
             MatrixCellState::Ok,      // minimax
-            MatrixCellState::Partial, // deepseek
+            MatrixCellState::Ok,      // deepseek
         ]
     );
     assert!(cell_detail(&matrix, ended, "codex").contains("SessionEnd hook"));
@@ -382,7 +384,7 @@ fn hook_matrix_pins_lifecycle_signals() {
             MatrixCellState::Absent,  // omp
             MatrixCellState::Absent,  // muse
             MatrixCellState::Absent,  // minimax
-            MatrixCellState::Absent,  // deepseek
+            MatrixCellState::Ok,      // deepseek
         ]
     );
 
@@ -407,7 +409,7 @@ fn hook_matrix_pins_lifecycle_signals() {
             MatrixCellState::Absent,  // omp
             MatrixCellState::Absent,  // muse
             MatrixCellState::Absent,  // minimax
-            MatrixCellState::Absent,  // deepseek
+            MatrixCellState::Ok,      // deepseek
         ]
     );
 }

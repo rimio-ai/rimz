@@ -523,6 +523,7 @@ impl Env {
             "kiro" => self.home_root.join(".kiro/hooks/rimz.json"),
             "hermes" => self.home_root.join(".hermes/config.yaml"),
             "muse" => self.config_root().join("muse/rimz-hooks.json"),
+            "deepseek" => self.home_root.join(".dsh/profiles/dsh-tui/rimz.mjs"),
             other => panic!("unknown agent `{other}`"),
         }
     }
@@ -569,6 +570,14 @@ impl Env {
                     && std::fs::read_to_string(self.copilot_settings_path()).is_ok_and(|settings| {
                         settings.contains("rimz statusline feed --source copilot")
                     })
+            }
+            "deepseek" => {
+                text.contains("_rimz_managed")
+                    && std::fs::read_to_string(
+                        self.home_root
+                            .join(".dsh/profiles/dsh-tui/cordis.patch.yml"),
+                    )
+                    .is_ok_and(|patch| patch.contains("rimz-deepseek"))
             }
             _ => false,
         }

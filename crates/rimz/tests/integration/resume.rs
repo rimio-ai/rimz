@@ -1350,6 +1350,7 @@ mod agent_ref {
         use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 
         let fixture = Fixture::new(LaunchParams::default(), false, None);
+        fixture.env.install_agent_hooks("deepseek");
         let dsh_shim = write_env_dump_shim(&fixture.env, "dsh-tui");
         let native_id = "11111111-2222-4333-8444-555555555555";
         let session_dir = fixture

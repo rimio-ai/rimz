@@ -922,6 +922,14 @@ pub trait LaunchCapability: CoreCapability {
         None
     }
 
+    /// When an explicitly configured home variable is invalid (for example
+    /// relative, `/`, or equal to / an ancestor of `$HOME`), returns
+    /// `(reason, fix)` so login health fails fast rather than inspecting a
+    /// fallback directory. Never reads the ambient env.
+    fn invalid_config_home(&self, _env: &BTreeMap<String, String>) -> Option<(String, String)> {
+        None
+    }
+
     /// User-level model settings file. Resolving a path performs no provider-file I/O.
     fn model_config_path(&self, _env: &BTreeMap<String, String>) -> Option<PathBuf> {
         None

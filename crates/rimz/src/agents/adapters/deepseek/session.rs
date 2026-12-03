@@ -59,6 +59,27 @@ struct PendingWait {
     detail: Option<String>,
 }
 
+pub(super) enum TurnEndOutcome {
+    Completed,
+    Idle,
+    Failed(Option<String>),
+}
+
+pub(super) fn classify_turn_end(reason: &TurnEndReason) -> TurnEndOutcome {
+    match reason {
+        TurnEndReason::Completed => TurnEndOutcome::Completed,
+        TurnEndReason::Aborted | TurnEndReason::Interrupted | TurnEndReason::Unknown => {
+            TurnEndOutcome::Idle
+        }
+        TurnEndReason::Blocked => TurnEndOutcome::Failed(Some("blocked".to_owned())),
+        TurnEndReason::MaxTokens => TurnEndOutcome::Failed(Some("max-tokens".to_owned())),
+        TurnEndReason::Forked => TurnEndOutcome::Failed(Some("forked".to_owned())),
+        TurnEndReason::Error { code, message } => {
+            TurnEndOutcome::Failed(format_error_detail(code.as_deref(), message.as_deref()))
+        }
+    }
+}
+
 pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
     let mut first_event_at: Option<Timestamp> = None;
     let mut last_activity = log.header.created_at;
@@ -187,31 +208,17 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
                 pending.clear();
-                match reason {
-                    TurnEndReason::Completed => {
+                match classify_turn_end(reason) {
+                    TurnEndOutcome::Completed => {
                         error_detail = None;
                         turn = TurnState::Success;
                     }
-                    TurnEndReason::Aborted
-                    | TurnEndReason::Interrupted
-                    | TurnEndReason::Unknown => {
+                    TurnEndOutcome::Idle => {
                         error_detail = None;
                         turn = TurnState::Idle;
                     }
-                    TurnEndReason::Blocked => {
-                        error_detail = Some("blocked".to_owned());
-                        turn = TurnState::Failed;
-                    }
-                    TurnEndReason::MaxTokens => {
-                        error_detail = Some("max-tokens".to_owned());
-                        turn = TurnState::Failed;
-                    }
-                    TurnEndReason::Forked => {
-                        error_detail = Some("forked".to_owned());
-                        turn = TurnState::Failed;
-                    }
-                    TurnEndReason::Error { code, message } => {
-                        error_detail = format_error_detail(code.as_deref(), message.as_deref());
+                    TurnEndOutcome::Failed(detail) => {
+                        error_detail = detail;
                         turn = TurnState::Failed;
                     }
                 }
@@ -257,7 +264,10 @@ fn latest_pending(pending: &BTreeMap<PendingKey, PendingWait>) -> Option<&Pendin
         .max_by(|left, right| left.since.cmp(&right.since).then(left.seq.cmp(&right.seq)))
 }
 
-fn format_approval_detail(tool_name: Option<&str>, reason: Option<&str>) -> Option<String> {
+pub(super) fn format_approval_detail(
+    tool_name: Option<&str>,
+    reason: Option<&str>,
+) -> Option<String> {
     match (
         tool_name.and_then(clean_detail),
         reason.and_then(clean_detail),

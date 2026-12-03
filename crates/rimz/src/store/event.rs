@@ -32,7 +32,12 @@ macro_rules! lifetime_fields {
             if obs.signal.establishes_identity() || obs.parent_agent_id.is_some() {
                 return projected;
             }
-            if !matches!(obs.signal, LifecycleSignal::TurnEnded { .. }) {
+            if !matches!(
+                obs.signal,
+                LifecycleSignal::TurnEnded { .. }
+                    | LifecycleSignal::TurnInterrupted { .. }
+                    | LifecycleSignal::Ended
+            ) {
                 projected.$transcript = None;
             }
             $(projected.$observation = None;)*

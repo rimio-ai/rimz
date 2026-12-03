@@ -3926,3 +3926,827 @@ fn locate_session_log_returns_unknown_on_cross_bucket_duplicate_and_unreadable_h
         }
     }
 }
+
+#[test]
+fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::{
+        LifecycleSignal, LifecycleState, PriorTurnIds, ToolEffect, step,
+    };
+    use crate::agents::{AgentHookClass, HookReply};
+
+    let empty = BTreeMap::new();
+    let decode = |event: &str, payload: serde_json::Value| {
+        DeepSeekAdapter
+            .decode_hook(event, &payload, &empty)
+            .expect("decode_hook")
+    };
+
+    // 1. session_start -> Registered
+    let mut start = decode(
+        "session_start",
+        json!({
+            "hook_event_name": "session_start",
+            "session_id": "sess-1",
+            "cwd": "/work/repo",
+            "source": "create",
+            "agent_version": "0.2.2-rc.5"
+        }),
+    );
+    assert_eq!(start.class(), AgentHookClass::Lifecycle);
+    assert_eq!(start.reply(), &HookReply::Silent);
+    let obs = start.take_lifecycle().expect("session_start lifecycle");
+    assert_eq!(obs.agent_id, Some(AgentSessionId::from("sess-1")));
+    assert_eq!(obs.signal, LifecycleSignal::Registered);
+    assert_eq!(obs.worktree_path.as_deref(), Some("/work/repo"));
+
+    // 2. turn_start with prompt + turn id -> Running/Reasoning
+    let mut turn_start = decode(
+        "turn_start",
+        json!({
+            "session_id": "sess-1",
+            "cwd": "/work/repo",
+            "turn": 1,
+            "prompt": "fix the parser"
+        }),
+    );
+    let obs = turn_start.take_lifecycle().expect("turn_start lifecycle");
+    assert_eq!(
+        obs.signal,
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("1".to_owned())
+        }
+    );
+    assert_eq!(obs.task.as_deref(), Some("fix the parser"));
+    let t1 = step(None, None, PriorTurnIds::default(), &obs.signal);
+    assert_eq!(t1.next.status, AgentStatus::Running);
+    assert_eq!(t1.next.phase, TurnPhase::Reasoning);
+
+    // 3. tool_start (edit) moves phase to Acting; tool_end (ok) records name + Editing;
+    //    tool_end (error) records Observed
+    let mut tool_start = decode(
+        "tool_start",
+        json!({
+            "session_id": "sess-1",
+            "tool_name": "edit",
+            "call_id": "call-1"
+        }),
+    );
+    let obs = tool_start.take_lifecycle().expect("tool_start lifecycle");
+    assert_eq!(
+        obs.signal,
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Editing,
+            name: None,
+            native_key: Some("call-1".to_owned()),
+            turn_id: None,
+        }
+    );
+    let t2 = step(Some(&t1.next), None, PriorTurnIds::default(), &obs.signal);
+    assert_eq!(t2.next.phase, TurnPhase::Acting);
+
+    let mut tool_end_ok = decode(
+        "tool_end",
+        json!({
+            "session_id": "sess-1",
+            "tool_name": "bash",
+            "call_id": "call-2",
+            "is_error": false
+        }),
+    );
+    assert_eq!(
+        tool_end_ok.take_lifecycle().expect("tool_end").signal,
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Mutating,
+            name: Some("bash".to_owned()),
+            native_key: Some("call-2".to_owned()),
+            turn_id: None,
+        }
+    );
+
+    let mut tool_end_err = decode(
+        "tool_end",
+        json!({
+            "session_id": "sess-1",
+            "tool_name": "edit",
+            "call_id": "call-3",
+            "is_error": true
+        }),
+    );
+    assert_eq!(
+        tool_end_err.take_lifecycle().expect("tool_end err").signal,
+        LifecycleSignal::ToolUsed {
+            effect: ToolEffect::Observed,
+            name: Some("edit".to_owned()),
+            native_key: Some("call-3".to_owned()),
+            turn_id: None,
+        }
+    );
+
+    // 4. compaction_start / compaction_end (auto & manual & failed)
+    let mut c_start = decode(
+        "compaction_start",
+        json!({"session_id": "sess-1", "compaction_id": "cmp-1", "auto": true}),
+    );
+    assert_eq!(
+        c_start.take_lifecycle().expect("compaction_start").signal,
+        LifecycleSignal::Compacting
+    );
+    let mut c_end = decode(
+        "compaction_end",
+        json!({"session_id": "sess-1", "compaction_id": "cmp-1", "auto": false, "failed": true, "error": "oom"}),
+    );
+    assert_eq!(
+        c_end.take_lifecycle().expect("compaction_end").signal,
+        LifecycleSignal::CompactionEnded {
+            auto: Some(false),
+            failed: true,
+            echo: false,
+        }
+    );
+
+    // 5. turn_end variants share log::parse_turn_end_reason and session::format_error_detail
+    let mut completed = decode(
+        "turn_end",
+        json!({
+            "session_id": "sess-1",
+            "turn": 1,
+            "reason": { "kind": "completed" },
+            "last_assistant_message": "All fixed."
+        }),
+    );
+    assert_eq!(completed.final_message(), Some("All fixed."));
+    assert!(completed.turn_error().is_none());
+    assert_eq!(
+        completed.take_lifecycle().expect("completed").signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: Some("1".to_owned()),
+        }
+    );
+
+    for (label, reason) in [
+        ("aborted", json!({ "kind": "aborted" })),
+        ("interrupted", json!({ "kind": "interrupted" })),
+        ("unknown kind", json!({ "kind": "future_reason" })),
+        ("missing reason", serde_json::Value::Null),
+    ] {
+        let mut payload = json!({
+            "session_id": "sess-1",
+            "turn": 2
+        });
+        if !reason.is_null() {
+            payload["reason"] = reason;
+        }
+        let mut interrupted = decode("turn_end", payload);
+        assert!(interrupted.turn_error().is_none(), "{label}");
+        assert_eq!(
+            interrupted.take_lifecycle().expect(label).signal,
+            LifecycleSignal::TurnInterrupted {
+                turn_id: Some("2".to_owned()),
+            },
+            "{label}"
+        );
+    }
+
+    for fail_kind in ["blocked", "max-tokens", "forked"] {
+        let mut failed = decode(
+            "turn_end",
+            json!({
+                "session_id": "sess-1",
+                "turn": 3,
+                "reason": { "kind": fail_kind }
+            }),
+        );
+        assert_eq!(
+            failed.turn_error().and_then(|err| err.label.as_deref()),
+            Some(fail_kind)
+        );
+        assert_eq!(
+            failed.take_lifecycle().expect(fail_kind).signal,
+            LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("3".to_owned()),
+            }
+        );
+    }
+
+    // Real dsh nests `{ code, message }` inside `reason.error`; detail collapses whitespace,
+    // falls back to `code`, and stays `None` when both are absent.
+    for (label, error_obj, expected_detail) in [
+        (
+            "message preferred and collapsed",
+            json!({
+                "code": "no_api_key",
+                "message": "  llm-deepseek:\n  no API key for provider  "
+            }),
+            Some("llm-deepseek: no API key for provider"),
+        ),
+        (
+            "code fallback",
+            json!({ "code": "rate_limit" }),
+            Some("rate_limit"),
+        ),
+        ("empty error object", json!({}), None),
+    ] {
+        let mut errored = decode(
+            "turn_end",
+            json!({
+                "session_id": "sess-1",
+                "turn": 4,
+                "reason": {
+                    "kind": "error",
+                    "error": error_obj
+                }
+            }),
+        );
+        assert_eq!(
+            errored.turn_error().and_then(|err| err.label.as_deref()),
+            expected_detail,
+            "{label}"
+        );
+        assert_eq!(
+            errored.take_lifecycle().expect(label).signal,
+            LifecycleSignal::TurnEnded {
+                errored: true,
+                parked_on_background: false,
+                turn_id: Some("4".to_owned()),
+            },
+            "{label}"
+        );
+    }
+
+    // 6. session_end ends the session cleanly
+    let mut end = decode("session_end", json!({"session_id": "sess-1"}));
+    assert!(end.ends_session());
+    assert_eq!(
+        end.take_lifecycle().expect("session_end").signal,
+        LifecycleSignal::Ended
+    );
+    let final_step = step(
+        Some(&LifecycleState {
+            status: AgentStatus::Idle,
+            phase: TurnPhase::Idle,
+            compacting: false,
+        }),
+        None,
+        PriorTurnIds::default(),
+        &LifecycleSignal::Ended,
+    );
+    assert_eq!(final_step.next.status, AgentStatus::Idle);
+
+    // 7. Unknown events (including removed agent_status) stay silent with no lifecycle
+    assert!(
+        !super::DEEPSEEK_HOOKS
+            .iter()
+            .any(|hook| hook.event == "agent_status")
+    );
+    for event in ["agent_status", "future_event"] {
+        let unknown = decode(event, json!({"session_id": "sess-1", "status": "idle"}));
+        assert_eq!(unknown.class(), AgentHookClass::Unknown, "{event}");
+        assert_eq!(unknown.reply(), &HookReply::Silent, "{event}");
+        assert!(unknown.lifecycle().is_none(), "{event}");
+    }
+}
+
+#[test]
+fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools() {
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::{
+        LifecycleSignal, LifecycleState, PriorTurnIds, TransitionKind, step,
+    };
+    use crate::agents::{AgentHookClass, AskKind, HookReply};
+
+    let empty = BTreeMap::new();
+    let decode = |event: &str, payload: serde_json::Value| {
+        DeepSeekAdapter
+            .decode_hook(event, &payload, &empty)
+            .expect("decode_hook")
+    };
+
+    // Permission approval ask + resolution
+    let mut approval = decode(
+        "approval_request",
+        json!({
+            "session_id": "sess-1",
+            "tool_name": "bash",
+            "call_id": "call-approve",
+            "reason": "run git push"
+        }),
+    );
+    assert_eq!(approval.class(), AgentHookClass::AwaitingUser);
+    assert_eq!(approval.reply(), &HookReply::Silent);
+    let approval_obs = approval.take_lifecycle().expect("approval lifecycle");
+    assert_eq!(
+        approval_obs.signal,
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Permission,
+            ask_id: None,
+            detail: Some("bash: run git push".to_owned()),
+            extra_questions: 0,
+            native_key: Some("call-approve".to_owned()),
+        }
+    );
+
+    // Keyed ask survives a sibling tool completion and clears only on matching resolution
+    let waiting = LifecycleState {
+        status: AgentStatus::Waiting,
+        phase: TurnPhase::Idle,
+        compacting: false,
+    };
+    let mut sibling = decode(
+        "tool_end",
+        json!({"session_id": "sess-1", "tool_name": "read", "call_id": "call-sibling"}),
+    );
+    let sibling_sig = sibling.take_lifecycle().expect("sibling").signal;
+    let survived = step(
+        Some(&waiting),
+        Some("call-approve"),
+        PriorTurnIds::default(),
+        &sibling_sig,
+    );
+    assert_eq!(survived.next.status, AgentStatus::Waiting);
+    assert!(matches!(survived.kind, TransitionKind::Ignored { .. }));
+
+    let mut resolved = decode(
+        "approval_resolved",
+        json!({"session_id": "sess-1", "call_id": "call-approve"}),
+    );
+    assert_eq!(resolved.reply(), &HookReply::Silent);
+    let resolved_sig = resolved.take_lifecycle().expect("resolved").signal;
+    assert_eq!(
+        resolved_sig,
+        LifecycleSignal::AskResolved {
+            native_key: Some("call-approve".to_owned())
+        }
+    );
+    let cleared = step(
+        Some(&waiting),
+        Some("call-approve"),
+        PriorTurnIds::default(),
+        &resolved_sig,
+    );
+    assert_eq!(cleared.next.status, AgentStatus::Running);
+
+    // Settling the turn clears the keyed approval wait; a late approval_resolved stays settled.
+    let mut turn_settled = decode(
+        "turn_end",
+        json!({"session_id": "sess-1", "turn": 1, "reason": {"kind": "completed"}}),
+    );
+    let settled_sig = turn_settled.take_lifecycle().expect("turn_end").signal;
+    let settled = step(
+        Some(&waiting),
+        Some("call-approve"),
+        PriorTurnIds::default(),
+        &settled_sig,
+    );
+    assert_eq!(settled.next.status, AgentStatus::Success);
+    let late_approval = step(
+        Some(&settled.next),
+        None,
+        PriorTurnIds::default(),
+        &resolved_sig,
+    );
+    assert_eq!(late_approval.next.status, AgentStatus::Success);
+    assert!(matches!(late_approval.kind, TransitionKind::Ignored { .. }));
+
+    // Question + plan_approval + permission intents on user_questions_request
+    let mut question = decode(
+        "user_questions_request",
+        json!({
+            "session_id": "sess-1",
+            "ask_kind": "question",
+            "request_id": "q-1",
+            "questions": [
+                {
+                    "question": "Which target?",
+                    "options": [{"label": "debug"}, {"label": "release"}]
+                },
+                {
+                    "question": "Run tests?"
+                }
+            ]
+        }),
+    );
+    assert_eq!(question.class(), AgentHookClass::AwaitingUser);
+    assert_eq!(question.reply(), &HookReply::Silent);
+    assert_eq!(question.questions().len(), 2);
+    let q_obs = question.take_lifecycle().expect("question lifecycle");
+    assert_eq!(
+        q_obs.signal,
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::Question,
+            ask_id: None,
+            detail: Some("Which target?".to_owned()),
+            extra_questions: 1,
+            native_key: Some("q-1".to_owned()),
+        }
+    );
+
+    let mut plan = decode(
+        "user_questions_request",
+        json!({
+            "session_id": "sess-1",
+            "ask_kind": "plan_approval",
+            "request_id": "plan-1",
+            "detail": "Approve implementation plan"
+        }),
+    );
+    assert_eq!(plan.class(), AgentHookClass::AwaitingUser);
+    assert_eq!(plan.reply(), &HookReply::Silent);
+    assert_eq!(
+        plan.take_lifecycle().expect("plan lifecycle").signal,
+        LifecycleSignal::AwaitingInput {
+            kind: AskKind::PlanApproval,
+            ask_id: None,
+            detail: Some("Approve implementation plan".to_owned()),
+            extra_questions: 0,
+            native_key: Some("plan-1".to_owned()),
+        }
+    );
+
+    let mut q_resolved = decode(
+        "user_questions_resolved",
+        json!({"session_id": "sess-1", "request_id": "plan-1"}),
+    );
+    let q_resolved_sig = q_resolved.take_lifecycle().expect("q_resolved").signal;
+    assert_eq!(
+        q_resolved_sig,
+        LifecycleSignal::AskResolved {
+            native_key: Some("plan-1".to_owned())
+        }
+    );
+    let q_mismatch = step(
+        Some(&waiting),
+        Some("q-1"),
+        PriorTurnIds::default(),
+        &q_resolved_sig,
+    );
+    assert_eq!(q_mismatch.next.status, AgentStatus::Waiting);
+    assert!(matches!(q_mismatch.kind, TransitionKind::Ignored { .. }));
+    let q_settled = step(
+        Some(&waiting),
+        Some("plan-1"),
+        PriorTurnIds::default(),
+        &settled_sig,
+    );
+    assert_eq!(q_settled.next.status, AgentStatus::Success);
+    let late_question = step(
+        Some(&q_settled.next),
+        None,
+        PriorTurnIds::default(),
+        &q_resolved_sig,
+    );
+    assert_eq!(late_question.next.status, AgentStatus::Success);
+    assert!(matches!(late_question.kind, TransitionKind::Ignored { .. }));
+
+    // Sparse / malformed payloads never panic and stay silent
+    for event in [
+        "session_start",
+        "turn_start",
+        "turn_end",
+        "approval_request",
+        "user_questions_request",
+        "subagent_start",
+        "subagent_end",
+    ] {
+        let out = decode(event, json!({}));
+        assert_eq!(out.reply(), &HookReply::Silent, "{event}");
+        assert!(out.lifecycle().is_none(), "{event} without session_id");
+    }
+}
+
+#[test]
+fn hook_subagents_resolve_distinct_child_and_quarantine_bad_ids() {
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::LifecycleSignal;
+
+    let empty = BTreeMap::new();
+    let mut start = DeepSeekAdapter
+        .decode_hook(
+            "subagent_start",
+            &json!({
+                "session_id": "parent-1",
+                "parent_session_id": "parent-1",
+                "child_id": "child-1",
+                "cwd": "/work/repo",
+                "agent_version": "0.2.2-rc.5"
+            }),
+            &empty,
+        )
+        .unwrap();
+    assert_eq!(
+        start.routing().context_agent_id(),
+        Some(&AgentSessionId::from("parent-1"))
+    );
+    assert_eq!(
+        start.event_agent_id(),
+        Some(&AgentSessionId::from("child-1"))
+    );
+    let obs = start.take_lifecycle().expect("subagent_start lifecycle");
+    assert_eq!(obs.agent_id, Some(AgentSessionId::from("child-1")));
+    assert_eq!(obs.parent_agent_id, Some(AgentSessionId::from("parent-1")));
+    assert_eq!(obs.signal, LifecycleSignal::SubagentStarted);
+    let ctx = start.take_observed_context().expect("parent context");
+    assert_eq!(ctx.agent_id, AgentSessionId::from("parent-1"));
+    assert_eq!(ctx.context.agent_version.as_deref(), Some("0.2.2-rc.5"));
+
+    let mut stop_ok = DeepSeekAdapter
+        .decode_hook(
+            "subagent_end",
+            &json!({
+                "session_id": "parent-1",
+                "parent_session_id": "parent-1",
+                "child_id": "child-1",
+                "stop_reason": "completed",
+                "last_assistant_message": "found 3 files"
+            }),
+            &empty,
+        )
+        .unwrap();
+    assert_eq!(stop_ok.final_message(), Some("found 3 files"));
+    assert_eq!(
+        stop_ok.take_lifecycle().expect("subagent_end").signal,
+        LifecycleSignal::SubagentStopped { errored: false }
+    );
+
+    for (stop_reason, expected_errored) in [
+        ("error", true),
+        ("max-tokens", true),
+        ("refusal", true),
+        ("completed", false),
+        ("aborted", false),
+        ("failed", false),
+        ("timeout", false),
+        ("blocked", false),
+        ("forked", false),
+    ] {
+        let mut stop = DeepSeekAdapter
+            .decode_hook(
+                "subagent_end",
+                &json!({
+                    "session_id": "parent-1",
+                    "parent_session_id": "parent-1",
+                    "child_id": "child-1",
+                    "stop_reason": stop_reason
+                }),
+                &empty,
+            )
+            .unwrap();
+        assert_eq!(
+            stop.take_lifecycle().expect(stop_reason).signal,
+            LifecycleSignal::SubagentStopped {
+                errored: expected_errored
+            },
+            "stop_reason={stop_reason}"
+        );
+    }
+
+    // Equal child and parent ids are quarantined
+    let quarantined = DeepSeekAdapter
+        .decode_hook(
+            "subagent_start",
+            &json!({
+                "session_id": "same-id",
+                "parent_session_id": "same-id",
+                "child_id": "same-id"
+            }),
+            &empty,
+        )
+        .unwrap();
+    assert!(quarantined.lifecycle().is_none());
+}
+
+#[test]
+fn hook_observe_context_stamps_agent_version_and_decode_stamps_transcript_path() {
+    use crate::agents::capabilities::HookCapability;
+
+    let observed = DeepSeekAdapter
+        .observe_context(
+            "deepseek",
+            &json!({
+                "session_id": "sess-v",
+                "agent_version": "0.2.2-rc.5"
+            }),
+        )
+        .expect("context observation");
+    assert_eq!(observed.agent_id, AgentSessionId::from("sess-v"));
+    assert_eq!(
+        observed.context.agent_version.as_deref(),
+        Some("0.2.2-rc.5")
+    );
+    assert!(
+        DeepSeekAdapter
+            .observe_context("deepseek", &json!({"session_id": "sess-v"}))
+            .is_none()
+    );
+    assert!(
+        DeepSeekAdapter
+            .observe_context(
+                "deepseek",
+                &json!({"session_id": "sess-v", "agent_version": "   "})
+            )
+            .is_none()
+    );
+
+    // When the session log already exists under DSH_HOME, decode_hook stamps transcript_path.
+    let dir = tempfile::tempdir().unwrap();
+    let dsh_home = dir.path().join("dsh");
+    let log_path = dsh_home.join("sessions/--work-repo--/sess-v/session.v4.jsonl.zstd");
+    fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+    fs::write(
+        &log_path,
+        frame(&[header_line("sess-v", 1_760_000_000_000, "/work/repo")]),
+    )
+    .unwrap();
+    let login_env = BTreeMap::from([(
+        "DSH_HOME".to_owned(),
+        dsh_home.to_string_lossy().into_owned(),
+    )]);
+    // Durable transcript boundaries stamp transcript_path; mid-turn events, turn_start,
+    // and state_snapshot updates skip the scan because the event log strips them there.
+    let expected_path = log_path.to_string_lossy();
+    for (event, payload) in [
+        (
+            "session_start",
+            json!({
+                "session_id": "sess-v",
+                "cwd": "/work/repo",
+                "agent_version": "0.2.2-rc.5"
+            }),
+        ),
+        (
+            "turn_end",
+            json!({
+                "session_id": "sess-v",
+                "cwd": "/work/repo",
+                "turn": 1,
+                "reason": {"kind": "completed"},
+                "agent_version": "0.2.2-rc.5"
+            }),
+        ),
+        (
+            "session_end",
+            json!({
+                "session_id": "sess-v",
+                "cwd": "/work/repo",
+                "agent_version": "0.2.2-rc.5"
+            }),
+        ),
+    ] {
+        let mut out = DeepSeekAdapter
+            .decode_hook(event, &payload, &login_env)
+            .unwrap();
+        let obs = out.take_lifecycle().expect(event);
+        assert_eq!(
+            obs.transcript_path.as_deref(),
+            Some(expected_path.as_ref()),
+            "{event} must stamp transcript_path"
+        );
+        let ctx = out.take_observed_context().expect("observed_context");
+        assert_eq!(ctx.context.agent_version.as_deref(), Some("0.2.2-rc.5"));
+    }
+    for (event, payload) in [
+        (
+            "turn_start",
+            json!({"session_id": "sess-v", "cwd": "/work/repo", "turn": 1, "prompt": "go"}),
+        ),
+        (
+            "tool_start",
+            json!({"session_id": "sess-v", "tool_name": "bash", "call_id": "c1"}),
+        ),
+        (
+            "tool_end",
+            json!({"session_id": "sess-v", "tool_name": "bash", "call_id": "c1"}),
+        ),
+        (
+            "turn_start",
+            json!({"session_id": "sess-v", "turn": 1, "prompt": "mid-turn steer", "state_snapshot": true}),
+        ),
+    ] {
+        let mut out = DeepSeekAdapter
+            .decode_hook(event, &payload, &login_env)
+            .unwrap();
+        let obs = out.take_lifecycle().expect(event);
+        assert_eq!(
+            obs.transcript_path, None,
+            "{event} must not trigger a session_transcript scan"
+        );
+    }
+}
+
+#[test]
+fn hook_mid_turn_state_snapshot_carries_prompt_without_task_or_empty_lifecycle() {
+    use crate::agents::capabilities::HookCapability;
+    use crate::agents::lifecycle::LifecycleSignal;
+
+    let empty = BTreeMap::new();
+    let mut with_prompt = DeepSeekAdapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "session_id": "sess-snap",
+                "turn": 2,
+                "prompt": "follow up now",
+                "state_snapshot": true
+            }),
+            &empty,
+        )
+        .unwrap();
+    let obs = with_prompt.take_lifecycle().expect("snapshot lifecycle");
+    assert_eq!(
+        obs.signal,
+        LifecycleSignal::TurnStarted {
+            turn_id: Some("2".to_owned())
+        }
+    );
+    assert_eq!(obs.state_snapshot, Some(true));
+    assert_eq!(
+        obs.prompt.as_ref().map(|p| p.as_str()),
+        Some("follow up now")
+    );
+    assert_eq!(obs.task, None);
+
+    let blank_prompt = DeepSeekAdapter
+        .decode_hook(
+            "turn_start",
+            &json!({
+                "session_id": "sess-snap",
+                "turn": 2,
+                "prompt": "   ",
+                "state_snapshot": true
+            }),
+            &empty,
+        )
+        .unwrap();
+    assert!(blank_prompt.lifecycle().is_none());
+}
+
+#[test]
+fn launch_env_skips_launchpad_and_workspace_home_on_boot() {
+    use crate::agents::capabilities::LaunchCapability;
+
+    assert_eq!(
+        DeepSeekAdapter.launch_env(),
+        vec![
+            ("DSH_TUI_NO_LAUNCHPAD", "1"),
+            ("DSH_TUI_WORKSPACE_TARGET", "."),
+        ]
+    );
+}
+
+#[test]
+fn hook_session_start_maps_origin_for_fresh_resume_and_forked() {
+    use crate::agents::SessionOrigin;
+    use crate::agents::capabilities::HookCapability;
+
+    let empty = BTreeMap::new();
+    for (label, payload, expected_origin) in [
+        (
+            "fresh startup",
+            json!({ "session_id": "s-fresh", "source": "startup" }),
+            Some(SessionOrigin::Fresh),
+        ),
+        (
+            "plain resume",
+            json!({ "session_id": "s-resume", "source": "resume" }),
+            None,
+        ),
+        (
+            "forked startup",
+            json!({
+                "session_id": "s-fork",
+                "source": "startup",
+                "forked": true,
+                "agent_version": "0.2.2-rc.5"
+            }),
+            Some(SessionOrigin::Forked),
+        ),
+        (
+            "forked resume",
+            json!({
+                "session_id": "s-fork-resume",
+                "source": "resume",
+                "forked": true,
+                "agent_version": "0.2.2-rc.5"
+            }),
+            Some(SessionOrigin::Forked),
+        ),
+    ] {
+        let mut out = DeepSeekAdapter
+            .decode_hook("session_start", &payload, &empty)
+            .unwrap();
+        let obs = out.take_lifecycle().expect(label);
+        assert_eq!(obs.origin, expected_origin, "{label}");
+        if payload.get("agent_version").is_some() {
+            let ctx = out.take_observed_context().expect(label);
+            assert_eq!(
+                ctx.agent_id,
+                AgentSessionId::from(payload["session_id"].as_str().unwrap()),
+                "{label}: fork context must stay on the fork session id"
+            );
+        }
+    }
+}
