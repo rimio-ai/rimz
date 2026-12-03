@@ -68,7 +68,7 @@ The installation, runtime-control, session, and transcript capability traits are
 
 `derive_coverage`, `derive_lifecycle_hooks`, and `derive_user_coverage` compute both coverage matrices from `emits`, the capability flags, and which probes are declared. The published claims therefore follow the bundle and cannot drift from it. The reference's [coverage table](../../reference/agent-plugins.md#coverage-and-doctor) lists the condition for each concern. The code adds these details:
 
-- A concern is `Wired` when its condition holds and `Unsupported` otherwise. `idle_notification` is the one exception: it is always `Partial`, through `turn_end` and the stall window.
+- A concern is `Wired` when its condition holds and `Unsupported` otherwise, and an unsupported `turn_lifecycle` names the missing canonical events and the bundle's `agent.toml`. `idle_notification` is the one exception: it is always `Partial`, through `turn_end` and the stall window.
 - `answer`, `launch_reminders`, `background_parking`, `background_shells`, `hook_install`, `tool_stats`, and `remote_control` are always `Unsupported`. The `hook_install` reason names the bundle's setup doc.
 - `context_usage` is the one concern that a capability flag (`context-usage`) can wire without a matching event.
 - Each lifecycle-hook row is `Native` exactly when its canonical event is in `emits`. The exception is `lost`, which is always `Derived` through the `rimz exec` wrapper.
