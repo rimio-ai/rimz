@@ -1641,4 +1641,33 @@ mod unloaded_hold_tests {
         let req = rimz::launcher::swap::relaunch_request(&agent, &posture, action, None, None);
         assert_eq!(super::super::exec_card_handle(&req.identity), None);
     }
+
+    #[test]
+    fn hold_start_resets_terminal_modes_before_and_after_leaving_alt_screen() {
+        let pty = nix::pty::openpty(None, None).unwrap();
+        let mut slave = std::fs::File::from(pty.slave);
+        let mut master = std::fs::File::from(pty.master);
+        super::super::reset_hold_terminal_modes(&mut slave).unwrap();
+        drop(slave);
+
+        let mut received = Vec::new();
+        let mut buf = [0u8; 512];
+        loop {
+            match std::io::Read::read(&mut master, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&buf[..n]),
+                Err(err) if err.raw_os_error() == Some(nix::errno::Errno::EIO as i32) => break,
+                Err(err) => panic!("reading pty master failed: {err}"),
+            }
+        }
+        let expected = format!(
+            "{reset}\x1b[?1049l{reset}",
+            reset = rimz::remote::tty::EMULATOR_RESET
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&received),
+            expected,
+            "hold start must write EMULATOR_RESET, leave alternate screen, and write EMULATOR_RESET again"
+        );
+    }
 }

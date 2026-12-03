@@ -2911,6 +2911,18 @@ fn exec_card_handle(identity: &rimz::harness::launch::ExecIdentity) -> Option<St
     )
 }
 
+/// Reset DEC private modes and the kitty keyboard stack on both the active
+/// screen and the main screen so a killed provider's focus reporting, mouse
+/// tracking, or bracketed paste cannot spuriously wake the unloaded hold.
+#[cfg(unix)]
+fn reset_hold_terminal_modes(w: &mut impl Write) -> std::io::Result<()> {
+    let reset = rimz::remote::tty::EMULATOR_RESET.as_bytes();
+    w.write_all(reset)?;
+    w.write_all(b"\x1b[?1049l")?;
+    w.write_all(reset)?;
+    w.flush()
+}
+
 #[cfg(unix)]
 fn run_hold_unloaded(
     path: &Path,
@@ -2937,6 +2949,10 @@ fn run_hold_unloaded(
     };
     if request.attach_on_start {
         attach_and_record_unloaded(&paths, &runtime, &own_pane, &request)?;
+    }
+
+    if std::io::stdout().is_terminal() {
+        let _ = reset_hold_terminal_modes(&mut std::io::stdout().lock());
     }
 
     let label = request.name.as_deref().map_or_else(
