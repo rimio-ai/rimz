@@ -672,3 +672,140 @@ fn marker_write_failure_reports_the_reason_and_removes_the_root() {
         "{error:?}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_stub_feeds_resume_session_start_through_room_binary() {
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/sandbox-room/claude");
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let tmp = root.path().join("tmp");
+    let worktree = home.join("room-worktrees/probe");
+    let branch_dir = root.path().join("branch");
+    let decoy_dir = root.path().join("decoy");
+    let recorded = root.path().join("recorded");
+    for dir in [&home, &tmp, &worktree, &branch_dir, &decoy_dir, &recorded] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let room_rimz = branch_dir.join("rimz");
+    std::fs::write(
+        &room_rimz,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{rec}/argv'\nprintf '%s' \"$RIMZ_AGENT_PID\" > '{rec}/pid'\ncat > '{rec}/stdin'\n",
+            rec = recorded.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&room_rimz, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let decoy_rimz = decoy_dir.join("rimz");
+    std::fs::write(
+        &decoy_rimz,
+        format!(
+            "#!/bin/sh\ntouch '{rec}/decoy-called'\n",
+            rec = recorded.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&decoy_rimz, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // CI containers omit `jq`; shadow it so a host with `jq` catches any regression.
+    let decoy_jq = decoy_dir.join("jq");
+    std::fs::write(
+        &decoy_jq,
+        format!(
+            "#!/bin/sh\ntouch '{rec}/jq-called'\nexit 127\n",
+            rec = recorded.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&decoy_jq, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let record = RoomRecord {
+        mux: "tmux".into(),
+        session: "room-test".into(),
+        workspace_id: "ws_000000000000000000000000".into(),
+        worktree: worktree.clone(),
+        repo: home.join("room"),
+        stub_dir: home.join("bin"),
+        binary: room_rimz,
+    };
+    RoomRecord::write(root.path(), &record).unwrap();
+
+    let path = std::env::join_paths(std::iter::once(decoy_dir).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
+
+    let run_stub = |args: &[&str]| {
+        let mut child = KillOnDrop(
+            Command::new(&stub)
+                .args(args)
+                .current_dir(&worktree)
+                .env("HOME", &home)
+                .env("TMPDIR", &tmp)
+                .env("PATH", &path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let pid = child.0.id();
+        let fifo = tmp.join(format!("agent-seats/{pid}/requests"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fifo.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "stub did not open its seat fifo for {args:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "stub exited instead of holding the seat for {args:?}"
+        );
+        pid
+    };
+
+    // Fresh launch and picker (`--resume --model ...`) must not feed a hook.
+    run_stub(&[]);
+    run_stub(&["--resume", "--model", "chosen"]);
+    assert!(!recorded.join("argv").exists());
+    assert!(!recorded.join("decoy-called").exists());
+
+    // Exact-ID resume feeds SessionStart(source=resume) through the room's binary.
+    let pid = run_stub(&["--resume", "sess-resume-1", "--effort", "xhigh"]);
+    assert!(!recorded.join("decoy-called").exists());
+    assert!(!recorded.join("jq-called").exists());
+    assert_eq!(
+        std::fs::read_to_string(recorded.join("argv"))
+            .unwrap()
+            .trim(),
+        "hooks feed --source claude"
+    );
+    assert_eq!(
+        std::fs::read_to_string(recorded.join("pid")).unwrap(),
+        pid.to_string()
+    );
+    let payload: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(recorded.join("stdin")).unwrap()).unwrap();
+    assert_eq!(
+        payload,
+        serde_json::json!({
+            "hook_event_name": "SessionStart",
+            "session_id": "sess-resume-1",
+            "cwd": worktree.to_string_lossy(),
+            "source": "resume",
+        })
+    );
+}

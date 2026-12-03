@@ -3,6 +3,36 @@ case "$1" in
   --version) echo "9.9.9 (Claude Code)"; exit 0 ;;
   auth) echo '{"loggedIn":true,"authMethod":"api","subscriptionType":"max"}'; exit 0 ;;
 esac
+# Report a resume SessionStart so an unload wake does not wait out the hold limit.
+if [ "$1" = "--resume" ] && [ -n "${2:-}" ]; then
+  case "$2" in
+    -*) ;;
+    *)
+      if [ -r "$HOME/../room.json" ]; then
+        python3 - "$HOME/../room.json" "$2" "$PWD" "$$" >/dev/null 2>&1 <<'PY' || true
+import json, os, subprocess, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rimz_bin = json.load(f).get("binary")
+if isinstance(rimz_bin, str) and rimz_bin and os.path.isfile(rimz_bin) and os.access(rimz_bin, os.X_OK):
+    payload = json.dumps({
+        "hook_event_name": "SessionStart",
+        "session_id": sys.argv[2],
+        "cwd": sys.argv[3],
+        "source": "resume",
+    })
+    subprocess.run(
+        [rimz_bin, "hooks", "feed", "--source", "claude"],
+        input=payload.encode("utf-8"),
+        env={**os.environ, "RIMZ_AGENT_PID": sys.argv[4]},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+PY
+      fi
+      ;;
+  esac
+fi
 # Outlive any held room: a seat whose command exits looks like a crashed agent.
 seat="$TMPDIR/agent-seats/$$"
 mkdir -p "$seat"

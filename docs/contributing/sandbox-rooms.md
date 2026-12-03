@@ -32,7 +32,7 @@ Every held room has the same contents:
 - three tabs, each with a sidebar: `rimzd` (the daemon tab), a shell tab, and `#probe` (the team)
 - one terminal client, 200 columns by 50 rows, attached from a detached tmux session named `room-client` on the sandbox's own tmux server. To watch the room yourself, run `target/debug/xtask sandbox in "$ROOT" -- tmux attach -t room-client` in a terminal.
 - a state directory at `$ROOT/home/.rimz/ws/<session>/`, which holds `audit/` and `log/`, and a runtime directory at `$ROOT/runtime/rimz/ws/<session>/`, which holds `live/` and `lanes/`, with `<session>` the card's `Session:` value
-- a stub `claude` (`xtask/assets/sandbox-room/claude`) in place of the real provider: it answers `--version` and never takes a turn
+- a stub `claude` (`xtask/assets/sandbox-room/claude`) in place of the real provider: it answers `--version`, reports a `SessionStart` on `--resume <id>`, and never takes a turn
 
 A room that fails to start keeps its sandbox root at the path the error prints, with the startup error in `<root>/kept`. Its servers and processes are already stopped. Remove the root with the printed `rm -rf` command when you are done reading it.
 
@@ -112,7 +112,7 @@ error: arming a shell is only available to an agent RimZ can identify; run this 
 
 `--as <@handle>` copies that agent's session keys into the command's environment and sets `RIMZ_AGENT_PID` to the stub, so hooks it feeds are attributed to the agent. Use a qualified handle (`@coder#probe`) when the short form is ambiguous. A feed under `--as` with a session id the agent does not own moves the agent onto that session, so time or probe a feed from a plain `sandbox in` shell instead. `--as-ancestor <@handle>` is meant to run the command as a child of the stub with no agent keys, to exercise caller detection by process ancestry. It refuses with `agent pid <pid> has no serving seat`, because the stub creates its seat in its own temporary directory and `sandbox in` looks for it under `<root>/tmp`.
 
-The stub never starts a provider session, so the agent stays provisional until you feed one. A shell or a watch arms either way. Feed a session with [`scripts/live-check/feed-claude-turn.sh`](../../scripts/live-check/feed-claude-turn.sh). With no steps after the handle, it sends one finished turn: `SessionStart`, `UserPromptSubmit`, a statusline with a context reading, and `Stop`. The room applies a hook a moment after the feed returns:
+The stub never starts a fresh provider session, so the agent stays provisional until you feed one. A shell or a watch arms either way. Feed a session with [`scripts/live-check/feed-claude-turn.sh`](../../scripts/live-check/feed-claude-turn.sh). With no steps after the handle, it sends one finished turn: `SessionStart`, `UserPromptSubmit`, a statusline with a context reading, and `Stop`. The room applies a hook a moment after the feed returns:
 
 ```console
 $ scripts/live-check/feed-claude-turn.sh "$ROOT" '@coder#probe'

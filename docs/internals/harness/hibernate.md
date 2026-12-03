@@ -312,3 +312,5 @@ A [sandbox room](../../contributing/sandbox-rooms.md) skips hibernation unless y
 4. Restart the agent with `rz agents restart '@coder#probe'`, so its new launch places the provider in a scope under the fresh admission.
 
 Set a short schedule in `$ROOT/home/.rimz/config.toml` (`[agents.hibernate]` with `after = "1m"` and `deep_after = "3m"`). Run the room card's Look on another tab, since a focused pane never freezes. The agent must rest with no message, wait, or run outstanding. Then read `cgroup.freeze` and `memory.stat` in the agent's scope, and `rz agents show '@coder#probe'` for the hibernation line. Wake the agent with `rz message '@coder#probe' <text>`, then check the `wake` and `wake_refault` records in `$ROOT/home/.rimz/ws/$SESSION/audit/hibernate.log.jsonl` and the `Hibernate:` line of `rz stats`.
+
+An unload wake needs no stub patch: when launched with `--resume <id>`, `xtask/assets/sandbox-room/claude` feeds a Claude `SessionStart` (`source: "resume"`) through the room's `rimz` binary.
