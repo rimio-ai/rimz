@@ -1063,10 +1063,30 @@ fn head_facts(worktree: &Path) -> HeadFacts {
         .next()
         .filter(|line| !line.is_empty() && *line != "HEAD")
         .map(ToOwned::to_owned);
-    let merge_in_progress = lines
-        .take(4)
-        .filter(|line| !line.is_empty())
-        .any(|raw| git_path_from_rev_parse(worktree, raw).exists());
+    let mut next_path = || {
+        lines
+            .next()
+            .filter(|line| !line.is_empty())
+            .map(|raw| git_path_from_rev_parse(worktree, raw))
+    };
+    let merge_head = next_path();
+    let cherry_pick_head = next_path();
+    let rebase_merge = next_path();
+    let rebase_apply = next_path();
+    let merge_in_progress = [&merge_head, &cherry_pick_head, &rebase_merge, &rebase_apply]
+        .into_iter()
+        .flatten()
+        .any(|path| path.exists());
+    let branch = branch.or_else(|| {
+        let dirs: Vec<&Path> = [&rebase_merge, &rebase_apply]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::as_path)
+            .collect();
+        super::git_refs::rebase_branch_from_dirs(&dirs)
+            .ok()
+            .flatten()
+    });
 
     HeadFacts {
         head_sha,

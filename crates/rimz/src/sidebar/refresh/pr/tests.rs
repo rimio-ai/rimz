@@ -1325,6 +1325,268 @@ fn definitive_discovery_absences_stay_unsupported() {
 }
 
 #[test]
+fn mid_rebase_checkout_discovers_rebasing_branch_and_keeps_pr_continuity() {
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path().display().to_string();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.name", "test"],
+        &["config", "user.email", "test@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    ] {
+        git_in(repo.path(), args);
+    }
+    std::fs::write(repo.path().join("conflict.txt"), "base\n").unwrap();
+    git_in(repo.path(), &["add", "conflict.txt"]);
+    git_in(repo.path(), &["commit", "-qm", "base"]);
+
+    git_in(repo.path(), &["switch", "-qc", "feat/rebase-pr"]);
+    std::fs::write(repo.path().join("conflict.txt"), "feature\n").unwrap();
+    git_in(repo.path(), &["commit", "-aqm", "feature"]);
+
+    git_in(repo.path(), &["switch", "-q", "main"]);
+    std::fs::write(repo.path().join("conflict.txt"), "main\n").unwrap();
+    git_in(repo.path(), &["commit", "-aqm", "main"]);
+    let main_sha = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+
+    git_in(repo.path(), &["switch", "-q", "feat/rebase-pr"]);
+    let mut state = super::super::ProducerRefreshState::default();
+    let needed = [path.clone()];
+    let before = build_targets(
+        &BTreeMap::new(),
+        &needed,
+        &DiffStatsCache::default(),
+        &mut state,
+    );
+    assert_eq!(before.targets.len(), 1);
+    assert_eq!(before.targets[0].branch, "feat/rebase-pr");
+    let prior_link = before.targets[0].pr_link(
+        WorktreePrState::Open,
+        42,
+        Some(WorktreeCi::Passing),
+        Some("remote-head".into()),
+        None,
+    );
+
+    // Pause default merge rebase on conflict: HEAD is now detached at main's commit.
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["rebase", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let diff = DiffStatsCache {
+        entries: BTreeMap::from([(
+            path.clone(),
+            DiffStatsCacheEntry {
+                trunk: Some("main".into()),
+                branch: Some("feat/rebase-pr".into()),
+                head_sha: Some(main_sha.clone()),
+                merge_base: Some(main_sha.clone()),
+                merge_in_progress: Some(true),
+                ..DiffStatsCacheEntry::default()
+            },
+        )]),
+    };
+    let spawns_before = crate::proc::testkit::spawn_count();
+    let mid_merge = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    assert_eq!(
+        crate::proc::testkit::spawn_count() - spawns_before,
+        0,
+        "mid-rebase discovery with warm origin needs no git subprocess"
+    );
+    assert!(mid_merge.detached.is_empty());
+    assert!(mid_merge.retryable.is_empty());
+    assert_eq!(mid_merge.targets.len(), 1);
+    assert_eq!(mid_merge.targets[0].branch, "feat/rebase-pr");
+    assert_eq!(
+        mid_merge.targets[0].head_sha.as_deref(),
+        Some(main_sha.as_str())
+    );
+    assert!(mid_merge.targets[0].inherited_head);
+    assert!(
+        mid_merge.targets[0].owns_link(&prior_link),
+        "entering rebase preserves PR link ownership"
+    );
+    // Trunk HEAD SHA mid-rebase does not hide the branch's open PR.
+    let open_map = BTreeMap::from([(
+        "feat/rebase-pr".to_owned(),
+        forge::PrCandidate {
+            number: 42,
+            state: WorktreePrState::Open,
+            created_at: None,
+        },
+    )]);
+    let assigned = assign_states(
+        &mid_merge.targets,
+        &open_map,
+        &BTreeMap::from([(path.clone(), prior_link.clone())]),
+    );
+    assert_eq!(
+        assigned.states.get(&path).and_then(|link| link.number),
+        Some(42)
+    );
+    assert_eq!(
+        assigned.states.get(&path).map(|link| link.state),
+        Some(WorktreePrState::Open)
+    );
+    git_in(repo.path(), &["rebase", "--abort"]);
+
+    // `--apply` rebase paused on conflict resolves from `rebase-apply/head-name`.
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["rebase", "--apply", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mid_apply = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    assert!(mid_apply.detached.is_empty());
+    assert!(mid_apply.retryable.is_empty());
+    assert_eq!(mid_apply.targets.len(), 1);
+    assert_eq!(mid_apply.targets[0].branch, "feat/rebase-pr");
+    git_in(repo.path(), &["rebase", "--abort"]);
+
+    // Linked worktree paused mid-rebase resolves from its per-worktree gitdir.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt = wt_parent.path().join("wt");
+    let wt_path = wt.display().to_string();
+    git_in(
+        repo.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt/rebase",
+            &wt_path,
+            "feat/rebase-pr",
+        ],
+    );
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(&wt)
+            .args(["rebase", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mid_wt = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&wt_path),
+        &DiffStatsCache::default(),
+        &mut state,
+    );
+    assert!(mid_wt.detached.is_empty());
+    assert!(mid_wt.retryable.is_empty());
+    assert_eq!(mid_wt.targets.len(), 1);
+    assert_eq!(mid_wt.targets[0].branch, "wt/rebase");
+
+    // Rebase started from detached HEAD stays Detached.
+    git_in(
+        repo.path(),
+        &["checkout", "-q", "--detach", "feat/rebase-pr"],
+    );
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["rebase", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let detached_rebase = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    assert!(detached_rebase.targets.is_empty());
+    assert!(detached_rebase.retryable.is_empty());
+    assert_eq!(detached_rebase.detached, BTreeSet::from([path.clone()]));
+
+    // Unreadable `rebase-merge/head-name` (EISDIR) is RetryableDiscovery, not Detached.
+    let head_name = repo.path().join(".git/rebase-merge/head-name");
+    std::fs::remove_file(&head_name).unwrap();
+    std::fs::create_dir(&head_name).unwrap();
+    let unreadable = build_targets(&BTreeMap::new(), &needed, &diff, &mut state);
+    assert!(unreadable.targets.is_empty());
+    assert!(unreadable.detached.is_empty());
+    assert_eq!(unreadable.retryable, BTreeSet::from([path]));
+}
+
+#[test]
+fn mid_rebase_reftable_checkout_discovers_rebasing_branch() {
+    let repo = tempfile::tempdir().unwrap();
+    let init = Command::new("git")
+        .arg("-C")
+        .arg(repo.path())
+        .args(["init", "-q", "--ref-format=reftable", "-b", "main"])
+        .status()
+        .unwrap();
+    if !init.success() {
+        return;
+    }
+    let path = repo.path().display().to_string();
+    for args in [
+        &["config", "user.name", "test"][..],
+        &["config", "user.email", "test@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["remote", "add", "origin", "https://github.com/org/repo.git"],
+    ] {
+        git_in(repo.path(), args);
+    }
+    std::fs::write(repo.path().join("conflict.txt"), "base\n").unwrap();
+    git_in(repo.path(), &["add", "conflict.txt"]);
+    git_in(repo.path(), &["commit", "-qm", "base"]);
+
+    git_in(repo.path(), &["switch", "-qc", "feat/reftable-rebase"]);
+    std::fs::write(repo.path().join("conflict.txt"), "feature\n").unwrap();
+    git_in(repo.path(), &["commit", "-aqm", "feature"]);
+
+    git_in(repo.path(), &["switch", "-q", "main"]);
+    std::fs::write(repo.path().join("conflict.txt"), "main\n").unwrap();
+    git_in(repo.path(), &["commit", "-aqm", "main"]);
+
+    git_in(repo.path(), &["switch", "-q", "feat/reftable-rebase"]);
+    assert!(
+        !Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["rebase", "main"])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let mut state = super::super::ProducerRefreshState::default();
+    let discovered = build_targets(
+        &BTreeMap::new(),
+        std::slice::from_ref(&path),
+        &DiffStatsCache::default(),
+        &mut state,
+    );
+    assert!(discovered.detached.is_empty());
+    assert!(discovered.retryable.is_empty());
+    assert_eq!(discovered.targets.len(), 1);
+    assert_eq!(discovered.targets[0].branch, "feat/reftable-rebase");
+}
+
+#[test]
 fn an_unborn_branch_is_a_target_that_drops_the_old_branchs_link() {
     let unborn = tempfile::tempdir().unwrap();
     git_in(unborn.path(), &["init", "-q", "-b", "fresh"]);

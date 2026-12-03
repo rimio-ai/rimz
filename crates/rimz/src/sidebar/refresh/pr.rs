@@ -494,7 +494,7 @@ impl Target {
 
 /// Every needed path's discovery outcome: a target, a retryable failure, or,
 /// absent from both, definitively unsupported; `detached` names the unsupported
-/// paths whose HEAD is detached.
+/// paths whose HEAD is detached outside a branch rebase.
 #[derive(Default)]
 struct Discovered {
     targets: Vec<Target>,
@@ -503,7 +503,7 @@ struct Discovered {
 }
 
 /// One needed path's definitive discovery: a forge target, or none because its HEAD
-/// is detached or because nothing names a supported forge.
+/// is detached outside a branch rebase or because nothing names a supported forge.
 enum Discovery {
     Target(Box<Target>),
     Detached,
@@ -674,8 +674,16 @@ fn discover_target(
             _ => return Err(RetryableDiscovery),
         },
     };
-    let Some(branch) = branch else {
-        return Ok(Discovery::Detached);
+    let branch = match branch {
+        Some(branch) => branch,
+        None => {
+            let Some(branch) =
+                super::git_refs::rebase_branch(&git_dir).map_err(|_| RetryableDiscovery)?
+            else {
+                return Ok(Discovery::Detached);
+            };
+            branch
+        }
     };
     let trunk = is_trunk_branch(
         &branch,
