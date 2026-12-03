@@ -197,6 +197,88 @@ fn presence_probe_with_an_unreadable_live_roster_is_silent() {
 }
 
 #[cfg(unix)]
+#[test]
+fn presence_probe_returns_current_without_dump_or_wait_on_detached_zellij_046() {
+    let make_shim = |version: &str, client_row: &str| {
+        support::zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    {client_row}
+    ;;
+  *" action list-panes --all --json "*)
+    printf '[{{"id":5,"tab_id":0}}]\n'
+    ;;
+esac
+exit 0
+"#
+        ))
+    };
+
+    // 1. Detached 0.46.1: returns Current immediately without dumping or waiting.
+    let room = TestRoom::new();
+    let (temp, shim) = make_shim("0.46.1", "");
+    let started = std::time::Instant::now();
+    let answer =
+        room.backend(&shim)
+            .probe_presence(&room.runtime, "rimz-test", Duration::from_secs(5));
+    let elapsed = started.elapsed();
+    assert_eq!(answer, session::PresenceProbe::Current);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "detached 0.46 probe must not wait RELOAD_PRESENCE_PROBE_TIMEOUT: elapsed={elapsed:?}"
+    );
+    let log = support::shim_log(&temp);
+    assert_eq!(
+        support::command_count(&log, "action list-clients"),
+        1,
+        "{log}"
+    );
+    assert_eq!(
+        support::command_count(&log, "pipe --name rimz:dump_topology"),
+        0,
+        "detached 0.46 probe must not broadcast dump_topology:\n{log}"
+    );
+
+    // 2. Attached 0.46.1: still probes and reports Silent when no publication lands.
+    let room = TestRoom::new();
+    let (attached_temp, attached_shim) = make_shim("0.46.1", "printf '2 terminal_5 zsh\\n'");
+    let attached =
+        room.backend(&attached_shim)
+            .probe_presence(&room.runtime, "rimz-test", Duration::ZERO);
+    assert_eq!(attached, session::PresenceProbe::Silent);
+    let attached_log = support::shim_log(&attached_temp);
+    assert_eq!(
+        support::command_count(&attached_log, "pipe --name rimz:dump_topology"),
+        1,
+        "{attached_log}"
+    );
+
+    // 3. Detached 0.45.1: pre-0.46 keeps probing (plugins stay loaded without clients).
+    let room = TestRoom::new();
+    let (legacy_temp, legacy_shim) = make_shim("0.45.1", "");
+    let legacy =
+        room.backend(&legacy_shim)
+            .probe_presence(&room.runtime, "rimz-test", Duration::ZERO);
+    assert_eq!(legacy, session::PresenceProbe::Silent);
+    let legacy_log = support::shim_log(&legacy_temp);
+    assert_eq!(
+        support::command_count(&legacy_log, "action list-clients"),
+        0,
+        "pre-0.46 probe must not call list-clients:\n{legacy_log}"
+    );
+    assert_eq!(
+        support::command_count(&legacy_log, "pipe --name rimz:dump_topology"),
+        1,
+        "{legacy_log}"
+    );
+}
+
+#[cfg(unix)]
 fn socket_listing_fixture(reply: &str) -> (tempfile::TempDir, ZellijBackend, PathBuf) {
     let (temp, shim) = support::zellij_shim(&format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/zellij.log\"\n{reply}\n"

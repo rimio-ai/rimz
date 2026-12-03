@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use rimz::disk::paths::RuntimePaths;
 use rimz::ids::{MuxName, PaneId, SidebarInstanceId, WorkspaceId};
-use rimz::mux::{MuxBackend, SidebarLiveness, SidebarPaneOptions, SidebarWidth};
+use rimz::mux::{MuxBackend, SidebarLiveness, SidebarPaneOptions, SidebarWidth, zellij};
 use rimz::wakeup::heartbeat::SidebarHeartbeat;
 use tempfile::TempDir;
 
@@ -459,11 +459,21 @@ fn repair_cli_defers_a_detached_add_and_exits_one() {
         "{stdout}\n{}\n{snapshot:#?}",
         String::from_utf8_lossy(&output.stderr),
     );
-    insta::assert_snapshot!(stdout, @r###"
-    Presence plugin silent or stale in 1 session; repair ran from Zellij's live pane list. Run `rimz doctor`; reattach or restart the session to reload the plugin.
-    Deferred reopening the rimzd tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
-    Deferred 1 sidebar repair (no attached client); attach and re-run `rimz sidebar repair`.
-    "###);
+    if zellij::capabilities().is_ok_and(|caps| {
+        caps.parsed_version
+            .is_some_and(|version| version >= (0, 46, 0))
+    }) {
+        insta::assert_snapshot!(stdout, @r###"
+        Deferred reopening the rimzd tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
+        Deferred 1 sidebar repair (no attached client); attach and re-run `rimz sidebar repair`.
+        "###);
+    } else {
+        insta::assert_snapshot!(stdout, @r###"
+        Presence plugin silent or stale in 1 session; repair ran from Zellij's live pane list. Run `rimz doctor`; reattach or restart the session to reload the plugin.
+        Deferred reopening the rimzd tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
+        Deferred 1 sidebar repair (no attached client); attach and re-run `rimz sidebar repair`.
+        "###);
+    }
     assert_eq!(
         snapshot.panes.iter().filter(|pane| !pane.is_plugin).count(),
         1,
