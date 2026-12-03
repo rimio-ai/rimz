@@ -153,6 +153,7 @@ The required set, consolidated from [adapter.md → Adding an agent](../internal
 - PID attribution
 - context mapping from a fixture transcript tail and a fixture transport payload, including the fresh-session zero and unreadable-unknown cases
 - the spend fixture parsing to real entries
+- one launch and one exact-id resume through `rimz agents <kind>` with a stand-in binary on `PATH`, asserting the pane's provider argv (the shape of `crates/rimz/tests/integration/resume.rs::exact_adopted_deepseek_id_resolves_store_only_session_to_dsh_tui_resume`)
 
 Four rules keep those tests honest:
 
