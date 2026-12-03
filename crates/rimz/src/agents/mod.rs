@@ -1452,7 +1452,8 @@ pub fn preflight_launch_dir(
                 fix: if crate::disk::paths::is_under_root(
                     cwd,
                     &crate::disk::paths::empty_dir_root(),
-                ) {
+                ) && adapter.folder_trust_covers_children()
+                {
                     gap.empty_dir_fix(adapter.spec().kind)
                 } else {
                     gap.fix(adapter.spec().kind, "rimz trust grant")

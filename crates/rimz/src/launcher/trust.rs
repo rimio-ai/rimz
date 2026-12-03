@@ -97,8 +97,12 @@ pub fn preflight(
             message
         }
         Some(FolderTrust::Undecided(gap)) => {
+            let covers_children = crate::agents::find_definition(kind)
+                .is_none_or(|adapter| adapter.folder_trust_covers_children());
             let fix =
-                if crate::disk::paths::is_under_root(cwd, &crate::disk::paths::empty_dir_root()) {
+                if crate::disk::paths::is_under_root(cwd, &crate::disk::paths::empty_dir_root())
+                    && covers_children
+                {
                     gap.empty_dir_fix(kind)
                 } else {
                     gap.fix(kind, "rimz trust grant")

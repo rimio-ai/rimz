@@ -152,24 +152,14 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
     if args.json {
         print_json_report(&report, &rows, &empty_dir)?;
     } else {
-        print_agent_report(
-            &rows,
-            "agents",
-            |gap, kind| gap.fix(kind, "rimz trust grant"),
-            None,
-        )?;
-        print_agent_report(
-            &empty_dir,
-            "empty-dir",
-            |gap, kind| gap.empty_dir_fix(kind),
-            Some(&rimz::disk::paths::empty_dir_root()),
-        )?;
+        print_agent_report(&rows)?;
+        print_empty_dir_report(&empty_dir, &rimz::disk::paths::empty_dir_root())?;
     }
     anyhow::ensure!(succeeded, "one or more agent folder-trust grants failed");
     Ok(())
 }
 
-fn collect_empty_dir() -> Result<Vec<rimz::agents::FolderTrustRow>> {
+fn collect_empty_dir() -> Result<Vec<rimz::agents::empty_dir::AccountRow>> {
     let machine = rimz::config::MachineConfig::load()?;
     let logins = rimz::agents::RoomLoginSet::new(
         None,
@@ -184,7 +174,7 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
     let kinds = kinds.unwrap_or_default();
     let mut succeeded = true;
     for kind in kinds {
-        if !rows.iter().any(|row| row.kind == kind) {
+        if !rows.iter().any(|entry| entry.row.kind == kind) {
             writeln!(
                 render::err(),
                 "trust: {kind}: unknown or undetected agent with folder trust"
@@ -194,16 +184,18 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
     }
     let selected: Vec<_> = rows
         .iter()
-        .filter(|row| {
+        .filter(|entry| {
             if kinds.is_empty() {
-                matches!(row.trust, FolderTrust::Undecided(_))
+                matches!(entry.row.trust, FolderTrust::Undecided(_))
             } else {
-                kinds.iter().any(|kind| kind == row.kind)
+                kinds.iter().any(|kind| kind == entry.row.kind)
             }
         })
         .collect();
-    folder_trust::preview(&selected, "rimz trust grant --empty-dir")?;
-    succeeded &= folder_trust::grant(&selected, "trust", "rimz trust grant --empty-dir")?;
+    folder_trust::preview_empty_dir(&selected, "rimz trust grant --empty-dir")?;
+    succeeded &= folder_trust::grant_empty_dir(&selected, "trust", "rimz trust grant --empty-dir")?;
+    // The bulk form skips an account it cannot grant; a kind named in `--agents` must be granted.
+    succeeded &= kinds.is_empty() || !selected.iter().any(|entry| entry.exact_key);
     let rows = collect_empty_dir()?;
     if json {
         #[derive(Serialize)]
@@ -214,12 +206,7 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
             empty_dir: rows.iter().map(folder_trust::Row::for_empty_dir).collect(),
         })?;
     } else {
-        print_agent_report(
-            &rows,
-            "empty-dir",
-            |gap, kind| gap.empty_dir_fix(kind),
-            Some(&rimz::disk::paths::empty_dir_root()),
-        )?;
+        print_empty_dir_report(&rows, &rimz::disk::paths::empty_dir_root())?;
     }
     anyhow::ensure!(succeeded, "one or more agent folder-trust grants failed");
     Ok(())
@@ -243,7 +230,7 @@ struct ReportJson<'a> {
 fn print_json_report(
     report: &TrustReport,
     rows: &[rimz::agents::FolderTrustRow],
-    empty_dir: &[rimz::agents::FolderTrustRow],
+    empty_dir: &[rimz::agents::empty_dir::AccountRow],
 ) -> Result<()> {
     render::json_pretty(&ReportJson {
         agents: rows.iter().map(folder_trust::Row::from).collect(),
@@ -324,34 +311,47 @@ fn trust_banner(state: TrustState) -> &'static str {
     }
 }
 
-fn print_agent_report(
-    rows: &[rimz::agents::FolderTrustRow],
-    heading: &str,
-    fix: impl Fn(&rimz::agents::FolderTrustGap, &str) -> String,
-    folder: Option<&Path>,
-) -> Result<()> {
+fn print_agent_report(rows: &[rimz::agents::FolderTrustRow]) -> Result<()> {
     let mut out = render::out();
-    writeln!(out, "  {heading}:")?;
-    if let Some(folder) = folder {
-        writeln!(out, "    folder: {}", folder.display())?;
-    }
+    writeln!(out, "  agents:")?;
     for row in rows {
-        let state = match &row.trust {
-            FolderTrust::Decided => "decided".to_owned(),
-            FolderTrust::Restricted { .. } => format!(
-                "restricted (saved untrusted) → {}",
-                FolderTrust::RESTRICTED_FIX
-            ),
-            FolderTrust::Undecided(gap) => format!("undecided → {}", fix(gap, row.kind)),
-        };
-        writeln!(
-            out,
-            "    {} ({})  {state}",
-            render::paint(render::palette::identity(row.kind), row.kind),
-            row.login
-        )?;
+        print_folder_trust_row(&mut out, row, |gap| gap.fix(row.kind, "rimz trust grant"))?;
     }
     Ok(())
+}
+
+fn print_empty_dir_report(
+    rows: &[rimz::agents::empty_dir::AccountRow],
+    folder: &Path,
+) -> Result<()> {
+    let mut out = render::out();
+    writeln!(out, "  empty-dir:")?;
+    writeln!(out, "    folder: {}", folder.display())?;
+    for entry in rows {
+        print_folder_trust_row(&mut out, &entry.row, |gap| entry.empty_dir_fix(gap))?;
+    }
+    Ok(())
+}
+
+fn print_folder_trust_row(
+    out: &mut impl Write,
+    row: &rimz::agents::FolderTrustRow,
+    fix: impl FnOnce(&rimz::agents::FolderTrustGap) -> String,
+) -> io::Result<()> {
+    let state = match &row.trust {
+        FolderTrust::Decided => "decided".to_owned(),
+        FolderTrust::Restricted { .. } => format!(
+            "restricted (saved untrusted) → {}",
+            FolderTrust::RESTRICTED_FIX
+        ),
+        FolderTrust::Undecided(gap) => format!("undecided → {}", fix(gap)),
+    };
+    writeln!(
+        out,
+        "    {} ({})  {state}",
+        render::paint(render::palette::identity(row.kind), row.kind),
+        row.login
+    )
 }
 
 /// Re-pin trust after a project mutation this command performed itself.

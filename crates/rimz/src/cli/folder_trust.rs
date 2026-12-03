@@ -58,8 +58,8 @@ impl From<&FolderTrustRow> for Row {
 
 impl Row {
     /// A row for the machine-wide empty root, whose grant runs from any directory.
-    pub(super) fn for_empty_dir(row: &FolderTrustRow) -> Self {
-        Self::with_fix(row, |gap| gap.empty_dir_fix(row.kind))
+    pub(super) fn for_empty_dir(entry: &rimz::agents::empty_dir::AccountRow) -> Self {
+        Self::with_fix(&entry.row, |gap| entry.empty_dir_fix(gap))
     }
 
     fn with_fix(row: &FolderTrustRow, fix: impl FnOnce(&FolderTrustGap) -> String) -> Self {
@@ -94,6 +94,42 @@ fn unique_grants<'a>(rows: &[&'a FolderTrustRow]) -> Vec<&'a FolderTrustRow> {
             _ => true,
         })
         .collect()
+}
+
+pub(super) fn preview_empty_dir(
+    rows: &[&rimz::agents::empty_dir::AccountRow],
+    subject: &str,
+) -> Result<Vec<String>> {
+    let grantable: Vec<_> = rows
+        .iter()
+        .filter(|entry| !entry.exact_key)
+        .map(|entry| &entry.row)
+        .collect();
+    preview(&grantable, subject)
+}
+
+pub(super) fn grant_empty_dir(
+    rows: &[&rimz::agents::empty_dir::AccountRow],
+    prefix: &str,
+    subject: &str,
+) -> Result<bool> {
+    let mut out = render::err();
+    let mut grantable = Vec::new();
+    for entry in rows {
+        if entry.exact_key {
+            writeln!(
+                out,
+                "{prefix}: {} ({}): skipped — {}",
+                entry.row.kind,
+                entry.row.login,
+                rimz::agents::empty_dir::exact_key_fix(entry.row.kind)
+            )?;
+        } else {
+            grantable.push(&entry.row);
+        }
+    }
+    drop(out);
+    grant(&grantable, prefix, subject)
 }
 
 pub(super) fn preview(rows: &[&FolderTrustRow], subject: &str) -> Result<Vec<String>> {
@@ -206,6 +242,39 @@ mod tests {
         assert_eq!(
             advice,
             "/config changed since the preview; run `rimz trust grant --agents agent`"
+        );
+    }
+
+    #[test]
+    fn exact_key_empty_dir_rows_skip_grant_and_never_suggest_empty_dir_command() {
+        let entry = rimz::agents::empty_dir::AccountRow {
+            row: rimz::agents::FolderTrustRow {
+                kind: "grok",
+                login: rimz::ids::LoginName::default_login(),
+                trust: rimz::agents::FolderTrust::Undecided(rimz::agents::FolderTrustGap {
+                    path: "/grok/trusted_folders.toml".into(),
+                    key: "/empty".into(),
+                    grant: Err(rimz::agents::empty_dir::exact_key_fix("grok")),
+                }),
+            },
+            exact_key: true,
+        };
+        let json = serde_json::to_value(super::Row::for_empty_dir(&entry)).unwrap();
+        assert_eq!(json["state"], "undecided");
+        assert_eq!(json["key"], "/empty");
+        let fix = json["fix"].as_str().unwrap();
+        assert!(
+            fix.contains("trusts each folder separately")
+                && !fix.contains("rimz trust grant --empty-dir"),
+            "{fix}"
+        );
+        assert!(
+            super::preview_empty_dir(&[&entry], "rimz trust grant --empty-dir")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            super::grant_empty_dir(&[&entry], "trust", "rimz trust grant --empty-dir").unwrap()
         );
     }
 }

@@ -162,6 +162,94 @@ fn empty_dir_grant_from_a_named_account_pane_trusts_each_account_file() {
     assert!(rows.iter().all(|row| row["state"] == "decided"), "{report}");
 }
 
+#[test]
+fn empty_dir_grant_skips_exact_key_provider_and_never_writes_empty_root() {
+    let env = Env::new();
+    let bin = write_env_dump_shim(&env, "grok");
+    write_env_dump_shim(&env, "claude");
+    let grok_home = env.home_root.join(".grok");
+    let grok_trust = grok_home.join("trusted_folders.toml");
+    let command = || {
+        let mut cmd = env.rimz();
+        crate::common::hermetic_providers(&env, &mut cmd).env("PATH", &bin);
+        cmd
+    };
+
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let grok_row = report["empty_dir"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .expect("grok empty_dir row");
+    assert_eq!(grok_row["state"], "undecided");
+    assert_eq!(
+        grok_row["key"],
+        env.rimz_home().join("empty").to_str().unwrap()
+    );
+    let fix = grok_row["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("trusts each folder separately")
+            && !fix.contains("rimz trust grant --empty-dir"),
+        "{fix}"
+    );
+
+    // Bare `trust grant --empty-dir` grants Claude and skips Grok without writing Grok's file.
+    let output = command()
+        .current_dir(&env.home_root)
+        .args(["trust", "grant", "--empty-dir"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("grok (default): skipped")
+            && stderr.contains("trusts each folder separately"),
+        "{stderr}"
+    );
+    assert!(
+        !stdout.contains("rimz trust grant --empty-dir"),
+        "human empty-dir output must not suggest --empty-dir for grok: {stdout}"
+    );
+    assert!(!grok_trust.exists(), "must never write Grok's empty root");
+
+    // Explicit `--agents grok` names a kind the command cannot grant: it fails without writing.
+    let output = command()
+        .current_dir(&env.home_root)
+        .args(["trust", "grant", "--empty-dir", "--agents", "grok"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("grok (default): skipped")
+            && stderr.contains("one or more agent folder-trust grants failed"),
+        "{stderr}"
+    );
+    assert!(!grok_trust.exists());
+
+    // Disabling Grok folder trust makes the empty-dir row read `decided`.
+    std::fs::create_dir_all(&grok_home).unwrap();
+    std::fs::write(
+        grok_home.join("config.toml"),
+        "[folder_trust]\nenabled = false\n",
+    )
+    .unwrap();
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let grok_row = report["empty_dir"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .unwrap();
+    assert_eq!(grok_row["state"], "decided");
+}
+
 fn exec_request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,

@@ -386,6 +386,52 @@ fn doctor_empty_dir_reports_kindless_inheriting_subagent_on_fallback_kinds() {
 }
 
 #[test]
+fn doctor_empty_dir_warns_for_exact_key_grok_until_folder_trust_is_disabled() {
+    let env = Env::new();
+    crate::common::write_definition(
+        &env,
+        "subagents",
+        "grok-research",
+        "description: Research\nagent: grok\ntools: [Read]\nempty-dir: true",
+        "Research.",
+    );
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let rows = report["empty_dir"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{report}");
+    assert_eq!(rows[0]["kind"], "grok");
+    assert_eq!(rows[0]["state"], "undecided");
+    let fix = rows[0]["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("trusts each folder separately")
+            && !fix.contains("rimz trust grant --empty-dir"),
+        "{fix}"
+    );
+    let output = env.rimz().arg("doctor").output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains(
+            "grok-research starts in your project: grok (default) trusts each folder separately"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("rimz trust grant --empty-dir"),
+        "doctor must not suggest --empty-dir for grok: {text}"
+    );
+
+    // When Grok folder trust is disabled, empty-dir applies and doctor omits the row.
+    let grok_home = env.home_root.join(".grok");
+    std::fs::create_dir_all(&grok_home).unwrap();
+    std::fs::write(
+        grok_home.join("config.toml"),
+        "[folder_trust]\nenabled = false\n",
+    )
+    .unwrap();
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    assert_eq!(report["empty_dir"]["rows"], json!([]));
+}
+
+#[test]
 fn doctor_empty_dir_accepts_empty_codex_stubs() {
     let env = Env::new();
     let paths = env.store().paths().clone();

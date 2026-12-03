@@ -106,6 +106,7 @@ pub(super) enum EmptyDirCause {
     Restricted,
     NotGrantable,
     WiderKey,
+    ExactKey,
 }
 
 #[derive(Debug, Serialize)]
