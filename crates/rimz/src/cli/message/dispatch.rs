@@ -164,6 +164,11 @@ pub(super) fn send_message_to(
         for (address, reason) in &result.missed {
             writeln!(out, "error {address}: {reason}")?;
         }
+        let warning =
+            crate::cli::render::paint(crate::cli::render::palette::warn().bold(), "warning:");
+        for (address, reason) in &result.wake_warnings {
+            writeln!(crate::cli::render::err(), "{warning} {address}: {reason}")?;
+        }
         if !result.outcomes.is_empty() {
             send::report_dispatch(
                 kind,
@@ -201,6 +206,9 @@ pub(super) fn send_message_to(
             crate::cli::render::err(),
             "{warning} not sent to {address}: {reason}"
         )?;
+    }
+    for (address, reason) in &result.wake_warnings {
+        writeln!(crate::cli::render::err(), "{warning} {address}: {reason}")?;
     }
     send::report_dispatch(kind, &target, &result.outcomes, &result.compacted)
 }

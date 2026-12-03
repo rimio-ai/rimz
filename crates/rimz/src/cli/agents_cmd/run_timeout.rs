@@ -295,6 +295,7 @@ mod tests {
                 outcomes: vec![outcome],
                 compacted: Vec::new(),
                 missed: Vec::new(),
+                wake_warnings: Vec::new(),
             })
         };
         let skipped = DispatchOutcome::SkippedWaiting {
