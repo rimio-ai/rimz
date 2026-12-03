@@ -2825,6 +2825,28 @@ fn an_action_with_no_session_to_address_refuses_before_zellij_is_spawned() {
 
 #[cfg(unix)]
 #[test]
+fn toggle_fullscreen_runs_one_session_action_with_pane_id() {
+    let (temp, shim) = versioned_action_shim("0.45.0");
+    let backend = ZellijBackend::with_program_for_test(&shim);
+    let terminal = PaneId::from_parts(crate::MuxName::Zellij, "terminal_7");
+    let plugin = PaneId::from_parts(crate::MuxName::Zellij, "plugin_9");
+
+    backend
+        .toggle_fullscreen(&terminal, Some("room-a"))
+        .expect("toggle terminal fullscreen");
+    backend
+        .toggle_fullscreen(&plugin, Some("room-a"))
+        .expect("toggle plugin fullscreen");
+
+    assert_eq!(
+        shim_log(&temp),
+        "--session room-a action toggle-fullscreen --pane-id terminal_7\n\
+         --session room-a action toggle-fullscreen --pane-id plugin_9\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn split_pane_emits_close_on_exit_only_when_requested() {
     let (temp, shim) = zellij_shim(
         r#"#!/bin/sh

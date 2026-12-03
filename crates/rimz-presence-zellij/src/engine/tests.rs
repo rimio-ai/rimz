@@ -357,28 +357,6 @@ fn palette_pipe_without_focus_opens_and_a_muted_copy_opens_only_for_its_own_key(
     );
 }
 
-#[test]
-fn fullscreen_pipe_only_projects_a_valid_host_selected_pane_after_permission() {
-    let host = FakeHost::default();
-    let mut engine = Engine::new(0, config());
-    assert!(
-        engine
-            .on_toggle_fullscreen_pipe(Some("terminal_7"))
-            .is_empty()
-    );
-
-    grant(&mut engine, 1, &host);
-    assert_eq!(
-        engine.on_toggle_fullscreen_pipe(Some("terminal_7")),
-        vec![Effect::TogglePaneFullscreen(ProjectedPaneId::Terminal(7))]
-    );
-    assert!(
-        engine
-            .on_toggle_fullscreen_pipe(Some("not-a-pane"))
-            .is_empty()
-    );
-}
-
 fn guarded_engine(host: &FakeHost) -> Engine {
     let mut config = config();
     config.keymap = Some(

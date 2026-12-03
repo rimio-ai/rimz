@@ -17,8 +17,7 @@ mod shell {
         self, PaneFields, RawPaneFocusFields, RawStablePaneFields, RawTabFocusFields,
     };
     use rimz_presence_zellij::wire::{
-        self, DUMP_TOPOLOGY_PIPE, FOCUSED_KEY_PIPE, GUARD_PIPE, KEY_PIPE, PALETTE_PIPE,
-        RETIRE_PIPE, TOGGLE_FULLSCREEN_PIPE,
+        self, DUMP_TOPOLOGY_PIPE, FOCUSED_KEY_PIPE, GUARD_PIPE, KEY_PIPE, PALETTE_PIPE, RETIRE_PIPE,
     };
     use zellij_tile::prelude::*;
     use zellij_utils::input::mouse::MouseEventType;
@@ -282,10 +281,6 @@ mod shell {
                 execute(engine.on_palette_pipe(pipe_message.payload.as_deref(), focus, sender));
                 return false;
             }
-            if pipe_message.name == TOGGLE_FULLSCREEN_PIPE {
-                execute(engine.on_toggle_fullscreen_pipe(pipe_message.payload.as_deref()));
-                return false;
-            }
             if pipe_message.name == DUMP_TOPOLOGY_PIPE {
                 let host = ShellHost {
                     commands: self.commands,
@@ -336,9 +331,6 @@ mod shell {
                 Effect::CloseSelf => close_self(),
                 Effect::SetTimeout(delay_ms) => set_timeout(delay_ms as f64 / 1_000.0),
                 Effect::ListClients => list_clients(),
-                Effect::TogglePaneFullscreen(pane) => {
-                    toggle_pane_id_fullscreen(zellij_pane_id(pane))
-                }
                 Effect::ClosePane(pane) => close_pane_with_id(zellij_pane_id(pane)),
                 Effect::MovePane(direction) => {
                     move_pane_with_direction(zellij_direction(direction))

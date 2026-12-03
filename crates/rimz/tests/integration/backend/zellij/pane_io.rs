@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-use rimz::ids::{MuxName, PaneId};
+use rimz::ids::{MuxName, PaneId, WorkspaceId};
 use rimz::mux::{
     MuxBackend, PaneListOptions, PaneReadConsistency, SidebarLiveness, SplitPaneOptions,
     SplitPlacement, SplitTarget, ZellijBackend,
@@ -146,6 +146,239 @@ fn sidebar_focus_command_targets_session_from_outside_room() {
         |snapshot| snapshot.panes.iter().all(|pane| !pane.is_fullscreen),
         "working pane unzoomed",
     );
+}
+
+/// With two attached clients focused on the same work pane and both presence
+/// plugin copies loaded and granted, one `rimz pane zoom` toggles fullscreen
+/// once and leaves the pane fullscreen rather than letting each copy toggle it
+/// back. A second zoom toggles it back out once.
+#[test]
+fn pane_zoom_toggles_once_with_two_attached_clients() {
+    require_zellij!();
+
+    let room = LiveZellijSession::new("zoom-two-clients");
+    let xdg = room.path();
+    let name = room.name().to_owned();
+    let wasm = super::presence::presence_wasm_artifact();
+    super::presence::seed_presence_permissions(xdg, &wasm);
+    let cwd = TempDir::new().expect("cwd tempdir");
+    let binary = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
+    let mut opts = sidebar_opts(&name, cwd.path(), binary, 160);
+    opts.workspace_id = WorkspaceId::from_project_root(cwd.path());
+    opts.extra_env.insert(
+        "RIMZ_PRESENCE_PLUGIN".to_owned(),
+        wasm.display().to_string(),
+    );
+    publish_room_bin(xdg, &opts);
+    opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), xdg).expect("runtime");
+    room.backend()
+        .open_sidebar(&opts, None)
+        .expect("open_sidebar");
+    wait_for_pane_count(xdg, &name, 2);
+
+    let sidebar = raw_sidebar_pane(xdg, &name);
+    let work_id = expect_list_panes(xdg, &name)
+        .panes
+        .iter()
+        .find(|pane| !pane.is_plugin && pane.tab_id == sidebar.tab_id && !pane.is_sidebar())
+        .map(|pane| pane.id)
+        .expect("work pane id");
+    let work_pane = PaneId::from_parts(MuxName::Zellij, format!("terminal_{work_id}"));
+
+    let mut first = AttachedClient::attach(&room, 160, 45);
+    let state = rimz::StatePaths::for_project_root_under(cwd.path(), xdg).expect("state paths");
+    // Load the presence identity with only the first client attached so the
+    // second attach spawns a distinct copy whose writer promotion proves both
+    // copies are loaded and granted.
+    room.backend()
+        .converge_presence_plugin_for(&rimz::mux::PresencePluginOptions {
+            session_name: name.clone(),
+            workspace_id: opts.workspace_id.clone(),
+            wasm,
+            rimz_bin: state.room_bin.clone(),
+            keymap: Default::default(),
+            project_root: xdg.to_path_buf(),
+            session_options: rimz::mux::zellij::zellij_session_options(&opts.config.zellij),
+        })
+        .expect("converge presence plugin for first client");
+    let initial = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            Ok(
+                rimz::mux::zellij::pane_topology::read_pane_topology_cache(&opts.runtime, &name)
+                    .and_then(|cache| cache.writer),
+            )
+        },
+        Option::is_some,
+        "first client's topology writer",
+    )
+    .expect("first client's topology writer");
+
+    // The room is born locked: Ctrl g enters Zellij's normal mode so Alt+l
+    // moves focus to the work pane before the second client attaches.
+    first.send(b"\x07");
+    first.press_alt_until('l', &work_pane, "first client focused on work pane");
+
+    let diag =
+        rimz::diag::DiagSink::under(state.root.clone(), state.workspace_id.clone(), &name, None);
+    let second = AttachedClient::attach_beside(&room, 160, 45, 1);
+    poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            let records = std::fs::read_to_string(diag.log_path().expect("diag log path"))
+                .unwrap_or_default();
+            let complete = records
+                .rsplit_once('\n')
+                .map_or("", |(complete, _)| complete);
+            Ok(complete.lines().any(|line| {
+                matches!(
+                    serde_json::from_str::<rimz::diag::record::DiagEnvelope>(line)
+                        .ok()
+                        .map(|envelope| envelope.event),
+                    Some(rimz::diag::record::DiagEvent::TopologyWriterChanged {
+                        prior_loaded_at_ms,
+                        loaded_at_ms,
+                        ..
+                    }) if prior_loaded_at_ms == initial.loaded_at_ms
+                        && loaded_at_ms > initial.loaded_at_ms
+                )
+            }))
+        },
+        |changed| *changed,
+        "second client's newer presence copy becomes the topology writer",
+    );
+
+    poll_until(
+        Duration::from_secs(10),
+        || {
+            room.backend()
+                .client_view(rimz::mux::ClientFocusOptions {
+                    session_name: Some(name.clone()),
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())
+        },
+        |view| {
+            view.clients.len() == 2
+                && view
+                    .clients
+                    .iter()
+                    .all(|client| client.pane_id == work_pane)
+        },
+        "both attached clients focus the work pane",
+    );
+
+    let work_is_fullscreen = || {
+        list_panes(xdg, &name).map(|snapshot| {
+            snapshot
+                .panes
+                .iter()
+                .find(|pane| !pane.is_plugin && pane.id == work_id)
+                .map(|pane| pane.is_fullscreen)
+        })
+    };
+    assert_eq!(
+        work_is_fullscreen().expect("pane snapshot before zoom"),
+        Some(false),
+        "work pane should start tiled before zoom",
+    );
+
+    let env = Env::new();
+    let run_zoom = |label: &str| {
+        let output = env
+            .rimz_in_zellij(room.namespace())
+            .env("RIMZ_HOME", xdg)
+            .env("XDG_STATE_HOME", xdg)
+            .env("HOME", xdg)
+            .args(["--mux", "zellij", "pane", "zoom", "--session-name", &name])
+            .bounded_output()
+            .expect(label);
+        assert!(
+            output.status.success(),
+            "{label} failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    };
+    // The writer's copy handles pipes in order, so its publication answering
+    // this dump shows it ran every pipe sent before it, a toggle included.
+    let flush_plugin_pipes =
+        |context: &str| {
+            let prior_produced_at =
+                rimz::mux::zellij::pane_topology::read_pane_topology_cache(&opts.runtime, &name)
+                    .map_or(0, |cache| cache.produced_at_ms);
+            let sent_at = rimz::utils::time::unix_now_ms().max(prior_produced_at.saturating_add(1));
+            while rimz::utils::time::unix_now_ms() < sent_at {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let pipe = room
+                .command()
+                .args([
+                    "--session",
+                    &name,
+                    "pipe",
+                    "--name",
+                    "rimz:dump_topology",
+                    "--",
+                    "dump",
+                ])
+                .bounded_output()
+                .expect("flush plugin pipes with dump_topology");
+            assert!(
+                pipe.status.success(),
+                "dump_topology barrier failed: {}",
+                String::from_utf8_lossy(&pipe.stderr),
+            );
+            poll_until(
+                Duration::from_secs(10),
+                || {
+                    Ok(rimz::mux::zellij::pane_topology::read_pane_topology_cache(
+                        &opts.runtime,
+                        &name,
+                    )
+                    .map(|cache| cache.produced_at_ms))
+                },
+                |produced| produced.is_some_and(|ms| ms >= sent_at),
+                context,
+            );
+        };
+
+    run_zoom("rimz pane zoom with two clients");
+    poll_until(
+        Duration::from_secs(5),
+        work_is_fullscreen,
+        |state| *state == Some(true),
+        "work pane becomes fullscreen after one zoom with two clients attached",
+    );
+    flush_plugin_pipes("presence plugin copies drain after zoom");
+    let settled = expect_list_panes(xdg, &name);
+    assert!(
+        settled
+            .panes
+            .iter()
+            .any(|pane| !pane.is_plugin && pane.id == work_id && pane.is_fullscreen),
+        "work pane toggled back out of fullscreen after plugins drained: {:?}",
+        settled.panes,
+    );
+
+    run_zoom("rimz pane unzoom with two clients");
+    poll_until(
+        Duration::from_secs(5),
+        work_is_fullscreen,
+        |state| *state == Some(false),
+        "work pane exits fullscreen after second zoom with two clients attached",
+    );
+    flush_plugin_pipes("presence plugin copies drain after unzoom");
+    let settled = expect_list_panes(xdg, &name);
+    assert!(
+        settled
+            .panes
+            .iter()
+            .any(|pane| !pane.is_plugin && pane.id == work_id && !pane.is_fullscreen),
+        "work pane toggled back into fullscreen after plugins drained: {:?}",
+        settled.panes,
+    );
+    drop((first, second));
 }
 #[test]
 fn split_pane_injects_env_vars() {

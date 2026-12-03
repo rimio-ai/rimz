@@ -23,10 +23,6 @@ pub const GUARD_PIPE: &str = "rimz:guard";
 /// Pipe message name for opening the host-side palette with this client's focus.
 pub const PALETTE_PIPE: &str = "rimz:palette";
 
-/// Host-to-plugin pipe carrying the already-selected pane id for a mechanical
-/// fullscreen toggle.
-pub const TOGGLE_FULLSCREEN_PIPE: &str = "rimz:toggle_fullscreen";
-
 /// Pipe message name the host backend sends when it needs a topology cache
 /// newer than a local mutation. The plugin publishes one immediate `alive` wake
 /// carrying the current topology payload; the host writes the cache and stamp
@@ -63,17 +59,6 @@ pub fn publishes_topology(argv: &[String]) -> bool {
 
 pub fn retire_generation(payload: Option<&str>) -> Option<policy::TopologyWriter> {
     serde_json::from_str(payload?).ok()
-}
-
-pub fn fullscreen_pane(payload: Option<&str>) -> Option<policy::ClientPaneId> {
-    let raw = payload?.trim();
-    if let Some(id) = raw.strip_prefix("terminal_") {
-        return id.parse().ok().map(policy::ClientPaneId::Terminal);
-    }
-    raw.strip_prefix("plugin_")?
-        .parse()
-        .ok()
-        .map(policy::ClientPaneId::Plugin)
 }
 
 fn kdl_string(value: &str) -> String {

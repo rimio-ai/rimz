@@ -1265,9 +1265,9 @@ pub trait MuxBackend: Send + Sync {
     /// [`MuxErr::NoSessionToAddress`] where there is none. tmux ignores the
     /// session because pane ids are server-global.
     fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> Result<()>;
-    /// Toggle fullscreen for `pane`. tmux addresses it directly; Zellij sends
-    /// the selected id to the presence plugin because an out-of-pane CLI
-    /// fullscreen action does not affect the attached client.
+    /// Toggle fullscreen for `pane`. Both backends address `pane` directly;
+    /// Zellij requires `Some(session)` because its pane ids are session-scoped,
+    /// while tmux ignores `session` because pane ids are server-global.
     fn toggle_fullscreen(&self, pane: &PaneId, session: Option<&str>) -> Result<()>;
     /// Move one sidebar pane toward an absolute target. Zellij performs one
     /// native relative step; tmux can apply the target exactly.
