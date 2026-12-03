@@ -78,10 +78,7 @@ pub(super) fn folder_trust(
             "hasTrustDialogAccepted",
         ],
     )
-    .map(|candidate| FolderTrustPreview {
-        original,
-        candidate,
-    })
+    .map(|candidate| FolderTrustPreview::new(original, candidate))
     .ok_or_else(|| {
         format!(
             "repair `{}`: expected project trust objects",

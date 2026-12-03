@@ -26,7 +26,7 @@ const AMBIENT_SESSION_PREFIXES: [&str; 3] = ["RIMZ_", "ZELLIJ", "TMUX"];
 /// resets `PATH` for login shells).
 /// Claude traffic switches likewise belong to the fixture: inheriting them
 /// disables remote control regardless of the test's configured settings.
-const AMBIENT_SESSION_KEYS: [&str; 7] = [
+const AMBIENT_SESSION_KEYS: [&str; 8] = [
     "BROWSER",
     "ENV",
     "BASH_ENV",
@@ -34,6 +34,7 @@ const AMBIENT_SESSION_KEYS: [&str; 7] = [
     "INVOCATION_ID",
     "DISABLE_GROWTHBOOK",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "GROK_FOLDER_TRUST",
 ];
 
 /// Provider state and config paths outside the home key each adapter declares

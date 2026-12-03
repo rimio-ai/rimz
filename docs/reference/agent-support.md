@@ -167,6 +167,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Live tool counts arrive through `PostToolUse` and `PostToolUseFailure`, while historical per-tool counts are absent from `usage.json`.
 - RimZ's statusline feed supplies live context fill, model, effort, and version at turn boundaries. Daemon-routed turns do not report mid-turn fill. Session tokens and completed-turn dollars (native ticks or locally priced) come from `usage.json` after each turn.
 - Session logins show the plan tier and `lim` quota window from `grok usage --json`.
+- Folder trust reads `$GROK_HOME/trusted_folders.toml` (plus `GROK_FOLDER_TRUST` and `[folder_trust].enabled` in `config.toml` and `managed_config.toml`). Inside Git and linked worktrees, grants key on the canonical main repository root; outside Git they key on the exact canonical directory. `rimz trust grant --agents grok` writes new trust files at mode `0600` and flips an existing `trusted = false` entry in place.
 
 ### Hermes
 

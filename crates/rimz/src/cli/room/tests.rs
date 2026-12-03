@@ -26,10 +26,7 @@ fn folder_trust_row(kind: &'static str, grantable: bool) -> rimz::agents::Folder
             path: "/config".into(),
             key: "/repo".into(),
             grant: if grantable {
-                Ok(rimz::agents::FolderTrustPreview {
-                    original: None,
-                    candidate: String::new(),
-                })
+                Ok(rimz::agents::FolderTrustPreview::new(None, String::new()))
             } else {
                 Err("repair config".into())
             },

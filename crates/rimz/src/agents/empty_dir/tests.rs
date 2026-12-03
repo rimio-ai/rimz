@@ -25,8 +25,13 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
     ]);
     let claude = AgentKind::new_unchecked("claude");
     let codex = AgentKind::new_unchecked("codex");
+    let grok = AgentKind::new_unchecked("grok");
     assert!(matches!(
         verdict_at(&root, &claude, &env),
+        Verdict::Grant(gap) if gap.grant.is_ok() && gap.key == root
+    ));
+    assert!(matches!(
+        verdict_at(&root, &grok, &env),
         Verdict::Grant(gap) if gap.grant.is_ok() && gap.key == root
     ));
     fs::write(&config, serde_json::to_vec(&serde_json::json!({"projects": {root.display().to_string(): {"hasTrustDialogAccepted": true}}})).unwrap()).unwrap();
@@ -36,6 +41,29 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
         verdict_at(&root, &AgentKind::new_unchecked("pi"), &env),
         Verdict::Applies
     );
+    let grok_trust = temp.path().join(".grok/trusted_folders.toml");
+    fs::create_dir_all(grok_trust.parent().unwrap()).unwrap();
+    fs::write(
+        &grok_trust,
+        format!(
+            "[folders.{}]\ntrusted = true\ndecided_at = 1700000000\n",
+            toml::Value::String(root.display().to_string())
+        ),
+    )
+    .unwrap();
+    assert_eq!(verdict_at(&root, &grok, &env), Verdict::Applies);
+    fs::write(
+        &grok_trust,
+        format!(
+            "[folders.{}]\ntrusted = false\ndecided_at = 1700000000\n",
+            toml::Value::String(root.display().to_string())
+        ),
+    )
+    .unwrap();
+    assert!(matches!(
+        verdict_at(&root, &grok, &env),
+        Verdict::Grant(gap) if gap.grant.is_ok() && gap.key == root
+    ));
     fs::write(
         temp.path().join("codex.toml"),
         format!(
@@ -58,6 +86,11 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
     assert!(
         matches!(verdict_at(&root, &claude, &env), Verdict::Fallback(FolderTrust::Undecided(gap)) if gap.grant.is_err() && gap.key == temp.path())
     );
+    assert!(matches!(
+        verdict_at(&root, &grok, &env),
+        Verdict::Fallback(FolderTrust::Undecided(gap))
+            if gap.grant.is_ok() && gap.key == temp.path()
+    ));
     fs::remove_file(temp.path().join("codex.toml")).unwrap();
     assert!(matches!(
         verdict_at(&root, &codex, &env),
@@ -65,6 +98,46 @@ fn account_verdict_uses_the_empty_root_and_its_git_ancestry() {
             if gap.grant.is_ok() && gap.key == temp.path()
     ));
     assert_eq!(paths.empty_dir_root(), root);
+}
+
+#[test]
+fn grok_empty_dir_inside_linked_worktree_falls_back_to_main_checkout_key() {
+    let temp = tempfile::tempdir().unwrap();
+    let main = temp.path().join("main");
+    let wt = temp.path().join("wt");
+    fs::create_dir_all(&main).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.email", "test@example.com"],
+        vec!["config", "user.name", "Test"],
+        vec!["commit", "--allow-empty", "-q", "-m", "init"],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&main)
+                .args(args)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&main)
+            .args(["worktree", "add", "-q", "-b", "wt"])
+            .arg(&wt)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let root = wt.join("empty");
+    let env = BTreeMap::from([("HOME".into(), temp.path().display().to_string())]);
+    let main_canon = main.canonicalize().unwrap();
+    assert!(matches!(
+        verdict_at(&root, &AgentKind::new_unchecked("grok"), &env),
+        Verdict::Fallback(FolderTrust::Undecided(gap))
+            if gap.grant.is_ok() && gap.key == main_canon
+    ));
 }
 
 #[test]

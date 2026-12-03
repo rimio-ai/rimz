@@ -462,6 +462,82 @@ fn folder_trust_status_grant_and_revoke_scope() {
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "[");
 }
 
+#[cfg(unix)]
+#[test]
+fn grok_folder_trust_rows_grant_and_flip_revoked_entry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    std::fs::create_dir(env.project_root.join(".git")).unwrap();
+    std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let bin = write_env_dump_shim(&env, "grok");
+    let trust_file = env.home_root.join(".grok/trusted_folders.toml");
+    let command = || {
+        let mut cmd = env.rimz();
+        cmd.env("PATH", &bin);
+        cmd
+    };
+
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = report["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .expect("grok folder-trust row");
+    assert_eq!(row["state"], "undecided");
+    assert_eq!(row["path"], trust_file.display().to_string());
+
+    command()
+        .args(["trust", "grant", "--agents", "grok"])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::metadata(&trust_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = report["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .expect("grok folder-trust row after grant");
+    assert_eq!(row["state"], "decided");
+
+    // Flipping back to `trusted = false` reads as undecided and grants in place.
+    let key = env.project_root.canonicalize().unwrap();
+    std::fs::write(
+        &trust_file,
+        format!(
+            "# keep comment\n[folders.{}]\ntrusted = false\ndecided_at = 1700000000\n",
+            toml::Value::String(key.display().to_string())
+        ),
+    )
+    .unwrap();
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = report["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "grok")
+        .expect("grok folder-trust row after revoke");
+    assert_eq!(row["state"], "undecided");
+    command()
+        .args(["trust", "grant", "--agents", "grok"])
+        .assert()
+        .success();
+    let updated = std::fs::read_to_string(&trust_file).unwrap();
+    assert!(updated.contains("# keep comment\n"), "{updated}");
+    assert!(updated.contains("trusted = true"), "{updated}");
+}
+
 /// agy trusts only an exact `trustedWorkspaces` entry: a grant writes the project root to the
 /// account's saved list, and a launch from a folder below it carries that folder as
 /// session-only trust while the saved file stays as granted.

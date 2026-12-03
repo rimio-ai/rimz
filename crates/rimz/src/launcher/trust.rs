@@ -570,10 +570,7 @@ mod tests {
                 let gap = crate::agents::FolderTrustGap {
                     key: cwd.to_path_buf(),
                     path: "/config".into(),
-                    grant: Ok(crate::agents::FolderTrustPreview {
-                        original: None,
-                        candidate: String::new(),
-                    }),
+                    grant: Ok(crate::agents::FolderTrustPreview::new(None, String::new())),
                 };
                 let result = super::preflight(
                     "claude",
@@ -601,10 +598,7 @@ mod tests {
         let gap = crate::agents::FolderTrustGap {
             key: "/target".into(),
             path: "/config".into(),
-            grant: Ok(crate::agents::FolderTrustPreview {
-                original: None,
-                candidate: String::new(),
-            }),
+            grant: Ok(crate::agents::FolderTrustPreview::new(None, String::new())),
         };
         let error = super::preflight(
             "claude",

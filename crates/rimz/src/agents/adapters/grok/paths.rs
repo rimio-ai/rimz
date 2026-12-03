@@ -80,7 +80,10 @@ pub(super) fn locate_binary(login_env: &BTreeMap<String, String>) -> Option<Path
         .find(|path| path.is_file())
 }
 
-fn validated_home(login_env: &BTreeMap<String, String>, target: &str) -> Result<PathBuf> {
+pub(super) fn validated_home(
+    login_env: &BTreeMap<String, String>,
+    target: &str,
+) -> Result<PathBuf> {
     let Some(dir) = home(login_env) else {
         return Err(AgentErr::Install {
             agent: "grok",
@@ -116,11 +119,6 @@ pub(super) fn statusline_record_path(
     login_env: &BTreeMap<String, String>,
     rimz_home: &Path,
 ) -> Result<PathBuf> {
-    let canonicalize_prefix =
-        |path: &Path| match crate::disk::paths::canonicalize_existing_prefix(path) {
-            Ok(Some(resolved)) => resolved,
-            Ok(None) | Err(_) => crate::utils::path::normalize_path_lexical(path),
-        };
     let resolved = crate::agents::provider_file::resolve_write_path(config_path)?;
     let real_config = canonicalize_prefix(&resolved);
     let default_home = login_env
@@ -141,6 +139,13 @@ pub(super) fn statusline_record_path(
         real_config.as_path()
     };
     Ok(sibling_base.with_file_name("rimz-statusline.toml"))
+}
+
+pub(super) fn canonicalize_prefix(path: &Path) -> PathBuf {
+    match crate::disk::paths::canonicalize_existing_prefix(path) {
+        Ok(Some(resolved)) => resolved,
+        Ok(None) | Err(_) => crate::utils::path::normalize_path_lexical(path),
+    }
 }
 
 /// Accept only a root session's unified transcript at
