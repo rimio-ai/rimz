@@ -369,7 +369,7 @@ In text mode, stdout carries only the final assistant answer, rendered by the sh
 
 A supervised run refuses at entry, before it writes a run record or opens a pane, when:
 
-- RimZ's hooks for the agent are not installed and trusted, because hooks are the completion signal;
+- the agent lacks a wired turn-lifecycle completion signal: RimZ's hooks for the agent are not installed and trusted, or, for a [plugin](../agent-plugins.md), `session_start`, `turn_start`, and `turn_end` are not declared in `emits`;
 - the working directory is your home directory (`$HOME`), for every agent kind: nobody answers an unattended run's folder-trust prompt, and Claude never saves trust there. Run it from a project directory or pass `--cwd <DIR>`; a subdirectory of home passes;
 - a Claude or Codex project has no recorded trust decision, because its folder-trust screen would block the prompt (run `rimz trust grant --agents claude` or `rimz trust grant --agents codex` there, or answer that screen once in the provider's own interactive session), and when the provider keys that trust on another directory than the launch directory (a Codex project's repository root), the refusal names that directory too; a Codex folder saved as untrusted also refuses, since its Folder access prompt recurs on every launch. RimZ leaves that decision alone; trust the folder in Codex before a supervised run. Codex projectless folders without a saved decision pass;
 - `-w NAME` names an existing unoccupied RimZ-owned tree that holds work, unless `--existing` is passed; the refusal includes the facts and `--existing` command from the [entry table](#relaunch-into-a-named-worktree);
@@ -619,7 +619,7 @@ rimz agents check mybot --replay events.jsonl    # validate one plugin and repla
 rimz agents check mybot --spend-file session.jsonl   # also run the spend probe on a transcript
 ```
 
-The scaffold holds the manifest, a setup guide, the canonical forwarding shim, and stub probes. Kinds must differ from built-ins and existing plugins; `fallback` is reserved for prompt-cache configuration and refuses without creating a scaffold. A valid plugin kind works anywhere a built-in kind does: inline layouts, profiles, teams, supervised runs, coverage, and messaging. The [agent plugin reference](../agent-plugins.md) defines the bundle and wire contracts.
+The scaffold holds the manifest, a setup guide, the canonical forwarding shim, and stub probes. Kinds must differ from built-ins and existing plugins; `fallback` is reserved for prompt-cache configuration and refuses without creating a scaffold. A valid plugin kind works anywhere a built-in kind does: inline layouts, profiles, teams, coverage, messaging (requiring `turn_start` in `emits`, plus `turn_end` to park messages), and supervised runs (requiring `[launch]` and `session_start`, `turn_start`, and `turn_end` in `emits`). The [agent plugin reference](../agent-plugins.md) defines the bundle and wire contracts.
 
 ## List and manage agents
 

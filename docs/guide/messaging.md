@@ -6,7 +6,7 @@ To hand work to an agent that is already running, you switch to its pane and typ
 
 Every send becomes a durable record before a byte reaches the pane. A busy agent, a room you close and reopen, or a failed write all leave a record you can read back, with the outcome on it, so nothing you send disappears quietly.
 
-For [DeepSeek](../reference/agent-support.md#deepseek), type in the agent's pane: `rimz message` refuses to send there, because RimZ cannot confirm that a message arrived.
+For [DeepSeek](../reference/agent-support.md#deepseek), or a [plugin](../reference/agent-plugins.md) agent that does not declare turn starts, type in the agent's pane: `rimz message` refuses to send there, because RimZ cannot confirm that a message arrived.
 
 Messages also wait for recent input to the receiving pane, until 30 seconds after the last counted input. On Linux, RimZ uses the terminal's input-read time, counts an advance only while a client views that pane, and keeps the hold after you leave it. On other platforms, the hold follows the last input of clients currently viewing the pane. The receipt says `held`, names the message and retry time, and `rimz message show <id>` explains the hold. Steer and interrupt wait too and retry as themselves after the pause; `--steer --force` still waits, while `--interrupt --force` goes through, and so does a cache keepalive sent 30 seconds before the cache expires. Set `harness.typing_hold` to another duration or `off`. A draft untouched longer than the hold can still be joined to the message: RimZ never reads your composer. Explicit `pane send` and `answer` do not wait.
 
@@ -126,7 +126,7 @@ A parked message delivers the moment the agent can take it, which means all of t
 - It is first in line for that agent. Messages to one agent deliver oldest first, with three exceptions: a cache keepalive sent 30 seconds before the cache expires goes ahead of everything queued (so a held message cannot let the cache go cold), a queued compaction command goes ahead of waiting prompts, and a compaction continue waits behind every other ready message. Scheduled and condition-held messages step out of line until they are ready. A request the provider refuses for a usage limit, after a prompt typed or delivered or after a tool result, is no request: it leaves the cache's expiry where the last request that ran put it.
 - The agent is not [compacting its context](#compact-before-the-message-lands), and its status opens the `--on` gate.
 - No open prompt in its pane is holding the input. A question owns the agent's next input until it is answered, and `--force` sends past one.
-- A live pane exists to receive the text, and the agent's [reporting hooks](./setup.md#install-agent-hooks) are installed, since a turn-end hook is how RimZ learns the turn ended. A send that would park for an agent without them is refused up front.
+- A live pane exists to receive the text, and the agent's [reporting hooks](./setup.md#install-agent-hooks) are installed and trusted (or, for a [plugin agent](../reference/agent-plugins.md), its manifest declares the turn events it needs), since a turn end is how RimZ learns the turn finished. A send that would park for an agent without them is refused up front.
 
 `rimz message show` names the first unmet condition and the command that clears it, so you never have to guess why a message is still sitting there:
 

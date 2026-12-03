@@ -38,7 +38,7 @@ Piped stdin without `--stdin` is ignored, with a warning on stderr.
 
 ## When a message lands
 
-A send to a [DeepSeek](../agent-support.md#deepseek) agent is refused in every mode, without typing or writing a message record. A send that names only DeepSeek agents exits 1. A [fan-out](#targets-and-fan-out) skips each DeepSeek agent with a `warning: not sent to` line on stderr and delivers to the rest. Type in the agent's pane until the DeepSeek plugin provides delivery.
+A send to a [DeepSeek](../agent-support.md#deepseek) agent, or to a [plugin](../agent-plugins.md) agent that declares no `turn_start` event, is refused in every mode, without typing or writing a message record. A send that names only such agents exits 1. A [fan-out](#targets-and-fan-out) skips each refused agent with a `warning: not sent to` line on stderr and delivers to the rest. Type in the agent's pane instead.
 
 An accepted send writes a `queued` record first. The mode decides when RimZ types it into the pane:
 
@@ -68,7 +68,7 @@ A parked message delivers once all of these hold, checked in this order:
 5. No open prompt in the agent's pane reserves its input, unless the message has `--force`.
 6. A live pane can receive the text.
 
-Parking needs the agent's hooks installed and trusted, because turn-end hooks trigger delivery; a send that would park for a kind without them is refused. `rimz message show <id>` names the first unmet condition.
+Parking needs turn-end reporting to trigger delivery: installed and trusted hooks for a built-in kind with a managed hook installer, or `turn_start` and `turn_end` declared in `emits` for a [plugin](../agent-plugins.md) agent (alongside the required `session_start`). A send that would park for a kind without them is refused. `rimz message show <id>` names the first unmet condition.
 
 Interrupt presses no interrupt keys when the agent is already resting: the text opens a fresh turn. A native prompt waiting for input is refused unless `--force` is passed; that prompt then receives the interrupt keys and the text. A live pane without a durable session is refused; a durable session without a live pane parks the message. When the agent leaves its pane, another session of it takes the pane, or the pane listing cannot be read, before the interrupt keys or after the stop wait, RimZ types nothing more and the message stays queued with no attempt spent (`not interrupted: <cause>` before the keys, `interrupted, text not sent: <cause>` after them). A message canceled during the stop wait, or a prompt the agent raises then, is read again after the wait as before the keys, so neither gets the text unless `--force` covers the prompt. An interrupt that pressed its keys never compacts first. Escape puts text the agent had queued back into its composer on Codex, Pi, and Antigravity, so the interrupt's text can be sent joined to it.
 
