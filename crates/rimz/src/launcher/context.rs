@@ -182,8 +182,10 @@ pub fn resolve_caller(
     Ok(resolve_caller_from(&projection.agents, caller))
 }
 
-/// The live, registered agent `@me` names: the caller `store` resolves.
-pub fn resolve_me<'a>(
+/// The live calling agent `store` resolves in `snapshot`, a starting agent on a
+/// provisional launch id included. Refuses an unidentified caller and any
+/// session that is over (ended, or a provisional launch that failed).
+pub(crate) fn resolve_live_caller<'a>(
     store: &crate::Store,
     snapshot: &'a crate::store::snapshot::SidebarSnapshot,
 ) -> anyhow::Result<&'a AgentState> {
@@ -192,15 +194,25 @@ pub fn resolve_me<'a>(
     if resolved.is_err() {
         let audit = store.runtime_projection(crate::RuntimeScope::Audit)?;
         if let Ok(agent) = crate::harness::ancestry::resolve_launch_caller(&audit.agents, &caller)
-            && agent.ended_at.is_some()
+            && agent.session_over()
         {
             anyhow::bail!("@me requires a live agent; the calling agent has ended");
         }
     }
     let agent = resolved.map_err(|_| me_unidentified())?;
-    if agent.ended_at.is_some() {
+    if agent.session_over() {
         anyhow::bail!("@me requires a live agent; the calling agent has ended");
     }
+    Ok(agent)
+}
+
+/// The live, registered agent `@me` names: the live caller `store` resolves in
+/// `snapshot`, refusing a starting agent whose session has not yet registered.
+pub fn resolve_me<'a>(
+    store: &crate::Store,
+    snapshot: &'a crate::store::snapshot::SidebarSnapshot,
+) -> anyhow::Result<&'a AgentState> {
+    let agent = resolve_live_caller(store, snapshot)?;
     if agent.agent_id.is_provisional() {
         anyhow::bail!("@me requires a registered session; the calling agent is still starting");
     }

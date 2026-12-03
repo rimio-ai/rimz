@@ -3299,7 +3299,8 @@ path = "crates/rimz/src/launcher"
 # of a folder holding embedded definition trees meets at the seal (+1).
 # `checkout::caller_host_path` removed in favor of `sandbox::map_caller_path` (-1).
 # `agent_pane::find_for_close` thaws swap-frozen panes and withdraws unloaded entries without resuming them (+1).
-surface-budget = 218
+# `context::resolve_live_caller` lets the MCP tasks, join, and non-ask stop tools resolve a starting caller on a provisional launch id (+1).
+surface-budget = 219
 
 [[verdict]]
 kind = "item"
@@ -3595,6 +3596,11 @@ reason = "Reconciliation and command adapters share caller attribution and lane 
 kind = "item"
 key = "launcher::context::resolve_caller_from"
 reason = "Reconciliation and command adapters share caller attribution and lane provenance, including existing explicit-input test seams."
+
+[[verdict]]
+kind = "item"
+key = "launcher::context::resolve_live_caller"
+reason = "MCP tasks, join, and non-ask stop share live identified caller resolution including starting provisional launches."
 
 [[verdict]]
 kind = "item"

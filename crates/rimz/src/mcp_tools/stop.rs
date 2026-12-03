@@ -16,7 +16,9 @@ use crate::harness::schedule::arm::TaskName;
 use crate::harness::schedule::catalog::TaskCatalog;
 use crate::harness::schedule::launches::Launch;
 use crate::harness::schedule::wait::{self, CancelTarget, WaitKind};
-use crate::launcher::context::{current_channel, resolve_caller, resolve_me, sender_for};
+use crate::launcher::context::{
+    current_channel, resolve_caller, resolve_live_caller, resolve_me, sender_for,
+};
 use crate::launcher::stop::{TreeStop, stop_resolved, stop_subagents};
 use crate::mcp::catalog::StopArgs;
 use crate::mcp::{Answer, Failure};
@@ -49,7 +51,13 @@ pub(super) fn stop(tools: &Tools, args: &StopArgs) -> Result<Answer, Failure> {
     let id = args.id.clone();
     let room = Room::open(&tools.start_dir)?;
     let snapshot = room.alive_snapshot()?;
-    let caller = resolve_me(&room.store, &snapshot)?;
+    // Asks are keyed on the registered session id, so withdrawing one requires a registered
+    // session rather than a provisional launch row.
+    let caller = if kind == TaskKind::Ask {
+        resolve_me(&room.store, &snapshot)?
+    } else {
+        resolve_live_caller(&room.store, &snapshot)?
+    };
     let audit = room.store.audit_rows().map_err(anyhow::Error::from)?;
     let owners = Owners::new(caller, &snapshot.agents, &audit, room.store.paths());
     let root = room.workspace.project_root.clone();
