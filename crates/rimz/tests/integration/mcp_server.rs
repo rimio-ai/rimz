@@ -4711,13 +4711,18 @@ fn explain_mcps_shows_what_each_launch_hands_over() {
             "['rimz-lsp:deferred', 'rimz-watch', 'github:always']\ncode-mode: off",
         ),
         (
+            "gmark",
+            "grok",
+            "['rimz-lsp:always', 'rimz-watch:deferred', 'github:always']",
+        ),
+        (
             "cmute",
             "claude",
             "['*']\nskills: [rimz-subagents, rimz-lsp]\nsubagents: []",
         ),
     ] {
         let tools = match (kind, name) {
-            ("pi" | "opencode", _) => "",
+            ("pi" | "opencode" | "grok", _) => "",
             (_, "cmute") => "\ntools: [Bash, Skill]",
             _ => "\ntools: [Bash]",
         };
@@ -4741,7 +4746,7 @@ fn explain_mcps_shows_what_each_launch_hands_over() {
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     let explain_with = |profile: &str, flag: Option<&str>| {
         let mut bins = Vec::new();
-        for kind in ["claude", "codex", "pi", "opencode"] {
+        for kind in ["claude", "codex", "pi", "opencode", "grok"] {
             bins.push(crate::common::write_failing_agent_shim(&env, kind, 0));
         }
         let shell = crate::common::write_fake_login_shell(&env, "mcps-explain-sh", &[]);
@@ -5087,6 +5092,33 @@ fn explain_mcps_shows_what_each_launch_hands_over() {
         ),
         "{out}"
     );
+
+    // Grok applies no load marks: Tools rows and Served text both report `default`.
+    let out = explain("gmark");
+    assert!(out.contains("serves rimz-lsp, rimz-watch\n"), "{out}");
+    assert!(
+        tool_load(&out, "lsp")
+            .starts_with("default; the mcps entry `rimz-lsp:always` is not applied:"),
+        "{}",
+        tool_load(&out, "lsp")
+    );
+    assert!(
+        tool_load(&out, "watch")
+            .starts_with("default; the mcps entry `rimz-watch:deferred` is not applied:"),
+        "{}",
+        tool_load(&out, "watch")
+    );
+    assert_eq!(tool_load(&out, "guide"), "default", "{out}");
+    let grok_served = |tool: &str, capability: &str| {
+        out.lines()
+            .skip_while(|line| *line != format!("## {tool}"))
+            .nth(1)
+            .is_some_and(|line| line.ends_with(&format!(" · {capability} · load default")))
+    };
+    assert!(grok_served("lsp", "rimz-lsp"), "{out}");
+    assert!(grok_served("watch", "rimz-watch"), "{out}");
+    assert!(grok_served("guide", "-"), "{out}");
+    assert!(!out.contains("\nProvider arguments\n"), "{out}");
 
     // A profile that allows no subagents is served no subagent tool and offered no skill, and
     // keeps the agent and team tools, which start no child of it.

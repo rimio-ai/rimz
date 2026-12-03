@@ -535,6 +535,9 @@ fn write_mcps(plan: &LaunchPlan, server_on: bool, w: &mut impl Write) -> std::io
         if inline_config.is_some() {
             return opencode_load(&arguments, &launch_env, tool.name);
         }
+        if let Some(load) = adapter.mcp_tool_load(&process.env, tool.name) {
+            return load;
+        }
         modes
             .iter()
             .find(|(capability, _)| Some(*capability) == tool.capability)
