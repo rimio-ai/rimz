@@ -48,6 +48,7 @@ struct ShimOptions {
     busy_after_start: bool,
     resume_start_delay_ms: u64,
     read_inbox: bool,
+    banner: Option<&'static str>,
 }
 
 fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
@@ -233,6 +234,9 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     } else {
         "while true; do sleep 60 & wait $!; done\n".to_owned()
     };
+    let banner_cmd = opts.banner.map_or_else(String::new, |line| {
+        format!("if ! {resumed}; then printf '%s\\n' '{line}'; fi\n")
+    });
     let script = format!(
         "#!/bin/bash\n\
          case \"${{1:-}}\" in\n\
@@ -248,6 +252,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
          fi\n\
          printf '%s' \"$$\" > \"{}\"\n\
          {term_trap}\
+         {banner_cmd}\
          {resume_delay_cmd}\
          if [ -f \"{}\" ]; then\n\
            while IFS= read -r -N 1 -t 5 early_ch; do\n\
@@ -1938,4 +1943,162 @@ fn raw_send_to_a_lazy_kinds_unloaded_pane_waits_out_its_delivery_window() {
         thread::sleep(Duration::from_millis(25));
     }
     assert_eq!(start_count(&fx.starts_log), 2, "one launch and one resume");
+}
+
+#[test]
+fn unloaded_rest_screen_waking_block_and_single_error_block() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        banner: Some("OLD_PROVIDER_FRAME_SENTINEL"),
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+
+    // Verify the provider's frame is on the main screen before unloading.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let before = fx
+            .server
+            .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()]);
+        if before.contains("OLD_PROVIDER_FRAME_SENTINEL") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "provider banner never reached the pane: {before:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload to show rest screen");
+
+    // 1. Alternate screen is active and shows the rest screen with the card handle.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let rest_screen = loop {
+        let alt = fx.server.display(fx.agent_pane.raw(), "#{alternate_on}");
+        let screen = fx
+            .server
+            .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()]);
+        if alt == "1" && screen.contains("otter is hibernating") {
+            break screen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "unloaded pane did not enter alternate screen with rest screen (alt={alt:?}):\n{screen}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert!(
+        rest_screen.contains("claude session saved"),
+        "rest screen missing details line:\n{rest_screen}"
+    );
+    assert!(
+        rest_screen.contains("Focus this pane or press any key to wake it."),
+        "rest screen missing primary wake hint:\n{rest_screen}"
+    );
+    assert!(
+        rest_screen.contains("The key that wakes it is not sent to claude."),
+        "rest screen missing swallowed-key hint:\n{rest_screen}"
+    );
+    assert!(
+        !rest_screen.contains("OLD_PROVIDER_FRAME_SENTINEL"),
+        "alternate screen must cover the prior provider output:\n{rest_screen}"
+    );
+
+    // 2. Two consecutive failed resumes each return to the alternate screen with one replacing
+    // error block — errors never stack.
+    for attempt in 1..=2 {
+        std::fs::write(&fx.fail_once_file, "1").unwrap();
+        let before_starts = start_count(&fx.starts_log);
+        assert!(matches!(
+            rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+            rimz::harness::hibernate::Woken::Resuming { .. }
+        ));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let err_screen = loop {
+            let entries = rimz::store::hibernate::read(store.paths());
+            let returned = start_count(&fx.starts_log) > before_starts
+                && entries.iter().any(|e| {
+                    e.agent_id.as_str() == fx.session_id
+                        && e.stage() == Stage::Unloaded
+                        && e.wake_error.is_some()
+                });
+            let alt = fx.server.display(fx.agent_pane.raw(), "#{alternate_on}");
+            let screen = fx
+                .server
+                .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()]);
+            if returned && alt == "1" && screen.contains("Waking failed:") {
+                break screen;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "failed wake #{attempt} did not return to alternate screen with error block \
+                 (alt={alt:?}):\n{screen}"
+            );
+            thread::sleep(Duration::from_millis(25));
+        };
+        assert_eq!(
+            err_screen.matches("Waking failed:").count(),
+            1,
+            "failed wake #{attempt} must show a single replacing error block:\n{err_screen}"
+        );
+        assert!(
+            err_screen.contains("Press any key to try again."),
+            "failed wake #{attempt} missing retry hint:\n{err_screen}"
+        );
+        assert!(
+            !err_screen.contains("rimz: wake resume failed")
+                && !err_screen.contains("rimz: last wake failed"),
+            "failed wake #{attempt} must not leak legacy stderr lines:\n{err_screen}"
+        );
+    }
+
+    // 3. A successful wake leaves the alternate screen, draws the waking block on the main
+    // screen, and preserves the old provider output in scrollback history.
+    let before_starts = start_count(&fx.starts_log);
+    assert!(matches!(
+        rimz::harness::hibernate::wake_pane(&store, &fx.agent_pane).unwrap(),
+        rimz::harness::hibernate::Woken::Resuming { .. }
+    ));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let alt = fx.server.display(fx.agent_pane.raw(), "#{alternate_on}");
+        let entries = rimz::store::hibernate::read(store.paths());
+        if start_count(&fx.starts_log) > before_starts && entries.is_empty() && alt == "0" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "successful wake did not leave alternate screen and resume provider (alt={alt:?}):\n{}",
+            fx.server
+                .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()])
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let main_screen = fx
+        .server
+        .stdout(&["capture-pane", "-p", "-t", fx.agent_pane.raw()]);
+    assert!(
+        main_screen.contains("otter is waking")
+            && main_screen.contains("resuming its claude session…"),
+        "main screen after wake must show the waking block:\n{main_screen}"
+    );
+    let history = fx
+        .server
+        .stdout(&["capture-pane", "-p", "-S", "-", "-t", fx.agent_pane.raw()]);
+    assert!(
+        history.contains("OLD_PROVIDER_FRAME_SENTINEL"),
+        "old provider frame must be preserved in scrollback history:\n{history}"
+    );
 }

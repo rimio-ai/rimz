@@ -1,5 +1,7 @@
 use super::*;
 mod duty;
+#[cfg(unix)]
+mod hold_screen;
 mod supervisor;
 use crate::cli::{require_existing_store, worktree};
 use duty::Duty;
@@ -168,10 +170,6 @@ fn run_exec_inner(args: ExecArgs, globals: &GlobalFlags) -> Result<()> {
         #[cfg(unix)]
         if let Some((kind, agent_id, launch_id, name, handle, epoch, ctx)) = unload_wake_fallback {
             let reason = format!("{err:#}");
-            let _ = writeln!(
-                crate::cli::render::err(),
-                "rimz: wake resume failed: {reason}"
-            );
             let hold_request = rimz::harness::launch::HoldUnloadedRequest {
                 workspace_id: workspace.workspace_id.clone(),
                 session_name: workspace.session_name.clone(),
@@ -2911,16 +2909,21 @@ fn exec_card_handle(identity: &rimz::harness::launch::ExecIdentity) -> Option<St
     )
 }
 
-/// Reset DEC private modes and the kitty keyboard stack on both the active
-/// screen and the main screen so a killed provider's focus reporting, mouse
-/// tracking, or bracketed paste cannot spuriously wake the unloaded hold.
+/// Append the double terminal-mode reset around leaving the alternate screen so
+/// DEC private modes and the kitty keyboard stack are cleared on both screens.
 #[cfg(unix)]
-fn reset_hold_terminal_modes(w: &mut impl Write) -> std::io::Result<()> {
+fn push_hold_terminal_mode_reset(buf: &mut Vec<u8>) {
     let reset = rimz::remote::tty::EMULATOR_RESET.as_bytes();
-    w.write_all(reset)?;
-    w.write_all(b"\x1b[?1049l")?;
-    w.write_all(reset)?;
-    w.flush()
+    buf.extend_from_slice(reset);
+    buf.extend_from_slice(b"\x1b[?1049l");
+    buf.extend_from_slice(reset);
+}
+
+#[cfg(unix)]
+fn stdout_winsize() -> Option<(u16, u16)> {
+    rustix::termios::tcgetwinsize(std::io::stdout())
+        .ok()
+        .map(|ws| (ws.ws_col, ws.ws_row))
 }
 
 #[cfg(unix)]
@@ -2951,22 +2954,9 @@ fn run_hold_unloaded(
         attach_and_record_unloaded(&paths, &runtime, &own_pane, &request)?;
     }
 
-    if std::io::stdout().is_terminal() {
-        let _ = reset_hold_terminal_modes(&mut std::io::stdout().lock());
-    }
-
-    let label = request.name.as_deref().map_or_else(
-        || request.kind.to_string(),
-        |name| format!("@{name} ({})", request.kind),
-    );
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "rimz: {label} hibernated (unloaded); press any key or send a message to resume"
-    );
-    if let Some(error) = &request.wake_error {
-        let _ = writeln!(std::io::stderr().lock(), "rimz: last wake failed: {error}");
-    }
-
+    // Register signal and resize pipes before reading size and entering the
+    // alternate screen so setup failures never leave the screen altered and
+    // startup resizes are buffered immediately.
     let (sig_rx, sig_tx) = UnixStream::pair().context("creating hold signal pipe")?;
     sig_rx.set_nonblocking(true)?;
     sig_tx.set_nonblocking(true)?;
@@ -2977,7 +2967,36 @@ fn run_hold_unloaded(
     .context("registering hold SIGHUP handler")?;
     signal_hook::low_level::pipe::register(signal_hook::consts::signal::SIGTERM, sig_tx)
         .context("registering hold SIGTERM handler")?;
+
+    let (winch_rx, winch_tx) = UnixStream::pair().context("creating hold resize signal pipe")?;
+    winch_rx.set_nonblocking(true)?;
+    winch_tx.set_nonblocking(true)?;
+    signal_hook::low_level::pipe::register(signal_hook::consts::signal::SIGWINCH, winch_tx)
+        .context("registering hold SIGWINCH handler")?;
     rimz::child_process::CleanupSignalMask::unblock()?;
+
+    struct AltScreenGuard {
+        active: bool,
+    }
+    impl Drop for AltScreenGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let _ = hold_screen::write_hold_close(&mut std::io::stdout().lock());
+            }
+        }
+    }
+
+    let theme = hold_screen::HoldTheme::load(request.kind.as_str());
+    let stdout_tty = std::io::stdout().is_terminal();
+    let mut last_size = stdout_tty.then(stdout_winsize).flatten().unwrap_or((0, 0));
+    let mut state =
+        hold_screen::HoldState::from_request(&request, &own_pane, jiff::Timestamp::now());
+    let mut last_age = state.unloaded_age.clone();
+    if stdout_tty {
+        let _ =
+            hold_screen::write_hold_start(&mut std::io::stdout().lock(), last_size, &state, &theme);
+    }
+    let mut alt_screen = AltScreenGuard { active: stdout_tty };
 
     loop {
         let stdin = std::io::stdin();
@@ -2991,16 +3010,56 @@ fn run_hold_unloaded(
             control_sock.socket(),
             tty,
             sig_rx.as_fd(),
+            Some(winch_rx.as_fd()),
             Duration::from_secs(1),
+            &mut |resized| {
+                if !stdout_tty {
+                    return;
+                }
+                let size = stdout_winsize().unwrap_or((0, 0));
+                let age = request
+                    .unloaded_at
+                    .map(|ts| rimz::theme::fmt::age_short(ts, jiff::Timestamp::now()));
+                let size_changed = size != last_size;
+                let age_changed = age != last_age;
+                last_size = size;
+                last_age = age.clone();
+                if (resized || size_changed || age_changed) && size.0 > 0 && size.1 > 0 {
+                    state.unloaded_age = age;
+                    let _ = hold_screen::write_rest_frame(
+                        &mut std::io::stdout().lock(),
+                        size,
+                        &state,
+                        &theme,
+                    );
+                }
+            },
         )?;
         match exit {
             supervisor::HoldExit::Close => {
+                drop(alt_screen);
                 rimz::harness::hibernate::clear_pane_closing(&paths, &own_pane);
                 drop(control_sock);
                 settle_closed_unloaded_hold(&request, &own_pane, globals);
                 return Ok(());
             }
             supervisor::HoldExit::Resume => {
+                let wake_size = stdout_tty
+                    .then(stdout_winsize)
+                    .flatten()
+                    .unwrap_or(last_size);
+                // The waking hand-off leaves the alternate screen and restores
+                // the cursor itself; disarm so a failure before re-entry does
+                // not emit a second leave sequence.
+                alt_screen.active = false;
+                if stdout_tty {
+                    let _ = hold_screen::write_waking_frame(
+                        &mut std::io::stdout().lock(),
+                        wake_size,
+                        &state,
+                        &theme,
+                    );
+                }
                 let launched: Result<()> = build_unload_resume_exec(&request, &runtime, globals)
                     .and_then(|(argv, cwd)| {
                         control_sock.defuse_unlink();
@@ -3015,14 +3074,26 @@ fn run_hold_unloaded(
                     });
                 if let Err(err) = launched {
                     let reason = format!("{err:#}");
-                    let _ = writeln!(
-                        std::io::stderr().lock(),
-                        "rimz: wake resume failed: {reason}"
-                    );
                     request.wake_error = Some(reason);
                     rimz::harness::hibernate::clear_unload_wake_pending(&runtime, &own_pane);
                     if let Err(record_err) = record_unloaded_entry(&paths, &own_pane, &request) {
                         tracing::debug!(%record_err, "could not re-record unloaded hold after wake error");
+                    }
+                    state = hold_screen::HoldState::from_request(
+                        &request,
+                        &own_pane,
+                        jiff::Timestamp::now(),
+                    );
+                    last_age = state.unloaded_age.clone();
+                    last_size = stdout_tty.then(stdout_winsize).flatten().unwrap_or((0, 0));
+                    if stdout_tty {
+                        let _ = hold_screen::write_reenter_rest_frame(
+                            &mut std::io::stdout().lock(),
+                            last_size,
+                            &state,
+                            &theme,
+                        );
+                        alt_screen.active = true;
                     }
                 }
             }
@@ -3303,10 +3374,6 @@ fn return_to_hold_if_resume_failed(
     let reason = status.code().map_or_else(
         || "provider exited on a signal before resuming".to_owned(),
         |code| format!("provider exited with code {code} before resuming"),
-    );
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "rimz: wake resume failed: {reason}"
     );
     let hold_request = rimz::harness::launch::HoldUnloadedRequest {
         workspace_id: invocation.workspace.workspace_id.clone(),

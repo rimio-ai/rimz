@@ -154,14 +154,24 @@ fn default_log_filter() -> &'static str {
 fn log_filter_for(args: impl Iterator<Item = OsString>) -> &'static str {
     let mut saw_sidebar = false;
     let mut saw_stats = false;
+    let mut saw_agents = false;
+    let mut saw_agents_exec = false;
     for arg in args {
         let arg = arg.to_str().unwrap_or_default();
+        if saw_agents_exec && arg == "--" {
+            break;
+        }
         if saw_sidebar && arg == "serve" {
             return RENDERED_PANE_LOG_FILTER;
         }
         if saw_stats && arg == "--refresh" {
             return RENDERED_PANE_LOG_FILTER;
         }
+        if saw_agents_exec && (arg == "--hold-unloaded" || arg.starts_with("--hold-unloaded=")) {
+            return RENDERED_PANE_LOG_FILTER;
+        }
+        saw_agents_exec |= saw_agents && arg == "exec";
+        saw_agents = arg == "agents";
         saw_sidebar = arg == "sidebar";
         saw_stats |= arg == "stats";
     }
@@ -194,6 +204,21 @@ mod tests {
         assert_eq!(filter(&["sidebar", "serve"]), "off");
         assert_eq!(filter(&["stats", "--refresh"]), "off");
         assert_eq!(filter(&["stats", "--refresh", "--hold"]), "off");
+        assert_eq!(
+            filter(&["agents", "exec", "claude", "--hold-unloaded", "/tmp/req"]),
+            "off"
+        );
+        assert_eq!(
+            filter(&[
+                "--root",
+                "/r",
+                "agents",
+                "exec",
+                "codex",
+                "--hold-unloaded=/tmp/req"
+            ]),
+            "off"
+        );
     }
 
     fn suppresses(args: &[&str]) -> bool {
@@ -253,5 +278,13 @@ mod tests {
         assert_eq!(filter(&["stats", "--json"]), "warn");
         assert_eq!(filter(&["sidebar", "--refresh-ms", "500"]), "warn");
         assert_eq!(filter(&["sidebar", "snapshot", "serve"]), "warn");
+        assert_eq!(
+            filter(&["agents", "exec", "claude", "--request-file", "/tmp/req"]),
+            "warn"
+        );
+        assert_eq!(
+            filter(&["agents", "exec", "claude", "--", "--hold-unloaded"]),
+            "warn"
+        );
     }
 }

@@ -179,6 +179,25 @@ fn manual_hibernate_finds_the_wrapper_by_the_plugins_root_pid() {
                 rimz::proc::ProcessLiveness::Dead,
                 "{session}: the unload must stop the provider"
             );
+            let deadline = Instant::now() + SPAWN_TIMEOUT;
+            let rest_screen = loop {
+                if let Ok(capture) = backend.capture_pane(&pane_id, room.name(), Some(40), false)
+                    && capture.raw_text.contains("is hibernating")
+                {
+                    break capture.raw_text;
+                }
+                assert!(
+                    Instant::now() <= deadline,
+                    "{session}: unloaded Zellij pane never rendered the rest screen"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            };
+            assert!(
+                rest_screen.contains("claude is hibernating")
+                    && rest_screen.contains("claude session saved")
+                    && rest_screen.contains("Focus this pane or press any key to wake it."),
+                "{session}: unexpected Zellij rest screen:\n{rest_screen}"
+            );
         } else if stdout.contains("(swap") {
             // A frozen scope outlives the room, so thaw it before the room goes.
             let thawed = rimz::harness::hibernate::thaw_pane_at(&state_paths, &pane_id);

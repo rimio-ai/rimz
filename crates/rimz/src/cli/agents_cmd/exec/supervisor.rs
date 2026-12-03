@@ -2037,7 +2037,7 @@ pub(super) enum HoldExit {
 #[cfg(unix)]
 #[expect(
     clippy::too_many_arguments,
-    reason = "hold_loop_with injects state, runtime, pane, session identity, socket, tty, signal pipe, and poll interval for tests"
+    reason = "hold_loop_with injects state, runtime, pane, session identity, socket, tty, signal pipes, poll interval, and redraw hook for tests"
 )]
 pub(super) fn hold_loop_with(
     paths: &rimz::StatePaths,
@@ -2048,7 +2048,9 @@ pub(super) fn hold_loop_with(
     control_sock: &std::os::unix::net::UnixDatagram,
     tty: Option<std::os::fd::BorrowedFd<'_>>,
     signal_rx: std::os::fd::BorrowedFd<'_>,
+    winch_rx: Option<std::os::fd::BorrowedFd<'_>>,
     poll_interval: Duration,
+    on_tick: &mut dyn FnMut(bool),
 ) -> Result<HoldExit> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use std::os::fd::AsFd as _;
@@ -2057,12 +2059,19 @@ pub(super) fn hold_loop_with(
     let timeout = PollTimeout::try_from(poll_interval).unwrap_or(PollTimeout::MAX);
 
     loop {
-        let mut fds = Vec::with_capacity(3);
+        let mut fds = Vec::with_capacity(4);
         fds.push(PollFd::new(signal_rx, PollFlags::POLLIN));
         fds.push(PollFd::new(control_sock.as_fd(), PollFlags::POLLIN));
-        if let Some(tty_fd) = tty {
+        let tty_idx = tty.map(|tty_fd| {
+            let idx = fds.len();
             fds.push(PollFd::new(tty_fd, PollFlags::POLLIN));
-        }
+            idx
+        });
+        let winch_idx = winch_rx.map(|winch_fd| {
+            let idx = fds.len();
+            fds.push(PollFd::new(winch_fd, PollFlags::POLLIN));
+            idx
+        });
 
         match poll(&mut fds, timeout) {
             Ok(_) => {}
@@ -2079,8 +2088,8 @@ pub(super) fn hold_loop_with(
 
         // Any keypress consumes all buffered input bytes, restores termios on exit,
         // withdraws the unloaded entry, and resumes the provider.
-        if let (Some(tty_fd), Some(tty_poll)) = (tty, fds.get(2))
-            && let Some(revents) = tty_poll.revents()
+        if let (Some(tty_fd), Some(idx)) = (tty, tty_idx)
+            && let Some(revents) = fds[idx].revents()
             && revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP)
         {
             if revents.contains(PollFlags::POLLHUP) && !revents.contains(PollFlags::POLLIN) {
@@ -2131,6 +2140,18 @@ pub(super) fn hold_loop_with(
             while control_sock.recv(&mut buf).is_ok() {}
         }
 
+        let mut resized = false;
+        if let (Some(winch_fd), Some(idx)) = (winch_rx, winch_idx)
+            && fds[idx]
+                .revents()
+                .is_some_and(|flags| flags.contains(PollFlags::POLLIN))
+        {
+            let mut buf = [0u8; 64];
+            while matches!(nix::unistd::read(winch_fd, &mut buf), Ok(n) if n > 0) {
+                resized = true;
+            }
+        }
+
         let own = rimz::store::hibernate::read(paths)
             .into_iter()
             .find(|entry| {
@@ -2141,6 +2162,7 @@ pub(super) fn hold_loop_with(
             .is_some_and(|entry| entry.stage() == rimz::store::hibernate::Stage::Unloaded)
             || rimz::harness::hibernate::is_pane_marked_closing(paths, pane)
         {
+            on_tick(resized);
             continue;
         }
         if own.is_some_and(|entry| entry.is_stripped_unload()) {
