@@ -1141,6 +1141,13 @@ pub(super) fn collect_socket_headroom(
     })
 }
 
+struct DiagnosticSummary {
+    incidents: Vec<model::DiagIncident>,
+    omitted_investigate: usize,
+    omitted_settled: usize,
+    settled_counts: BTreeMap<String, usize>,
+}
+
 pub(super) fn collect_diagnostics(
     ws: &rimz::ResolvedWorkspace,
     cleared_at: Option<jiff::Timestamp>,
@@ -1150,7 +1157,7 @@ pub(super) fn collect_diagnostics(
         return model::Diagnostics::Unavailable;
     };
     let cleared_at_ms = cleared_at.and_then(|at| u64::try_from(at.as_millisecond()).ok());
-    let incidents = diagnostic_incidents(
+    let summary = diagnostic_incidents(
         records,
         RECENT_DIAG_INCIDENTS,
         cleared_at_ms,
@@ -1158,7 +1165,10 @@ pub(super) fn collect_diagnostics(
     );
     model::Diagnostics::Ready {
         path: path.display().to_string(),
-        incidents,
+        incidents: summary.incidents,
+        omitted_investigate: summary.omitted_investigate,
+        omitted_settled: summary.omitted_settled,
+        settled_counts: summary.settled_counts,
     }
 }
 
@@ -1167,7 +1177,7 @@ fn diagnostic_incidents(
     limit: usize,
     cleared_at_ms: Option<u64>,
     now_ms: u64,
-) -> Vec<model::DiagIncident> {
+) -> DiagnosticSummary {
     const EPISODE_GAP_MS: u64 = 60_000;
     records.retain(|record| cleared_at_ms.is_none_or(|cleared_at| record.at_ms > cleared_at));
     records.sort_by_key(|record| record.at_ms);
@@ -1191,14 +1201,46 @@ fn diagnostic_incidents(
             }
         }
     }
-    builders.sort_by_key(|incident| incident.last_at_ms);
-    if builders.len() > limit {
-        builders.drain(..builders.len() - limit);
-    }
-    builders
+    // Finish every episode before partitioning so quiet `hook_drain_lag`
+    // incidents settle to Recovered instead of spending investigative slots.
+    let mut finished: Vec<_> = builders
         .into_iter()
         .map(|incident| incident.finish(now_ms))
-        .collect()
+        .collect();
+    finished.sort_by_key(|incident| incident.last_at_ms);
+
+    let (mut investigate, mut settled): (Vec<_>, Vec<_>) = finished
+        .into_iter()
+        .enumerate()
+        .partition(|(_, incident)| incident.state == model::DoctorState::Investigate);
+
+    let mut settled_counts = BTreeMap::new();
+    for (_, incident) in &settled {
+        *settled_counts.entry(incident.kind.clone()).or_insert(0) += 1;
+    }
+
+    let omitted_investigate = investigate.len().saturating_sub(limit);
+    if omitted_investigate > 0 {
+        investigate.drain(..omitted_investigate);
+    }
+    let omitted_settled = settled.len().saturating_sub(limit);
+    if omitted_settled > 0 {
+        settled.drain(..omitted_settled);
+    }
+
+    investigate.extend(settled);
+    investigate.sort_by_key(|(order, _)| *order);
+    let incidents = investigate
+        .into_iter()
+        .map(|(_, incident)| incident)
+        .collect();
+
+    DiagnosticSummary {
+        incidents,
+        omitted_investigate,
+        omitted_settled,
+        settled_counts,
+    }
 }
 
 fn diagnostic_quiet_period_ms(kind: &str) -> Option<u64> {

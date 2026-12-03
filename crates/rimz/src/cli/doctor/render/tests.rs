@@ -2739,6 +2739,39 @@ fn mux_log_carries_raw_evidence_for_an_alarm() {
     );
 }
 
+#[test]
+fn mux_log_omitted_issue_group_singular_and_plural() {
+    for (omitted, expected) in [(1, "1 issue group omitted"), (3, "3 issue groups omitted")] {
+        let mux = Mux {
+            log: MuxLog::Ready {
+                path: "/tmp/zellij-log/zellij.log".to_owned(),
+                scope: LogScope::Server,
+                size_bytes: 1_000,
+                scanned_bytes: 1_000,
+                logical_records: 10,
+                records_before_cutoff: 0,
+                since: None,
+                problem_records: 5,
+                omitted_issue_groups: omitted,
+                log_text_omitted: false,
+                issues: vec![log_issue(
+                    "plugin pane queries timed out",
+                    DoctorState::Investigate,
+                    DoctorImpact::Warn,
+                    1,
+                )],
+            },
+            ..mux_fixture()
+        };
+        let out = strip(|w| render_mux(w, &Probe::Ready(mux), &mut Tally::default()));
+        assert!(out.contains(expected), "missing `{expected}`:\n{out}");
+        assert!(
+            !out.contains("older issue groups"),
+            "omitted mux groups need not be older:\n{out}"
+        );
+    }
+}
+
 fn presence_telemetry_fixture() -> PresencePluginTelemetry {
     PresencePluginTelemetry {
         sample_count: 17,
@@ -3513,6 +3546,9 @@ fn diagnostics_section_renders_history_watermark() {
     report.diagnostics = Some(Diagnostics::Ready {
         path: "/tmp/diagnostics".to_owned(),
         incidents: Vec::new(),
+        omitted_investigate: 0,
+        omitted_settled: 0,
+        settled_counts: std::collections::BTreeMap::new(),
     });
 
     let out = strip(|w| {
@@ -3528,8 +3564,16 @@ fn drain_lag_rows_count_only_while_investigative() {
     use crate::cli::doctor::model::{DiagIncident, DrainLag};
     for recovered in [false, true] {
         let mut report = report_fixture();
+        let settled_counts = if recovered {
+            std::collections::BTreeMap::from([("hook_drain_lag".into(), 1)])
+        } else {
+            std::collections::BTreeMap::new()
+        };
         report.diagnostics = Some(Diagnostics::Ready {
             path: "/tmp/diagnostics".into(),
+            omitted_investigate: 0,
+            omitted_settled: 0,
+            settled_counts,
             incidents: vec![DiagIncident {
                 kind: "hook_drain_lag".into(),
                 source_severity: rimz::diag::record::DiagSeverity::Warn,
@@ -3614,6 +3658,9 @@ fn sidebar_key_and_upload_failures_render_in_default_diagnostics() {
     let mut report = report_fixture();
     report.diagnostics = Some(Diagnostics::Ready {
         path: "/tmp/diagnostics".into(),
+        omitted_investigate: 0,
+        omitted_settled: 0,
+        settled_counts: std::collections::BTreeMap::new(),
         incidents: vec![
             DiagIncident {
                 kind: "sidebar_key_failed".into(),
@@ -3666,6 +3713,204 @@ fn sidebar_key_and_upload_failures_render_in_default_diagnostics() {
         "2 warnings in DIAGNOSTICS",
     ] {
         assert!(out.contains(part), "missing {part}: {out}");
+    }
+}
+
+#[test]
+fn diagnostics_section_reconciles_totals_omissions_and_settled_summary() {
+    use crate::cli::doctor::model::DiagIncident;
+    use std::collections::BTreeMap;
+
+    let incident =
+        |kind: &str, state: DoctorState, impact: DoctorImpact, summary: &str| DiagIncident {
+            kind: kind.into(),
+            source_severity: rimz::diag::record::DiagSeverity::Warn,
+            state,
+            impact,
+            first_at_ms: 100,
+            last_at_ms: 100,
+            record_count: 1,
+            distinct_observer_count: 0,
+            observer_ids: Vec::new(),
+            sink_suppressed: 0,
+            dropped_messages: 0,
+            drain_lag: None,
+            summary: summary.into(),
+            build: None,
+            stale_build: false,
+            evidence_refs: Vec::new(),
+        };
+
+    // Common busy-room shape: 1 investigative incident + 50 settled incidents (12 kept, 38 omitted).
+    let mut report = report_fixture();
+    let mut incidents = vec![incident(
+        "frame_anomaly",
+        DoctorState::Investigate,
+        DoctorImpact::Warn,
+        "short_lived_row",
+    )];
+    for _ in 0..12 {
+        incidents.push(incident(
+            "fetch_cycle_stats",
+            DoctorState::Expected,
+            DoctorImpact::Info,
+            "fetch over 60100ms",
+        ));
+    }
+    report.diagnostics = Some(Diagnostics::Ready {
+        path: "/tmp/diagnostics".into(),
+        incidents,
+        omitted_investigate: 0,
+        omitted_settled: 38,
+        settled_counts: BTreeMap::from([
+            ("fetch_cycle_stats".into(), 48),
+            ("sidebar_width_settle".into(), 2),
+        ]),
+    });
+
+    let default_out = strip(|w| {
+        let mut tally = Tally::default();
+        render_diagnostics(w, &report, &mut tally)?;
+        render_tally(w, &tally)
+    });
+    for part in [
+        "51 recent incidents (/tmp/diagnostics)",
+        "frame_anomaly",
+        "50 handled and closed themselves: fetch_cycle_stats · sidebar_width_settle",
+        "1 warning in DIAGNOSTICS",
+    ] {
+        assert!(default_out.contains(part), "missing {part}:\n{default_out}");
+    }
+    assert!(
+        !default_out.contains("omitted"),
+        "default mode omits no table rows when only settled were trimmed:\n{default_out}"
+    );
+    assert!(
+        !default_out.contains("fetch over 60100ms"),
+        "default mode does not list settled rows:\n{default_out}"
+    );
+
+    let audit_out = strip(|w| {
+        let mut tally = Tally {
+            audit: true,
+            ..Default::default()
+        };
+        render_diagnostics(w, &report, &mut tally)?;
+        render_tally(w, &tally)
+    });
+    for part in [
+        "51 recent incidents (/tmp/diagnostics)",
+        "frame_anomaly",
+        "fetch over 60100ms",
+        "38 older settled incidents omitted",
+        "1 warning in DIAGNOSTICS",
+    ] {
+        assert!(audit_out.contains(part), "missing {part}:\n{audit_out}");
+    }
+    assert!(
+        !audit_out.contains("handled and closed themselves"),
+        "{audit_out}"
+    );
+
+    // Singular header and singular/combined omission notes across default and audit.
+    let cases = [
+        (
+            vec![incident(
+                "frame_anomaly",
+                DoctorState::Investigate,
+                DoctorImpact::Warn,
+                "single",
+            )],
+            0,
+            0,
+            BTreeMap::new(),
+            "1 recent incident (/tmp/diagnostics)",
+            None,
+            None,
+        ),
+        (
+            vec![incident(
+                "frame_anomaly",
+                DoctorState::Investigate,
+                DoctorImpact::Warn,
+                "kept",
+            )],
+            1,
+            0,
+            BTreeMap::new(),
+            "2 recent incidents (/tmp/diagnostics)",
+            Some("1 older investigative incident omitted"),
+            Some("1 older investigative incident omitted"),
+        ),
+        (
+            vec![incident(
+                "frame_anomaly",
+                DoctorState::Investigate,
+                DoctorImpact::Warn,
+                "kept",
+            )],
+            2,
+            1,
+            BTreeMap::from([("fetch_cycle_stats".into(), 1)]),
+            "4 recent incidents (/tmp/diagnostics)",
+            Some("2 older investigative incidents omitted"),
+            Some("2 older investigative incidents and 1 older settled incident omitted"),
+        ),
+    ];
+    for (
+        incidents,
+        omitted_investigate,
+        omitted_settled,
+        settled_counts,
+        header,
+        default_omitted,
+        audit_omitted,
+    ) in cases
+    {
+        let mut report = report_fixture();
+        report.diagnostics = Some(Diagnostics::Ready {
+            path: "/tmp/diagnostics".into(),
+            incidents,
+            omitted_investigate,
+            omitted_settled,
+            settled_counts,
+        });
+        let default_out = strip(|w| render_diagnostics(w, &report, &mut Tally::default()));
+        let audit_out = strip(|w| {
+            render_diagnostics(
+                w,
+                &report,
+                &mut Tally {
+                    audit: true,
+                    ..Default::default()
+                },
+            )
+        });
+        assert!(default_out.contains(header), "{default_out}");
+        assert!(audit_out.contains(header), "{audit_out}");
+        match default_omitted {
+            Some(line) => {
+                assert!(
+                    default_out.contains(line),
+                    "missing `{line}`:\n{default_out}"
+                );
+                assert!(
+                    line.len() + 6 <= 80,
+                    "omission note fits 80-column terminals: `{line}`"
+                );
+            }
+            None => assert!(!default_out.contains("omitted"), "{default_out}"),
+        }
+        match audit_omitted {
+            Some(line) => {
+                assert!(audit_out.contains(line), "missing `{line}`:\n{audit_out}");
+                assert!(
+                    line.len() + 6 <= 80,
+                    "audit omission note fits 80-column terminals: `{line}`"
+                );
+            }
+            None => assert!(!audit_out.contains("omitted"), "{audit_out}"),
+        }
     }
 }
 

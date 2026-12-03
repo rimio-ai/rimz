@@ -3957,6 +3957,125 @@ fn doctor_lists_sidebar_key_and_upload_failures_by_default() {
     }
 }
 
+#[test]
+fn doctor_keeps_older_investigate_incident_behind_routine_diagnostics() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let now = rimz::utils::time::unix_now_ms();
+    let oldest = now - 20 * 61_000;
+    write_diag_event(
+        &env,
+        oldest,
+        None,
+        DiagEvent::SidebarKeyFailed {
+            action: rimz::diag::record::SidebarKeyAction::Reopen,
+            target: Some("@coder".into()),
+            error: "cannot reopen @coder: parent ended".into(),
+        },
+    );
+    for i in 1..=13_u64 {
+        write_diag_event(
+            &env,
+            oldest + i * 61_000,
+            None,
+            DiagEvent::FetchCycleStats {
+                interval_ms: 60_100,
+                cycles: 5,
+                content_reductions: 2,
+                unchanged_reductions: 3,
+                fold_ms: 4,
+                backstop_cycles: 1,
+                deadline_cycles: 0,
+                normal_request_cycles: 2,
+                fresh_panes_request_cycles: 1,
+                hard_refresh_request_cycles: 1,
+                unwatched_cycles: 0,
+            },
+        );
+    }
+    for (offset, cols) in [(14_u64, 32_u16), (15_u64, 34_u16)] {
+        write_diag_event(
+            &env,
+            oldest + offset * 61_000,
+            None,
+            DiagEvent::SidebarWidthSettle {
+                settled_cols: cols,
+                learned_step: None,
+                outcome: rimz::diag::record::SidebarWidthSettleOutcome::ReachedTolerance,
+            },
+        );
+    }
+
+    let default_out = env
+        .rimz()
+        .arg("doctor")
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let default_text = String::from_utf8(default_out.stdout).unwrap();
+    for part in [
+        "16 recent incidents (",
+        "sidebar_key_failed",
+        "cannot reopen @coder: parent ended",
+        "15 handled and closed themselves: fetch_cycle_stats · sidebar_width_settle",
+        "! DIAGNOSTICS: sidebar_key_failed:",
+    ] {
+        assert!(
+            default_text.contains(part),
+            "missing `{part}` in default output:\n{default_text}"
+        );
+    }
+    assert!(
+        default_text.lines().any(|line| line.contains("warning")
+            && line.contains(" in ")
+            && line.contains("DIAGNOSTICS")),
+        "missing DIAGNOSTICS warning in headline:\n{default_text}"
+    );
+    assert!(
+        !default_text.contains("everything checked is healthy"),
+        "{default_text}"
+    );
+    assert!(
+        !default_text.contains('\x1b'),
+        "NO_COLOR=1 must strip ANSI:\n{default_text}"
+    );
+
+    let audit_out = env
+        .rimz()
+        .args(["doctor", "--audit"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let audit_text = String::from_utf8(audit_out.stdout).unwrap();
+    for part in [
+        "16 recent incidents (",
+        "sidebar_key_failed",
+        "fetch_cycle_stats",
+        "sidebar_width_settle",
+        "3 older settled incidents omitted",
+    ] {
+        assert!(
+            audit_text.contains(part),
+            "missing `{part}` in audit output:\n{audit_text}"
+        );
+    }
+
+    let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());
+    let diagnostics = &report["diagnostics"];
+    assert_eq!(diagnostics["state"], "ready");
+    assert_eq!(diagnostics["omitted_investigate"], 0);
+    assert_eq!(diagnostics["omitted_settled"], 3);
+    assert_eq!(
+        diagnostics["settled_counts"],
+        json!({"fetch_cycle_stats": 13, "sidebar_width_settle": 2})
+    );
+    let incidents = diagnostics["incidents"].as_array().unwrap();
+    assert_eq!(incidents.len(), 13, "{incidents:?}");
+    assert_eq!(incidents[0]["kind"], "sidebar_key_failed");
+    assert_eq!(incidents[0]["state"], "investigate");
+    assert_eq!(incidents[0]["impact"], "warn");
+}
+
 fn write_machine_config(env: &Env, text: &str) -> PathBuf {
     let dir = env.rimz_home();
     std::fs::create_dir_all(&dir).expect("mkdir config");
