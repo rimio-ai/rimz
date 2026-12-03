@@ -219,16 +219,16 @@ fn coverage_pins_agent_matrix() {
             "answer", "bg", "bgsh", "usage", "live$", "rich", "spend", "tools", "remote"
         ]
     );
-    assert_eq!(count(&grok, MatrixCellState::Ok), 12);
+    assert_eq!(count(&grok, MatrixCellState::Ok), 14);
     assert_eq!(count(&grok, MatrixCellState::Partial), 3);
-    assert_eq!(count(&grok, MatrixCellState::Absent), 4);
+    assert_eq!(count(&grok, MatrixCellState::Absent), 2);
     assert_eq!(
         agent_labels(&matrix, "grok", MatrixCellState::Partial),
         ["sub", "live$", "tools"]
     );
     assert_eq!(
         agent_labels(&matrix, "grok", MatrixCellState::Absent),
-        ["answer", "bg", "bgsh", "remote"]
+        ["answer", "remote"]
     );
 
     let omp = agent_cells(&matrix, "omp");

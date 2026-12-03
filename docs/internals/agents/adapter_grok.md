@@ -13,7 +13,7 @@ The adapter lives in [`crates/rimz/src/agents/adapters/grok/`](../../../crates/r
 | [`install.rs`](../../../crates/rimz/src/agents/adapters/grok/install.rs) | the managed hook source, reversible `[ui.status_line]` install coordination (`GrokManagedIntegration`), the managed-hooks policy check, and the `2.0.0` CLI version floor on install and preview |
 | [`install/statusline.rs`](../../../crates/rimz/src/agents/adapters/grok/install/statusline.rs) | marker-free, comment-preserving `toml_edit` `[ui.status_line]` ownership (`OwnedTomlStatusLine`, `StatusLinePlan`, `StateChange`) and displaced-table record lifecycle |
 | [`paths.rs`](../../../crates/rimz/src/agents/adapters/grok/paths.rs) | the Grok home, `agent-host` roots (`sessions`, `projects`), session ID validation, auth, hooks, `config.toml`, and statusline-record paths, binary lookup (`locate_binary`), and unified root transcript validation and lazy resolution |
-| [`payloads.rs`](../../../crates/rimz/src/agents/adapters/grok/payloads.rs) | the tolerant camelCase hook payload (`HookPayload`) |
+| [`payloads.rs`](../../../crates/rimz/src/agents/adapters/grok/payloads.rs) | the tolerant camelCase hook payload (`HookPayload`), including field-by-field `backgroundTasks` and `sessionCrons` deserialization |
 | [`statusline.rs`](../../../crates/rimz/src/agents/adapters/grok/statusline.rs) | tolerant borrowed-map `[ui.status_line]` stdin JSON parsing (`StatuslinePayload`) feeding `observe_context` |
 | [`session.rs`](../../../crates/rimz/src/agents/adapters/grok/session.rs) | `meta.json`, `grok-session-model`, `grok-session-effort`, `grok-fork`, and `grok-task-depths` readers, fail-fast read-only `session.sqlite` context-window reads, the composite stat gate (`combined_stat`), and `FullScan` local-session discovery (`discover`) |
 | [`transcript.rs`](../../../crates/rimz/src/agents/adapters/grok/transcript.rs) | unified `agent-transcripts` JSONL parsing (`parse_messages`, `parse_assistant_suffix`, `last_assistant_message`) and `<timestamp>` / `<user_query>` extraction |
@@ -66,7 +66,7 @@ A hook belongs to a child session when its payload carries `subagentType`. Every
 | `PostToolUse` | `tool_used` | sets `name` to trimmed non-empty `toolName` (feeding live `AgentState::tool_calls`), `native_key` to `toolUseId`, and mutating/editing effects from `GROK_DESCRIPTOR.tools` (covering both daemon snake_case names and unified PascalCase transcript names, with `editing` a subset of `mutating`) |
 | `PostToolUseFailure` | `tool_used`, `Observed` (neither mutating nor editing) | sets `name` to trimmed non-empty `toolName` and `native_key` to `toolUseId`; no turn error, since the tool failure goes back to the model and the turn continues |
 | `Notification` | `awaiting_input` for an exact ask, else nothing | see [Notifications](#notifications) |
-| `Stop` | `turn_ended`, clean | only for `reason: end_turn`. Every other reason, such as the session-close `channel_closed` and `shutdown`, is ignored |
+| `Stop` | `turn_ended`, clean | only for `reason: end_turn`. Every other reason, such as the session-close `channel_closed` and `shutdown`, is ignored. A root `end_turn` sets `parked_on_background` when any `backgroundTasks` entry is pending or `sessionCrons` is non-empty, and attaches `BackgroundShellReport::Snapshot` of pending `shell` entries whenever `backgroundTasks` is present (`None` when absent, empty snapshot when `[]`) |
 | `StopFailure` | `turn_ended`, errored | label `errorDetails`, else `error`, cut to 160 characters. `rate_limit` is `paused_rate_limit`, `server_error` is `paused_overloaded`, `authentication_failed`, `invalid_request`, and `max_output_tokens` fail, and any other kind is classified from the label (`TurnErrorClass::classify_label`) |
 | `StopCancelled` | root: `turn_interrupted`. Child: `turn_ended` | a child's end is errored unless `cancelledBy` is `user`, because a child cannot rest idle |
 | `SubagentStart` | `subagent_started` on `subagentId` | parented by `sessionId`. Task is `description`, else `subagentType`, else `agentType`. Dropped when either id is missing |
@@ -82,6 +82,16 @@ A report can arrive late. Grok dispatches a cancelled turn's report off its comm
 
 A root turn report also sets a supervised run's final message from `lastAssistantMessage`. A clean `Stop` without that field falls back to the transcript (`crates/rimz/src/agents/adapters/grok/transcript.rs::last_assistant_message`).
 
+### Background tasks and shells
+
+`crates/rimz/src/agents/adapters/grok/payloads.rs::HookPayload` decodes camelCase `backgroundTasks` and `sessionCrons` through `deserialize_with` helpers (`deserialize_background_tasks` and `deserialize_session_crons`) with no serde aliases, ignoring snake_case compatibility duplicates and dropping individual wrong-shaped fields without dropping sibling fields or the enclosing payload.
+
+On a root `Stop` with `reason: end_turn`, `crates/rimz/src/agents/adapters/grok/mod.rs::lifecycle_signal` sets `parked_on_background` whenever `crates/rimz/src/agents/adapters/grok/payloads.rs::HookPayload::has_pending_background_work` holds (any `BackgroundTask` whose `status` is neither `completed` nor `failed`, or a non-empty `sessionCrons` array). `crates/rimz/src/agents/adapters/grok/mod.rs::grok_background_shells` attaches `BackgroundShellReport::Snapshot` of pending `shell` tasks whenever `backgroundTasks` is present (`None` when absent; an empty snapshot when `backgroundTasks` is `[]` or contains no pending `shell` entry). Grok 2.0.7 sends `description` without `command` on shell entries, and `crates/rimz/src/agents/hook_types.rs::BackgroundTask::as_shell` keeps those entries because `type == "shell"` identifies them. Child `Stop` envelopes (`subagentType` present) and non-`end_turn` stops neither park nor attach shell snapshots.
+
+In a live 2.0.7 background-shell run, Grok emits `Stop` with the running `shell` entry and `sessionCrons: []`, later fires `Notification` `idle_prompt`, then fires `Notification` `task_complete` (which opens no ask and emits no lifecycle signal), runs an auto-wake turn with no `UserPromptSubmit`, and closes with `Stop` carrying `backgroundTasks: []` and `sessionCrons: []`, settling the agent (`Success`, `TurnPhase::Idle`) with an empty shell list. While a pending shell is tracked, `crates/rimz/src/agents/state.rs::AgentState::rowless_card` keeps the card `Running` and `Parked` across `Notification:idle_prompt`. For a non-shell background task or a `sessionCrons`-only park (where `background_shells` is empty), a later `Notification:idle_prompt` stamps an `Interrupted` context settle marker that shows the card `Idle` until the wake turn settles, while raw lifecycle state stays `Running` and `Parked`.
+
+`Stop.sessionCrons` parking follows the upstream hook specification ([grok-reference.md](../../externals/agent-adapter/grok-reference.md)) and has not been probed live against a cron tool.
+
 ### Notifications
 
 An ask opens only on an exact pair of `notificationType` and label, where the label is `message`, else `title` (`crates/rimz/src/agents/adapters/grok/mod.rs::notification_ask`):
@@ -93,7 +103,7 @@ An ask opens only on an exact pair of `notificationType` and label, where the la
 | `permission_prompt` | `Plan approval requested` | PlanApproval |
 | `elicitation_dialog` | `User question requested` | Question |
 
-A near match opens nothing. An `agent_error` notification opens no ask and records no turn error, because Grok can recover within the same turn. An unrecovered failure reaches `StopFailure`, which records the turn error. Human answers stay in Grok's native pane, and a `Notification` reply is always empty.
+A near match opens nothing. An `agent_error` or `task_complete` notification opens no ask and records no turn error: Grok can recover from `agent_error` within the same turn (reaching `StopFailure` if unrecovered), and `task_complete` precedes a background wake turn and final `Stop`. Human answers stay in Grok's native pane, and a `Notification` reply is always empty.
 
 An ask carries `promptId` as its native key, while tools carry `toolUseId`. Those keys do not match, so a keyed ask holds until a turn boundary; a tool without a key also leaves it open ([waiting and asks](./model.md#waiting-and-asks)).
 
@@ -254,4 +264,5 @@ Two cases would count a turn twice, and spend guards both:
 - No shared-server ownership. The adapter has no verified switch to suppress Grok's native language servers, so `LaunchCapability::configure_launch_args` keeps its no-op default, and configuring [shared servers](../lsp.md) leaves Grok's own servers running.
 - Fork exclusion depends on the parent's `usage.json` remaining on disk. `crates/rimz/src/agents/adapters/grok/spend.rs::inherited_fork_turn_ids` excludes copied ancestor turns from single-session spend, live-card tokens, and history only while the parent's `usage.json` is readable; cross-file `SidechainDedup` deduplicates fleet spend whenever both files are present.
 - Streaming reads across `/rewind`. `agents wait --stream` reads incremental transcript bytes through `crates/rimz/src/agents/transcript.rs::TranscriptCursor::messages`, which resets only when the file shrinks; a `/rewind` in-place rewrite that reaches or exceeds the prior byte offset is not detected by streaming reads (whole-file readers such as `last_assistant_message` and `parse_messages` read current file bytes).
-- Background parking, background shells, remote control, and ACP structured answers have no native signal. Human answers stay in Grok's pane.
+- `Stop.sessionCrons` parking is doc-derived from the upstream hook specification and has not been probed live against a cron tool. When Grok parks on a non-shell background task or `sessionCrons` alone (so `background_shells` is empty), a subsequent `Notification:idle_prompt` stamps an `Interrupted` settle marker that displays the card `Idle` until the wake turn settles, while shell-backed parks remain `Running` and `Parked`.
+- Remote control and ACP structured answers have no native signal. Human answers stay in Grok's pane.
