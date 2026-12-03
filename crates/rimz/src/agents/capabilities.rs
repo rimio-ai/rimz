@@ -593,7 +593,9 @@ pub trait InstallationCapability: CoreCapability {
         None
     }
 
-    /// Write or merge the adapter's hook config under the home `login_env` resolves. Defaults to an explicit "not implemented" error until an adapter owns installation.
+    /// Write or merge the adapter's hook config under the home `login_env` resolves. Defaults to
+    /// the adapter's `hook_install` coverage reason, or an explicit "not implemented" error when
+    /// none is declared.
     fn install_hooks(
         &self,
         login_env: &BTreeMap<String, String>,
@@ -604,11 +606,16 @@ pub trait InstallationCapability: CoreCapability {
         }
         Err(AgentErr::Install {
             agent: self.spec().kind,
-            reason: "install not implemented for this adapter".to_owned(),
+            reason: self
+                .spec()
+                .hook_install_failure_detail()
+                .unwrap_or("install not implemented for this adapter")
+                .to_owned(),
         })
     }
 
-    /// Preview the exact config write under the home `login_env` resolves, without touching disk. Used by the first-run consent gate.
+    /// Preview the exact config write under the home `login_env` resolves, without touching disk.
+    /// Used by the first-run consent gate.
     fn preview_hook_install(
         &self,
         login_env: &BTreeMap<String, String>,
@@ -619,18 +626,28 @@ pub trait InstallationCapability: CoreCapability {
         }
         Err(AgentErr::Install {
             agent: self.spec().kind,
-            reason: "install preview not implemented for this adapter".to_owned(),
+            reason: self
+                .spec()
+                .hook_install_failure_detail()
+                .unwrap_or("install preview not implemented for this adapter")
+                .to_owned(),
         })
     }
 
-    /// Remove the adapter's hook entries from the config under the home `login_env` resolves. Defaults to an explicit "not implemented" error.
+    /// Remove the adapter's hook entries from the config under the home `login_env` resolves.
+    /// Defaults to the adapter's `hook_install` coverage reason, or an explicit "not implemented"
+    /// error when none is declared.
     fn uninstall_hooks(&self, login_env: &BTreeMap<String, String>) -> Result<HookUninstallReport> {
         if let Some(integration) = self.managed_integration() {
             return integration.uninstall(login_env);
         }
         Err(AgentErr::Install {
             agent: self.spec().kind,
-            reason: "uninstall not implemented for this adapter".to_owned(),
+            reason: self
+                .spec()
+                .hook_install_failure_detail()
+                .unwrap_or("uninstall not implemented for this adapter")
+                .to_owned(),
         })
     }
 
