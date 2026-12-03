@@ -283,7 +283,7 @@ Keeping the request and prompt bodies out of the pane command keeps the multiple
 
 #### The launch plan
 
-`launch_plan::prepare_exec` is the wrapper's one entry into these decisions. From the decoded envelope it runs the definition refusal, resolves isolation, preflights the scoped view, materializes the prompt, derives paths and the login, reads the recorded session for a resume or fork, resolves the model, reads the parent's row for a child, and compiles. The room's rows come through a lazy reader called only for a resume, a fork, or a child.
+`launch_plan::prepare_exec` is the wrapper's one entry into these decisions. From the decoded envelope it runs the definition refusal, resolves isolation, preflights the scoped view, materializes the prompt, derives paths and the login, reads the recorded session for a resume or fork, resolves the model, reads the parent's durable row for a child, and compiles. The room's runtime rows come through a lazy reader called only for a resume or a fork, and its durable rows (`Store::audit_rows`) through a second lazy reader called only for a child.
 
 `prepare_exec` prints nothing and makes one write: its `link_account` callback reconciles the account home's links once the login resolves, before compilation, because compilation resolves the skill root through those links. Its `ExecPreparation` returns the link and model warnings and any alias move even when a later step fails, so the wrapper prints them and appends the alias assist either way. The wrapper keeps `apply`, the chdir, pane stamps, and the process.
 

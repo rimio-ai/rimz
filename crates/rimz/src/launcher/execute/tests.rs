@@ -608,10 +608,7 @@ fn a_subagent_is_told_its_result_file_in_its_launchers_unit_as_it_sees_it() {
     assert_eq!(record.result_file.as_deref(), Some(host.as_path()));
     assert!(!host.exists(), "the launch removes a stale result");
     assert_eq!(request.result_file, record.result_file);
-    let agents = store
-        .runtime_projection(crate::RuntimeScope::Audit)
-        .unwrap()
-        .agents;
+    let agents = store.audit_rows().unwrap();
     let machine = crate::config::MachineConfig::default();
     for (isolation, seen) in [
         (crate::config::Isolation::Host, host.clone()),

@@ -285,6 +285,232 @@ fn empty_dir_exec_moves_only_cwd_not_parent_temp_unit() {
 }
 
 #[cfg(unix)]
+#[test]
+fn child_resolves_parent_temp_unit_when_runtime_projection_drops_parent() {
+    #[derive(Clone, Copy)]
+    enum ParentCase {
+        DeadOwner,
+        Ended,
+        Missing,
+    }
+
+    let mut actual = Vec::new();
+    for (label, case) in [
+        ("dead_owner_parent", ParentCase::DeadOwner),
+        ("ended_parent", ParentCase::Ended),
+        ("missing_parent", ParentCase::Missing),
+    ] {
+        let env = Env::new();
+        env.record(&env.project_root);
+        let store = env.store();
+        let workspace = env.resolve_workspace(&env.project_root);
+        let parent_kind = AgentKind::new_unchecked("claude");
+        let child_kind = AgentKind::new_unchecked("codex");
+        let parent_launch = AgentSessionId::from("launch_parent");
+
+        if !matches!(case, ParentCase::Missing) {
+            store
+                .append_event(&EventEnvelope::agent_launched(
+                    env.workspace_id.clone(),
+                    &workspace.session_name,
+                    &parent_kind,
+                    AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: "parent-session".into(),
+                        launch_id: Some(parent_launch.clone()),
+                        agent_name: "otter".to_owned(),
+                        agent_name_explicit: true,
+                        launch: LaunchParams::default(),
+                        state: AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: None,
+                        runtime_owner: matches!(case, ParentCase::DeadOwner).then(|| {
+                            rimz::pane::RuntimeOwner::new(
+                                rimz::pane::RuntimeOwnerKind::Agent,
+                                "parent-session",
+                                u32::MAX,
+                                None,
+                            )
+                        }),
+                        worktree_path: Some(env.project_root.display().to_string()),
+                        worktree_branch: None,
+                        prompt: None,
+                        description: None,
+                    },
+                ))
+                .unwrap();
+            if matches!(case, ParentCase::Ended) {
+                store
+                    .append_event(&EventEnvelope::agent_lifecycle(
+                        env.workspace_id.clone(),
+                        &workspace.session_name,
+                        parent_kind.as_str(),
+                        "SessionEnd",
+                        &AgentLifecycleObservation::new(
+                            Some("parent-session".into()),
+                            LifecycleSignal::Ended,
+                        ),
+                    ))
+                    .unwrap();
+            }
+        }
+
+        let snapshot = store.snapshot_cached().unwrap();
+        assert!(
+            !snapshot
+                .agents
+                .iter()
+                .any(|agent| agent.agent_id == "parent-session"),
+            "{label}: runtime snapshot must drop the parent row"
+        );
+
+        let parent_dir = store.paths().temp_unit_dir(Some("otter"));
+        let child_dir = store.paths().temp_unit_dir(Some("fox"));
+        let classify = |dir: Option<&str>| match dir {
+            Some(path) if std::path::Path::new(path) == parent_dir => Some("otter"),
+            Some(path) if std::path::Path::new(path) == child_dir => Some("fox"),
+            Some(_) => Some("other"),
+            None => None,
+        };
+
+        // 1. Launch (`rimz agents exec`): resolves the parent's temp unit without ParentUnitMissing.
+        let mut request = fresh_exec("codex", None);
+        request.subagent = true;
+        request.identity.name = Some("fox".into());
+        request.identity.params.parent_agent_id = Some(parent_launch.clone());
+        request.identity.params.parent_agent_kind = Some(parent_kind.clone());
+        request.identity.params.launch_depth = Some(1);
+        request.identity.params.isolation = Some(rimz::config::Isolation::Host);
+        let shim = write_env_dump_shim(&env, "codex");
+        let dump = env.home_root.join("child-exec.env");
+        let exec_out = env
+            .rimz()
+            .args(exec_args(&env, &request))
+            .env("SHELL", "/definitely/not/a/shell")
+            .env("PATH", path_with_front(&shim))
+            .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+            .bounded_output()
+            .unwrap();
+        assert!(
+            exec_out.status.success(),
+            "{label}: exec failed: {}",
+            String::from_utf8_lossy(&exec_out.stderr)
+        );
+        let dumped = std::fs::read_to_string(&dump).unwrap();
+        let exec_tmpdir = dumped.lines().find_map(|line| line.strip_prefix("TMPDIR="));
+        let exec_warned =
+            String::from_utf8_lossy(&exec_out.stderr).contains("has no row in the room");
+
+        // Record the child row and create both unit dirs for explain and show.
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                env.workspace_id.clone(),
+                &workspace.session_name,
+                &child_kind,
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "child-session".into(),
+                    launch_id: Some("launch_child".into()),
+                    agent_name: "fox".to_owned(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        parent_agent_id: Some(parent_launch.clone()),
+                        parent_agent_kind: Some(parent_kind.clone()),
+                        launch_depth: Some(1),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(env.project_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        std::fs::create_dir_all(&parent_dir).unwrap();
+        std::fs::create_dir_all(&child_dir).unwrap();
+
+        // 2. `rimz agents explain @fox --json`
+        let explain_out = env
+            .rimz()
+            .args(["agents", "explain", "@fox", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            explain_out.status.success(),
+            "{label}: explain failed: {}",
+            String::from_utf8_lossy(&explain_out.stderr)
+        );
+        let explain: serde_json::Value = serde_json::from_slice(&explain_out.stdout).unwrap();
+        let explain_tmpdir = explain["env"]["TMPDIR"].as_str();
+        let explain_warned = explain["warnings"].as_array().is_some_and(|warnings| {
+            warnings.iter().any(|warning| {
+                warning
+                    .as_str()
+                    .is_some_and(|text| text.contains("has no row in the room"))
+            })
+        });
+
+        // 3. `rimz agents show @fox --json`
+        let show_out = env
+            .rimz()
+            .args(["agents", "show", "@fox", "--json"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            show_out.status.success(),
+            "{label}: show failed: {}",
+            String::from_utf8_lossy(&show_out.stderr)
+        );
+        let show: serde_json::Value = serde_json::from_slice(&show_out.stdout).unwrap();
+        let show_tmp = show["tmp_dir"].as_str();
+
+        actual.push((
+            label,
+            classify(exec_tmpdir),
+            exec_warned,
+            classify(explain_tmpdir),
+            explain_warned,
+            classify(show_tmp),
+        ));
+    }
+
+    assert_eq!(
+        actual,
+        vec![
+            (
+                "dead_owner_parent",
+                Some("otter"),
+                false,
+                Some("otter"),
+                false,
+                Some("otter"),
+            ),
+            (
+                "ended_parent",
+                Some("otter"),
+                false,
+                Some("otter"),
+                false,
+                Some("otter"),
+            ),
+            (
+                "missing_parent",
+                Some("fox"),
+                true,
+                Some("fox"),
+                true,
+                Some("fox"),
+            ),
+        ]
+    );
+}
+
+#[cfg(unix)]
 fn assert_empty_dir_launch(kind: &str, multi: bool, explicit_cwd: bool, empty_caller: bool) {
     let env = Env::new();
     env.install_agent_hooks(kind);
