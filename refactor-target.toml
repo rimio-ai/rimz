@@ -1261,7 +1261,7 @@ reason = "Hook reactions borrow durable rows; role decisions use Audit-marked co
 [[verdict]]
 kind = "item"
 key = "store::runtime::RuntimeDropReason"
-reason = "The strand wake read distinguishes deliberate snapshot exclusions from unread sessions."
+reason = "The wake read skips Audit fallback for deliberate snapshot exclusions and records them in strand verdicts."
 
 [[verdict]]
 kind = "item"
@@ -1785,7 +1785,7 @@ reason = "The failed sidebar key diagnostic and typed sidebar pane notices share
 [[verdict]]
 kind = "item"
 key = "diag::record::StrandVerdictOutcome"
-reason = "The strand verdict record distinguishes a held unread park from a failed or completed settle."
+reason = "The strand verdict record distinguishes a failed from a completed settle."
 
 [[verdict]]
 kind = "item"
@@ -6361,7 +6361,7 @@ allowed-dependencies = [
     # A settled pinned launch spawns its run's advance pass as a detached, reaped helper.
     "child_process",
     "config",
-    # Strand holds and settles append evidence without affecting the run verdict.
+    # Strand settles append evidence without affecting the run verdict.
     "diag",
     # Terminal transitions publish response files through the shared atomic writer.
     "disk::atomic",

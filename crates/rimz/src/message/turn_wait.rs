@@ -23,6 +23,10 @@ use crate::store::snapshot::SidebarSnapshot;
 pub struct TurnWaitView {
     pub snapshot: SidebarSnapshot,
     messages: Vec<MessageRecord>,
+    /// Armed waits from the pre-queue catalog read that matched no runtime
+    /// snapshot row; `harness::owed` attaches them onto a retained Audit
+    /// fallback row through `SessionWaits::attach_row`.
+    pub(crate) unattached_waits: crate::harness::schedule::pending::SessionWaits,
     now: Timestamp,
     card_status: CardStatus,
 }
@@ -67,10 +71,11 @@ impl TurnWaitView {
         let messages = store.list_messages()?;
         let now = Timestamp::now();
         let mut snapshot = store.snapshot_cached()?;
-        waits.attach(&mut snapshot);
+        let unattached_waits = waits.attach(&mut snapshot);
         Ok(Self {
             snapshot,
             messages,
+            unattached_waits,
             now,
             card_status: CardStatus::new(store),
         })

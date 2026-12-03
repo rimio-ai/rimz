@@ -1222,11 +1222,6 @@ fn model_catalog_baked_fallback_stays_investigate_when_cached_catalog_merges() {
 fn diagnostic_classification_covers_retained_and_reason_sensitive_events() {
     let strand = [
         (
-            "held_unread",
-            model::DoctorState::Investigate,
-            model::DoctorImpact::Warn,
-        ),
-        (
             "failed",
             model::DoctorState::Investigate,
             model::DoctorImpact::Warn,

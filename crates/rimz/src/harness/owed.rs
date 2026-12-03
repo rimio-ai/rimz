@@ -1,5 +1,7 @@
 //! Wakes and prompts still owed to a supervised agent session.
 
+use std::borrow::Cow;
+
 use crate::Store;
 use crate::agents::AgentState;
 use crate::ids::{AgentKind, AgentSessionId};
@@ -15,13 +17,10 @@ use super::fleet::FleetRuns;
 pub(super) enum OwedReading<T> {
     Owed(OwedWake),
     None(T),
-    Unread(T),
 }
 
 /// Whether this session is still owed a harness wake, or a prompt a person or
 /// an agent sent it. Each term is read before the writes that would hide it.
-/// An unread session reads as no wake here; only strand settlement needs
-/// to distinguish it from nothing owed.
 ///
 /// The fleet term goes first: the digest reporter stamps `report_message_id`
 /// on the child rows and only then queues the digest, so a reader that finds
@@ -41,14 +40,24 @@ pub(super) enum OwedReading<T> {
 /// The answer term reads the agent's call record: a `stay: false` agent whose call has a
 /// schema and no answer owes it until it hands one in or its deadline stops it.
 ///
-/// A continue a compaction command owes counts from the queue read alone, from
-/// its queuing until it is terminal; a smart-compaction reminder owes nothing.
+/// A continue a compaction command owes counts while its non-terminal record is
+/// on the queue and the live row's mark (`continue_owed`) has not been settled
+/// or cleared; a smart-compaction reminder owes nothing.
 ///
 /// The wait terms keep `TurnWaitView`'s order, catalog → queue → rollup: a
 /// wake publishes its message record before it consumes its catalog row, and a
 /// provider's turn start lands before the delivery ack settles that record, so
 /// every wake in flight shows in at least one of the three reads. The prompt
 /// term comes last, from the same queue read.
+///
+/// The row-gated terms read the runtime snapshot's row, else the retained
+/// Audit row with its context sidecar (read after the catalog and queue) when
+/// the durable row is open and not deliberately excluded from the snapshot
+/// (`Replaced`, `Superseded`, or `GhostTtl`). The debt lives in the queue,
+/// the catalog, and the call record, so a published runtime copy that omits
+/// or expels an open row must not read as nothing owed. A session that is
+/// ended, deliberately excluded, or absent from both sources owes nothing
+/// from those terms.
 ///
 /// Accepted gap, now bounded by the reporter's own two lock holds: it stamps
 /// and queues under separate locks, so a parent Stop landing between them can
@@ -61,13 +70,14 @@ pub fn owed_wake(
 ) -> Result<Option<OwedWake>, StoreErr> {
     Ok(match read_owed_wake(store, kind, agent_id, |_, _, _| ())? {
         OwedReading::Owed(wake) => Some(wake),
-        OwedReading::None(()) | OwedReading::Unread(()) => None,
+        OwedReading::None(()) => None,
     })
 }
 
 /// Read a wake, or capture evidence from the same rows when none was found.
-/// A missing card with an open audit row is unread unless the rows name a
-/// reason for its exclusion from the snapshot.
+/// When the runtime snapshot lacks the card for an open durable row without a
+/// deliberate exclusion reason, the row-gated terms fall back to the retained
+/// Audit row with its context sidecar and attach unattached waits onto it.
 pub(super) fn read_owed_wake<T>(
     store: &Store,
     kind: &AgentKind,
@@ -101,24 +111,34 @@ pub(super) fn read_owed_wake<T>(
             return Ok(OwedReading::Owed(OwedWake::Workflow));
         }
     }
-    let view = TurnWaitView::load(store)?;
-    let Some(agent) = find_agent(&view.snapshot.agents, kind, agent_id) else {
-        let open = row.filter(|row| row.ended_at.is_none());
-        let dropped_by = open.and_then(|row| rows.runtime_drop_reason(row, view.snapshot.now));
-        let evidence = evidence(row, None, dropped_by);
-        return Ok(if open.is_some() && dropped_by.is_none() {
-            OwedReading::Unread(evidence)
+    let mut view = TurnWaitView::load(store)?;
+    let (agent, card_in_snapshot) =
+        if let Some(card) = find_agent(&view.snapshot.agents, kind, agent_id) {
+            (Cow::Borrowed(card), true)
         } else {
-            OwedReading::None(evidence)
-        });
-    };
-    if view.soft_compact_in_flight(agent) {
+            let open = row.filter(|row| row.ended_at.is_none());
+            let dropped_by = open.and_then(|row| rows.runtime_drop_reason(row, view.snapshot.now));
+            if open.is_none() || dropped_by.is_some() {
+                return Ok(OwedReading::None(evidence(row, None, dropped_by)));
+            }
+            let Some(mut fallback) =
+                store.agent_with_context(kind, agent_id, crate::RuntimeScope::Audit)?
+            else {
+                return Ok(OwedReading::None(evidence(row, None, None)));
+            };
+            if fallback.ended_at.is_some() {
+                return Ok(OwedReading::None(evidence(Some(&fallback), None, None)));
+            }
+            view.unattached_waits.attach_row(&mut fallback);
+            (Cow::Owned(fallback), false)
+        };
+    if view.soft_compact_in_flight(&agent) {
         return Ok(OwedReading::Owed(OwedWake::SoftCompact));
     }
     if !agent.pending_waits.is_empty() {
         return Ok(OwedReading::Owed(OwedWake::Wait));
     }
-    if view.wake_in_flight(agent, true) {
+    if view.wake_in_flight(&agent, true) {
         return Ok(OwedReading::Owed(OwedWake::WakeInFlight));
     }
     if let Some(launch_id) = agent.launch_id.as_ref()
@@ -126,10 +146,27 @@ pub(super) fn read_owed_wake<T>(
     {
         return Ok(OwedReading::Owed(OwedWake::Answer));
     }
-    if view.message_in_flight(agent) {
+    if view.message_in_flight(&agent) {
         return Ok(OwedReading::Owed(OwedWake::Message));
     }
-    Ok(OwedReading::None(evidence(row, Some(agent), None)))
+    let card = card_in_snapshot.then_some(agent.as_ref());
+    Ok(OwedReading::None(evidence(row, card, None)))
+}
+
+/// Resolve `(kind, agent_id)` from the runtime snapshot's `agents`, falling
+/// back to its retained Audit row with its context sidecar when omitted.
+pub(super) fn resolve_agent<'a>(
+    store: &Store,
+    agents: &'a [AgentState],
+    kind: &AgentKind,
+    agent_id: &AgentSessionId,
+) -> Result<Option<Cow<'a, AgentState>>, StoreErr> {
+    if let Some(agent) = find_agent(agents, kind, agent_id) {
+        return Ok(Some(Cow::Borrowed(agent)));
+    }
+    Ok(store
+        .agent_with_context(kind, agent_id, crate::RuntimeScope::Audit)?
+        .map(Cow::Owned))
 }
 
 /// Whether `run` is a run `agent` started without `--detach` that has not yet sent it its
