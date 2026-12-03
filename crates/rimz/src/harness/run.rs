@@ -473,17 +473,17 @@ pub enum ParkCheck {
     /// Nothing owed and no pending hook frame of the run's kind under this
     /// `parked_at`; an identical second check settles.
     Stranded(Timestamp),
-    /// This check settled the run: completed a park on a withdrawn message or
-    /// compaction continue, or failed any other park.
+    /// This check settled the run: completed a park on a withdrawn message,
+    /// raised ask, or compaction continue, or failed any other park.
     Settled,
 }
 
 /// Settle only after two nothing-owed checks under the same park timestamp,
 /// each seeing no unapplied hook ingress frame of the run's provider kind.
-/// A park on a message or a compaction continue completes with the parked
-/// turn's answer, since the prompt it waited for was withdrawn before opening a
-/// turn; any other park, or one an older binary took with no cause, fails as a
-/// lost wake.
+/// A park on a message, raised ask, or compaction continue completes with the
+/// parked turn's answer, since the prompt or ask it waited for was withdrawn
+/// before opening a turn; any other park, or one an older binary took with no
+/// cause, fails as a lost wake.
 ///
 /// A missing runtime card for an open durable row without a deliberate
 /// exclusion reason is read through its retained Audit row (`read_owed_wake`),
@@ -500,15 +500,36 @@ pub enum ParkCheck {
 /// wake's hold expires, so any unapplied frame of `record.kind` (or an ingress
 /// read error) holds the park `Live`.
 ///
+/// A park whose owed read turns into `OwedWake::Answer` (for example after an open raised ask
+/// closes without a turn on a `stay: false` schema call) queues the one `ANSWER_OWED` notice here
+/// when no notice record exists yet and no ingress frame of `record.kind` is pending.
+///
 /// The second look covers producer sequences shorter than the check cadence:
 /// the digest reporter stamps child `report_message_id` fields and queues the
-/// digest in two separate lock holds.
+/// digest in two separate lock holds. When a `Message` or `SoftCompact` park
+/// strands on a result-file subagent that still owes its result and has not
+/// written the file or received its reminder yet, the second look arms and
+/// queues that one reminder instead of completing without a result.
 pub fn settle_stranded_park(
     store: &Store,
     record: &RunRecord,
     previous: Option<Timestamp>,
 ) -> Result<ParkCheck> {
     settle_stranded_park_with_clock(store, record, previous, crate::utils::time::unix_now_ms)
+}
+
+fn has_pending_kind_ingress(store: &Store, record: &RunRecord) -> bool {
+    match crate::store::ingress::peek_pending(store.paths()) {
+        Ok(frames) => frames.iter().any(|frame| frame.source == record.kind),
+        Err(error) => {
+            tracing::debug!(
+                run_id = %record.run_id,
+                %error,
+                "could not check pending hook ingress for parked run"
+            );
+            true
+        }
+    }
 }
 
 fn settle_stranded_park_with_clock(
@@ -524,6 +545,24 @@ fn settle_stranded_park_with_clock(
         return Ok(ParkCheck::Live);
     };
     let read = match read_owed_wake(store, &record.kind, agent_id, StrandRead::capture) {
+        Ok(OwedReading::Owed(OwedWake::Answer)) => {
+            if let Some(launch_id) = record.launch_id.as_ref()
+                && let Ok(Some(call)) = crate::store::call::load(store.paths(), launch_id)
+                && call.owes_answer()
+            {
+                let needs_notice = match call.asked.as_ref() {
+                    None => true,
+                    Some(id) => matches!(
+                        crate::store::message::read_record(store.paths(), id),
+                        Ok(None)
+                    ),
+                };
+                if needs_notice && !has_pending_kind_ingress(store, record) {
+                    super::call::requeue_answer_notice(store, &record.run_id);
+                }
+            }
+            return Ok(ParkCheck::Live);
+        }
         Ok(OwedReading::Owed(_)) => return Ok(ParkCheck::Live),
         Err(error) => {
             tracing::debug!(run_id = %record.run_id, %error, "could not check parked run wake");
@@ -531,19 +570,8 @@ fn settle_stranded_park_with_clock(
         }
         Ok(OwedReading::None(read)) => read,
     };
-    match crate::store::ingress::peek_pending(store.paths()) {
-        Ok(frames) if frames.iter().any(|frame| frame.source == record.kind) => {
-            return Ok(ParkCheck::Live);
-        }
-        Ok(_) => {}
-        Err(error) => {
-            tracing::debug!(
-                run_id = %record.run_id,
-                %error,
-                "could not check pending hook ingress for parked run"
-            );
-            return Ok(ParkCheck::Live);
-        }
+    if has_pending_kind_ingress(store, record) {
+        return Ok(ParkCheck::Live);
     }
     // A reminder park waits on its own notice, which no owed wake counts; an unreadable queue
     // holds it, and a notice never queued (its queue write failed) is queued again by its id.
@@ -560,7 +588,47 @@ fn settle_stranded_park_with_clock(
     if previous != Some(parked_at) {
         return Ok(ParkCheck::Stranded(parked_at));
     }
+    // A result-file subagent whose ask or message park closed without a turn still gets its one
+    // reminder before completing with no result.
+    let reminded = if matches!(
+        record.parked_on,
+        Some(ParkCause::Message | ParkCause::SoftCompact)
+    ) && record.result_file.is_some()
+        && owes_result(record)
+        && record.result_reminder.is_none()
+        && !result_file::written(store.paths(), &record.run_id)
+    {
+        let (_, updated) = update_record(store.paths(), &record.run_id, |record, now| {
+            if record.status.is_terminal()
+                || record.parked_at != Some(parked_at)
+                || !matches!(
+                    record.parked_on,
+                    Some(ParkCause::Message | ParkCause::SoftCompact)
+                )
+                || record.result_reminder.is_some()
+                || record
+                    .result_file
+                    .as_deref()
+                    .is_none_or(|path| result_file::read(path).is_some())
+            {
+                return Ok(RecordMutation::Keep(false));
+            }
+            Ok(if hold_for_result(record, now).is_some() {
+                RecordMutation::Write(true)
+            } else {
+                RecordMutation::Keep(false)
+            })
+        })?;
+        updated
+    } else {
+        false
+    };
+    if reminded {
+        let _ = result_file::requeue_reminder(store, &record.run_id);
+        return Ok(ParkCheck::Live);
+    }
     let mut parked_on = record.parked_on;
+    let mut parked_on_ask = record.parked_on_ask;
     let (record, settled) = settle_terminal(
         store.paths(),
         store.runtime_paths(),
@@ -570,7 +638,9 @@ fn settle_stranded_park_with_clock(
                 return false;
             }
             parked_on = record.parked_on;
-            // A withdrawn message or continue leaves the parked turn's answer as the finish.
+            parked_on_ask = record.parked_on_ask;
+            // A withdrawn message, raised ask, or continue leaves the parked turn's answer as
+            // the finish.
             if matches!(
                 record.parked_on,
                 Some(ParkCause::Message | ParkCause::SoftCompact)
@@ -599,7 +669,7 @@ fn settle_stranded_park_with_clock(
         store.paths(),
         &record,
         agent_id,
-        (parked_at, parked_on),
+        (parked_at, parked_on, parked_on_ask),
         outcome,
         diagnostic_clock(),
     );
@@ -639,7 +709,7 @@ impl StrandRead {
         paths: &StatePaths,
         record: &RunRecord,
         agent_id: &AgentSessionId,
-        (parked_at, parked_on): (Timestamp, Option<ParkCause>),
+        (parked_at, parked_on, parked_on_ask): (Timestamp, Option<ParkCause>, bool),
         outcome: StrandVerdictOutcome,
         at_ms: u64,
     ) {
@@ -658,17 +728,21 @@ impl StrandRead {
             }
             (reason, _) => reason,
         };
-        let parked_on = parked_on.map(|cause| {
-            match cause {
-                ParkCause::Wait => "wait",
-                ParkCause::WakeInFlight => "wake_in_flight",
-                ParkCause::Subagents => "subagents",
-                ParkCause::Team => "team",
-                ParkCause::SoftCompact => "soft_compact",
-                ParkCause::Message => "message",
-            }
-            .to_owned()
-        });
+        let parked_on = if parked_on_ask {
+            Some("ask".to_owned())
+        } else {
+            parked_on.map(|cause| {
+                match cause {
+                    ParkCause::Wait => "wait",
+                    ParkCause::WakeInFlight => "wake_in_flight",
+                    ParkCause::Subagents => "subagents",
+                    ParkCause::Team => "team",
+                    ParkCause::SoftCompact => "soft_compact",
+                    ParkCause::Message => "message",
+                }
+                .to_owned()
+            })
+        };
         strand_diag_sink(paths).emit_at_ms(
             DiagEvent::StrandVerdict {
                 run_id: record.run_id.clone(),
@@ -2023,9 +2097,9 @@ enum LifecycleFold {
 
 /// A park that stands in for a complete-then-reopen takes only what the reopen branch writes
 /// that the parked turn still needs: a message park's unpark takes the deadline rearm and
-/// nothing else. A new park cause rules on each reopen write (the rearm, `report_to`,
-/// `follow_ups`, `follow_up`, and the cleared `opened_by`, `limit_hold`, and
-/// `interrupted_at`).
+/// nothing else (an ask park keeps the run's deadline, distinguished by `parked_on_ask`). A
+/// new park cause rules on each reopen write (the rearm, `report_to`, `follow_ups`,
+/// `follow_up`, and the cleared `opened_by`, `limit_hold`, and `interrupted_at`).
 #[expect(
     clippy::too_many_arguments,
     reason = "pure fold taking the decoded frame's message, turn error, timestamps, and owed wake"
@@ -2113,6 +2187,7 @@ fn fold_lifecycle(
         record.completed_at = None;
         record.parked_at = None;
         record.parked_on = None;
+        record.parked_on_ask = false;
         record.joined_at = None;
         record.report_message_id = None;
         record.last_message = None;
@@ -2161,6 +2236,7 @@ fn fold_lifecycle(
             record.interrupted_at = None;
             record.parked_at = None;
             record.parked_on = None;
+            record.parked_on_ask = false;
             if let Some(reminder) = record.result_reminder.as_mut() {
                 reminder.spent = true;
             }
@@ -2173,6 +2249,7 @@ fn fold_lifecycle(
             record.status = RunStatus::Running;
             record.parked_at = Some(now);
             record.parked_on = Some(owed.park_cause());
+            record.parked_on_ask = owed == OwedWake::Ask;
             // The turn ended cleanly: the park, not the window, now holds the run.
             record.interrupted_at = None;
             tracing::info!(
@@ -2205,6 +2282,7 @@ fn fold_lifecycle(
         record.completed_at = Some(now);
         record.parked_at = None;
         record.parked_on = None;
+        record.parked_on_ask = false;
         return LifecycleFold::NewlyTerminal;
     }
     // The first in-turn signal resumes work: a keepalive's turn start is a
@@ -2226,9 +2304,11 @@ fn fold_lifecycle(
     let unparked = record.parked_at.is_some() && in_turn;
     if unparked {
         record.parked_at = None;
+        let was_ask_park = std::mem::take(&mut record.parked_on_ask);
         // A message park stands in for the reopen its prompt's turn would
-        // otherwise be, so that turn gets the reopen's fresh deadline.
-        if record.parked_on.take() == Some(ParkCause::Message) {
+        // otherwise be, so that turn gets the reopen's fresh deadline; an ask
+        // park keeps the run's deadline so explicit limits still end it.
+        if record.parked_on.take() == Some(ParkCause::Message) && !was_ask_park {
             let started_at = record.answer_started_at();
             rearm_deadline(record, started_at, now);
         }
@@ -2276,6 +2356,7 @@ fn hold_for_result(record: &mut RunRecord, now: Timestamp) -> Option<LifecycleFo
             record.status = RunStatus::Running;
             record.parked_at = Some(now);
             record.parked_on = Some(ParkCause::Message);
+            record.parked_on_ask = false;
             record.interrupted_at = None;
             record.result_reminder = Some(crate::store::run::ResultReminder {
                 message_id: crate::ids::MessageId::new(),

@@ -421,6 +421,102 @@ fn a_follower_seat_asking_pauses_the_team_step_widens_its_launches_and_surfaces_
 }
 
 #[test]
+fn a_raised_ask_pauses_step_and_run_timers_and_surfaces_waits_on_user() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::store::workflow_run::{Paused, StepAgents, waits_on_user};
+    use jiff::SignedDuration;
+
+    let h = Harness::new();
+    let t0 = h.fake.now();
+    let mut input = h.input(script(
+        "try { await agent({ profile: 'fixer', prompt: 'p', timeout: '5m' }) } catch (e) { return e.cause }",
+    ));
+    input.timeout = Some("10m".to_owned());
+    h.start_with(input);
+
+    let launch = h.fake.launched()[0].id.clone();
+    let ask_opened = t0 + SignedDuration::from_secs(60);
+
+    // A resting agent holding an open raised ask reads as waiting on the user through StepAgents.
+    let mut agent = crate::testkit::agent_state("claude", "fixer", t0);
+    agent.launch_id = Some("launch-fixer".to_owned().into());
+    agent.status = crate::agents::AgentStatus::Idle;
+    agent.raised_ask = Some(RaisedAsk {
+        ask_id: crate::ids::AskId::new(),
+        state: RaisedAskState::Open,
+        raised_at: t0 + SignedDuration::from_secs(45),
+        basis_at: t0 + SignedDuration::from_secs(45),
+        opened_at: Some(ask_opened),
+        raised_by: None,
+        text: Some("Proceed with force-push?".to_owned()),
+        brief: Some("Force-push?".to_owned()),
+    });
+    let mut run = crate::store::run::RunRecord::new(
+        crate::ids::WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+        agent.kind.clone(),
+        crate::agents::PermissionMode::Auto,
+        "p".to_owned(),
+        std::path::PathBuf::from("/repo"),
+    );
+    run.launch_id = agent.launch_id.clone();
+    let record_with_run = crate::store::workflow_run::Record {
+        open: std::collections::BTreeMap::from([(
+            1,
+            crate::store::workflow_run::OpenStep {
+                work: Work::Launch {
+                    launches: vec![run.run_id.to_string()],
+                    handle: Some("@fixer".to_owned()),
+                },
+                ..h.record().open[&1].clone()
+            },
+        )]),
+        ..h.record()
+    };
+    assert_eq!(
+        waits_on_user(&record_with_run, &StepAgents::new(&[run], &[agent])),
+        Some(1),
+        "resting step agent with an open raised ask must surface waits_on_user"
+    );
+
+    // And the ask's open time pauses both the step timer and the run timer past original expiry.
+    h.fake.set_asking(&launch, Some(Some(ask_opened)));
+    h.fake.set_now(t0 + SignedDuration::from_secs(360));
+    h.advance();
+    let rec = h.record();
+    assert_eq!(rec.ended, None);
+    assert_eq!(
+        rec.open[&1].paused,
+        Some(Paused {
+            since: ask_opened,
+            step: 1,
+        })
+    );
+    assert_eq!(
+        rec.bounds.paused,
+        Some(Paused {
+            since: ask_opened,
+            step: 1,
+        })
+    );
+
+    // Once answered at 420s (360s wait), both deadlines shift forward by 360s.
+    h.fake.set_asking(&launch, None);
+    h.fake.set_now(t0 + SignedDuration::from_secs(420));
+    h.advance();
+    let rec = h.record();
+    assert_eq!(rec.open[&1].paused, None);
+    assert_eq!(
+        rec.open[&1].expires,
+        Some(t0 + SignedDuration::from_secs(300 + 360))
+    );
+    assert_eq!(rec.bounds.paused, None);
+    assert_eq!(
+        rec.bounds.expires,
+        Some(t0 + SignedDuration::from_secs(600 + 360))
+    );
+}
+
+#[test]
 fn a_step_starts_under_a_workflow_call_whose_instant_passed_while_marked() {
     use super::super::room::Look;
     use jiff::SignedDuration;

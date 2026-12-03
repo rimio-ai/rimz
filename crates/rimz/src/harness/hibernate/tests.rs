@@ -724,6 +724,62 @@ fn open_runs_hold_only_until_terminal() {
 }
 
 #[test]
+fn open_raised_ask_holds_hibernation_until_closed() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    let (_dir, store, agent, config, scope) = decision_fixture();
+    let observation = crate::agents::AgentLifecycleObservation::new(
+        Some(agent.agent_id.clone()),
+        crate::agents::LifecycleSignal::Registered,
+    );
+    store
+        .append_event(&crate::store::event::EventEnvelope::agent_lifecycle(
+            store.paths().workspace_id.clone(),
+            "hibernate-test",
+            "claude",
+            "test",
+            &observation,
+        ))
+        .unwrap();
+
+    let now = jiff::Timestamp::now();
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: agent.kind.clone(),
+            agent_id: agent.agent_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: now,
+                basis_at: now,
+                opened_at: Some(now),
+                raised_by: None,
+                text: Some("Need input".to_owned()),
+                brief: Some("Need input".to_owned()),
+            },
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        decision(&store, &agent, &config, &scope, 1_180),
+        Verdict::Hold(Hold::Owed(super::super::owed::OwedWake::Ask)),
+    );
+    assert_eq!(
+        Hold::Owed(super::super::owed::OwedWake::Ask).reason(),
+        "agent has pending raised ask owed"
+    );
+
+    raised::withdraw(store.paths(), &agent.kind, &agent.agent_id, None).unwrap();
+    assert_eq!(
+        decision(&store, &agent, &config, &scope, 1_180),
+        Verdict::Hibernate { idle_secs: 180 }
+    );
+}
+
+#[test]
 fn producer_requires_unfocused_due_pane_and_paces_without_recording() {
     let (_dir, store, agent, _policy, _scope) = decision_fixture();
     let paths = store.paths();

@@ -614,7 +614,10 @@ pub fn read_catalog(
     let snapshot = {
         let mut state = state.clone();
         state.bind_runtime_checkpoint(runtime);
-        crate::store::snapshot::read_fresh_latest(&state)
+        crate::store::snapshot::read_fresh_latest(&state).map(|mut snapshot| {
+            crate::store::raised::attach(&mut snapshot.agents, &state);
+            snapshot
+        })
     };
     let supervised = crate::store::run::list(&state.runs_dir).unwrap_or_default();
     let step_agents = StepAgents::new(

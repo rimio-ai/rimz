@@ -74,6 +74,11 @@ pub struct RaisedAsk {
 }
 
 impl RaisedAsk {
+    /// When the ask began waiting on the user: its open, else its raise.
+    pub fn since(&self) -> Timestamp {
+        self.opened_at.unwrap_or(self.raised_at)
+    }
+
     /// The card line: the brief whole, collapsed and capped at 160 characters; without one, the
     /// first question sentence of `text`, otherwise its first non-blank line, likewise capped.
     pub fn detail(&self) -> Option<String> {
@@ -1286,7 +1291,7 @@ pub(crate) fn project_display(
         projected = Waiting;
         *ask_detail = ask.detail();
         *extra_questions = 0;
-        let opened_at = ask.opened_at.unwrap_or(ask.raised_at);
+        let opened_at = ask.since();
         let context = agent.context.as_ref();
         let marker =
             settled_marker(agent.status, context, agent.last_activity).map(|settle| settle.at);
@@ -3291,7 +3296,7 @@ impl AgentState {
                                 kind: AskKind::Question,
                                 detail: ask.detail(),
                                 native_key: None,
-                                since: ask.opened_at.unwrap_or(ask.raised_at),
+                                since: ask.since(),
                             },
                             AskDelivery::Raised,
                         )

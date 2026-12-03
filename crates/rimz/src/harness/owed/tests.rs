@@ -876,6 +876,45 @@ fn owed_wake_survives_missing_runtime_row_for_every_row_gated_term() {
         record(name, want, owed_wake(&store, &kind, &session_id).unwrap());
     }
 
+    // Raised ask owed while live on a hidden row (both Armed and Open).
+    for (name, state) in [
+        (
+            "raised_ask_armed",
+            crate::agents::state::RaisedAskState::Armed,
+        ),
+        (
+            "raised_ask_open",
+            crate::agents::state::RaisedAskState::Open,
+        ),
+    ] {
+        let (_dir, store, kind, _, session_id, _, _) = setup_hidden();
+        let now = jiff::Timestamp::now();
+        crate::store::raised::raise(
+            store.paths(),
+            crate::store::raised::Entry {
+                kind: kind.clone(),
+                agent_id: session_id.clone(),
+                value: crate::agents::state::RaisedAsk {
+                    ask_id: crate::ids::AskId::new(),
+                    state,
+                    raised_at: now,
+                    basis_at: now,
+                    opened_at: (state == crate::agents::state::RaisedAskState::Open).then_some(now),
+                    raised_by: None,
+                    text: (state == crate::agents::state::RaisedAskState::Open)
+                        .then(|| "Ship?".to_owned()),
+                    brief: Some("Ship?".to_owned()),
+                },
+            },
+        )
+        .unwrap();
+        record(
+            name,
+            Some(OwedWake::Ask),
+            owed_wake(&store, &kind, &session_id).unwrap(),
+        );
+    }
+
     // Call schema answer owed.
     {
         let (_dir, store, kind, launch_id, session_id, _, _) = setup_hidden();
@@ -972,4 +1011,246 @@ fn owed_wake_survives_missing_runtime_row_for_every_row_gated_term() {
     }
 
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn raised_ask_is_owed_before_answer_and_suppresses_answer_notice_until_closed() {
+    use crate::agents::LaunchParams;
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::harness::call::{CallSpec, queue_answer_notice};
+    use crate::ids::AskId;
+    use crate::store::call::Seat;
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use crate::store::raised::{self, Entry, HumanTurn};
+
+    let (_dir, store) = fixture();
+    let kind = AgentKind::new_unchecked("codex");
+    let launch_id = AgentSessionId::from("launch-schema");
+    let session_id = AgentSessionId::from("parent");
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            store.paths().workspace_id.clone(),
+            "owed-test",
+            &kind,
+            AgentLaunchPayload {
+                agent_id: session_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                system_prompt_digest: None,
+                agent_name: "parent".to_owned(),
+                agent_name_explicit: false,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(crate::ids::PaneId::parse("tmux:%1").unwrap()),
+                runtime_owner: None,
+                worktree_path: None,
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    let mut reg =
+        AgentLifecycleObservation::new(Some(session_id.clone()), LifecycleSignal::Registered);
+    reg.agent_name = Some("parent".to_owned());
+    reg.launch_id = Some(launch_id.clone());
+    reg.pane_id = Some(crate::ids::PaneId::parse("tmux:%1").unwrap());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "owed-test",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let now = jiff::Timestamp::now();
+    let call = CallSpec {
+        stay: crate::harness::block::Stay::TurnEnd,
+        schema: serde_json::json!({"type": "object", "required": ["verdict"]})
+            .as_object()
+            .cloned(),
+        timeout: None,
+    };
+    call.publish(
+        store.paths(),
+        vec![Seat {
+            kind: kind.clone(),
+            launch_id: launch_id.clone(),
+        }],
+        now,
+    )
+    .unwrap();
+
+    let mut run = RunRecord::new(
+        store.paths().workspace_id.clone(),
+        kind.clone(),
+        PermissionMode::Auto,
+        "work".to_owned(),
+        _dir.path().to_path_buf(),
+    );
+    run.status = RunStatus::Running;
+    run.agent_id = Some(session_id.clone());
+    run.launch_id = Some(launch_id.clone());
+    run.parked_at = Some(now);
+    run.parked_on = Some(ParkCause::Message);
+    super::super::run::create(store.paths(), &run).unwrap();
+
+    assert_eq!(OwedWake::Ask.as_str(), "raised ask");
+    assert_eq!(OwedWake::Ask.park_cause(), ParkCause::Message);
+    assert_eq!(
+        owed_wake(&store, &kind, &session_id).unwrap(),
+        Some(OwedWake::Answer),
+        "schema call without ask owes Answer"
+    );
+
+    // Armed self-raise takes precedence over Answer and suppresses the submit notice.
+    let armed = Entry {
+        kind: kind.clone(),
+        agent_id: session_id.clone(),
+        value: RaisedAsk {
+            ask_id: AskId::new(),
+            state: RaisedAskState::Armed,
+            raised_at: now,
+            basis_at: now,
+            opened_at: None,
+            raised_by: None,
+            text: None,
+            brief: Some("Ship now?".to_owned()),
+        },
+    };
+    raised::raise(store.paths(), armed.clone()).unwrap();
+    assert_eq!(
+        owed_wake(&store, &kind, &session_id).unwrap(),
+        Some(OwedWake::Ask),
+        "armed raised ask must precede Answer"
+    );
+    queue_answer_notice(&store, "owed-test", &run.run_id).unwrap();
+    assert!(
+        store.list_messages().unwrap().is_empty(),
+        "answer notice must be suppressed while armed ask is owed"
+    );
+    assert!(
+        crate::store::call::load(store.paths(), &launch_id)
+            .unwrap()
+            .unwrap()
+            .asked
+            .is_none(),
+        "call.asked must remain unset while ask suppresses notice"
+    );
+
+    // Open ask also precedes Answer and suppresses the submit notice.
+    let mut open = armed;
+    open.value.state = RaisedAskState::Open;
+    open.value.opened_at = Some(now);
+    raised::raise(store.paths(), open.clone()).unwrap();
+    assert_eq!(
+        owed_wake(&store, &kind, &session_id).unwrap(),
+        Some(OwedWake::Ask),
+        "open raised ask must precede Answer"
+    );
+    queue_answer_notice(&store, "owed-test", &run.run_id).unwrap();
+    assert!(
+        store.list_messages().unwrap().is_empty(),
+        "answer notice must be suppressed while open ask is owed"
+    );
+
+    // A human turn strictly after basis_at answers the ask so the read falls through to Answer.
+    let mut record = raised::read(store.paths());
+    record.human_turns.push(Entry {
+        kind: kind.clone(),
+        agent_id: session_id.clone(),
+        value: HumanTurn {
+            at: now + jiff::SignedDuration::from_secs(1),
+        },
+    });
+    crate::disk::atomic::write_temp_then_rename(&store.paths().raised, &record).unwrap();
+    assert_eq!(
+        owed_wake(&store, &kind, &session_id).unwrap(),
+        Some(OwedWake::Answer),
+        "answered ask must fall through to Answer"
+    );
+    queue_answer_notice(&store, "owed-test", &run.run_id).unwrap();
+    let messages = store.list_messages().unwrap();
+    assert_eq!(
+        messages.len(),
+        1,
+        "answer notice must queue once the ask is closed: {messages:?}"
+    );
+    assert_eq!(messages[0].sender, MessageSender::System);
+}
+
+#[test]
+fn ended_session_in_snapshot_with_open_raised_ask_owes_nothing() {
+    use crate::agents::state::{RaisedAsk, RaisedAskState};
+    use crate::ids::AskId;
+    use crate::store::raised::{self, Entry};
+
+    let (_dir, store) = fixture();
+    let kind = AgentKind::new_unchecked("codex");
+    register(&store, "parent", None);
+    let child_id = AgentSessionId::from("ended-child");
+    let mut reg =
+        AgentLifecycleObservation::new(Some(child_id.clone()), LifecycleSignal::Registered);
+    reg.agent_name = Some("child".to_owned());
+    reg.parent_agent_id = Some(AgentSessionId::from("parent"));
+    reg.launch.launch_depth = Some(1);
+    reg.pane_id = Some(crate::ids::PaneId::parse("tmux:%2").unwrap());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "owed-test",
+            agent_kind: kind.clone(),
+            event_name: "SessionStart",
+            observation: &reg,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let ended = AgentLifecycleObservation::new(Some(child_id.clone()), LifecycleSignal::Ended);
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: "owed-test",
+            agent_kind: kind.clone(),
+            event_name: "SessionEnd",
+            observation: &ended,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    // Ended launched child stays retained in the runtime snapshot while its parent lives.
+    let snap_child = store
+        .snapshot_cached()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|agent| agent.kind == kind && agent.agent_id == child_id)
+        .cloned()
+        .expect("ended child row stays in runtime snapshot while parent lives");
+    assert!(snap_child.ended_at.is_some());
+
+    let now = jiff::Timestamp::now();
+    raised::raise(
+        store.paths(),
+        Entry {
+            kind: kind.clone(),
+            agent_id: child_id.clone(),
+            value: RaisedAsk {
+                ask_id: AskId::new(),
+                state: RaisedAskState::Open,
+                raised_at: now,
+                basis_at: now,
+                opened_at: Some(now),
+                raised_by: Some("user".to_owned()),
+                text: Some("Review?".to_owned()),
+                brief: None,
+            },
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        owed_wake(&store, &kind, &child_id).unwrap(),
+        None,
+        "an ended session card must not owe Ask even if raised.json retains an open ask"
+    );
 }

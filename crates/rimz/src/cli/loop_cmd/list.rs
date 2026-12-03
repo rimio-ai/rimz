@@ -1224,7 +1224,10 @@ impl RoomAgents {
         Self {
             runs: rimz::harness::run::list(state).unwrap_or_default(),
             agents: rimz::store::snapshot::read_fresh_latest(state)
-                .map(|snapshot| snapshot.agents.to_vec())
+                .map(|mut snapshot| {
+                    rimz::store::raised::attach(&mut snapshot.agents, state);
+                    snapshot.agents.to_vec()
+                })
                 .unwrap_or_default(),
         }
     }

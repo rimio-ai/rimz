@@ -174,7 +174,7 @@ fn delegated_wait_start(child: &AgentState, alert_at: Option<Timestamp>) -> Dele
         return DelegatedWaitStart::Fixed(at);
     }
     if let Some(ask) = child.raised_ask.as_ref() {
-        return DelegatedWaitStart::Fixed(ask.opened_at.unwrap_or(ask.raised_at));
+        return DelegatedWaitStart::Fixed(ask.since());
     }
     if let Some(settle) = child
         .context

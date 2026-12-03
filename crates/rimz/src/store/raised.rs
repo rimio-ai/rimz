@@ -93,10 +93,41 @@ impl RaisedRecord {
         ask.value.state == RaisedAskState::Open && !self.answered(ask)
     }
 
+    /// Whether `ask` still awaits the user: `Open`, or `Armed` for a clean turn end,
+    /// and not answered by a strictly later human turn.
+    fn awaits_user(&self, ask: &Entry<RaisedAsk>) -> bool {
+        matches!(
+            ask.value.state,
+            RaisedAskState::Open | RaisedAskState::Armed
+        ) && !self.answered(ask)
+    }
+
     fn answered(&self, ask: &Entry<RaisedAsk>) -> bool {
         self.human_turns.iter().any(|turn| {
             turn.matches(&ask.kind, &ask.agent_id) && turn.value.at > ask.value.basis_at
         })
+    }
+
+    /// Return the agent's awaiting raised ask (`Open`, or `Armed` and unanswered), if any.
+    ///
+    /// When `at` is supplied (a hook ingress instant), an `Armed` ask only counts if
+    /// `at >= ask.raised_at`, matching [`observe`]'s promotion guard so a delayed earlier-turn
+    /// frame cannot park a run on a newer ask that `observe` leaves `Armed`.
+    pub(crate) fn awaiting_ask(
+        &self,
+        kind: &AgentKind,
+        agent_id: &AgentSessionId,
+        at: Option<Timestamp>,
+    ) -> Option<&RaisedAsk> {
+        self.asks
+            .iter()
+            .find(|ask| {
+                ask.matches(kind, agent_id)
+                    && self.awaits_user(ask)
+                    && (ask.value.state == RaisedAskState::Open
+                        || at.is_none_or(|at| at >= ask.value.raised_at))
+            })
+            .map(|ask| &ask.value)
     }
 
     fn prune_closed(&mut self, kind: &AgentKind, agent_id: &AgentSessionId) {
@@ -118,32 +149,41 @@ pub fn read(paths: &StatePaths) -> RaisedRecord {
         .unwrap_or_default()
 }
 
+fn overlays(record: &RaisedRecord, agent: &AgentState) -> (Option<RaisedAsk>, Option<CardAlert>) {
+    let live = agent.ended_at.is_none();
+    let ask = record
+        .asks
+        .iter()
+        .find(|ask| live && ask.matches(&agent.kind, &agent.agent_id) && record.is_open(ask))
+        .map(|ask| ask.value.clone());
+    let alert = record
+        .alerts
+        .iter()
+        .find(|alert| live && alert.matches(&agent.kind, &agent.agent_id))
+        .map(|alert| alert.value.clone());
+    (ask, alert)
+}
+
 /// Fill each row's raised ask and alert from the record, copying the shared
 /// rows only when some overlay changes, so a cached snapshot stays shared.
-pub(crate) fn attach(agents: &mut Arc<Vec<AgentState>>, paths: &StatePaths) {
+pub fn attach(agents: &mut Arc<Vec<AgentState>>, paths: &StatePaths) {
     let record = read(paths);
-    let overlays = |agent: &AgentState| {
-        let live = agent.ended_at.is_none();
-        let ask = record
-            .asks
-            .iter()
-            .find(|ask| live && ask.matches(&agent.kind, &agent.agent_id) && record.is_open(ask))
-            .map(|ask| ask.value.clone());
-        let alert = record
-            .alerts
-            .iter()
-            .find(|alert| live && alert.matches(&agent.kind, &agent.agent_id))
-            .map(|alert| alert.value.clone());
-        (ask, alert)
-    };
     if agents.iter().all(|agent| {
-        let (ask, alert) = overlays(agent);
+        let (ask, alert) = overlays(&record, agent);
         agent.raised_ask == ask && agent.alert == alert
     }) {
         return;
     }
     for agent in Arc::make_mut(agents) {
-        (agent.raised_ask, agent.alert) = overlays(agent);
+        (agent.raised_ask, agent.alert) = overlays(&record, agent);
+    }
+}
+
+/// Fill each row's raised ask and alert from the record in place on a mutable slice.
+pub(crate) fn attach_slice(agents: &mut [AgentState], paths: &StatePaths) {
+    let record = read(paths);
+    for agent in agents {
+        (agent.raised_ask, agent.alert) = overlays(&record, agent);
     }
 }
 
@@ -336,7 +376,7 @@ pub(crate) fn retire(
         let removed = record
             .asks
             .iter()
-            .find(|ask| ask.matches(kind, agent_id) && !record.answered(ask))
+            .find(|ask| ask.matches(kind, agent_id) && record.awaits_user(ask))
             .map(|ask| ask.value.clone());
         record.asks.retain(|ask| !ask.matches(kind, agent_id));
         record.alerts.retain(|alert| !alert.matches(kind, agent_id));
@@ -461,7 +501,7 @@ pub fn observe(
                     parked_on_background: false,
                     ..
                 }
-            ) && !record.answered(&prior)
+            ) && record.awaits_user(&prior)
             {
                 let mut opened = prior.value;
                 opened.state = RaisedAskState::Open;

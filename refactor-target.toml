@@ -576,7 +576,9 @@ upward-dependencies = [
 # pane_title::card_handle shares the card handle precedence rule across snapshot cards and unloaded hold builders (+1).
 # HookCapability::sampled_hook_class lets the hook frontend and lifecycle apply classify nested tool hooks (+1).
 # InstallationCapability::folder_trust_covers_children, empty_dir::{AccountRow, AccountRow::empty_dir_fix, exact_key_fix} carry exact-key non-Git folder-trust fallback across empty-dir, trust, and doctor (+4).
-surface-budget = 1472
+# RaisedAsk::since gives the open-else-raise wait start one home for cards, owed holds, and
+# workflow timers (+1).
+surface-budget = 1473
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -5130,7 +5132,8 @@ path = "crates/rimz/src/store"
 # `Store::record_room_bin_with_host_ns` separates live-session PID-namespace verification from room-binary recording (+1).
 # RuntimeDropReason and AuditRows::runtime_drop_reason share snapshot exclusions with the strand wake read (+2).
 # store::ingress::{admit_sampled, record_sampled, clear_sampled} maintain the per-session hook-feed sampler cache (+3).
-surface-budget = 700
+# store::raised::{RaisedRecord::awaiting_ask, attach_slice} share the awaiting-ask predicate and slice overlay attach with owed wakes, idle-stop rows, and workflow host reads (+2).
+surface-budget = 702
 
 [[verdict]]
 kind = "item"
@@ -7039,7 +7042,12 @@ reason = "Lock-free readers treat absent, corrupt and unknown-version raised rec
 [[verdict]]
 kind = "item"
 key = "store::raised::attach"
-reason = "CLI snapshots and sidebar enrichment attach identical live overlays without touching native asks."
+reason = "CLI snapshots, loop/attention reads, and sidebar enrichment attach identical live overlays without touching native asks."
+
+[[verdict]]
+kind = "item"
+key = "store::raised::attach_slice"
+reason = "Workflow host audit-row slices attach identical live overlays in place without wrapping rows in Arc."
 
 [[verdict]]
 kind = "item"

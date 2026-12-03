@@ -394,3 +394,81 @@ fn withdraw_audited_removes_matching_ask_and_audits_or_fails_on_error() {
     .unwrap_err();
     assert!(matches!(err, RaisedErr::Audit(_)), "{err:?}");
 }
+
+#[test]
+fn awaiting_ask_matches_armed_and_open_unanswered_asks_and_attach_slice_overlays_open_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = paths(&dir);
+    let kind = AgentKind::new_unchecked("claude");
+    let agent_a = AgentSessionId::from("a");
+    let agent_b = AgentSessionId::from("b");
+
+    assert!(read(&paths).awaiting_ask(&kind, &agent_a, None).is_none());
+
+    let mut armed = ask("a", RaisedAskState::Armed);
+    armed.value.raised_at = Timestamp::from_second(10).unwrap();
+    armed.value.basis_at = Timestamp::from_second(10).unwrap();
+    raise(&paths, armed.clone()).unwrap();
+    let open = ask("b", RaisedAskState::Open);
+    raise(&paths, open.clone()).unwrap();
+
+    let loaded = read(&paths);
+    assert_eq!(
+        loaded.awaiting_ask(&kind, &agent_a, None),
+        Some(&armed.value)
+    );
+    assert_eq!(
+        loaded.awaiting_ask(&kind, &agent_a, Some(Timestamp::from_second(9).unwrap())),
+        None,
+        "an Armed ask raised after the frame timestamp must not count as awaiting"
+    );
+    assert_eq!(
+        loaded.awaiting_ask(&kind, &agent_a, Some(Timestamp::from_second(10).unwrap())),
+        Some(&armed.value),
+        "an Armed ask at or before the frame timestamp counts as awaiting"
+    );
+    assert_eq!(
+        loaded.awaiting_ask(&kind, &agent_b, Some(Timestamp::from_second(0).unwrap())),
+        Some(&open.value),
+        "an Open ask counts regardless of frame timestamp"
+    );
+    assert!(
+        loaded
+            .awaiting_ask(&kind, &AgentSessionId::from("other"), None)
+            .is_none()
+    );
+
+    // `attach_slice` attaches only `Open` asks onto live rows, never `Armed` or ended rows.
+    let mut rows = vec![
+        AgentState::stub("claude", "a", AgentStatus::Running),
+        AgentState::stub("claude", "b", AgentStatus::Success),
+    ];
+    attach_slice(&mut rows, &paths);
+    assert!(rows[0].raised_ask.is_none(), "armed ask stays off row");
+    assert_eq!(rows[1].raised_ask, Some(open.value.clone()));
+    rows[1].ended_at = Some(Timestamp::UNIX_EPOCH);
+    attach_slice(&mut rows, &paths);
+    assert!(rows[1].raised_ask.is_none(), "ended row clears overlay");
+
+    // Tie at basis_at still awaits; strictly later human turn answers it.
+    let mut record = read(&paths);
+    record.human_turns.push(Entry {
+        kind: kind.clone(),
+        agent_id: agent_a.clone(),
+        value: HumanTurn {
+            at: armed.value.basis_at,
+        },
+    });
+    atomic::write_temp_then_rename(&paths.raised, &record).unwrap();
+    assert!(
+        read(&paths).awaiting_ask(&kind, &agent_a, None).is_some(),
+        "human turn at basis_at tie must keep ask awaiting"
+    );
+
+    record.human_turns[0].value.at = Timestamp::from_second(11).unwrap();
+    atomic::write_temp_then_rename(&paths.raised, &record).unwrap();
+    assert!(
+        read(&paths).awaiting_ask(&kind, &agent_a, None).is_none(),
+        "human turn strictly after basis_at closes awaiting ask"
+    );
+}

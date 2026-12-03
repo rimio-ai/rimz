@@ -228,8 +228,8 @@ fn drop_field_null(field: &mut Value) {
 /// Launches one agent: one seat, never a team. Without a place (`worktree` or `cwd`) it works
 /// in its body's base (the run's checkout, or the enclosing `workflow` call's `cwd`). A script's
 /// call resolves when a staying agent's session has closed, a rest's included, or when a
-/// `stay: false` agent's turn has ended. A script's call with a `worktree` enters that worktree
-/// as it is, whatever `existing` it passes.
+/// `stay: false` agent finishes a turn with nothing owed. A script's call with a `worktree`
+/// enters that worktree as it is, whatever `existing` it passes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
@@ -259,10 +259,11 @@ pub struct Agent {
     /// session start directory, or a script body's base).
     pub cwd: Option<PathBuf>,
     /// `true` or `"true"` (the default): the agent stays in the room after its first turn until
-    /// it is closed. `false` or `"false"`: one task, and it closes once its turn ends (after any
-    /// report goes out). A duration (`"10m"`, at most `365d`): it stays, and once its first turn
-    /// has ended it closes after resting that long, unless a prompt the user types withdraws the
-    /// close.
+    /// it is closed. `false` or `"false"`: one task, and it closes once a turn ends with nothing
+    /// owed (no open ask, wait, subagent, team, workflow, queued prompt, or missing schema answer,
+    /// after any report goes out). A duration (`"10m"`, at most `365d`): it stays, and once its
+    /// first turn has ended it closes after resting that long, unless a prompt the user types
+    /// withdraws the close.
     #[serde(default)]
     pub stay: Stay,
     /// JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
