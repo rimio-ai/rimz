@@ -558,6 +558,64 @@ fn queue_preflight_checks_the_target_account_home() {
 }
 
 #[test]
+fn log_derived_turn_start_refuses_a_resume_follow_up_before_queueing() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = ResolvedWorkspace {
+        workspace_id: WorkspaceId::from_project_root(dir.path()),
+        project_root: dir.path().into(),
+        cwd_project_root: None,
+        root_class: crate::workspace::RootClass::Directory,
+        worktree_root: dir.path().into(),
+        worktree_branch: None,
+        session_name: "room".into(),
+        mux_hint: None,
+    };
+    let store = Store::open(
+        crate::StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap(),
+        crate::RuntimePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap(),
+    )
+    .unwrap();
+    let mut receiver = agent("session", AgentStatus::Idle);
+    receiver.kind = AgentKind::new_unchecked("deepseek");
+    let result = dispatch(
+        &workspace,
+        &store,
+        DispatchRequest {
+            target: "@session".into(),
+            text: "follow up after resume".into(),
+            target_scope: None,
+            current_channel: context(None),
+            caller: None,
+            sender: MessageSender::Human,
+            automated: false,
+            allow_fanout: false,
+            mux: None,
+            force: false,
+            auto_compact: None,
+            mode: DispatchMode::Boundary {
+                gate: DeliveryGate::Done,
+                not_before: None,
+                after: Vec::new(),
+                when: Vec::new(),
+            },
+            resuming_recipient: Some(receiver),
+            reply_wanted: false,
+            premises: Premise::NONE,
+            about_run: None,
+            selected: Vec::new(),
+        },
+    );
+    assert_eq!(
+        result.err().map(|err| err.to_string()).as_deref(),
+        Some(
+            "cannot deliver messages to DeepSeek yet: delivery arrives with the DeepSeek plugin, which this version does not include; type in the agent's pane meanwhile"
+        )
+    );
+    assert!(store.list_messages().unwrap().is_empty());
+    assert!(!store.runtime_paths().message_wake_path().exists());
+}
+
+#[test]
 fn condition_broadcast_is_typed_before_resolution() {
     let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
     let err = resolution(&snapshot, &[], &context(None), false)

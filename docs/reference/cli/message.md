@@ -38,7 +38,7 @@ Piped stdin without `--stdin` is ignored, with a warning on stderr.
 
 ## When a message lands
 
-Sends to [DeepSeek](../agent-support.md#deepseek) fail in every mode (exit 1) without typing or writing a message record. Type in the agent's pane until the DeepSeek plugin provides delivery.
+A send to a [DeepSeek](../agent-support.md#deepseek) agent is refused in every mode, without typing or writing a message record. A send that names only DeepSeek agents exits 1. A [fan-out](#targets-and-fan-out) skips each DeepSeek agent with a `warning: not sent to` line on stderr and delivers to the rest. Type in the agent's pane until the DeepSeek plugin provides delivery.
 
 An accepted send writes a `queued` record first. The mode decides when RimZ types it into the pane:
 

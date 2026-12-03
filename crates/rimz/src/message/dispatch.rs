@@ -14,7 +14,7 @@ use jiff::Timestamp;
 
 use crate::Store;
 use crate::address::{AddressContext, TargetErr};
-use crate::agents::{AgentState, AgentStatus};
+use crate::agents::{AgentState, AgentStatus, HookCoverage};
 use crate::config::effective::SmartCompactSeat;
 use crate::config::{HarnessConfig, MachineConfig, ProfilesConfig, TeamsConfig};
 use crate::harness::auto_continue::CardStatus;
@@ -106,8 +106,9 @@ pub struct DispatchRequest {
 pub struct DispatchResult {
     pub outcomes: Vec<DispatchOutcome>,
     pub compacted: Vec<String>,
-    /// Each selected recipient that resolved to no single agent it named,
-    /// with why: its address and the reason.
+    /// Each recipient the send left out, with why: a selected address that resolved to no
+    /// single agent it named, and a receiver `drop_unacknowledged_targets` refused while
+    /// the others were sent.
     pub missed: Vec<(String, String)>,
 }
 
@@ -291,6 +292,10 @@ pub enum DispatchErr {
     #[error("unknown agent kind `{0}`")]
     UnknownAgentKind(AgentKind),
     #[error(
+        "cannot deliver messages to {name} yet: delivery arrives with the {name} plugin, which this version does not include; type in the agent's pane meanwhile"
+    )]
+    NoDeliveryAcknowledgement { name: &'static str },
+    #[error(
         "queued delivery requires {kind} hooks so messages can deliver at turn boundaries; run `rimz hooks install {kind}`"
     )]
     HooksMissing { kind: AgentKind },
@@ -442,13 +447,27 @@ pub fn dispatch(
         });
     }
 
+    // Decided before a refused receiver leaves: the rest still read a group message.
+    let grouped =
+        !selecting && (targets.len() > 1 || crate::address::is_broadcast(&request.target));
+    let refusal = drop_unacknowledged_targets(&mut targets, &snapshot, &mut missed);
+    if targets.is_empty() {
+        return match refusal {
+            Some(refusal) if !selecting => Err(refusal),
+            _ => Ok(DispatchResult {
+                outcomes: Vec::new(),
+                compacted: Vec::new(),
+                missed,
+            }),
+        };
+    }
+
     let compact_defaults = request
         .auto_compact
         .is_none()
         .then(|| CompactDefaults::load(&workspace.project_root, &snapshot, &targets));
     let mode = prepare_mode(&request, &resolution, &targets, &pending)?;
-    let text = if !selecting && (targets.len() > 1 || crate::address::is_broadcast(&request.target))
-    {
+    let text = if grouped {
         crate::address::group_prefixed(&request.target, &request.text)
     } else {
         request.text
@@ -1097,6 +1116,42 @@ impl DispatchState<'_> {
             .queue_message(&message, &self.workspace.session_name)?;
         Ok((message, None))
     }
+}
+
+/// Moves each target whose kind derives its turn start from a log out of `targets` and into
+/// `missed`, and returns the last refusal: no hook acknowledges the pane write, so the record
+/// would stay unconfirmed and be typed again on every retry.
+fn drop_unacknowledged_targets(
+    targets: &mut Vec<ResolvedTarget>,
+    snapshot: &SidebarSnapshot,
+    missed: &mut Vec<(String, String)>,
+) -> Option<DispatchErr> {
+    let mut refusal = None;
+    targets.retain(|target| {
+        let kind = target
+            .agent
+            .as_ref()
+            .map(|agent| &agent.kind)
+            .or_else(|| target.pane.as_ref().map(|pane| &pane.kind));
+        let Some(spec) = kind
+            .and_then(|kind| crate::agents::spec_by_kind(kind.as_str()))
+            .filter(|spec| {
+                matches!(
+                    spec.lifecycle_hooks.turn_started,
+                    HookCoverage::Derived { .. }
+                )
+            })
+        else {
+            return true;
+        };
+        let err = DispatchErr::NoDeliveryAcknowledgement {
+            name: spec.display_name,
+        };
+        missed.push((target.label(snapshot), err.to_string()));
+        refusal = Some(err);
+        false
+    });
+    refusal
 }
 
 fn dispatch_targets(

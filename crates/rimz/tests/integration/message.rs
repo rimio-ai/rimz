@@ -28,6 +28,158 @@ mod soft_compact;
 mod stall_interrupt;
 mod typing_hold;
 
+#[cfg(unix)]
+#[test]
+fn running_deepseek_launch_refuses_messages_without_typing_or_queueing() {
+    use crate::common::{CommandTimeoutExt, exec_args, path_with_front, write_path_shim};
+    use rimz::harness::launch::{ExecAction, ExecIdentity, ExecRequest, ProviderAccountState};
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let provider_pid = env.home_root.join("provider.pid");
+    let shim = write_path_shim(
+        &env.home_root.join("agent-bin"),
+        "dsh-tui",
+        "[ \"$1\" = --version ] && exit 1\nprintf '%s\\n' \"$$\" > \"$RIMZ_TEST_PROVIDER_PID\"\nexec sleep 300",
+    );
+    let request = ExecRequest {
+        result_file: None,
+        isolation_default: None,
+        kind: AgentKind::new_unchecked("deepseek"),
+        action: ExecAction::Launch {
+            prompt: None,
+            extra_args: Vec::new(),
+        },
+        system_prompt_file: None,
+        append_system_prompt_files: Vec::new(),
+        team_prompt: None,
+        skills: None,
+        seat_consensus_skill: false,
+        mcps: None,
+        no_skill_tool: false,
+        allowed_tools: None,
+        tools: None,
+        provider_account: ProviderAccountState::Unbound,
+        run_id: None,
+        worktree_path: None,
+        close_pane_on_exit: false,
+        exit_on_run_completion: false,
+        subagent: false,
+        continue_session: false,
+        no_continue: false,
+        follow_up_message: None,
+        reminder_section: None,
+        identity: ExecIdentity {
+            name: Some("deepseat".into()),
+            name_explicit: true,
+            launch_id: Some("launch_deepseat".into()),
+            params: LaunchParams {
+                isolation: Some(rimz::config::Isolation::Host),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        rimz_capabilities: None,
+        unload_wake: None,
+    };
+    let mut wrapper = traced_rimz(&env, "launch.log")
+        .args(exec_args(&env, &request))
+        .args(["--mux", "zellij"])
+        .env("ZELLIJ_PANE_ID", "3")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env(
+            "SHELL",
+            crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]),
+        )
+        .env("PATH", path_with_front(shim.parent().unwrap()))
+        .env("RIMZ_TEST_PROVIDER_PID", &provider_pid)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&provider_pid)
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        if wrapper.try_wait().unwrap().is_some() {
+            let output = wrapper.wait_with_output().unwrap();
+            panic!("provider failed to start: {output:?}");
+        }
+        assert!(Instant::now() < deadline, "provider never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let store = env.store();
+    let rows = store.audit_rows().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.agent_id == "launch_deepseat" && row.ended_at.is_none()),
+        "no live DeepSeek launch: {rows:?}"
+    );
+    let panes = env.write_pane_fixture(&[agent_pane(&env, "dsh-tui")]);
+    let output = traced_rimz(&env, "refusal.log")
+        .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+        .env("RIMZ_TEST_PANE_LIST", panes)
+        .args(["message", "@deepseat", "do not type this"])
+        .bounded_output()
+        .unwrap();
+    let (queued, history) = store.list_messages_and_history().unwrap();
+    let trace = trace_lines(&env.project_root.join("refusal.log"));
+    wrapper.kill().unwrap();
+    wrapper.wait().unwrap();
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).as_ref(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        (
+            Some(1),
+            "",
+            "error: cannot deliver messages to DeepSeek yet: delivery arrives with the DeepSeek plugin, which this version does not include; type in the agent's pane meanwhile"
+        )
+    );
+    assert!(
+        queued.is_empty() && history.is_empty(),
+        "unexpected records: {queued:?}, {history:?}"
+    );
+    assert!(
+        trace.iter().all(|line| !line.contains("\taction\twrite\t")),
+        "unexpected pane writes: {trace:?}"
+    );
+}
+
+#[test]
+fn broadcast_skips_a_deepseek_receiver_and_reaches_the_rest() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    register_role_agent(&env, "claude", "sess-coder", "coder", true, None);
+    register_role_agent(&env, "deepseek", "sess-deep", "deep", true, None);
+
+    let out = env
+        .rimz()
+        .args(["message", "@all", "status?"])
+        .output()
+        .expect("broadcast");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "broadcast failed: {out:?}");
+    assert_eq!(
+        stderr.trim(),
+        "warning: not sent to @deep#main: cannot deliver messages to DeepSeek yet: delivery arrives with the DeepSeek plugin, which this version does not include; type in the agent's pane meanwhile"
+    );
+    let (live, history) = env.store().list_messages_and_history().unwrap();
+    let receivers = live
+        .iter()
+        .chain(&history)
+        .map(|record| record.agent_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(receivers, ["sess-coder"]);
+}
+
 #[test]
 fn role_send_reaches_only_the_holder_of_a_swapped_agent() {
     let env = Env::new();
