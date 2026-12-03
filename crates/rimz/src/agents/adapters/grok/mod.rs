@@ -6,6 +6,7 @@ mod folder_trust;
 mod install;
 mod paths;
 mod payloads;
+mod permissions;
 mod session;
 mod spend;
 mod statusline;
@@ -38,7 +39,9 @@ use super::{
 use crate::ids::AgentSessionId;
 
 static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
-    tool_rules: crate::agents::skills::ToolRules::Unsupported,
+    tool_rules: crate::agents::skills::ToolRules::Settings {
+        translate: permissions::translate,
+    },
     host_skills: crate::agents::skills::HostSkills::Unsupported,
     kind: "grok",
     aliases: &[],
@@ -124,14 +127,14 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
     launch: super::LaunchSpec {
         definitions: crate::agents::definition::DefinitionSpec {
             home_series: Some("Grok"),
+            tools: crate::agents::definition::DefinitionTools::Optional(
+                permissions::render_definition_tools,
+            ),
             ..crate::agents::definition::DefinitionSpec::EMPTY
         },
         program: Some("grok"),
         fixed_args: &[],
-        prompt: super::PromptStyle::FlagWithSuffix {
-            flag: "-p",
-            suffix: &["--output-format", "streaming-json"],
-        },
+        prompt: super::PromptStyle::PositionalAfterDoubleDash,
         resume: Some(super::SessionCommand {
             before_id: &["grok", "--resume"],
             after_id: &[],
@@ -144,10 +147,16 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             ask: &["--permission-mode", "default"],
             auto: &["--permission-mode", "auto"],
             yolo: &["--yolo"],
-            plan: &[],
+            plan: &["--permission-mode", "plan"],
+            flags: &[
+                "--permission-mode",
+                "--always-approve",
+                "--yolo",
+                "--dangerously-skip-permissions",
+            ],
             ..super::LaunchPermissionArgs::EMPTY
         },
-        max_turn_flag: Some("--max-turns"),
+        max_turn_flag: None,
         compact_command: Some(super::CompactCommand {
             command: "/compact",
             instruction: super::CompactInstruction::Trailing,
@@ -157,6 +166,11 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
             code_mode: super::CodeModeSwitch::Unsupported,
             model: Some(super::StaticPresetMatcher::Flag(&["--model"])),
             effort: Some(super::StaticPresetMatcher::Flag(&["--reasoning-effort"])),
+            system_prompt_file: Some(super::StaticPresetMatcher::Flag(&[
+                "--system-prompt-file",
+                "--system-prompt",
+                "--system-prompt-override",
+            ])),
             ..super::PresetMatchers::EMPTY
         },
         message_keys: crate::agents::MessageKeys::NOT_YET_IMPLEMENTED,
@@ -543,6 +557,50 @@ impl crate::agents::capabilities::LaunchCapability for GrokAdapter {
         Some(SystemTextChannel::TextFlag {
             flags: vec!["--rules".to_owned(), "--append-system-prompt".to_owned()],
         })
+    }
+
+    fn system_prompt_arg_matchers(&self) -> Vec<crate::agents::PresetArgMatcher> {
+        vec![
+            crate::agents::PresetArgMatcher::Flag(vec!["--system-prompt-file".into()]),
+            crate::agents::PresetArgMatcher::TextFlag(vec![
+                "--system-prompt".into(),
+                "--system-prompt-override".into(),
+                "--rules".into(),
+                "--append-system-prompt".into(),
+            ]),
+        ]
+    }
+
+    fn configure_launch_args(
+        &self,
+        request: &crate::agents::capabilities::LaunchArgsRequest<'_>,
+        extra_args: &mut Vec<String>,
+    ) {
+        if request.disable_native_subagents && !extra_args.iter().any(|arg| arg == "--no-subagents")
+        {
+            let insert_at = extra_args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(extra_args.len());
+            extra_args.insert(insert_at, "--no-subagents".to_owned());
+        }
+        if request.disable_native_ask {
+            permissions::disallow_native_tool(extra_args, "AskQuestion");
+        }
+    }
+
+    fn configure_launch_settings(
+        &self,
+        request: &crate::agents::capabilities::LaunchSettingsRequest<'_>,
+        _paths: (&Path, &Path),
+        extra_args: &mut Vec<String>,
+        _artifact: &mut Option<crate::agents::skills::LaunchSettingsArtifact>,
+    ) -> std::result::Result<(), crate::agents::skills::LaunchSettingsErr> {
+        permissions::apply_tool_rules(extra_args, request.allowed_tools);
+        if request.routine_rimz_dirs.is_some() {
+            permissions::apply_routine_rimz(extra_args);
+        }
+        Ok(())
     }
 }
 

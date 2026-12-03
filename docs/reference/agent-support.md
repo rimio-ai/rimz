@@ -312,7 +312,7 @@ The recorded mode is what RimZ requested, not what the provider granted. Claude 
 | Qwen | `--approval-mode default` | `--approval-mode auto-edit` | `--approval-mode plan` | `--approval-mode yolo` |
 | Qoder | `--permission-mode default` | `--permission-mode auto` | `--permission-mode plan` | `--dangerously-skip-permissions` |
 | Kimi | none | `--auto` | `--plan` | `--yolo` |
-| Grok | `--permission-mode default` | `--permission-mode auto` | none | `--yolo` |
+| Grok | `--permission-mode default` | `--permission-mode auto` | `--permission-mode plan` | `--yolo` |
 | Hermes | none | none | none | `--yolo` |
 | OMP | `--approval-mode always-ask` | `--approval-mode write` | `--approval-mode always-ask` | `--approval-mode yolo` |
 | Muse | `--permission-profile :ask-me` | `--permission-profile :auto-review` | `--permission-profile :read-only` | `--yolo` |
@@ -321,8 +321,6 @@ The recorded mode is what RimZ requested, not what the provider granted. Claude 
 | Process plugin | declared by bundle | declared by bundle | declared by bundle | declared by bundle |
 
 Antigravity Ask pins agy's Default mode, which asks before a write or a command: with no mode argument agy 1.5.7 and later start in Auto. RimZ merges the pin into the launch's one `--settings` document, over any `agentMode` a `--settings` in the profile's `args` sets. Auto lets agy's reviewer model clear a command to run outside agy's terminal sandbox without asking, also at sandbox isolation, which adds no RimZ view, so there nothing bounds a command the reviewer cleared. Under scoped isolation RimZ's view still confines it. Where agy offers no Auto mode, `--mode auto` falls back to agy's Default. A saved `toolPermission: strict` in agy's settings outranks Auto and still asks before edits.
-
-Grok Plan adds no arguments because Grok's `/plan` is an interactive command, and a session launched with `--permission-mode plan` does not start in plan mode.
 
 OMP Plan uses the same conservative approval flags as Ask, not native plan mode. OMP's `--plan` selects a model role. Launching OMP without a permission mode keeps its native yolo default.
 

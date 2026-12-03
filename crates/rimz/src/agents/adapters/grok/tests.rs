@@ -411,7 +411,7 @@ fn sample(
 }
 
 #[test]
-fn launch_keeps_streaming_flags_out_of_interactive_sessions() {
+fn launch_passes_prompts_positionally_after_double_dash() {
     let adapter = GrokAdapter;
     assert_eq!(
         adapter.launch_command(&[], None),
@@ -422,15 +422,29 @@ fn launch_keeps_streaming_flags_out_of_interactive_sessions() {
         Some(vec!["grok".to_owned()])
     );
     assert_eq!(
-        adapter.launch_command(&["--max-turns".to_owned(), "3".to_owned()], Some("ping")),
+        adapter.launch_command(&["--model".to_owned(), "grok-4.7".to_owned()], Some("ping")),
         Some(vec![
             "grok".to_owned(),
-            "--max-turns".to_owned(),
-            "3".to_owned(),
-            "-p".to_owned(),
+            "--model".to_owned(),
+            "grok-4.7".to_owned(),
+            "--".to_owned(),
             "ping".to_owned(),
-            "--output-format".to_owned(),
-            "streaming-json".to_owned(),
+        ])
+    );
+    assert_eq!(
+        adapter.launch_command(&[], Some("-inspect probe")),
+        Some(vec![
+            "grok".to_owned(),
+            "--".to_owned(),
+            "-inspect probe".to_owned(),
+        ])
+    );
+    assert_eq!(
+        adapter.launch_command(&[], Some("version")),
+        Some(vec![
+            "grok".to_owned(),
+            "--".to_owned(),
+            "version".to_owned(),
         ])
     );
     assert_eq!(
@@ -2520,4 +2534,362 @@ fn live_background_shell_sequence_settles_unparked_with_empty_shells_and_no_ask(
     let (final_status, final_phase, _) = state.rowless_card(&ParkDemotion::default(), t5);
     assert_eq!(final_status, AgentStatus::Success);
     assert_eq!(final_phase, TurnPhase::Idle);
+}
+
+#[test]
+fn launch_plan_permission_system_prompt_and_max_turns_match_grok_2_0_7() {
+    use crate::agents::{PermissionMode, PresetField};
+
+    let launch = GROK_DESCRIPTOR.launch;
+    assert_eq!(
+        launch.permission_args(PermissionMode::Ask),
+        ["--permission-mode", "default"]
+    );
+    assert_eq!(
+        launch.permission_args(PermissionMode::Auto),
+        ["--permission-mode", "auto"]
+    );
+    assert_eq!(
+        launch.permission_args(PermissionMode::Plan),
+        ["--permission-mode", "plan"]
+    );
+    assert_eq!(launch.permission_args(PermissionMode::Yolo), ["--yolo"]);
+
+    // Raw user permission flags leave the settled mode unknown and suppress any default.
+    for raw in [
+        vec!["--permission-mode".to_owned(), "acceptEdits".to_owned()],
+        vec!["--permission-mode=dontAsk".to_owned()],
+        vec!["--always-approve".to_owned()],
+        vec!["--yolo".to_owned()],
+        vec!["--dangerously-skip-permissions".to_owned()],
+    ] {
+        let mut args = raw.clone();
+        assert_eq!(
+            launch.settle_permission_mode(&mut args, None, Some(PermissionMode::Auto)),
+            None,
+            "raw flag {raw:?} should yield default"
+        );
+        assert_eq!(args, raw);
+    }
+
+    // Composed system prompt renders `--system-prompt-file` and strips all three replace flags.
+    assert!(launch.takes_system_prompt());
+    let matcher = launch
+        .preset_arg_matcher(PresetField::SystemPromptFile)
+        .expect("system prompt file matcher");
+    assert_eq!(
+        matcher,
+        crate::agents::PresetArgMatcher::Flag(vec![
+            "--system-prompt-file".to_owned(),
+            "--system-prompt".to_owned(),
+            "--system-prompt-override".to_owned(),
+        ])
+    );
+    let mut args: Vec<String> = [
+        "--system-prompt-file",
+        "a.md",
+        "--system-prompt",
+        "override",
+        "--system-prompt-override=literal",
+        "--model",
+        "grok-4.7",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    matcher.remove_occurrences(&mut args);
+    assert_eq!(args, ["--model", "grok-4.7"]);
+
+    // 2.0.7 TUI drops `--max-turns` silently, so the descriptor leaves it unsupported.
+    assert_eq!(launch.max_turns_args(3), None);
+}
+
+#[test]
+fn definition_tools_render_only_verified_names_and_drop_unknowns() {
+    use crate::agents::tools::{ToolNotice, ToolSet, applied_tools, render_launch_tool_args};
+
+    let parse = |items: &[&str]| {
+        ToolSet::parse(
+            &items
+                .iter()
+                .map(|item| (*item).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap()
+    };
+
+    // Mix of RimZ/Claude aliases and Grok native names passes verbatim with no notices.
+    let verified = parse(&[
+        "Bash",
+        "Read",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+        "Write",
+        "Grep",
+        "Glob",
+        "LS",
+        "Task",
+        "Agent",
+        "AskUserQuestion",
+        "TodoWrite",
+        "Skill",
+        "WebFetch",
+        "WebSearch",
+        "Shell",
+        "Await",
+        "StrReplace",
+        "EditNotebook",
+        "Delete",
+        "AskQuestion",
+        "Execute",
+        "SwitchMode",
+        "CreateGoal",
+    ]);
+    let (argv, notices) = render_launch_tool_args("grok", Some(&verified), None).unwrap();
+    assert_eq!(
+        argv,
+        [
+            "--tools",
+            "Bash,Read,Edit,MultiEdit,NotebookEdit,Write,Grep,Glob,LS,Task,Agent,AskUserQuestion,TodoWrite,Skill,WebFetch,WebSearch,Shell,Await,StrReplace,EditNotebook,Delete,AskQuestion,Execute,SwitchMode,CreateGoal",
+        ]
+    );
+    assert!(notices.is_empty(), "{notices:?}");
+
+    // Unknown names must be dropped (not passed to `--tools`) and restrictions noted only on kept bases.
+    let mixed = parse(&["Read(src/**)", "Nope(x)", "Bash(git *)", "UpdateGoal"]);
+    let (argv, notices) = render_launch_tool_args("grok", Some(&mixed), None).unwrap();
+    assert_eq!(argv, ["--tools", "Read,Bash"]);
+    assert_eq!(
+        notices,
+        [
+            ToolNotice::Dropped(vec!["Nope".to_owned(), "UpdateGoal".to_owned()]),
+            ToolNotice::Restrictions(vec!["Read".to_owned(), "Bash".to_owned()]),
+        ]
+    );
+    assert_eq!(
+        applied_tools(
+            "grok",
+            &[
+                "Read(src/**)".to_owned(),
+                "Nope(x)".to_owned(),
+                "Bash(git *)".to_owned(),
+            ]
+        ),
+        Some(vec!["Read(src/**)".to_owned(), "Bash(git *)".to_owned()])
+    );
+
+    // If nothing remains (all unknown or empty), emit no `--tools` flag and report NotApplied.
+    let all_unknown = parse(&["Nope", "UnknownTool"]);
+    let (argv, notices) = render_launch_tool_args("grok", Some(&all_unknown), None).unwrap();
+    assert!(argv.is_empty(), "{argv:?}");
+    assert_eq!(
+        notices,
+        [
+            ToolNotice::Dropped(vec!["Nope".to_owned(), "UnknownTool".to_owned()]),
+            ToolNotice::NotApplied,
+        ]
+    );
+    assert_eq!(applied_tools("grok", &["Nope".to_owned()]), None);
+
+    let empty = parse(&[]);
+    let (argv, notices) = render_launch_tool_args("grok", Some(&empty), None).unwrap();
+    assert!(argv.is_empty(), "{argv:?}");
+    assert_eq!(notices, [ToolNotice::NotApplied]);
+}
+
+#[test]
+fn allowed_tools_and_routine_grants_render_safe_allow_flags_only() {
+    use crate::agents::capabilities::LaunchSettingsRequest;
+    use crate::agents::skills::ToolRules;
+    use crate::config::ToolRule;
+
+    assert!(matches!(
+        GROK_DESCRIPTOR.tool_rules,
+        ToolRules::Settings { .. }
+    ));
+
+    let parse_rules = |items: &[&str]| -> Vec<ToolRule> {
+        items.iter().map(|item| item.parse().unwrap()).collect()
+    };
+
+    let accepted = parse_rules(&[
+        "Read",
+        "Bash",
+        "Task",
+        "Skill",
+        "Bash(git status:*)",
+        "Shell(rimz message:*)",
+        "Read(~/notes)",
+        "Edit(src/**)",
+        "Write(src/**)",
+        "Grep(foo)",
+        "Glob(*.rs)",
+        "WebFetch(domain:example.com)",
+        "WebSearch(rust)",
+        "MCPTool(rimz__*)",
+        "mcp__github",
+        "mcp__rimz__ping",
+        "mcp__rimz__*",
+    ]);
+    assert!(
+        GROK_DESCRIPTOR
+            .tool_rules
+            .untranslated(&accepted)
+            .is_empty(),
+        "every safe rule must translate"
+    );
+
+    let rejected = parse_rules(&[
+        "Task(explore)",
+        "MultiEdit(src/**)",
+        "NotebookEdit(nb.ipynb)",
+        "Agent(Explore)",
+        "TodoWrite(x)",
+        "AskUserQuestion(x)",
+        "Skill(rimz-reflect)",
+        "Execute(ls)",
+        "bash(git *)",
+        "read",
+        "mcp__",
+        "mcp__rimz__",
+        "mcp__github(foo)",
+    ]);
+    assert_eq!(
+        GROK_DESCRIPTOR.tool_rules.untranslated(&rejected).len(),
+        rejected.len(),
+        "every unsafe specifier or lowercase rule must be left out"
+    );
+
+    let mut mixed = accepted.clone();
+    mixed.extend(rejected.clone());
+    // Include a duplicate to verify deduplication.
+    mixed.push("Read(~/notes)".parse().unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let routine_dirs = [dir.path().join("tmp"), dir.path().join("shared")];
+    let env = BTreeMap::new();
+    let request = LaunchSettingsRequest {
+        login_env: &env,
+        allowed_skills: &[],
+        allowed_tools: &mixed,
+        routine_rimz_dirs: Some(&routine_dirs),
+        skill_home: None,
+        skill_chain: None,
+        notes_dirs: &[],
+        added_dirs: &[],
+        permission_roots: None,
+        isolation: crate::config::Isolation::Host,
+        disable_native_idle_compaction: false,
+        enable_native_auto_continue: false,
+        fast: None,
+    };
+    let mut extra_args = Vec::new();
+    let mut artifact = None;
+    GrokAdapter
+        .configure_launch_settings(
+            &request,
+            (dir.path(), dir.path()),
+            &mut extra_args,
+            &mut artifact,
+        )
+        .unwrap();
+    assert!(
+        artifact.is_none(),
+        "grok uses --allow flags, no settings artifact"
+    );
+
+    let mut expected = Vec::new();
+    for rule in &accepted {
+        expected.extend(["--allow".to_owned(), rule.to_string()]);
+    }
+    for prefix in crate::agents::ROUTINE_RIMZ_PREFIXES {
+        let formatted = format!("Bash({prefix}:*)");
+        if !accepted.iter().any(|rule| rule.to_string() == formatted) {
+            expected.extend(["--allow".to_owned(), formatted]);
+        }
+    }
+    assert_eq!(extra_args, expected);
+    assert!(
+        !extra_args.iter().any(|arg| arg.starts_with("Skill(")),
+        "routine grants must emit no Skill(...) rules on Grok"
+    );
+}
+
+#[test]
+fn configure_launch_args_disables_native_subagents_and_ask_and_merges_disallowed_tools() {
+    use crate::agents::capabilities::{LaunchArgsRequest, LaunchCapability};
+
+    let env = BTreeMap::new();
+    let cwd = Path::new("/workspace");
+    let make_request = |disable_native_subagents, disable_native_ask| LaunchArgsRequest {
+        disable_native_lsp: false,
+        disable_native_subagents,
+        disable_native_ask,
+        disable_native_sandbox: false,
+        login_env: &env,
+        cwd,
+        main_root: None,
+        permission_roots: None,
+        added_dirs: &[],
+        isolation: crate::config::Isolation::Host,
+    };
+
+    // Neither flag set: leaves args untouched.
+    let mut args = vec!["--model".to_owned(), "grok-4".to_owned()];
+    GrokAdapter.configure_launch_args(&make_request(false, false), &mut args);
+    assert_eq!(args, ["--model", "grok-4"]);
+
+    // Native subagents off alone: appends `--no-subagents` once.
+    let mut args = vec!["--model".to_owned(), "grok-4".to_owned()];
+    GrokAdapter.configure_launch_args(&make_request(true, false), &mut args);
+    assert_eq!(args, ["--model", "grok-4", "--no-subagents"]);
+    GrokAdapter.configure_launch_args(&make_request(true, false), &mut args);
+    assert_eq!(args, ["--model", "grok-4", "--no-subagents"]);
+
+    // Native ask off alone: appends `--disallowed-tools AskQuestion` (exact Grok spelling).
+    let mut args = Vec::new();
+    GrokAdapter.configure_launch_args(&make_request(false, true), &mut args);
+    assert_eq!(args, ["--disallowed-tools", "AskQuestion"]);
+
+    // Both off with a `--tools` list: emits both flags beside `--tools`.
+    let mut args = vec!["--tools".to_owned(), "Read,AskUserQuestion".to_owned()];
+    GrokAdapter.configure_launch_args(&make_request(true, true), &mut args);
+    assert_eq!(
+        args,
+        [
+            "--tools",
+            "Read,AskUserQuestion",
+            "--no-subagents",
+            "--disallowed-tools",
+            "AskQuestion",
+        ]
+    );
+
+    // Existing `--disallowed-tools` (split, equals, comma list, repeated) merges without duplicates.
+    let mut args = vec![
+        "--disallowed-tools".to_owned(),
+        "Shell".to_owned(),
+        "--model".to_owned(),
+        "grok-4".to_owned(),
+        "--disallowed-tools=Delete,Shell".to_owned(),
+    ];
+    GrokAdapter.configure_launch_args(&make_request(false, true), &mut args);
+    assert_eq!(
+        args,
+        [
+            "--model",
+            "grok-4",
+            "--disallowed-tools",
+            "Shell,Delete,AskQuestion",
+        ]
+    );
+
+    // Already disallows `AskQuestion`: does not duplicate it.
+    let mut args = vec![
+        "--disallowed-tools".to_owned(),
+        "Shell,AskQuestion".to_owned(),
+    ];
+    GrokAdapter.configure_launch_args(&make_request(false, true), &mut args);
+    assert_eq!(args, ["--disallowed-tools", "Shell,AskQuestion"]);
 }
