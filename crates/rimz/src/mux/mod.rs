@@ -1025,8 +1025,10 @@ pub struct TabOptions {
 }
 
 /// The daemon view (the `rimzd` tab/window) to birth *ahead* of the working
-/// view, in the same session-creation step. On Zellij this avoids a post-birth
-/// move for the leading daemon view; tmux ignores it and leads via
+/// view, in the same session-creation step. On Zellij 0.44.2 through 0.45.x
+/// this avoids a post-birth move for the leading daemon view (Zellij 0.46+
+/// births the focused tab first and moves the daemon tab left to position 0
+/// while detached); tmux ignores it and leads via
 /// [`MuxBackend::open_background_view`] instead.
 /// Only `rimz start` supplies one; every other sidebar launch passes `None`, and
 /// the working view leads as before.
