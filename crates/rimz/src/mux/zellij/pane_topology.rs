@@ -659,6 +659,31 @@ pub(crate) fn write_presence_desired(
     crate::disk::atomic::write_temp_then_rename_cache(&presence_desired_path(runtime), desired)
 }
 
+fn remove_if_present(path: &std::path::Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+pub(super) fn remove_presence_desired(runtime: &RuntimePaths) -> std::io::Result<()> {
+    remove_if_present(&presence_desired_path(runtime))
+}
+
+/// Remove a previous incarnation's topology cache and desired-presence record
+/// before a freshly created Zellij session reads or writes either file.
+pub(super) fn clear_birth_presence_state(runtime: &RuntimePaths) -> crate::mux::Result<()> {
+    let _guard = crate::disk::lock::WorkspaceLock::acquire_with_timeout(
+        &runtime.topology_writer_lock(),
+        std::time::Duration::from_secs(1),
+    )
+    .map_err(super::output_error)?;
+    remove_if_present(&pane_topology_cache_path(runtime))?;
+    remove_if_present(&presence_desired_path(runtime))?;
+    Ok(())
+}
+
 /// Path of the Zellij presence-plugin topology cache, beside the producer's
 /// `snapshot.json` pane frame. The topology cache is Zellij's pane roster; the
 /// normal producer frame still carries the rendered view-model.

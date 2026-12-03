@@ -14,7 +14,8 @@ use kdl::{KdlDocument, KdlNode};
 use super::backend::RawListedPane;
 use super::pane_topology::{
     PaneTopologyCache, PresenceDesired, TopologyWriter, pane_topology_cache_is_fresh,
-    read_pane_topology_cache, read_presence_desired, write_presence_desired,
+    read_pane_topology_cache, read_presence_desired, remove_presence_desired,
+    write_presence_desired,
 };
 use super::{
     PRESENCE_BOOT_PIPE, PRESENCE_PIPE_TIMEOUT, PRESENCE_RETIRE_PIPE, PRESENCE_RETIRE_PROOF_TIMEOUT,
@@ -232,6 +233,36 @@ fn writer_matches(writer: &TopologyWriter, build: &str, config: &str) -> bool {
     writer.build.as_deref() == Some(build) && writer.config.as_deref() == Some(config)
 }
 
+fn restore_presence_desired(
+    runtime: Option<&paths::RuntimePaths>,
+    session_name: &str,
+    prior: Option<&PresenceDesired>,
+) {
+    let Some(runtime) = runtime else {
+        return;
+    };
+    match prior {
+        Some(prior) => {
+            if let Err(err) = write_presence_desired(runtime, prior) {
+                tracing::debug!(
+                    session = %session_name,
+                    error = %err,
+                    "restoring prior desired presence-plugin identity failed",
+                );
+            }
+        }
+        None => {
+            if let Err(err) = remove_presence_desired(runtime) {
+                tracing::debug!(
+                    session = %session_name,
+                    error = %err,
+                    "removing unconfirmed desired presence-plugin identity failed",
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PresenceEnsure {
     /// Piped into a session that executes plugins immediately (attached, or pre-0.46).
@@ -391,13 +422,13 @@ impl ZellijBackend {
         opts: &super::super::PresencePluginOptions,
     ) -> Result<PresenceEnsure> {
         let identity = presence_plugin_identity(opts);
-        let already_desired = self
+        let runtime = self
             .runtime_paths_for_workspace(opts.workspace_id.clone())
-            .ok()
-            .and_then(|runtime| read_presence_desired(&runtime))
-            .is_some_and(|prior| {
-                prior.build == presence_plugin_build() && prior.config == identity.config_hash
-            });
+            .ok();
+        let prior = runtime.as_ref().and_then(read_presence_desired);
+        let already_desired = prior.as_ref().is_some_and(|prior| {
+            prior.build == presence_plugin_build() && prior.config == identity.config_hash
+        });
         self.record_presence_identity(opts, &identity.config_hash);
         let detached_046 = self.unloads_plugins_without_clients()
             && self
@@ -422,7 +453,10 @@ impl ZellijBackend {
                     "presence boot pipe held past its deadline (permission pending or no client attached yet); launch delivered",
                 );
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                restore_presence_desired(runtime.as_ref(), &opts.session_name, prior.as_ref());
+                return Err(err);
+            }
         }
         Ok(if detached_046 {
             PresenceEnsure::PipedDetached
