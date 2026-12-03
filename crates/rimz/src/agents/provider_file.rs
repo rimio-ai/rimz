@@ -11,9 +11,14 @@ pub(super) fn write_bytes_mode(path: &Path, bytes: &[u8], mode: u32) -> atomic::
 }
 
 /// Atomically replace the resolved target of `path` with fsync, for user or
-/// provider settings.
+/// provider settings. Preserves the permission bits of an existing target file;
+/// a newly created file uses the process umask.
 pub(super) fn write_bytes(path: &Path, bytes: &[u8]) -> atomic::Result<()> {
-    atomic::write_bytes_atomically(&resolve_write_path(path)?, bytes)
+    let (target, existing_mode) = resolve_write_target(path)?;
+    match existing_mode {
+        Some(mode) => atomic::write_bytes_atomically_mode(&target, bytes, mode),
+        None => atomic::write_bytes_atomically(&target, bytes),
+    }
 }
 
 /// Atomically replace the resolved target of `path` without fsync, for
@@ -76,6 +81,12 @@ pub(crate) fn create_empty_if_absent(path: &Path, mode: u32) -> std::io::Result<
 }
 
 pub(super) fn resolve_write_path(path: &Path) -> atomic::Result<PathBuf> {
+    resolve_write_target(path).map(|(target, _)| target)
+}
+
+fn resolve_write_target(path: &Path) -> atomic::Result<(PathBuf, Option<u32>)> {
+    use std::os::unix::fs::PermissionsExt as _;
+
     let mut target = path.to_path_buf();
     for _ in 0..40 {
         let io_err = |source| atomic::AtomicErr::Io {
@@ -88,9 +99,14 @@ pub(super) fn resolve_write_path(path: &Path) -> atomic::Result<PathBuf> {
                 // A symlink is a directory entry, so it always has a parent.
                 target = target.parent().expect("symlink has a parent").join(link);
             }
-            Ok(_) => return Ok(target),
+            Ok(metadata) => {
+                let mode = metadata
+                    .is_file()
+                    .then(|| metadata.permissions().mode() & 0o777);
+                return Ok((target, mode));
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(target);
+                return Ok((target, None));
             }
             Err(error) => return Err(io_err(error)),
         }
@@ -140,6 +156,47 @@ mod tests {
         assert!(target.exists());
         assert_eq!(fs::read(&target).unwrap(), b"created");
         assert_eq!(fs::read_link(link).unwrap(), target);
+    }
+
+    #[test]
+    fn write_bytes_preserves_existing_file_mode_directly_and_through_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let direct = dir.path().join("direct.toml");
+        fs::write(&direct, b"before").unwrap();
+        fs::set_permissions(&direct, fs::Permissions::from_mode(0o600)).unwrap();
+        write_bytes(&direct, b"after").unwrap();
+        assert_eq!(fs::read(&direct).unwrap(), b"after");
+        assert_eq!(
+            fs::metadata(&direct).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "existing 0600 file must keep mode 0600"
+        );
+
+        let target = dir.path().join("target.toml");
+        let link = dir.path().join("link.toml");
+        fs::write(&target, b"before").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&target, &link).unwrap();
+        write_bytes(&link, b"through-link").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"through-link");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "existing 0600 symlink target must keep mode 0600"
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+
+        let baseline = dir.path().join("baseline.toml");
+        fs::write(&baseline, b"new").unwrap();
+        let umask_mode = fs::metadata(&baseline).unwrap().permissions().mode() & 0o777;
+        let created = dir.path().join("created.toml");
+        write_bytes(&created, b"new").unwrap();
+        assert_eq!(
+            fs::metadata(&created).unwrap().permissions().mode() & 0o777,
+            umask_mode,
+            "newly created file keeps default umask permissions"
+        );
     }
 
     #[test]
