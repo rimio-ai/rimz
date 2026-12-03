@@ -1,9 +1,10 @@
-//! Fold-free parked provider supervision and same-PID image handoff.
+//! Fold-free parked provider supervision, unloaded hold polling, and same-PID image handoff.
 //!
-//! The parked wrapper's memory budget is measured only by the live
-//! `backend::tmux::agent_lifecycle::parked_wrapper_holds_under_4_mib` test, which
-//! runs under `cargo xtask test -P live`, not `gate`: a change to code the park runs
-//! runs it.
+//! The parked and unloaded wrapper memory budgets are measured only by the live
+//! `backend::tmux::agent_lifecycle::parked_wrapper_holds_under_4_mib` and
+//! `backend::tmux::hibernate_unload::unloaded_wrapper_holds_under_4_mib` tests, which
+//! run under `cargo xtask test -P live`, not `gate`: a change to code either hold runs
+//! runs the matching test.
 
 use super::*;
 use rimz::harness::drainer_outage::{LeaseRefresh, Tracker, Transition};
