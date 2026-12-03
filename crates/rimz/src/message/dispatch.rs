@@ -1267,6 +1267,7 @@ fn wake_parked_pane(
     Ok(())
 }
 
+#[derive(Debug)]
 struct DispatchBatch {
     outcomes: Vec<DispatchOutcome>,
     compacted: Vec<String>,
@@ -1281,6 +1282,31 @@ fn dispatch_targets(
     mode: &PreparedMode,
     selecting: bool,
     missed: &mut Vec<(String, String)>,
+) -> Result<DispatchBatch> {
+    dispatch_targets_with_wake(
+        state,
+        targets,
+        text,
+        mode,
+        selecting,
+        missed,
+        wake_parked_pane,
+    )
+}
+
+fn dispatch_targets_with_wake(
+    state: &DispatchState<'_>,
+    targets: &[ResolvedTarget],
+    text: &str,
+    mode: &PreparedMode,
+    selecting: bool,
+    missed: &mut Vec<(String, String)>,
+    mut wake: impl FnMut(
+        &DispatchState<'_>,
+        &crate::ids::PaneId,
+        &PreparedMode,
+        &mut DispatchOutcome,
+    ) -> Result<()>,
 ) -> Result<DispatchBatch> {
     let now = Timestamp::now();
     let fanout = targets.len() > 1 || !missed.is_empty() || selecting;
@@ -1382,7 +1408,7 @@ fn dispatch_targets(
             Err(err) => return Err(err),
         };
         if let Some(pane_id) = wake_after_park
-            && let Err(err) = wake_parked_pane(state, &pane_id, mode, &mut outcome)
+            && let Err(err) = wake(state, &pane_id, mode, &mut outcome)
         {
             if fanout && is_per_target_err(&err) {
                 let reason = match &outcome {
