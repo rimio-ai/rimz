@@ -1199,12 +1199,26 @@ fn parse_test_command(args: &[String]) -> Result<TestCommand> {
              with `-E 'test(=<name>)'` instead"
         );
     }
+    if forwarded
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| is_package_flag(arg))
+    {
+        bail!(
+            "cargo xtask test runs the whole workspace; select a package with \
+             `-E 'package(<name>)'`"
+        );
+    }
     Ok(TestCommand {
         names,
         forwarded,
         list,
         deny_skips,
     })
+}
+
+fn is_package_flag(arg: &str) -> bool {
+    arg == "--package" || arg.starts_with("--package=") || arg.starts_with("-p")
 }
 
 fn nextest_args(subcommand: &str) -> Vec<String> {

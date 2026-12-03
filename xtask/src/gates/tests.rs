@@ -628,6 +628,38 @@ fn test_command_rejects_missing_names_and_mixed_discovery_modes() {
 }
 
 #[test]
+fn test_command_rejects_package_flags_before_separator() {
+    for args in [
+        vec!["-p", "rimz-presence-zellij"],
+        vec!["--package", "rimz-presence-zellij"],
+        vec!["-primz-presence-zellij"],
+        vec!["--package=rimz-presence-zellij"],
+    ] {
+        let owned: Vec<String> = args.into_iter().map(str::to_owned).collect();
+        let err = parse_test_command(&owned).unwrap_err().to_string();
+        assert!(
+            err.contains("runs the whole workspace") && err.contains("-E 'package(<name>)'"),
+            "unexpected error for {owned:?}: {err}"
+        );
+    }
+
+    let allowed = parse_test_command(&[
+        "-P".to_owned(),
+        "live".to_owned(),
+        "--profile=gate".to_owned(),
+        "--partition".to_owned(),
+        "count:1/3".to_owned(),
+        "-E".to_owned(),
+        "package(rimz-presence-zellij)".to_owned(),
+        "--".to_owned(),
+        "-p".to_owned(),
+        "--package".to_owned(),
+    ])
+    .unwrap();
+    assert_eq!(allowed.forwarded.len(), 10);
+}
+
+#[test]
 fn exact_name_filterset_anchors_leaf_and_full_names() {
     assert_eq!(
         exact_name_filterset(&["leaf".to_owned(), "tests::full.name".to_owned()]),
