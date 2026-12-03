@@ -1085,8 +1085,8 @@ struct AgentArgs {
     pub existing: bool,
     /// Checkout directory; defaults to yours. Mutually exclusive with `worktree`.
     pub cwd: Option<PathBuf>,
-    /// `true` or `"true"` (default) stays open, `false` or `"false"` closes at turn end, or a
-    /// rest like `"10m"` closes after idle rest.
+    /// `true` or `"true"` (default) stays open, `false` or `"false"` closes at clean turn end
+    /// once nothing is owed, or a rest like `"10m"` closes after idle rest.
     #[serde(default)]
     pub stay: Stay,
     /// Stop after this duration (`90m`, `2h`, `3d`).

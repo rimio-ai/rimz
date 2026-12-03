@@ -29,7 +29,7 @@ Each tool call but `guide`'s does the job of one `rimz` command, inside the serv
 | `rimz-shell` | `shell` | `command`; optional `on` (`fail`, `success`), `label`, `cwd`, `timeout` (a duration) | `rimz shell [flags] -- <command>` |
 | `rimz-watch` | `watch` | `when`, one expression; optional `label`, `cwd`, `timeout` (a duration) | `rimz watch '<expr>' [flags]` |
 | `rimz-subagents` | `subagent` | `profile` and `prompt`, neither blank; optional `description`, `cwd`, `timeout` (a duration), `model` (refuses `inherit`), `effort` | `rimz subagents <profile> <prompt> [flags]` |
-| `rimz-agents` | `agent` | `profile` (one seat, never a team) and `prompt`, neither blank; optional `description`, `name`, at most one of `worktree` and `cwd`, `existing` (only with `worktree`), `stay` (default `true`; `false` closes the agent once its first turn ends, after any report goes out; a duration such as `"10m"` closes it once it has rested that long after its first turn ends, as [`rimz agents stop --when-idle`](./agents.md#stop) would, and the strings `"true"` and `"false"` read as the booleans), `timeout` (a duration after which RimZ stops the agent), and `report` (`true` asks for an `AGENT_REPORT`, `false` drops a `stay: false` run's report; absent follows `stay`, so staying agents send no report while `stay: false` reports) | `rimz agents <profile> --bg --new-tab [flags] <prompt>` |
+| `rimz-agents` | `agent` | `profile` (one seat, never a team) and `prompt`, neither blank; optional `description`, `name`, at most one of `worktree` and `cwd`, `existing` (only with `worktree`), `stay` (default `true`; `false` closes the agent at its clean turn end once nothing is owed, such as an open raised ask or a schema answer, after any report goes out; a duration such as `"10m"` closes it once it has rested that long after its first turn ends, as [`rimz agents stop --when-idle`](./agents.md#stop) would, and the strings `"true"` and `"false"` read as the booleans), `timeout` (a duration after which RimZ stops the agent), and `report` (`true` asks for an `AGENT_REPORT`, `false` drops a `stay: false` run's report; absent follows `stay`, so staying agents send no report while `stay: false` reports) | `rimz agents <profile> --bg --new-tab [flags] <prompt>` |
 | `rimz-teams` | `team` | `team` (a configured team), `prompt`, and `worktree`, none blank; optional `existing`, `description`, `timeout` (a duration after which RimZ stops every seat the launch opened), and `report` (`true` asks for a `TEAM_REPORT` each time the board reaches `Done`; absent or `false` sends no report) | `rimz teams launch <team> [flags] <prompt>` |
 | `rimz-workflow` | `workflow` | `name`, an installed workflow's name and not a path; optional `args` (any JSON value, checked against `meta.args` when declared), `worktree` (not blank), `timeout`, `max_launches`, `detach` | `rimz workflow run <name> [flags]`, answering once the run is created |
 | `rimz-loop` | `schedule` | `name`, `trigger` (`at`, `cron`, `when`), `value`, `tool` (`agent`, `team`, `workflow`, `shell`), `arguments` (the named tool's arguments without `worktree`; no `report` on `agent` or `team`, no `detach` on `workflow`, `workflow` `args` checked against `meta.args` at book time and each fire, pass `on` top-level rather than inside `shell` `arguments`); optional `repeat` (`when` only), `worktree`, `overlap`, `on` (`fail`, `success`) | the booking of `rimz loop add` in the caller's room, for an agent, team, workflow, or shell command; it declares no command, since `rimz loop add` is not routine |
@@ -62,7 +62,7 @@ rimz-lsp         lsp                  ~546
 rimz-shell       shell                ~391
 rimz-watch       watch                ~313
 rimz-subagents   subagent             ~452
-rimz-agents      agent                ~616
+rimz-agents      agent                ~621
 rimz-teams       team                 ~458
 rimz-workflow    workflow             ~456
 rimz-loop        schedule             ~677
@@ -79,7 +79,7 @@ rimz-blackboard  blackboard_flip      ~145
 rimz-blackboard  blackboard_record     ~77
 rimz-submit      submit               ~149
 -                guide                 ~70
-total: ~6872 tokens in 21 tools
+total: ~6877 tokens in 21 tools
 ```
 
 Every command a tool stands for is on the [routine list](../agent-support.md) an installed agent runs without asking, so a tool does nothing such an agent may not do unasked, with two exceptions, which run unasked all the same: a `stop` of a schedule removes its booking, and `schedule` makes one, in the caller's room, for an agent, team, workflow, or shell command, which `rimz loop add` does only with a permission prompt. The commands themselves are documented on their own pages: [Language servers](./lsp.md), [Shell](./shell.md), [Watch](./watch.md), [Subagents](./subagents.md), [Workflow](./workflow.md), [Message](./message.md), [Asks](./asks.md), [Agents](./agents.md), [Teams](./teams.md), and [Notes](./notes.md).
@@ -127,7 +127,7 @@ rimz submit '<answer>'
 
 An agent that an `agent` call launched with a `schema` hands in its answer with the `submit` tool (`rimz-submit`) when the launch serves RimZ's MCP server, or from its own pane with `rimz submit`, one JSON value as one argument. RimZ serves `rimz-submit` automatically on every launch whose call record carries a `schema` (fresh, resumed, restarted, or molted), loaded up front whatever the profile's `capabilities` or `mcps` say, and its launch reminder carries the schema and names the channel the launch has (`submit`, `rimz submit`, or `submit` with `rimz submit` as fallback when the reminder rides the launch prompt). An answer that fits is stored as the call's result in place of the agent's last message: `join` and any `AGENT_REPORT` read it as the response of the turn that handed it in, and a later call replaces it (`submit` returns `{"stored": true, "replaced": true}`). An answer that does not fit is refused with the path of its first misfit and the reason (`` `answer` lacks the required `verdict` ``), and nothing is stored. A launch given no `schema`, and a caller that is not an agent RimZ launched, are refused. On the CLI, text that is not JSON exits `2`; every other refusal exits `1`.
 
-A `stay: false` agent whose turn ends with no answer handed in stays open, owing it: RimZ sends it one notice saying so, and it closes once a turn ends with the answer in. A `timeout` that stops the agent first ends what it owes.
+A `stay: false` agent whose turn ends with no answer handed in stays open, owing it: RimZ sends it one notice saying so once no raised ask or queued prompt holds the turn ahead of it (including when an open raised ask closes without starting another turn), and it closes once a turn ends with the answer in. A `timeout` that stops the agent first ends what it owes.
 
 ## Timeouts
 
