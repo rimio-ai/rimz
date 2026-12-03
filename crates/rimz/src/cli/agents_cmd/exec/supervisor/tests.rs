@@ -1412,7 +1412,9 @@ mod unloaded_hold_tests {
             &sock,
             Some(pty.slave.as_fd()),
             sig_rx.as_fd(),
+            None,
             Duration::from_millis(200),
+            &mut |_| {},
         )
         .unwrap();
         let _master = writer.join().unwrap();
@@ -1455,7 +1457,9 @@ mod unloaded_hold_tests {
             &sock,
             Some(pty.slave.as_fd()),
             sig_rx.as_fd(),
+            None,
             Duration::from_millis(200),
+            &mut |_| {},
         )
         .unwrap();
         let _master = writer.join().unwrap();
@@ -1496,7 +1500,9 @@ mod unloaded_hold_tests {
                 &sock,
                 None,
                 sig_rx.as_fd(),
+                None,
                 Duration::from_millis(80),
+                &mut |_| {},
             )
             .unwrap();
             trigger.join().unwrap();
@@ -1542,7 +1548,9 @@ mod unloaded_hold_tests {
             &sock,
             None,
             sig_rx.as_fd(),
+            None,
             Duration::from_millis(40),
+            &mut |_| {},
         )
         .unwrap();
         assert_eq!(outcome, HoldExit::Resume);
@@ -1580,7 +1588,9 @@ mod unloaded_hold_tests {
             &sock,
             None,
             sig_rx.as_fd(),
+            None,
             Duration::from_millis(40),
+            &mut |_| {},
         )
         .unwrap();
         let closed_after_signal = signal_sent.load(std::sync::atomic::Ordering::Acquire);
@@ -1643,31 +1653,76 @@ mod unloaded_hold_tests {
     }
 
     #[test]
-    fn hold_start_resets_terminal_modes_before_and_after_leaving_alt_screen() {
+    fn hold_loop_redraws_on_sigwinch_pipe_and_keeps_signal_pipe_close() {
+        let (_dir, paths, runtime, pane, kind, agent_id, sock) = hold_fixture();
         let pty = nix::pty::openpty(None, None).unwrap();
-        let mut slave = std::fs::File::from(pty.slave);
-        let mut master = std::fs::File::from(pty.master);
-        super::super::reset_hold_terminal_modes(&mut slave).unwrap();
-        drop(slave);
+        rustix::termios::tcsetwinsize(
+            &pty.master,
+            rustix::termios::Winsize {
+                ws_row: 13,
+                ws_col: 72,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )
+        .unwrap();
+        let (sig_rx, mut sig_tx) = UnixStream::pair().unwrap();
+        sig_rx.set_nonblocking(true).unwrap();
+        let (winch_rx, mut winch_tx) = UnixStream::pair().unwrap();
+        winch_rx.set_nonblocking(true).unwrap();
 
-        let mut received = Vec::new();
-        let mut buf = [0u8; 512];
-        loop {
-            match std::io::Read::read(&mut master, &mut buf) {
-                Ok(0) => break,
-                Ok(n) => received.extend_from_slice(&buf[..n]),
-                Err(err) if err.raw_os_error() == Some(nix::errno::Errno::EIO as i32) => break,
-                Err(err) => panic!("reading pty master failed: {err}"),
-            }
-        }
-        let expected = format!(
-            "{reset}\x1b[?1049l{reset}",
-            reset = rimz::remote::tty::EMULATOR_RESET
+        let (resized_tx, resized_rx) = std::sync::mpsc::channel();
+        let master_fd = pty.master;
+        let driver = std::thread::spawn(move || {
+            rustix::termios::tcsetwinsize(
+                &master_fd,
+                rustix::termios::Winsize {
+                    ws_row: 12,
+                    ws_col: 36,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                },
+            )
+            .unwrap();
+            winch_tx.write_all(b"w").unwrap();
+            resized_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("hold loop should record resize before close");
+            sig_tx.write_all(b"x").unwrap();
+            master_fd
+        });
+
+        let mut observed_resizes = Vec::new();
+        let outcome = hold_loop_with(
+            &paths,
+            &runtime,
+            &pane,
+            &kind,
+            &agent_id,
+            &sock,
+            Some(pty.slave.as_fd()),
+            sig_rx.as_fd(),
+            Some(winch_rx.as_fd()),
+            Duration::from_secs(1),
+            &mut |resized| {
+                if resized {
+                    let ws = rustix::termios::tcgetwinsize(&pty.slave).unwrap();
+                    observed_resizes.push((ws.ws_col, ws.ws_row));
+                    let _ = resized_tx.send(());
+                }
+            },
+        )
+        .unwrap();
+        let _master = driver.join().unwrap();
+        assert_eq!(
+            outcome,
+            HoldExit::Close,
+            "signal pipe index 0 must still close even when a SIGWINCH pipe is attached"
         );
         assert_eq!(
-            String::from_utf8_lossy(&received),
-            expected,
-            "hold start must write EMULATOR_RESET, leave alternate screen, and write EMULATOR_RESET again"
+            observed_resizes,
+            vec![(36, 12)],
+            "SIGWINCH pipe must trigger an immediate resize redraw with updated winsize"
         );
     }
 }
