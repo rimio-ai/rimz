@@ -49,6 +49,7 @@ struct ShimOptions {
     resume_start_delay_ms: u64,
     read_inbox: bool,
     banner: Option<&'static str>,
+    start_provisional: bool,
 }
 
 fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
@@ -112,6 +113,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     let starts_log = env.home_root.join("provider-starts.log");
     let fail_once_file = env.home_root.join("fail-once");
     let skip_start_hook_file = env.home_root.join("skip-start-hook");
+    let skipped_start_hook = env.home_root.join("skipped-start-hook");
     let inbox_log = env.home_root.join("provider-inbox.log");
     let early_input_log = env.home_root.join("provider-early-input.log");
     let ready = env.home_root.join("provider-ready");
@@ -255,6 +257,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
          {banner_cmd}\
          {resume_delay_cmd}\
          if [ -f \"{}\" ]; then\n\
+           printf skipped > \"{}\"\n\
            while IFS= read -r -N 1 -t 5 early_ch; do\n\
              printf '%s' \"$early_ch\" >> \"{}\"\n\
            done\n\
@@ -269,6 +272,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         fail_once_file.display(),
         provider_pid_file.display(),
         skip_start_hook_file.display(),
+        skipped_start_hook.display(),
         early_input_log.display(),
         ready.display(),
     );
@@ -359,6 +363,11 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     command.push(env.rimz_bin().to_string_lossy().into_owned());
     command.extend(exec.into_iter().skip(1));
 
+    // Arm the shim's existing skip-start-hook switch before spawn so start #1 stays provisional.
+    if opts.start_provisional {
+        std::fs::write(&skip_start_hook_file, "1").unwrap();
+    }
+
     // Open in an unfocused split beside control_pane so control_pane remains focused.
     let agent_pane = server
         .backend
@@ -378,41 +387,71 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
         .expect("split agent pane")
         .expect("new pane id");
 
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while !ready.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "stub provider did not start: {}",
-            server.stdout(&["capture-pane", "-p", "-t", agent_pane.raw()])
-        );
-        thread::sleep(Duration::from_millis(25));
-    }
     let store = env.store();
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
-        let snap = store.snapshot_cached().unwrap();
-        if let Some(row) = snap
-            .agents
-            .iter()
-            .find(|a| a.agent_id.as_str() == session_id)
-        {
-            let ready_state = if opts.complete_turn {
-                row.turn_ended_at.is_some() && row.status == AgentStatus::Success
-            } else if opts.busy_after_start {
-                row.status == AgentStatus::Running
-            } else {
-                true
-            };
-            if ready_state {
+    if opts.start_provisional {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !skipped_start_hook.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "provisional stub provider did not reach skipped-start-hook hold: {}",
+                server.stdout(&["capture-pane", "-p", "-t", agent_pane.raw()])
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let snap = store.snapshot_cached().unwrap();
+            if snap
+                .agents
+                .iter()
+                .any(|a| a.agent_id.as_str() == "launch_unload_1" && a.launch_bound)
+            {
                 break;
             }
+            assert!(
+                Instant::now() < deadline,
+                "provisional launch row never bound: {:?}",
+                snap.agents
+            );
+            thread::sleep(Duration::from_millis(25));
         }
-        assert!(
-            Instant::now() < deadline,
-            "session {session_id} never reached expected state"
-        );
-        thread::sleep(Duration::from_millis(25));
+    } else {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !ready.exists() {
+            assert!(
+                Instant::now() < deadline,
+                "stub provider did not start: {}",
+                server.stdout(&["capture-pane", "-p", "-t", agent_pane.raw()])
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let _ =
+                rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+            let snap = store.snapshot_cached().unwrap();
+            if let Some(row) = snap
+                .agents
+                .iter()
+                .find(|a| a.agent_id.as_str() == session_id)
+            {
+                let ready_state = if opts.complete_turn {
+                    row.turn_ended_at.is_some() && row.status == AgentStatus::Success
+                } else if opts.busy_after_start {
+                    row.status == AgentStatus::Running
+                } else {
+                    true
+                };
+                if ready_state {
+                    break;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "session {session_id} never reached expected state"
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
     }
 
     let pane_pid: u32 = server
@@ -2101,4 +2140,162 @@ fn unloaded_rest_screen_waking_block_and_single_error_block() {
         history.contains("OLD_PROVIDER_FRAME_SENTINEL"),
         "old provider frame must be preserved in scrollback history:\n{history}"
     );
+}
+
+#[test]
+fn restart_while_provisional_then_unload_and_wake_resumes_provider() {
+    let Some(fx) = spawn_unload_fixture(ShimOptions {
+        complete_turn: true,
+        start_provisional: true,
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let store = fx.env.store();
+
+    // Disarm skip-start-hook so the restarted replacement registers and completes a turn.
+    std::fs::remove_file(&fx.skip_start_hook_file).unwrap();
+    fx.rimz()
+        .args(["--mux", "tmux", "agents", "restart", &fx.handle])
+        .assert_success_within_timeout("restart provisional agent");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+        let old_dead =
+            rimz::proc::process_liveness(fx.wrapper_pid, None) == rimz::proc::ProcessLiveness::Dead;
+        let ready = store.snapshot_cached().unwrap().agents.iter().any(|a| {
+            a.agent_id.as_str() == fx.session_id
+                && a.epoch == 1
+                && a.turn_ended_at.is_some()
+                && matches!(a.status, AgentStatus::Idle | AgentStatus::Success)
+        });
+        if old_dead && ready {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let starts = std::fs::read_to_string(&fx.starts_log)
+                .unwrap_or_else(|err| format!("<unreadable: {err}>"));
+            let panes = fx.server.stdout(&[
+                "list-panes",
+                "-s",
+                "-t",
+                &fx.workspace.session_name,
+                "-F",
+                "#{pane_id}",
+            ]);
+            let captures: Vec<String> = panes
+                .lines()
+                .filter(|pane| !pane.is_empty())
+                .map(|pane| {
+                    let body = fx
+                        .server
+                        .stdout(&["capture-pane", "-p", "-S", "-", "-t", pane]);
+                    format!("--- pane {pane} ---\n{body}")
+                })
+                .collect();
+            panic!(
+                "restarted replacement never settled; old_dead={old_dead}, audit={:?}\nstarts_log:\n{starts}\npanes:\n{}",
+                store.audit_rows().unwrap(),
+                captures.join("\n"),
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    assert!(
+        store
+            .audit_rows()
+            .unwrap()
+            .iter()
+            .any(|a| a.agent_id.as_str() == "launch_unload_1" && a.ended_at.is_some()),
+        "initial provisional launch must survive as an ended provisional row"
+    );
+
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("unload after provisional restart");
+    let entry = rimz::store::hibernate::read(store.paths())
+        .pop()
+        .expect("unloaded entry");
+    assert_eq!(entry.stage(), Stage::Unloaded);
+
+    let before_wake = start_count(&fx.starts_log);
+    assert_eq!(
+        rimz::harness::hibernate::wake_pane(&store, &entry.pane_id).unwrap(),
+        rimz::harness::hibernate::Woken::Resuming {
+            kind: AgentKind::new_unchecked("claude"),
+            agent_id: fx.session_id.clone().into(),
+        }
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let entries = rimz::store::hibernate::read(store.paths());
+        if let Some(err) = entries.iter().find_map(|e| e.wake_error.as_deref()) {
+            panic!("wake failed: {err}");
+        }
+        if start_count(&fx.starts_log) > before_wake && entries.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "provider did not resume after wake; entries={entries:?}; pane={}",
+            fx.server
+                .stdout(&["capture-pane", "-p", "-t", entry.pane_id.raw()])
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let log = std::fs::read_to_string(&fx.starts_log).unwrap();
+    let last_args = log.lines().last().unwrap();
+    assert!(
+        last_args.contains("--resume") && last_args.contains(&fx.session_id),
+        "wake must resume by exact session ID: {last_args}"
+    );
+
+    // Wait for the resumed SessionStart hook to drain, then confirm the woken agent keeps
+    // its completed-turn clock and can be unloaded again without a new prompt.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let _ = rimz::harness::hook_drain::drain_through(&store, 0, None, Duration::from_secs(5));
+        let snap = store.snapshot_cached().unwrap();
+        let row = snap
+            .agents
+            .iter()
+            .find(|a| a.agent_id.as_str() == fx.session_id)
+            .expect("woken agent row");
+        if row.resumed_at.is_none()
+            && matches!(row.status, AgentStatus::Idle | AgentStatus::Success)
+            && row.turn_ended_at.is_some()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "woken agent lost turn_ended_at or never settled: status={:?} resumed_at={:?} turn_ended_at={:?}",
+            row.status,
+            row.resumed_at,
+            row.turn_ended_at
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    fx.rimz()
+        .args([
+            "--mux",
+            "tmux",
+            "agents",
+            "hibernate",
+            &fx.handle,
+            "--unload",
+        ])
+        .assert_success_within_timeout("re-unload after wake without a new prompt");
 }
