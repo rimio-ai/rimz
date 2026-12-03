@@ -4389,24 +4389,29 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
     assert_eq!(args, &["--permission-mode", "auto", "--max-turns", "3"]);
     assert_eq!(model, &None);
 
-    let mut resolved = resolve_launch(&launch, &machine.agents.commands, Some("codex"), None)
-        .expect("resolve codex launch");
-    let err = finalize_launch_layout(
-        &mut resolved.layout,
-        LaunchFinalizeOptions {
-            smart_compact: None,
-            agent_base: None,
-            permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
-            isolation: None,
-            preset: &preset,
-            passthrough: &[],
-            budget: None,
-            max_turns: Some(3),
-            machine_config: None,
-        },
-    )
-    .expect_err("codex should reject max turns");
-    assert_eq!(err.to_string(), "codex does not support --max-turns");
+    for kind in ["codex", "grok"] {
+        let mut resolved = resolve_launch(&launch, &machine.agents.commands, Some(kind), None)
+            .unwrap_or_else(|err| panic!("resolve {kind} launch: {err}"));
+        let err = finalize_launch_layout(
+            &mut resolved.layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                agent_base: None,
+                permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
+                isolation: None,
+                preset: &preset,
+                passthrough: &[],
+                budget: None,
+                max_turns: Some(3),
+                machine_config: None,
+            },
+        )
+        .expect_err(&format!("{kind} should reject max turns"));
+        assert_eq!(
+            err.to_string(),
+            format!("{kind} does not support --max-turns")
+        );
+    }
 }
 
 #[test]
