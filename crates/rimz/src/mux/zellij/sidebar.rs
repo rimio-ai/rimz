@@ -119,9 +119,11 @@ impl ZellijBackend {
     /// the pane closes — see the self-close loop in `sidebar_pane::app`.
     ///
     /// Zellij parses `--default-layout` asynchronously, after the
-    /// `--create-background` client returns, so the temp layout file must
-    /// outlive the call. We hold it through a bounded wait for the sidebar pane
-    /// to appear, then let it drop.
+    /// `--create-background` client returns, and drops CLI actions silently
+    /// until `FirstClientConnected` initializes server session state. We
+    /// therefore hold the temp layout file through a bounded wait for the
+    /// sidebar pane to materialize before running post-birth queries and tab
+    /// mutations, then let it drop.
     pub(super) fn create_session_with_sidebar(
         &self,
         opts: &SidebarPaneOptions,
@@ -191,28 +193,45 @@ impl ZellijBackend {
             })
         };
 
-        let record_birth_owners = || -> Result<()> {
+        let record_birth_state = || -> Result<()> {
             let runtime = self.runtime_paths_for_workspace(opts.workspace_id.clone())?;
             if let Err(err) = super::super::room_settings::record_birth(&runtime, &opts.config) {
                 tracing::warn!(error = %err, "recording room birth settings failed");
             }
-            super::tab_owner::clear(&runtime)?;
-            self.record_layout_tab_owners(opts, daemon)
+            super::tab_owner::clear(&runtime)
         };
-
-        let created = spawn()?;
-        if created {
-            record_birth_owners()?;
-        }
-        self.ensure_birth_presence_plugin(&presence, created && plugins.is_some())?;
-        if self.wait_for_sidebar_layout(&opts.session_name) {
-            if created
-                && tab_order == BirthTabOrder::FocusedFirst
-                && let Some(daemon) = daemon
-            {
-                self.lead_with_daemon_tab(&opts.session_name, &daemon.name);
+        let finish_birth = |created: bool| -> Result<bool> {
+            let deferred_presence =
+                created && plugins.is_some() && self.unloads_plugins_without_clients();
+            if created {
+                record_birth_state()?;
+                if deferred_presence {
+                    // Record desired presence identity as soon as the layout
+                    // spawns so no later fallback or concurrent caller pipes a
+                    // duplicate over the parked `load_plugins` entry.
+                    self.ensure_birth_presence_plugin(&presence, true)?;
+                }
+            }
+            if !self.wait_for_sidebar_layout(&opts.session_name) {
+                return Ok(false);
+            }
+            if !deferred_presence {
+                self.ensure_birth_presence_plugin(&presence, false)?;
+            }
+            if created {
+                if tab_order == BirthTabOrder::FocusedFirst
+                    && let Some(daemon) = daemon
+                {
+                    self.lead_with_daemon_tab(&opts.session_name, &daemon.name);
+                }
+                self.record_layout_tab_owners(opts, daemon)?;
             }
             self.finalize_birth_focus(&opts.session_name, &opts.workspace_id);
+            Ok(true)
+        };
+
+        let mut created = spawn()?;
+        if finish_birth(created)? {
             drop(layout);
             return Ok(());
         }
@@ -224,24 +243,16 @@ impl ZellijBackend {
                  before dropping the temp layout",
             );
             self.delete_session(&opts.session_name)?;
-            let created = spawn()?;
-            if created {
-                record_birth_owners()?;
-            }
-            self.ensure_birth_presence_plugin(&presence, created && plugins.is_some())?;
-            if self.wait_for_sidebar_layout(&opts.session_name) {
-                if created
-                    && tab_order == BirthTabOrder::FocusedFirst
-                    && let Some(daemon) = daemon
-                {
-                    self.lead_with_daemon_tab(&opts.session_name, &daemon.name);
-                }
-                self.finalize_birth_focus(&opts.session_name, &opts.workspace_id);
+            created = spawn()?;
+            if finish_birth(created)? {
                 drop(layout);
                 return Ok(());
             }
         }
 
+        if !(created && plugins.is_some() && self.unloads_plugins_without_clients()) {
+            self.ensure_birth_presence_plugin(&presence, false)?;
+        }
         if !created {
             tracing::warn!(
                 session = %opts.session_name,
@@ -1237,22 +1248,32 @@ impl ZellijBackend {
 
     /// Block until Zellij has materialized the layout's sidebar pane alongside a
     /// second live terminal, so the caller's temp layout file stays on disk
-    /// until Zellij has demonstrably parsed it. Returns `true` once that signal
-    /// appears, `false` if the [`SIDEBAR_LAYOUT_TIMEOUT`] ceiling elapses first.
-    /// Reads the server's pane list, independent of the presence-plugin cache.
+    /// until Zellij has demonstrably parsed it and server actions stop dropping
+    /// empty replies before `FirstClientConnected`. Returns `true` once that
+    /// signal appears, `false` if the [`SIDEBAR_LAYOUT_TIMEOUT`] ceiling
+    /// elapses first. Reads the server's pane list, independent of the
+    /// presence-plugin cache.
     ///
     /// The predicate gates on *our* sidebar chrome pane (a default/fallback
     /// birth carries none) counted with the same `is_live_terminal` filter the
     /// roster applies, so "materialized" means the server listed the two live
     /// panes — no held/exited pane slips the gate.
     pub(super) fn wait_for_sidebar_layout(&self, session_name: &str) -> bool {
-        let deadline = Instant::now() + SIDEBAR_LAYOUT_TIMEOUT;
-        while Instant::now() < deadline {
+        self.wait_for_sidebar_layout_within(session_name, SIDEBAR_LAYOUT_TIMEOUT)
+    }
+
+    pub(super) fn wait_for_sidebar_layout_within(
+        &self,
+        session_name: &str,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = Instant::now() + timeout;
+        while let Some(remaining) = super::backend::deadline_remaining(deadline) {
             if self.session_state(session_name) != SessionLiveness::Live {
                 return false;
             }
             if let Ok(panes) = self
-                .raw_listed_panes(session_name, RECONCILE_LIST_TIMEOUT)
+                .raw_listed_panes(session_name, RECONCILE_LIST_TIMEOUT.min(remaining))
                 .map(|panes| {
                     panes
                         .into_iter()
@@ -1264,7 +1285,10 @@ impl ZellijBackend {
             {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            let Some(remaining) = super::backend::deadline_remaining(deadline) else {
+                break;
+            };
+            std::thread::sleep(Duration::from_millis(50).min(remaining));
         }
         false
     }

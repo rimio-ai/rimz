@@ -2820,6 +2820,51 @@ exit 0
 
 #[cfg(unix)]
 #[test]
+fn wait_for_sidebar_layout_bounds_empty_replies_and_fails_fast_on_absence() {
+    // Non-transient absence exits immediately without polling `list-panes`.
+    let room = TestRoom::new();
+    let (absent_temp, absent_shim) = zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/zellij.log"
+if [ "$1" = "list-sessions" ]; then exit 0; fi
+exit 0
+"#,
+    );
+    let started = std::time::Instant::now();
+    assert!(
+        !room
+            .backend(&absent_shim)
+            .wait_for_sidebar_layout_within("rimz-test", Duration::from_secs(5))
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(command_count(&shim_log(&absent_temp), LIST_PANES), 0);
+
+    // Persistent empty `list-panes` replies on a live session stop at the bound.
+    let (empty_temp, empty_shim) = zellij_shim(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/zellij.log"
+if [ "$1" = "list-sessions" ]; then printf 'rimz-test [Created 0s ago]\n'; exit 0; fi
+exit 0
+"#,
+    );
+    let started = std::time::Instant::now();
+    assert!(
+        !room
+            .backend(&empty_shim)
+            .wait_for_sidebar_layout_within("rimz-test", Duration::from_millis(250))
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "empty replies must stop at the caller deadline: {:?}",
+        started.elapsed()
+    );
+    assert!(command_count(&shim_log(&empty_temp), LIST_PANES) >= 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn list_panes_uses_fresh_topology_and_honors_explicit_floor() {
     let room = TestRoom::new();
     let floor = unix_now_ms();
@@ -6090,6 +6135,129 @@ exit 0
             assert!(
                 !log.contains("action move-tab"),
                 "pre-0.46 birth must not invoke move-tab:\n{log}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn birth_waits_through_empty_listings_before_recording_owners_and_leading_daemon() {
+    use crate::mux::zellij::pane_topology::read_presence_desired;
+
+    for (version, is_046) in [("0.45.1", false), ("0.46.1", true)] {
+        let room = TestRoom::new();
+        // Simulate Zellij 0.46's pre-FirstClientConnected window: the first 7
+        // `list-panes` probes (past `TRANSIENT_EMPTY_ATTEMPTS = 5`) exit 0 with
+        // empty stdout, probe 8 returns `[]` before ApplyLayout finishes, and
+        // probe 9+ returns the materialized layout panes.
+        let (temp, shim) = zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
+  *" action list-panes "*)
+    n=$(($(cat "$dir/list-panes-count" 2>/dev/null || echo 0) + 1))
+    echo "$n" > "$dir/list-panes-count"
+    if [ "$n" -le 7 ]; then
+      exit 0
+    fi
+    if [ "$n" -eq 8 ]; then
+      printf '[]\n'
+      exit 0
+    fi
+    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}},{{"id":2,"tab_id":1,"tab_position":1,"tab_name":"rimzd","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":3,"tab_id":1,"tab_position":1,"tab_name":"rimzd","title":"rimz daemon content","pane_columns":90,"pane_x":30}}]\n' ;;
+  *" action move-tab "*) touch "$dir/moved" ;;
+  *" action list-tabs "*)
+    n=$(cat "$dir/list-panes-count" 2>/dev/null || echo 0)
+    if [ "$n" -lt 9 ]; then
+      exit 0
+    fi
+    if [ -f "$dir/moved" ]; then
+      printf '[{{"tab_id":1,"position":0,"name":"rimzd","selectable_tiled_panes_count":2}},{{"tab_id":0,"position":1,"name":"Tab #1","selectable_tiled_panes_count":2}}]\n'
+    else
+      printf '[{{"tab_id":0,"position":0,"name":"Tab #1","selectable_tiled_panes_count":2}},{{"tab_id":1,"position":1,"name":"rimzd","selectable_tiled_panes_count":2}}]\n'
+    fi ;;
+esac
+exit 0
+"#
+        ));
+        let daemon = crate::mux::DaemonView {
+            name: "rimzd".to_owned(),
+            content: vec![crate::mux::HostPane {
+                argv: vec!["/usr/bin/rimz".to_owned(), "stats".to_owned()],
+                cwd: room.project_root.path().to_path_buf(),
+            }],
+            hosts: Vec::new(),
+            loop_panel: crate::mux::HostPane {
+                argv: vec!["/usr/bin/rimz".to_owned(), "loop".to_owned()],
+                cwd: room.project_root.path().to_path_buf(),
+            },
+        };
+        let backend = room.backend(&shim);
+        let sidebar = room.sidebar_options(120);
+        backend
+            .create_session_with_sidebar(&sidebar, Some(&daemon))
+            .unwrap_or_else(|err| {
+                panic!("zellij {version} birth must wait for ready listing: {err}")
+            });
+
+        let log = shim_log(&temp);
+        assert!(
+            command_count(&log, LIST_PANES) >= 9,
+            "zellij {version}: birth must wait past empty and [] listings:\n{log}"
+        );
+        let owners = super::tab_owner::read(&room.runtime, "rimz-test");
+        let daemon_owner = owners.get(&1).unwrap_or_else(|| {
+            panic!("zellij {version}: rimzd owner must be recorded: {owners:?}")
+        });
+        assert_eq!(daemon_owner.base, "rimzd");
+        assert_eq!(
+            daemon_owner.founders,
+            vec![PaneId::from_parts(crate::MuxName::Zellij, "terminal_3")]
+        );
+        if is_046 {
+            let desired =
+                read_presence_desired(&room.runtime).expect("0.46 birth records desired identity");
+            assert_eq!(desired.build, presence_plugin_build());
+            assert!(
+                log.contains("--session rimz-test action move-tab left --tab-id 1"),
+                "0.46 birth must move rimzd to position 0 after layout materializes:\n{log}"
+            );
+            assert!(
+                !log.contains("rimz_presence_boot"),
+                "0.46 birth with load_plugins must not pipe a duplicate presence plugin:\n{log}"
+            );
+            let presence_opts = crate::mux::PresencePluginOptions::from_config(
+                &sidebar.session_name,
+                &sidebar.workspace_id,
+                ensure_presence_plugin_artifact().expect("embedded presence wasm"),
+                backend
+                    .state_paths_for_workspace(room.workspace_id.clone())
+                    .unwrap()
+                    .room_bin,
+                &crate::config::MachineConfig::default(),
+                &sidebar.project_root,
+            );
+            backend
+                .ensure_presence_plugin_for(&presence_opts)
+                .expect("follow-up load_presence");
+            assert!(
+                !shim_log(&temp).contains("rimz_presence_boot"),
+                "follow-up load_presence after 0.46 birth must not pipe a duplicate:\n{}",
+                shim_log(&temp)
+            );
+        } else {
+            assert!(
+                log.contains("rimz_presence_boot"),
+                "0.45 birth must keep its boot pipe:\n{log}"
+            );
+            assert!(
+                !log.contains("action move-tab"),
+                "0.45 birth must not invoke move-tab:\n{log}"
             );
         }
     }
