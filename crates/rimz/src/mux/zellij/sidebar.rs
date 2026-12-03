@@ -600,7 +600,7 @@ impl ZellijBackend {
         workspace_id: &WorkspaceId,
         viewed_tabs: &HashSet<u64>,
     ) -> Result<PaneTopologyCache> {
-        let (mut listing, _) = self.read_topology(
+        let (mut listing, _, _) = self.read_topology(
             Some(session),
             None,
             Some(workspace_id),

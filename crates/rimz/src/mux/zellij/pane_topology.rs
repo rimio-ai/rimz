@@ -211,7 +211,7 @@ impl PaneTopologyCache {
         if !pane_topology_cache_is_fresh(&cache, now_ms, None) {
             return None;
         }
-        Some(cache.into_pane_listing_with_views(session.to_owned(), false, Some(runtime)))
+        Some(cache.into_pane_listing_with_views(session.to_owned(), false, Some(runtime), None))
     }
     pub(crate) fn projected_session_focus(&self) -> Option<PaneId> {
         let clients = self
@@ -226,6 +226,7 @@ impl PaneTopologyCache {
         session_name: String,
         authoritative: bool,
         runtime: Option<&RuntimePaths>,
+        live_clients: Option<ClientView>,
     ) -> PaneListing {
         let owners = runtime
             .map(|runtime| tab_owner::read(runtime, &self.session_name))
@@ -244,16 +245,28 @@ impl PaneTopologyCache {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let mut listing = self.into_pane_listing(session_name, authoritative, runtime);
+        let mut listing =
+            self.into_pane_listing_inner(session_name, authoritative, runtime, live_clients);
         listing.views = views.into_iter().collect();
         listing
     }
 
+    #[cfg(test)]
     pub(super) fn into_pane_listing(
         self,
         session_name: String,
         authoritative: bool,
         runtime: Option<&RuntimePaths>,
+    ) -> PaneListing {
+        self.into_pane_listing_inner(session_name, authoritative, runtime, None)
+    }
+
+    fn into_pane_listing_inner(
+        self,
+        session_name: String,
+        authoritative: bool,
+        runtime: Option<&RuntimePaths>,
+        live_clients: Option<ClientView>,
     ) -> PaneListing {
         let Self {
             session_name: cache_session,
@@ -264,9 +277,16 @@ impl PaneTopologyCache {
             panes,
             ..
         } = self;
-        let client_view =
-            clients.map(|clients| clients.into_client_view_with_runtime(runtime, &cache_session));
-        let session_focus = project_session_focus(&panes, client_view.as_ref(), focused_pane);
+        let (client_view, client_sample_withheld, legacy_focus) = match live_clients {
+            Some(view) => (Some(view), false, None),
+            None => (
+                clients
+                    .map(|clients| clients.into_client_view_with_runtime(runtime, &cache_session)),
+                clients_withheld,
+                focused_pane,
+            ),
+        };
+        let session_focus = project_session_focus(&panes, client_view.as_ref(), legacy_focus);
         PaneListing {
             authoritative,
             views: Vec::new(),
@@ -312,7 +332,7 @@ impl PaneTopologyCache {
             observed_at_ms: produced_at_ms,
             session_focus,
             client_view,
-            client_sample_withheld: clients_withheld,
+            client_sample_withheld,
         }
     }
 }

@@ -1196,7 +1196,7 @@ impl MuxBackend for ZellijBackend {
             .command_timeout
             .unwrap_or(super::super::COMMAND_TIMEOUT);
         let session_name = opts.session_name.unwrap_or_default();
-        let (mut cache, authoritative) = self.read_topology(
+        let (cache, authoritative, live_clients) = self.read_topology(
             (!session_name.is_empty()).then_some(session_name.as_str()),
             opts.runtime_paths.as_ref(),
             opts.workspace_id.as_ref(),
@@ -1204,23 +1204,6 @@ impl MuxBackend for ZellijBackend {
             opts.consistency,
             timeout,
         )?;
-        // Zellij 0.46+ unloads non-shared plugins as soon as the last client
-        // detaches, before the plugin can publish an empty client list. Drop
-        // older non-empty pushed client views so the producer's periodic pull
-        // falls back to live `list-clients` and resolves full detach instead
-        // of trusting a frozen client snapshot for `PRESENCE_STAMP_FRESH`.
-        if !authoritative
-            && cache
-                .clients
-                .as_ref()
-                .is_some_and(super::pane_topology::TopologyClients::is_non_empty)
-            && crate::utils::time::unix_now_ms().saturating_sub(cache.produced_at_ms)
-                > super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64
-            && self.unloads_plugins_without_clients()
-        {
-            cache.clients = None;
-            cache.focused_pane = None;
-        }
         let runtime = opts
             .runtime_paths
             .or_else(|| {
@@ -1228,7 +1211,12 @@ impl MuxBackend for ZellijBackend {
                     .and_then(|id| self.runtime_paths_for_workspace(id).ok())
             })
             .or_else(|| self.runtime_paths_for_session(&cache.session_name).ok());
-        Ok(cache.into_pane_listing_with_views(session_name, authoritative, runtime.as_ref()))
+        Ok(cache.into_pane_listing_with_views(
+            session_name,
+            authoritative,
+            runtime.as_ref(),
+            live_clients,
+        ))
     }
 
     fn client_view(&self, opts: ClientFocusOptions) -> Result<ClientView> {

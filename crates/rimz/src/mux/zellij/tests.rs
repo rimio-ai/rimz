@@ -6006,7 +6006,8 @@ exit 1
         shim_log(&fresh_temp)
     );
 
-    // 3. 0.46.1 with older empty clients keeps zero-client view with zero subprocesses.
+    // 3. 0.46.1 with older empty clients revalidates through list-clients and,
+    //    when that probe fails, retains the zero-client view.
     let room = TestRoom::new();
     room.write_cache(
         stale_clients_ms,
@@ -6024,16 +6025,19 @@ exit 1
             consistency: PaneReadConsistency::Cached,
             ..Default::default()
         })
-        .expect("empty cached clients stay fresh");
+        .expect("empty cached clients stay readable when list-clients fails");
     assert_eq!(
         empty_listing
             .client_view
-            .expect("empty clients remain cached")
+            .expect("empty clients remain cached on probe failure")
             .presence
             .human_clients,
         0
     );
-    assert!(shim_log(&empty_temp).is_empty());
+    assert_eq!(
+        command_count(&shim_log(&empty_temp), "action list-clients"),
+        1
+    );
 
     // 4. 0.45.1 keeps older non-empty clients intact (plugin survives detach there).
     let room = TestRoom::new();
@@ -6061,6 +6065,183 @@ exit 1
             .presence
             .human_clients,
         1
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn detached_046_fresh_cache_older_than_revalidation_window_reads_authoritative_roster() {
+    use super::pane_topology::{TopologyClientView, ZellijPaneId};
+
+    let make_shim = |version: &str, client_row: &str, panes_json: &str| {
+        zellij_shim(&format!(
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+if [ "$1" = "--version" ]; then printf 'zellij {version}\n'; exit 0; fi
+printf '%s\n' "$*" >> "$dir/zellij.log"
+case " $* " in
+  *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
+  *" action list-clients "*)
+    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n'
+    {client_row}
+    ;;
+  *" action list-panes --all --json "*)
+    printf '%s\n' '{panes_json}'
+    ;;
+esac
+exit 0
+"#
+        ))
+    };
+    let non_empty_clients = TopologyClients {
+        human_clients: None,
+        viewed_panes: None,
+        views: vec![TopologyClientView {
+            client_id: 2,
+            pane_id: ZellijPaneId::Terminal(7),
+        }],
+    };
+    let empty_clients = TopologyClients {
+        human_clients: Some(0),
+        viewed_panes: Some(Vec::new()),
+        views: Vec::new(),
+    };
+    let now_ms = unix_now_ms();
+    let revalidation_ms =
+        now_ms.saturating_sub(super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64 + 1_000);
+    let live_panes_json = r#"[{"id":7,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"zsh","pane_columns":60,"pane_x":0},{"id":8,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"detached-new","pane_columns":60,"pane_x":60}]"#;
+
+    // 1. Detached 0.46.1 with a fresh cache (> 3 s, well inside 150 s) holding an
+    //    older roster returns the authoritative listing regardless of whether the
+    //    cache held non-empty clients, empty clients, or none.
+    for (label, cached_clients) in [
+        ("non-empty clients", Some(non_empty_clients.clone())),
+        ("empty clients", Some(empty_clients)),
+        ("no clients", None),
+    ] {
+        let room = TestRoom::new();
+        room.write_cache(
+            revalidation_ms,
+            Some(7),
+            cached_clients,
+            vec![terminal_pane(7, 0, 100, 0, "zsh")],
+        );
+        let (temp, shim) = make_shim("0.46.1", "", live_panes_json);
+        let listing = room
+            .backend(&shim)
+            .list_panes(PaneListOptions {
+                session_name: Some("rimz-test".to_owned()),
+                runtime_paths: Some(room.runtime.clone()),
+                workspace_id: Some(room.workspace_id.clone()),
+                consistency: PaneReadConsistency::Cached,
+                ..Default::default()
+            })
+            .expect("detached 0.46 cached read falls back to live panes");
+        assert!(
+            listing.authoritative,
+            "{label}: detached 0.46 read must return authoritative listing"
+        );
+        let pane_ids: Vec<&str> = listing.panes.iter().map(|p| p.pane_id.as_str()).collect();
+        assert_eq!(
+            pane_ids,
+            vec!["zellij:terminal_7", "zellij:terminal_8"],
+            "{label}: must include pane added while detached"
+        );
+        assert_eq!(
+            listing
+                .client_view
+                .as_ref()
+                .map(|view| view.presence.human_clients),
+            Some(0),
+            "{label}: carries the single list-clients read so caller does not repeat it"
+        );
+        let log = shim_log(&temp);
+        assert_eq!(
+            command_count(&log, "action list-clients"),
+            1,
+            "{label}:\n{log}"
+        );
+        assert_eq!(
+            command_count(&log, "action list-panes --all --json"),
+            1,
+            "{label}:\n{log}"
+        );
+    }
+
+    // 2. Attached 0.46.1 with a cache > 3 s old revalidates once with list-clients,
+    //    keeps the cached pane roster without running list-panes, and carries the
+    //    live client view so downstream does not run list-clients a second time.
+    let room = TestRoom::new();
+    room.write_cache(
+        revalidation_ms,
+        Some(7),
+        Some(non_empty_clients.clone()),
+        vec![terminal_pane(7, 0, 100, 0, "zsh")],
+    );
+    let (attached_temp, attached_shim) =
+        make_shim("0.46.1", "printf '2 terminal_7 zsh\\n'", live_panes_json);
+    let attached_listing = room
+        .backend(&attached_shim)
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            consistency: PaneReadConsistency::Cached,
+            ..Default::default()
+        })
+        .expect("attached 0.46 cached read keeps cached panes");
+    assert!(!attached_listing.authoritative);
+    assert_eq!(attached_listing.panes.len(), 1);
+    assert_eq!(
+        attached_listing
+            .client_view
+            .as_ref()
+            .map(|view| view.presence.human_clients),
+        Some(1)
+    );
+    let attached_log = shim_log(&attached_temp);
+    assert_eq!(
+        command_count(&attached_log, "action list-clients"),
+        1,
+        "{attached_log}"
+    );
+    assert_eq!(
+        command_count(&attached_log, "action list-panes --all --json"),
+        0,
+        "attached 0.46 read must keep cached panes:\n{attached_log}"
+    );
+
+    // 3. Detached 0.45.1 keeps the cached roster with zero subprocesses beyond version.
+    let room = TestRoom::new();
+    room.write_cache(
+        revalidation_ms,
+        Some(7),
+        Some(non_empty_clients),
+        vec![terminal_pane(7, 0, 100, 0, "zsh")],
+    );
+    let (legacy_temp, legacy_shim) = make_shim("0.45.1", "", live_panes_json);
+    let legacy_listing = room
+        .backend(&legacy_shim)
+        .list_panes(PaneListOptions {
+            session_name: Some("rimz-test".to_owned()),
+            runtime_paths: Some(room.runtime.clone()),
+            workspace_id: Some(room.workspace_id.clone()),
+            consistency: PaneReadConsistency::Cached,
+            ..Default::default()
+        })
+        .expect("0.45.1 keeps cached roster");
+    assert!(!legacy_listing.authoritative);
+    assert_eq!(legacy_listing.panes.len(), 1);
+    let legacy_log = shim_log(&legacy_temp);
+    assert_eq!(
+        command_count(&legacy_log, "action list-clients"),
+        0,
+        "{legacy_log}"
+    );
+    assert_eq!(
+        command_count(&legacy_log, "action list-panes --all --json"),
+        0,
+        "{legacy_log}"
     );
 }
 
