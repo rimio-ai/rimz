@@ -392,6 +392,7 @@ fn spend_parsers_distinguish_read_failures_from_empty_input() {
         ("claude", format!("{SESSION}.jsonl")),
         ("codex", format!("rollout-{SESSION}.jsonl")),
         ("copilot", format!("{SESSION}/events.jsonl")),
+        ("deepseek", format!("{SESSION}/session.v4.jsonl")),
         ("droid", format!("{SESSION}.settings.json")),
         ("grok", format!("{SESSION}/usage.json")),
         ("kimi", format!("{SESSION}/wire.jsonl")),

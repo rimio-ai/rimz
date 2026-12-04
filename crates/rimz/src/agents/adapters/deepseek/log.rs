@@ -28,6 +28,8 @@ pub(super) struct SessionHeader {
     pub(super) created_at: Timestamp,
     pub(super) cwd: Option<PathBuf>,
     pub(super) origin: Option<String>,
+    pub(super) parent_session: Option<String>,
+    pub(super) is_seeded: bool,
 }
 
 impl SessionHeader {
@@ -69,6 +71,14 @@ impl TokenUsage {
             .saturating_add(self.cache_read_tokens.unwrap_or(0))
             .saturating_add(self.cache_write_tokens.unwrap_or(0))
     }
+
+    /// True when every billable token bucket is zero.
+    pub(super) fn is_empty(self) -> bool {
+        self.input_tokens == 0
+            && self.output_tokens == 0
+            && self.cache_read_tokens.unwrap_or(0) == 0
+            && self.cache_write_tokens.unwrap_or(0) == 0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,23 +108,43 @@ pub(super) enum RecordKind {
         text: Option<String>,
     },
     AssistantMessage {
+        message_id: Option<String>,
+        provider: Option<String>,
         model: Option<String>,
         text: Option<String>,
         usage: Option<TokenUsage>,
     },
+    AssistantAttempt {
+        usage: Option<TokenUsage>,
+    },
     RequestHeader {
+        provider: Option<String>,
         model: Option<String>,
         reasoning_effort: Option<String>,
     },
     RequestContext {
+        provider: Option<String>,
         model: Option<String>,
         context_window: Option<u64>,
     },
     ModelSelection {
+        provider: Option<String>,
         model: Option<String>,
         reasoning_effort: Option<String>,
     },
-    CompactionSummary,
+    CompactionSummary {
+        compaction_id: Option<String>,
+        provider: Option<String>,
+        model: Option<String>,
+        usage: Option<TokenUsage>,
+    },
+    SubagentCatalog {
+        child_id: String,
+    },
+    SubagentDescriptor {
+        provider: Option<String>,
+        model: Option<String>,
+    },
     SessionEndSeed {
         inherited: bool,
     },
@@ -202,10 +232,14 @@ pub(super) fn read_session_log_result(path: &Path) -> io::Result<SessionLog> {
     let file = File::open(&log_path)?;
     let mut reader = BufReader::new(file);
     let parsed = if is_zstd_log(&log_path) {
-        read_zstd_log(&mut reader, MAX_LINE_BYTES)
+        read_zstd_log(&mut reader, MAX_LINE_BYTES)?
     } else {
         read_plain_log(&mut reader, MAX_LINE_BYTES)?
     };
+    invalid_v4_if_none(parsed)
+}
+
+fn invalid_v4_if_none(parsed: Option<SessionLog>) -> io::Result<SessionLog> {
     parsed.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -214,13 +248,25 @@ pub(super) fn read_session_log_result(path: &Path) -> io::Result<SessionLog> {
     })
 }
 
+#[cfg(test)]
+pub(super) fn read_zstd_log_result(reader: &mut impl BufRead) -> io::Result<SessionLog> {
+    invalid_v4_if_none(read_zstd_log(reader, MAX_LINE_BYTES)?)
+}
+
+#[cfg(test)]
+pub(super) fn decode_first_zstd_frame_result(
+    reader: &mut impl BufRead,
+) -> io::Result<Option<Vec<u8>>> {
+    decode_first_zstd_frame(reader)
+}
+
 /// Fast v4 header reader for discovery filtering, presence, and prior-path validation:
 /// decodes only the first zstd frame or first plain line without decompressing the whole log.
 pub(super) fn read_session_header(path: &Path) -> Option<SessionHeader> {
     read_session_header_result(path).ok().flatten()
 }
 
-/// Fast v4 header reader that preserves path, open, and plain-read I/O errors (`Err`)
+/// Fast v4 header reader that preserves path, open, and read I/O errors (`Err`)
 /// and returns `Ok(None)` when the first frame or header line does not decode as v4.
 pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<SessionHeader>> {
     let log_path = resolve_target_log_path(path)?;
@@ -229,7 +275,7 @@ pub(super) fn read_session_header_result(path: &Path) -> io::Result<Option<Sessi
     let file = File::open(&log_path)?;
     let mut reader = BufReader::new(file);
     let line = if is_zstd_log(&log_path) {
-        let Some(first_line) = decode_first_zstd_frame(&mut reader) else {
+        let Some(first_line) = decode_first_zstd_frame(&mut reader)? else {
             return Ok(None);
         };
         first_line
@@ -257,7 +303,7 @@ pub(super) fn valid_log_for_session(path: &Path, session_id: &str) -> bool {
 
 #[cfg(test)]
 pub(super) fn read_zstd_bytes(mut bytes: &[u8]) -> Option<SessionLog> {
-    read_zstd_log(&mut bytes, MAX_LINE_BYTES)
+    read_zstd_log(&mut bytes, MAX_LINE_BYTES).ok()?
 }
 
 #[cfg(test)]
@@ -268,7 +314,7 @@ pub(super) fn read_session_log_with_line_bound(
     let file = File::open(path).ok()?;
     let mut reader = BufReader::new(file);
     if is_zstd_log(path) {
-        read_zstd_log(&mut reader, max_line_bytes)
+        read_zstd_log(&mut reader, max_line_bytes).ok()?
     } else {
         read_plain_log(&mut reader, max_line_bytes).ok()?
     }
@@ -307,63 +353,150 @@ enum FrameDecode {
     Torn,
 }
 
+fn clone_io_error(err: &io::Error) -> io::Error {
+    match err.raw_os_error() {
+        Some(code) => io::Error::from_raw_os_error(code),
+        None => io::Error::new(err.kind(), err.to_string()),
+    }
+}
+
+/// Records the first non-EOF, non-`Interrupted` reader error so `ruzstd`
+/// decoding failures caused by I/O errors surface as `Err` instead of `Torn`.
+struct CaptureIoErr<'a, R: ?Sized> {
+    inner: &'a mut R,
+    err: Option<io::Error>,
+}
+
+fn record_io_err(slot: &mut Option<io::Error>, err: &io::Error) {
+    if slot.is_none()
+        && !matches!(
+            err.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::UnexpectedEof
+        )
+    {
+        *slot = Some(clone_io_error(err));
+    }
+}
+
+impl<'a, R: ?Sized> CaptureIoErr<'a, R> {
+    fn new(inner: &'a mut R) -> Self {
+        Self { inner, err: None }
+    }
+
+    fn take_err(&mut self) -> Option<io::Error> {
+        self.err.take()
+    }
+}
+
+impl<R: Read + ?Sized> Read for CaptureIoErr<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.inner.read(buf) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    record_io_err(&mut self.err, &err);
+                    return Err(err);
+                }
+                ok => return ok,
+            }
+        }
+    }
+}
+
+impl<R: BufRead + ?Sized> BufRead for CaptureIoErr<'_, R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self.inner.fill_buf() {
+            Err(err) => {
+                record_io_err(&mut self.err, &err);
+                Err(err)
+            }
+            ok => ok,
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+    }
+}
+
 /// Decode the next non-skippable zstd frame, streaming each decoded chunk into
 /// `sink` as blocks finish and verifying the frame's XXH64 checksum when present.
+/// Reader I/O errors (other than `UnexpectedEof`) return `Err`; truncated or
+/// corrupt frame bytes return `Ok(FrameDecode::Torn)`.
 fn decode_next_zstd_frame(
     decoder: &mut FrameDecoder,
     reader: &mut impl BufRead,
     sink: &mut impl io::Write,
-) -> FrameDecode {
+) -> io::Result<FrameDecode> {
+    let mut reader = CaptureIoErr::new(reader);
     loop {
         match reader.fill_buf() {
-            Ok(&[]) => return FrameDecode::Eof,
+            Ok(&[]) => return Ok(FrameDecode::Eof),
             Ok(_) => {}
-            Err(_) => return FrameDecode::Torn,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                return Ok(FrameDecode::Torn);
+            }
+            Err(err) => return Err(err),
         }
-        match decoder.reset(&mut *reader) {
+        match decoder.reset(&mut reader) {
             Ok(()) => break,
             Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
                 length,
                 ..
             })) => {
                 let expected = u64::from(length);
-                let Ok(skipped) = io::copy(&mut reader.by_ref().take(expected), &mut io::sink())
-                else {
-                    return FrameDecode::Torn;
-                };
-                if skipped < expected {
-                    return FrameDecode::Torn;
+                match io::copy(&mut (&mut reader).take(expected), &mut io::sink()) {
+                    Ok(skipped) if skipped < expected => return Ok(FrameDecode::Torn),
+                    Ok(_) => {}
+                    Err(err) => {
+                        return match reader.take_err() {
+                            Some(captured) => Err(captured),
+                            None if err.kind() == io::ErrorKind::UnexpectedEof => {
+                                Ok(FrameDecode::Torn)
+                            }
+                            None => Err(err),
+                        };
+                    }
                 }
             }
-            Err(_) => return FrameDecode::Torn,
+            Err(_) => {
+                return match reader.take_err() {
+                    Some(err) => Err(err),
+                    None => Ok(FrameDecode::Torn),
+                };
+            }
         }
     }
 
     while !decoder.is_finished() {
         if decoder
             .decode_blocks(
-                &mut *reader,
+                &mut reader,
                 BlockDecodingStrategy::UptoBytes(DECODE_CHUNK_BYTES),
             )
             .is_err()
         {
-            return FrameDecode::Torn;
+            return match reader.take_err() {
+                Some(err) => Err(err),
+                None => Ok(FrameDecode::Torn),
+            };
         }
         if decoder.collect_to_writer(&mut *sink).is_err() {
-            return FrameDecode::Torn;
+            return Ok(FrameDecode::Torn);
         }
     }
     while decoder.can_collect() > 0 {
         if decoder.collect_to_writer(&mut *sink).is_err() {
-            return FrameDecode::Torn;
+            return Ok(FrameDecode::Torn);
         }
     }
     if let Some(expected) = decoder.get_checksum_from_data()
         && decoder.get_calculated_checksum() != Some(expected)
     {
-        return FrameDecode::Torn;
+        return Ok(FrameDecode::Torn);
     }
-    FrameDecode::Frame
+    Ok(FrameDecode::Frame)
 }
 
 /// Sink for the header-only reader: keeps line 1 up to `MAX_HEADER_LINE_BYTES` and
@@ -414,30 +547,33 @@ impl io::Write for FirstLineSink {
 
 /// Decode only the first non-skippable zstd frame and return its first line so
 /// header checks avoid decompressing multi-frame logs or buffering large frames.
-fn decode_first_zstd_frame(reader: &mut impl BufRead) -> Option<Vec<u8>> {
+fn decode_first_zstd_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAX_ZSTD_WINDOW_BYTES);
     let mut sink = FirstLineSink::new();
-    match decode_next_zstd_frame(&mut decoder, reader, &mut sink) {
-        FrameDecode::Frame => sink.into_line(),
-        FrameDecode::Eof | FrameDecode::Torn => None,
+    match decode_next_zstd_frame(&mut decoder, reader, &mut sink)? {
+        FrameDecode::Frame => Ok(sink.into_line()),
+        FrameDecode::Eof | FrameDecode::Torn => Ok(None),
     }
 }
 
 /// Stream concatenated independent zstd frames directly into `RecordAccumulator`,
 /// keeping each frame's records, header, and `next_seq` only once its XXH64
 /// checksum verifies and rolling back any torn or corrupt trailing frame.
-fn read_zstd_log(reader: &mut impl BufRead, max_line_bytes: usize) -> Option<SessionLog> {
+fn read_zstd_log(
+    reader: &mut impl BufRead,
+    max_line_bytes: usize,
+) -> io::Result<Option<SessionLog>> {
     let mut decoder = FrameDecoder::new();
     decoder.set_max_window_size(MAX_ZSTD_WINDOW_BYTES);
     let mut acc = RecordAccumulator::new(max_line_bytes);
 
     let frame_torn = loop {
         let checkpoint = acc.checkpoint();
-        match decode_next_zstd_frame(&mut decoder, reader, &mut acc) {
+        match decode_next_zstd_frame(&mut decoder, reader, &mut acc)? {
             FrameDecode::Frame => {
                 if acc.header_failed {
-                    return None;
+                    return Ok(None);
                 }
             }
             FrameDecode::Eof => break false,
@@ -447,7 +583,7 @@ fn read_zstd_log(reader: &mut impl BufRead, max_line_bytes: usize) -> Option<Ses
             }
         }
     };
-    acc.finish(frame_torn)
+    Ok(acc.finish(frame_torn))
 }
 
 /// Stream a plain JSONL v4 session log line by line from `reader`, skipping
@@ -672,12 +808,19 @@ fn parse_header(text: &str) -> Option<SessionHeader> {
         .filter(|cwd| !cwd.is_empty())
         .map(PathBuf::from);
     let origin = non_empty_str(obj.get("origin"));
+    let parent_session = non_empty_str(obj.get("parentSession"));
+    let is_seeded = obj
+        .get("isSeeded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     Some(SessionHeader {
         id,
         created_at,
         cwd,
         origin,
+        parent_session,
+        is_seeded,
     })
 }
 
@@ -748,13 +891,32 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
             let message = obj
                 .and_then(|obj| obj.get("message"))
                 .and_then(Value::as_object);
-            let model = message
+            let message_id = message.and_then(|msg| non_empty_str(msg.get("id")));
+            let source = message
                 .and_then(|msg| msg.get("source"))
-                .and_then(Value::as_object)
-                .and_then(|source| non_empty_str(source.get("model")));
+                .and_then(Value::as_object);
+            let provider = source.and_then(|source| non_empty_str(source.get("provider")));
+            let model = source.and_then(|source| non_empty_str(source.get("model")));
             let text = message.and_then(|msg| extract_content_text(msg.get("content")));
-            let usage = obj.and_then(|obj| parse_token_usage(obj.get("usage")));
-            Some(RecordKind::AssistantMessage { model, text, usage })
+            // Prefer top-level `data.usage`; fall back to the last stream `usage` chunk only
+            // when `data.usage` is absent/null so malformed usage objects are not masked.
+            let usage = obj.and_then(|obj| match obj.get("usage") {
+                None | Some(Value::Null) => last_stream_usage(obj.get("stream")),
+                some => parse_token_usage(some),
+            });
+            Some(RecordKind::AssistantMessage {
+                message_id,
+                provider,
+                model,
+                text,
+                usage,
+            })
+        }
+        "assistant/attempt" => {
+            let usage = data
+                .and_then(Value::as_object)
+                .and_then(|obj| last_stream_usage(obj.get("stream")));
+            Some(RecordKind::AssistantAttempt { usage })
         }
         "request/header" => {
             let config = data
@@ -763,35 +925,67 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
                 .and_then(Value::as_object)
                 .and_then(|header| header.get("config"))
                 .and_then(Value::as_object);
+            let provider = config.and_then(|cfg| non_empty_str(cfg.get("provider")));
             let model = config.and_then(|cfg| non_empty_str(cfg.get("model")));
             let reasoning_effort = config.and_then(|cfg| non_empty_str(cfg.get("reasoningEffort")));
             Some(RecordKind::RequestHeader {
+                provider,
                 model,
                 reasoning_effort,
             })
         }
         "request/context" => {
             let obj = data.and_then(Value::as_object);
+            let provider = obj.and_then(|obj| non_empty_str(obj.get("provider")));
             let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
             let context_window = obj
                 .and_then(|obj| obj.get("contextWindow"))
                 .and_then(Value::as_u64)
                 .filter(|&window| window > 0);
             Some(RecordKind::RequestContext {
+                provider,
                 model,
                 context_window,
             })
         }
         "model/selection" => {
             let obj = data.and_then(Value::as_object);
+            let provider = obj.and_then(|obj| non_empty_str(obj.get("provider")));
             let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
             let reasoning_effort = obj.and_then(|obj| non_empty_str(obj.get("reasoningEffort")));
             Some(RecordKind::ModelSelection {
+                provider,
                 model,
                 reasoning_effort,
             })
         }
-        "compaction/summary" => Some(RecordKind::CompactionSummary),
+        "compaction/summary" => {
+            let obj = data.and_then(Value::as_object);
+            let compaction_id = obj.and_then(|obj| non_empty_str(obj.get("compactionId")));
+            let provider = obj.and_then(|obj| non_empty_str(obj.get("provider")));
+            let model = obj.and_then(|obj| non_empty_str(obj.get("model")));
+            let usage = obj.and_then(|obj| parse_token_usage(obj.get("usage")));
+            Some(RecordKind::CompactionSummary {
+                compaction_id,
+                provider,
+                model,
+                usage,
+            })
+        }
+        "subagent/catalog" => {
+            let obj = data?.as_object()?;
+            if obj.get("mode").and_then(Value::as_str) == Some("external") {
+                return None;
+            }
+            let child_id = non_empty_str(obj.get("childId"))?;
+            Some(RecordKind::SubagentCatalog { child_id })
+        }
+        "subagent/descriptor" => {
+            let obj = data.and_then(Value::as_object);
+            let provider = obj.and_then(|obj| non_empty_str(obj.get("agentProvider")));
+            let model = obj.and_then(|obj| non_empty_str(obj.get("agentModel")));
+            Some(RecordKind::SubagentDescriptor { provider, model })
+        }
         "session/end-seed" => {
             let inherited = data
                 .and_then(Value::as_object)
@@ -802,6 +996,21 @@ fn parse_record_kind(event_type: &str, data: Option<&Value>) -> Option<RecordKin
         }
         _ => None,
     }
+}
+
+fn last_stream_usage(stream: Option<&Value>) -> Option<TokenUsage> {
+    let items = stream?.as_array()?;
+    items.iter().rev().find_map(|item| {
+        let obj = item.as_object()?;
+        if obj.get("type").and_then(Value::as_str) != Some("chunk") {
+            return None;
+        }
+        let chunk = obj.get("chunk")?.as_object()?;
+        if chunk.get("type").and_then(Value::as_str) != Some("usage") {
+            return None;
+        }
+        parse_token_usage(chunk.get("usage"))
+    })
 }
 
 fn parse_token_usage(value: Option<&Value>) -> Option<TokenUsage> {
