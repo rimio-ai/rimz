@@ -2852,7 +2852,8 @@ path = "crates/rimz/src/harness"
 # turn end (+4).
 # `call::SeatRefusal`, the one-seat refusal `rimz agents` rewords in its flag's terms,
 # `CallSpec::asks`, which the launcher reads to refuse a call no fresh seat carries, and
-# `block::schema_refusal`, the schema check `--schema` shares with the `agent` block (+3).
+# `block::Schema` (with `parse`, `as_str`, `answer_misfit`, `args_misfit`), the type-string schema
+# shared by `--schema`, `agent`, and `meta.args` (+3).
 # `block::timeout`, the one launch `timeout` grammar, which each CLI `--timeout` of a launch
 # option parses with (+1).
 # `plan::names_team`, the one reading of whether a launch spec names its team, which the
@@ -6695,19 +6696,21 @@ allowed-dependencies = [
 # Caller, BlockName and its spelling, Block, parse, digest, and the schema generator: the
 # entries the script engine calls (+7).
 # `Cause::as_str`, the one spelling of a cause, which `rimz workflow try` prints (+1).
-# `answer_misfit`, the one check of an answer against an `agent` call's schema (+1).
+# `Schema::answer_misfit`, the one check of an answer against an `agent` call's schema (+1).
 # `Schedule::repeats` and `Schedule::booked`, `Booked` and its two methods, and the
 # `flag_refusal` and `nul_refusal` a `workflow` booking shares, which the `schedule` tool reads
 # (+7).
 # `Stay`, the one `stay` value the `agent` block, the call spec, and `rimz agents --stay` read,
 # and `Stay::rest`, the rest the call record stores (+2).
-# `schema_refusal`, the one schema check, which `rimz agents --schema` shares (+1).
+# `Schema`, `Schema::parse`, and `Schema::as_str`, the one type-string schema value shared by
+# `agent`, `meta.args`, and `rimz agents --schema` (+1).
 # `timeout`, the one launch `timeout` grammar, which each CLI `--timeout` of a launch option
 # parses with (+1).
 # `Cause::catchable`, the one list of catchable causes that `answers` and the script prelude read
 # (+1).
 # `Workflow::target` and `WorkflowTarget::text` derive and read the workflow target carrier (+2).
-# `args_misfit` is the strict variant of `answer_misfit` for workflow `meta.args` (+1).
+# `Schema::args_misfit` is the strict variant of `Schema::answer_misfit` for workflow `meta.args`
+# (+1).
 surface-budget = 50
 
 [[module]]

@@ -759,7 +759,7 @@ fn a_call_record_goes_only_with_no_live_seat_and_no_deadline_to_come() {
                 launch_id: launch.into(),
             }],
             stay: true,
-            schema: None,
+            answer_type: None,
             created_at: past,
             deadline,
             answer: None,

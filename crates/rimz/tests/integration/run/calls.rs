@@ -99,7 +99,7 @@ fn seed_run(
     record
 }
 
-fn call(schema: Option<serde_json::Value>, deadline: Option<(Timestamp, Duration)>) -> CallRecord {
+fn call(answer_type: Option<&str>, deadline: Option<(Timestamp, Duration)>) -> CallRecord {
     let created_at = deadline.map_or_else(Timestamp::now, |(created, _)| created);
     CallRecord {
         launch_id: AgentSessionId::from(TASK_LAUNCH),
@@ -108,7 +108,7 @@ fn call(schema: Option<serde_json::Value>, deadline: Option<(Timestamp, Duration
             launch_id: AgentSessionId::from(TASK_LAUNCH),
         }],
         stay: false,
-        schema: schema.and_then(|schema| schema.as_object().cloned()),
+        answer_type: answer_type.map(str::to_owned),
         created_at,
         deadline: deadline.map(|(created, timeout)| created + timeout),
         answer: None,
@@ -357,7 +357,7 @@ fn a_join_on_an_agent_past_its_kept_run_waits_for_its_live_turn() {
 #[test]
 fn a_schema_run_owes_its_answer_until_a_turn_hands_one_in() {
     let env = room();
-    let schema = json!({"type": "object", "required": ["verdict"]});
+    let schema = "{ verdict: any }";
     let record = task_run(&env, Some(call(Some(schema), None)));
 
     turn(&env, &record, "it looks fine");
@@ -423,7 +423,7 @@ fn a_schema_run_owes_its_answer_until_a_turn_hands_one_in() {
 #[test]
 fn an_owed_notice_lost_after_its_id_was_stored_is_queued_again() {
     let env = room();
-    let schema = json!({"type": "object", "required": ["verdict"]});
+    let schema = "{ verdict: any }";
     let record = task_run(&env, Some(call(Some(schema), None)));
     let lost = rimz::ids::MessageId::new();
     rimz::store::call::update(
@@ -453,7 +453,7 @@ fn an_owed_notice_lost_after_its_id_was_stored_is_queued_again() {
 #[test]
 fn a_run_parked_on_its_own_watch_gets_no_owed_notice() {
     let env = room();
-    let schema = json!({"type": "object", "required": ["verdict"]});
+    let schema = "{ verdict: any }";
     let record = task_run(&env, Some(call(Some(schema), None)));
     let path = crate::common::wait::loop_instances_path(&env);
     let watch = json!({"watch-own": {
@@ -883,7 +883,7 @@ fn team_call(env: &Env, seats: &[(&str, u64)]) -> (Vec<std::process::Child>, Run
             launch_id: AgentSessionId::from("lead-launch"),
             seats: seats.to_vec(),
             stay: true,
-            schema: None,
+            answer_type: None,
             created_at: created,
             deadline: Some(created + Duration::from_secs(2 * 60 * 60)),
             answer: None,
@@ -1000,12 +1000,11 @@ fn a_team_seating_calls_handed_in_answer_is_its_response() {
     let env = room();
     let (mut processes, record) = team_call(&env, &[("lead", 4), ("coder", 5)]);
     let store = env.store();
-    let schema = json!({"type": "object", "required": ["verdict"]});
     rimz::store::call::update(
         store.paths(),
         &AgentSessionId::from("lead-launch"),
         |call| {
-            call.schema = schema.as_object().cloned();
+            call.answer_type = Some("{ verdict: any }".to_owned());
             Some(())
         },
     )
@@ -1199,4 +1198,52 @@ fn a_no_report_teams_timeout_stops_seats_without_a_team_report() {
         let _ = process.kill();
         let _ = process.wait();
     }
+}
+
+/// Under D1, an existing regular file wins over an inline type string even when its name is a
+/// valid type keyword, whereas a directory named like a type keyword falls through to inline.
+#[test]
+fn schema_flag_prefers_existing_file_over_inline_keyword_and_ignores_keyword_directory() {
+    let env = room();
+    let dir = env.project_root.join("schema-precedence");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("string"), "bogus\n").unwrap();
+
+    let file_wins = env
+        .rimz()
+        .current_dir(&dir)
+        .args(["--root"])
+        .arg(&env.project_root)
+        .args(["agents", "claude", "hi", "--schema", "string"])
+        .output()
+        .unwrap();
+    assert_eq!(file_wins.status.code(), Some(2), "{file_wins:?}");
+    let stderr = String::from_utf8_lossy(&file_wins.stderr);
+    assert!(
+        stderr.contains("--schema `string`: line 1, column 1: unknown type `bogus`"),
+        "existing file named `string` must win over inline type keyword: {stderr}"
+    );
+
+    // A directory named `string` falls through to inline `string`, then fails only on missing
+    // prompt (exit 2) rather than EISDIR.
+    let dir_case = env.project_root.join("schema-dir-keyword");
+    std::fs::create_dir_all(dir_case.join("string")).unwrap();
+    let dir_fallthrough = env
+        .rimz()
+        .current_dir(&dir_case)
+        .args(["--root"])
+        .arg(&env.project_root)
+        .args(["agents", "claude", "--schema", "string"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        dir_fallthrough.status.code(),
+        Some(2),
+        "{dir_fallthrough:?}"
+    );
+    let stderr = String::from_utf8_lossy(&dir_fallthrough.stderr);
+    assert!(
+        stderr.contains("--schema needs a prompt"),
+        "directory named `string` should fall through to inline `string`: {stderr}"
+    );
 }

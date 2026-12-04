@@ -1386,61 +1386,71 @@ fn a_meta_that_is_not_a_literal_is_refused_with_its_line() {
 #[test]
 fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_object_and_null_as_null()
  {
-    let valid = load::load(
-        "export const meta = {\n\
-           name: 'triage',\n\
-           description: 'All optional args',\n\
-           args: {\n\
-             type: 'object',\n\
-             properties: { notes_dir: { type: 'string' } },\n\
-           },\n\
-         }\n\
-         export default async function () { return 1 }\n",
-    )
-    .expect("valid meta.args loads");
+    let valid = load::load(concat!(
+        "export const meta = {\n",
+        "  name: 'triage',\n",
+        "  description: 'All optional args',\n",
+        "  args: `{\n",
+        "  // where notes live\n",
+        "  notes_dir?: string,\n",
+        "}`,\n",
+        "}\n",
+        "export default async function () { return 1 }\n",
+    ))
+    .expect("valid meta.args template literal loads");
     assert_eq!(
-        valid.args,
-        Some(
-            json!({
-                "type": "object",
-                "properties": { "notes_dir": { "type": "string" } },
-            })
-            .as_object()
-            .unwrap()
-            .clone()
-        )
+        valid.args.as_ref().map(|schema| schema.as_str()),
+        Some("{\n  // where notes live\n  notes_dir?: string,\n}")
     );
 
+    let json_schema_msg = "JSON Schema is no longer accepted; write a type string such as \
+                           `{ verdict: 'pass' | 'fail' }`";
+    let json_object_text_msg = "JSON Schema is no longer accepted; write a type string \
+                                such as `{ verdict: 'pass' | 'fail' }` (text that parses \
+                                as a JSON object reads as JSON Schema; use unquoted keys \
+                                such as `{ kind: 'ping' }` for an object type of literals)";
     let shape_cases = [
         (
-            "sixth keyword",
+            "json schema object",
             "export const meta = { name: 'a', description: 'b', args: { type: 'object', additionalProperties: false } }\n\
              export default async function () {}\n",
-            "line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+            format!("line 1: `meta`: `args`: {json_schema_msg}"),
         ),
         (
-            "nested unknown keyword",
-            "\nexport const meta = { name: 'a', description: 'b', args: { properties: { x: { minLength: 1 } } } }\n\
+            "second line json schema object",
+            "\nexport const meta = { name: 'a', description: 'b', args: { properties: { x: { type: 'string' } } } }\n\
              export default async function () {}\n",
-            "line 2: `meta.args.properties.x` uses `minLength`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+            format!("line 2: `meta`: `args`: {json_schema_msg}"),
+        ),
+        (
+            "json object schema string",
+            "export const meta = { name: 'a', description: 'b', args: '{\"type\":\"object\"}' }\n\
+             export default async function () {}\n",
+            format!("line 1: `meta`: `args`: {json_object_text_msg}"),
         ),
         (
             "bad type",
-            "export const meta = { name: 'a', description: 'b', args: { type: 'bogus' } }\n\
+            "export const meta = { name: 'a', description: 'b', args: 'bogus' }\n\
              export default async function () {}\n",
-            "line 1: `meta.args.type` names no JSON type: one of `object`, `array`, `string`, `number`, `integer`, `boolean`, and `null`, or an array of them",
+            "line 1: `meta`: `args`: line 1, column 1: unknown type `bogus`".to_owned(),
+        ),
+        (
+            "template substitution",
+            "export const meta = { name: 'a', description: 'b', args: `${x}` }\n\
+             export default async function () {}\n",
+            "line 1: `meta` is a plain literal of strings, numbers, booleans, null, arrays, and objects, and `${x}`` is not one".to_owned(),
         ),
         (
             "null args schema",
             "export const meta = { name: 'a', description: 'b', args: null }\n\
              export default async function () {}\n",
-            "line 1: `meta`: invalid type: null, expected a map",
+            "line 1: `meta`: `args`: invalid type: null, expected a type string such as `{ verdict: 'pass' | 'fail' }`".to_owned(),
         ),
         (
-            "string args schema",
-            "export const meta = { name: 'a', description: 'b', args: 'object' }\n\
+            "number args schema",
+            "export const meta = { name: 'a', description: 'b', args: 42 }\n\
              export default async function () {}\n",
-            "line 1: `meta`: invalid type: string \"object\", expected a map",
+            "line 1: `meta`: `args`: invalid type: integer `42`, expected a type string such as `{ verdict: 'pass' | 'fail' }`".to_owned(),
         ),
     ];
     let got_shape: Vec<_> = shape_cases
@@ -1455,13 +1465,7 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         .collect();
     let want_shape: Vec<_> = shape_cases
         .iter()
-        .map(|(label, _, expected)| {
-            (
-                *label,
-                Some((*expected).to_owned()),
-                Some((*expected).to_owned()),
-            )
-        })
+        .map(|(label, _, expected)| (*label, Some(expected.clone()), Some(expected.clone())))
         .collect();
     assert_eq!(got_shape, want_shape);
 
@@ -1469,27 +1473,22 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         "export const meta = {\n\
            name: 'review',\n\
            description: 'Needs base',\n\
-           args: {\n\
-             type: 'object',\n\
-             required: ['base'],\n\
-             properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
-           },\n\
+           args: '{ base: string, limit?: integer }',\n\
          }\n",
     )
     .unwrap();
-    let open = load::load(
-        "export const meta = { name: 'open', description: 'Open', args: { type: 'object' } }\n",
-    )
-    .unwrap();
+    let open =
+        load::load("export const meta = { name: 'open', description: 'Open', args: 'object' }\n")
+            .unwrap();
     let scalar = load::load(
-        "export const meta = { name: 'scalar', description: 'String', args: { type: 'string' } }\n",
+        "export const meta = { name: 'scalar', description: 'String', args: 'string' }\n",
     )
     .unwrap();
     let nullable_object = load::load(
         "export const meta = {\n\
            name: 'nullable',\n\
            description: 'Object or null',\n\
-           args: { type: ['object', 'null'], properties: { notes_dir: { type: 'string' } } },\n\
+           args: '{ notes_dir?: string } | null',\n\
          }\n",
     )
     .unwrap();
@@ -1497,7 +1496,7 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         "export const meta = {\n\
            name: 'mode',\n\
            description: 'Nullable enum',\n\
-           args: { enum: [null, 'fast'] },\n\
+           args: \"null | 'fast'\",\n\
          }\n",
     )
     .unwrap();
@@ -1517,7 +1516,7 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         (
             "all-optional null",
             valid.args_refusal(Some(&null)),
-            Some("the workflow's args do not fit its schema: `args` is not of type object"),
+            Some("the workflow's args do not fit its schema: `args` is not `object`"),
         ),
         (
             "all-optional valid",
@@ -1539,7 +1538,7 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         (
             "required null",
             required.args_refusal(Some(&null)),
-            Some("the workflow's args do not fit its schema: `args` is not of type object"),
+            Some("the workflow's args do not fit its schema: `args` is not `object`"),
         ),
         (
             "required valid",
@@ -1562,7 +1561,7 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         (
             "scalar absent",
             scalar.args_refusal(None),
-            Some("the workflow's args do not fit its schema: `args` is not of type string"),
+            Some("the workflow's args do not fit its schema: `args` is not `string`"),
         ),
         ("scalar valid", scalar.args_refusal(Some(&hi)), None),
         (
@@ -1588,9 +1587,7 @@ fn meta_args_shape_is_checked_at_load_and_args_refusal_checks_absent_as_empty_ob
         (
             "nullable enum absent",
             nullable_enum.args_refusal(None),
-            Some(
-                "the workflow's args do not fit its schema: `args` is not one of the schema's `enum` values",
-            ),
+            Some("the workflow's args do not fit its schema: `args` is not `null | 'fast'`"),
         ),
         (
             "nullable enum valid",
@@ -2785,11 +2782,7 @@ fn nested_workflow_call_refuses_bad_args_invalid_before_callee_starts() {
         export const meta = {\n\
           name: 'strict',\n\
           description: 'Needs base',\n\
-          args: {\n\
-            type: 'object',\n\
-            required: ['base'],\n\
-            properties: { base: { type: 'string' } },\n\
-          },\n\
+          args: '{ base: string }',\n\
         }\n\
         export default async function () {\n\
           await shell({ command: 'echo should-not-run' })\n\
@@ -2799,10 +2792,7 @@ fn nested_workflow_call_refuses_bad_args_invalid_before_callee_starts() {
         export const meta = {\n\
           name: 'optional',\n\
           description: 'Optional args',\n\
-          args: {\n\
-            type: 'object',\n\
-            properties: { notes_dir: { type: 'string' } },\n\
-          },\n\
+          args: '{ notes_dir?: string }',\n\
         }\n\
         export default async function () {\n\
           return { undef: args === undefined, dir: args?.notes_dir ?? null }\n\
@@ -2820,7 +2810,7 @@ fn nested_workflow_call_refuses_bad_args_invalid_before_callee_starts() {
         export const meta = {\n\
           name: 'inline',\n\
           description: 'Inline schema',\n\
-          args: { type: 'object', required: ['k'], properties: { k: { type: 'string' } } },\n\
+          args: '{ k: string }',\n\
         }\n\
         export default async function () {\n\
           await shell({ command: 'echo should-not-run' })\n\
@@ -2889,7 +2879,7 @@ fn nested_workflow_call_refuses_bad_args_invalid_before_callee_starts() {
                 "workflow",
                 "invalid",
                 4,
-                "bad-schema.js: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+                "bad-schema.js: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
             ],
             "inlineBad": [
                 "workflow",

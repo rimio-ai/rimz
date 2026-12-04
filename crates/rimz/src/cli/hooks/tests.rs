@@ -271,9 +271,7 @@ fn clean_stop_hook_with_armed_ask_parks_run_skips_answer_notice_and_opens_ask_in
     let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(10);
     CallSpec {
         stay: Stay::TurnEnd,
-        schema: serde_json::json!({"type": "object", "required": ["ok"]})
-            .as_object()
-            .cloned(),
+        schema: Some(rimz::harness::block::Schema::parse("{ ok: any }").unwrap()),
         timeout: None,
     }
     .publish(
@@ -505,9 +503,7 @@ fn superseded_turn_clean_stop_with_armed_ask_does_not_park_run_while_ask_stays_a
     // the same run.
     CallSpec {
         stay: Stay::TurnEnd,
-        schema: serde_json::json!({"type": "object", "required": ["ok"]})
-            .as_object()
-            .cloned(),
+        schema: Some(rimz::harness::block::Schema::parse("{ ok: any }").unwrap()),
         timeout: None,
     }
     .publish(

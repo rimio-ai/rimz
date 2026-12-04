@@ -84,7 +84,7 @@ mod tests {
                 launch_id: "launch-timed".into(),
             }],
             stay: true,
-            schema: None,
+            answer_type: None,
             created_at: now,
             deadline: Some(now + Duration::from_secs(60)),
             answer: None,

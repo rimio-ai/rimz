@@ -55,12 +55,10 @@ const told = failure => ({
 // A judge: an agent that answers one of the words it is given. Its prompt sits under checks/.
 const judge = (name, words, data) => agent({
   profile: 'judge', stay: false, timeout: '2h', prompt: promptFor('checks/' + name, data),
-  schema: { type: 'object', required: ['outcome'], properties: { outcome: { enum: words } } } })
+  schema: `{ outcome: ${words.map(word => JSON.stringify(word)).join(' | ')} }` })
 
 // What a worker hands in: done, or blocked with its question.
-const CLAIM = { type: 'object', required: ['outcome'],
-                properties: { outcome: { enum: ['done', 'blocked'] },
-                              question: { type: 'string' } } }
+const CLAIM = "{ outcome: 'done' | 'blocked', question?: string }"
 
 // The kinds a job may name. A job outside them stops the run before any lane starts.
 const KINDS = ['solo', 'team']

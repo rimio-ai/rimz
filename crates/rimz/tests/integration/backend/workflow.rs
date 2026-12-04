@@ -123,8 +123,7 @@ pub(super) fn check_agent_step(
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    let schema =
-        "schema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] }";
+    let schema = "schema: '{ ok: boolean }'";
     for call in [
         "stay: false".to_owned(),
         "stay: true".to_owned(),

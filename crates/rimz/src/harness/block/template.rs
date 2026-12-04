@@ -3,19 +3,27 @@
 
 use serde_json::{Map, Value};
 
-use super::{Agent, Block, BlockName, Now, Schedule, Shell, Sleep, Team, Watch, Workflow, schema};
+use super::{
+    Agent, Block, BlockName, Now, Schedule, Schema, Shell, Sleep, Team, Watch, Workflow, schema,
+};
 use crate::harness::when::WhenExpr;
 
 /// The result a call of `block` with `object` gives, each value a placeholder: an empty string,
-/// zero, `false`, an enum's first value, or an empty list or map. An agent's call with a
-/// `schema` gives that schema's answer, and a watch's `readings` name each key its condition
-/// reads, unread.
+/// zero, `false`, `null`, a literal or a union's first member, an empty list, `{}` for `object`
+/// or `any`, or an object shape with its required fields. An agent's call with a `schema` string
+/// gives a placeholder derived from that parsed type (`schema: null` gives the default agent
+/// result), and a watch's `readings` name each key its condition reads, unread.
 pub fn template(block: BlockName, object: &Value) -> Value {
     let result = match block {
-        BlockName::Agent => object
-            .get("schema")
-            .cloned()
-            .unwrap_or_else(schema::<<Agent as Block>::Result>),
+        BlockName::Agent => {
+            return match object.get("schema") {
+                Some(Value::String(raw)) => Schema::parse(raw)
+                    .map(|parsed| parsed.placeholder())
+                    .unwrap_or(Value::Null),
+                Some(Value::Null) | None => placeholder(&schema::<<Agent as Block>::Result>()),
+                Some(_) => Value::Null,
+            };
+        }
         BlockName::Team => schema::<<Team as Block>::Result>(),
         BlockName::Shell => schema::<<Shell as Block>::Result>(),
         BlockName::Watch => schema::<<Watch as Block>::Result>(),

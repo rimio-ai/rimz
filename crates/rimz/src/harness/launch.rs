@@ -744,8 +744,8 @@ impl ProviderAccountState {
 #[serde(rename_all = "snake_case")]
 pub enum ReminderSection {
     Loop(String),
-    /// An `agent` call's serialized `schema` JSON; `render_answer` writes how to hand in the
-    /// answer.
+    /// An `agent` call's verbatim `schema` type string; `render_answer` formats it in a fenced
+    /// block and writes how to hand in the answer.
     Answer(String),
 }
 

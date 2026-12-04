@@ -1264,11 +1264,7 @@ fn meta_args_is_checked_on_validate_and_run() {
         "export const meta = {\n\
            name: 'strict',\n\
            description: 'Strict args',\n\
-           args: {\n\
-             type: 'object',\n\
-             required: ['base'],\n\
-             properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
-           },\n\
+           args: '{ base: string, limit?: integer }',\n\
          }\n\
          export default async function () { return args }\n",
     );
@@ -1277,7 +1273,7 @@ fn meta_args_is_checked_on_validate_and_run() {
         "export const meta = {\n\
            name: 'triage',\n\
            description: 'All optional',\n\
-           args: { type: 'object', properties: { notes_dir: { type: 'string' } } },\n\
+           args: '{ notes_dir?: string }',\n\
          }\n\
          export default async function () { return { undef: args === undefined } }\n",
     );
@@ -1304,7 +1300,7 @@ fn meta_args_is_checked_on_validate_and_run() {
     assert_eq!(bad_val.status.code(), Some(1), "{bad_val_text}");
     assert!(
         bad_val_text.contains(
-            "line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+            "line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
         ),
         "{bad_val_text}"
     );
@@ -1315,7 +1311,7 @@ fn meta_args_is_checked_on_validate_and_run() {
         (
             "malformed schema",
             &["workflow", "run", "bad-schema"][..],
-            "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+            "the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`",
         ),
         (
             "missing required absent",
@@ -1325,12 +1321,12 @@ fn meta_args_is_checked_on_validate_and_run() {
         (
             "explicit null on strict object",
             &["workflow", "run", "strict", "--args", "null"][..],
-            "the workflow's args do not fit its schema: `args` is not of type object",
+            "the workflow's args do not fit its schema: `args` is not `object`",
         ),
         (
             "explicit null on all-optional object",
             &["workflow", "run", "triage", "--args", "null"][..],
-            "the workflow's args do not fit its schema: `args` is not of type object",
+            "the workflow's args do not fit its schema: `args` is not `object`",
         ),
         (
             "unknown key",
@@ -1380,4 +1376,63 @@ fn meta_args_is_checked_on_validate_and_run() {
         show(&env, &id)["record"]["ended"]["ending"],
         json!({ "state": "done", "result": { "base": "main" } })
     );
+}
+
+#[test]
+fn script_schedule_books_agent_schema_as_raw_type_string() {
+    let env = room();
+    install(
+        &env,
+        "book-typed",
+        "const booked = (await schedule({\n\
+           name: 'typed-agent',\n\
+           trigger: 'at',\n\
+           value: '5m',\n\
+           tool: 'agent',\n\
+           arguments: {\n\
+             profile: 'claude',\n\
+             prompt: 'grade it',\n\
+             schema: \"{ verdict: 'pass' | 'fail' }\",\n\
+           },\n\
+         })).id\n\
+         const refused = await schedule({\n\
+           name: 'json-schema-agent',\n\
+           trigger: 'at',\n\
+           value: '5m',\n\
+           tool: 'agent',\n\
+           arguments: {\n\
+             profile: 'claude',\n\
+             prompt: 'grade it',\n\
+             schema: { type: 'object' },\n\
+           },\n\
+         }).catch(onCause('invalid', f => [f.cause, f.reason]))\n\
+         return { booked, refused }",
+    );
+    let id = start(&env, "book-typed");
+    let (code, waited) = wait(&env, &id, "60s");
+    let shown = show(&env, &id);
+    assert_eq!(code, Some(0), "{waited}{shown:#}");
+    assert_eq!(
+        shown["record"]["ended"]["ending"],
+        json!({
+            "state": "done",
+            "result": {
+                "booked": "schedule:typed-agent",
+                "refused": [
+                    "invalid",
+                    "`arguments`: `schema`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
+                ],
+            }
+        })
+    );
+    let state = env.state_path_for(&env.project_root);
+    let instances_path = state.root.join("records/loop-instances.json");
+    let tasks: Value = serde_json::from_slice(&fs::read(&instances_path).unwrap()).unwrap();
+    let args = tasks["typed-agent"]["args"].as_array().unwrap();
+    assert!(
+        args.iter()
+            .any(|arg| arg.as_str() == Some("--schema={ verdict: 'pass' | 'fail' }")),
+        "expected raw --schema=<type text> in booked args: {args:?}"
+    );
+    assert!(tasks.get("json-schema-agent").is_none(), "{tasks:#}");
 }

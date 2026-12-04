@@ -924,9 +924,7 @@ fn owed_wake_survives_missing_runtime_row_for_every_row_gated_term() {
             launch_id,
             seats: Vec::new(),
             stay: false,
-            schema: serde_json::json!({"type": "object", "required": ["verdict"]})
-                .as_object()
-                .cloned(),
+            answer_type: Some("{ verdict: any }".to_owned()),
             created_at: now,
             deadline: None,
             answer: None,
@@ -1068,9 +1066,7 @@ fn raised_ask_is_owed_before_answer_and_suppresses_answer_notice_until_closed() 
     let now = jiff::Timestamp::now();
     let call = CallSpec {
         stay: crate::harness::block::Stay::TurnEnd,
-        schema: serde_json::json!({"type": "object", "required": ["verdict"]})
-            .as_object()
-            .cloned(),
+        schema: Some(crate::harness::block::Schema::parse("{ verdict: any }").unwrap()),
         timeout: None,
     };
     call.publish(

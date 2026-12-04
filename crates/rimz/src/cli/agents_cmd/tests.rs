@@ -1806,12 +1806,31 @@ mod parse {
             "{soon}"
         );
         let schema_file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(
-            schema_file.path(),
-            r#"{"type": "object", "required": ["verdict"]}"#,
-        )
-        .unwrap();
+        let file_type = "  {\n    // verdict comment\n    verdict: 'pass' | 'fail',\n  }";
+        std::fs::write(schema_file.path(), format!("{file_type}\n\n")).unwrap();
         let schema_path = schema_file.path().to_str().unwrap();
+        let blank_lead_bad_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(blank_lead_bad_file.path(), "\n  bogus\n").unwrap();
+        let blank_lead_bad_path = blank_lead_bad_file.path().to_str().unwrap();
+        let bad_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(bad_file.path(), r#"{"type":"string"}"#).unwrap();
+        let bad_path = bad_file.path().to_str().unwrap();
+        let unreadable_file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(unreadable_file.path(), [0xff, 0xfe]).unwrap();
+        let unreadable_path = unreadable_file.path().to_str().unwrap();
+        let schema_dir = tempfile::tempdir().unwrap();
+        let schema_dir_path = schema_dir.path().to_str().unwrap();
+        let json_object_text_msg = "JSON Schema is no longer accepted; write a type string \
+                                    such as `{ verdict: 'pass' | 'fail' }` (text that parses \
+                                    as a JSON object reads as JSON Schema; use unquoted keys \
+                                    such as `{ kind: 'ping' }` for an object type of literals)";
+        let bad_file_err = format!("--schema `{bad_path}`: {json_object_text_msg}");
+        let blank_lead_bad_err =
+            format!("--schema `{blank_lead_bad_path}`: line 2, column 3: unknown type `bogus`");
+        let retired_inline_err = format!(
+            "--schema `{{\"type\": \"object\"}}` is neither a file nor a valid type: \
+             {json_object_text_msg}"
+        );
         for (argv, error) in [
             (
                 &["rimz", "claude", "hi", "-p", "--bg"][..],
@@ -1819,7 +1838,7 @@ mod parse {
                  with nothing owed",
             ),
             (
-                &["rimz", "claude", "--schema", r#"{"type": "object"}"#],
+                &["rimz", "claude", "--schema", "object"],
                 "--schema needs a prompt: the answer it asks for is the prompt's",
             ),
             (
@@ -1828,17 +1847,27 @@ mod parse {
                     "claude",
                     "hi",
                     "--schema",
-                    "/nonexistent/answer.json",
+                    "/nonexistent/answer.type",
                 ],
-                "--schema `/nonexistent/answer.json` cannot be read: No such file or directory (os error 2)",
+                "--schema `/nonexistent/answer.type` is neither a file nor a valid type: line 1, \
+                 column 1: unexpected `/`; expected a type",
             ),
             (
-                &["rimz", "claude", "hi", "--schema", "{not json"],
-                "--schema is not a JSON object: key must be a string at line 1 column 2",
+                &["rimz", "claude", "hi", "--schema", "{ not valid"],
+                "--schema `{ not valid` is neither a file nor a valid type: line 1, column 7: \
+                 expected `:` after field `not`",
             ),
             (
-                &["rimz", "claude", "hi", "--schema", r#"{"oneOf": []}"#],
-                "`--schema` uses `oneOf`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+                &["rimz", "claude", "hi", "--schema", r#"{"type": "object"}"#],
+                retired_inline_err.as_str(),
+            ),
+            (
+                &["rimz", "claude", "hi", "--schema", bad_path],
+                bad_file_err.as_str(),
+            ),
+            (
+                &["rimz", "claude", "hi", "--schema", blank_lead_bad_path],
+                blank_lead_bad_err.as_str(),
             ),
         ] {
             let args = parse_agents(argv);
@@ -1850,11 +1879,53 @@ mod parse {
                 "{argv:?}: a usage error exits 2"
             );
         }
+        let unreadable_err = call_options(
+            &parse_agents(&["rimz", "claude", "hi", "--schema", unreadable_path]).launch,
+        )
+        .expect_err("non-utf8 file must be refused as unreadable");
+        assert!(
+            unreadable_err
+                .to_string()
+                .starts_with(&format!("--schema `{unreadable_path}` cannot be read:")),
+            "{unreadable_err}"
+        );
+        assert!(
+            unreadable_err
+                .downcast_ref::<crate::cli::usage::UsageError>()
+                .is_some()
+        );
+        let dir_err = call_options(
+            &parse_agents(&["rimz", "claude", "hi", "--schema", schema_dir_path]).launch,
+        )
+        .expect_err("directory path must be refused");
+        assert!(
+            dir_err.to_string().starts_with(&format!(
+                "--schema `{schema_dir_path}` is neither a file nor a valid type:"
+            )),
+            "{dir_err}"
+        );
+        assert!(
+            dir_err
+                .downcast_ref::<crate::cli::usage::UsageError>()
+                .is_some()
+        );
+        // Inline types longer than NAME_MAX (255 bytes) trigger ENAMETOOLONG on stat and must
+        // fall through to inline parsing rather than failing as an unreadable path.
+        let long_type = format!("'{}'", "a".repeat(300));
+        let long_call =
+            call_options(&parse_agents(&["rimz", "claude", "hi", "--schema", &long_type]).launch)
+                .unwrap()
+                .expect("long inline schema parses");
+        assert_eq!(
+            long_call.schema.as_ref().map(|s| s.as_str()),
+            Some(long_type.as_str())
+        );
+
         let args = parse_agents(&["rimz", "claude", "hi", "--schema", schema_path]);
         let call = call_options(&args.launch).unwrap().expect("a call");
         assert_eq!(
-            call.schema.map(serde_json::Value::Object),
-            Some(serde_json::json!({"type": "object", "required": ["verdict"]}))
+            call.schema.as_ref().map(|schema| schema.as_str()),
+            Some(file_type)
         );
         let args = parse_agents(&["rimz", "claude", "hi", "--stay", "10m", "--timeout", "1h"]);
         let call = call_options(&args.launch).unwrap().expect("a call");
@@ -1882,7 +1953,7 @@ mod parse {
             "--stay",
             "false",
             "--schema",
-            r#"{"type": "object"}"#,
+            "object",
             "--timeout",
             "1h",
             "--report=false",
@@ -1897,12 +1968,12 @@ mod parse {
         assert_eq!(
             (
                 call.stay,
-                call.schema.map(serde_json::Value::Object),
+                call.schema.as_ref().map(|schema| schema.as_str()),
                 call.timeout
             ),
             (
                 Stay::TurnEnd,
-                Some(serde_json::json!({"type": "object"})),
+                Some("object"),
                 Some(Duration::from_secs(3600))
             )
         );
@@ -1932,7 +2003,7 @@ mod parse {
                 "--input-format",
                 "stream-json",
                 "--schema",
-                r#"{"type": "object"}"#,
+                "object",
             ],
         ] {
             call_options(&parse_agents(argv).launch)

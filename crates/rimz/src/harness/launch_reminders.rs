@@ -69,7 +69,7 @@ pub(super) struct LaunchReminders {
     pub team: Option<TeamReminder>,
     /// The request's result file as the agent sees it; absent in preflight compiles.
     pub result_file: Option<PathBuf>,
-    /// The launch's call record carries a `schema`, so RimZ serves `rimz-submit` up front.
+    /// The launch's call record carries `answer_type`, so RimZ serves `rimz-submit` up front.
     pub schema_call: bool,
 }
 
@@ -145,7 +145,7 @@ impl LaunchReminders {
 
     /// The capabilities RimZ serves on its own, outside the profile vocabulary, in
     /// `Capability::ALL` order: `rimz-blackboard` on a staged team's role seat
-    /// (`Self::board_seat`), and `rimz-submit` on a launch whose call record carries a `schema`
+    /// (`Self::board_seat`), and `rimz-submit` on a launch whose call record carries `answer_type`
     /// (`Self::schema_call`).
     pub(super) fn forced_capabilities(&self, request: &ExecRequest) -> Vec<Capability> {
         let mut forced = Vec::new();
@@ -482,11 +482,11 @@ fn result_file_reminder_body(path: &Path) -> String {
     )
 }
 
-/// The Answer section of a launch given an answer `schema`: holds the serialized schema JSON so
-/// the reminder renderer chooses the submission channel the launch actually has (`submit` tool vs
+/// The Answer section of a launch given an answer `schema`: holds the verbatim type text so the
+/// reminder renderer chooses the submission channel the launch actually has (`submit` tool vs
 /// `rimz submit` command).
-pub fn answer_section(schema: &serde_json::Map<String, serde_json::Value>) -> ReminderSection {
-    ReminderSection::Answer(serde_json::to_string(schema).unwrap_or_default())
+pub fn answer_section(schema: &crate::harness::block::Schema) -> ReminderSection {
+    ReminderSection::Answer(schema.as_str().to_owned())
 }
 
 #[derive(Clone, Copy)]
@@ -497,33 +497,53 @@ enum SubmitReach {
 }
 
 fn render_answer(body: &str, reach: SubmitReach) -> String {
-    // An exec request recorded by an older build stores pre-rendered prose rather than JSON.
-    if !body.starts_with('{') {
-        return body.to_owned();
-    }
-    let schema = escape_reminder_text(body);
-    match reach {
-        SubmitReach::Tool => format!(
-            "Your launcher asked for an answer that fits this JSON Schema: `{schema}`. Once the \
-             task is done, hand the answer in as one JSON value with the `submit` tool. RimZ \
-             refuses an answer that does not fit, with the reason, and stores one that fits as \
-             this task's result in place of your last message; a later `submit` replaces it."
-        ),
-        SubmitReach::Command => format!(
-            "Your launcher asked for an answer that fits this JSON Schema: `{schema}`. Once the \
-             task is done, hand the answer in as one JSON value with `rimz submit '<answer>'`. \
+    let schema = escape_multiline_reminder_text(body);
+    let tail = match reach {
+        SubmitReach::Tool => {
+            "with the `submit` tool. RimZ refuses an answer that does not fit, with the reason, \
+             and stores one that fits as this task's result in place of your last message; a later \
+             `submit` replaces it."
+        }
+        SubmitReach::Command => {
+            "with `rimz submit '<answer>'`. RimZ refuses an answer that does not fit, with the \
+             reason, and stores one that fits as this task's result in place of your last message; \
+             a later `rimz submit` replaces it."
+        }
+        SubmitReach::ToolOrCommand => {
+            "with the `submit` tool (or `rimz submit '<answer>'` if you do not have that tool). \
              RimZ refuses an answer that does not fit, with the reason, and stores one that fits \
-             as this task's result in place of your last message; a later `rimz submit` replaces \
-             it."
-        ),
-        SubmitReach::ToolOrCommand => format!(
-            "Your launcher asked for an answer that fits this JSON Schema: `{schema}`. Once the \
-             task is done, hand the answer in as one JSON value with the `submit` tool (or `rimz \
-             submit '<answer>'` if you do not have that tool). RimZ refuses an answer that does \
-             not fit, with the reason, and stores one that fits as this task's result in place of \
-             your last message; a later call replaces it."
-        ),
+             as this task's result in place of your last message; a later call replaces it."
+        }
+    };
+    format!(
+        "Your launcher asked for an answer that fits this type:\n\n\
+         ```\n\
+         {schema}\n\
+         ```\n\n\
+         Once the task is done, hand the answer in as one JSON value {tail}"
+    )
+}
+
+fn escape_multiline_reminder_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                escaped.push('\n');
+            }
+            '\n' | '\t' => escaped.push(ch),
+            ch if ch.is_control() => escaped.extend(ch.escape_default()),
+            ch => escaped.push(ch),
+        }
     }
+    escaped
 }
 
 const SKILLS_REMINDER_BODY: &str = concat!(

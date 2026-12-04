@@ -444,21 +444,14 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
         export const meta = {\n\
           name: 'strict',\n\
           description: 'Strict args',\n\
-          args: {\n\
-            type: 'object',\n\
-            required: ['base'],\n\
-            properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
-          },\n\
+          args: '{ base: string, limit?: integer }',\n\
         }\n\
         export default async function () { return args }\n";
     let optional_script = "\
         export const meta = {\n\
           name: 'optional',\n\
           description: 'Optional args',\n\
-          args: {\n\
-            type: 'object',\n\
-            properties: { notes_dir: { type: 'string' } },\n\
-          },\n\
+          args: '{ notes_dir?: string }',\n\
         }\n\
         export default async function () {\n\
           return { undef: args === undefined, is_null: args === null }\n\
@@ -467,10 +460,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
         export const meta = {\n\
           name: 'nullable',\n\
           description: 'Nullable object args',\n\
-          args: {\n\
-            type: ['object', 'null'],\n\
-            properties: { notes_dir: { type: 'string' } },\n\
-          },\n\
+          args: '{ notes_dir?: string } | null',\n\
         }\n\
         export default async function () {\n\
           return { undef: args === undefined, is_null: args === null }\n\
@@ -479,7 +469,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
         export const meta = {\n\
           name: 'open',\n\
           description: 'Open object',\n\
-          args: { type: 'object' },\n\
+          args: 'object',\n\
         }\n\
         export default async function () { return args }\n";
     let bad_schema = "\
@@ -524,7 +514,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
             true,
             "null",
             Some(
-                "the workflow's args do not fit its schema: `args` is not of type object"
+                "the workflow's args do not fit its schema: `args` is not `object`"
                     .to_owned(),
             ),
             0,
@@ -551,7 +541,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
             false,
             "null",
             Some(
-                "the workflow's args do not fit its schema: `args` is not of type object"
+                "the workflow's args do not fit its schema: `args` is not `object`"
                     .to_owned(),
             ),
             0,
@@ -588,7 +578,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
         assert_eq!(
             (err.as_deref(), homes),
             (
-                Some("the workflow's args do not fit its schema: `args` is not of type object"),
+                Some("the workflow's args do not fit its schema: `args` is not `object`"),
                 0,
             ),
             "check_loads={check_loads}"
@@ -620,7 +610,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
     assert_eq!(
         err.as_deref(),
         Some(
-            "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+            "the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
         )
     );
     let h = Harness::new();
@@ -630,7 +620,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
     let (reason, step, _) = h.failed();
     assert_eq!(
         reason,
-        "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+        "the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
     );
     assert_eq!(step, None);
 
@@ -645,7 +635,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
         "export const meta = {\n\
            name: 'resumable',\n\
            description: 'R9',\n\
-           args: { type: 'object', properties: { a: { type: 'string' } } },\n\
+           args: '{ a?: string }',\n\
          }\n\
          export default async function () {\n\
            await watch({ when: 'pr=merged' })\n\
@@ -664,7 +654,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
         "export const meta = {\n\
            name: 'resumable',\n\
            description: 'R9',\n\
-           args: { type: 'object', required: ['b'], properties: { b: { type: 'string' } } },\n\
+           args: '{ b: string }',\n\
          }\n\
          export default async function () {\n\
            return args\n\
@@ -694,7 +684,7 @@ fn create_checks_meta_args_with_or_without_check_loads_and_resume_keeps_stored_a
     assert_eq!(
         err.as_deref(),
         Some(
-            "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+            "the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
         )
     );
 }

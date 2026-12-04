@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::Store;
 use crate::disk::paths::StatePaths;
-use crate::harness::block::Stay;
+use crate::harness::block::{Schema, Stay};
 use crate::harness::launch::ReminderSection;
 use crate::ids::{AgentSessionId, MessageId, RunId};
 use crate::store::call::{CallRecord, CallStoreErr, HandedAnswer, Seat};
@@ -21,7 +21,7 @@ use crate::store::message::{DeliveryGate, MessageRecord, MessageSender};
 #[derive(Clone, Debug)]
 pub struct CallSpec {
     pub stay: Stay,
-    pub schema: Option<Map<String, Value>>,
+    pub schema: Option<Schema>,
     pub timeout: Option<Duration>,
 }
 
@@ -61,7 +61,10 @@ impl CallSpec {
                 stay: self.stay != Stay::TurnEnd,
                 rest_secs: rest.map(|rest| rest.as_secs()),
                 rest_booked_at: None,
-                schema: self.schema.clone(),
+                answer_type: self
+                    .schema
+                    .as_ref()
+                    .map(|schema| schema.as_str().to_owned()),
                 created_at: now,
                 deadline: self.timeout.map(|timeout| now + timeout),
                 answer: None,
@@ -154,6 +157,8 @@ pub enum SubmitErr {
     NoSchema,
     #[error("the answer does not fit its schema: {0}; nothing was stored")]
     Misfit(String),
+    #[error("the launch's stored schema is invalid: {0}; nothing was stored")]
+    InvalidSchema(String),
     #[error(transparent)]
     Store(#[from] CallStoreErr),
 }
@@ -167,10 +172,11 @@ pub fn submit(
     value: Value,
     now: Timestamp,
 ) -> Result<bool, SubmitErr> {
-    let schema = crate::store::call::load(paths, launch_id)?
-        .and_then(|record| record.schema)
+    let raw = crate::store::call::load(paths, launch_id)?
+        .and_then(|record| record.answer_type)
         .ok_or(SubmitErr::NoSchema)?;
-    if let Some(reason) = crate::harness::block::answer_misfit(&schema, &value) {
+    let schema = Schema::parse(&raw).map_err(SubmitErr::InvalidSchema)?;
+    if let Some(reason) = schema.answer_misfit(&value) {
         return Err(SubmitErr::Misfit(reason));
     }
     let stored = crate::store::call::update(paths, launch_id, |record| {
@@ -349,9 +355,7 @@ mod tests {
             launch_id: launch_id.clone(),
             seats: Vec::new(),
             stay: false,
-            schema: serde_json::json!({"type": "object", "required": ["verdict"]})
-                .as_object()
-                .cloned(),
+            answer_type: Some("{ verdict: any }".to_owned()),
             created_at: now,
             deadline: Some(now + Duration::from_secs(1800)),
             answer: None,
@@ -711,5 +715,90 @@ mod tests {
             assert_eq!(stored_call.asked, None, "{stored_call:?}");
             assert!(notices.is_empty(), "{notices:?}");
         }
+    }
+
+    #[test]
+    fn call_record_writes_retired_empty_schema_beside_answer_type_and_ignores_legacy_schema() {
+        let (_dir, paths) = room();
+        let now = Timestamp::now();
+        let typed: AgentSessionId = "launch-typed".into();
+        let raw_type = "{\n  // verdict\n  verdict: 'pass' | 'fail',\n}";
+        let mut call = record(&typed, now);
+        call.answer_type = Some(raw_type.to_owned());
+        crate::store::call::create(&paths, &call).unwrap();
+
+        let disk_json = |id: &AgentSessionId| -> Value {
+            let bytes = std::fs::read(paths.calls_dir.join(format!("{id}.json"))).unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let created = disk_json(&typed);
+        assert_eq!(
+            created.get("answer_type"),
+            Some(&serde_json::json!(raw_type))
+        );
+        assert_eq!(created.get("schema"), Some(&serde_json::json!({})));
+
+        submit(&paths, &typed, serde_json::json!({"verdict": "pass"}), now).unwrap();
+        let updated = disk_json(&typed);
+        assert_eq!(
+            updated.get("answer_type"),
+            Some(&serde_json::json!(raw_type))
+        );
+        assert_eq!(updated.get("schema"), Some(&serde_json::json!({})));
+
+        let untyped: AgentSessionId = "launch-untyped".into();
+        let mut bare = record(&untyped, now);
+        bare.answer_type = None;
+        crate::store::call::create(&paths, &bare).unwrap();
+        let bare_json = disk_json(&untyped);
+        assert_eq!(bare_json.get("answer_type"), None);
+        assert_eq!(bare_json.get("schema"), None);
+        claim_timeout(&paths, &untyped, now + Duration::from_secs(1800))
+            .unwrap()
+            .expect("untyped deadline claimed");
+        let bare_updated = disk_json(&untyped);
+        assert_eq!(bare_updated.get("answer_type"), None);
+        assert_eq!(bare_updated.get("schema"), None);
+
+        let legacy: AgentSessionId = "launch-legacy".into();
+        std::fs::write(
+            paths.calls_dir.join("launch-legacy.json"),
+            br#"{"launch_id":"launch-legacy","seats":[],"stay":false,"schema":{"type":"object","required":["verdict"]},"created_at":"2026-11-28T00:00:00Z","deadline":"2026-11-28T00:30:00Z"}"#,
+        )
+        .unwrap();
+        let loaded_legacy = crate::store::call::load(&paths, &legacy).unwrap().unwrap();
+        assert_eq!(loaded_legacy.answer_type, None);
+        assert!(!loaded_legacy.owes_answer());
+        assert!(matches!(
+            submit(&paths, &legacy, serde_json::json!({"verdict": "pass"}), now),
+            Err(SubmitErr::NoSchema)
+        ));
+        let past_deadline: Timestamp = "2026-11-28T01:00:00Z".parse().unwrap();
+        let claimed = claim_timeout(&paths, &legacy, past_deadline)
+            .unwrap()
+            .expect("legacy deadline claimed");
+        assert_eq!(claimed.timed_out_at, Some(past_deadline));
+        let rewritten_legacy = disk_json(&legacy);
+        assert_eq!(
+            rewritten_legacy.get("schema"),
+            Some(&serde_json::json!({"type": "object", "required": ["verdict"]}))
+        );
+        assert_eq!(rewritten_legacy.get("answer_type"), None);
+        assert!(rewritten_legacy.get("timed_out_at").is_some());
+
+        let broken: AgentSessionId = "launch-broken".into();
+        let mut bad = record(&broken, now);
+        bad.answer_type = Some("not_a_type".to_owned());
+        crate::store::call::create(&paths, &bad).unwrap();
+        let err = submit(&paths, &broken, serde_json::json!("x"), now).unwrap_err();
+        assert!(
+            matches!(err, SubmitErr::InvalidSchema(_)),
+            "expected InvalidSchema, got {err}"
+        );
+        assert_eq!(
+            err.to_string(),
+            "the launch's stored schema is invalid: line 1, column 1: unknown type `not_a_type`; \
+             nothing was stored"
+        );
     }
 }

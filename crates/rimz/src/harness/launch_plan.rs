@@ -1018,7 +1018,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                 })
                 .ok()
                 .flatten()
-                .is_some_and(|record| record.schema.is_some())
+                .is_some_and(|record| record.answer_type.is_some())
         });
     let capabilities = request.mcp_capabilities(
         &reminders.denied_capabilities(&request),

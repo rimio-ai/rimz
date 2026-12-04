@@ -98,8 +98,7 @@ async function land() {
   if (notes.outcome === 'unsure') {
     notes = await agent({
       profile: 'haiku', stay: false, timeout: '10m', prompt: brief('checks/notes-read.md'),
-      schema: { type: 'object', required: ['outcome'],
-                properties: { outcome: { enum: ['none', 'rule'] } } },
+      schema: "{ outcome: 'none' | 'rule' }",
     }).catch(() => ({ outcome: 'rule' }))
   }
   if (notes.outcome === 'none') return { pr: 'merged' }
@@ -114,8 +113,7 @@ async function land() {
 }
 
 // What the repair agent hands in before it ends its session.
-const RULING = { type: 'object', required: ['outcome'],
-                 properties: { outcome: { enum: ['again', 'stop'] } } }
+const RULING = "{ outcome: 'again' | 'stop' }"
 
 export default async function () {
   for (let round = 1; ; round++) {

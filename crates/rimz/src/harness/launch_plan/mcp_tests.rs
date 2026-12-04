@@ -1945,10 +1945,6 @@ fn claude_marks_it_cannot_apply_reach_explain_and_never_warn() {
         ]
     );
 
-    let schema = serde_json::json!({"type": "object", "required": ["verdict"]})
-        .as_object()
-        .cloned()
-        .unwrap();
     crate::store::call::create(
         &room.state,
         &crate::store::call::CallRecord {
@@ -1957,7 +1953,7 @@ fn claude_marks_it_cannot_apply_reach_explain_and_never_warn() {
             stay: false,
             rest_secs: None,
             rest_booked_at: None,
-            schema: Some(schema),
+            answer_type: Some("{ verdict: any }".to_owned()),
             created_at: jiff::Timestamp::now(),
             deadline: None,
             answer: None,
@@ -3999,7 +3995,7 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
     }
 }
 
-/// A launch whose call record carries a `schema` is served `rimz-submit` up front on a fresh
+/// A launch whose call record carries `answer_type` is served `rimz-submit` up front on a fresh
 /// launch and on a resume, even with lists that name no RimZ group at all; launches without a
 /// schema record (none, timeout-only, fork with a new launch id, or a torn record) never get it
 /// and do not fail compile. The Answer reminder section names the `submit` tool alone when
@@ -4010,10 +4006,7 @@ fn a_schema_launch_is_served_submit_up_front_and_its_reminder_names_only_the_way
     let room = Room::new();
     let on = switches(true, true);
     let off = switches(true, false);
-    let schema = serde_json::json!({"type": "object", "required": ["verdict"]})
-        .as_object()
-        .cloned()
-        .unwrap();
+    let schema = crate::harness::block::Schema::parse("{ verdict: any }").unwrap();
     let now = jiff::Timestamp::now();
     let with_schema = crate::store::call::CallRecord {
         launch_id: "launch-schema".into(),
@@ -4021,7 +4014,7 @@ fn a_schema_launch_is_served_submit_up_front_and_its_reminder_names_only_the_way
         stay: false,
         rest_secs: None,
         rest_booked_at: None,
-        schema: Some(schema.clone()),
+        answer_type: Some(schema.as_str().to_owned()),
         created_at: now,
         deadline: None,
         answer: None,
@@ -4031,7 +4024,7 @@ fn a_schema_launch_is_served_submit_up_front_and_its_reminder_names_only_the_way
     crate::store::call::create(&room.state, &with_schema).unwrap();
     let timeout_only = crate::store::call::CallRecord {
         launch_id: "launch-timeout-only".into(),
-        schema: None,
+        answer_type: None,
         deadline: Some(now + std::time::Duration::from_secs(600)),
         ..with_schema.clone()
     };
