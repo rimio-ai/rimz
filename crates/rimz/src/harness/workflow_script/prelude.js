@@ -361,6 +361,7 @@
     const optionKeys = keys(options)
     for (let index = 0; index < optionKeys.length; index++) {
       const key = optionKeys[index]
+      if (options[key] === undefined) continue
       if (key !== 'id' && key !== 'after') {
         failDag('the options take `id` and `after`, not `' + key + '`')
       }
@@ -480,6 +481,7 @@
   const failPoll = sentence => fail('`poll`: ' + sentence)
   const only = (failWith, object, names, sentence) => {
     for (const key in object) {
+      if (object[key] === undefined) continue
       if (key !== names[0] && key !== names[1] && key !== names[2]) {
         failWith(sentence + ', not `' + key + '`')
       }
@@ -717,7 +719,7 @@
     if (typeof options !== 'object' || options === null || isArray(options)) {
       failCheck('takes an options object with `outcomes`')
     }
-    if (apply(hasOwnProperty, options, ['command'])) {
+    if (apply(hasOwnProperty, options, ['command']) && options.command !== undefined) {
       failCheck('options do not take `command`')
     }
     const rawOutcomes = apply(hasOwnProperty, options, ['outcomes']) ? options.outcomes : undefined
@@ -736,7 +738,7 @@
     const names = keys(options)
     for (let index = 0; index < names.length; index++) {
       const key = names[index]
-      if (key !== 'outcomes') {
+      if (key !== 'outcomes' && key !== 'command') {
         defineProperty(shellOptions, key, {
           value: options[key],
           enumerable: true,

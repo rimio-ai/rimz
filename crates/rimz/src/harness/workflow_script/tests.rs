@@ -5229,3 +5229,357 @@ fn thrown_failure_with_zero_or_unmade_step_clears_step() {
         past_made.end
     );
 }
+
+#[test]
+fn undefined_properties_are_omitted_from_block_calls_and_their_digests() {
+    let dir = tempfile::tempdir().unwrap();
+    let reader = reading(&[]);
+    let run_case = |body: &str, log: &Log, with_dir: bool, with_reader: bool| {
+        let text = script(body);
+        replay(&Pass {
+            dir: with_dir.then_some(dir.path()),
+            reader: with_reader.then(|| Rc::clone(&reader)),
+            ..pass(&text, log)
+        })
+        .unwrap_or_else(|error| panic!("{error}"))
+    };
+
+    let agent_answer = result(json!({ "report": "ok", "handle": "reviewer" }));
+    let team_answer = result(json!({ "report": "done" }));
+    let shell_answer = result(json!({ "code": 0, "stdout": "ok\n", "output": "/tmp/out.log" }));
+    let watch_answer = result(json!({ "readings": { "ci": "passed" } }));
+    let schedule_answer = result(json!({ "id": "b1" }));
+    let check_answer = result(json!({
+        "code": 0,
+        "stdout": "{\"outcome\":\"pass\"}\n",
+        "output": "/tmp/check.log",
+    }));
+    let cases_answer = result(json!({ "readings": { "ci": "failed" } }));
+
+    struct Case<'a> {
+        label: &'a str,
+        omitted: &'a str,
+        with_undefined: &'a str,
+        answers: Vec<Outcome>,
+        with_dir: bool,
+        with_reader: bool,
+    }
+
+    let table = [
+        Case {
+            label: "agent",
+            omitted: "return await agent({ profile: 'reviewer', prompt: 'check' })",
+            with_undefined: "return await agent({ profile: 'reviewer', prompt: 'check', description: undefined, name: undefined, agent: undefined, worktree: undefined, existing: undefined, cwd: undefined, stay: undefined, schema: undefined, timeout: undefined, report: undefined, bogus: undefined })",
+            answers: vec![agent_answer],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "team",
+            omitted: "return await team({ team: 'dev', prompt: 'ship', worktree: 'feat-x' })",
+            with_undefined: "return await team({ team: 'dev', prompt: 'ship', worktree: 'feat-x', existing: undefined, description: undefined, timeout: undefined, report: undefined, bogus: undefined })",
+            answers: vec![team_answer],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "shell",
+            omitted: "return await shell({ command: 'echo ok' })",
+            with_undefined: "return await shell({ command: 'echo ok', label: undefined, input: undefined, on: undefined, check_in: undefined, cwd: undefined, timeout: undefined, bogus: undefined })",
+            answers: vec![shell_answer.clone()],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "watch",
+            omitted: "return await watch({ when: 'ci=passed' })",
+            with_undefined: "return await watch({ when: 'ci=passed', label: undefined, check_in: undefined, cwd: undefined, timeout: undefined, bogus: undefined })",
+            answers: vec![watch_answer],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "workflow",
+            omitted: "return await workflow({ script: \"export default () => args === undefined ? 'omitted' : args\" })",
+            with_undefined: "return await workflow({ script: \"export default () => args === undefined ? 'omitted' : args\", name: undefined, path: undefined, args: undefined, worktree: undefined, cwd: undefined, timeout: undefined, max_launches: undefined, give_up: undefined, skip_capacity: undefined, detach: undefined, bogus: undefined })",
+            answers: Vec::new(),
+            with_dir: false,
+            with_reader: true,
+        },
+        Case {
+            label: "schedule shell",
+            omitted: "return await schedule({ name: 'nightly', trigger: 'at', value: '30m', tool: 'shell', arguments: { command: 'echo ok' } })",
+            with_undefined: "return await schedule({ name: 'nightly', trigger: 'at', value: '30m', tool: 'shell', arguments: { command: 'echo ok', label: undefined, cwd: undefined, timeout: undefined, input: undefined, on: undefined, check_in: undefined, worktree: undefined, bogus: undefined }, for: undefined, repeat: undefined, worktree: undefined, overlap: undefined, on: undefined, max_strikes: undefined, bogus: undefined })",
+            answers: vec![schedule_answer.clone()],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "schedule agent",
+            omitted: "return await schedule({ name: 'triage', trigger: 'when', value: 'ci=failed', tool: 'agent', arguments: { profile: 'reviewer', prompt: 'look' } })",
+            with_undefined: "return await schedule({ name: 'triage', trigger: 'when', value: 'ci=failed', tool: 'agent', arguments: { profile: 'reviewer', prompt: 'look', description: undefined, name: undefined, agent: undefined, worktree: undefined, existing: undefined, cwd: undefined, stay: undefined, schema: undefined, timeout: undefined, report: undefined, bogus: undefined }, for: undefined, repeat: undefined, worktree: undefined, overlap: undefined, on: undefined, max_strikes: undefined, bogus: undefined })",
+            answers: vec![schedule_answer],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "check",
+            omitted: "return await check('checks/gate.py', ['run'], { outcomes: ['pass'] })",
+            with_undefined: "return await check('checks/gate.py', ['run'], { outcomes: ['pass'], command: undefined, label: undefined, input: undefined, cwd: undefined, timeout: undefined, bogus: undefined })",
+            answers: vec![check_answer.clone()],
+            with_dir: true,
+            with_reader: false,
+        },
+        Case {
+            label: "check inherited command",
+            omitted: "return await check('checks/gate.py', ['run'], { outcomes: ['pass'] })",
+            with_undefined: "const opts = Object.create({ command: 'echo inherited' }); opts.outcomes = ['pass']; return await check('checks/gate.py', ['run'], opts)",
+            answers: vec![check_answer],
+            with_dir: true,
+            with_reader: false,
+        },
+        Case {
+            label: "cases",
+            omitted: "return await cases([{ when: 'ci=pending' }, { when: 'ci=failed', outcome: 'red' }])",
+            with_undefined: "return await cases([{ when: 'ci=pending', outcome: undefined, bogus: undefined }, { when: 'ci=failed', outcome: 'red', for: undefined, bogus: undefined }], { label: undefined, cwd: undefined, timeout: undefined, bogus: undefined })",
+            answers: vec![cases_answer],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "poll",
+            omitted: "let n = 0; return await poll(async () => (await shell({ command: 'probe ' + (++n) })).stdout, { until: out => out === 'ok', every: '5m' })",
+            with_undefined: "let n = 0; return await poll(async () => (await shell({ command: 'probe ' + (++n) })).stdout, { until: out => out === 'ok', every: '5m', timeout: undefined, bogus: undefined })",
+            answers: vec![
+                result(json!({ "code": 0, "stdout": "wait", "output": "/tmp/p1.log" })),
+                result(json!(null)),
+                result(json!({ "code": 0, "stdout": "ok", "output": "/tmp/p2.log" })),
+            ],
+            with_dir: false,
+            with_reader: false,
+        },
+        Case {
+            label: "dag",
+            omitted: "return await dag([{ id: 'a' }], async item => (await shell({ command: 'run ' + item.id })).stdout)",
+            with_undefined: "return await dag([{ id: 'a' }], async item => (await shell({ command: 'run ' + item.id })).stdout, { id: undefined, after: undefined, bogus: undefined })",
+            answers: vec![shell_answer.clone()],
+            with_dir: false,
+            with_reader: false,
+        },
+    ];
+
+    for case in &table {
+        let omitted = run_case(
+            case.omitted,
+            &Log::Answers(case.answers.clone()),
+            case.with_dir,
+            case.with_reader,
+        );
+        let with_undefined = run_case(
+            case.with_undefined,
+            &Log::Answers(case.answers.clone()),
+            case.with_dir,
+            case.with_reader,
+        );
+        assert!(
+            !omitted.calls.is_empty(),
+            "{}: expected at least one recorded call",
+            case.label
+        );
+        assert!(
+            matches!(omitted.end, End::Returned(_)),
+            "{}: expected Returned, got {:?}",
+            case.label,
+            omitted.end
+        );
+        assert_eq!(
+            (&with_undefined.calls, &with_undefined.end),
+            (&omitted.calls, &omitted.end),
+            "{}: undefined properties must record the same call object and digest as omitted",
+            case.label
+        );
+        let lines: Vec<Line> = omitted
+            .calls
+            .iter()
+            .zip(case.answers.iter().cloned())
+            .map(|(call, outcome)| Line {
+                number: call.number,
+                block: call.block,
+                digest: call.digest.clone(),
+                outcome,
+            })
+            .collect();
+        let replayed = run_case(
+            case.with_undefined,
+            &Log::Recorded(lines),
+            case.with_dir,
+            case.with_reader,
+        );
+        assert_eq!(
+            replayed.end, omitted.end,
+            "{}: undefined form must replay over the omitted form's recorded log",
+            case.label
+        );
+    }
+
+    // Edges: required field set to `undefined` reads as missing; `null` is not omitted
+    // (`existing: null` is refused); a non-`undefined` unknown key is still refused.
+    let refused_edges = answered(
+        "const tried = []\n\
+         for (const call of [\n\
+           () => agent({ profile: 'reviewer', prompt: undefined }),\n\
+           () => shell({ command: undefined }),\n\
+           () => agent({ profile: 'reviewer', prompt: 'check', existing: null }),\n\
+           () => team({ team: 'dev', prompt: 'ship', worktree: 'feat-x', existing: null }),\n\
+           () => schedule({ name: 'triage', trigger: 'when', value: 'ci=failed', tool: 'agent', arguments: { profile: 'reviewer', prompt: 'look', existing: null } }),\n\
+           () => agent({ profile: 'reviewer', prompt: 'check', bogus: 1 }),\n\
+         ]) {\n\
+           try { await call(); tried.push(['accepted']) }\n\
+           catch (failure) { tried.push([failure.block, failure.cause, failure.step ?? null, failure.reason]) }\n\
+         }\n\
+         return tried",
+        Vec::new(),
+    );
+    assert!(refused_edges.calls.is_empty(), "{:?}", refused_edges.calls);
+    let End::Returned(Value::Array(tried)) = refused_edges.end else {
+        panic!("expected Returned array, got {:?}", refused_edges.end);
+    };
+    assert_eq!(tried.len(), 6, "{tried:?}");
+    let edge_checks: &[(&str, &str, bool)] = &[
+        ("agent", "missing field `prompt`", true),
+        ("shell", "missing field `command`", true),
+        ("agent", "invalid type: null, expected a boolean", true),
+        ("team", "invalid type: null, expected a boolean", true),
+        (
+            "schedule",
+            "`arguments`: invalid type: null, expected a boolean",
+            true,
+        ),
+        ("agent", "unknown field `bogus`, expected one of ", false),
+    ];
+    for (entry, (block, want, exact)) in tried.iter().zip(edge_checks) {
+        let reason = entry[3].as_str().unwrap_or("");
+        assert_eq!(
+            (&entry[0], &entry[1], &entry[2]),
+            (&json!(block), &json!("invalid"), &json!(null)),
+            "unexpected failure shape: {entry}"
+        );
+        if *exact {
+            assert_eq!(reason, *want, "unexpected refusal reason for {block}");
+        } else {
+            assert!(
+                reason.starts_with(want),
+                "expected reason starting with {want:?}, got {reason:?}"
+            );
+        }
+    }
+
+    // Helper refusals: non-`undefined` unknown keys (including `null`), non-`undefined` `command`
+    // on `check`, and required fields set to `undefined` are still refused before any call.
+    let helper_refusal_cases = [
+        (
+            "check('checks/gate.py', [], { outcomes: ['ok'], command: null })",
+            "`check`: options do not take `command`",
+        ),
+        (
+            "check('checks/gate.py', [], { outcomes: ['ok'], command: 'echo x' })",
+            "`check`: options do not take `command`",
+        ),
+        (
+            "check('checks/gate.py', [], { outcomes: undefined })",
+            "`check`: `outcomes` must be a list of one or more text names",
+        ),
+        (
+            "cases([{ when: 'ci=failed', outcome: 'red', bogus: 1 }])",
+            "`cases`: case 1 takes `when`, `outcome`, and `for`, not `bogus`",
+        ),
+        (
+            "cases([{ when: 'ci=failed', outcome: 'red' }], { bogus: null })",
+            "`cases`: the options take `label`, `cwd`, and `timeout`, not `bogus`",
+        ),
+        (
+            "cases([{ when: undefined, outcome: 'red' }])",
+            "`cases`: case 1 has no `when` condition",
+        ),
+        (
+            "poll(() => 1, { until: () => true, every: '5m', bogus: 1 })",
+            "`poll`: the options take `until`, `every`, and `timeout`, not `bogus`",
+        ),
+        (
+            "poll(() => 1, { until: () => true, every: '5m', bogus: null })",
+            "`poll`: the options take `until`, `every`, and `timeout`, not `bogus`",
+        ),
+        (
+            "poll(() => 1, { until: undefined, every: '5m' })",
+            "`poll`: `until` must be a function",
+        ),
+        (
+            "dag([{ id: 'a' }], () => 1, { bogus: 1 })",
+            "`dag`: the options take `id` and `after`, not `bogus`",
+        ),
+        (
+            "dag([{ id: 'a' }], () => 1, { bogus: null })",
+            "`dag`: the options take `id` and `after`, not `bogus`",
+        ),
+    ];
+    let helper_refusal_body = helper_refusal_cases
+        .iter()
+        .map(|(call, _)| {
+            format!("async () => {{ try {{ await {call}; return 'accepted' }} catch (e) {{ return e.message }} }}")
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let helper_refused = run_case(
+        &format!(
+            "const out = []\nfor (const one of [{helper_refusal_body}]) out.push(await one())\nreturn out"
+        ),
+        &Log::Answers(Vec::new()),
+        true,
+        false,
+    );
+    let expected_helper_refusals: Vec<&str> =
+        helper_refusal_cases.iter().map(|(_, m)| *m).collect();
+    assert_eq!(
+        (helper_refused.calls, helper_refused.end),
+        (Vec::new(), returned(json!(expected_helper_refusals)))
+    );
+
+    // `null` on an optional field stays in the recorded object and changes its digest.
+    let shell_omitted = answered(
+        "return await shell({ command: 'echo ok' })",
+        vec![shell_answer.clone()],
+    );
+    let shell_null = answered(
+        "return await shell({ command: 'echo ok', label: null })",
+        vec![shell_answer],
+    );
+    assert_ne!(shell_null.calls[0].digest, shell_omitted.calls[0].digest);
+    assert_eq!(
+        objects(shell_null).0,
+        vec![json!({ "command": "echo ok", "label": null })]
+    );
+
+    // An `undefined` list item becomes `null`, while an `undefined` property on a nested object
+    // disappears.
+    let list_replay = called(
+        "const plain = await workflow({ script: 'export default () => args', args: [1, undefined] })\n\
+         const nested = await workflow({ script: 'export default () => args', args: [1, undefined, { a: undefined, b: 2 }] })\n\
+         return { plain, nested }",
+        Vec::new(),
+        reader,
+    );
+    assert_eq!(
+        list_replay.calls[0].object["args"],
+        json!([1, null]),
+        "list item undefined becomes null in call object"
+    );
+    assert_eq!(
+        list_replay.calls[1].object["args"],
+        json!([1, null, { "b": 2 }]),
+        "nested object undefined property is dropped while list item becomes null"
+    );
+    assert_eq!(
+        list_replay.end,
+        returned(json!({ "plain": [1, null], "nested": [1, null, { "b": 2 }] }))
+    );
+}
