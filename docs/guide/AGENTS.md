@@ -24,7 +24,7 @@ Guides teach the stable, dogfooded surface: an early or still-shifting surface (
 | `configuration.md` | Every config key and its default (the `loop.toml` keys included), choosing and binding model tiers, the `~/.rimz` layout, and rebirth resume. |
 | `theme.md` | Every `[theme]` key table, only because `docs/reference/` has no theming page: create one and the slot table, the display keys, and the glyph roles move there, leaving the guide the workflow. |
 | `loops.md` | Scheduled work, plus `rimz shell` and `rimz watch` for agents and the hands-off reflexes (auto-continue, auto-redeem, idle compaction, smart compaction). |
-| `workflows.md` | Workflow runs, except the `context.json` field table, which lives in `docs/reference/cli/workflow.md`. |
+| `workflows.md` | Workflow runs, except the `context.json` field table and the type-string grammar, which live in `docs/reference/cli/workflow.md`. |
 | `troubleshooting.md` | The symptom-to-fix mapping and nothing else. An entry states the cause in a sentence or two, names the command, and links the guide that owns the model. |
 | `security.md` | The threat model and nothing else. |
 | `docs/reference/` | Flag catalogs, field tables, exact output shapes, and per-agent matrices. |
