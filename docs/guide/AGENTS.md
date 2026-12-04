@@ -2,13 +2,13 @@
 
 ## The reader
 
-One person: a strong developer who runs coding agents daily and knows their own stack to the bone (git, cron, tmux or Zellij, `claude -p`). They trust the workflow they have, so every page must give them a reason to change it.
+One person: a strong developer who runs coding agents daily and knows their own stack thoroughly (git, cron, tmux or Zellij, `claude -p`). They trust the workflow they have, so every page must give them a reason to change it.
 
 ## How a guide teaches
 
 - **Open from what the reader already runs.** Start a guide, and each major feature inside it, from the tool the reader uses today: the stock CLI, the cron line, the hand-rolled `while true` loop, the plain `ssh`. Credit what that tool does well, name the gap it leaves, then present the RimZ command as the same contract without the gap.
 - **State the why before any flag.** Name the problem the feature solves and the moment the reader reaches for it. A feature whose why does not survive one paragraph belongs in the reference.
-- **Show the mechanism.** For every command that acts on the reader's machine, state exactly what it does, as steps they could run by hand: the flags it renders, the pane it opens, the file it writes and where. `fleet.md` ("The wrapper stays thin") and `loops.md` ("What a task does on your machine") are the model. Assurance without mechanism ("it's safe", "it just works") earns nothing.
+- **Show the mechanism.** For every command that acts on the reader's machine, state exactly what it does, as steps they could run by hand: the flags it renders, the pane it opens, the file it writes and where. `fleet.md` ("The wrapper stays thin") and `loops.md` ("What a task does on your machine") are the model. An assurance without its mechanism ("it's safe", "it just works") tells the reader nothing.
 - **Teardown gets the care creation gets.** A command that changes state documents what changes, where it lands, and the one command that reverses it.
 - **Detail goes last.** Field tables, provider matrices, and edge-case caveats sit at the end of the page or one link away. A provider-specific exception gets one plain sentence. Internals vocabulary (event classes, wire names, module paths) stays in `docs/internals/`.
 
