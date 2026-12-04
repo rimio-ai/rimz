@@ -2123,11 +2123,11 @@ fn assert_subagent_checkout_case(
             std::fs::write(
                 foreign.join("tasks.json"),
                 serde_json::to_vec(&json!([
-                    {"profile":"researcher", "agent":agent,
+                    {"profile":"researcher", "harness":agent,
                      "prompt_file":"brief.md", "cwd":foreign,
                      "add_dirs":if fallback { vec![] } else { vec![foreign.clone()] },
                      "empty_dir":!fallback},
-                    {"profile":"researcher", "agent":agent,
+                    {"profile":"researcher", "harness":agent,
                      "prompt_file":"brief.md", "cwd":foreign,
                      "add_dirs":if fallback { vec![] } else { vec![foreign.clone()] },
                      "empty_dir":!fallback}

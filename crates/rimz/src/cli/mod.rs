@@ -866,6 +866,61 @@ fn forward_spec(sub: Option<&Subcmd>) -> Option<ForwardSpec> {
     }
 }
 
+/// Typed parse failure for the retired `--agent` launch override flag,
+/// matched by `check_forwarded_cli_argv` so the host launch relay surfaces
+/// clap's refusal instead of `"not forwarded"`.
+#[derive(Clone, Copy, Debug)]
+struct RetiredAgentFlagErr;
+
+impl std::fmt::Display for RetiredAgentFlagErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("`--agent` was replaced by `--harness` (and `--model` for a model choice)")
+    }
+}
+
+impl std::error::Error for RetiredAgentFlagErr {}
+
+/// Clap value parser for the hidden retired `--agent` flag on launch/resume/molt commands.
+fn parse_retired_agent_flag(_raw: &str) -> std::result::Result<String, RetiredAgentFlagErr> {
+    Err(RetiredAgentFlagErr)
+}
+
+/// Hidden retired `--agent` flag flattened into every `--harness` CLI arg struct so passing the
+/// old flag refuses at parse time with exit `2`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
+pub(in crate::cli) struct RetiredAgentFlagArg {
+    /// Retired; use `--harness` (and `--model` for a model choice).
+    #[arg(
+        long = "agent",
+        id = "agent",
+        value_name = "AGENT",
+        hide = true,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_parser = parse_retired_agent_flag
+    )]
+    _agent: Option<String>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn surfaced_relay_parse_error(err: &clap::Error) -> Option<String> {
+    use std::error::Error as _;
+
+    let source = err.source()?;
+    if source.is::<RetiredAgentFlagErr>() || source.is::<rimz::agents::UnknownHarnessErr>() {
+        let rendered = err.render().to_string();
+        let trimmed = rendered.trim_end();
+        Some(
+            trimmed
+                .strip_prefix("error: ")
+                .unwrap_or(trimmed)
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
 /// Validate a forwarded CLI `argv` on the host side against the closed Contract 6
 /// forward table before `agents host-relay` spawns anything. Returns whether the
 /// command survives caller pane hangup (`ignore_hangup`).
@@ -895,11 +950,13 @@ pub(in crate::cli) fn check_forwarded_cli_argv(
         .chain(argv.iter().skip(1).map(OsString::as_os_str));
     let mut matches = <Cli as CommandFactory>::command()
         .try_get_matches_from(parse_iter)
-        .map_err(|_| {
-            format!(
-                "`{}` is not forwarded by the host launch relay",
-                fallback_label()
-            )
+        .map_err(|err| {
+            surfaced_relay_parse_error(&err).unwrap_or_else(|| {
+                format!(
+                    "`{}` is not forwarded by the host launch relay",
+                    fallback_label()
+                )
+            })
         })?;
     let label = match matches.subcommand() {
         Some((top, sub)) => match sub.subcommand_name() {
@@ -908,8 +965,10 @@ pub(in crate::cli) fn check_forwarded_cli_argv(
         },
         None => "rimz".to_owned(),
     };
-    let cli = Cli::from_arg_matches_mut(&mut matches)
-        .map_err(|_| format!("`{label}` is not forwarded by the host launch relay"))?;
+    let cli = Cli::from_arg_matches_mut(&mut matches).map_err(|err| {
+        surfaced_relay_parse_error(&err)
+            .unwrap_or_else(|| format!("`{label}` is not forwarded by the host launch relay"))
+    })?;
     if cli.host_relay_fd.is_some() {
         return Err("`--host-relay-fd` is not allowed in a forwarded CLI request".to_owned());
     }

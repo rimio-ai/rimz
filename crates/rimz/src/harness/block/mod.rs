@@ -83,6 +83,30 @@ pub(crate) trait Block: DeserializeOwned + JsonSchema {
     fn refusal(&self, caller: Caller) -> Option<String>;
 }
 
+/// Deserializer for the retired JSON `agent` key on `block::Agent`, `SelfMoltArgs`, and
+/// `FanoutTask`. Consumes any value (including `null` or a non-string) so serde never reports a
+/// type mismatch before the retirement error, then refuses naming `harness` and `model`.
+pub fn retired_agent_field<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(), D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer)?;
+    Err(serde::de::Error::custom(
+        "`agent` was replaced by `harness` (and `model` for a model choice)",
+    ))
+}
+
+/// Remove a hidden tombstone or merged top-level key from a serde `expected one of ...` list so
+/// unknown-field errors never advertise it.
+pub fn drop_expected_field(mut reason: String, field: &str) -> String {
+    if let Some((head, tail)) = reason.split_once("expected one of ") {
+        let mid = format!(", `{field}`");
+        let first = format!("`{field}`, ");
+        let tail = tail.replace(&mid, "").replace(&first, "");
+        reason = format!("{head}expected one of {tail}");
+    }
+    reason
+}
+
 /// Parse a block's object for `caller`: the typed block, or the sentence that refuses it.
 pub(crate) fn parse<B: Block>(object: Value, caller: Caller) -> Result<B, String> {
     let Value::Object(fields) = &object else {
@@ -101,7 +125,8 @@ pub(crate) fn parse<B: Block>(object: Value, caller: Caller) -> Result<B, String
             B::NAME.as_str()
         ));
     }
-    let block = serde_json::from_value::<B>(object).map_err(|error| error.to_string())?;
+    let block = serde_json::from_value::<B>(object)
+        .map_err(|error| drop_expected_field(error.to_string(), "agent"))?;
     match block.refusal(caller) {
         Some(reason) => Err(reason),
         None => Ok(block),
@@ -234,6 +259,10 @@ fn drop_field_null(field: &mut Value) {
 /// enters that worktree as it is, whatever `existing` it passes.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::manual_non_exhaustive,
+    reason = "serde tombstone for retired `agent` key"
+)]
 pub struct Agent {
     /// Agent profile, registered provider kind or launch variant, or `team.role`; one seat,
     /// never a team.
@@ -244,9 +273,12 @@ pub struct Agent {
     pub description: Option<String>,
     /// Distinct handle when the channel already holds this profile's, the caller's own included.
     pub name: Option<String>,
-    /// Inherit this profile or provider kind below the launched profile; omit unless the user
-    /// asks.
-    pub agent: Option<String>,
+    /// Override the profile's model; omit unless asked.
+    pub model: Option<String>,
+    /// Override reasoning effort; omit unless asked.
+    pub effort: Option<String>,
+    /// Provider harness to run the agent on (kind, alias, or launch variant); omit unless asked.
+    pub harness: Option<String>,
     /// Kebab-case worktree name (at most two words); not with `cwd`. A new one branches from
     /// `agents.worktree.base` when set, else from the `HEAD` of the main checkout; a `team.role`
     /// branches as its team does. For a pull request, name the tree `rimz worktree new --from-pr`
@@ -281,6 +313,9 @@ pub struct Agent {
     /// run's report (`false`). Absent follows `stay`: staying agents send no report, while
     /// `stay: false` reports by default.
     pub report: Option<bool>,
+    #[serde(default, rename = "agent", deserialize_with = "retired_agent_field")]
+    #[schemars(skip)]
+    pub(crate) _agent: (),
 }
 
 /// How long a launched agent stays: until it is closed, until its turn ends, or until it has
@@ -1056,7 +1091,9 @@ impl Booked for Agent {
             .or_else(|| nul_refusal("arguments.prompt", Some(&self.prompt)))
             .or_else(|| nul_refusal("arguments.description", self.description.as_deref()))
             .or_else(|| nul_refusal("arguments.name", self.name.as_deref()))
-            .or_else(|| nul_refusal("arguments.agent", self.agent.as_deref()))
+            .or_else(|| nul_refusal("arguments.model", self.model.as_deref()))
+            .or_else(|| nul_refusal("arguments.effort", self.effort.as_deref()))
+            .or_else(|| nul_refusal("arguments.harness", self.harness.as_deref()))
             .or_else(|| {
                 let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
                 nul_refusal("arguments.cwd", cwd.as_deref())
@@ -1108,11 +1145,8 @@ impl Booked for Workflow {
 
 /// A carried call's refusal, pointed at `arguments`. Top-level `worktree` is merged in before
 /// the parse, so a refusal naming it says so, and a list of expected fields drops it.
-fn carried_reason(mut reason: String) -> String {
-    if let Some((head, tail)) = reason.split_once("expected one of ") {
-        let tail = tail.replace(", `worktree`", "").replace("`worktree`, ", "");
-        reason = format!("{head}expected one of {tail}");
-    }
+fn carried_reason(reason: String) -> String {
+    let reason = drop_expected_field(reason, "worktree");
     if reason.contains("`worktree`") {
         format!("`arguments` (with top-level `worktree`): {reason}")
     } else {

@@ -782,7 +782,12 @@ trait ToolArgs: DeserializeOwned + JsonSchema {
 }
 
 fn parse<T: ToolArgs>(arguments: Value) -> Result<T, serde_json::Error> {
-    let arguments = serde_json::from_value::<T>(arguments)?;
+    let arguments = serde_json::from_value::<T>(arguments).map_err(|error| {
+        serde::de::Error::custom(crate::harness::block::drop_expected_field(
+            error.to_string(),
+            "agent",
+        ))
+    })?;
     match arguments.refusal() {
         Some(reason) => Err(serde::de::Error::custom(reason)),
         None => Ok(arguments),
@@ -1041,6 +1046,8 @@ pub struct SubagentArgs {
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
+    /// Provider harness (kind, alias, or launch variant); omit unless asked.
+    pub harness: Option<String>,
 }
 
 impl ToolArgs for SubagentArgs {
@@ -1077,6 +1084,12 @@ struct AgentArgs {
     pub description: Option<String>,
     /// Custom `@handle` instead of the profile name.
     pub name: Option<String>,
+    /// Override the profile's model; omit unless asked.
+    pub model: Option<String>,
+    /// Override reasoning effort; omit unless asked.
+    pub effort: Option<String>,
+    /// Provider harness (kind, alias, or launch variant); omit unless asked.
+    pub harness: Option<String>,
     /// RimZ worktree name (kebab-case, <=2 words); created if missing. Mutually exclusive with
     /// `cwd`.
     pub worktree: Option<String>,
@@ -1102,7 +1115,9 @@ impl From<AgentArgs> for Agent {
             prompt: args.prompt,
             description: args.description,
             name: args.name,
-            agent: None,
+            model: args.model,
+            effort: args.effort,
+            harness: args.harness,
             worktree: args.worktree,
             existing: args.existing,
             cwd: args.cwd,
@@ -1110,6 +1125,7 @@ impl From<AgentArgs> for Agent {
             schema: None,
             timeout: args.timeout,
             report: args.report,
+            _agent: (),
         }
     }
 }
@@ -1457,13 +1473,28 @@ impl ToolArgs for SelfStopArgs {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::manual_non_exhaustive,
+    reason = "serde tombstone for retired `agent` key"
+)]
 pub struct SelfMoltArgs {
     /// Successor's first prompt: molt note path and starting task.
     pub prompt: String,
-    /// Profile, model alias, or provider kind; defaults to yours.
-    pub agent: Option<String>,
+    /// Model for the fresh session; defaults to yours.
+    pub model: Option<String>,
+    /// Reasoning effort for the fresh session; defaults to yours.
+    pub effort: Option<String>,
+    /// Provider harness (kind, alias, or launch variant); defaults to yours.
+    pub harness: Option<String>,
     /// Rest after this turn before closing (`s`/`m`/`h`/`d`); closes at turn end if omitted.
     pub when_idle: Option<String>,
+    #[serde(
+        default,
+        rename = "agent",
+        deserialize_with = "crate::harness::block::retired_agent_field"
+    )]
+    #[schemars(skip)]
+    _agent: (),
 }
 
 impl ToolArgs for SelfMoltArgs {

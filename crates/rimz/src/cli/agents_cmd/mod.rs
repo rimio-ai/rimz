@@ -332,6 +332,8 @@ pub(crate) struct LaunchOverrideArgs {
     /// Provider harness to run the agents on (kind, alias, or launch variant). On resume, must match the session's kind and becomes the saved launch record.
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     pub(crate) harness: Option<rimz::agents::Runtime>,
+    #[command(flatten)]
+    pub(in crate::cli) _retired_agent: crate::cli::RetiredAgentFlagArg,
     /// Replace each agent's base system prompt with a file's contents.
     #[arg(long, value_name = "PATH")]
     pub(crate) system_prompt_file: Option<PathBuf>,
@@ -389,6 +391,8 @@ struct SessionResumeOverrides {
     /// Switch to a same-kind provider harness and save it (@handle only).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
+    #[command(flatten)]
+    _retired_agent: crate::cli::RetiredAgentFlagArg,
     /// Save this reasoning effort for later resumes (@handle only).
     #[arg(long, value_name = "LEVEL")]
     effort: Option<String>,

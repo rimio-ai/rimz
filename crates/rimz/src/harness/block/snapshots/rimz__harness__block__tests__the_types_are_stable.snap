@@ -202,23 +202,24 @@ interface Agent {
   /** The brief: the agent's first turn. */
   prompt: string;
   /**
-   * Inherit this profile or provider kind below the launched profile; omit unless the user
-   * asks.
-   */
-  agent?: string;
-  /**
    * Existing directory to work in; relative paths read against the caller's base (an agent's
    * session start directory, or a script body's base).
    */
   cwd?: string;
   /** Label for `tasks` and the sidebar, 3 to 5 words. */
   description?: string;
+  /** Override reasoning effort; omit unless asked. */
+  effort?: string;
   /**
    * `worktree` only: start a new session in an existing worktree that holds work (uncommitted
    * files, or commits neither the trunk, its upstream, nor its pull request head has), which
    * is otherwise refused.
    */
   existing?: boolean;
+  /** Provider harness to run the agent on (kind, alias, or launch variant); omit unless asked. */
+  harness?: string;
+  /** Override the profile's model; omit unless asked. */
+  model?: string;
   /** Distinct handle when the channel already holds this profile's, the caller's own included. */
   name?: string;
   /**

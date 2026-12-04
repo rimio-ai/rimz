@@ -71,6 +71,7 @@ pub(super) fn run(path: &Path, args: Option<&str>, answers: Option<&Path>) -> Re
         })),
         covered: answers.len().checked_sub(1),
         steps: None,
+        open: None,
     })
     .map_err(|reason| anyhow!("{}: {reason}", script.display()))?;
     let mut out = render::out();

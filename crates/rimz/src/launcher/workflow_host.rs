@@ -39,8 +39,8 @@ struct Seat {
 }
 
 /// The seats a call of `block` with `object` opens, resolved as `WorkflowRoom::open` resolves
-/// its launch (an agent call's `agent` included), each with the account its launch pins and its
-/// profile's `headroom` clause.
+/// its launch (an agent call's `harness` and `model` included), each with the account its launch
+/// pins and its profile's `headroom` clause.
 fn seats(
     effective: &crate::config::effective::LaunchAgents,
     machine: &crate::config::MachineConfig,
@@ -68,15 +68,15 @@ fn seats(
         ),
         None => std::borrow::Cow::Borrowed(raw_spec),
     };
-    let harness = match block {
+    let (harness, model) = match block {
         BlockName::Agent => {
             let agent: block::Agent =
                 block::parse(object.clone(), Caller::Script).map_err(anyhow::Error::msg)?;
-            crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
-                .map(|raw| crate::agents::resolve_harness(&raw))
-                .transpose()?
+            let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())?;
+            let model = crate::harness::plan::normalized_preset_value(agent.model.as_deref());
+            (harness, model)
         }
-        _ => None,
+        _ => (None, None),
     };
     let embedded = workflow.map_or(
         crate::harness::plan::EmbeddedAdmission::None,
@@ -87,7 +87,9 @@ fn seats(
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
         Some(spec.as_ref()),
-        &crate::config::Selection::new(&machine.tiers).harness(harness),
+        &crate::config::Selection::new(&machine.tiers)
+            .harness(harness)
+            .model(model.as_deref()),
         embedded,
     )?;
     let seats = resolved
@@ -1103,9 +1105,8 @@ fn layout_launch(
                 .cwd
                 .as_deref()
                 .map_or_else(|| base.to_owned(), |cwd| base.join(cwd));
-            let harness = crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
-                .map(|raw| crate::agents::resolve_harness(&raw).map_err(|err| err.to_string()))
-                .transpose()?;
+            let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())
+                .map_err(|err| err.to_string())?;
             super::LayoutLaunch {
                 spec: Some(qualify(agent.profile.trim())),
                 prompt: Some(agent.prompt),
@@ -1121,6 +1122,15 @@ fn layout_launch(
                 },
                 overrides: super::LaunchOverrides {
                     harness,
+                    preset: crate::agents::LaunchPreset {
+                        model: crate::harness::plan::normalized_preset_value(
+                            agent.model.as_deref(),
+                        ),
+                        effort: crate::harness::plan::normalized_preset_value(
+                            agent.effort.as_deref(),
+                        ),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 one_seat: true,

@@ -2897,6 +2897,7 @@ fn workflow_pass<'a>(text: &'a str, log: &'a workflow_script::Log) -> workflow_s
         reader: None,
         covered: None,
         steps: None,
+        open: None,
     }
 }
 

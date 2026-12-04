@@ -79,6 +79,8 @@ struct State {
     dropped_by: BTreeMap<u64, BTreeSet<u64>>,
     /// A recorded log's block and digest per call number.
     expected: BTreeMap<u64, (BlockName, String)>,
+    /// [`Pass::open`], by call number.
+    recorded_open: BTreeMap<u64, (BlockName, String)>,
     /// The first failure of the pass itself: a call that differs from the log, or the call past
     /// the step cap.
     halt: Option<Failure>,
@@ -520,6 +522,7 @@ pub(super) fn run(pass: &Pass<'_>, meta: Meta) -> Result<Replay, String> {
         over
     })));
     let mut state = State {
+        recorded_open: pass.open.cloned().unwrap_or_default(),
         covered: pass.covered,
         steps: pass.steps,
         reader: pass.reader.clone(),
@@ -1784,13 +1787,38 @@ fn call_numbered<'js, B: Block>(
                 })
             }),
     };
-    let (Ok(object), None) = (object, &refusal) else {
-        let failure = Failure {
-            block: Some(B::NAME),
-            ..pass_failure(Cause::Invalid, refusal.unwrap_or_default(), None)
-        };
-        reject.call::<_, ()>((failure_error(ctx, state, &failure)?,))?;
-        return Ok((promise, None));
+    let object = match (object, refusal) {
+        (Ok(object), None) => object,
+        (raw_object, refusal) => {
+            if let Ok(ref raw_object) = raw_object {
+                let mut held = state.borrow_mut();
+                if !parent.is_some_and(|parent| !held.open.contains_key(&parent)) {
+                    let number = held.calls.len() as u64 + 1;
+                    let key = (B::NAME, digest(B::NAME, raw_object));
+                    if (held.expected.get(&number) == Some(&key)
+                        || held.recorded_open.get(&number) == Some(&key))
+                        && carries_retired_agent_field(B::NAME, raw_object)
+                    {
+                        if held.halt.is_none() {
+                            let reason = format!(
+                                "call {number} passes the retired `agent` field on `{}`; replace \
+                                 `agent` with `harness` (and `model` for a model choice) and \
+                                 restart from updated source with `rimz workflow resume <RUN>`",
+                                B::NAME.as_str()
+                            );
+                            held.halt = Some(pass_failure(Cause::Replay, reason, Some(number)));
+                        }
+                        return Ok((promise, None));
+                    }
+                }
+            }
+            let failure = Failure {
+                block: Some(B::NAME),
+                ..pass_failure(Cause::Invalid, refusal.unwrap_or_default(), None)
+            };
+            reject.call::<_, ()>((failure_error(ctx, state, &failure)?,))?;
+            return Ok((promise, None));
+        }
     };
     let digest = digest(B::NAME, &object);
     let mut held = state.borrow_mut();
@@ -1848,6 +1876,20 @@ fn call_numbered<'js, B: Block>(
         start_called(ctx, state, heap, number)?;
     }
     Ok((promise, Some(number)))
+}
+
+fn carries_retired_agent_field(block: BlockName, object: &Value) -> bool {
+    match block {
+        BlockName::Agent => object.get("agent").is_some(),
+        BlockName::Schedule => {
+            object.get("tool").and_then(Value::as_str) == Some("agent")
+                && object
+                    .get("arguments")
+                    .and_then(Value::as_object)
+                    .is_some_and(|args| args.contains_key("agent"))
+        }
+        _ => false,
+    }
 }
 
 /// Start the body of `workflow` call `number` at once, its calls numbered in the caller's run,

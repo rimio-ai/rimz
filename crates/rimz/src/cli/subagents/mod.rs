@@ -153,7 +153,7 @@ struct FanoutTask {
     prompt_file: Option<PathBuf>,
     model: Option<String>,
     tier: Option<rimz::config::tiers::ModelTier>,
-    agent: Option<String>,
+    harness: Option<String>,
     effort: Option<String>,
     /// `true` requests the provider's fast mode; `false` forces it off, as `--no-fast` does.
     fast: Option<bool>,
@@ -162,6 +162,12 @@ struct FanoutTask {
     grace: Option<String>,
     max_turns: Option<u32>,
     description: Option<String>,
+    #[serde(
+        default,
+        rename = "agent",
+        deserialize_with = "rimz::harness::block::retired_agent_field"
+    )]
+    _agent: (),
 }
 
 #[derive(Debug, Default, PartialEq, Args)]
@@ -211,6 +217,8 @@ struct SubagentLaunchArgs {
     /// Provider harness to run the child on (kind, alias, or launch variant).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
+    #[command(flatten)]
+    _retired_agent: crate::cli::RetiredAgentFlagArg,
     /// Reasoning effort for the child.
     #[arg(long, value_name = "LEVEL")]
     effort: Option<String>,
@@ -510,8 +518,14 @@ fn fanout_launch_error_context(index: usize, launched: &[agents_cmd::BackgroundL
 }
 
 fn parse_fanout_launches(raw: &str, args: &FanoutArgs) -> Result<Vec<agents_cmd::AgentLaunchArgs>> {
-    let tasks: Vec<FanoutTask> =
-        serde_json::from_str(raw).context("fanout input must be a JSON task array")?;
+    let tasks: Vec<FanoutTask> = serde_json::from_str(raw)
+        .map_err(|err| {
+            anyhow::Error::msg(rimz::harness::block::drop_expected_field(
+                err.to_string(),
+                "agent",
+            ))
+        })
+        .context("fanout input must be a JSON task array")?;
     if tasks.is_empty() {
         bail!("fanout needs at least one task");
     }
@@ -556,9 +570,7 @@ impl FanoutTask {
             .map_err(anyhow::Error::msg)
             .context("parsing grace")?
             .or(fanout.grace);
-        let harness = rimz::harness::plan::normalized_preset_value(self.agent.as_deref())
-            .map(|raw| rimz::agents::resolve_harness(&raw))
-            .transpose()?;
+        let harness = rimz::agents::resolve_optional_harness(self.harness.as_deref())?;
         let launch = SubagentLaunchArgs {
             cwd: self.cwd,
             add_dirs: self.add_dirs,
@@ -570,6 +582,7 @@ impl FanoutTask {
             model: self.model,
             tier: self.tier,
             harness,
+            _retired_agent: Default::default(),
             effort: self.effort,
             fast: self.fast == Some(true),
             no_fast: self.fast == Some(false),

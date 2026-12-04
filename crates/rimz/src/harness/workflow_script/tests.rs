@@ -24,6 +24,7 @@ fn pass<'a>(text: &'a str, log: &'a Log) -> Pass<'a> {
         reader: None,
         covered: None,
         steps: None,
+        open: None,
     }
 }
 
@@ -5259,7 +5260,7 @@ fn undefined_properties_are_omitted_from_block_calls_and_their_digests() {
         Case {
             label: "agent",
             omitted: "return await agent({ profile: 'reviewer', prompt: 'check' })",
-            with_undefined: "return await agent({ profile: 'reviewer', prompt: 'check', description: undefined, name: undefined, agent: undefined, worktree: undefined, existing: undefined, cwd: undefined, stay: undefined, schema: undefined, timeout: undefined, report: undefined, bogus: undefined })",
+            with_undefined: "return await agent({ profile: 'reviewer', prompt: 'check', description: undefined, name: undefined, model: undefined, effort: undefined, harness: undefined, agent: undefined, worktree: undefined, existing: undefined, cwd: undefined, stay: undefined, schema: undefined, timeout: undefined, report: undefined, bogus: undefined })",
             answers: vec![agent_answer],
             with_dir: false,
             with_reader: false,
@@ -5307,7 +5308,7 @@ fn undefined_properties_are_omitted_from_block_calls_and_their_digests() {
         Case {
             label: "schedule agent",
             omitted: "return await schedule({ name: 'triage', trigger: 'when', value: 'ci=failed', tool: 'agent', arguments: { profile: 'reviewer', prompt: 'look' } })",
-            with_undefined: "return await schedule({ name: 'triage', trigger: 'when', value: 'ci=failed', tool: 'agent', arguments: { profile: 'reviewer', prompt: 'look', description: undefined, name: undefined, agent: undefined, worktree: undefined, existing: undefined, cwd: undefined, stay: undefined, schema: undefined, timeout: undefined, report: undefined, bogus: undefined }, for: undefined, repeat: undefined, worktree: undefined, overlap: undefined, on: undefined, max_strikes: undefined, bogus: undefined })",
+            with_undefined: "return await schedule({ name: 'triage', trigger: 'when', value: 'ci=failed', tool: 'agent', arguments: { profile: 'reviewer', prompt: 'look', description: undefined, name: undefined, model: undefined, effort: undefined, harness: undefined, agent: undefined, worktree: undefined, existing: undefined, cwd: undefined, stay: undefined, schema: undefined, timeout: undefined, report: undefined, bogus: undefined }, for: undefined, repeat: undefined, worktree: undefined, overlap: undefined, on: undefined, max_strikes: undefined, bogus: undefined })",
             answers: vec![schedule_answer],
             with_dir: false,
             with_reader: false,
@@ -5571,5 +5572,129 @@ fn undefined_properties_are_omitted_from_block_calls_and_their_digests() {
     assert_eq!(
         list_replay.end,
         returned(json!({ "plain": [1, null], "nested": [1, null, { "b": 2 }] }))
+    );
+}
+
+#[test]
+fn replayed_agent_call_with_retired_agent_key_halts_even_when_caught_while_new_call_is_catchable() {
+    use crate::harness::block::digest;
+
+    let script_src = script(
+        "try {\n\
+           await agent({ profile: 'coder', agent: 'claude', prompt: 'hi' })\n\
+           return 'ran'\n\
+         } catch (e) {\n\
+           return [e.cause, e.step, e.reason]\n\
+         }",
+    );
+
+    // New call (empty log): catchable `invalid` taking no step number, naming `harness` and `model`.
+    let fresh = replay(&pass(&script_src, &Log::Recorded(Vec::new()))).unwrap();
+    assert_eq!(fresh.calls, []);
+    match &fresh.end {
+        End::Returned(val) => {
+            assert_eq!(val[0], json!("invalid"), "{val}");
+            assert_eq!(val[1], json!(null), "{val}");
+            let reason = val[2].as_str().unwrap_or_default();
+            assert!(
+                reason.contains("harness") && reason.contains("model"),
+                "new call refusal: {reason}"
+            );
+        }
+        other => panic!("expected caught invalid for new call, got {other:#?}"),
+    }
+
+    // Replayed call (logged at step 1 with old digest): halts outside `try/catch` naming
+    // `harness`, `model`, and `rimz workflow resume`.
+    let old_object = json!({ "profile": "coder", "agent": "claude", "prompt": "hi" });
+    let logged = Log::Recorded(vec![Line {
+        number: 1,
+        block: BlockName::Agent,
+        digest: digest(BlockName::Agent, &old_object),
+        outcome: result(json!({ "report": "ok", "handle": "@coder" })),
+    }]);
+    let replayed = replay(&pass(&script_src, &logged)).unwrap();
+    match &replayed.end {
+        End::Failed(failure) => {
+            assert_eq!(failure.cause, Cause::Replay, "{failure:#?}");
+            assert_eq!(failure.step, Some(1), "{failure:#?}");
+            assert!(
+                failure.reason.contains("harness")
+                    && failure.reason.contains("model")
+                    && failure.reason.contains("rimz workflow resume"),
+                "replayed halt reason: {}",
+                failure.reason
+            );
+        }
+        other => panic!("expected replay halt outside catch, got {other:#?}"),
+    }
+}
+
+#[test]
+fn open_retired_agent_call_halts_replay_without_marking_open_steps_answered() {
+    use crate::harness::block::digest;
+
+    // Step 1 is still open (retired `agent` key) while sibling step 2 has already answered.
+    let fanout_src = script(
+        "const [a, b] = await Promise.all([\n\
+           agent({ profile: 'a', agent: 'claude', prompt: 'p1' }).catch(e => ['caught', e.cause, e.reason]),\n\
+           agent({ profile: 'b', agent: 'claude', prompt: 'p2' }).catch(e => ['caught', e.cause, e.reason]),\n\
+         ])\n\
+         return [a, b]",
+    );
+    let obj_1 = json!({ "profile": "a", "agent": "claude", "prompt": "p1" });
+    let obj_2 = json!({ "profile": "b", "agent": "claude", "prompt": "p2" });
+    let logged = Log::Recorded(vec![Line {
+        number: 2,
+        block: BlockName::Agent,
+        digest: digest(BlockName::Agent, &obj_2),
+        outcome: result(json!({ "report": "b-done", "handle": "@b" })),
+    }]);
+    let open = BTreeMap::from([(1, (BlockName::Agent, digest(BlockName::Agent, &obj_1)))]);
+    let halted = replay(&Pass {
+        open: Some(&open),
+        ..pass(&fanout_src, &logged)
+    })
+    .unwrap();
+    match &halted.end {
+        End::Failed(failure) => {
+            assert_eq!(failure.cause, Cause::Replay, "{failure:#?}");
+            assert_eq!(failure.step, Some(1), "{failure:#?}");
+            assert!(
+                failure.reason.contains("harness")
+                    && failure.reason.contains("model")
+                    && failure.reason.contains("rimz workflow resume"),
+                "open retired-agent halt reason: {}",
+                failure.reason
+            );
+        }
+        other => panic!("expected Cause::Replay halt on open step 1, got {other:#?}"),
+    }
+
+    // A normal (non-retired) open step must not be treated as answered or digest-checked by the
+    // normal log-mismatch branch.
+    let normal_src = script(
+        "const a = await agent({ profile: 'a', prompt: 'edited' })\n\
+         return a.report",
+    );
+    let other_open = BTreeMap::from([(
+        1,
+        (
+            BlockName::Agent,
+            digest(
+                BlockName::Agent,
+                &json!({ "profile": "a", "prompt": "original" }),
+            ),
+        ),
+    )]);
+    let empty_log = Log::Recorded(Vec::new());
+    let pending = replay(&Pass {
+        open: Some(&other_open),
+        ..pass(&normal_src, &empty_log)
+    })
+    .unwrap();
+    assert_eq!(
+        (pending.end, pending.open, pending.used),
+        (End::Pending, vec![1], 0)
     );
 }

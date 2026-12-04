@@ -15,6 +15,8 @@ pub(super) struct MoltArgs {
     /// Provider harness for the fresh session (kind, alias, or launch variant).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
+    #[command(flatten)]
+    _retired_agent: crate::cli::RetiredAgentFlagArg,
     /// Model for the fresh session.
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,

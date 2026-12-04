@@ -94,6 +94,9 @@ pub struct Pass<'a> {
     pub covered: Option<usize>,
     /// The run's step cap: the call that would take the number past it is not made.
     pub steps: Option<u64>,
+    /// Open steps from the run record, consulted only by the retired-`agent` halt so an in-flight
+    /// legacy call still halts replay before its answer arrives without counting as answered.
+    pub open: Option<&'a BTreeMap<u64, (BlockName, String)>>,
 }
 
 /// A `workflow` call, as the reader of the script it names is handed it.
@@ -208,6 +211,7 @@ pub fn loads(name: &str, text: &str, dir: Option<&Path>) -> Result<Meta, String>
         reader: None,
         covered: None,
         steps: None,
+        open: None,
     };
     let replayed = replay(&pass)?;
     if let End::Threw(reason) = replayed.end

@@ -1261,3 +1261,149 @@ fn check_forwarded_cli_argv_enforces_closed_table() {
     .unwrap_err();
     assert!(injected.contains("--host-relay-fd"), "{injected}");
 }
+
+#[test]
+fn retired_agent_flag_refuses_on_every_launch_command_family() {
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "agents shorthand value",
+            &["rimz", "agents", "claude", "--agent", "codex"],
+        ),
+        (
+            "agents shorthand bare",
+            &["rimz", "agents", "claude", "--agent"],
+        ),
+        (
+            "agents launch",
+            &["rimz", "agents", "launch", "claude", "--agent", "codex"],
+        ),
+        (
+            "agents explain",
+            &["rimz", "agents", "explain", "claude", "--agent", "codex"],
+        ),
+        (
+            "agents molt value",
+            &["rimz", "agents", "molt", "note", "--agent", "codex"],
+        ),
+        (
+            "agents molt bare",
+            &["rimz", "agents", "molt", "note", "--agent"],
+        ),
+        (
+            "agents resume",
+            &["rimz", "agents", "resume", "@coder", "--agent", "codex"],
+        ),
+        (
+            "subagents shorthand",
+            &["rimz", "subagents", "coder", "task", "--agent", "codex"],
+        ),
+        (
+            "subagents launch",
+            &[
+                "rimz",
+                "subagents",
+                "launch",
+                "coder",
+                "task",
+                "--agent",
+                "codex",
+            ],
+        ),
+        (
+            "teams resume",
+            &["rimz", "teams", "resume", "forge", "--agent", "codex"],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (label, argv) in cases {
+        match try_parse_cli_from(*argv) {
+            Ok(_) => bad.push(format!("{label}: accepted")),
+            Err(err) => {
+                let text = err.to_string();
+                let ok = err.kind() == clap::error::ErrorKind::ValueValidation
+                    && text.contains("--harness")
+                    && text.contains("--model");
+                if !ok {
+                    bad.push(format!("{label}: kind={:?} text={text:?}", err.kind()));
+                }
+            }
+        }
+    }
+    assert_eq!(bad, Vec::<String>::new());
+
+    // Unchanged commands keep their own `--agent` / `--agents` flags.
+    assert!(
+        try_parse_cli_from([
+            "rimz",
+            "loop",
+            "add",
+            "nightly",
+            "--agent",
+            "claude",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "go",
+        ])
+        .is_ok()
+    );
+    assert!(try_parse_cli_from(["rimz", "stats", "--agents"]).is_ok());
+    assert!(try_parse_cli_from(["rimz", "trust", "grant", "--agents", "claude"]).is_ok());
+}
+
+#[test]
+fn check_forwarded_cli_argv_surfaces_retired_agent_and_unknown_harness_only() {
+    let as_os = |argv: &[&str]| argv.iter().map(OsString::from).collect::<Vec<_>>();
+
+    let mut bad = Vec::new();
+    for (label, argv, needles) in [
+        (
+            "retired --agent value",
+            &["rimz", "agents", "claude", "--agent", "codex"][..],
+            &["--harness", "--model"][..],
+        ),
+        (
+            "retired --agent bare",
+            &["rimz", "agents", "claude", "--agent"][..],
+            &["--harness", "--model"][..],
+        ),
+        (
+            "retired --agent on molt",
+            &["rimz", "agents", "molt", "note", "--agent=codex"][..],
+            &["--harness", "--model"][..],
+        ),
+        (
+            "unknown --harness",
+            &["rimz", "agents", "claude", "--harness", "nosuch"][..],
+            &["nosuch", "claude", "codex"][..],
+        ),
+    ] {
+        match check_forwarded_cli_argv(&as_os(argv)) {
+            Ok(v) => bad.push(format!("{label}: accepted ({v})")),
+            Err(err) => {
+                if err.contains("not forwarded") || needles.iter().any(|n| !err.contains(n)) {
+                    bad.push(format!("{label}: got {err:?}, wanted {needles:?}"));
+                }
+            }
+        }
+    }
+    for (label, argv) in [
+        (
+            "off-table bad value",
+            &["rimz", "pane", "capture", "@x", "--lines", "0"][..],
+        ),
+        (
+            "unknown flag on launch",
+            &["rimz", "agents", "claude", "--bogus-flag"][..],
+        ),
+    ] {
+        match check_forwarded_cli_argv(&as_os(argv)) {
+            Ok(v) => bad.push(format!("{label}: accepted ({v})")),
+            Err(err) if !err.contains("not forwarded") => {
+                bad.push(format!("{label}: expected 'not forwarded', got {err:?}"));
+            }
+            Err(_) => {}
+        }
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
