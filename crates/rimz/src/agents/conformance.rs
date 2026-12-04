@@ -14,15 +14,13 @@ use super::lifecycle::{
 };
 use super::registry::BUILTINS;
 use super::{
-    AdapterConformance, AgentDefinition, AgentHookClass, AskReply, CapabilityLevel,
-    ClassificationSample, ClassifiedHook, ConcernCoverage, ContextModelFixture,
-    ContextModelProducer, DerivedAskFixture, HookCoverage, IntegrationConcern, LaunchPreset,
-    LocalSessionDiscovery, PermissionMode, PresetArgMatcher, PresetField, PriceBook, SpendFixture,
-    SpendFixtureBody, UserCapability,
+    AdapterConformance, AgentDefinition, AgentHookClass, CapabilityLevel, ClassificationSample,
+    ClassifiedHook, ConcernCoverage, ContextModelFixture, ContextModelProducer, DerivedAskFixture,
+    HookCoverage, IntegrationConcern, LaunchPreset, LocalSessionDiscovery, PermissionMode,
+    PresetArgMatcher, PresetField, PriceBook, SpendFixture, SpendFixtureBody, UserCapability,
 };
 use crate::agents::AgentStatus;
 use crate::agents::AskKind;
-use crate::transcript::{AskOption, AskQuestion};
 
 #[test]
 fn routine_rimz_prefixes_match_documented_list() {
@@ -1906,8 +1904,8 @@ fn assert_coverage_honest(
         ),
         IntegrationConcern::Answer => assert_eq!(
             wired,
-            has_answer_plan(adapter),
-            "{kind} Answer coverage must match the adapter answer planner"
+            adapter.answer_actions().supports_any(),
+            "{kind} Answer coverage must match adapter answer_actions"
         ),
         IntegrationConcern::Compaction => {
             let opener = hook_coverage_for(adapter, LifecycleSignalKind::Compacting);
@@ -2003,28 +2001,6 @@ fn assert_coverage_honest(
         ),
         IntegrationConcern::AccountSpend | IntegrationConcern::ToolStats => {}
     }
-}
-
-fn has_answer_plan(adapter: &AgentDefinition) -> bool {
-    let reply = AskReply {
-        picks: vec![0],
-        text: None,
-    };
-    let question = AskQuestion {
-        question: "Choose?".to_owned(),
-        options: vec![AskOption::from("yes".to_owned())],
-        multi_select: false,
-        has_option_previews: false,
-    };
-    adapter
-        .answer_plan(AskKind::Question, &[question], std::slice::from_ref(&reply))
-        .is_ok()
-        || adapter
-            .answer_plan(AskKind::Permission, &[], std::slice::from_ref(&reply))
-            .is_ok()
-        || adapter
-            .answer_plan(AskKind::PlanApproval, &[], &[reply])
-            .is_ok()
 }
 
 fn coverage_for(adapter: &AgentDefinition, concern: IntegrationConcern) -> ConcernCoverage {

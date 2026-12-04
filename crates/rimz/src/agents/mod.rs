@@ -10,6 +10,7 @@ pub mod account;
 pub mod account_links;
 mod adapters;
 mod agent_file;
+mod answer;
 pub mod attribution;
 mod background_script;
 mod background_shell;
@@ -74,8 +75,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::pane::RuntimeOwnerKind;
-use crate::pane::keys::NamedKey;
-use crate::transcript::{AskOption, AskQuestion};
 
 #[doc(hidden)]
 pub use account::provider_budget_gate;
@@ -86,6 +85,10 @@ pub use account::{
 use agent_file::SiblingMigrator;
 pub use agent_file::{
     AgentFile, AgentFileInput, AgentFileMaintenance, AgentFileRefusal, publish_agent_file,
+};
+pub use answer::{
+    AnswerActions, AnswerErr, AnswerRequest, AnswerStep, OptionRef, PermissionDecision,
+    PlanDecision, QuestionAnswer, QuestionAnswerErr, QuestionAnswers,
 };
 pub use background_script::{
     BACKGROUND_SCRIPT_SHOWN_AFTER, BackgroundScript, BackgroundScriptReport,
@@ -1256,30 +1259,6 @@ pub struct RefreshSpawn {
 pub struct RemoteControlStatus {
     /// Existing pane sessions auto-enable their own remote-control surface.
     pub pane_auto: bool,
-}
-
-/// One validated answer to one native question. `picks` are zero-based option
-/// positions after the CLI resolves numeric and label selectors.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AskReply {
-    pub picks: Vec<usize>,
-    pub text: Option<String>,
-}
-
-/// Backend-neutral pane action emitted by an adapter's answer planner.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AnswerStep {
-    Text(String),
-    Key(NamedKey),
-    Paste(String),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AnswerPlanErr {
-    #[error("{0} does not support structured answers")]
-    Unsupported(&'static str),
-    #[error("{0}")]
-    Invalid(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

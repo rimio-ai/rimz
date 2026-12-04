@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agents::{AnswerPlanErr, AnswerStep, AskKind, AskReply};
+use crate::agents::{AnswerActions, AnswerStep, OptionRef, QuestionAnswers};
 use crate::pane::keys::NamedKey;
 use crate::transcript::{AskAnswer, AskQuestion};
 
@@ -70,64 +70,37 @@ pub(super) fn answer_detail(payload: &Value) -> Option<Vec<AskAnswer>> {
     (!answers.is_empty()).then_some(answers)
 }
 
-pub(super) fn answer_plan(
-    kind: AskKind,
-    questions: &[AskQuestion],
-    answers: &[AskReply],
-) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    if kind != AskKind::Question {
-        return Err(AnswerPlanErr::Invalid(
-            "pi supports answers only for questionnaire asks".to_owned(),
-        ));
-    }
-    if questions.is_empty() {
-        return Err(AnswerPlanErr::Invalid(
-            "pi extension dialogs carry no structured questions; answer in the pane".to_owned(),
-        ));
-    }
-    if questions.len() != answers.len() {
-        return Err(AnswerPlanErr::Invalid(format!(
-            "expected {} answers, got {}",
-            questions.len(),
-            answers.len()
-        )));
-    }
+pub(super) const ANSWER_ACTIONS: AnswerActions = AnswerActions {
+    permission: None,
+    plan_approval: None,
+    question: Some(plan_questions),
+};
 
+fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, String> {
+    let items = answers.items();
     let mut steps = Vec::new();
-    for (question, answer) in questions.iter().zip(answers) {
-        if answer.text.is_some() && !answer.picks.is_empty() {
-            return Err(AnswerPlanErr::Invalid(
-                "pi questionnaire answers cannot combine picks and text".to_owned(),
-            ));
+    for answer in items {
+        let question = answer.question();
+        if answer.text().is_some() && !answer.picks().is_empty() {
+            return Err("pi questionnaire answers cannot combine picks and text".to_owned());
         }
-        if let Some(text) = answer.text.as_ref() {
+        if let Some(text) = answer.text() {
             steps.extend(std::iter::repeat_n(
                 AnswerStep::Key(NamedKey::Down),
                 question.options.len(),
             ));
-            steps.push(AnswerStep::Paste(text.clone()));
+            steps.push(AnswerStep::Paste(text.to_owned()));
             steps.push(AnswerStep::Key(NamedKey::Enter));
             continue;
         }
 
-        let mut picks = answer.picks.clone();
-        picks.sort_unstable();
-        if picks.is_empty()
-            || picks
-                .last()
-                .is_some_and(|pick| *pick >= question.options.len())
-        {
-            return Err(AnswerPlanErr::Invalid(
-                "pi questionnaire answer contains no usable option pick".to_owned(),
-            ));
-        }
-        if picks.windows(2).any(|pair| pair[0] == pair[1]) {
-            return Err(AnswerPlanErr::Invalid(
-                "pi questionnaire options can be selected only once".to_owned(),
-            ));
-        }
-
         if question.multi_select {
+            let mut picks = answer
+                .picks()
+                .iter()
+                .map(OptionRef::index)
+                .collect::<Vec<_>>();
+            picks.sort_unstable();
             let mut current = 0;
             for pick in picks {
                 steps.extend(std::iter::repeat_n(
@@ -143,16 +116,19 @@ pub(super) fn answer_plan(
             ));
             steps.push(AnswerStep::Key(NamedKey::Enter));
         } else {
-            let [pick] = picks.as_slice() else {
-                return Err(AnswerPlanErr::Invalid(
-                    "pi single-select questions require exactly one option".to_owned(),
-                ));
+            // QuestionAnswer guarantees a non-empty answer with at most one
+            // pick on a single-select question; text was handled above.
+            let [pick] = answer.picks() else {
+                unreachable!("non-empty single-select answer without text has exactly one pick");
             };
-            steps.extend(std::iter::repeat_n(AnswerStep::Key(NamedKey::Down), *pick));
+            steps.extend(std::iter::repeat_n(
+                AnswerStep::Key(NamedKey::Down),
+                pick.index(),
+            ));
             steps.push(AnswerStep::Key(NamedKey::Enter));
         }
     }
-    if questions.len() > 1 {
+    if items.len() > 1 {
         steps.push(AnswerStep::Key(NamedKey::Enter));
     }
     Ok(steps)

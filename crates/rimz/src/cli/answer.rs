@@ -11,7 +11,10 @@ use clap::Args;
 use serde::Deserialize;
 
 use super::{Ctx, GlobalFlags, ask_commands, ask_pane_owner, resolve_open_ask};
-use rimz::agents::{AnswerStep, AskReply};
+use rimz::agents::{
+    AnswerErr, AnswerRequest, AnswerStep, AskKind, OptionRef, QuestionAnswer, QuestionAnswerErr,
+    QuestionAnswers,
+};
 use rimz::ids::AskId;
 use rimz::mux::PaneWriter;
 use rimz::transcript::{AskAnswer, AskQuestion, TranscriptEntry, TranscriptKind};
@@ -111,8 +114,10 @@ pub fn run(args: AnswerArgs, globals: &GlobalFlags) -> Result<()> {
     }
     let adapter = rimz::agents::definition_by_kind(kind.as_str())
         .unwrap_or_else(|err| answer_exit(3, &err.to_string()));
+    let request = build_request(&detail, adapter, &replies, &commands)
+        .unwrap_or_else(|message| answer_exit(3, &message));
     let steps = adapter
-        .answer_plan(detail.open.kind, &detail.questions, &replies)
+        .plan_answer(&request)
         .unwrap_or_else(|err| answer_exit(3, &format!("{err}; in the pane: {}", commands.focus())));
 
     let writer = owner_writer(&ctx, owner, &handle, &ask_id)?;
@@ -152,7 +157,7 @@ pub fn run(args: AnswerArgs, globals: &GlobalFlags) -> Result<()> {
         writeln!(
             out,
             "sent answer to {who}: {}  {shown}",
-            ask_commands::choice(&detail, &replies)
+            ask_commands::choice(&replies)
         )?;
         return Ok(());
     }
@@ -167,19 +172,12 @@ pub fn run(args: AnswerArgs, globals: &GlobalFlags) -> Result<()> {
             ),
         );
     }
-    record_answer_if_missing(
-        &ctx.workspace,
-        store,
-        agent,
-        &ask_id,
-        &detail.questions,
-        &replies,
-    )?;
+    record_answer_if_missing(&ctx.workspace, store, agent, &ask_id, &replies)?;
     let mut out = super::render::out();
     writeln!(
         out,
         "answered {who}: {}  {shown}",
-        ask_commands::choice(&detail, &replies)
+        ask_commands::choice(&replies)
     )?;
     Ok(())
 }
@@ -232,7 +230,7 @@ fn answer_raised(
     ctx: &Ctx,
     agent: &rimz::agents::AgentState,
     detail: &rimz::agents::OpenAskDetail,
-    replies: &[AskReply],
+    replies: &[QuestionAnswer<'_>],
     handle: &str,
     globals: &GlobalFlags,
 ) -> Result<()> {
@@ -243,7 +241,7 @@ fn answer_raised(
     // A raised ask offers no options, so validation left only text.
     let text = replies
         .iter()
-        .filter_map(|reply| reply.text.clone())
+        .filter_map(|reply| reply.text().map(str::to_owned))
         .collect::<Vec<_>>()
         .join("\n");
     let current = ctx.cached_snapshot()?;
@@ -319,7 +317,7 @@ fn answer_raised(
     writeln!(
         super::render::out(),
         "answered {handle}: {}  {}  message {}",
-        ask_commands::choice(detail, replies),
+        ask_commands::choice(replies),
         detail.open.id.shown(),
         message_id.shown()
     )?;
@@ -344,10 +342,56 @@ fn resolve_current_agent<'a>(
     Ok((agent, ask_id))
 }
 
-fn parse_replies(
-    args: &AnswerArgs,
+fn build_request<'a>(
+    detail: &'a rimz::agents::OpenAskDetail,
+    adapter: &rimz::agents::AgentDefinition,
+    replies: &'a [QuestionAnswer<'a>],
     commands: &ask_commands::AskCommands<'_>,
-) -> std::result::Result<Vec<AskReply>, String> {
+) -> std::result::Result<AnswerRequest<'a>, String> {
+    let actions = adapter.answer_actions();
+    // A permission or plan ask reaches here only on the shell route, which
+    // read_open_ask grants only when its first question has options, so
+    // menu_refusal is always Some; the fallback keeps the adapter's wording.
+    let menu_err = || {
+        commands.menu_refusal().unwrap_or_else(|| {
+            let err = AnswerErr::Unsupported {
+                kind: adapter.spec().kind,
+                ask_kind: detail.open.kind,
+            };
+            format!("{err}; in the pane: {}", commands.focus())
+        })
+    };
+    match detail.open.kind {
+        AskKind::Permission => match replies {
+            [reply] if reply.text().is_none() => match reply.picks() {
+                [pick] => actions
+                    .permission_decision(&pick.option().label)
+                    .map(AnswerRequest::Permission)
+                    .ok_or_else(menu_err),
+                _ => Err(menu_err()),
+            },
+            _ => Err(menu_err()),
+        },
+        AskKind::PlanApproval => match replies {
+            [reply] if reply.text().is_none() => match reply.picks() {
+                [pick] => actions
+                    .plan_decision(&pick.option().label)
+                    .map(AnswerRequest::PlanApproval)
+                    .ok_or_else(menu_err),
+                _ => Err(menu_err()),
+            },
+            _ => Err(menu_err()),
+        },
+        AskKind::Question => QuestionAnswers::new(&detail.questions, replies)
+            .map(AnswerRequest::Question)
+            .map_err(|err| format!("{err}; in the pane: {}", commands.focus())),
+    }
+}
+
+fn parse_replies<'a>(
+    args: &AnswerArgs,
+    commands: &ask_commands::AskCommands<'a>,
+) -> std::result::Result<Vec<QuestionAnswer<'a>>, String> {
     let questions = &commands.detail.questions;
     let menu_refusal = commands.menu_refusal();
     if let Some(file) = args.json.as_ref() {
@@ -398,30 +442,23 @@ fn parse_replies(
                         .map(str::trim)
                         .filter(|value| !value.is_empty())
                         .map(|value| {
-                            resolve_selector(value, &question.options)
+                            resolve_selector(value, question)
                                 .map_err(|message| menu_refusal.clone().unwrap_or(message))
                         })
                         .collect::<std::result::Result<Vec<_>, _>>()
                 })
                 .transpose()?
                 .unwrap_or_default();
-            validate_reply(
-                question,
-                AskReply {
-                    picks,
-                    text: args.text.clone(),
-                },
-                menu_refusal.as_deref(),
-            )
+            validate_reply(question, picks, args.text.clone(), menu_refusal.as_deref())
         })
         .collect()
 }
 
-fn normalize_json_answers(
+fn normalize_json_answers<'a>(
     values: &[JsonAnswer],
-    questions: &[AskQuestion],
+    questions: &'a [AskQuestion],
     menu_refusal: Option<&str>,
-) -> std::result::Result<Vec<AskReply>, String> {
+) -> std::result::Result<Vec<QuestionAnswer<'a>>, String> {
     if values.len() != questions.len() {
         return Err(format!(
             "expected {} JSON answer objects, got {}",
@@ -438,104 +475,85 @@ fn normalize_json_answers(
                 .iter()
                 .map(|pick| {
                     match pick {
-                        JsonPick::Index(index) => resolve_index(*index, &question.options),
-                        JsonPick::Label(label) => resolve_selector(label, &question.options),
+                        JsonPick::Index(index) => resolve_index(*index, question),
+                        JsonPick::Label(label) => resolve_selector(label, question),
                     }
                     .map_err(|message| menu_refusal.map_or(message, str::to_owned))
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            validate_reply(
-                question,
-                AskReply {
-                    picks,
-                    text: value.text.clone(),
-                },
-                menu_refusal,
-            )
+            validate_reply(question, picks, value.text.clone(), menu_refusal)
         })
         .collect()
 }
 
-fn validate_reply(
-    question: &rimz::transcript::AskQuestion,
-    reply: AskReply,
+fn validate_reply<'a>(
+    question: &'a AskQuestion,
+    picks: Vec<OptionRef<'a>>,
+    text: Option<String>,
     menu_refusal: Option<&str>,
-) -> std::result::Result<AskReply, String> {
-    if reply.text.is_some()
+) -> std::result::Result<QuestionAnswer<'a>, String> {
+    if text.is_some()
         && let Some(message) = menu_refusal
     {
         return Err(message.to_owned());
     }
-    if reply
-        .text
-        .as_deref()
-        .is_some_and(|text| text.trim().is_empty())
-    {
-        return Err("answer text cannot be empty".to_owned());
-    }
-    if reply.picks.is_empty() && reply.text.as_deref().is_none_or(str::is_empty) {
-        return Err(format!(
-            "answer is empty; valid options: {}",
-            valid_options(question)
-        ));
-    }
-    let mut unique = reply.picks.clone();
-    unique.sort_unstable();
-    unique.dedup();
-    if unique.len() != reply.picks.len() {
-        return Err("an option can be selected only once".to_owned());
-    }
-    if reply.picks.len() > 1 && !question.multi_select {
-        return Err(format!(
+    QuestionAnswer::new(question, picks, text).map_err(|err| match err {
+        QuestionAnswerErr::EmptyAnswer => {
+            format!(
+                "answer is empty; valid options: {}",
+                valid_options(question)
+            )
+        }
+        QuestionAnswerErr::MultipleOnSingleSelect => format!(
             "question is single-select; valid options: {}",
             valid_options(question)
-        ));
-    }
-    Ok(reply)
+        ),
+        other => other.to_string(),
+    })
 }
 
-fn resolve_selector(
+fn resolve_selector<'a>(
     selector: &str,
-    options: &[rimz::transcript::AskOption],
-) -> std::result::Result<usize, String> {
+    question: &'a AskQuestion,
+) -> std::result::Result<OptionRef<'a>, String> {
     if let Ok(index) = selector.parse::<usize>() {
-        return resolve_index(index, options);
+        return resolve_index(index, question);
     }
-    let matches = options
+    let matches = question
+        .options
         .iter()
         .enumerate()
         .filter(|(_, option)| option.label.eq_ignore_ascii_case(selector))
-        .map(|(index, _)| index)
+        .filter_map(|(index, _)| OptionRef::from_question(question, index))
         .collect::<Vec<_>>();
     match matches.as_slice() {
-        [index] => Ok(*index),
+        [picked] => Ok(*picked),
         [] => Err(format!(
             "unknown option `{selector}`; valid options: {}",
-            valid_options_slice(options)
+            valid_options(question)
         )),
         _ => Err(format!("option label `{selector}` is ambiguous")),
     }
 }
 
-fn resolve_index(
+fn resolve_index<'a>(
     index: usize,
-    options: &[rimz::transcript::AskOption],
-) -> std::result::Result<usize, String> {
-    if index == 0 || index > options.len() {
-        return Err(format!(
-            "option {index} is out of range; valid options: {}",
-            valid_options_slice(options)
-        ));
-    }
-    Ok(index - 1)
+    question: &'a AskQuestion,
+) -> std::result::Result<OptionRef<'a>, String> {
+    index
+        .checked_sub(1)
+        .and_then(|zero_based| OptionRef::from_question(question, zero_based))
+        .ok_or_else(|| {
+            format!(
+                "option {index} is out of range; valid options: {}",
+                valid_options(question)
+            )
+        })
 }
 
-fn valid_options(question: &rimz::transcript::AskQuestion) -> String {
-    valid_options_slice(&question.options)
-}
-
-fn valid_options_slice(options: &[rimz::transcript::AskOption]) -> String {
-    options
+fn valid_options(question: &AskQuestion) -> String {
+    question
+        .options
         .iter()
         .enumerate()
         .map(|(index, option)| format!("{}={}", index + 1, option.label))
@@ -575,27 +593,24 @@ fn record_answer_if_missing(
     store: &rimz::Store,
     agent: &rimz::agents::AgentState,
     ask_id: &AskId,
-    questions: &[AskQuestion],
-    replies: &[AskReply],
+    replies: &[QuestionAnswer<'_>],
 ) -> Result<()> {
     if transcript_has_answer(store.paths(), ask_id)? {
         return Ok(());
     }
-    let answers = questions
+    let answers = replies
         .iter()
-        .zip(replies)
-        .map(|(question, reply)| {
+        .map(|reply| {
             let mut chosen = reply
-                .picks
+                .picks()
                 .iter()
-                .filter_map(|index| question.options.get(*index))
-                .map(|option| option.label.clone())
+                .map(|pick| pick.option().label.clone())
                 .collect::<Vec<_>>();
-            if let Some(text) = reply.text.clone() {
-                chosen.push(text);
+            if let Some(text) = reply.text() {
+                chosen.push(text.to_owned());
             }
             AskAnswer {
-                question: Some(question.question.clone()),
+                question: Some(reply.question().question.clone()),
                 chosen,
                 note: None,
             }

@@ -81,15 +81,14 @@ use super::lifecycle::{LifecycleSignal, ToolEffect};
 use super::observation::{SessionOrigin, payload_total_tokens};
 use super::pricing::PriceBook;
 use super::{
-    AccountUsageSnapshot, AgentLifecycleObservation, AgentTurnError, AnswerPlanErr, AnswerStep,
-    AskReply, FieldPatch, HookOutput, HookRouting, LifecycleRefreshCtx, LocalContextRefresh,
-    LocalContextRefreshCtx, RefreshSpawn, RefreshTrigger, Result, RootIdentity, SanitizedPrompt,
-    SessionContextInput, SessionContextRefresh, SubagentIdentity, TranscriptMessage,
-    non_empty_trimmed, optional_payload_string, read_transcript_tail_with_status,
-    resolve_root_identity, resolve_subagent_identity, sanitize_user_prompt, stop_payload_errored,
+    AccountUsageSnapshot, AgentLifecycleObservation, AgentTurnError, AnswerActions, FieldPatch,
+    HookOutput, HookRouting, LifecycleRefreshCtx, LocalContextRefresh, LocalContextRefreshCtx,
+    RefreshSpawn, RefreshTrigger, Result, RootIdentity, SanitizedPrompt, SessionContextInput,
+    SessionContextRefresh, SubagentIdentity, TranscriptMessage, non_empty_trimmed,
+    optional_payload_string, read_transcript_tail_with_status, resolve_root_identity,
+    resolve_subagent_identity, sanitize_user_prompt, stop_payload_errored,
 };
 use crate::agents::payload::decode_or_default;
-use crate::transcript::{AskOption, AskQuestion};
 
 /// Per-hook timeout written into the Codex config (seconds). Hooks append
 /// ingress and nudge the elected drainer; reply-bearing hooks wait within
@@ -1047,24 +1046,8 @@ impl crate::agents::capabilities::HookCapability for CodexAdapter {
         Ok(decoded)
     }
 
-    fn ask_options(&self, kind: AskKind) -> Option<Vec<AskOption>> {
-        match kind {
-            AskKind::PlanApproval => Some(ask::plan_options()),
-            AskKind::Permission | AskKind::Question => None,
-        }
-    }
-
-    fn pane_actions(&self, kind: AskKind) -> Option<&'static str> {
-        (kind == AskKind::PlanApproval).then_some(ask::PLAN_PANE_ACTIONS)
-    }
-
-    fn answer_plan(
-        &self,
-        kind: AskKind,
-        questions: &[AskQuestion],
-        answers: &[AskReply],
-    ) -> std::result::Result<Vec<AnswerStep>, AnswerPlanErr> {
-        ask::answer_plan(kind, questions, answers)
+    fn answer_actions(&self) -> AnswerActions {
+        ask::ANSWER_ACTIONS
     }
 }
 

@@ -73,7 +73,6 @@ use super::{
 use crate::agents::payload::{finished_task_notification_ids, queued_post_tool_use};
 use crate::agents::version::{CliVersion, probe_cli_version};
 use crate::agents::{PresetArgMatcher, TurnSettle, TurnSettleOutcome};
-use crate::transcript::AskQuestion;
 
 const fn plan_capacity(
     key: &'static str,
@@ -1388,29 +1387,8 @@ impl crate::agents::capabilities::HookCapability for ClaudeAdapter {
             .map_or_else(Vec::new, subagents::spawned_subagents_under)
     }
 
-    fn ask_options(&self, kind: AskKind) -> Option<Vec<crate::transcript::AskOption>> {
-        match kind {
-            AskKind::Permission => Some(ask::permission_options()),
-            AskKind::PlanApproval => Some(ask::plan_options()),
-            AskKind::Question => None,
-        }
-    }
-
-    fn pane_actions(&self, kind: AskKind) -> Option<&'static str> {
-        match kind {
-            AskKind::Permission => Some(ask::PERMISSION_PANE_ACTIONS),
-            AskKind::PlanApproval => Some(ask::PLAN_PANE_ACTIONS),
-            AskKind::Question => None,
-        }
-    }
-
-    fn answer_plan(
-        &self,
-        kind: AskKind,
-        questions: &[AskQuestion],
-        answers: &[super::AskReply],
-    ) -> std::result::Result<Vec<super::AnswerStep>, super::AnswerPlanErr> {
-        ask::answer_plan(kind, questions, answers)
+    fn answer_actions(&self) -> super::AnswerActions {
+        ask::ANSWER_ACTIONS
     }
 
     fn tool_call_resolved(&self, payload: &Value, native_key: &str) -> bool {

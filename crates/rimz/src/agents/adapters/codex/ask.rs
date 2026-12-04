@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agents::{AnswerPlanErr, AnswerStep, AskKind, AskReply, non_empty_trimmed};
+use crate::agents::answer::{DecisionOffer, DecisionOption, StaticAnswerStep};
+use crate::agents::{AnswerActions, AnswerStep, PlanDecision, QuestionAnswers, non_empty_trimmed};
 use crate::pane::keys::NamedKey;
 use crate::transcript::{AskAnswer, AskOption, AskQuestion};
 
@@ -133,19 +134,29 @@ pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec
 }
 
 pub(super) fn plan_question(plan: &str) -> Option<Vec<AskQuestion>> {
-    super::super::question::plan_question(plan, plan_options())
+    super::super::question::plan_question(plan, vec![PLAN_OFFER.ask_option()])
 }
 
-pub(super) fn plan_options() -> Vec<AskOption> {
-    vec![AskOption {
-        label: "implement".to_owned(),
+const PLAN_OFFER: DecisionOffer<PlanDecision> = DecisionOffer {
+    decision: PlanDecision::Approve,
+    option: DecisionOption {
+        label: "implement",
         description: Some(
-            "Pick 'Yes, implement this plan' in Codex — switches to Default mode and submits the implementation prompt"
-                .to_owned(),
+            "Pick 'Yes, implement this plan' in Codex — switches to Default mode and submits the implementation prompt",
         ),
-        caution: Some("switches from Plan mode to Default mode".to_owned()),
-    }]
-}
+        caution: Some("switches from Plan mode to Default mode"),
+    },
+    // Codex 0.144.3, verified 2026-07-13: the selector opens on
+    // "Yes, implement this plan" and Enter submits "Implement the plan."
+    steps: &[StaticAnswerStep::Key(NamedKey::Enter)],
+    pane_actions: "keep-planning, clear-context implementation, and refinement",
+};
+
+pub(super) const ANSWER_ACTIONS: AnswerActions = AnswerActions {
+    permission: None,
+    plan_approval: Some(&PLAN_OFFER),
+    question: Some(plan_questions),
+};
 
 pub(super) fn answer_detail(
     tool_name: &str,
@@ -205,86 +216,34 @@ pub(super) fn submitted_prompt_answer(prompt: &str) -> Option<Vec<AskAnswer>> {
     }])
 }
 
-pub(super) fn answer_plan(
-    kind: AskKind,
-    questions: &[AskQuestion],
-    answers: &[AskReply],
-) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    match kind {
-        AskKind::PlanApproval => plan_approval_answer_plan(answers),
-        AskKind::Question => question_answer_plan(questions, answers),
-        AskKind::Permission => Err(AnswerPlanErr::Invalid(
-            "permission answers require the Codex pane".to_owned(),
-        )),
-    }
-}
-
-pub(super) const PLAN_PANE_ACTIONS: &str =
-    "keep-planning, clear-context implementation, and refinement";
-
-fn plan_approval_answer_plan(answers: &[AskReply]) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    let [answer] = answers else {
-        return Err(AnswerPlanErr::Invalid(
-            "plan approvals require exactly one answer".to_owned(),
-        ));
-    };
-    match answer.picks.as_slice() {
-        // Codex 0.144.3, verified 2026-07-13: the selector opens on
-        // "Yes, implement this plan" and Enter submits "Implement the plan."
-        [0] if answer.text.is_none() => Ok(vec![AnswerStep::Key(NamedKey::Enter)]),
-        _ => Err(AnswerPlanErr::Invalid(format!(
-            "plan approvals accept only `implement`; {PLAN_PANE_ACTIONS} require the Codex pane"
-        ))),
-    }
-}
-
-fn question_answer_plan(
-    questions: &[AskQuestion],
-    answers: &[AskReply],
-) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    if questions.len() != answers.len() {
-        return Err(AnswerPlanErr::Invalid(format!(
-            "expected {} answers, got {}",
-            questions.len(),
-            answers.len()
-        )));
-    }
+fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, String> {
     let mut steps = Vec::new();
-    for (question, answer) in questions.iter().zip(answers) {
+    for answer in answers.items() {
+        let question = answer.question();
         if question.multi_select {
-            return Err(AnswerPlanErr::Invalid(
-                "multi-select questions require the Codex pane".to_owned(),
-            ));
+            return Err("multi-select questions require the Codex pane".to_owned());
         }
-        if answer.text.is_some() {
-            return Err(AnswerPlanErr::Invalid(
-                "free-text question answers require the Codex pane".to_owned(),
-            ));
+        if answer.text().is_some() {
+            return Err("free-text question answers require the Codex pane".to_owned());
         }
-        let [pick] = answer.picks.as_slice() else {
-            return Err(AnswerPlanErr::Invalid(
-                "Codex questions require exactly one option pick".to_owned(),
-            ));
-        };
-        let Some(option) = question.options.get(*pick) else {
-            return Err(AnswerPlanErr::Invalid(format!(
-                "option {} is out of range for a {}-option Codex question",
-                pick + 1,
-                question.options.len()
-            )));
+        // QuestionAnswer guarantees a non-empty answer with at most one pick on
+        // a single-select question; multi-select and text were refused above.
+        let [pick] = answer.picks() else {
+            unreachable!("non-empty single-select answer without text has exactly one pick");
         };
         if matches!(
-            option.label.to_ascii_lowercase().as_str(),
+            pick.option().label.to_ascii_lowercase().as_str(),
             "other" | "none of the above"
         ) {
-            return Err(AnswerPlanErr::Invalid(
-                "custom free-text options require the Codex pane".to_owned(),
-            ));
+            return Err("custom free-text options require the Codex pane".to_owned());
         }
         // Codex 0.144.3, verified 2026-07-13: each tab starts on option zero;
         // Down selects by index and Enter commits, advances, and submits on the
         // final question.
-        steps.extend(std::iter::repeat_n(AnswerStep::Key(NamedKey::Down), *pick));
+        steps.extend(std::iter::repeat_n(
+            AnswerStep::Key(NamedKey::Down),
+            pick.index(),
+        ));
         steps.push(AnswerStep::Key(NamedKey::Enter));
     }
     Ok(steps)

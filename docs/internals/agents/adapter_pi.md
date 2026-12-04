@@ -171,7 +171,7 @@ The extension cannot tell a dialog that a slash command opened from one a tool o
 
 ### Answering
 
-`ask::answer_plan` drives the rpiv questionnaire with keys. Focus starts on option zero, and every question ends with a `Type something.` row ([pi-reference.md](../../externals/agent-adapter/pi-reference.md#rpiv-ask-user-question-questionnaire)):
+`ask::ANSWER_ACTIONS` declares `Question` support via `ask::plan_questions` and leaves `Permission` and `PlanApproval` unsupported (`AnswerErr::Unsupported`, routed to `AskRoute::Pane`). Focus starts on option zero, and every questionnaire question ends with a `Type something.` row ([pi-reference.md](../../externals/agent-adapter/pi-reference.md#rpiv-ask-user-question-questionnaire)):
 
 | Answer | Keys |
 | --- | --- |
@@ -180,7 +180,7 @@ The extension cannot tell a dialog that a slash command opened from one a tool o
 | typed text, any shape | Down once per option to the custom row, paste, Enter |
 | several questions | each question's keys, then Enter on the Submit tab |
 
-The plan refuses a non-`Question` ask, an ask without structured questions (every extension dialog, with a hint to answer in the pane), an answer count that differs from the question count, picks combined with text in one answer, an out-of-range or repeated pick, and more than one pick on a single-select question.
+An extension dialog (`ui_prompt_start`) writes no transcript `Ask` entry, so `agents::read_open_ask` synthesizes one zero-option `Question` with the dialog's title and routes it to `AskRoute::Shell`; `rimz answer` hints `--text "<answer>"`, and `ask::plan_questions` emits `Paste` and `Enter` with zero `Down` presses. An `OptionRef` names only an option of its own question, and `QuestionAnswers` and `QuestionAnswer` reject an empty question list, an answer count mismatch, repeated picks, blank text, empty answers, and more than one pick on a single-select question before planning; `ask::plan_questions` refuses picks combined with text in one answer (`AnswerErr::Invalid`).
 
 ### Neutral output
 
@@ -369,7 +369,7 @@ Historical tool statistics count the `toolCall` blocks inside the assistant entr
 
 - Shared accounts read the same sessions through the `sessions/` link, so the newest session drives backing-provider selection for every shared account. Another account's session can change the displayed provider, and a new session moves all their inputs stamps. Pi sessions do not record which account wrote them.
 - An exported `PI_CODING_AGENT_SESSION_DIR` overrides every account's session root regardless of history mode. Spend discovery deduplicates identical paths with named logins first, so those sessions can be attributed to a standalone pool instead of the default pool. Pi's `settings.json` can also set `sessionDir`, but RimZ does not read that setting for spend discovery.
-- Pi has no native tool-permission policy or questionnaire. A permission-gate extension's dialog raises a generic question wait on Pi 0.84.4 and later, with no permission kind and no `rimz answer` support.
+- Pi has no native tool-permission policy or questionnaire. A permission-gate extension's dialog raises a generic question wait on Pi 0.84.4 and later, with no permission kind. `rimz answer --text` types the text and presses Enter in the dialog ([Answering](#answering)); no run against a live `select` or `confirm` dialog confirms what that does.
 - Subagents stay partial: nicobailon foreground children stay invisible until the user lists the extension path for them, and a reused child row keeps its first verdict.
 - Launch reminders and fast each need an extension that implements them: `pi --no-extensions` runs without either, and an older extension can lack one or both. Fast also needs Pi 0.57.0 or newer; missing or stale extensions never refuse a launch, and `rimz start` offers to refresh a changed managed extension.
 - A project not allowed the requested tier gets OpenAI's 400 on each request. RimZ does not retry without the tier; relaunch with `--no-fast` to drop the request.
