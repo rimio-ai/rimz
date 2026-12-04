@@ -42,7 +42,7 @@ Each fact has one owning page. Every other page links to it with a half-line of 
 How to find the sentences a change made false.
 
 - Grep also the verbs a removed mechanism is described by. When a second input joins an outcome one key decided, grep the old key beside the outcome's verbs in both orders (`'mcps.{0,60}(choos|decid|serv)'` and its reverse), not only the phrases the plan lists.
-- A corrected claim about what a command does on a surface is grepped by the command's name across the page that owns the surface and the command's reference page (`rg -n 'rimz answer' docs/internals/agents/adapter_pi.md docs/reference/cli/asks.md`): a Known gaps or limits list restates the old claim in other words.
+- A corrected claim about what a command does on a surface is grepped by the command's name across the page that owns the surface and the command's reference page: a known-gaps or limits list there restates the old claim in other words.
 - A set that gains or loses a member is found by two existing members joined by `.*` in both orders, by the old count beside the set's noun, and, where a table documents it, by one member as a cell (``rg -n '^\| `lifted` \|'``).
 - A renumbered list moves every citation by number (`check 13`). A page that gains a new kind of content updates its one-line summary on each page that links to it.
 - A renamed identifier's stem is also grepped over test function names without `-w` (`rg -n 'fn <stem>_'`), since `rg -w` cannot match `fn agent_breakdown_folds_tail`.
