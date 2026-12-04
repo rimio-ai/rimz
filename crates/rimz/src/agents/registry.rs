@@ -278,15 +278,20 @@ pub enum AutoCompactEnforcer {
 
 /// Derive who enforces an `auto-compact` ceiling on `definition`, or `None` when
 /// neither the provider nor RimZ can enforce one. RimZ enforces it where the provider has no
-/// native window, the kind takes part in compaction ([`soft_compact_skip`] is `None`), and its
-/// message keys were checked against the agent ([`MessageKeys::implemented`]), since enforcing
-/// interrupts a busy agent with a key that must stop it and a stop its decoder must report.
+/// native window switch, does not run its own unconfigurable built-in auto-compaction
+/// (`LaunchSpec::native_auto_compact`), takes part in compaction ([`soft_compact_skip`] is
+/// `None`), and its message keys were checked against the agent ([`MessageKeys::implemented`]),
+/// since enforcing interrupts a busy agent with a key that must stop it and a stop its decoder
+/// must report.
 ///
 /// [`MessageKeys::implemented`]: super::MessageKeys::implemented
 pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompactEnforcer> {
     let launch = &definition.spec().launch;
     if launch.presets.auto_compact.is_some() {
         return Some(AutoCompactEnforcer::Native);
+    }
+    if launch.native_auto_compact {
+        return None;
     }
     (launch.message_keys.implemented && soft_compact_skip(definition).is_none())
         .then_some(AutoCompactEnforcer::Rimz)

@@ -2954,3 +2954,42 @@ fn embedded_stored_profile_relaunch_resolves_embedded_row_over_shared_namesake()
         Some(vec!["Read", "Bash"])
     );
 }
+
+#[test]
+fn deepseek_resume_replays_settled_permission_mode_for_env_transport() {
+    use crate::agents::PermissionMode::{Ask, Auto, Plan, Yolo};
+
+    let kind = AgentKind::new_unchecked("deepseek");
+    let profiles = project_profiles("");
+    for (stamped, expected) in [
+        (None, None),
+        (Some(Plan), Some(Plan)),
+        (Some(Ask), Some(Ask)),
+        (Some(Auto), Some(Ask)),
+        (Some(Yolo), Some(Yolo)),
+    ] {
+        let bare = bare_posture(stamped, &kind);
+        assert_eq!(bare.mode, expected, "bare {stamped:?}");
+        assert!(bare.args.is_empty(), "bare {stamped:?}: {:?}", bare.args);
+
+        let record = crate::agents::LaunchRecord::default();
+        let resolved = resolve_posture(
+            PostureRequest {
+                record: Some(&record),
+                profile: None,
+                kind: &kind,
+                stamped_mode: stamped,
+                stamped_tier: None,
+            },
+            &profiles,
+            None,
+        );
+        assert!(resolved.degraded.is_none(), "{:?}", resolved.degraded);
+        assert_eq!(resolved.launch.mode, expected, "resolved {stamped:?}");
+        assert!(
+            resolved.launch.args.is_empty(),
+            "resolved {stamped:?}: {:?}",
+            resolved.launch.args
+        );
+    }
+}

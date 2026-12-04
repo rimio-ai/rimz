@@ -32,6 +32,8 @@ const ENV_LAUNCH_AUTO_APPROVE: &str = "RIMZ_LAUNCH_AUTO_APPROVE";
 const ENV_LONG_CACHE_ENV: &str = "RIMZ_LONG_CACHE_ENV";
 /// The exact `KEY=VALUE` pair this launch set for the provider's code mode.
 const ENV_CODE_MODE_ENV: &str = "RIMZ_CODE_MODE_ENV";
+/// The exact `KEY=VALUE` pair this launch set for an env-transport permission mode.
+const ENV_PERMISSION_MODE_ENV: &str = "RIMZ_PERMISSION_MODE_ENV";
 /// The config member (`CodeModeSwitch::Config`'s marker) a launch wrote for the provider's
 /// code mode. Only a launch of the kind that declares the marker clears it, so it outlives
 /// launches of other kinds in between.
@@ -1616,22 +1618,16 @@ fn compile_agent_process_in(
         }
         _ => false,
     };
-    let ask = adapter
-        .spec()
-        .launch
-        .permission_args(crate::agents::PermissionMode::Ask);
     let hooks_disabled = adapter
         .hooks_installed(&login_env)
         .then(|| adapter.hooks_disabled(cwd, &login_env))
         .flatten();
     let conflict = hooks_disabled.or_else(|| {
-        if ask.is_empty()
-            || !request
-                .action
-                .extra_args()
-                .windows(ask.len())
-                .any(|args| args == ask.as_slice())
-        {
+        if !ask_mode_enforced(
+            adapter.spec().launch,
+            request.action.extra_args(),
+            request.identity.params.mode,
+        ) {
             return None;
         }
         adapter.ask_unenforced(cwd, &login_env)
@@ -1873,6 +1869,22 @@ fn compile_agent_process_in(
     if release_code_mode {
         env.remove(ENV_CODE_MODE_CONFIG);
         unset.insert(ENV_CODE_MODE_CONFIG.to_owned());
+    }
+    release_stamped_pair(
+        &mut env,
+        &mut unset,
+        &skill_env,
+        &secret_keys,
+        ENV_PERMISSION_MODE_ENV,
+    );
+    // An explicit or settled mode stamps over an inherited export or trusted `[[agents]]` env
+    // value so the child's environment matches its recorded mode and child-permission ceiling;
+    // when no mode is requested, an outer RimZ stamp is released while a user value stays.
+    if let Some(mode) = request.identity.params.mode
+        && let Some(resolved) = adapter.spec().launch.permission.resolve_mode(Some(mode))
+        && let Some((key, value)) = adapter.spec().launch.permission_env(resolved)
+    {
+        stamp_pair(&mut env, &mut unset, ENV_PERMISSION_MODE_ENV, key, value);
     }
     if frontend.extension_auto_approve {
         env.insert(ENV_LAUNCH_AUTO_APPROVE.to_owned(), "1".to_owned());
@@ -2354,6 +2366,27 @@ fn compose_agent_env(
         });
     }
     Ok(env)
+}
+
+/// Whether this launch requests Ask through a declared argv vector or env-var transport.
+fn ask_mode_enforced(
+    launch: crate::agents::definition::LaunchSpec,
+    extra_args: &[String],
+    mode: Option<crate::agents::PermissionMode>,
+) -> bool {
+    let ask = launch.permission_args(crate::agents::PermissionMode::Ask);
+    if !ask.is_empty()
+        && extra_args
+            .windows(ask.len())
+            .any(|args| args == ask.as_slice())
+    {
+        return true;
+    }
+    launch
+        .permission_env(crate::agents::PermissionMode::Ask)
+        .is_some()
+        && mode.and_then(|mode| launch.permission.resolve_mode(Some(mode)))
+            == Some(crate::agents::PermissionMode::Ask)
 }
 
 /// Removes the inherited provider pair an outer launch stamped under `marker`, and the

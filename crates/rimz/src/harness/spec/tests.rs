@@ -2765,7 +2765,13 @@ fn virtual_cells_obey_adapter_capabilities_and_profile_overrides() {
 
 #[test]
 fn mapped_permission_cells_accept_empty_vectors_without_widening_other_kinds() {
-    for spec in ["opencode-auto", "pi-auto", "pi-yolo"] {
+    for spec in [
+        "opencode-auto",
+        "pi-auto",
+        "pi-yolo",
+        "deepseek-auto",
+        "deepseek-yolo",
+    ] {
         for suffix in ["", "-fast"] {
             let layout =
                 parse_layout_spec(&format!("{spec}{suffix}"), &no_profiles(), &no_commands());
@@ -2776,8 +2782,10 @@ fn mapped_permission_cells_accept_empty_vectors_without_widening_other_kinds() {
         "amp-auto",
         "kiro-auto",
         "hermes-auto",
+        "minimax-auto",
         "droid-yolo",
         "amp-yolo",
+        "minimax-yolo",
     ] {
         for suffix in ["", "-fast"] {
             assert!(

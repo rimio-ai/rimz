@@ -320,11 +320,16 @@ fn prepare(
             if index == leader_index && cell.launch.mode.is_none() {
                 let adapter = crate::agents::find_definition(&cell.kind)
                     .with_context(|| format!("unknown agent kind `{}`", cell.kind))?;
-                cell.launch.mode = adapter.spec().launch.settle_permission_mode(
-                    &mut cell.args,
-                    None,
-                    Some(PermissionMode::Auto),
-                );
+                if let Some(warning) =
+                    crate::harness::plan::LaunchFinalizeWarning::settle_permission_mode(
+                        cell,
+                        adapter,
+                        None,
+                        Some(PermissionMode::Auto),
+                    )
+                {
+                    interaction.notice(Notice::LaunchWarning(&warning))?;
+                }
             }
         }
         (layout, None, finalized.inferred_lane, leader_index)

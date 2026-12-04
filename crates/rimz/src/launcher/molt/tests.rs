@@ -649,3 +649,123 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
     .expect("cross-kind molt");
     assert_eq!(login.name().as_str(), "team");
 }
+
+#[test]
+fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
+    use crate::agents::PermissionMode::{Ask, Auto, Yolo};
+
+    let (_dir, machine, effective) = loaded_molt_fixture(&[], None);
+    for (source_mode, expected_mode, expect_warning) in [
+        (Some(Auto), Some(Ask), true),
+        (Some(Yolo), Some(Yolo), false),
+        (None, None, false),
+    ] {
+        let mut agent = crate::testkit::agent_state("kimi", "src", jiff::Timestamp::UNIX_EPOCH);
+        agent.mode = source_mode;
+        let mut warnings = Vec::new();
+        let (kind, posture) = replacement_posture(
+            &agent,
+            &machine,
+            &effective,
+            "deepseek",
+            None,
+            &mut |message| {
+                warnings.push(message);
+                Ok(())
+            },
+        )
+        .expect("molt into deepseek");
+        assert_eq!(kind.as_str(), "deepseek");
+        assert_eq!(posture.launch.mode, expected_mode, "{source_mode:?}");
+        assert!(
+            posture.launch.args.is_empty(),
+            "{source_mode:?}: {:?}",
+            posture.launch.args
+        );
+        if expect_warning {
+            assert_eq!(
+                warnings,
+                [
+                    "warning: `deepseek`: deepseek has no automatic-approval mode under RimZ; launching in ask mode"
+                ],
+                "{source_mode:?}"
+            );
+        } else {
+            assert!(warnings.is_empty(), "{source_mode:?}: {warnings:?}");
+        }
+    }
+}
+
+#[test]
+fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_label() {
+    use crate::agents::PermissionMode::{Ask, Auto, Yolo};
+
+    let (_dir, machine, effective) = loaded_molt_fixture(
+        &[],
+        Some(
+            "[profiles.worker]\n\
+             description = 'DeepSeek auto worker'\n\
+             agent = 'deepseek'\n\
+             mode = 'auto'\n\
+             [agents.teams.forge]\nleader = 'coder'\n\
+             roles = [{ role = 'coder', profile = 'worker' }]\n",
+        ),
+    );
+
+    let mut yolo_agent =
+        crate::testkit::agent_state("deepseek", "src-yolo", jiff::Timestamp::UNIX_EPOCH);
+    yolo_agent.profile = Some("worker".into());
+    yolo_agent.mode = Some(Yolo);
+    let mut yolo_warnings = Vec::new();
+    let (kind, posture) = replacement_posture(
+        &yolo_agent,
+        &machine,
+        &effective,
+        "deepseek",
+        None,
+        &mut |message| {
+            yolo_warnings.push(message);
+            Ok(())
+        },
+    )
+    .expect("molt yolo agent on auto profile");
+    assert_eq!(kind.as_str(), "deepseek");
+    assert_eq!(posture.launch.mode, Some(Yolo));
+    assert_eq!(
+        agents::find_definition(kind.as_str())
+            .unwrap()
+            .spec()
+            .launch
+            .permission_env(Yolo),
+        Some(("DSH_PERMISSION_MODE", "danger-full-access"))
+    );
+    assert!(yolo_warnings.is_empty(), "{yolo_warnings:?}");
+
+    let mut role_agent =
+        crate::testkit::agent_state("deepseek", "src-auto", jiff::Timestamp::UNIX_EPOCH);
+    role_agent.profile = Some("worker".into());
+    role_agent.team = Some("forge".into());
+    role_agent.role = Some("coder".into());
+    role_agent.mode = Some(Auto);
+    let mut role_warnings = Vec::new();
+    let (kind, posture) = replacement_posture(
+        &role_agent,
+        &machine,
+        &effective,
+        "deepseek",
+        None,
+        &mut |message| {
+            role_warnings.push(message);
+            Ok(())
+        },
+    )
+    .expect("molt auto role agent on auto profile");
+    assert_eq!(kind.as_str(), "deepseek");
+    assert_eq!(posture.launch.mode, Some(Ask));
+    assert_eq!(
+        role_warnings,
+        [
+            "warning: `forge.coder`: deepseek has no automatic-approval mode under RimZ; launching in ask mode"
+        ]
+    );
+}

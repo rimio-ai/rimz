@@ -13,6 +13,7 @@ fn permission_settlement_defaults_and_maps_each_kind() {
         ("opencode", Some(Auto), [Auto, Auto, Auto, Yolo]),
         ("pi", Some(Yolo), [Yolo; 4]),
         ("amp", None, [Plan, Ask, Auto, Yolo]),
+        ("deepseek", None, [Plan, Ask, Ask, Yolo]),
     ] {
         let launch = crate::agents::spec_by_kind(kind).unwrap().launch;
         assert_eq!(

@@ -184,6 +184,7 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             effort: Some(super::StaticPresetMatcher::Flag(&["--thinking"])),
             system_prompt_file: Some(super::StaticPresetMatcher::TextFlag(&["--system-prompt"])),
             fast: super::FastSwitch::ExtensionEnv,
+            ..super::PresetMatchers::EMPTY
         },
         message_keys: crate::agents::MessageKeys {
             send_now: &[crate::pane::keys::KeyStep::now(

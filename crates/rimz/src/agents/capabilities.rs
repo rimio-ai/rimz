@@ -1061,9 +1061,8 @@ pub trait LaunchCapability: CoreCapability {
     }
 
     /// Env vars pinned onto every spawn of this agent — the launch contract
-    /// the integration depends on. Applied last at spawn, over any configured
-    /// env, so configuration cannot switch the agent into a mode the
-    /// integration cannot drive.
+    /// the integration depends on. Applied over trusted project `[[agents]]`
+    /// env, ahead of per-launch `extra_env` and RimZ identity env.
     fn launch_env(&self) -> Vec<(&'static str, &'static str)> {
         Vec::new()
     }

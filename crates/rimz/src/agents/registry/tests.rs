@@ -473,12 +473,6 @@ fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported()
             assert!(!command.command.is_empty() && command.command.starts_with('/'));
             continue;
         }
-        // DeepSeek observes compaction through plugin hooks while declaring no
-        // manual compact command; `soft_compact_skip` skips it via
-        // `NoCompactCommand`.
-        if adapter.spec().kind == "deepseek" {
-            continue;
-        }
         assert!(
             matches!(
                 adapter
@@ -505,7 +499,6 @@ fn soft_compact_participation_pins_every_builtin_skip_and_reason() {
         skipped,
         [
             ("amp", "no compact command".into()),
-            ("deepseek", "no compact command".into()),
             ("hermes", "no compaction signal".into()),
             ("kiro", "no compaction signal".into()),
             ("minimax", "no live context reading".into()),
@@ -524,7 +517,7 @@ fn soft_compact_participation_pins_every_builtin_skip_and_reason() {
         unreminded,
         [
             ("amp", "no compact command".into()),
-            ("deepseek", "no compact command".into()),
+            ("deepseek", "no hook context".into()),
             ("hermes", "no compaction signal".into()),
             ("kimi", "no hook context".into()),
             ("kiro", "no compaction signal".into()),

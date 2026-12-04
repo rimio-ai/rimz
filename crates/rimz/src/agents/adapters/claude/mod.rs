@@ -232,7 +232,9 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
                 on: &["--settings", CLAUDE_FAST_SETTINGS],
                 off: &["--settings", CLAUDE_FAST_OFF_SETTINGS],
             },
+            ..super::PresetMatchers::EMPTY
         },
+        ..super::LaunchSpec::EMPTY
     },
 };
 

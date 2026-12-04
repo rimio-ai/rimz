@@ -3280,16 +3280,17 @@ fn virtual_agent_shape(raw: &str) -> bool {
 
 fn supported_virtual_agent_args(kind: &str, mode: PermissionMode) -> Option<Vec<String>> {
     let adapter = crate::agents::find_definition(kind)?;
-    let args = adapter.spec().launch.permission_args(mode);
+    let launch = adapter.spec().launch;
+    let args = launch.permission_args(mode);
+    let has_env = launch
+        .permission
+        .resolve_mode(Some(mode))
+        .is_some_and(|resolved| launch.permission_env(resolved).is_some());
     if mode == PermissionMode::Ask
         || mode == PermissionMode::Plan
         || !args.is_empty()
-        || adapter
-            .spec()
-            .launch
-            .permission
-            .resolve_mode(None)
-            .is_some()
+        || has_env
+        || launch.permission.resolve_mode(None).is_some()
     {
         Some(args)
     } else {

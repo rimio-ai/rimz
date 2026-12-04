@@ -344,7 +344,9 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
                 on: &["-c", "service_tier=fast", "-c", "features.fast_mode=true"],
                 off: &["-c", "service_tier=default"],
             },
+            ..super::PresetMatchers::EMPTY
         },
+        ..super::LaunchSpec::EMPTY
     },
 };
 

@@ -4811,6 +4811,7 @@ fn a_provider_temp_root_follows_tmpdir() {
                             | "RIMZ_LONG_CACHE_ENV"
                             | "RIMZ_CODE_MODE_ENV"
                             | "RIMZ_CODE_MODE_CONFIG"
+                            | "RIMZ_PERMISSION_MODE_ENV"
                             | "RIMZ_MCP_SERVE"
                             | "RIMZ_MCP_CWD"
                     )

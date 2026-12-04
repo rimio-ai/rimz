@@ -215,7 +215,10 @@ impl<'de> Deserialize<'de> for Toggle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SkippedPresetField {
     AutoCompact(String),
-    Effort(String),
+    Effort {
+        value: String,
+        reason: Option<&'static str>,
+    },
     /// Effort on a model session-step kind launched without a model.
     EffortNeedsModel(String),
     /// Effort on a model session-step kind resumed without a model switch.
@@ -286,6 +289,9 @@ pub struct LaunchSpec {
     pub permission: LaunchPermissionArgs,
     pub max_turn_flag: Option<&'static str>,
     pub compact_command: Option<CompactCommand>,
+    /// The provider runs built-in auto-compaction at an unconfigurable threshold, so RimZ does
+    /// not layer a second mid-turn `auto-compact` ceiling when `presets.auto_compact` is `None`.
+    pub(super) native_auto_compact: bool,
     pub message_keys: MessageKeys,
     pub presets: PresetMatchers,
     /// Provider env pair requesting long prompt-cache retention for a keep-warm launch.
@@ -310,6 +316,7 @@ impl LaunchSpec {
         permission: LaunchPermissionArgs::EMPTY,
         max_turn_flag: None,
         compact_command: None,
+        native_auto_compact: false,
         message_keys: MessageKeys::NOT_YET_IMPLEMENTED,
         presets: PresetMatchers::EMPTY,
         long_cache_env: None,
@@ -330,6 +337,25 @@ impl LaunchSpec {
             PermissionMode::Plan => self.permission.plan,
         };
         args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    /// Render the environment pair for one supervised permission posture, if the provider carries
+    /// permission mode through its launch environment rather than CLI argv.
+    pub(crate) fn permission_env(
+        self,
+        mode: PermissionMode,
+    ) -> Option<(&'static str, &'static str)> {
+        let env = self.permission.env?;
+        env.value(mode).map(|value| (env.key, value))
+    }
+
+    /// Optional adapter-declared reason why a typed preset field cannot be set per launch.
+    pub(crate) fn unsupported_preset_reason(self, field: PresetField) -> Option<&'static str> {
+        match field {
+            PresetField::Model => self.presets.model_unsupported_reason,
+            PresetField::Effort => self.presets.effort_unsupported_reason,
+            PresetField::AutoCompact | PresetField::SystemPromptFile => None,
+        }
     }
 
     /// Settle final argv containing the requested mode's rendered vector, if any.
@@ -492,7 +518,10 @@ impl LaunchSpec {
         if !self.supports_preset(PresetField::Effort)
             && let Some(value) = preset.effort.take()
         {
-            skipped.push(SkippedPresetField::Effort(value));
+            skipped.push(SkippedPresetField::Effort {
+                value,
+                reason: self.presets.effort_unsupported_reason,
+            });
         }
         if let FastSwitch::Unsupported { fix, off_fix } = self.presets.fast {
             match preset.fast {
@@ -527,7 +556,10 @@ impl LaunchSpec {
             .effort
             .take()
             .filter(|value| !value.is_empty())
-            .map(SkippedPresetField::Effort)
+            .map(|value| SkippedPresetField::Effort {
+                value,
+                reason: None,
+            })
     }
 
     /// Launch `max` effort at `model`'s highest level when the kind's effort list lacks
@@ -637,38 +669,31 @@ impl LaunchSpec {
                     values,
                 });
             }
+            let unsupported = || PresetErr::UnsupportedField {
+                agent: agent_kind,
+                field: field_name,
+                reason: self.unsupported_preset_reason(field),
+            };
             if !self.supports_preset(field) {
-                return Err(PresetErr::UnsupportedField {
-                    agent: agent_kind,
-                    field: field_name,
-                });
+                return Err(unsupported());
             }
             let Some(matcher) = self.preset_arg_matcher(field) else {
                 continue;
             };
             match matcher {
                 PresetArgMatcher::Flag(flags) => {
-                    let flag = flags.first().ok_or(PresetErr::UnsupportedField {
-                        agent: agent_kind,
-                        field: field_name,
-                    })?;
+                    let flag = flags.first().ok_or_else(unsupported)?;
                     argv.extend([flag.clone(), value]);
                 }
                 PresetArgMatcher::ConfigKey { flags, key } => {
-                    let flag = flags.first().ok_or(PresetErr::UnsupportedField {
-                        agent: agent_kind,
-                        field: field_name,
-                    })?;
+                    let flag = flags.first().ok_or_else(unsupported)?;
                     argv.extend([flag.clone(), format!("{key}={value}")]);
                 }
                 PresetArgMatcher::TextFlag(_)
                 | PresetArgMatcher::EnvPathVar(_)
                 | PresetArgMatcher::EnvConfigMember { .. }
                 | PresetArgMatcher::AgentFile(_) => {
-                    return Err(PresetErr::UnsupportedField {
-                        agent: agent_kind,
-                        field: field_name,
-                    });
+                    return Err(unsupported());
                 }
             }
         }
@@ -874,12 +899,35 @@ impl PromptStyle {
     }
 }
 
+/// Environment-variable transport for a provider whose permission mode is selected via env.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PermissionEnv {
+    pub(super) key: &'static str,
+    pub(super) ask: Option<&'static str>,
+    pub(super) auto: Option<&'static str>,
+    pub(super) yolo: Option<&'static str>,
+    pub(super) plan: Option<&'static str>,
+}
+
+impl PermissionEnv {
+    /// The raw env value for `mode`, if the provider accepts one without remapping.
+    const fn value(self, mode: PermissionMode) -> Option<&'static str> {
+        match mode {
+            PermissionMode::Ask => self.ask,
+            PermissionMode::Auto => self.auto,
+            PermissionMode::Yolo => self.yolo,
+            PermissionMode::Plan => self.plan,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LaunchPermissionArgs {
     pub ask: &'static [&'static str],
     pub auto: &'static [&'static str],
     pub yolo: &'static [&'static str],
     pub plan: &'static [&'static str],
+    pub(super) env: Option<PermissionEnv>,
     pub(super) default: Option<PermissionMode>,
     pub(super) mapped_modes: [PermissionMode; 4],
     pub(super) flags: &'static [&'static str],
@@ -892,6 +940,7 @@ impl LaunchPermissionArgs {
         auto: &[],
         yolo: &[],
         plan: &[],
+        env: None,
         default: None,
         mapped_modes: [
             PermissionMode::Plan,
@@ -919,7 +968,11 @@ impl LaunchPermissionArgs {
 #[derive(Clone, Copy, Debug)]
 pub struct PresetMatchers {
     pub model: Option<StaticPresetMatcher>,
+    /// Reason surfaced when `model` is refused because the provider has no per-launch input.
+    pub(super) model_unsupported_reason: Option<&'static str>,
     pub effort: Option<StaticPresetMatcher>,
+    /// Reason surfaced when `effort` is skipped because the provider has no per-launch input.
+    pub(super) effort_unsupported_reason: Option<&'static str>,
     pub auto_compact: Option<StaticPresetMatcher>,
     pub system_prompt_file: Option<StaticPresetMatcher>,
     pub fast: FastSwitch,
@@ -929,7 +982,9 @@ pub struct PresetMatchers {
 impl PresetMatchers {
     pub const EMPTY: Self = Self {
         model: None,
+        model_unsupported_reason: None,
         effort: None,
+        effort_unsupported_reason: None,
         auto_compact: None,
         system_prompt_file: None,
         fast: FastSwitch::NONE,
