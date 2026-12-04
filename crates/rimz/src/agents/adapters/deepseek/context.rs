@@ -36,6 +36,7 @@ fn summarize(log: &SessionLog) -> ContextSummary {
             RecordKind::RequestHeader {
                 model,
                 reasoning_effort,
+                ..
             } => {
                 if let Some(model) = model {
                     model_id = Some(model.clone());
@@ -45,6 +46,7 @@ fn summarize(log: &SessionLog) -> ContextSummary {
             RecordKind::ModelSelection {
                 model,
                 reasoning_effort,
+                ..
             } => {
                 if let Some(model) = model {
                     model_id = Some(model.clone());
@@ -54,6 +56,7 @@ fn summarize(log: &SessionLog) -> ContextSummary {
             RecordKind::RequestContext {
                 model,
                 context_window: window,
+                ..
             } => {
                 if let Some(model) = model {
                     model_id = Some(model.clone());
@@ -68,7 +71,7 @@ fn summarize(log: &SessionLog) -> ContextSummary {
                     occupancy = Occupancy::Measured(*usage);
                 }
             }
-            RecordKind::CompactionSummary => {
+            RecordKind::CompactionSummary { .. } => {
                 occupancy = Occupancy::PostCompactionUnknown;
             }
             RecordKind::UserMessage { source_kind, .. }
@@ -83,6 +86,9 @@ fn summarize(log: &SessionLog) -> ContextSummary {
             | RecordKind::ToolCall { .. }
             | RecordKind::ToolResult { .. }
             | RecordKind::UserMessage { .. }
+            | RecordKind::AssistantAttempt { .. }
+            | RecordKind::SubagentCatalog { .. }
+            | RecordKind::SubagentDescriptor { .. }
             | RecordKind::SessionEndSeed { .. } => {}
         }
     }

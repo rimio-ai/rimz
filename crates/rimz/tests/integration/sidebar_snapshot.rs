@@ -1462,6 +1462,11 @@ fn deepseek_local_store_bootstraps_live_state_and_history_without_events() {
     )
     .expect("publish DeepSeek local-session projection");
 
+    rimz::agents::pricing::testkit::seed_cache(
+        &env.runtime_paths(),
+        r#"{"deepseek/deepseek-flash":{"input_cost_per_token":0.0000003,"output_cost_per_token":0.0000012,"cache_creation_input_token_cost":0.0,"cache_read_input_token_cost":0.000000006}}"#,
+    );
+
     let history = env
         .rimz()
         .args(["agents", "history", session_id, "--json"])
@@ -1476,8 +1481,15 @@ fn deepseek_local_store_bootstraps_live_state_and_history_without_events() {
     assert_eq!(history.as_array().map(Vec::len), Some(1));
     assert_eq!(history[0]["prompt"], "ping");
     assert_eq!(history[0]["outcome"], "done");
-    assert_eq!(history[0]["fresh_input"], 0);
-    assert_eq!(history[0]["output"], 0);
-    assert!(history[0]["cost_usd"].is_null());
+    assert_eq!(history[0]["fresh_input"], 200_000);
+    assert_eq!(history[0]["output"], 2_000);
+    assert_eq!(history[0]["cache_read"], 220_000);
+    assert_eq!(history[0]["api_calls"], 1);
+    let cost_usd = history[0]["cost_usd"].as_f64().expect("priced turn cost");
+    let expected_cost = 200_000.0 * 0.0000003 + 2_000.0 * 0.0000012 + 220_000.0 * 0.000000006;
+    assert!(
+        (cost_usd - expected_cost).abs() < 1e-12,
+        "expected {expected_cost}, got {cost_usd}"
+    );
     assert_eq!(std::fs::read(&event_log).unwrap_or_default(), before);
 }

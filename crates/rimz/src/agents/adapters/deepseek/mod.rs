@@ -1,12 +1,13 @@
 //! DeepSeek (`dsh-tui`) built-in adapter: in-process Cordis plugin hooks and
 //! installer, pane recognition, composer messaging keys, and session-log-derived
-//! discovery, fallback lifecycle, resume, history, and context fill.
+//! discovery, fallback lifecycle, resume, history, context fill, and spend.
 
 mod context;
 mod install;
 mod log;
 mod payloads;
 mod session;
+mod spend;
 mod transcript;
 
 #[cfg(test)]
@@ -28,10 +29,11 @@ use crate::agents::payload::decode_or_default;
 use crate::agents::question;
 use crate::agents::{
     AgentContext, AgentLifecycleObservation, AgentTurnError, AskKind, ContextObservation,
-    HookOutput, HookRouting, LocalContextRefresh, LocalContextRefreshCtx, LocalSessionObservation,
-    MessageKeys, RefreshTrigger, Result, SanitizedPrompt, SessionOrigin, SubagentIdentity,
-    TranscriptMessage, TranscriptPage, TranscriptPosition, TranscriptStat, TurnErrorClass,
-    non_empty_trimmed, optional_payload_string, resolve_subagent_identity, sanitize_user_prompt,
+    FieldPatch, HookOutput, HookRouting, LocalContextPatch, LocalContextRefresh,
+    LocalContextRefreshCtx, LocalSessionObservation, MessageKeys, RefreshTrigger, Result,
+    SanitizedPrompt, SessionOrigin, SubagentIdentity, TranscriptMessage, TranscriptPage,
+    TranscriptPosition, TranscriptStat, TurnErrorClass, non_empty_trimmed, optional_payload_string,
+    pricing, resolve_subagent_identity, sanitize_user_prompt,
 };
 use crate::ids::AgentSessionId;
 use crate::pane::keys::{KeyStep, NamedKey};
@@ -169,18 +171,19 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
     context_usage: ConcernCoverage::Wired {
         via: "dsh session.v4.jsonl[.zstd] assistant/message.usage and request/context.contextWindow",
     },
-    realtime_cost: ConcernCoverage::Unsupported {
-        reason: "session spend and pricing are not wired yet",
+    realtime_cost: ConcernCoverage::Wired {
+        via: "dsh session.v4.jsonl[.zstd] token usage (main and child logs) priced through the shared price book",
     },
     rich_context: ConcernCoverage::Partial {
-        via: "agent_version from plugin hooks plus model, effort, and context window from session.v4.jsonl[.zstd]",
-        gap: "no session title or spend wiring yet",
+        via: "agent_version from plugin hooks plus model, effort, context window, and live spend from session.v4.jsonl[.zstd]",
+        gap: "session title is not read",
     },
     hook_install: ConcernCoverage::Wired {
         via: "$DSH_HOME/profiles/dsh-tui/rimz.mjs via cordis.patch.yml",
     },
-    account_spend: ConcernCoverage::Unsupported {
-        reason: "account probe and spend aggregation are not wired yet",
+    account_spend: ConcernCoverage::Partial {
+        via: "dsh session.v4.jsonl[.zstd] token usage under $DSH_HOME/sessions priced through the shared price book at peak USD list rates",
+        gap: "account login and balance are not wired; peak list-rate USD is not the wallet charge (off-peak is half price and CNY wallets use separate CNY rates)",
     },
     tool_stats: ConcernCoverage::Partial {
         via: "tool_end tool_name on live turns",
@@ -196,12 +199,12 @@ const DEEPSEEK_USER_COVERAGE: UserCoverage = UserCoverage {
         note: "the card follows turns, tool activity, compaction, and session end live through the DeepSeek plugin",
     },
     live: CapabilityLevel::Partial {
-        shows: "model, effort, engine version, and context fill",
-        limit: "no live dollar spend yet and fill clears after compaction until the next turn",
+        shows: "model, effort, engine version, context fill, tokens, and list-rate USD spend",
+        limit: "fill clears after compaction; peak list-rate USD is not the wallet charge",
     },
     history: CapabilityLevel::Partial {
-        shows: "live and exited sessions read end to end from the compressed log",
-        limit: "no token totals or dollar spend yet",
+        shows: "live and exited sessions with per-turn tokens and list-rate USD spend",
+        limit: "peak list-rate USD API spend, not off-peak or CNY wallet charges",
     },
     account: CapabilityLevel::Unsupported {
         reason: "account sign-in and usage probes are not wired yet",
@@ -353,6 +356,7 @@ impl CoreCapability for DeepSeekAdapter {
         ));
         crate::agents::AdapterConformance {
             classification,
+            spend: Some(spend::spend_fixture()),
             local_session: Some(session::fixture_observation()),
             context_model: vec![context::context_model_fixture()],
             ..crate::agents::AdapterConformance::default()
@@ -662,6 +666,18 @@ impl TranscriptCapability for DeepSeekAdapter {
     ) -> Option<TranscriptPage> {
         transcript::read_assistant_page(path, session_id, position)
     }
+
+    fn session_turns(
+        &self,
+        path: &Path,
+        messages: &[TranscriptMessage],
+        entries: &[crate::agents::spending::CachedEntry],
+        session_id: &str,
+        session_open: bool,
+        prices: &crate::agents::pricing::PriceBook,
+    ) -> Vec<crate::agents::turns::TurnRecord> {
+        spend::session_turns(path, messages, entries, session_id, session_open, prices)
+    }
 }
 
 impl ContextCapability for DeepSeekAdapter {
@@ -720,12 +736,50 @@ fn refresh_from_path(path: &Path, ctx: &LocalContextRefreshCtx<'_>) -> RefreshPa
     if !log::is_regular_file(path) {
         return RefreshPathOutcome::Miss;
     }
-    let Some(stat) = TranscriptStat::from_path(path) else {
+    let Some(mut stat) = TranscriptStat::from_path(path) else {
         return RefreshPathOutcome::Miss;
     };
     let same_prior = ctx.prior_transcript_path.map(Path::new) == Some(path);
-    if same_prior && ctx.changed_transcript(stat).is_none() {
-        return RefreshPathOutcome::Unchanged;
+    let prior_fold = same_prior.then_some(ctx.prior_spend_fold).flatten();
+    if let Some(prior) = prior_fold {
+        let state: spend::LiveSpendState = prior.cursor.state_as();
+        stat.companion = spend::companion_stat(path, &state.child_ids);
+    }
+    let stat_unchanged = same_prior && ctx.changed_transcript(stat).is_none();
+    if let (true, Some(prior)) = (stat_unchanged, prior_fold) {
+        if !prior.has_unpriced() {
+            return RefreshPathOutcome::Unchanged;
+        }
+        let (prices, book_fingerprint) =
+            pricing::cached_book_with_fingerprint(ctx.shared_pricing_cache_path);
+        if !prior.needs_reprice(book_fingerprint.as_deref()) {
+            return RefreshPathOutcome::Unchanged;
+        }
+        let Some(session_log) = log::read_session_log(path) else {
+            return RefreshPathOutcome::Miss;
+        };
+        if session_log.header.id != ctx.agent_id {
+            return RefreshPathOutcome::Miss;
+        }
+        let (fold, cost, companion) = spend::fold_live_session_with_book(
+            path,
+            &session_log,
+            stat.len,
+            &prices,
+            book_fingerprint.as_deref(),
+        );
+        stat.companion = companion;
+        // Reprice-only pass: leave tail-derived model, effort, and occupancy untouched.
+        return RefreshPathOutcome::Refreshed(Box::new(LocalContextRefresh {
+            context: LocalContextPatch {
+                cost: cost.map_or(FieldPatch::Keep, FieldPatch::Set),
+                ..LocalContextPatch::default()
+            },
+            transcript_path: Some(path.to_string_lossy().into_owned()),
+            transcript_stat: Some(stat),
+            spend_fold: FieldPatch::Set(fold),
+            ..LocalContextRefresh::default()
+        }));
     }
     let Some(session_log) = log::read_session_log(path) else {
         return RefreshPathOutcome::Miss;
@@ -733,15 +787,37 @@ fn refresh_from_path(path: &Path, ctx: &LocalContextRefreshCtx<'_>) -> RefreshPa
     if session_log.header.id != ctx.agent_id {
         return RefreshPathOutcome::Miss;
     }
+    let mut patch = context::refresh_context(&session_log);
+    let (fold, cost, companion) =
+        spend::fold_live_session(path, &session_log, stat.len, ctx.shared_pricing_cache_path);
+    stat.companion = companion;
+    patch.cost = cost.map_or(FieldPatch::Keep, FieldPatch::Set);
     RefreshPathOutcome::Refreshed(Box::new(LocalContextRefresh {
-        context: context::refresh_context(&session_log),
+        context: patch,
         transcript_path: Some(path.to_string_lossy().into_owned()),
         transcript_stat: Some(stat),
+        spend_fold: FieldPatch::Set(fold),
         ..LocalContextRefresh::default()
     }))
 }
 
 impl SpendingCapability for DeepSeekAdapter {
+    fn spending_sources(
+        &self,
+        login_env: &BTreeMap<String, String>,
+    ) -> Vec<crate::agents::spending::SpendingSource> {
+        spend::spending_sources(login_env)
+    }
+
+    fn session_spend_transcripts(
+        &self,
+        session_id: &str,
+        prior_path: Option<&Path>,
+        login_env: &BTreeMap<String, String>,
+    ) -> Vec<PathBuf> {
+        spend::session_spend_transcripts(session_id, prior_path, login_env)
+    }
+
     fn session_transcript(
         &self,
         session_id: &str,
@@ -749,6 +825,15 @@ impl SpendingCapability for DeepSeekAdapter {
         login_env: &BTreeMap<String, String>,
     ) -> Option<PathBuf> {
         session::session_transcript(session_id, prior_path, login_env)
+    }
+
+    fn parse_spend(
+        &self,
+        path: &Path,
+        resume: Option<&crate::agents::spending::SpendCursor>,
+        prices: &crate::agents::pricing::PriceBook,
+    ) -> crate::agents::spending::SpendParse {
+        spend::parse(path, resume, prices)
     }
 }
 

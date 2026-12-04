@@ -203,7 +203,10 @@ pub(super) fn fold_log(log: &SessionLog) -> FoldedSession {
             RecordKind::RequestHeader { .. }
             | RecordKind::RequestContext { .. }
             | RecordKind::ModelSelection { .. }
-            | RecordKind::CompactionSummary => {}
+            | RecordKind::CompactionSummary { .. }
+            | RecordKind::AssistantAttempt { .. }
+            | RecordKind::SubagentCatalog { .. }
+            | RecordKind::SubagentDescriptor { .. } => {}
             RecordKind::TurnEnd { reason } => {
                 first_event_at.get_or_insert(at);
                 last_activity = last_activity.max(at);
@@ -595,7 +598,7 @@ enum SessionsRoot {
     Unreadable,
 }
 
-enum DirCheck {
+pub(super) enum DirCheck {
     Valid(PathBuf),
     Skip,
     Error,
@@ -615,7 +618,7 @@ fn open_sessions_root(home: &Path) -> SessionsRoot {
     }
 }
 
-fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path) -> DirCheck {
+pub(super) fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path) -> DirCheck {
     let Ok(file_type) = entry_file_type(entry) else {
         return DirCheck::Error;
     };
@@ -625,7 +628,7 @@ fn validated_entry_dir(entry: &fs::DirEntry, canonical_parent: &Path) -> DirChec
     canonical_child_dir(&entry.path(), canonical_parent)
 }
 
-fn validated_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
+pub(super) fn validated_child_dir(path: &Path, canonical_parent: &Path) -> DirCheck {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_dir() => canonical_child_dir(path, canonical_parent),
         Ok(_) => DirCheck::Skip,

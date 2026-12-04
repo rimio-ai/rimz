@@ -1827,17 +1827,16 @@ fn local_context_refresh_maps_model_display_effort_usage_window_and_fills_card_g
     let card = card_from_context(record.context.clone(), None);
     assert_eq!(card.context_gauge_percent(), Some(40));
 
-    // Unchanged stat gate returns None and leaves observed_at untouched.
-    let second = DeepSeekAdapter.local_context_refresh(
-        RefreshTrigger::Tick,
-        &refresh_ctx(
-            &login_env,
-            "sess-ctx",
-            record.transcript_path.as_deref(),
-            record.transcript_stat.as_ref(),
-            &pricing_path,
-        ),
+    // Unchanged stat gate returns None and leaves observed_at untouched once a fold exists.
+    let mut second_ctx = refresh_ctx(
+        &login_env,
+        "sess-ctx",
+        record.transcript_path.as_deref(),
+        record.transcript_stat.as_ref(),
+        &pricing_path,
     );
+    second_ctx.prior_spend_fold = record.spend_fold.as_ref();
+    let second = DeepSeekAdapter.local_context_refresh(RefreshTrigger::Tick, &second_ctx);
     assert!(second.is_none());
     assert_eq!(record.context.observed_at, first_at);
 
@@ -2495,21 +2494,21 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
         .expect("initial refresh");
     let path_str = first.transcript_path.as_deref().expect("transcript path");
     let stat = first.transcript_stat.as_ref().expect("transcript stat");
+    let fold = first.spend_fold.as_set().expect("initial spend fold");
 
-    // Unchanged tick with prior path + stat must stat-gate without opening the file.
+    // Unchanged tick with prior path + stat + fold must stat-gate without opening the file.
     let opens_before_unchanged = super::log::test_file_opens();
+    let mut unchanged_ctx = refresh_ctx(
+        &login_env,
+        "sess-gate",
+        Some(path_str),
+        Some(stat),
+        &pricing_path,
+    );
+    unchanged_ctx.prior_spend_fold = Some(fold);
     assert!(
         DeepSeekAdapter
-            .local_context_refresh(
-                RefreshTrigger::Tick,
-                &refresh_ctx(
-                    &login_env,
-                    "sess-gate",
-                    Some(path_str),
-                    Some(stat),
-                    &pricing_path,
-                ),
-            )
+            .local_context_refresh(RefreshTrigger::Tick, &unchanged_ctx)
             .is_none()
     );
     assert_eq!(
@@ -2528,6 +2527,7 @@ fn local_context_refresh_stat_gates_before_opening_unchanged_log_and_falls_back_
         &pricing_path,
     );
     current_ctx.current_transcript_path = Some(path_str);
+    current_ctx.prior_spend_fold = Some(fold);
     assert!(
         DeepSeekAdapter
             .local_context_refresh(RefreshTrigger::Tick, &current_ctx)
