@@ -1172,6 +1172,7 @@ fn start_command(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool
             .cloned()
     };
     let dir = run.paths.step(number);
+    let shared = run.paths.shared();
     let args = match step.parent {
         Some(parent) => record
             .open
@@ -1185,9 +1186,11 @@ fn start_command(run: &Run<'_>, record: &Record, step: &OpenStep) -> Result<bool
         "args": args.unwrap_or(Value::Null),
         "input": step.object.get("input").cloned().unwrap_or(Value::Null),
     });
-    let written = crate::disk::atomic::create_dir_all_mode(&dir, 0o700).and_then(|()| {
-        crate::disk::atomic::write_temp_then_rename(&dir.join("context.json"), &context)
-    });
+    let written = crate::disk::atomic::create_dir_all_mode(&dir, 0o700)
+        .and_then(|()| crate::disk::atomic::create_dir_all_mode(&shared, 0o700))
+        .and_then(|()| {
+            crate::disk::atomic::write_temp_then_rename(&dir.join("context.json"), &context)
+        });
     if let Err(error) = written {
         // No host will claim the step, so this live starter hands it back.
         run.publish(|on_disk, change| {

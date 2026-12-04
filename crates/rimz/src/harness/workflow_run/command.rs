@@ -92,6 +92,7 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let shared = run.paths.shared();
     let mut env = BTreeMap::from_iter(room_env);
     env.extend([
         ("RIMZ_WORKFLOW_DIR".to_owned(), dir.display().to_string()),
@@ -100,6 +101,10 @@ fn run_step(run: &Run<'_>, number: u64, attempt: u32) -> Result<()> {
             files.display().to_string(),
         ),
         ("RIMZ_WORKFLOW_RUN".to_owned(), run.id.as_str().to_owned()),
+        (
+            "RIMZ_WORKFLOW_SHARED".to_owned(),
+            shared.display().to_string(),
+        ),
     ]);
     let log = output_log(&run.paths, number);
     let file = std::fs::File::create(&log)?;
