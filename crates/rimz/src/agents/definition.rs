@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::lifecycle::{AskKind, LifecycleSignalKind, ToolEffect};
 use super::{LaunchPreset, PresetArgMatcher, PresetErr, PresetField};
-use crate::pane::keys::{KeyStep, NamedKey};
+use crate::pane::keys::KeyStep;
 
 #[cfg(unix)]
 const HOOK_ENV_RESTORED: &str = "RIMZ_HOOK_ENV_RESTORED";
@@ -239,36 +239,6 @@ pub enum SkippedPresetField {
     CodeMode,
 }
 
-/// The keys a message delivery presses into an agent's composer, each a short sequence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MessageKeys {
-    /// Submits typed text for the running turn, or opens a turn on a resting agent. A steer, and
-    /// an interrupt after its stop, press it; a forced steer onto an open prompt drops a leading
-    /// `queue` that a chord follows (`message::prompt_chord`). A key that acts on an earlier key's
-    /// effect carries a pause, since a busy agent can read both before it applies the first.
-    pub send_now: &'static [KeyStep],
-    /// Submits typed text behind a running turn, or opens a turn on a resting agent. A boundary
-    /// delivery presses it.
-    pub queue: &'static [KeyStep],
-    /// Stops the running turn.
-    pub interrupt: &'static [KeyStep],
-    /// Submits a typed slash command.
-    pub command: &'static [KeyStep],
-    /// Whether these keys were checked against the agent; `false` takes the defaults.
-    pub implemented: bool,
-}
-
-impl MessageKeys {
-    /// Enter, Enter, Escape, Enter: the keys of an agent whose own are not yet implemented.
-    pub(crate) const NOT_YET_IMPLEMENTED: Self = Self {
-        send_now: &[KeyStep::now(NamedKey::Enter)],
-        queue: &[KeyStep::now(NamedKey::Enter)],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: false,
-    };
-}
-
 /// Static launch shapes shared by built-in and process-plugin adapters.
 #[derive(Clone, Copy, Debug)]
 pub struct LaunchSpec {
@@ -292,7 +262,6 @@ pub struct LaunchSpec {
     /// The provider runs built-in auto-compaction at an unconfigurable threshold, so RimZ does
     /// not layer a second mid-turn `auto-compact` ceiling when `presets.auto_compact` is `None`.
     pub(super) native_auto_compact: bool,
-    pub message_keys: MessageKeys,
     pub presets: PresetMatchers,
     /// Provider env pair requesting long prompt-cache retention for a keep-warm launch.
     pub long_cache_env: Option<(&'static str, &'static str)>,
@@ -317,7 +286,6 @@ impl LaunchSpec {
         max_turn_flag: None,
         compact_command: None,
         native_auto_compact: false,
-        message_keys: MessageKeys::NOT_YET_IMPLEMENTED,
         presets: PresetMatchers::EMPTY,
         long_cache_env: None,
         no_session_flags: &[],
@@ -1230,6 +1198,8 @@ pub struct AgentSpec {
     pub thread_key: ThreadKey,
     /// Static process launch contract and its argv renderers.
     pub launch: LaunchSpec,
+    /// Static per-family action recipes read by the pure planners on [`AgentDefinition`].
+    pub(super) actions: super::ActionRecipes,
     pub host_skills: super::skills::HostSkills,
     pub tool_rules: super::skills::ToolRules,
 }
@@ -1256,6 +1226,14 @@ impl AgentDefinition {
 
     pub fn spec(&self) -> &'static AgentSpec {
         self.core.spec()
+    }
+
+    /// Plan the timed key sequence for one delivery request against this agent's composer.
+    pub fn plan_deliver(
+        &self,
+        request: super::DeliverRequest,
+    ) -> super::ActionPlan<&'static [KeyStep]> {
+        self.spec().actions.plan_deliver(request)
     }
 
     /// Whether the kind's system prompt rides an agent file, which also carries the launch's

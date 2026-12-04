@@ -753,3 +753,78 @@ fn settle_context(after: Option<Timestamp>, outcome: TurnSettleOutcome) -> Agent
         ..AgentContext::new("codex", Timestamp::now())
     }
 }
+
+#[test]
+fn unverified_fallback_and_unknown_kinds_resolve_executable_keys_without_chords() {
+    use crate::agents::{ActionPlan, DeliverRequest, auto_compact_enforcer, find_definition};
+    use crate::pane::keys::{KeyStep, NamedKey};
+
+    let enter = &[KeyStep::now(NamedKey::Enter)][..];
+    let escape = &[KeyStep::now(NamedKey::Escape)][..];
+
+    let opencode = find_definition("opencode").expect("opencode is a built-in");
+    assert_eq!(auto_compact_enforcer(opencode), None);
+    assert_eq!(
+        opencode.plan_deliver(DeliverRequest::SendNow),
+        ActionPlan::UnverifiedFallback(enter)
+    );
+
+    for raw in ["opencode", "uninstalled-plugin"] {
+        let kind = AgentKind::new_unchecked(raw);
+        let mut waiting = AgentState::stub(raw, "sess", AgentStatus::Waiting);
+        waiting.waiting_since = Some(waiting.last_activity);
+        assert!(waiting.is_awaiting_input(), "{raw}");
+        assert_eq!(super::prompt_chord(&kind), None, "{raw}");
+        assert_eq!(
+            super::deliver_keys(&kind, DeliverRequest::SendNow).unwrap(),
+            enter,
+            "{raw} send_now"
+        );
+        assert_eq!(
+            super::deliver_keys(&kind, DeliverRequest::Queue).unwrap(),
+            enter,
+            "{raw} queue"
+        );
+        assert_eq!(
+            super::deliver_keys(&kind, DeliverRequest::SlashCommand).unwrap(),
+            enter,
+            "{raw} slash_command"
+        );
+        assert_eq!(
+            super::deliver_keys(&kind, DeliverRequest::Interrupt).unwrap(),
+            escape,
+            "{raw} interrupt"
+        );
+        assert_eq!(
+            super::resolve_submit_keys(&kind, DeliverRequest::SendNow, true, Some(&waiting))
+                .unwrap(),
+            enter,
+            "{raw} waiting steer"
+        );
+    }
+
+    assert_eq!(
+        super::prompt_chord(&AgentKind::new_unchecked("claude")),
+        Some(
+            &[
+                KeyStep::after_ms(1000, NamedKey::CtrlX),
+                KeyStep::after_ms(100, NamedKey::CtrlS),
+            ][..]
+        )
+    );
+    assert_eq!(
+        super::prompt_chord(&AgentKind::new_unchecked("antigravity")),
+        Some(&[KeyStep::after_ms(1000, NamedKey::AltM)][..])
+    );
+    assert_eq!(
+        super::prompt_chord(&AgentKind::new_unchecked("grok")),
+        Some(&[KeyStep::after_ms(1000, NamedKey::Enter)][..])
+    );
+    for raw in ["codex", "pi", "deepseek"] {
+        assert_eq!(
+            super::prompt_chord(&AgentKind::new_unchecked(raw)),
+            None,
+            "{raw}"
+        );
+    }
+}

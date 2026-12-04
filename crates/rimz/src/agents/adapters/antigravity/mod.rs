@@ -298,18 +298,24 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             )),
             ..super::PresetMatchers::EMPTY
         },
-        message_keys: crate::agents::MessageKeys {
-            send_now: &[
+        ..super::LaunchSpec::EMPTY
+    },
+    actions: super::ActionRecipes {
+        deliver: Some(super::DeliverRecipes {
+            send_now: Some(&[
                 crate::pane::keys::KeyStep::now(crate::pane::keys::NamedKey::Enter),
                 crate::pane::keys::KeyStep::after_ms(1000, crate::pane::keys::NamedKey::AltM),
-            ],
-            queue: &[crate::pane::keys::KeyStep::now(
+            ]),
+            queue: Some(&[crate::pane::keys::KeyStep::now(
                 crate::pane::keys::NamedKey::Enter,
-            )],
-            implemented: true,
-            ..crate::agents::MessageKeys::NOT_YET_IMPLEMENTED
-        },
-        ..super::LaunchSpec::EMPTY
+            )]),
+            slash_command: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )]),
+            interrupt: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Escape,
+            )]),
+        }),
     },
 };
 

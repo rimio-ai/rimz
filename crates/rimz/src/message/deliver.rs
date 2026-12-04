@@ -462,11 +462,11 @@ fn attempt_delivery(
         }
         // A retry is a boundary send, whose keys could answer a prompt the steer's chord spares.
         DeliveryPolicy::Steer { .. } => {
-            let spend_force = super::prompt_chord(crate::agents::message_keys(
+            let spend_force = super::prompt_chord(
                 candidate
                     .bound
                     .map_or(&candidate.message.kind, |row| &row.kind),
-            ))
+            )
             .is_some();
             store.claim_steer_batch(&candidate.message.message_id, now, spend_force)?
         }

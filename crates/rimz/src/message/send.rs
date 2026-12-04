@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 use crate::Store;
-use crate::agents::{AgentState, AgentStatus, MessageKeys};
+use crate::agents::{AgentState, AgentStatus, DeliverRequest};
 use crate::harness::auto_continue::CardStatus;
 use crate::launcher::agent_pane::AgentPane;
 use crate::message::{
@@ -40,6 +40,11 @@ pub enum SendErr {
     TypingHeld { until: Timestamp },
     #[error("not sent: {reason}")]
     Deferred { reason: String },
+    #[error("agent kind `{kind}` does not support {request} delivery")]
+    Unsupported {
+        kind: crate::ids::AgentKind,
+        request: DeliverRequest,
+    },
 }
 
 /// Why a write stopped on the row read after its waits.
@@ -247,11 +252,6 @@ pub(super) fn send_batch_to_live_pane(
     )
 }
 
-/// The keys of the receiver's kind: the row the write decided on, else the record's.
-fn receiver_keys(head: &MessageRecord, receiver: Option<&AgentState>) -> MessageKeys {
-    crate::agents::message_keys(receiver.map_or(&head.kind, |row| &row.kind))
-}
-
 /// How an interrupt's key went before its text.
 enum Interrupted {
     /// A resting receiver: no key, and its text opens a fresh turn as it is.
@@ -291,7 +291,14 @@ fn interrupt_first(
             pressed: false,
         });
     }
-    writer.press_keys(receiver_keys(head, Some(running)).interrupt)?;
+    let (first, follow_up) = interrupt_requests(head.body, running);
+    let interrupt_keys = preflight_requests(
+        &running.kind,
+        first,
+        Some(follow_up),
+        crate::agents::plan_deliver,
+    )?;
+    writer.press_keys(interrupt_keys)?;
     if head.premises.iter().any(Premise::ends_at_key)
         || matches!(
             head.sender,
@@ -497,6 +504,19 @@ fn write_live(
         )?;
         return Ok(sent(false));
     };
+    let receiver = fresh.as_ref().or(fallback.as_ref());
+    let receiver_kind = receiver.map_or(&command.kind, |row| &row.kind);
+    let steer_checked = crate::agents::spec_by_kind(receiver_kind.as_str())
+        .and_then(|spec| spec.launch.compact_command)
+        .is_some_and(|compact| compact.steer_checked);
+    let (command_request, prompt_request) =
+        compact_first_requests(send.kind, steer_checked, receiver);
+    preflight_requests(
+        receiver_kind,
+        command_request,
+        prompt_request,
+        crate::agents::plan_deliver,
+    )?;
     // Claimed only once the decisions above passed, so the command record
     // exists only for a write that follows at once.
     let command =
@@ -507,7 +527,7 @@ fn write_live(
         snapshot,
         writer,
         std::slice::from_ref(&command),
-        fresh.as_ref().or(fallback.as_ref()),
+        receiver,
         send,
     ) {
         store.record_send_error(&command, &err.to_string(), &workspace.session_name)?;
@@ -1004,22 +1024,20 @@ fn write_text(
     let head = batch
         .first()
         .expect("write_text requires at least one message");
+    let kind = receiver.map_or(&head.kind, |row| &row.kind);
     let mut typed = None;
     let mut folded_tail = None;
-    let mut slash_led = false;
-    let mut steer_checked = false;
-    match head.body {
+    let (write_plan, submit_keys) = match head.body {
         MessageBody::Command => {
             debug_assert!(
                 batch.len() == 1
                     || (batch.len() == 2
                         && batch[1].follows_command.as_ref() == Some(&head.message_id))
             );
-            let kind = receiver.map_or(&head.kind, |row| &row.kind);
             let compact = crate::agents::spec_by_kind(kind.as_str())
                 .and_then(|spec| spec.launch.compact_command);
             let declared = compact.map(|compact| compact.command);
-            steer_checked = compact.is_some_and(|compact| compact.steer_checked);
+            let steer_checked = compact.is_some_and(|compact| compact.steer_checked);
             let cmd_text =
                 compaction_for_receiver(head, receiver).unwrap_or_else(|| head.text.clone());
             let line = if let Some(tail) = batch.get(1) {
@@ -1030,14 +1048,12 @@ fn write_text(
             } else {
                 cmd_text.clone()
             };
-            type_command_with(
-                &line,
-                declared,
-                send,
-                |segment| writer.type_text(segment),
-                sleep,
-            )?;
+            let folded = folded_tail.as_deref().is_some_and(|text| !text.is_empty());
+            let (request, allow_chord) =
+                submit_request(head.body, send.kind, folded, steer_checked, false, receiver);
+            let submit_keys = super::resolve_submit_keys(kind, request, allow_chord, receiver)?;
             typed = Some(cmd_text);
+            (PreparedWrite::Command { line, declared }, submit_keys)
         }
         MessageBody::Prompt => {
             debug_assert!(
@@ -1047,9 +1063,22 @@ fn write_text(
             );
             let peers = crate::address::addressable_agents(snapshot);
             let payload = prompt_payload(batch, &peers);
-            slash_led = crate::store::message::opens_slash_command(&payload);
-            writer.paste(&payload)?;
+            let slash_led = crate::store::message::opens_slash_command(&payload);
+            let (request, allow_chord) =
+                submit_request(head.body, send.kind, false, false, slash_led, receiver);
+            let submit_keys = super::resolve_submit_keys(kind, request, allow_chord, receiver)?;
+            (PreparedWrite::Prompt(payload), submit_keys)
         }
+    };
+    match write_plan {
+        PreparedWrite::Command { line, declared } => type_command_with(
+            &line,
+            declared,
+            send,
+            |segment| writer.type_text(segment),
+            sleep,
+        )?,
+        PreparedWrite::Prompt(payload) => writer.paste(&payload)?,
     }
     // Record the send once the text lands and before the submit keystroke, so a
     // submitted message is always preceded by its durable record and audit event.
@@ -1088,26 +1117,86 @@ fn write_text(
     // Raw-typed commands carry no paste close marker, so wait for composer
     // paste-burst state to flush before submitting.
     send.pause_raw_typing(head.body);
-    let keys = receiver_keys(head, receiver);
-    let folded = folded_tail.as_deref().is_some_and(|text| !text.is_empty());
-    let steer_keys = if receiver.is_some_and(AgentState::is_awaiting_input) {
-        super::prompt_chord(keys).unwrap_or(keys.send_now)
-    } else {
-        keys.send_now
-    };
-    writer.press_keys(match (head.body, send.kind) {
+    writer.press_keys(submit_keys)?;
+    Ok(())
+}
+
+enum PreparedWrite {
+    Command {
+        line: String,
+        declared: Option<&'static str>,
+    },
+    Prompt(String),
+}
+
+fn interrupt_requests(body: MessageBody, running: &AgentState) -> (DeliverRequest, DeliverRequest) {
+    let (follow_up, _) = submit_request(
+        body,
+        DeliveryKind::Interrupt,
+        false,
+        false,
+        false,
+        Some(running),
+    );
+    (DeliverRequest::Interrupt, follow_up)
+}
+
+fn compact_first_requests(
+    delivery: DeliveryKind,
+    steer_checked: bool,
+    receiver: Option<&AgentState>,
+) -> (DeliverRequest, Option<DeliverRequest>) {
+    let (command, _) = submit_request(
+        MessageBody::Command,
+        delivery,
+        false,
+        steer_checked,
+        false,
+        receiver,
+    );
+    let prompts = (delivery != DeliveryKind::Boundary)
+        .then(|| submit_request(MessageBody::Prompt, delivery, false, false, false, receiver).0);
+    (command, prompts)
+}
+
+/// Resolve `first` and verify any `follow_up` request in the same attempt, returning `first`'s
+/// recipe so a composed delivery fails with [`SendErr::Unsupported`] before any pane write or
+/// command claim.
+fn preflight_requests<R>(
+    kind: &crate::ids::AgentKind,
+    first: DeliverRequest,
+    follow_up: Option<DeliverRequest>,
+    plan: impl Fn(&crate::ids::AgentKind, DeliverRequest) -> crate::agents::ActionPlan<R>,
+) -> Result<R> {
+    let first_keys = super::require_deliver_plan(kind, first, plan(kind, first))?;
+    if let Some(next) = follow_up {
+        super::require_deliver_plan(kind, next, plan(kind, next))?;
+    }
+    Ok(first_keys)
+}
+
+fn submit_request(
+    body: MessageBody,
+    delivery: DeliveryKind,
+    folded: bool,
+    steer_checked: bool,
+    slash_led: bool,
+    receiver: Option<&AgentState>,
+) -> (DeliverRequest, bool) {
+    match (body, delivery) {
         (MessageBody::Command, DeliveryKind::Steer)
             if (folded || steer_checked) && receiver.is_some_and(AgentState::holds_open_turn) =>
         {
-            steer_keys
+            (DeliverRequest::SendNow, true)
         }
-        (MessageBody::Command, _) => keys.command,
-        (MessageBody::Prompt, DeliveryKind::Boundary) if slash_led => keys.command,
-        (MessageBody::Prompt, DeliveryKind::Boundary) => keys.queue,
-        (MessageBody::Prompt, DeliveryKind::Steer) => steer_keys,
-        (MessageBody::Prompt, DeliveryKind::Interrupt) => keys.send_now,
-    })?;
-    Ok(())
+        (MessageBody::Command, _) => (DeliverRequest::SlashCommand, false),
+        (MessageBody::Prompt, DeliveryKind::Boundary) if slash_led => {
+            (DeliverRequest::SlashCommand, false)
+        }
+        (MessageBody::Prompt, DeliveryKind::Boundary) => (DeliverRequest::Queue, false),
+        (MessageBody::Prompt, DeliveryKind::Steer) => (DeliverRequest::SendNow, true),
+        (MessageBody::Prompt, DeliveryKind::Interrupt) => (DeliverRequest::SendNow, false),
+    }
 }
 
 /// One paste of a prompt batch: each member's header and text in paste order, joined by a
@@ -1449,5 +1538,64 @@ mod tests {
             events.into_inner(),
             ["write:/compact ", "sleep:200ms", "write:preserve context"]
         );
+    }
+
+    #[test]
+    fn composed_preflight_refuses_partial_recipes_before_any_press() {
+        use crate::agents::ActionPlan;
+        use DeliverRequest::{Interrupt, SendNow, SlashCommand};
+
+        // A recipe here is the request it was planned for, so `Ok` names the first press.
+        fn without(
+            missing: DeliverRequest,
+        ) -> impl Fn(&crate::ids::AgentKind, DeliverRequest) -> ActionPlan<DeliverRequest> {
+            move |_, request| {
+                if request == missing {
+                    ActionPlan::Unsupported
+                } else {
+                    ActionPlan::Available(request)
+                }
+            }
+        }
+        #[track_caller]
+        fn assert_refuses(result: Result<DeliverRequest>, missing: DeliverRequest) {
+            assert!(
+                matches!(result, Err(SendErr::Unsupported { request, .. }) if request == missing),
+                "{result:?}"
+            );
+        }
+
+        let kind = crate::ids::AgentKind::new_unchecked("partial");
+        let running = AgentState::stub("partial", "sess", AgentStatus::Running);
+        let idle = AgentState::stub("partial", "sess", AgentStatus::Idle);
+        let interrupt = |body, missing| {
+            let (first, follow_up) = interrupt_requests(body, &running);
+            preflight_requests(&kind, first, Some(follow_up), without(missing))
+        };
+        let compact_first = |delivery, missing| {
+            let (command, prompts) = compact_first_requests(delivery, false, Some(&idle));
+            preflight_requests(&kind, command, prompts, without(missing))
+        };
+
+        assert_refuses(interrupt(MessageBody::Prompt, Interrupt), Interrupt);
+        assert_refuses(interrupt(MessageBody::Prompt, SendNow), SendNow);
+        assert_refuses(interrupt(MessageBody::Command, SlashCommand), SlashCommand);
+        assert_eq!(interrupt(MessageBody::Command, SendNow).unwrap(), Interrupt);
+
+        // A boundary send writes its prompts in a later attempt, after `CompactionPending`.
+        assert_eq!(
+            compact_first(DeliveryKind::Boundary, SendNow).unwrap(),
+            SlashCommand
+        );
+        for delivery in [DeliveryKind::Steer, DeliveryKind::Interrupt] {
+            assert_refuses(compact_first(delivery, SendNow), SendNow);
+        }
+        for delivery in [
+            DeliveryKind::Boundary,
+            DeliveryKind::Steer,
+            DeliveryKind::Interrupt,
+        ] {
+            assert_refuses(compact_first(delivery, SlashCommand), SlashCommand);
+        }
     }
 }

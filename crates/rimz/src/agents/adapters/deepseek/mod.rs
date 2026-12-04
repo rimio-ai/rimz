@@ -30,9 +30,9 @@ use crate::agents::managed_source::ManagedIntegration;
 use crate::agents::payload::decode_or_default;
 use crate::agents::question;
 use crate::agents::{
-    AgentContext, AgentLifecycleObservation, AgentTurnError, AskKind, ContextObservation,
-    FieldPatch, HookOutput, HookRouting, LocalContextPatch, LocalContextRefresh,
-    LocalContextRefreshCtx, LocalSessionObservation, MessageKeys, RefreshTrigger, Result,
+    ActionRecipes, AgentContext, AgentLifecycleObservation, AgentTurnError, AskKind,
+    ContextObservation, DeliverRecipes, FieldPatch, HookOutput, HookRouting, LocalContextPatch,
+    LocalContextRefresh, LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger, Result,
     SanitizedPrompt, SessionOrigin, SubagentIdentity, TranscriptMessage, TranscriptPage,
     TranscriptPosition, TranscriptStat, TurnErrorClass, non_empty_trimmed, optional_payload_string,
     pricing, resolve_subagent_identity, sanitize_user_prompt,
@@ -149,25 +149,26 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             ),
             ..PresetMatchers::EMPTY
         },
-        message_keys: MessageKeys {
-            send_now: &[KeyStep::now(NamedKey::Enter)],
+        ..LaunchSpec::EMPTY
+    },
+    actions: ActionRecipes {
+        deliver: Some(DeliverRecipes {
+            send_now: Some(&[KeyStep::now(NamedKey::Enter)]),
             // On Chat, Tab runs queueSend only while working (no-op when resting); Space
             // then Backspace leaves the draft unchanged (even after a paste fold block),
             // and Enter submits when resting or is a no-op on the cleared draft after Tab
             // queues. On Launchpad, Tab moves focus off the input onto the first param
             // chip, Space appends a space and returns focus to the input box, Backspace
             // removes the space, and Enter submits instead of opening the model picker.
-            queue: &[
+            queue: Some(&[
                 KeyStep::now(NamedKey::Tab),
                 KeyStep::after_ms(100, NamedKey::Space),
                 KeyStep::after_ms(100, NamedKey::Backspace),
                 KeyStep::after_ms(100, NamedKey::Enter),
-            ],
-            interrupt: &[KeyStep::now(NamedKey::Escape)],
-            command: &[KeyStep::now(NamedKey::Enter)],
-            implemented: true,
-        },
-        ..LaunchSpec::EMPTY
+            ]),
+            slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
+            interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
+        }),
     },
 };
 

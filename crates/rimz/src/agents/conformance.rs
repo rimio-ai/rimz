@@ -274,14 +274,73 @@ fn prompt_context_capability_agrees_with_native_reply_support() {
     );
 }
 
-fn message_keys_of(kind: &str) -> super::MessageKeys {
+fn builtin_definition(kind: &str) -> &'static AgentDefinition {
     BUILTINS
         .iter()
+        .copied()
         .find(|adapter| adapter.spec().kind == kind)
         .unwrap_or_else(|| panic!("{kind} is a built-in"))
-        .spec()
-        .launch
-        .message_keys
+}
+
+#[track_caller]
+fn assert_available_deliver(
+    kind: &str,
+    send_now: &[crate::pane::keys::KeyStep],
+    queue: &[crate::pane::keys::KeyStep],
+    slash_command: &[crate::pane::keys::KeyStep],
+    interrupt: &[crate::pane::keys::KeyStep],
+) {
+    use super::{ActionPlan, DeliverRequest};
+
+    let adapter = builtin_definition(kind);
+    let agent_kind = crate::ids::AgentKind::new_unchecked(kind);
+    for (request, expected) in [
+        (DeliverRequest::SendNow, send_now),
+        (DeliverRequest::Queue, queue),
+        (DeliverRequest::SlashCommand, slash_command),
+        (DeliverRequest::Interrupt, interrupt),
+    ] {
+        assert_eq!(
+            adapter.plan_deliver(request),
+            ActionPlan::Available(expected),
+            "{kind} {request:?}"
+        );
+        assert_eq!(
+            super::plan_deliver(&agent_kind, request),
+            ActionPlan::Available(expected),
+            "registry {kind} {request:?}"
+        );
+    }
+}
+
+#[track_caller]
+fn assert_fallback_deliver(adapter: &AgentDefinition) {
+    use super::{ActionPlan, DeliverRequest};
+    use crate::pane::keys::{KeyStep, NamedKey};
+
+    let kind = adapter.spec().kind;
+    assert!(adapter.spec().actions.deliver.is_none(), "{kind}");
+    for (request, expected) in [
+        (
+            DeliverRequest::SendNow,
+            &[KeyStep::now(NamedKey::Enter)][..],
+        ),
+        (DeliverRequest::Queue, &[KeyStep::now(NamedKey::Enter)][..]),
+        (
+            DeliverRequest::SlashCommand,
+            &[KeyStep::now(NamedKey::Enter)][..],
+        ),
+        (
+            DeliverRequest::Interrupt,
+            &[KeyStep::now(NamedKey::Escape)][..],
+        ),
+    ] {
+        assert_eq!(
+            adapter.plan_deliver(request),
+            ActionPlan::UnverifiedFallback(expected),
+            "{kind} {request:?}"
+        );
+    }
 }
 
 /// The keys of the first-tier agents, which their live probes checked.
@@ -291,124 +350,140 @@ const FIRST_TIER: [&str; 6] = ["claude", "codex", "pi", "antigravity", "grok", "
 fn claude_sends_now_with_enter_ctrl_x_ctrl_s_and_queues_with_enter() {
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const EXPECTED: super::MessageKeys = super::MessageKeys {
-        send_now: &[
+    assert_available_deliver(
+        "claude",
+        &[
             KeyStep::now(NamedKey::Enter),
             KeyStep::after_ms(1000, NamedKey::CtrlX),
             KeyStep::after_ms(100, NamedKey::CtrlS),
         ],
-        queue: &[KeyStep::now(NamedKey::Enter)],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: true,
-    };
-    assert_eq!(message_keys_of("claude"), EXPECTED);
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Escape)],
+    );
 }
 
 #[test]
 fn codex_sends_now_with_enter_and_queues_with_tab() {
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const EXPECTED: super::MessageKeys = super::MessageKeys {
-        send_now: &[KeyStep::now(NamedKey::Enter)],
-        queue: &[KeyStep::now(NamedKey::Tab)],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: true,
-    };
-    assert_eq!(message_keys_of("codex"), EXPECTED);
+    assert_available_deliver(
+        "codex",
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Tab)],
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Escape)],
+    );
 }
 
 #[test]
 fn pi_sends_now_with_enter_and_queues_with_alt_enter() {
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const EXPECTED: super::MessageKeys = super::MessageKeys {
-        send_now: &[KeyStep::now(NamedKey::Enter)],
-        queue: &[KeyStep::now(NamedKey::AltEnter)],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: true,
-    };
-    assert_eq!(message_keys_of("pi"), EXPECTED);
+    assert_available_deliver(
+        "pi",
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::AltEnter)],
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Escape)],
+    );
 }
 
 #[test]
 fn antigravity_sends_now_with_enter_alt_m_and_queues_with_enter() {
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const EXPECTED: super::MessageKeys = super::MessageKeys {
-        send_now: &[
+    assert_available_deliver(
+        "antigravity",
+        &[
             KeyStep::now(NamedKey::Enter),
             KeyStep::after_ms(1000, NamedKey::AltM),
         ],
-        queue: &[KeyStep::now(NamedKey::Enter)],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: true,
-    };
-    assert_eq!(message_keys_of("antigravity"), EXPECTED);
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Escape)],
+    );
 }
 
 #[test]
 fn grok_sends_now_with_enter_enter_queues_with_enter_and_interrupts_with_ctrl_c() {
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const EXPECTED: super::MessageKeys = super::MessageKeys {
-        send_now: &[
+    assert_available_deliver(
+        "grok",
+        &[
             KeyStep::now(NamedKey::Enter),
             KeyStep::after_ms(1000, NamedKey::Enter),
         ],
-        queue: &[KeyStep::now(NamedKey::Enter)],
-        interrupt: &[KeyStep::now(NamedKey::CtrlC)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: true,
-    };
-    assert_eq!(message_keys_of("grok"), EXPECTED);
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::CtrlC)],
+    );
 }
 
 #[test]
 fn deepseek_sends_now_with_enter_and_queues_with_tab_space_backspace_enter() {
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const EXPECTED: super::MessageKeys = super::MessageKeys {
-        send_now: &[KeyStep::now(NamedKey::Enter)],
-        queue: &[
+    assert_available_deliver(
+        "deepseek",
+        &[KeyStep::now(NamedKey::Enter)],
+        &[
             KeyStep::now(NamedKey::Tab),
             KeyStep::after_ms(100, NamedKey::Space),
             KeyStep::after_ms(100, NamedKey::Backspace),
             KeyStep::after_ms(100, NamedKey::Enter),
         ],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: true,
-    };
-    assert_eq!(message_keys_of("deepseek"), EXPECTED);
+        &[KeyStep::now(NamedKey::Enter)],
+        &[KeyStep::now(NamedKey::Escape)],
+    );
 }
 
-/// OpenCode waits on a live probe of its composer, so it takes the defaults until then.
+/// OpenCode waits on a live probe of its composer, so it takes the unverified fallback until then.
 #[test]
 fn every_other_agent_takes_the_default_message_keys() {
+    use super::{ActionPlan, ActionRecipes, DeliverRequest};
     use crate::pane::keys::{KeyStep, NamedKey};
 
-    const DEFAULTS: super::MessageKeys = super::MessageKeys {
-        send_now: &[KeyStep::now(NamedKey::Enter)],
-        queue: &[KeyStep::now(NamedKey::Enter)],
-        interrupt: &[KeyStep::now(NamedKey::Escape)],
-        command: &[KeyStep::now(NamedKey::Enter)],
-        implemented: false,
-    };
-    assert_eq!(super::MessageKeys::NOT_YET_IMPLEMENTED, DEFAULTS);
-    assert_eq!(super::LaunchSpec::EMPTY.message_keys, DEFAULTS);
+    let unknown = crate::ids::AgentKind::new_unchecked("uninstalled-plugin");
+    for (request, expected) in [
+        (
+            DeliverRequest::SendNow,
+            &[KeyStep::now(NamedKey::Enter)][..],
+        ),
+        (DeliverRequest::Queue, &[KeyStep::now(NamedKey::Enter)][..]),
+        (
+            DeliverRequest::SlashCommand,
+            &[KeyStep::now(NamedKey::Enter)][..],
+        ),
+        (
+            DeliverRequest::Interrupt,
+            &[KeyStep::now(NamedKey::Escape)][..],
+        ),
+    ] {
+        assert_eq!(
+            ActionRecipes::EMPTY.plan_deliver(request),
+            ActionPlan::UnverifiedFallback(expected),
+            "EMPTY {request:?}"
+        );
+        assert_eq!(
+            super::plan_deliver(&unknown, request),
+            ActionPlan::UnverifiedFallback(expected),
+            "unknown {request:?}"
+        );
+    }
     let others = BUILTINS
         .iter()
-        .map(|adapter| adapter.spec())
-        .filter(|spec| !FIRST_TIER.contains(&spec.kind))
-        .map(|spec| (spec.kind, spec.launch.message_keys))
+        .copied()
+        .filter(|adapter| !FIRST_TIER.contains(&adapter.spec().kind))
         .collect::<Vec<_>>();
-    assert!(others.iter().any(|(kind, _)| *kind == "opencode"));
-    for (kind, keys) in others {
-        assert_eq!(keys, DEFAULTS, "{kind}");
+    assert!(
+        others
+            .iter()
+            .any(|adapter| adapter.spec().kind == "opencode")
+    );
+    for adapter in others {
+        assert_fallback_deliver(adapter);
     }
 }
 
@@ -970,10 +1045,7 @@ system-prompt-file-flag = "--system-prompt-file"
     .expect("manifest");
     let loaded = super::plugins::load_from_root(root.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    assert_eq!(
-        loaded.definitions[0].spec().launch.message_keys,
-        super::MessageKeys::NOT_YET_IMPLEMENTED
-    );
+    assert_fallback_deliver(loaded.definitions[0]);
     assert_eq!(
         loaded.definitions[0]
             .spec()
@@ -1811,10 +1883,7 @@ setup-doc = "README.md"
     let loaded = super::plugins::load_from_root(root.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let adapter = loaded.definitions[0];
-    assert_eq!(
-        adapter.spec().launch.message_keys,
-        super::MessageKeys::NOT_YET_IMPLEMENTED
-    );
+    assert_fallback_deliver(adapter);
     let conformance = adapter.conformance();
     let native_events = conformance.native_event_names();
 

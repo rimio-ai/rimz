@@ -197,18 +197,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: Some("--max-turns"),
-        message_keys: crate::agents::MessageKeys {
-            send_now: &[
-                crate::pane::keys::KeyStep::now(crate::pane::keys::NamedKey::Enter),
-                crate::pane::keys::KeyStep::after_ms(1000, crate::pane::keys::NamedKey::CtrlX),
-                crate::pane::keys::KeyStep::after_ms(100, crate::pane::keys::NamedKey::CtrlS),
-            ],
-            queue: &[crate::pane::keys::KeyStep::now(
-                crate::pane::keys::NamedKey::Enter,
-            )],
-            implemented: true,
-            ..crate::agents::MessageKeys::NOT_YET_IMPLEMENTED
-        },
         compact_command: Some(super::CompactCommand {
             command: "/compact",
             instruction: super::CompactInstruction::Trailing,
@@ -234,6 +222,24 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::PresetMatchers::EMPTY
         },
         ..super::LaunchSpec::EMPTY
+    },
+    actions: super::ActionRecipes {
+        deliver: Some(super::DeliverRecipes {
+            send_now: Some(&[
+                crate::pane::keys::KeyStep::now(crate::pane::keys::NamedKey::Enter),
+                crate::pane::keys::KeyStep::after_ms(1000, crate::pane::keys::NamedKey::CtrlX),
+                crate::pane::keys::KeyStep::after_ms(100, crate::pane::keys::NamedKey::CtrlS),
+            ]),
+            queue: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )]),
+            slash_command: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )]),
+            interrupt: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Escape,
+            )]),
+        }),
     },
 };
 

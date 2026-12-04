@@ -480,6 +480,7 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             Some(TranscriptThreadKey::PerFile) | None => ThreadKey::PerFile,
         },
         launch,
+        actions: super::ActionRecipes::EMPTY,
     }
 }
 

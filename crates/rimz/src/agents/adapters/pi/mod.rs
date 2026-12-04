@@ -185,17 +185,23 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             fast: super::FastSwitch::ExtensionEnv,
             ..super::PresetMatchers::EMPTY
         },
-        message_keys: crate::agents::MessageKeys {
-            send_now: &[crate::pane::keys::KeyStep::now(
-                crate::pane::keys::NamedKey::Enter,
-            )],
-            queue: &[crate::pane::keys::KeyStep::now(
-                crate::pane::keys::NamedKey::AltEnter,
-            )],
-            implemented: true,
-            ..crate::agents::MessageKeys::NOT_YET_IMPLEMENTED
-        },
         ..super::LaunchSpec::EMPTY
+    },
+    actions: super::ActionRecipes {
+        deliver: Some(super::DeliverRecipes {
+            send_now: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )]),
+            queue: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::AltEnter,
+            )]),
+            slash_command: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Enter,
+            )]),
+            interrupt: Some(&[crate::pane::keys::KeyStep::now(
+                crate::pane::keys::NamedKey::Escape,
+            )]),
+        }),
     },
 };
 

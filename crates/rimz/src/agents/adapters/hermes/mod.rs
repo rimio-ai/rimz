@@ -219,9 +219,9 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
             }),
             ..PresetMatchers::EMPTY
         },
-        message_keys: crate::agents::MessageKeys::NOT_YET_IMPLEMENTED,
         ..LaunchSpec::EMPTY
     },
+    actions: crate::agents::ActionRecipes::EMPTY,
 };
 
 const HERMES_HOOKS: &[HookEventSpec] = &[

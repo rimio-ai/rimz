@@ -1059,9 +1059,7 @@ impl DispatchState<'_> {
         // The steer itself is forced by its `LiveSend`. Its retry, or its delivery to a child it
         // resumes, is a boundary send, whose keys could answer a prompt the steer's chord spares,
         // so the record keeps no force.
-        if mode.kind == DeliveryKind::Steer
-            && super::prompt_chord(crate::agents::message_keys(&message.kind)).is_some()
-        {
+        if mode.kind == DeliveryKind::Steer && super::prompt_chord(&message.kind).is_some() {
             message.force = false;
         }
         if let Some(defaults) = self.compact_defaults {
@@ -1201,7 +1199,8 @@ fn is_per_target_err(err: &DispatchErr) -> bool {
         DispatchErr::Deliver(deliver::DeliverErr::Send(send_err)) => match send_err {
             send::SendErr::Mux(_)
             | send::SendErr::TypingHeld { .. }
-            | send::SendErr::Deferred { .. } => true,
+            | send::SendErr::Deferred { .. }
+            | send::SendErr::Unsupported { .. } => true,
             send::SendErr::Hibernate(err) => matches!(
                 err,
                 crate::harness::hibernate::HibernateErr::Cgroup(_)

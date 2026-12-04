@@ -126,9 +126,9 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
             fast: super::FastSwitch::NONE,
             ..super::PresetMatchers::EMPTY
         },
-        message_keys: crate::agents::MessageKeys::NOT_YET_IMPLEMENTED,
         ..super::LaunchSpec::EMPTY
     },
+    actions: super::ActionRecipes::EMPTY,
 };
 
 const KIRO_COVERAGE: CoverageAnnotations = CoverageAnnotations {

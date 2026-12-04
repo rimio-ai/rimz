@@ -331,13 +331,53 @@ fn provider_start_pending(
                 .is_some_and(|resumed_at| now < resumed_at + MessageBody::Prompt.delivery_window()))
 }
 
-/// `send_now` without its leading `queue`, when a chord follows it: the keys of a forced steer
-/// onto an open prompt, which could take the `queue` key as its answer. Grok's remaining chord
-/// is itself a delayed Enter, which an open card takes as its answer under `--force`.
-fn prompt_chord(keys: crate::agents::MessageKeys) -> Option<&'static [crate::pane::keys::KeyStep]> {
-    keys.send_now
-        .strip_prefix(keys.queue)
+/// `SendNow` without its leading `Queue` prefix, when a chord follows it: the keys of a forced
+/// steer onto an open prompt, which could take the `Queue` key as its answer. Grok's remaining
+/// chord is itself a delayed Enter, which an open card takes as its answer under `--force`.
+fn prompt_chord(kind: &crate::ids::AgentKind) -> Option<&'static [crate::pane::keys::KeyStep]> {
+    let send_now =
+        crate::agents::plan_deliver(kind, crate::agents::DeliverRequest::SendNow).recipe()?;
+    let queue = crate::agents::plan_deliver(kind, crate::agents::DeliverRequest::Queue).recipe()?;
+    send_now
+        .strip_prefix(queue)
         .filter(|chord| !chord.is_empty())
+}
+
+/// Resolve the timed key sequence for one delivery request, failing with
+/// [`send::SendErr::Unsupported`] when the adapter cannot perform that request variant.
+fn deliver_keys(
+    kind: &crate::ids::AgentKind,
+    request: crate::agents::DeliverRequest,
+) -> Result<&'static [crate::pane::keys::KeyStep], send::SendErr> {
+    require_deliver_plan(kind, request, crate::agents::plan_deliver(kind, request))
+}
+
+fn require_deliver_plan<R>(
+    kind: &crate::ids::AgentKind,
+    request: crate::agents::DeliverRequest,
+    plan: crate::agents::ActionPlan<R>,
+) -> Result<R, send::SendErr> {
+    plan.recipe().ok_or_else(|| send::SendErr::Unsupported {
+        kind: kind.clone(),
+        request,
+    })
+}
+
+/// Resolve the submit key sequence for a live write, substituting [`prompt_chord`] when
+/// `allow_chord` holds and `receiver` is awaiting input.
+fn resolve_submit_keys(
+    kind: &crate::ids::AgentKind,
+    request: crate::agents::DeliverRequest,
+    allow_chord: bool,
+    receiver: Option<&crate::agents::AgentState>,
+) -> Result<&'static [crate::pane::keys::KeyStep], send::SendErr> {
+    if allow_chord
+        && receiver.is_some_and(crate::agents::AgentState::is_awaiting_input)
+        && let Some(chord) = prompt_chord(kind)
+    {
+        return Ok(chord);
+    }
+    deliver_keys(kind, request)
 }
 
 fn gate_open_for_agent(
