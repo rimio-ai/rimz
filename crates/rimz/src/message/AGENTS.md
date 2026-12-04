@@ -24,7 +24,7 @@ Local contract for `crates/rimz/src/message/`: delivery of durable text into a r
 
 ## Boundaries
 
-- Layering runs one way: `dispatch` calls `deliver` and `send`; `deliver` calls `send`; `send` calls the store, the mux, and the hosting lookup. Nothing calls back up.
+- Layering runs one way: `dispatch` calls `deliver` and `send`, `deliver` calls `send`, and `send` calls the store, the mux, and the hosting lookup. Nothing calls back up.
 - The record schema, FIFO/claim/batch selection, and submitted-prompt classification live in `store::message`. Status transitions stay in `store/writer/queue.rs`: the status enum carries vocabulary, not rules.
 - Message content never enters the event log. Terminal text under `audit/messages/` is audit.
 - This module resolves targets through the top-level `address` module and never parses addresses itself.
