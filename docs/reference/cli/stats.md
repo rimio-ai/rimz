@@ -325,7 +325,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 
 `Judge declines: N` counts the `judge_decline` records an older RimZ's table-format workflow runs wrote, one per decline in a run that carried a loop task. The line names the task, profile, reason, checkout, and recorded cost.
 
-`Tier fallback: N` counts one per fresh tier move, whether it passed an unbuildable family, a spent account, or both. Replayed stamps, including a molt without `--agent`, are not counted again. The line names the first pass (`not buildable` or the usage reason); the event retains all usage `skipped` entries and optional `unbuildable` entries with their full build errors.
+`Tier fallback: N` counts one per fresh tier move, whether it passed an unbuildable family, a spent account, or both. Replayed stamps, including a molt without `--harness`, `--model`, or `--effort`, are not counted again. The line names the first pass (`not buildable` or the usage reason); the event retains all usage `skipped` entries and optional `unbuildable` entries with their full build errors.
 
 `Model aliases: N` counts catalog-derived model moves; each event carries the account `login`, the `alias`, and the models it moved `from` and `to`.
 
