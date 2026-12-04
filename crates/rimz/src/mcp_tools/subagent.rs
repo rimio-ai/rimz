@@ -31,9 +31,12 @@ pub(super) fn launch(tools: &Tools, args: &SubagentArgs) -> Result<Answer, Failu
         )
         .with_hint("serve this tool to an agent RimZ launched in this room"));
     }
+    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
+        .map_err(|err| Failure::new(err.to_string()))?;
     let mut request = SupervisedRunRequest::subagent(args.profile.clone(), args.prompt.clone());
     request.cwd = cwd;
     request.description.clone_from(&args.description);
+    request.harness = harness;
     request.model.clone_from(&args.model);
     request.effort.clone_from(&args.effort);
     request.timeout = args

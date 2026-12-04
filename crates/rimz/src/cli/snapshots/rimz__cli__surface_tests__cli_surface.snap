@@ -1,6 +1,5 @@
 ---
 source: crates/rimz/src/cli/surface_tests.rs
-assertion_line: 172
 expression: rendered
 ---
 rimz
@@ -134,6 +133,7 @@ rimz agents
     <prompt>  [action=set takes=1..=1]
     <spec>  [action=set takes=1..=1]
     --account <NAME>  [action=set takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --all  [action=set-true takes=0..=0 hidden]
     --append-system-prompt-file <PATH>  [action=append takes=1..=1]
     --ask  [action=set-true takes=0..=0]
@@ -306,6 +306,7 @@ rimz agents explain
     <passthrough>  [action=append takes=1..=inf]
     <target>  [action=set takes=1..=1 required]
     --account <NAME>  [action=set takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --append-system-prompt-file <PATH>  [action=append takes=1..=1]
     --ask  [action=set-true takes=0..=0]
     --budget <AMOUNT[/day]>  [action=set takes=1..=1]
@@ -511,6 +512,7 @@ rimz agents launch
     <prompt>  [action=set takes=1..=1]
     <spec>  [action=set takes=1..=1]
     --account <NAME>  [action=set takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --append-system-prompt-file <PATH>  [action=append takes=1..=1]
     --ask  [action=set-true takes=0..=0]
     --bg  [action=set-true takes=0..=0]
@@ -603,6 +605,7 @@ rimz agents mark
 
 rimz agents molt
     <note>  [action=set takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --effort <LEVEL>  [action=set takes=1..=1]
     --harness <HARNESS>  [action=set takes=1..=1]
@@ -708,6 +711,7 @@ rimz agents restart
 rimz agents resume
     <scope>  [action=set takes=1..=1]
     --account <NAME>  [action=set takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --ask  [action=set-true takes=0..=0]
     --bg  [action=set-true takes=0..=0]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
@@ -3673,6 +3677,7 @@ rimz subagents
     <profile>  [action=set takes=1..=1]
     <prompt>  [action=set takes=1..=1]
     --add-dir <DIR>  [action=append takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --cwd <DIR>  [action=set takes=1..=1]
     --description <TEXT>  [action=set takes=1..=1]
@@ -3738,6 +3743,7 @@ rimz subagents launch
     <profile>  [action=set takes=1..=1]
     <prompt>  [action=set takes=1..=1]
     --add-dir <DIR>  [action=append takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --cwd <DIR>  [action=set takes=1..=1]
     --description <TEXT>  [action=set takes=1..=1]
@@ -3998,6 +4004,7 @@ rimz teams restart
 rimz teams resume
     <name>  [action=set takes=1..=1 required]
     <prompt>  [action=set takes=1..=1]
+    --agent <AGENT>  [action=set takes=0..=1 hidden]
     --ask  [action=set-true takes=0..=0]
     --bg  [action=set-true takes=0..=0]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]

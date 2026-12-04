@@ -176,6 +176,17 @@ pub fn resolve_harness(raw: &str) -> std::result::Result<Runtime, UnknownHarness
     })
 }
 
+/// Resolve an optional harness string (JSON or config input), treating absent or blank values as
+/// `None`.
+pub fn resolve_optional_harness(
+    raw: Option<&str>,
+) -> std::result::Result<Option<Runtime>, UnknownHarnessErr> {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => resolve_harness(value).map(Some),
+        None => Ok(None),
+    }
+}
+
 impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Runtime")

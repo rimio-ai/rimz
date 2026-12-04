@@ -2195,3 +2195,180 @@ fn the_shared_folder_and_its_files_survive_resume() {
     assert_eq!(h.done(), json!(["one\n", "kept-across-resume"]));
     assert_eq!(h.record().files, 2);
 }
+
+#[test]
+fn sealed_run_with_logged_retired_agent_call_halts_and_resumes_after_edit() {
+    let h = Harness::new();
+    let old_body = "\
+const one = await shell({ command: 'echo one' })
+let two
+try {
+  two = await agent({ profile: 'a', agent: 'claude', prompt: 'v1' })
+} catch (e) {
+  return ['caught', e.reason]
+}
+const three = await agent({ profile: 'b', prompt: 'p' })
+return [one.stdout, two.report, three.report]";
+    let dir = h.workflow(
+        "legacy",
+        "const one = await shell({ command: 'echo one' })\n\
+         const two = await agent({ profile: 'a', prompt: 'v1' })\n\
+         const three = await agent({ profile: 'b', prompt: 'p' })\n\
+         return [one.stdout, two.report, three.report]",
+    );
+    h.start(Origin::Path(dir.clone()));
+    h.run_hosts();
+    h.fake.end("L1", completed("two"));
+    h.advance();
+
+    // Simulate a pre-upgrade sealed run: sealed copy holds `agent: 'claude'`, step 2's logged
+    // answer line holds that old call's digest, and step 3 has not settled yet (next pass replays).
+    let old_obj = json!({ "profile": "a", "agent": "claude", "prompt": "v1" });
+    let old_digest = crate::harness::block::digest(BlockName::Agent, &old_obj);
+    let paths = h.state.workflow_run(&h.id);
+    let rec = h.record();
+    let sealed_entry = paths.files(rec.files).join("root/workflow/workflow.js");
+    assert!(
+        sealed_entry.exists(),
+        "expected sealed entry at {}",
+        sealed_entry.display()
+    );
+    std::fs::write(&sealed_entry, module(old_body)).unwrap();
+    let log_path = paths.answers(rec.log.generation);
+    let raw_log = std::fs::read_to_string(&log_path).unwrap();
+    let rewritten = raw_log
+        .lines()
+        .map(|line| {
+            let mut val: serde_json::Value = serde_json::from_str(line).unwrap();
+            if val["number"] == json!(2) {
+                val["digest"] = json!(old_digest);
+            }
+            serde_json::to_string(&val).unwrap()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(&log_path, &rewritten).unwrap();
+    h.edit_record(|record| {
+        record.log.length = rewritten.len() as u64;
+        record.covered = Some(1);
+    });
+
+    // Advancing the sealed run halts on step 2 (not caught!) naming `harness`, `model`, and
+    // `rimz workflow resume`, without rewriting the logged answer lines.
+    h.advance();
+    let (reason, step, failure) = h.failed();
+    assert_eq!(step, Some(2), "{reason}");
+    assert_eq!(
+        failure.as_ref().and_then(|f| f["cause"].as_str()),
+        Some("replay"),
+        "{failure:?}"
+    );
+    assert!(
+        reason.contains("harness")
+            && reason.contains("model")
+            && reason.contains("rimz workflow resume"),
+        "unexpected sealed-run halt reason: {reason}"
+    );
+    let logged_after_halt = store::answers(&paths, &h.record()).unwrap();
+    assert_eq!(logged_after_halt[1].digest, old_digest);
+
+    // Editing the workflow source to `harness: 'claude'` and resuming keeps step 1's answer
+    // and runs edited step 2.
+    let updated_body = old_body.replace("agent: 'claude'", "harness: 'claude'");
+    std::fs::write(dir.join("workflow.js"), module(&updated_body)).unwrap();
+    resumed(&h);
+    assert!(
+        h.fake.take_hosts().is_empty(),
+        "step 1 shell keeps its logged answer across resume"
+    );
+    let live = h.fake.live();
+    assert_eq!(live.len(), 1, "{live:?}");
+    assert_eq!(live[0].object["harness"], json!("claude"));
+    assert!(live[0].object.get("agent").is_none());
+    drive(&h, world);
+    assert_eq!(h.done(), json!(["one\n", "L3 done", "L4 done"]));
+}
+
+#[test]
+fn sealed_fanout_with_open_retired_agent_call_halts_when_sibling_answers_first() {
+    let h = Harness::new();
+    let old_body = "\
+const zero = await shell({ command: 'echo zero' })
+const [a, b] = await Promise.all([
+  agent({ profile: 'a', agent: 'claude', prompt: 'p1' }).catch(e => ['caught', e.reason]),
+  agent({ profile: 'b', agent: 'claude', prompt: 'p2' }).catch(e => ['caught', e.reason]),
+])
+return [zero.stdout, a.report, b.report]";
+    let dir = h.workflow(
+        "legacy-fanout",
+        "const zero = await shell({ command: 'echo zero' })\n\
+         const [a, b] = await Promise.all([\n\
+           agent({ profile: 'a', prompt: 'p1' }),\n\
+           agent({ profile: 'b', prompt: 'p2' }),\n\
+         ])\n\
+         return [zero.stdout, a.report, b.report]",
+    );
+    h.start(Origin::Path(dir.clone()));
+    h.run_hosts();
+    assert_eq!(
+        h.record().open.keys().copied().collect::<Vec<_>>(),
+        [2, 3],
+        "both fanout agent calls must be open after step 1 completes"
+    );
+
+    // Simulate a pre-upgrade sealed fanout: both open steps and the sealed script carry `agent`.
+    let old_obj_2 = json!({ "profile": "a", "agent": "claude", "prompt": "p1" });
+    let old_obj_3 = json!({ "profile": "b", "agent": "claude", "prompt": "p2" });
+    let old_digest_2 = crate::harness::block::digest(BlockName::Agent, &old_obj_2);
+    let old_digest_3 = crate::harness::block::digest(BlockName::Agent, &old_obj_3);
+    let paths = h.state.workflow_run(&h.id);
+    let rec = h.record();
+    let sealed_entry = paths.files(rec.files).join("root/workflow/workflow.js");
+    assert!(sealed_entry.exists(), "{}", sealed_entry.display());
+    std::fs::write(&sealed_entry, module(old_body)).unwrap();
+    h.edit_record(|record| {
+        let step_2 = record.open.get_mut(&2).expect("open step 2");
+        step_2.object = old_obj_2.clone();
+        step_2.digest = old_digest_2.clone();
+        let step_3 = record.open.get_mut(&3).expect("open step 3");
+        step_3.object = old_obj_3.clone();
+        step_3.digest = old_digest_3.clone();
+    });
+
+    // Sibling step 3 answers first while step 2 is still open. Replay must halt at open step 2
+    // outside `.catch`, naming `harness`, `model`, and `rimz workflow resume`.
+    h.fake.end("L2", completed("b-done"));
+    h.advance();
+    let (reason, step, failure) = h.failed();
+    assert_eq!(step, Some(2), "{reason}");
+    assert_eq!(
+        failure.as_ref().and_then(|f| f["cause"].as_str()),
+        Some("replay"),
+        "{failure:?}"
+    );
+    assert!(
+        reason.contains("harness")
+            && reason.contains("model")
+            && reason.contains("rimz workflow resume"),
+        "unexpected open-step halt reason: {reason}"
+    );
+
+    // Editing the workflow source to `harness: 'claude'` and resuming keeps step 1's shell answer
+    // and runs both fanout seats cleanly.
+    let updated_body = old_body.replace("agent: 'claude'", "harness: 'claude'");
+    std::fs::write(dir.join("workflow.js"), module(&updated_body)).unwrap();
+    resumed(&h);
+    assert!(
+        h.fake.take_hosts().is_empty(),
+        "step 1 shell keeps its logged answer across resume"
+    );
+    let live = h.fake.live();
+    assert_eq!(live.len(), 2, "{live:?}");
+    for launched in &live {
+        assert_eq!(launched.object["harness"], json!("claude"));
+        assert!(launched.object.get("agent").is_none());
+    }
+    drive(&h, world);
+    assert_eq!(h.done(), json!(["zero\n", "L3 done", "L4 done"]));
+}

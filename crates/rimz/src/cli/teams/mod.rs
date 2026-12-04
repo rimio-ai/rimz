@@ -185,6 +185,8 @@ struct ResumeArgs {
     /// Switch resumed seats to a same-kind provider harness and save it.
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
+    #[command(flatten)]
+    _retired_agent: crate::cli::RetiredAgentFlagArg,
     /// Pick this tier's same-provider entry and save the launch record.
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,

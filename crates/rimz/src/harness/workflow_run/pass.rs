@@ -108,6 +108,7 @@ fn replay_logged(
 ) -> Result<std::result::Result<Replay, String>> {
     let root = files::root(at)?;
     let (reader, broken) = files::reader(at, &record.checkout, run.room);
+    let open = open_steps(&record.open)?;
     let replayed = replay(&Pass {
         name: "workflow.js",
         text: &root.text,
@@ -118,11 +119,21 @@ fn replay_logged(
         reader: Some(reader),
         covered,
         steps: Some(record.bounds.steps),
+        open: Some(&open),
     });
     if let Some(error) = broken.borrow_mut().take() {
         return Err(error.context("reading a called workflow's script"));
     }
     Ok(replayed)
+}
+
+fn open_steps(open: &BTreeMap<u64, OpenStep>) -> Result<BTreeMap<u64, (BlockName, String)>> {
+    open.iter()
+        .map(|(&number, step)| {
+            let block = serde_json::from_value(Value::String(step.block.clone()))?;
+            Ok((number, (block, step.digest.clone())))
+        })
+        .collect()
 }
 
 fn recorded(lines: &[AnswerLine]) -> Result<Vec<Line>> {

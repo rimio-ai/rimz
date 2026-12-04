@@ -664,6 +664,164 @@ fn a_subagent_call_launches_a_child_of_the_caller_from_outside_the_room() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_subagent_call_routes_harness_and_refuses_incompatible_model_or_unknown_harness() {
+    use crate::common::room::{MATERIALIZED_ROOM_PANES, bind_child_panes, seed_live_zellij_room};
+    use rimz::agents::LaunchParams;
+    use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+
+    let env = Env::new();
+    env.install_agent_hooks("claude");
+    env.install_agent_hooks("codex");
+    env.install_agent_hooks("pi");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    crate::common::trust_codex_preflight_hooks(&env);
+    crate::common::trust_codex_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    crate::common::write_definition(
+        &env,
+        "subagents",
+        "opus-reviewer",
+        "description: Opus reviewer\nagent: claude\nmodel: opus\ntools: [Read]",
+        "Review carefully.",
+    );
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 1);
+    crate::common::write_failing_agent_shim(&env, "codex", 1);
+    crate::common::write_failing_agent_shim(&env, "pi", 1);
+    let shell = crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    store.record_workspace(&workspace).expect("record room");
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from("parent-session"),
+                launch_id: Some(AgentSessionId::from("parent-launch")),
+                agent_name: "parent".to_owned(),
+                agent_name_explicit: true,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_2")),
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .expect("seed parent");
+    seed_live_zellij_room(
+        store.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+    let presence = env.project_root.join("presence.wasm");
+    std::fs::write(&presence, b"test-presence").expect("write presence fixture");
+    let trace = env.project_root.join("launch-trace.log");
+    let mut command = env.rimz();
+    command
+        .args(["mcp", "serve", "--launch-env"])
+        .env("RIMZ_MCP_SERVE", "rimz-subagents")
+        .env("RIMZ_MCP_CWD", &env.project_root)
+        .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+        .env(rimz::harness::launch::ENV_AGENT_ID, "parent-launch")
+        .env("SHELL", &shell)
+        .env("PATH", crate::common::path_with_front(&agent_bin))
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+        .env("RIMZ_PRESENCE_PLUGIN", &presence)
+        .env("ZELLIJ_PANE_ID", "2")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", MATERIALIZED_ROOM_PANES);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let (incompatible, is_error) = server.answer(
+        1,
+        "subagent",
+        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "codex"}),
+    );
+    assert!(is_error, "{incompatible}");
+    let err = incompatible["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("codex")
+            && err.contains("opus")
+            && (err.contains("--model") || err.contains("--tier")),
+        "incompatible harness/model must explain fix: {incompatible}"
+    );
+    assert!(
+        rimz::harness::run::list(store.paths())
+            .expect("list runs")
+            .is_empty(),
+        "incompatible harness refusal starts no run"
+    );
+
+    let (unknown, is_error) = server.answer(
+        2,
+        "subagent",
+        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "nosuch"}),
+    );
+    assert!(is_error, "{unknown}");
+    let err = unknown["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("nosuch") && err.contains("claude") && err.contains("codex"),
+        "unknown harness must list registered runtimes: {unknown}"
+    );
+    assert!(
+        rimz::harness::run::list(store.paths())
+            .expect("list runs")
+            .is_empty(),
+        "unknown harness refusal starts no run"
+    );
+
+    let launched = std::sync::atomic::AtomicBool::new(false);
+    let (ok, is_error) = std::thread::scope(|scope| {
+        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
+        let answered = server.answer(
+            3,
+            "subagent",
+            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "pi"}),
+        );
+        launched.store(true, std::sync::atomic::Ordering::Relaxed);
+        answered
+    });
+    assert!(!is_error, "{ok}");
+    let runs = rimz::harness::run::list(store.paths()).expect("list runs");
+    let [run] = runs.as_slice() else {
+        panic!("one run: {runs:?}");
+    };
+    let name = run.agent_name.as_deref().expect("minted petname");
+    let agents = store
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .expect("launch history")
+        .agents;
+    let child = agents
+        .iter()
+        .find(|agent| agent.name.as_deref() == Some(name))
+        .expect("child launch row");
+    assert_eq!(child.kind.as_str(), "pi", "{child:?}");
+    assert_eq!(child.model.as_deref(), Some("opus"), "{child:?}");
+    assert_eq!(
+        child.record.as_ref().and_then(|r| r.harness.as_deref()),
+        Some("pi"),
+        "{child:?}"
+    );
+}
+
 /// A live room with a git checkout, a `worker` profile, and a `solo` team, whose servers run
 /// from a directory outside it as the agent `parent-launch` or the subagent `child-launch`.
 #[cfg(unix)]
@@ -4517,6 +4675,61 @@ fn self_molt_binds_a_successor_and_keeps_the_server_answering() {
     assert_eq!(booking.kind.as_str(), "claude");
     assert_eq!(booking.agent_id.as_str(), "provider-session");
     assert_eq!(booking.stop.after_secs, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_molt_routes_harness_model_effort_and_refuses_retired_agent_key() {
+    let env = Env::new();
+    env.install_agent_hooks("codex");
+    crate::common::trust_codex_preflight_hooks(&env);
+    crate::common::trust_codex_project(&env, &env.project_root);
+    crate::common::write_env_dump_shim(&env, "codex");
+    let trace = env.home_root.join("molt-mux.log");
+    let mut server = serve_for_molt(&env, &trace);
+    let events_before = env.read_events().len();
+
+    let (failure, is_error) =
+        server.answer(1, "self_molt", json!({"prompt": "x", "agent": "codex"}));
+    assert!(is_error, "{failure}");
+    let err = failure["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("`harness`") && err.contains("`model`"),
+        "retired self_molt.agent must name harness and model: {failure}"
+    );
+    assert_eq!(env.read_events().len(), events_before);
+    assert!(!trace.exists());
+
+    let prompt = "Read the note at /x. go on";
+    let (molted, is_error) = server.answer(
+        2,
+        "self_molt",
+        json!({
+            "prompt": prompt,
+            "harness": "codex",
+            "model": "gpt-5.4",
+            "effort": "high",
+        }),
+    );
+    assert!(!is_error, "{molted}");
+    // D8: self_molt response keys stay `agent` and `successor_kind`.
+    assert_eq!(molted["agent"], "@planner#main", "{molted}");
+    assert_eq!(molted["successor_kind"], "codex", "{molted}");
+
+    let store = env.store();
+    let rows = store.audit_rows().unwrap();
+    let successor = rows
+        .iter()
+        .find(|row| row.launch_id.as_deref() == Some("launch-session") && row.epoch == 1)
+        .unwrap_or_else(|| panic!("no successor at epoch 1 under the caller's launch: {rows:?}"));
+    assert_eq!(successor.kind.as_str(), "codex", "{successor:?}");
+    assert_eq!(successor.model.as_deref(), Some("gpt-5.4"), "{successor:?}");
+    assert_eq!(successor.effort.as_deref(), Some("high"), "{successor:?}");
+    assert_eq!(
+        successor.record.as_ref().and_then(|r| r.harness.as_deref()),
+        Some("codex"),
+        "{successor:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -9936,6 +10149,74 @@ fn an_agent_booking_fire_launches_fresh_into_the_worktree_an_earlier_fire_left()
         rimz::config::LaunchKind::Agent,
         "agent",
         json!({"profile": "worker", "prompt": "ship it"}),
+    );
+}
+
+#[test]
+fn an_agent_schedule_stores_harness_model_effort_and_refuses_incompatible_pair() {
+    let env = schedule_room();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "opus-worker",
+        "description: Opus worker\nagent: claude\nmodel: opus\ntools: []",
+        "",
+    );
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    let (refused, is_error) = server.answer(
+        1,
+        "schedule",
+        json!({
+            "name": "bad-pair",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {"profile": "opus-worker", "prompt": "ship it", "harness": "codex"},
+        }),
+    );
+    assert!(is_error, "{refused}");
+    let err = refused["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("codex") && err.contains("opus"),
+        "schedule must refuse incompatible harness/model at booking time: {refused}"
+    );
+
+    let (booked, is_error) = server.answer(
+        2,
+        "schedule",
+        json!({
+            "name": "good-pair",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {
+                "profile": "opus-worker",
+                "prompt": "ship it",
+                "harness": "pi",
+                "model": "opus",
+                "effort": "high",
+            },
+        }),
+    );
+    assert!(!is_error, "{booked}");
+    server.close();
+
+    let rows = loop_rows(&env);
+    assert!(!rows.contains_key("bad-pair"), "{rows:?}");
+    let args: Vec<&str> = rows["good-pair"]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(args.contains(&"--harness=pi"), "{args:?}");
+    assert!(args.contains(&"--model=opus"), "{args:?}");
+    assert!(args.contains(&"--effort=high"), "{args:?}");
+    assert!(
+        !args.iter().any(|arg| arg.starts_with("--agent")),
+        "booked tail must never write --agent: {args:?}"
     );
 }
 

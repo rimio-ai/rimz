@@ -1037,6 +1037,23 @@ fn resolve_harness_resolves_kinds_aliases_and_variants_and_refuses_unknown() {
 }
 
 #[test]
+fn resolve_optional_harness_treats_absent_and_blank_as_none_and_resolves_trimmed_values() {
+    assert_eq!(resolve_optional_harness(None), Ok(None));
+    assert_eq!(resolve_optional_harness(Some("")), Ok(None));
+    assert_eq!(resolve_optional_harness(Some(" \t\n ")), Ok(None));
+    assert_eq!(
+        resolve_optional_harness(Some(" opencode-mini "))
+            .unwrap()
+            .map(Runtime::name),
+        Some("opencode-mini")
+    );
+    assert_eq!(
+        resolve_optional_harness(Some("nosuch")).unwrap_err(),
+        resolve_harness("nosuch").unwrap_err()
+    );
+}
+
+#[test]
 fn runtime_runs_model_matches_provider_and_keeps_model_rules() {
     let rt = |name: &str| find_runtime(name).unwrap();
     let cases = [

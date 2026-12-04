@@ -396,7 +396,7 @@ fn fanout_task_matches_the_single_launch_surface() {
             "add_dirs": ["/one", "/two"],
             "empty_dir": true,
             "model": "opus",
-            "agent": "claude",
+            "harness": "claude",
             "effort": "high",
             "fast": true,
             "timeout": "5m",
@@ -1906,4 +1906,57 @@ fn lifecycle_verbs_parse() {
         parse(&["rimz", "stop", "--all"]).command,
         Some(SubagentsSubcmd::Stop { all: true, .. })
     ));
+}
+
+#[test]
+fn fanout_accepts_harness_and_refuses_retired_agent_key() {
+    let Some(SubagentsSubcmd::Fanout(fanout)) = parse(&["rimz", "fanout"]).command else {
+        panic!("fanout command");
+    };
+    let mut problems = Vec::new();
+    match parse_fanout_launches(
+        r#"[{"profile":"claude","prompt":"go","harness":"pi"}]"#,
+        &fanout,
+    ) {
+        Ok(launches) => {
+            if launches[0]
+                .overrides
+                .harness
+                .map(rimz::agents::Runtime::name)
+                != Some("pi")
+            {
+                problems.push(format!(
+                    "expected harness=pi, got {:?}",
+                    launches[0].overrides.harness
+                ));
+            }
+        }
+        Err(err) => problems.push(format!("fanout rejected `harness`: {err:#}")),
+    }
+
+    for (label, raw) in [
+        (
+            "string",
+            r#"[{"profile":"claude","prompt":"go","agent":"pi"}]"#,
+        ),
+        (
+            "null",
+            r#"[{"profile":"claude","prompt":"go","agent":null}]"#,
+        ),
+        (
+            "number",
+            r#"[{"profile":"claude","prompt":"go","agent":7}]"#,
+        ),
+    ] {
+        match parse_fanout_launches(raw, &fanout) {
+            Ok(_) => problems.push(format!("fanout accepted agent={label}")),
+            Err(err) => {
+                let text = format!("{err:#}");
+                if !text.contains("harness") || text.contains("unknown field") {
+                    problems.push(format!("fanout agent={label}: unexpected err {text:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(problems, Vec::<String>::new());
 }

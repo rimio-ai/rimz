@@ -346,8 +346,8 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
         ),
         (
             "agent unknown field",
-            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "model": "opus"}}),
-            "`arguments`: unknown field `model`",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "bogus": "opus"}}),
+            "`arguments`: unknown field `bogus`",
         ),
         (
             "workflow removed source field",
@@ -458,7 +458,7 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
     // An unknown field inside `arguments` never lists `worktree` among expected keys.
     for unknown in [
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "team", "arguments": {"team": "forge", "goal": "go"}}),
-        json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "model": "opus"}}),
+        json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "agent", "arguments": {"profile": "worker", "prompt": "go", "bogus": "opus"}}),
         json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "once": true}}),
     ] {
         let err = schedule
@@ -936,7 +936,7 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ("join", json!({"timeout": "4m"})),
         ("stop", json!({"id": "shell:a", "all": true})),
         ("self_compact", json!({"instruction": "keep"})),
-        ("self_molt", json!({"agent": "codex"})),
+        ("self_molt", json!({"harness": "codex"})),
         ("notes", json!({"kind": "log", "title": 7})),
         ("notes", json!({"kind": "log", "title": "t", "fence": true})),
         ("shell", json!({"command": "x", "on": "any"})),
@@ -970,7 +970,11 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ),
         (
             "agent",
-            json!({"profile": "coder", "prompt": "p", "model": "opus"}),
+            json!({"profile": "coder", "prompt": "p", "agent": "codex"}),
+        ),
+        (
+            "agent",
+            json!({"profile": "coder", "prompt": "p", "tier": "senior"}),
         ),
         (
             "agent",
@@ -1320,4 +1324,84 @@ fn only_join_carries_a_parse_error_hint() {
             "error": "invalid arguments: missing field `id`",
         })
     );
+}
+
+#[test]
+fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refuses_agent() {
+    let mut problems = Vec::new();
+    for entry in &TOOLS {
+        let schema = (entry.schema)();
+        let props = schema["properties"].as_object();
+        if props.is_some_and(|p| p.contains_key("agent")) {
+            problems.push(format!(
+                "tool `{}` exposes input property `agent`",
+                entry.name
+            ));
+        }
+    }
+    let check_has = |problems: &mut Vec<String>, name: &str, keys: &[&str]| {
+        let schema = (tool(name).schema)();
+        let props = schema["properties"].as_object().unwrap();
+        for key in keys {
+            if !props.contains_key(*key) {
+                problems.push(format!("tool `{name}` missing input property `{key}`"));
+            }
+        }
+    };
+    check_has(&mut problems, "agent", &["model", "effort", "harness"]);
+    check_has(&mut problems, "subagent", &["model", "effort", "harness"]);
+    check_has(&mut problems, "self_molt", &["model", "effort", "harness"]);
+
+    // D8: self_molt output keeps `agent` and `successor_kind`.
+    let molt_out = (tool("self_molt").output.unwrap())();
+    let out_props = molt_out["properties"].as_object().unwrap();
+    for key in ["agent", "successor_kind"] {
+        if !out_props.contains_key(key) {
+            problems.push(format!("self_molt output missing `{key}`"));
+        }
+    }
+
+    // Passing `agent` (string, null, or non-string) to `self_molt` refuses naming `harness` and `model`.
+    for (label, val) in [
+        ("string", json!("codex")),
+        ("null", json!(null)),
+        ("number", json!(42)),
+    ] {
+        match tool("self_molt").call(json!({"prompt": "continue", "agent": val})) {
+            Ok(_) => problems.push(format!("self_molt accepted agent={label}")),
+            Err(err) => {
+                let text = err.to_string();
+                if !text.contains("harness")
+                    || !text.contains("model")
+                    || text.contains("unknown field")
+                {
+                    problems.push(format!(
+                        "self_molt agent={label}: unexpected error {text:?}"
+                    ));
+                }
+            }
+        }
+    }
+
+    // `schedule` books `agent`'s `model`, `effort`, and `harness` fields.
+    match tool("schedule").call(json!({
+        "name": "sched-harness",
+        "trigger": "cron",
+        "value": "0 * * * *",
+        "tool": "agent",
+        "arguments": {
+            "profile": "worker",
+            "prompt": "go",
+            "model": "opus",
+            "effort": "high",
+            "harness": "pi",
+        }
+    })) {
+        Ok(_) => {}
+        Err(err) => problems.push(format!(
+            "schedule rejected agent model/effort/harness: {err}"
+        )),
+    }
+
+    assert_eq!(problems, Vec::<String>::new());
 }

@@ -593,6 +593,7 @@ upward-dependencies = [
 # D6 legacy LaunchRecord.agent conversion across harness, launcher, and CLI replay paths (+3).
 # resolve_harness, UnknownHarnessErr (plus agents re-exports), Runtime::runs_model, and
 # Runtime::apply_variant_args share the --harness resolver, runs(H, M) predicate, and variant argv switch (+6).
+# resolve_optional_harness (plus agents re-export) shares optional JSON/blank-as-none harness resolution (+2, within budget).
 surface-budget = 1493
 
 [[module]]
@@ -1264,7 +1265,8 @@ path = "crates/rimz/src/cli"
 # Supervised store creation and cross-repo consent move into the library (-2).
 # main reuses the hook-environment parse through Cli (+1).
 # record_work_on_exit supplies main's testkit-only return guard (+1).
-surface-budget = 31
+# RetiredAgentFlagArg keeps the hidden retired `--agent` flag inside `cli` (-1).
+surface-budget = 30
 
 [[verdict]]
 kind = "item"
@@ -2916,7 +2918,9 @@ path = "crates/rimz/src/harness"
 # Removing `--agent` override-chain helpers (`AgentOverride`, `resolve_agent_override`,
 # `check_agent_model_family`, `UnknownAgentOverride`, `valid_agent_overrides_in`, `DroppedModel`)
 # and `ResumeOverrides::harness` shrinks harness's surface (-6).
-surface-budget = 1466
+# `harness::block::{retired_agent_field, drop_expected_field}` share the retired `agent` JSON
+# tombstone across workflow scripts, MCP `self_molt`, and `subagents fanout` (+2).
+surface-budget = 1468
 
 [[verdict]]
 kind = "item"
@@ -6725,7 +6729,9 @@ allowed-dependencies = [
 # `Workflow::target` and `WorkflowTarget::text` derive and read the workflow target carrier (+2).
 # `Schema::args_misfit` is the strict variant of `Schema::answer_misfit` for workflow `meta.args`
 # (+1).
-surface-budget = 50
+# `retired_agent_field` and `drop_expected_field` share the refusing tombstone for the retired
+# `agent` JSON key across workflow scripts, MCP `self_molt`, and `subagents fanout` (+2).
+surface-budget = 52
 
 [[module]]
 path = "crates/rimz/src/mcp"

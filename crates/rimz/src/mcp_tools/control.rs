@@ -120,11 +120,8 @@ pub(super) fn molt(tools: &Tools, args: &SelfMoltArgs) -> Result<Answer, Failure
             .map_err(|err| Failure::new(format!("invalid when_idle `{raw}`: {err}")))?,
         None => std::time::Duration::ZERO,
     };
-    let harness = crate::harness::plan::normalized_preset_value(args.agent.as_deref())
-        .map(|raw| {
-            crate::agents::resolve_harness(&raw).map_err(|err| Failure::new(err.to_string()))
-        })
-        .transpose()?;
+    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
+        .map_err(|err| Failure::new(err.to_string()))?;
     let room = Room::open(&tools.start_dir)?;
     let molted = crate::launcher::molt::molt(
         &room.workspace,
@@ -134,8 +131,8 @@ pub(super) fn molt(tools: &Tools, args: &SelfMoltArgs) -> Result<Answer, Failure
         args.prompt.clone(),
         crate::launcher::molt::MoltOverrides {
             harness,
-            model: None,
-            effort: None,
+            model: args.model.clone(),
+            effort: args.effort.clone(),
         },
     )
     .map_err(|failure| {

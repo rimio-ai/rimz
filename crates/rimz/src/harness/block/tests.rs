@@ -609,13 +609,15 @@ fn the_tool_refusals_hold_for_both_callers() {
             BlockName::Agent,
             with(agent.clone(), "fresh", json!(true)),
             "unknown field `fresh`, expected one of `profile`, `prompt`, `description`, `name`, \
-             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`, `report`",
+             `model`, `effort`, `harness`, `worktree`, `existing`, `cwd`, `stay`, `schema`, \
+             `timeout`, `report`",
         ),
         (
             BlockName::Agent,
             with(agent, "from_pr", json!("1")),
             "unknown field `from_pr`, expected one of `profile`, `prompt`, `description`, `name`, \
-             `agent`, `worktree`, `existing`, `cwd`, `stay`, `schema`, `timeout`, `report`",
+             `model`, `effort`, `harness`, `worktree`, `existing`, `cwd`, `stay`, `schema`, \
+             `timeout`, `report`",
         ),
         (
             BlockName::Team,
@@ -1271,4 +1273,102 @@ fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
         workflow.contains("cwd?: string;"),
         "expected cwd on Workflow types:\n{workflow}"
     );
+}
+
+#[test]
+fn agent_block_takes_model_effort_harness_and_refuses_retired_agent_in_script_and_booking() {
+    let mut problems = Vec::new();
+    let ts = typescript();
+    let iface = ts
+        .split("interface Agent ")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}").next())
+        .unwrap_or_default();
+    for want in [
+        "  model?: string;",
+        "  effort?: string;",
+        "  harness?: string;",
+    ] {
+        if !iface.contains(want) {
+            problems.push(format!("interface Agent missing {want:?}"));
+        }
+    }
+    if iface.contains("  agent?:") || iface.contains("  agent:") {
+        problems.push("interface Agent still exposes `agent`".to_owned());
+    }
+
+    let valid = json!({
+        "profile": "worker",
+        "prompt": "go",
+        "model": "opus",
+        "effort": "high",
+        "harness": "pi",
+    });
+    for caller in [Caller::Script, Caller::Tool] {
+        if let Err(err) = parse::<Agent>(valid.clone(), caller) {
+            problems.push(format!("valid Agent rejected for {caller:?}: {err}"));
+        }
+    }
+
+    for (label, val) in [
+        ("string", json!("codex")),
+        ("null", json!(null)),
+        ("number", json!(7)),
+    ] {
+        let obj = json!({"profile": "worker", "prompt": "go", "agent": val});
+        for caller in [Caller::Script, Caller::Tool] {
+            match parse::<Agent>(obj.clone(), caller) {
+                Ok(_) => problems.push(format!("Agent accepted agent={label} for {caller:?}")),
+                Err(err)
+                    if !err.contains("harness")
+                        || !err.contains("model")
+                        || err.contains("unknown field") =>
+                {
+                    problems.push(format!(
+                        "Agent agent={label} ({caller:?}) unexpected err: {err:?}"
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
+        let booked = json!({
+            "name": "n",
+            "trigger": "at",
+            "value": "5m",
+            "tool": "agent",
+            "arguments": obj,
+        });
+        match parse::<Schedule>(booked, Caller::Script) {
+            Ok(_) => problems.push(format!("booked Schedule accepted agent={label}")),
+            Err(err)
+                if !err.contains("harness")
+                    || !err.contains("model")
+                    || err.contains("unknown field") =>
+            {
+                problems.push(format!(
+                    "booked Schedule agent={label} unexpected err: {err:?}"
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+
+    for field in ["model", "effort", "harness"] {
+        let booked = json!({
+            "name": "n",
+            "trigger": "at",
+            "value": "5m",
+            "tool": "agent",
+            "arguments": {"profile": "worker", "prompt": "go", field: "a\0b"},
+        });
+        match parse::<Schedule>(booked, Caller::Script) {
+            Ok(_) => problems.push(format!("booked Schedule accepted NUL in {field}")),
+            Err(err) if !err.contains(&format!("arguments.{field}")) => {
+                problems.push(format!("booked Schedule NUL in {field}: {err:?}"));
+            }
+            Err(_) => {}
+        }
+    }
+
+    assert_eq!(problems, Vec::<String>::new());
 }

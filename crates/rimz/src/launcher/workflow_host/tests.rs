@@ -212,7 +212,7 @@ fn a_seats_headroom_reads_its_own_provider_and_every_window_of_its_clause() {
     );
 }
 
-/// A call's seats resolve as its launch does: an agent call's `agent` picks its provider, and
+/// A call's seats resolve as its launch does: an agent call's `harness` picks its provider, and
 /// each team seat carries its own profile's headroom.
 #[test]
 fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
@@ -250,7 +250,7 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
         seats.sort();
         seats
     };
-    let agent = serde_json::json!({"profile": "lead", "prompt": "p", "agent": "codex"});
+    let agent = serde_json::json!({"profile": "lead", "prompt": "p", "harness": "codex"});
     let team = serde_json::json!({"team": "forge", "prompt": "p", "worktree": "w"});
     assert_eq!(
         [read(BlockName::Agent, agent), read(BlockName::Team, team)],
@@ -281,6 +281,39 @@ fn a_runs_launch_starts_fresh_in_a_closed_checkout() {
         let launch = layout_launch(block, &object, Path::new("/repo"), None).unwrap();
         assert!(launch.cohort.existing, "{}", block.as_str());
     }
+}
+
+#[test]
+fn layout_launch_normalizes_padded_and_blank_model_and_effort() {
+    let padded = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({
+            "profile": "opus",
+            "prompt": "p",
+            "model": " opus ",
+            "effort": " high ",
+        }),
+        Path::new("/repo"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(padded.overrides.preset.model.as_deref(), Some("opus"));
+    assert_eq!(padded.overrides.preset.effort.as_deref(), Some("high"));
+
+    let blank = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({
+            "profile": "opus",
+            "prompt": "p",
+            "model": "   ",
+            "effort": "\t ",
+        }),
+        Path::new("/repo"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(blank.overrides.preset.model, None);
+    assert_eq!(blank.overrides.preset.effort, None);
 }
 
 /// A publish records a step's assist only for a call it answered: a step a cancel ended open, or
@@ -426,7 +459,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
 
     let with_harness = serde_json::json!({
         "profile": "triager",
-        "agent": "pi",
+        "harness": "pi",
         "prompt": "p",
     });
     let land_launch = layout_launch(
@@ -464,7 +497,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
     // An embedded profile name in the harness slot is refused rather than qualified.
     let profile_as_harness = serde_json::json!({
         "profile": "triager",
-        "agent": "triager",
+        "harness": "triager",
         "prompt": "p",
     });
     assert!(
@@ -2048,7 +2081,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
         &effective,
         &machine,
         BlockName::Agent,
-        &serde_json::json!({ "profile": "reviewer", "agent": "codex", "prompt": "check" }),
+        &serde_json::json!({ "profile": "reviewer", "harness": "codex", "prompt": "check" }),
         None,
     )
     .unwrap();
@@ -2073,5 +2106,103 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
     assert_eq!(
         bare[0].headroom,
         Some(("codex".to_owned(), "5h.left>=60".to_owned()))
+    );
+}
+
+#[test]
+fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_agent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let project = tmp.path().join("project");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        home.join("agents/claude.md"),
+        "---\ndescription: claude base\nheadroom: 5h.left>=10\n---\nclaude\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/codex.md"),
+        "---\ndescription: codex base\nheadroom: 5h.left>=60\n---\ncodex\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/reviewer.md"),
+        "---\ndescription: reviewer\nagent: claude\ntools: [Read]\n---\nreview\n",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+
+    // Model-only switch moves `reviewer` from Claude to Codex and checks Codex base headroom.
+    let by_model = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "reviewer", "model": "gpt-5", "prompt": "check" }),
+        None,
+    )
+    .expect("model-switched seat resolves");
+    assert_eq!(by_model[0].kind.as_str(), "codex");
+    assert_eq!(
+        by_model[0].headroom,
+        Some(("reviewer".to_owned(), "5h.left>=60".to_owned()))
+    );
+
+    // Incompatible model + harness refuses at admission.
+    let incompatible = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({
+            "profile": "reviewer",
+            "model": "opus",
+            "harness": "codex",
+            "prompt": "check"
+        }),
+        None,
+    )
+    .err()
+    .expect("codex cannot run opus");
+    let incompatible_msg = format!("{incompatible:#}");
+    assert!(
+        incompatible_msg.contains("codex") && incompatible_msg.contains("opus"),
+        "{incompatible_msg}"
+    );
+
+    // `layout_launch` forwards `harness`, `model`, and `effort` into `LaunchOverrides`.
+    let launched = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({
+            "profile": "reviewer",
+            "model": "opus",
+            "effort": "high",
+            "harness": "pi",
+            "prompt": "check"
+        }),
+        &project,
+        None,
+    )
+    .expect("layout_launch accepts model/effort/harness");
+    assert_eq!(
+        launched.overrides.harness.map(crate::agents::Runtime::name),
+        Some("pi")
+    );
+    assert_eq!(launched.overrides.preset.model.as_deref(), Some("opus"));
+    assert_eq!(launched.overrides.preset.effort.as_deref(), Some("high"));
+
+    // Retired `agent` field refuses naming `harness` and `model`.
+    let retired = layout_launch(
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "reviewer", "agent": "codex", "prompt": "check" }),
+        &project,
+        None,
+    )
+    .err()
+    .expect("retired agent field must refuse");
+    assert!(
+        retired.contains("harness") && retired.contains("model"),
+        "{retired}"
     );
 }

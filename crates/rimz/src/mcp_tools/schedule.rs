@@ -375,12 +375,10 @@ fn launch(
                     "`arguments.profile` `{profile}` is a team; book it with `tool` `team`"
                 )));
             }
-            let harness = crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
-                .map(|raw| {
-                    crate::agents::resolve_harness(&raw)
-                        .map_err(|err| Failure::new(err.to_string()))
-                })
-                .transpose()?;
+            let harness = crate::agents::resolve_optional_harness(agent.harness.as_deref())
+                .map_err(|err| Failure::new(err.to_string()))?;
+            let model = crate::harness::plan::normalized_preset_value(agent.model.as_deref());
+            let effort = crate::harness::plan::normalized_preset_value(agent.effort.as_deref());
             let lane = crate::harness::lanes::directory_channel(root, root);
             let snapshot = lane
                 .as_ref()
@@ -389,6 +387,11 @@ fn launch(
                 .map_err(anyhow::Error::from)?;
             let overrides = LaunchOverrides {
                 harness,
+                preset: crate::agents::LaunchPreset {
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    ..Default::default()
+                },
                 ..LaunchOverrides::default()
             };
             let finalized = crate::launcher::resolve::resolve_finalized_layout(
@@ -475,6 +478,12 @@ fn launch(
             }
             if let Some(harness) = harness {
                 tail.push(format!("--harness={}", harness.name()));
+            }
+            if let Some(model) = &model {
+                tail.push(format!("--model={model}"));
+            }
+            if let Some(effort) = &effort {
+                tail.push(format!("--effort={effort}"));
             }
             if let Some(cwd) = &cwd {
                 tail.push(format!("--cwd={cwd}"));

@@ -913,6 +913,105 @@ fn an_unknown_target_written_by_hand_strikes_with_the_launchs_error() {
     );
 }
 
+/// A stored loop row from before `--harness` that still carries `--agent=...` in its tail fails
+/// cleanly at fire time with the migration hint and records a strike.
+#[test]
+fn a_stored_loop_row_with_retired_agent_flag_strikes_with_the_migration_hint() {
+    let env = live_room();
+    kinds_fixture(&env);
+    write_loop_config(
+        &env,
+        &format!(
+            "[tasks.legacy-agent]\nroot = {:?}\ncron = '0 * * * *'\nkind = 'agent'\ntarget = 'worker'\nargs = ['--agent=codex', '--prompt=go']\n",
+            env.project_root
+        ),
+    );
+    let before = read_loop_run_records(&env).len();
+    loop_ok(&env, &["loop", "run", "legacy-agent"]);
+    let records = read_loop_run_records(&env);
+    assert_eq!(records.len(), before + 1, "{records:?}");
+    let row = records.last().unwrap();
+    assert_eq!(row.result, LoopRunResult::Errored, "{row:?}");
+    let err = row.error.as_deref().unwrap_or("");
+    assert!(
+        err.contains("--harness") && err.contains("--model"),
+        "stored retired --agent row must strike with migration hint: {row:?}"
+    );
+    assert_eq!(
+        read_loop_strikes(&env).get(&machine_task_key("legacy-agent")),
+        Some(&1)
+    );
+}
+
+/// `loop add --agent <SPEC>` keeps its task-kind selector, refuses retired `--agent` inside the
+/// launch tail, and accepts `--harness` / `--model` / `--effort` in the tail.
+#[test]
+fn loop_add_keeps_agent_selector_while_refusing_retired_agent_in_tail() {
+    let env = live_room();
+    kinds_fixture(&env);
+    let bad = env
+        .rimz()
+        .args([
+            "loop",
+            "add",
+            "bad",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+            "--agent",
+            "codex",
+            "go",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success(), "{bad:?}");
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("--harness") && stderr.contains("--model"),
+        "tail --agent must refuse with migration hint: {stderr}"
+    );
+
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "good",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+            "--harness",
+            "pi",
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "go",
+        ],
+    );
+    let rows = stored_rows(&env);
+    let good = rows["good"].as_table().unwrap();
+    assert_eq!(good["kind"].as_str(), Some("agent"));
+    assert_eq!(good["target"].as_str(), Some("worker"));
+    assert_eq!(
+        good["args"],
+        toml::Value::try_from([
+            "--harness",
+            "pi",
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "go",
+        ])
+        .unwrap()
+    );
+}
+
 /// A launch child that is still running is listed by `loop show` as a launch process and
 /// stopped by `loop stop`; the stopped fire is recorded once, neutral.
 #[cfg(unix)]

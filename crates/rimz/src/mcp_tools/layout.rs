@@ -32,6 +32,8 @@ struct Launch {
     description: Option<String>,
     name: Option<String>,
     harness: Option<crate::agents::Runtime>,
+    model: Option<String>,
+    effort: Option<String>,
     worktree: Option<String>,
     cwd: Option<PathBuf>,
     existing: bool,
@@ -59,11 +61,8 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
     if let Some(name) = args.name.as_deref() {
         crate::harness::plan::validate_agent_name(name)?;
     }
-    let harness = crate::harness::plan::normalized_preset_value(args.agent.as_deref())
-        .map(|raw| {
-            crate::agents::resolve_harness(&raw).map_err(|err| Failure::new(err.to_string()))
-        })
-        .transpose()?;
+    let harness = crate::agents::resolve_optional_harness(args.harness.as_deref())
+        .map_err(|err| Failure::new(err.to_string()))?;
     let call = CallSpec {
         stay: args.stay,
         schema: args.schema.clone(),
@@ -89,6 +88,8 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         request.name.clone_from(&args.name);
         request.description.clone_from(&args.description);
         request.harness = harness;
+        request.model.clone_from(&args.model);
+        request.effort.clone_from(&args.effort);
         request.call = Some(call);
         return launch_worker(&room, machine, &request);
     }
@@ -101,6 +102,8 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
             description: args.description.clone(),
             name: args.name.clone(),
             harness,
+            model: args.model.clone(),
+            effort: args.effort.clone(),
             worktree: args.worktree.clone(),
             cwd,
             existing: args.existing,
@@ -144,6 +147,8 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
             description: args.description.clone(),
             name: None,
             harness: None,
+            model: None,
+            effort: None,
             worktree: Some(args.worktree.clone()),
             cwd: None,
             existing: args.existing,
@@ -413,6 +418,38 @@ fn with_worktree_entry_hint(err: anyhow::Error, tool: TaskKind) -> Failure {
     })
 }
 
+fn layout_launch_of(launch: Launch) -> LayoutLaunch {
+    LayoutLaunch {
+        spec: Some(launch.spec),
+        prompt: Some(launch.prompt),
+        name: launch.name,
+        cwd: launch.cwd,
+        cohort: CohortRequest {
+            worktree: launch.worktree,
+            description: launch.description,
+            existing: launch.existing,
+            bg: true,
+            new_tab: true,
+            ..CohortRequest::default()
+        },
+        overrides: LaunchOverrides {
+            harness: launch.harness,
+            preset: crate::agents::LaunchPreset {
+                model: crate::harness::plan::normalized_preset_value(launch.model.as_deref()),
+                effort: crate::harness::plan::normalized_preset_value(launch.effort.as_deref()),
+                ..Default::default()
+            },
+            ..LaunchOverrides::default()
+        },
+        teams_scene: launch.teams_scene,
+        one_seat: !launch.teams_scene,
+        report: launch.report,
+        report_to: launch.report_to,
+        call: Some(launch.call),
+        ..LayoutLaunch::default()
+    }
+}
+
 fn enter_and_launch(
     room: &Room,
     machine: Arc<MachineConfig>,
@@ -429,30 +466,7 @@ fn enter_and_launch(
         under_fire: false,
         caller_repo: true,
     })?;
-    let layout = LayoutLaunch {
-        spec: Some(launch.spec),
-        prompt: Some(launch.prompt),
-        name: launch.name,
-        cwd: launch.cwd,
-        cohort: CohortRequest {
-            worktree: launch.worktree,
-            description: launch.description,
-            existing: launch.existing,
-            bg: true,
-            new_tab: true,
-            ..CohortRequest::default()
-        },
-        overrides: LaunchOverrides {
-            harness: launch.harness,
-            ..LaunchOverrides::default()
-        },
-        teams_scene: launch.teams_scene,
-        one_seat: !launch.teams_scene,
-        report: launch.report,
-        report_to: launch.report_to,
-        call: Some(launch.call),
-        ..LayoutLaunch::default()
-    };
+    let layout = layout_launch_of(launch);
     crate::launcher::launch_layout(&entered, layout, false, notices)
 }
 
@@ -742,5 +756,39 @@ mod tests {
                 failure.error
             );
         }
+    }
+
+    #[test]
+    fn layout_launch_of_normalizes_padded_and_blank_model_and_effort() {
+        let build = |model: Option<&str>, effort: Option<&str>| {
+            layout_launch_of(Launch {
+                spec: "opus".to_owned(),
+                prompt: "work".to_owned(),
+                description: None,
+                name: None,
+                harness: None,
+                model: model.map(str::to_owned),
+                effort: effort.map(str::to_owned),
+                worktree: None,
+                cwd: None,
+                existing: false,
+                teams_scene: false,
+                report: None,
+                report_to: ReportTo::Nobody,
+                call: CallSpec {
+                    stay: Stay::UntilStopped,
+                    schema: None,
+                    timeout: None,
+                },
+            })
+        };
+
+        let padded = build(Some(" opus "), Some(" high "));
+        assert_eq!(padded.overrides.preset.model.as_deref(), Some("opus"));
+        assert_eq!(padded.overrides.preset.effort.as_deref(), Some("high"));
+
+        let blank = build(Some("   "), Some("\t "));
+        assert_eq!(blank.overrides.preset.model, None);
+        assert_eq!(blank.overrides.preset.effort, None);
     }
 }
