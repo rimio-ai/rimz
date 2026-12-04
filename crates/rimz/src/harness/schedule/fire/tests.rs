@@ -3794,7 +3794,8 @@ fn shell_statuses_accumulate_rises_across_falls_avoid_zero_idle_and_treat_first_
         "post-fall rises must count as CPU and not idle"
     );
 
-    // Case B2: 100 Hz, no output, 95 ticks by first status and 100 by second -> idle 40m, never 0s.
+    // Case B2: 100 Hz, no output, baseline at +1m, 95 ticks by first status and 100 by second ->
+    // idle 19m then 39m (observed since baseline), never 0s.
     let (_, cache) = plan_shell_statuses(
         &tasks,
         &arming,
@@ -3819,7 +3820,7 @@ fn shell_statuses_accumulate_rises_across_falls_avoid_zero_idle_and_treat_first_
         due_b2_1[0].status.processes.as_ref().unwrap().state,
         ShellProcessState::Running {
             cpu_secs: 0,
-            idle_for_secs: Some(20 * 60),
+            idle_for_secs: Some(19 * 60),
         }
     );
     cache
@@ -3840,13 +3841,13 @@ fn shell_statuses_accumulate_rises_across_falls_avoid_zero_idle_and_treat_first_
         due_b2_2[0].status.processes.as_ref().unwrap().state,
         ShellProcessState::Running {
             cpu_secs: 0,
-            idle_for_secs: Some(40 * 60),
+            idle_for_secs: Some(39 * 60),
         },
-        "sub-second window CPU must keep idle_for_secs at full 40m, never 0s"
+        "sub-second window CPU must keep idle_for_secs anchored at the +1m baseline, never 0s"
     );
 
     // First-sample-is-baseline: a brand-new cache entry sampled at boundary 1 with 12_300 ticks
-    // must not attribute pre-restart CPU to the window.
+    // must neither attribute pre-restart CPU to the window nor claim the shell was idle.
     let (due_rebuilt, _) = plan_shell_statuses(
         &tasks,
         &arming,
@@ -3857,14 +3858,369 @@ fn shell_statuses_accumulate_rises_across_falls_avoid_zero_idle_and_treat_first_
         |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
         |_, _| None,
     );
+    let rebuilt_procs = due_rebuilt[0].status.processes.as_ref().unwrap();
+    assert_eq!(rebuilt_procs.count, 2);
     assert_eq!(
-        due_rebuilt[0].status.processes.as_ref().unwrap().state,
-        ShellProcessState::Running {
-            cpu_secs: 0,
-            idle_for_secs: Some(20 * 60),
-        },
-        "first sample of a rebuilt entry sets baseline only"
+        rebuilt_procs.state,
+        ShellProcessState::RunningUnmeasured,
+        "first sample of a rebuilt entry sets baseline without claiming CPU or idle"
     );
+}
+
+#[test]
+fn shell_statuses_omit_unmeasured_cpu_and_anchor_idle_at_first_baseline() {
+    use crate::harness::signal::ShellProcessState;
+    use crate::proc::ProcessSubtreeSample;
+
+    let armed = Timestamp::from_second(1_700_000_000).unwrap();
+    let root = Path::new("/repo");
+    let tasks = BTreeMap::from([(
+        "shell-a".to_owned(),
+        shell_task("shell-a", root, armed, "20m"),
+    )]);
+    let arming = BTreeMap::new();
+    let sample = |cpu_ticks| ProcessSubtreeSample {
+        cpu_ticks,
+        live_count: 2,
+        all_stopped: false,
+        deepest: None,
+    };
+    let at_mins = |m| armed + jiff::SignedDuration::from_mins(m);
+    let state_of = |due: &[DueShellStatus]| due[0].status.processes.as_ref().unwrap().state.clone();
+
+    let mut actual = Vec::new();
+
+    // 1. First sample on due tick WITH output growth in window: omit CPU claim, keep output age.
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| Some(at_mins(19)),
+    );
+    assert_eq!(due[0].status.output_grew_ago_secs, Some(60));
+    actual.push(("first_due_with_output_growth", state_of(&due)));
+
+    // 2. Earlier unreadable samples (last_sample_at = Some, last_cpu_ticks = None) then due sample.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(1),
+        100,
+        |_, _| Some(42),
+        |_| None,
+        |_, _| Some(at_mins(1)),
+    );
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(2),
+        100,
+        |_, _| Some(42),
+        |_| Some(BTreeMap::new()),
+        |_, _| Some(at_mins(1)),
+    );
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| Some(at_mins(1)),
+    );
+    actual.push(("after_earlier_none_samples", state_of(&due)));
+
+    // 3. Prior boundary sent degraded (sample = None), then first usable sample on boundary 2.
+    let (due_b1, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |_| None,
+        |_, _| None,
+    );
+    assert_eq!(due_b1[0].status.processes, None);
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due_b1[0].boundary, at_mins(20));
+    let (due_b2, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(40),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("after_degraded_boundary", state_of(&due_b2)));
+
+    // 4. Late baseline at +19m (not due) -> boundary 1 at +20m reports 1m idle, not 20m.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(19),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    let (due, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("late_baseline_19m_to_20m", state_of(&due)));
+
+    // 5. Late baseline at +59m (boundary 2 unmeasured) -> boundary 3 at +60m reports 1m idle, not 1h.
+    let (due_59, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(59),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(300_000))])),
+        |_, _| None,
+    );
+    actual.push(("late_baseline_59m_due", state_of(&due_59)));
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due_59[0].boundary, at_mins(59));
+    let (due_60, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(60),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(300_000))])),
+        |_, _| None,
+    );
+    actual.push(("late_baseline_59m_to_60m", state_of(&due_60)));
+
+    // 6. Late baseline at +19m after earlier output at +5m -> boundary 2 at +40m reports 21m, not 35m.
+    let (_, cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(19),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| Some(at_mins(5)),
+    );
+    let (due_20, mut cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| Some(at_mins(5)),
+    );
+    cache
+        .get_mut("shell-a")
+        .unwrap()
+        .record_sent(due_20[0].boundary, at_mins(20));
+    let (due_40, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &cache,
+        at_mins(40),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| Some(at_mins(5)),
+    );
+    actual.push(("late_baseline_after_earlier_output", state_of(&due_40)));
+
+    // 7. Failed spawn retry after first-sample due tick at +20m (record_sent NOT called).
+    let (due_first, failed_cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("failed_spawn_first", state_of(&due_first)));
+    let (due_same_sec, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &failed_cache,
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("retry_same_second", state_of(&due_same_sec)));
+    let (due_sub_sec, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &failed_cache,
+        at_mins(20) + jiff::SignedDuration::from_millis(500),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("retry_sub_second", state_of(&due_sub_sec)));
+    let (_, later_failed_cache) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(20) + jiff::SignedDuration::from_secs(10),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    let (due_clock_back, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &later_failed_cache,
+        at_mins(20) + jiff::SignedDuration::from_secs(5),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("retry_clock_step_back", state_of(&due_clock_back)));
+    let (due_10s_quiet, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &failed_cache,
+        at_mins(20) + jiff::SignedDuration::from_secs(10),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_300))])),
+        |_, _| None,
+    );
+    actual.push(("retry_10s_quiet", state_of(&due_10s_quiet)));
+    let (due_10s_busy, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &failed_cache,
+        at_mins(20) + jiff::SignedDuration::from_secs(10),
+        100,
+        |_, _| Some(42),
+        |roots| Some(BTreeMap::from([(roots[0], sample(12_500))])),
+        |_, _| None,
+    );
+    actual.push(("retry_10s_busy", state_of(&due_10s_busy)));
+
+    // 8. First sample all-stopped on due tick still reports AllStopped { stopped_for_secs: 0 }.
+    let (due_stopped, _) = plan_shell_statuses(
+        &tasks,
+        &arming,
+        &BTreeMap::new(),
+        at_mins(20),
+        100,
+        |_, _| Some(42),
+        |roots| {
+            Some(BTreeMap::from([(
+                roots[0],
+                ProcessSubtreeSample {
+                    cpu_ticks: 12_300,
+                    live_count: 2,
+                    all_stopped: true,
+                    deepest: None,
+                },
+            )]))
+        },
+        |_, _| None,
+    );
+    actual.push(("first_due_all_stopped", state_of(&due_stopped)));
+
+    let expected = vec![
+        (
+            "first_due_with_output_growth",
+            ShellProcessState::RunningUnmeasured,
+        ),
+        (
+            "after_earlier_none_samples",
+            ShellProcessState::RunningUnmeasured,
+        ),
+        (
+            "after_degraded_boundary",
+            ShellProcessState::RunningUnmeasured,
+        ),
+        (
+            "late_baseline_19m_to_20m",
+            ShellProcessState::Running {
+                cpu_secs: 0,
+                idle_for_secs: Some(60),
+            },
+        ),
+        (
+            "late_baseline_59m_due",
+            ShellProcessState::RunningUnmeasured,
+        ),
+        (
+            "late_baseline_59m_to_60m",
+            ShellProcessState::Running {
+                cpu_secs: 0,
+                idle_for_secs: Some(60),
+            },
+        ),
+        (
+            "late_baseline_after_earlier_output",
+            ShellProcessState::Running {
+                cpu_secs: 0,
+                idle_for_secs: Some(21 * 60),
+            },
+        ),
+        ("failed_spawn_first", ShellProcessState::RunningUnmeasured),
+        ("retry_same_second", ShellProcessState::RunningUnmeasured),
+        ("retry_sub_second", ShellProcessState::RunningUnmeasured),
+        (
+            "retry_clock_step_back",
+            ShellProcessState::RunningUnmeasured,
+        ),
+        (
+            "retry_10s_quiet",
+            ShellProcessState::Running {
+                cpu_secs: 0,
+                idle_for_secs: Some(10),
+            },
+        ),
+        (
+            "retry_10s_busy",
+            ShellProcessState::Running {
+                cpu_secs: 2,
+                idle_for_secs: None,
+            },
+        ),
+        (
+            "first_due_all_stopped",
+            ShellProcessState::AllStopped {
+                stopped_for_secs: 0,
+            },
+        ),
+    ];
+    assert_eq!(actual, expected);
 }
 
 #[test]

@@ -153,6 +153,12 @@ fn append_shell_status_lines(body: &mut String, status: &ShellStatus, interval: 
                 }
             }
         }
+        ShellProcessState::RunningUnmeasured => {
+            body.push_str(&format!("\nprocesses: {} running", procs.count));
+            if let Some(ago) = status.output_grew_ago_secs {
+                body.push_str(&format!(" · output last grew {} ago", elapsed_secs(ago)));
+            }
+        }
         ShellProcessState::AllStopped { stopped_for_secs } => {
             body.push_str(&format!(
                 "\nprocesses: {}, all stopped by a signal for {} · no CPU and no new output since",

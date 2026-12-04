@@ -274,6 +274,11 @@ pub(in crate::harness) enum ShellProcessState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idle_for_secs: Option<u64>,
     },
+    /// Live command processes observed without an elapsed CPU baseline window
+    /// (first usable sample, or zero observable seconds since `last_active_at`
+    /// with no CPU or output rise), so neither window CPU nor an idle span is
+    /// claimed.
+    RunningUnmeasured,
     AllStopped {
         stopped_for_secs: u64,
     },
@@ -743,6 +748,14 @@ mod tests {
                 .unwrap()
                 .shell_status,
             None
+        );
+
+        let unmeasured = ShellProcessState::RunningUnmeasured;
+        let encoded_unmeasured = serde_json::to_string(&unmeasured).unwrap();
+        assert_eq!(encoded_unmeasured, r#"{"kind":"running_unmeasured"}"#);
+        assert_eq!(
+            serde_json::from_str::<ShellProcessState>(&encoded_unmeasured).unwrap(),
+            unmeasured
         );
     }
 
