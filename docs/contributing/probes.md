@@ -155,6 +155,7 @@ kill "$(cat "$TMPDIR/sshd-probe/sshd.pid")"
 - A provider started by a wrapper script in a mux pane is the script's child, not the pane's: have the script write the provider's pid to a file before it waits, and signal that pid.
 - Before tearing down a probe's sandbox or scratch home, copy every provider transcript, raw hook payload, store event log, and the prompt of each case into the shared task directory, beside the log that cites them.
 - A live hook probe registers every event that `rimz hooks install <provider> --dry-run` lists before it reads how a turn ends. A probe that registers a subset reads a cancelled or errored turn as missing its end event (Grok ends those through `StopCancelled` and `StopFailure`, not `Stop`).
+- A logged-in DeepSeek check copies `~/.dsh/.credentials.yaml` and `~/.dsh/profiles/dsh-tui` into a scratch `DSH_HOME`, sets the scratch `HOME/.dsh-tui/model.json` to `{"provider":"deepseek-account","model":"deepseek-flash"}`, and runs `rimz hooks install deepseek` in the isolated home before the first launch, since the copied profile's `cordis.patch.yml` names the real `~/.dsh`. Use the `dsh-tui` profile: `--profile headless` disables the `deepseek-account` and `credentials` plugins and fails `ACCOUNT_SIGN_IN_REQUIRED`. Never print the credentials file, compare its sha256 afterwards (a changed copy means dsh rotated the grant), and delete every copy.
 
 ## Isolated homes
 
