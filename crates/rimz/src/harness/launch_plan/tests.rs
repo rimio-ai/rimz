@@ -6011,7 +6011,7 @@ fn antigravity_fresh_launch_selects_an_agent_file_in_rimz_plugin() {
 }
 
 #[test]
-fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholding() {
+fn actual_kind_base_governs_model_reminder_subagent_catalog_and_withholding() {
     use crate::agents::LaunchRecord;
     use crate::harness::subagent_policy::SubagentCatalog;
     use crate::mcp::catalog::Capability;
@@ -6022,15 +6022,15 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
     for (rel, content) in [
         (
             "agents/antigravity.md",
-            "---\ndescription: Antigravity base\nmodel-reminder: false\nsubagents: [advisor]\nkeep-warm: 1h\nidle-compact: 50k\ntools: [Read]\n---\nAntigravity.",
+            "---\ndescription: Antigravity base\nmodel-reminder: true\nsubagents: [other]\nkeep-warm: 1h\nidle-compact: 50k\ntools: [Read]\n---\nAntigravity.",
         ),
         (
             "agents/codex.md",
-            "---\ndescription: Codex base\nmodel-reminder: true\ntools: [Read]\n---\nCodex.",
+            "---\ndescription: Codex base\nmodel-reminder: false\nsubagents: [advisor]\nkeep-warm: 3h\nidle-compact: 90k\ntools: [Read]\n---\nCodex.",
         ),
         (
-            "agents/astra.md",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\nmodel-reminder: false\nsubagents: [advisor]\nkeep-warm: 3h\nidle-compact: 90k\n---\nAstra.",
+            "agents/pi.md",
+            "---\ndescription: Pi base\nmodel-reminder: true\nsubagents: []\n---\nPi.",
         ),
         (
             "agents/mute.md",
@@ -6043,6 +6043,10 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
         (
             "subagents/advisor.md",
             "---\ndescription: Advisor\nagent: antigravity\n---\nAdvisor.",
+        ),
+        (
+            "subagents/other.md",
+            "---\ndescription: Other\nagent: codex\n---\nOther.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -6068,7 +6072,7 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
 
     let make = |kind: &str,
                 profile: Option<&str>,
-                agent_override: Option<&str>,
+                legacy_agent: Option<&str>,
                 subagent: bool,
                 scope: Option<ProfileScope>| {
         let mut req = request(
@@ -6081,7 +6085,7 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
         req.subagent = subagent;
         req.identity.params.profile = profile.map(str::to_owned);
         req.identity.params.profile_scope = scope;
-        if let Some(base) = agent_override {
+        if let Some(base) = legacy_agent {
             req.identity.params.record = Some(Box::new(LaunchRecord {
                 agent: Some(base.to_owned()),
                 ..Default::default()
@@ -6114,44 +6118,34 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
     };
     let cases = [
         (
-            "child advisor under astra",
+            "child advisor on codex reads codex base model-reminder",
             make(
                 "codex",
                 Some("advisor"),
-                Some("astra"),
+                None,
                 true,
                 Some(ProfileScope::Subagents),
             ),
         ),
         (
-            "child advisor under bare codex",
-            make(
-                "codex",
-                Some("advisor"),
-                Some("codex"),
-                true,
-                Some(ProfileScope::Subagents),
-            ),
+            "direct reviewer on codex reads codex base",
+            make("codex", Some("reviewer"), None, false, None),
         ),
         (
-            "direct reviewer under astra",
-            make("codex", Some("reviewer"), Some("astra"), false, None),
-        ),
-        (
-            "direct reviewer under mute withholds rimz-subagents",
+            "direct reviewer on codex ignores legacy record.agent",
             make("codex", Some("reviewer"), Some("mute"), false, None),
         ),
         (
-            "bare codex under astra",
-            make("codex", None, Some("astra"), false, None),
+            "direct reviewer on pi withholds rimz-subagents",
+            make("pi", Some("reviewer"), None, false, None),
         ),
         (
-            "bare codex under mute withholds rimz-subagents",
-            make("codex", None, Some("mute"), false, None),
+            "bare codex reads codex base",
+            make("codex", None, None, false, None),
         ),
         (
-            "unresolved X on reviewer falls back to recorded kind codex",
-            make("codex", Some("reviewer"), Some("deleted"), false, None),
+            "bare pi withholds rimz-subagents",
+            make("pi", None, None, false, None),
         ),
     ];
     let actual: Vec<_> = cases
@@ -6160,38 +6154,28 @@ fn recorded_agent_override_governs_model_reminder_subagent_catalog_and_withholdi
         .collect();
     let expected = vec![
         (
-            "child advisor under astra",
+            "child advisor on codex reads codex base model-reminder",
             (false, "none".into(), true, false, false),
         ),
         (
-            "child advisor under bare codex",
-            (true, "none".into(), true, false, false),
-        ),
-        (
-            "direct reviewer under astra",
+            "direct reviewer on codex reads codex base",
             (false, "advisor".into(), false, true, true),
         ),
         (
-            "direct reviewer under mute withholds rimz-subagents",
-            (true, "none_allowed".into(), true, false, false),
-        ),
-        (
-            "bare codex under astra",
+            "direct reviewer on codex ignores legacy record.agent",
             (false, "advisor".into(), false, true, true),
         ),
         (
-            "bare codex under mute withholds rimz-subagents",
+            "direct reviewer on pi withholds rimz-subagents",
             (true, "none_allowed".into(), true, false, false),
         ),
         (
-            "unresolved X on reviewer falls back to recorded kind codex",
-            (
-                true,
-                "advisor,antigravity,codex".into(),
-                false,
-                false,
-                false,
-            ),
+            "bare codex reads codex base",
+            (false, "advisor".into(), false, true, true),
+        ),
+        (
+            "bare pi withholds rimz-subagents",
+            (true, "none_allowed".into(), true, false, false),
         ),
     ];
     assert_eq!(actual, expected);
@@ -6306,14 +6290,13 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
     let effective =
         crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
 
-    for (label, agent_override) in [
-        ("native --agent codex", Some("codex")),
-        ("native --model astra (no --agent)", None),
+    for (label, harness_name) in [
+        ("native --harness codex", Some("codex")),
+        ("native --model astra (no --harness)", None),
     ] {
         assert_eq!(
             crate::harness::subagent_policy::allowed_specs(
                 Some("native"),
-                agent_override,
                 Some("codex"),
                 ProfileScope::Agents,
                 &machine.agents.profiles,
@@ -6324,7 +6307,6 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
         );
         let cat = crate::harness::subagent_policy::catalog(
             Some("native"),
-            agent_override,
             Some("codex"),
             ProfileScope::Agents,
             &machine.agents.profiles,
@@ -6344,7 +6326,7 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
         );
         req.identity.params.profile = Some("native".into());
         req.identity.params.record = Some(Box::new(crate::agents::LaunchRecord {
-            agent: agent_override.map(str::to_owned),
+            harness: harness_name.map(str::to_owned),
             ..Default::default()
         }));
         let (rem, _) = reminders(&req, Some(&effective));

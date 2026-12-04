@@ -99,10 +99,13 @@ fn spell_err(error: &EngineErr) -> String {
             blocked: Some(_), ..
         } => "NoEligible(blocked)",
         EngineErr::NoEligible { .. } => "NoEligible",
-        EngineErr::OtherKind { .. } => "OtherKind",
         EngineErr::KindChanged { .. } => "KindChanged",
     };
     format!("{name}: {error}")
+}
+
+fn rt(name: &str) -> agents::Runtime {
+    agents::find_runtime(name).expect("registered runtime")
 }
 
 fn mini() -> Option<&'static Variant> {
@@ -151,10 +154,10 @@ fn def<'a>(
     }
 }
 
-fn launch_of<'a>(l: Side<'a>, x: Option<Side<'a>>) -> Launch<'a> {
+fn launch_of<'a>(l: Side<'a>, harness: Option<agents::Runtime>) -> Launch<'a> {
     Launch {
         l,
-        x,
+        harness,
         role: None,
         model: None,
         tier: None,
@@ -166,9 +169,7 @@ fn resume_of<'a>(session: &'a str, l: Side<'a>) -> Resume<'a> {
     Resume {
         session,
         l,
-        x: None,
         harness: None,
-        role: None,
         model: None,
         tier: None,
         recorded: None,
@@ -369,13 +370,13 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "claude/-/astra/-",
         ),
         (
-            "launch: --model runs on X's kind",
+            "launch: --model runs on harness's kind",
             world().run(|t, p| {
                 let req = Launch {
                     model: Some("astra"),
                     ..launch_of(
                         def("rev", "claude", Some("sonnet"), None),
-                        Some(Side::bare("codex", "codex", None)),
+                        Some(rt("codex")),
                     )
                 };
                 launch(&req, t, p)
@@ -383,18 +384,15 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "codex/-/astra/-",
         ),
         (
-            "launch: --model of another provider than X refuses",
+            "launch: --model of another provider than harness refuses",
             world().run(|t, p| {
                 let req = Launch {
                     model: Some("opus"),
-                    ..launch_of(
-                        def("rev", "claude", None, None),
-                        Some(Side::bare("codex", "codex", None)),
-                    )
+                    ..launch_of(def("rev", "claude", None, None), Some(rt("codex")))
                 };
                 launch(&req, t, p)
             }),
-            "Conflict: --agent codex runs on codex but --model opus runs on claude; choose the same family",
+            "Conflict: --harness codex cannot run model `opus` (claude); pass a codex `--model` or `--tier`, or omit `--harness`",
         ),
         (
             "launch: --tier and --model refuse together",
@@ -420,13 +418,13 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "Conflict: use `--tier senior`",
         ),
         (
-            "launch: --tier walks under X's family",
+            "launch: --tier walks under harness's eligible entries",
             world().run(|t, p| {
                 let req = Launch {
                     tier: Some(Senior),
                     ..launch_of(
                         def("rev", "claude", Some("sonnet"), None),
-                        Some(Side::bare("codex", "codex", None)),
+                        Some(rt("codex")),
                     )
                 };
                 launch(&req, t, p)
@@ -491,147 +489,103 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "claude/-/opus/senior",
         ),
         (
-            "launch: a role's model X's kind does not keep gives way to L's lines",
+            "launch: a role's model harness cannot run refuses",
             world().run(|t, p| {
                 let req = Launch {
                     role: Some("astra"),
-                    ..launch_of(
-                        def("rev", "codex", None, None),
-                        Some(Side::bare("claude", "claude", None)),
-                    )
+                    ..launch_of(def("rev", "codex", None, None), Some(rt("claude")))
                 };
                 launch(&req, t, p)
             }),
-            "claude/-/base/-",
+            "Conflict: --harness claude cannot run model `astra` (codex); pass a claude `--model` or `--tier`, or omit `--harness`",
         ),
         (
-            "launch: a role's model under X of L's own kind is judged from the kind it moves to",
+            "launch: a role's model under same-kind harness of L's kind still refuses if incompatible",
             world().run(|t, p| {
                 let req = Launch {
                     role: Some("astra"),
-                    ..launch_of(
-                        def("lead", "claude", None, None),
-                        Some(Side::bare("claude", "claude", None)),
-                    )
+                    ..launch_of(def("lead", "claude", None, None), Some(rt("claude")))
                 };
                 launch(&req, t, p)
             }),
-            "claude/-/base/-",
+            "Conflict: --harness claude cannot run model `astra` (codex); pass a claude `--model` or `--tier`, or omit `--harness`",
         ),
         (
-            "launch: a role's model under X of the kind it moves to stays",
+            "launch: a role's model under harness of the kind it moves to stays",
             world().run(|t, p| {
                 let req = Launch {
                     role: Some("astra"),
-                    ..launch_of(
-                        def("lead", "claude", None, None),
-                        Some(Side::bare("codex", "codex", None)),
-                    )
+                    ..launch_of(def("lead", "claude", None, None), Some(rt("codex")))
                 };
                 launch(&req, t, p)
             }),
             "codex/-/astra/-",
         ),
         (
-            "launch: --tier under a model client keeps X's variant",
+            "launch: --tier under a model-client harness keeps its variant",
             world().run(|t, p| {
                 let req = Launch {
                     tier: Some(Senior),
-                    ..launch_of(
-                        def("rev", "claude", None, None),
-                        Some(Side::bare("opencode-mini", "opencode", mini())),
-                    )
+                    ..launch_of(def("rev", "claude", None, None), Some(rt("opencode-mini")))
                 };
                 launch(&req, t, p)
             }),
             "opencode/opencode-mini/opus/senior",
         ),
         (
-            "launch: --tier takes another family's entry on its row before it climbs",
+            "launch: --tier under a harness climbs to an eligible row",
             world().tiers("junior = [\"sonnet\"]").run(|t, p| {
                 let req = Launch {
                     tier: Some(Junior),
-                    ..launch_of(
-                        def("rev", "codex", None, None),
-                        Some(Side::bare("codex", "codex", None)),
-                    )
+                    ..launch_of(def("rev", "codex", None, None), Some(rt("codex")))
                 };
                 launch(&req, t, p)
             }),
-            "claude/-/sonnet/junior",
+            "codex/-/astra/junior^senior",
         ),
         (
-            "launch: X's tier walks under X",
+            "launch: a harness that cannot run L's model refuses",
             world().run(|t, p| {
                 let req = launch_of(
                     def("rev", "claude", Some("sonnet"), None),
-                    Some(def("planner", "codex", None, Some(Senior))),
+                    Some(rt("codex")),
                 );
                 launch(&req, t, p)
             }),
-            "codex/-/astra/senior",
+            "Conflict: --harness codex cannot run model `sonnet` (claude); pass a codex `--model` or `--tier`, or omit `--harness`",
         ),
         (
-            "launch: X's model replaces L's",
+            "launch: a model-client harness keeps L's model",
             world().run(|t, p| {
                 let req = launch_of(
                     def("rev", "claude", Some("sonnet"), None),
-                    Some(def("planner", "claude", Some("opus"), None)),
-                );
-                launch(&req, t, p)
-            }),
-            "claude/-/opus/-",
-        ),
-        (
-            "launch: a plain X of another kind drops L's model",
-            world().run(|t, p| {
-                let req = launch_of(
-                    def("rev", "claude", Some("sonnet"), None),
-                    Some(Side::bare("codex", "codex", None)),
-                );
-                launch(&req, t, p)
-            }),
-            "codex/-/base/-",
-        ),
-        (
-            "launch: a plain X that is a model client keeps L's model",
-            world().run(|t, p| {
-                let req = launch_of(
-                    def("rev", "claude", Some("sonnet"), None),
-                    Some(Side::bare("opencode", "opencode", None)),
+                    Some(rt("opencode")),
                 );
                 launch(&req, t, p)
             }),
             "opencode/-/sonnet/-",
         ),
         (
-            "launch: L's tier walks under a plain X's family",
+            "launch: L's tier walks under harness's eligible entries",
             world().run(|t, p| {
-                let req = launch_of(
-                    def("rev", "codex", None, Some(Senior)),
-                    Some(Side::bare("claude", "claude", None)),
-                );
+                let req = launch_of(def("rev", "codex", None, Some(Senior)), Some(rt("claude")));
                 launch(&req, t, p)
             }),
             "claude/-/opus/senior",
         ),
         (
-            "launch: the variant is X's when X is given",
+            "launch: the variant is harness's when harness is given",
             world().run(|t, p| {
                 let l = Side {
                     variant: mini(),
                     ..def("rev", "opencode", None, None)
                 };
-                launch(
-                    &launch_of(l, Some(Side::bare("opencode", "opencode", None))),
-                    t,
-                    p,
-                )
+                launch(&launch_of(l, Some(rt("opencode"))), t, p)
             }),
             "opencode/-/base/-",
         ),
         (
-            "launch: the variant is L's with no X",
+            "launch: the variant is L's with no harness",
             world().run(|t, p| {
                 launch(
                     &launch_of(Side::bare("opencode-mini", "opencode", mini()), None),
@@ -642,38 +596,13 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "opencode/opencode-mini/base/-",
         ),
         (
-            "launch: X's model replaces L's tier",
-            world().run(|t, p| {
-                let req = launch_of(
-                    def("worker", "claude", None, Some(Junior)),
-                    Some(def("quick", "claude", Some("haiku"), None)),
-                );
-                launch(&req, t, p)
-            }),
-            "claude/-/haiku/-",
-        ),
-        (
-            "launch: --tier over X's model walks under X's family",
-            world().run(|t, p| {
-                let req = Launch {
-                    tier: Some(Junior),
-                    ..launch_of(
-                        def("worker", "codex", None, Some(Senior)),
-                        Some(def("quick", "claude", Some("haiku"), None)),
-                    )
-                };
-                launch(&req, t, p)
-            }),
-            "claude/-/sonnet/junior",
-        ),
-        (
-            "launch: --tier with X sets aside L's own tier",
+            "launch: --tier with harness sets aside L's own tier",
             world().run(|t, p| {
                 let req = Launch {
                     tier: Some(Intern),
                     ..launch_of(
                         def("principal", "claude", None, Some(Principal)),
-                        Some(Side::bare("codex", "codex", None)),
+                        Some(rt("codex")),
                     )
                 };
                 launch(&req, t, p)
@@ -692,13 +621,13 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "opencode/-/sol/junior",
         ),
         (
-            "launch: --tier under a plain model-client X takes the first entry on its row",
+            "launch: --tier under a model-client harness takes the first entry on its row",
             world().unavailable("claude", "sonnet").run(|t, p| {
                 let req = Launch {
                     tier: Some(Junior),
                     ..launch_of(
                         def("native", "claude", None, Some(Junior)),
-                        Some(Side::bare("opencode", "opencode", None)),
+                        Some(rt("opencode")),
                     )
                 };
                 launch(&req, t, p)
@@ -717,13 +646,13 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "opencode/opencode-mini/sol/junior",
         ),
         (
-            "launch: --model of another provider runs on a model-client X",
+            "launch: --model of another provider runs on a model-client harness",
             world().run(|t, p| {
                 let req = Launch {
                     model: Some("sonnet"),
                     ..launch_of(
                         def("planner", "claude", Some("sonnet"), None),
-                        Some(Side::bare("pi", "pi", None)),
+                        Some(rt("pi")),
                     )
                 };
                 launch(&req, t, p)
@@ -795,14 +724,11 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "claude/-/opus/senior",
         ),
         (
-            "launch: X whose build fails is typed",
+            "launch: harness whose build fails is typed",
             world()
                 .broken("codex", DefinitionCause::Invalid)
                 .run(|t, p| {
-                    let req = launch_of(
-                        def("rev", "claude", Some("sonnet"), None),
-                        Some(Side::bare("codex", "codex", None)),
-                    );
+                    let req = launch_of(def("rev", "claude", None, None), Some(rt("codex")));
                     launch(&req, t, p)
                 }),
             "Unbuildable: codex does not build",
@@ -958,61 +884,43 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "pi/-/opus/-",
         ),
         (
-            "resume: X of another kind refuses",
+            "resume: harness of another kind refuses",
             world().run(|t, p| {
                 let req = Resume {
-                    x: Some(Side::bare("claude", "claude", None)),
+                    harness: Some(rt("claude")),
                     ..resume_of("codex", def("rev", "codex", Some("sol"), None))
                 };
                 resume(&req, t, p)
             }),
-            "OtherKind: this session is codex, but --agent claude is claude; resume with a same-kind profile or launch fresh",
+            "Conflict: this session is codex, but --harness claude is claude; resume with a same-kind harness or launch fresh",
         ),
         (
-            "resume: X of the session's kind runs its model",
+            "resume: same-kind variant harness switches interface and keeps record",
             world().run(|t, p| {
                 let req = Resume {
-                    x: Some(def("planner", "codex", Some("luna"), None)),
-                    ..resume_of("codex", def("rev", "codex", Some("sol"), None))
-                };
-                resume(&req, t, p)
-            }),
-            "codex/-/luna/-",
-        ),
-        (
-            "resume: a recorded X replays the record's model",
-            world().run(|t, p| {
-                let req = Resume {
-                    x: Some(def("planner", "codex", Some("luna"), None)),
+                    harness: Some(rt("opencode-mini")),
                     recorded: Some(Some("sol")),
-                    ..resume_of("codex", def("rev", "codex", Some("sol"), None))
+                    ..resume_of("opencode", def("rev", "opencode", Some("sonnet"), None))
                 };
                 resume(&req, t, p)
             }),
-            "codex/-/sol/-",
+            "opencode/opencode-mini/sol/-",
         ),
         (
-            "resume: a recorded X with a stamp and no record replays the stamp",
+            "resume: explicit full-kind harness clears an inherited variant",
             world().run(|t, p| {
+                let l = Side {
+                    variant: mini(),
+                    ..def("rev", "opencode", Some("sonnet"), None)
+                };
                 let req = Resume {
-                    x: Some(def("planner", "codex", Some("luna"), None)),
-                    stamp: Some(&senior_stamp),
-                    ..resume_of("codex", def("rev", "codex", None, Some(Senior)))
+                    harness: Some(rt("opencode")),
+                    recorded: Some(Some("sol")),
+                    ..resume_of("opencode", l)
                 };
                 resume(&req, t, p)
             }),
-            "codex/-/astra/senior",
-        ),
-        (
-            "resume: X whose tier lands on another kind falls back to the session's kind",
-            world().run(|t, p| {
-                let req = Resume {
-                    x: Some(def("planner", "codex", None, Some(Principal))),
-                    ..resume_of("codex", def("rev", "codex", None, None))
-                };
-                resume(&req, t, p)
-            }),
-            "codex/-/base/-",
+            "opencode/-/sol/-",
         ),
         (
             "resume: --tier on a bare provider name takes its own row",
@@ -1024,17 +932,6 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 resume(&req, t, p)
             }),
             "claude/-/sonnet/junior",
-        ),
-        (
-            "resume: X's tier walks as a fresh launch's when it lands on the session's kind",
-            world().run(|t, p| {
-                let req = Resume {
-                    x: Some(def("planner", "claude", None, Some(Principal))),
-                    ..resume_of("claude", def("rev", "claude", None, None))
-                };
-                resume(&req, t, p)
-            }),
-            "claude/-/fable/principal",
         ),
         (
             "resume: L moved to another kind and the session's kind does not build",
@@ -1059,20 +956,6 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 )
             }),
             "claude/-/base/-",
-        ),
-        (
-            "resume: a recorded X of another kind whose build fails on L's own kind stays typed",
-            world()
-                .broken("claude", DefinitionCause::Invalid)
-                .run(|t, p| {
-                    let req = Resume {
-                        x: Some(def("planner", "codex", None, Some(Principal))),
-                        recorded: Some(Some("fable")),
-                        ..resume_of("claude", def("rev", "claude", None, None))
-                    };
-                    resume(&req, t, p)
-                }),
-            "Unbuildable: claude does not build",
         ),
         (
             "resume: a failed build on the session's own kind stays typed",
@@ -1117,14 +1000,17 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
     let claude_parent = ParentEngine::Resolved {
         kind: "claude".to_owned(),
         model: Some("claude-opus-4-8".to_owned()),
+        identity: Some("claude-opus-4-8".to_owned()),
     };
     let claude_no_model = ParentEngine::Resolved {
         kind: "claude".to_owned(),
         model: None,
+        identity: None,
     };
     let pi_claude_model = ParentEngine::Resolved {
         kind: "pi".to_owned(),
         model: Some("anthropic/claude-opus-4-6".to_owned()),
+        identity: Some("claude-opus-4-6".to_owned()),
     };
     let unsupported_parent = ParentEngine::Unsupported {
         kind: "antigravity".to_owned(),
@@ -1190,22 +1076,29 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             && mismatch.contains("claude"),
         "{mismatch}"
     );
-    // Rule 4: launch-time --agent resolving to mismatched kind refuses.
-    let x_mismatch = World::default().run(|t, p| {
+    // Rule 4: launch-time --harness that cannot run parent's model refuses; model-client accepts.
+    let harness_mismatch = World::default().run(|t, p| {
         let req = Launch {
             parent: Some(&claude_parent),
-            ..launch_of(
-                inherit_side("general", ""),
-                Some(Side::bare("codex", "codex", None)),
-            )
+            ..launch_of(inherit_side("general", ""), Some(rt("codex")))
         };
         launch(&req, t, p)
     });
     assert!(
-        x_mismatch.starts_with("Conflict:")
-            && x_mismatch.contains("codex")
-            && x_mismatch.contains("claude"),
-        "{x_mismatch}"
+        harness_mismatch.starts_with("Conflict:")
+            && harness_mismatch.contains("--harness codex")
+            && harness_mismatch.contains("claude-opus-4-8"),
+        "{harness_mismatch}"
+    );
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&claude_parent),
+                ..launch_of(inherit_side("general", ""), Some(rt("pi")))
+            };
+            launch(&req, t, p)
+        }),
+        "pi/-/claude-opus-4-8/-"
     );
     // Rule 5: explicit launch-time --model wins over inherit.
     assert_eq!(
@@ -1227,23 +1120,20 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         }),
         "claude/-/base/-"
     );
-    // Rule 6: no parent with kindless profile refuses unless --agent or --model given.
+    // Rule 6: no parent with kindless profile refuses unless --harness or --model given.
     let no_parent = World::default().run(|t, p| {
         let req = launch_of(inherit_side("general", ""), None);
         launch(&req, t, p)
     });
     assert!(
         no_parent.starts_with("Conflict:")
-            && no_parent.contains("--agent")
+            && no_parent.contains("--harness")
             && no_parent.contains("--model"),
         "{no_parent}"
     );
     assert_eq!(
         World::default().run(|t, p| {
-            let req = launch_of(
-                inherit_side("general", ""),
-                Some(Side::bare("claude", "claude", None)),
-            );
+            let req = launch_of(inherit_side("general", ""), Some(rt("claude")));
             launch(&req, t, p)
         }),
         "claude/-/base/-"
@@ -1279,5 +1169,127 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
     assert!(
         flag_inherit.contains("not a launch model"),
         "{flag_inherit}"
+    );
+}
+
+#[test]
+fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
+    use ModelTier::{Junior, Senior};
+
+    let with_pref = |kind: &'static str, model: Option<&'static str>| Side {
+        preference: TierPreference {
+            model: model.map(str::to_owned),
+            family: Some(kind.to_owned()),
+        },
+        ..def("worker", kind, model, None)
+    };
+
+    // Exact-model preference on starting tier beats list order on both a model-client harness
+    // (`pi` runs both `sol` and `sonnet`) and a single-provider harness (`claude` runs both
+    // `opus` and `sonnet`).
+    assert_eq!(
+        World::default().run(|t, p| {
+            let req = Launch {
+                tier: Some(Junior),
+                ..launch_of(with_pref("claude", Some("sonnet")), Some(rt("pi")))
+            };
+            launch(&req, t, p)
+        }),
+        "pi/-/sonnet/junior"
+    );
+    assert_eq!(
+        World::default()
+            .tiers("junior = []\nsenior = ['opus', 'sonnet']")
+            .run(|t, p| {
+                let req = Launch {
+                    tier: Some(Senior),
+                    ..launch_of(with_pref("claude", Some("sonnet")), Some(rt("claude")))
+                };
+                launch(&req, t, p)
+            }),
+        "claude/-/sonnet/senior"
+    );
+
+    // Family preference on a non-client harness that keeps foreign-prefix models (`antigravity`
+    // runs both `claude-sonnet-4-6` and `neon`) prefers its own family over list order.
+    assert_eq!(
+        World::default()
+            .tiers("senior = ['claude-sonnet-4-6', 'neon']")
+            .run(|t, p| {
+                let req = Launch {
+                    tier: Some(Senior),
+                    ..launch_of(with_pref("antigravity", None), Some(rt("antigravity")))
+                };
+                launch(&req, t, p)
+            }),
+        "antigravity/-/neon/senior"
+    );
+
+    // A pinned walk builds H once with H's variant, even when it skips an unavailable entry.
+    let tiers: TierConfig = toml::from_str("junior = ['sol', 'sonnet']").unwrap();
+    let mut builds = 0usize;
+    let mut seen_variants = Vec::new();
+    let mut build = |_: &str, variant: Option<&'static Variant>, _: Option<&str>| {
+        builds += 1;
+        seen_variants.push(variant.map(|v| v.name));
+        Ok(())
+    };
+    let mut unavailable =
+        |_: &str, model: &str| (model == "sol").then_some(TierSkipReason::LoggedOut);
+    let req = Launch {
+        tier: Some(Junior),
+        ..launch_of(with_pref("claude", None), Some(rt("opencode-mini")))
+    };
+    let (engine, ()) = launch(
+        &req,
+        &tiers,
+        &mut Probe {
+            build: &mut build,
+            unavailable: &mut unavailable,
+        },
+    )
+    .expect("pinned walk must skip unavailable sol and pick sonnet");
+    assert_eq!(builds, 1, "pinned walk must build H once");
+    assert_eq!(seen_variants, vec![Some("opencode-mini")]);
+    assert_eq!(
+        spell(&engine),
+        "opencode/opencode-mini/sonnet/junior skip:sol"
+    );
+
+    // D1: every eligible entry unavailable falls back to the first buildable eligible entry
+    // in shared order with an empty skip list.
+    assert_eq!(
+        World::default()
+            .unavailable("pi", "sol")
+            .unavailable("pi", "sonnet")
+            .unavailable("pi", "opus")
+            .unavailable("pi", "astra")
+            .unavailable("pi", "fable")
+            .run(|t, p| {
+                let req = Launch {
+                    tier: Some(Junior),
+                    ..launch_of(with_pref("claude", Some("sonnet")), Some(rt("pi")))
+                };
+                launch(&req, t, p)
+            }),
+        "pi/-/sonnet/junior"
+    );
+
+    // None eligible refuses naming H, --model, and --tier.
+    let err = World::default()
+        .tiers("senior = ['opus']\nprincipal = []")
+        .run(|t, p| {
+            let req = Launch {
+                tier: Some(Senior),
+                ..launch_of(with_pref("claude", None), Some(rt("codex")))
+            };
+            launch(&req, t, p)
+        });
+    assert!(
+        err.starts_with("NoEligible:")
+            && err.contains("--harness codex")
+            && err.contains("--model")
+            && err.contains("--tier"),
+        "{err}"
     );
 }

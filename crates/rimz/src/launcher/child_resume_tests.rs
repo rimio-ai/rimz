@@ -216,6 +216,10 @@ fn child_resume_resolves_recorded_agent_override_from_agents_table() {
         !prompt_files.iter().any(|p| p.ends_with("agents/claude.md")),
         "{prompt_files:?}"
     );
+    assert!(
+        !prompt_files.iter().any(|p| p.ends_with("agents/astra.md")),
+        "{prompt_files:?}"
+    );
 }
 
 #[test]

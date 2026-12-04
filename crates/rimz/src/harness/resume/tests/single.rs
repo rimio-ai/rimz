@@ -271,27 +271,186 @@ fn recorded_permission_override_replaces_saved_mode_and_provider_args() {
 }
 
 #[test]
-fn recorded_agent_override_rebases_model_and_records_base() {
+fn recorded_harness_override_switches_variant_without_touching_model() {
     let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'claude'\nmodel = 'sonnet'\n",
+        "[profiles.worker]\ndescription = 'Worker'\nagent = 'opencode'\n\
+         [profiles.mini_worker]\ndescription = 'Mini worker'\nagent = 'opencode-mini'\n",
     );
-    let (plan, _) = single(
-        &saved(),
+    let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
+    let full = crate::agents::resolve_harness("opencode").unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let provider_argv = |req: &crate::harness::launch::ExecRequest| {
+        crate::harness::launch::compile_managed_agent_process(
+            repo.path(),
+            req,
+            repo.path(),
+            &crate::agents::ManagedLaunchState::Unsupported,
+            None,
+        )
+        .unwrap()
+        .0
+        .provider_argv
+    };
+
+    // opencode -> opencode-mini -> opencode keeps the saved model and sets no model step.
+    let mut session = AgentState {
+        name: Some("proper-notch".into()),
+        profile: Some("worker".into()),
+        mode: Some(PermissionMode::Ask),
+        record: Some(Box::new(LaunchRecord {
+            model: Some("anthropic/claude-sonnet-4-5".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        })),
+        ..agent("opencode", "saved", "/repo", 0)
+    };
+    let (to_mini, _) = single(
+        &session,
         &profiles,
         SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("reviewer"),
+                selection: crate::config::Selection::default().harness(Some(mini)),
                 ..Default::default()
             },
             ..Default::default()
         },
     );
-    let request = decode_exec_request(&single_pane_argv(&plan));
-    let record = request.identity.params.record.unwrap();
-    assert_eq!(record.agent.as_deref(), Some("reviewer"));
-    assert_eq!(record.model.as_deref(), Some("sonnet"));
-    assert!(request.identity.resume_model_override);
+    assert!(to_mini.skipped.is_empty(), "{:?}", to_mini.skipped);
+    let mini_req = decode_exec_request(&single_pane_argv(&to_mini));
+    assert_eq!(
+        mini_req.action.extra_args().first().map(String::as_str),
+        Some("mini"),
+        "{:?}",
+        mini_req.action.extra_args()
+    );
+    assert_eq!(
+        provider_argv(&mini_req),
+        vec!["opencode", "mini", "--session", "saved", "--standalone"]
+    );
+    assert!(!mini_req.identity.resume_model_override);
+    let mini_record = mini_req.identity.params.record.unwrap();
+    assert_eq!(mini_record.harness.as_deref(), Some("opencode-mini"));
+    assert_eq!(mini_record.agent, None);
+    assert_eq!(
+        mini_record.model.as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+    assert_eq!(mini_record.effort.as_deref(), Some("high"));
+
+    // opencode-mini -> opencode clears the mini token without touching the saved model.
+    session.record = Some(mini_record);
+    let (back_to_full, _) = single(
+        &session,
+        &profiles,
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(full)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(
+        back_to_full.skipped.is_empty(),
+        "{:?}",
+        back_to_full.skipped
+    );
+    let full_req = decode_exec_request(&single_pane_argv(&back_to_full));
+    assert!(
+        !full_req.action.extra_args().iter().any(|arg| arg == "mini"),
+        "{:?}",
+        full_req.action.extra_args()
+    );
+    assert_eq!(
+        provider_argv(&full_req),
+        vec!["opencode", "--session", "saved", "--standalone"]
+    );
+    assert!(!full_req.identity.resume_model_override);
+    let full_record = full_req.identity.params.record.unwrap();
+    assert_eq!(full_record.harness.as_deref(), Some("opencode"));
+    assert_eq!(full_record.agent, None);
+    assert_eq!(
+        full_record.model.as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+
+    // A naturally mini profile also switches to full opencode, persists that choice on plain
+    // replay, and switches back to opencode-mini on demand.
+    let mut mini_session = AgentState {
+        profile: Some("mini_worker".into()),
+        record: Some(Box::new(LaunchRecord {
+            model: Some("anthropic/claude-sonnet-4-5".into()),
+            ..Default::default()
+        })),
+        ..session
+    };
+    let (natural_to_full, _) = single(
+        &mini_session,
+        &profiles,
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(full)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let req = decode_exec_request(&single_pane_argv(&natural_to_full));
+    assert!(
+        !req.action.extra_args().iter().any(|arg| arg == "mini"),
+        "{:?}",
+        req.action.extra_args()
+    );
+    assert_eq!(
+        provider_argv(&req),
+        vec!["opencode", "--session", "saved", "--standalone"]
+    );
+    assert!(!req.identity.resume_model_override);
+    let rec = req.identity.params.record.unwrap();
+    assert_eq!(rec.harness.as_deref(), Some("opencode"));
+
+    mini_session.record = Some(rec);
+    let (plain_replay, _) = single(&mini_session, &profiles, SingleResumeOptions::default());
+    let plain_req = decode_exec_request(&single_pane_argv(&plain_replay));
+    assert!(
+        !plain_req
+            .action
+            .extra_args()
+            .iter()
+            .any(|arg| arg == "mini"),
+        "{:?}",
+        plain_req.action.extra_args()
+    );
+    assert_eq!(
+        provider_argv(&plain_req),
+        vec!["opencode", "--session", "saved", "--standalone"]
+    );
+
+    let (back_to_mini, _) = single(
+        &mini_session,
+        &profiles,
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(mini)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let back_req = decode_exec_request(&single_pane_argv(&back_to_mini));
+    assert_eq!(
+        back_req.action.extra_args().first().map(String::as_str),
+        Some("mini")
+    );
+    assert_eq!(
+        provider_argv(&back_req),
+        vec!["opencode", "mini", "--session", "saved", "--standalone"]
+    );
+    assert!(!back_req.identity.resume_model_override);
+    assert_eq!(
+        back_req.identity.params.record.unwrap().harness.as_deref(),
+        Some("opencode-mini")
+    );
 }
 
 #[test]
@@ -517,15 +676,15 @@ fn omitted_overrides_keep_the_existing_flat_commands() {
 }
 
 #[test]
-fn incompatible_agent_override_refuses_without_warning_or_launch_facts() {
-    let mut profiles = profiles("planner", profile("claude"));
-    profiles.0.insert("coder".into(), profile("codex"));
+fn incompatible_harness_override_refuses_without_warning_or_launch_facts() {
+    let profiles = profiles("planner", profile("claude"));
     let (plan, facts) = single(
         &saved(),
         &profiles,
         SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("coder"),
+                selection: crate::config::Selection::default()
+                    .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
                 ..Default::default()
             },
             ..Default::default()
@@ -533,8 +692,8 @@ fn incompatible_agent_override_refuses_without_warning_or_launch_facts() {
     );
     assert!(plan.tabs.is_empty());
     assert!(plan.skipped[0].reason.label().contains(concat!(
-        "this session is claude, but --agent coder is codex; resume with a ",
-        "same-kind profile or launch fresh"
+        "this session is claude, but --harness codex is codex; resume with a ",
+        "same-kind harness or launch fresh"
     )));
     assert!(plan.warnings.is_empty());
     assert!(facts.is_none());
@@ -568,12 +727,14 @@ fn unavailable_tier_refuses_without_warning_or_launch_facts() {
 
 #[test]
 fn invalid_explicit_overrides_refuse_instead_of_resuming_bare() {
+    assert!(crate::agents::resolve_harness("missing").is_err());
     let (plan, facts) = single(
         &saved(),
         &profiles("planner", profile("claude")),
         SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("missing"),
+                selection: crate::config::Selection::default()
+                    .harness(Some(crate::agents::resolve_harness("pi").unwrap())),
                 ..Default::default()
             },
             ..Default::default()
@@ -661,29 +822,32 @@ fn opencode_effort_only_resume_warns_and_keeps_the_saved_level() {
 }
 
 #[test]
-fn opencode_model_and_agent_resume_overrides_keep_effort_for_the_session_step() {
-    for agent_override in [false, true] {
+fn opencode_model_and_harness_resume_overrides_follow_model_step_rule() {
+    let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
+    let profiles =
+        project_profiles("[profiles.worker]\ndescription = 'Worker'\nagent = 'opencode'\n");
+    let make_saved = || {
+        let mut saved = agent("opencode", "saved", "/repo", 0);
+        saved.profile = Some("worker".into());
+        saved.record = Some(Box::new(LaunchRecord {
+            model: Some("provider/old".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        }));
+        saved
+    };
+
+    for use_mini in [false, true] {
         for explicit_effort in [false, true] {
-            let mut saved = agent("opencode", "saved", "/repo", 0);
-            saved.profile = Some("worker".into());
-            saved.record = Some(Box::new(LaunchRecord {
-                model: Some("provider/old".into()),
-                effort: Some("high".into()),
-                ..Default::default()
-            }));
-            let profiles = project_profiles(
-                "[profiles.worker]\ndescription = 'Worker'\nagent = 'opencode'\n\
-                 [profiles.replacement]\ndescription = 'Replacement'\nagent = 'opencode'\n\
-                 model = 'provider/new'\neffort = 'max'\n",
-            );
             let (plan, _) = single(
-                &saved,
+                &make_saved(),
                 &profiles,
                 SingleResumeOptions {
                     overrides: ResumeOverrides {
-                        agent: agent_override.then_some("replacement"),
+                        selection: crate::config::Selection::default()
+                            .harness(use_mini.then_some(mini)),
                         preset: LaunchPreset {
-                            model: (!agent_override).then(|| "provider/new".into()),
+                            model: Some("provider/new".into()),
                             effort: explicit_effort.then(|| "low".into()),
                             ..Default::default()
                         },
@@ -696,18 +860,16 @@ fn opencode_model_and_agent_resume_overrides_keep_effort_for_the_session_step() 
             let request = decode_exec_request(&single_pane_argv(&plan));
             assert!(request.identity.resume_model_override);
             assert_eq!(
+                request.action.extra_args().first().map(String::as_str) == Some("mini"),
+                use_mini
+            );
+            assert_eq!(
                 request.identity.params.model.as_deref(),
                 Some("provider/new")
             );
             assert_eq!(
                 request.identity.params.effort.as_deref(),
-                if explicit_effort {
-                    Some("low")
-                } else if agent_override {
-                    Some("max")
-                } else {
-                    None
-                }
+                if explicit_effort { Some("low") } else { None }
             );
             assert_eq!(
                 request.identity.params.record.as_ref().unwrap().effort,
@@ -715,6 +877,37 @@ fn opencode_model_and_agent_resume_overrides_keep_effort_for_the_session_step() 
             );
         }
     }
+
+    // `--harness` without `--model` triggers no model step, so `--effort` still warns and keeps
+    // the saved level.
+    let (plan, _) = single(
+        &make_saved(),
+        &profiles,
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(mini)),
+                preset: LaunchPreset {
+                    effort: Some("low".into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+    assert!(plan.warnings[0].contains("model switch"));
+    let request = decode_exec_request(&single_pane_argv(&plan));
+    assert!(!request.identity.resume_model_override);
+    assert_eq!(
+        request.action.extra_args().first().map(String::as_str),
+        Some("mini")
+    );
+    assert_eq!(
+        request.identity.params.model.as_deref(),
+        Some("provider/old")
+    );
+    assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
 }
 
 #[test]
@@ -809,17 +1002,17 @@ fn model_or_tier_override_applies_on_a_degraded_replay() {
 }
 
 #[test]
-fn agent_override_replaces_a_degraded_replay_without_warning() {
-    let mut profiles = profiles("planner", profile("claude"));
-    profiles.0.insert("reviewer".into(), profile("claude"));
-    let mut saved = saved();
-    saved.record.as_mut().unwrap().agent = Some("gone".into());
+fn harness_override_applies_to_degraded_profile_and_converts_legacy_agent() {
+    let profiles = profiles("planner", profile("claude"));
+    let mut legacy = saved();
+    legacy.record.as_mut().unwrap().agent = Some("gone".into());
     let (plan, _) = single(
-        &saved,
+        &legacy,
         &profiles,
         SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("reviewer"),
+                selection: crate::config::Selection::default()
+                    .harness(Some(crate::agents::resolve_harness("claude").unwrap())),
                 ..Default::default()
             },
             ..Default::default()
@@ -827,6 +1020,43 @@ fn agent_override_replaces_a_degraded_replay_without_warning() {
     );
     assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     assert_eq!(plan.tabs.len(), 1);
+    let req = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(req.discarded_legacy_agent.as_deref(), Some("gone"));
+    let rec = req.identity.params.record.unwrap();
+    assert_eq!(rec.harness.as_deref(), Some("claude"));
+    assert_eq!(rec.agent, None);
+
+    // A genuinely degraded profile still warns and applies `--harness` variant args on bare replay.
+    let mut degraded = agent("opencode", "saved", "/repo", 0);
+    degraded.profile = Some("gone".into());
+    let (plan, _) = single(
+        &degraded,
+        &ProfilesConfig::default(),
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(
+                    crate::agents::resolve_harness("opencode-mini").unwrap(),
+                )),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(plan.tabs.len(), 1);
+    assert!(
+        plan.warnings.iter().any(|w| w.contains("resuming bare")),
+        "{:?}",
+        plan.warnings
+    );
+    let req = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(
+        req.action.extra_args().first().map(String::as_str),
+        Some("mini")
+    );
+    assert_eq!(
+        req.identity.params.record.unwrap().harness.as_deref(),
+        Some("opencode-mini")
+    );
 }
 
 #[test]
@@ -1059,8 +1289,7 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
         .join("\n");
     assert!(appended.contains("Advise."), "{appended}");
 
-    // Explicit resume with `--agent astra` (from agents table, subagent scope) and `--model opus`
-    // across providers must refuse with the exact cross-provider line.
+    // Explicit resume with same-kind `--harness` and a cross-provider `--model` must refuse.
     subagent_saved.record = Some(Box::new(LaunchRecord {
         model: Some("astra".into()),
         ..Default::default()
@@ -1070,7 +1299,8 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
         both_ctx,
         &SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("astra"),
+                selection: crate::config::Selection::default()
+                    .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
                 preset: LaunchPreset {
                     model: Some("opus".into()),
                     ..Default::default()
@@ -1087,18 +1317,19 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
     assert_eq!(
         rejected.skipped[0].reason,
         ResumeSkipReason::OverrideRejected(
-            "--agent astra runs on codex but --model opus runs on claude; choose the same family"
+            "this session is codex, but --model opus runs on claude; resume with a codex model or launch fresh"
                 .into()
         )
     );
 
-    // Same cross-provider refusal on agents scope too (`--agent claude --model astra`).
+    // Same cross-provider refusal on agents scope too (`--harness claude --model astra`).
     let (rejected_agents, _) = single(
         &saved(),
         &machine.agents.profiles,
         SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("claude"),
+                selection: crate::config::Selection::default()
+                    .harness(Some(crate::agents::resolve_harness("claude").unwrap())),
                 preset: LaunchPreset {
                     model: Some("astra".into()),
                     ..Default::default()
@@ -1112,14 +1343,14 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
     assert_eq!(
         rejected_agents.skipped[0].reason,
         ResumeSkipReason::OverrideRejected(
-            "--agent claude runs on claude but --model astra runs on codex; choose the same family"
+            "this session is claude, but --model astra runs on codex; resume with a claude model or launch fresh"
                 .into()
         )
     );
 }
 
 #[test]
-fn single_resume_same_kind_agent_override_on_tiered_profile_succeeds() {
+fn single_resume_same_kind_harness_override_on_tiered_profile_keeps_saved_model() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::write(
@@ -1140,7 +1371,6 @@ fn single_resume_same_kind_agent_override_on_tiered_profile_succeeds() {
     .unwrap();
     for (name, engine) in [
         ("senior_worker", "agent: claude\ntier: senior"),
-        ("senior_codex", "agent: codex\ntier: senior"),
         ("plain_worker", "agent: claude"),
     ] {
         std::fs::write(
@@ -1165,16 +1395,22 @@ fn single_resume_same_kind_agent_override_on_tiered_profile_succeeds() {
         })),
         ..agent("codex", "codex-principal", "/repo", 0)
     };
-    for (label, model_flag, expected_model) in [
-        ("--agent codex without --model", None, None),
-        ("--agent codex --model sol", Some("sol"), Some("sol")),
+    let codex_rt = crate::agents::resolve_harness("codex").unwrap();
+    for (label, model_flag, expected_model, expect_step) in [
+        ("--harness codex without --model", None, Some("sol"), false),
+        (
+            "--harness codex --model astra",
+            Some("astra"),
+            Some("astra"),
+            true,
+        ),
     ] {
         let (plan, _) = single(
             &codex_session,
             &machine.agents.profiles,
             SingleResumeOptions {
                 overrides: ResumeOverrides {
-                    agent: Some("codex"),
+                    selection: crate::config::Selection::default().harness(Some(codex_rt)),
                     preset: LaunchPreset {
                         model: model_flag.map(str::to_owned),
                         ..Default::default()
@@ -1197,41 +1433,40 @@ fn single_resume_same_kind_agent_override_on_tiered_profile_succeeds() {
             expected_model,
             "{label}"
         );
+        assert_eq!(req.identity.resume_model_override, expect_step, "{label}");
     }
 
-    // A tier with a model of the session's kind is still walked to it.
-    for (profile, agent) in [("senior_worker", "codex"), ("plain_worker", "senior_codex")] {
-        let session = AgentState {
-            profile: Some(profile.into()),
-            ..codex_session.clone()
-        };
-        let (plan, _) = single(
-            &session,
-            &machine.agents.profiles,
-            SingleResumeOptions {
-                overrides: ResumeOverrides {
-                    agent: Some(agent),
-                    ..Default::default()
-                },
+    // `--harness` alone on a tiered profile keeps the saved model; adding `--tier` walks the tier.
+    let session = AgentState {
+        profile: Some("senior_worker".into()),
+        ..codex_session.clone()
+    };
+    let (plan, _) = single(
+        &session,
+        &machine.agents.profiles,
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::new(&machine.tiers)
+                    .tier(Some(crate::config::tiers::ModelTier::Senior))
+                    .harness(Some(codex_rt)),
                 ..Default::default()
             },
-        );
-        assert!(plan.skipped.is_empty(), "{profile}: {:?}", plan.skipped);
-        let req = decode_exec_request(&single_pane_argv(&plan));
-        assert_eq!(
-            req.identity.params.model.as_deref(),
-            Some("astra"),
-            "{profile} --agent {agent}"
-        );
-    }
+            ..Default::default()
+        },
+    );
+    assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
+    let req = decode_exec_request(&single_pane_argv(&plan));
+    assert_eq!(req.identity.params.model.as_deref(), Some("astra"));
+    assert!(req.identity.resume_model_override);
 
-    // Another kind stays refused with the existing message.
+    // Another kind refuses with the harness refusal message.
     let (rejected, _) = single(
         &codex_session,
         &machine.agents.profiles,
         SingleResumeOptions {
             overrides: ResumeOverrides {
-                agent: Some("claude"),
+                selection: crate::config::Selection::default()
+                    .harness(Some(crate::agents::resolve_harness("claude").unwrap())),
                 ..Default::default()
             },
             ..Default::default()
@@ -1241,7 +1476,7 @@ fn single_resume_same_kind_agent_override_on_tiered_profile_succeeds() {
     assert_eq!(
         rejected.skipped[0].reason,
         ResumeSkipReason::OverrideRejected(
-            "this session is codex, but --agent claude is claude; resume with a same-kind profile or launch fresh"
+            "this session is codex, but --harness claude is claude; resume with a same-kind harness or launch fresh"
                 .into()
         )
     );
@@ -1492,5 +1727,102 @@ fn single_resume_with_explicit_account_moves_within_pool_and_refuses_cross_pool(
             .any(|w| w.contains("keeps its history apart") && w.contains("solo")),
         "{:?}",
         plan.warnings
+    );
+}
+
+#[test]
+fn adopted_recordless_session_under_harness_replays_bare_without_kind_base_mode() {
+    let mut claude_base = profile("claude");
+    claude_base.mode = Some(PermissionMode::Yolo);
+    claude_base.args = Some("--verbose".into());
+    let profiles = profiles("claude", claude_base);
+    let claude = crate::agents::resolve_harness("claude").unwrap();
+
+    for stamped_mode in [None, Some(PermissionMode::Ask)] {
+        let mut adopted = agent("claude", "adopted-1", "/repo", 0);
+        adopted.profile = None;
+        adopted.record = None;
+        adopted.mode = stamped_mode;
+
+        let (plain_plan, _) = single(&adopted, &profiles, SingleResumeOptions::default());
+        assert!(plain_plan.skipped.is_empty(), "{:?}", plain_plan.skipped);
+        let plain_req = decode_exec_request(&single_pane_argv(&plain_plan));
+
+        let (pinned_plan, _) = single(
+            &adopted,
+            &profiles,
+            SingleResumeOptions {
+                overrides: ResumeOverrides {
+                    selection: crate::config::Selection::default().harness(Some(claude)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(pinned_plan.skipped.is_empty(), "{:?}", pinned_plan.skipped);
+        let pinned_req = decode_exec_request(&single_pane_argv(&pinned_plan));
+        assert_eq!(
+            pinned_req.action.extra_args(),
+            plain_req.action.extra_args(),
+            "mode={stamped_mode:?}: --harness claude on bare adopted session must match plain resume"
+        );
+        assert!(
+            !pinned_req
+                .action
+                .extra_args()
+                .iter()
+                .any(|arg| arg == "--dangerously-skip-permissions" || arg == "--verbose"),
+            "mode={stamped_mode:?}: must not layer claude kind base: {:?}",
+            pinned_req.action.extra_args()
+        );
+        assert_eq!(
+            pinned_req.identity.params.mode,
+            plain_req.identity.params.mode
+        );
+        let rec = pinned_req
+            .identity
+            .params
+            .record
+            .as_deref()
+            .expect("pinned bare resume must write a record carrying harness");
+        assert_eq!(
+            rec,
+            &LaunchRecord {
+                harness: Some("claude".into()),
+                ..Default::default()
+            }
+        );
+    }
+
+    // Adopted OpenCode session with no record applies the variant args onto the bare posture.
+    let opencode_mini = crate::agents::resolve_harness("opencode-mini").unwrap();
+    let mut adopted_oc = agent("opencode", "adopted-oc", "/repo", 0);
+    adopted_oc.profile = None;
+    adopted_oc.record = None;
+    let (oc_plan, _) = single(
+        &adopted_oc,
+        &ProfilesConfig::default(),
+        SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(opencode_mini)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert!(oc_plan.skipped.is_empty(), "{:?}", oc_plan.skipped);
+    let oc_req = decode_exec_request(&single_pane_argv(&oc_plan));
+    assert_eq!(
+        oc_req.action.extra_args().first().map(String::as_str),
+        Some("mini"),
+        "{:?}",
+        oc_req.action.extra_args()
+    );
+    assert_eq!(
+        oc_req.identity.params.record.as_deref(),
+        Some(&LaunchRecord {
+            harness: Some("opencode-mini".into()),
+            ..Default::default()
+        })
     );
 }

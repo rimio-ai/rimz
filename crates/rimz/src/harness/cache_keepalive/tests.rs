@@ -1949,7 +1949,7 @@ fn a_refused_model_stops_the_ping_at_the_producer_and_the_helper_until_it_clears
 }
 
 #[test]
-fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_agent() {
+fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_and_kind_base() {
     use crate::agents::LaunchRecord;
     use crate::config::effective::ProfileScope;
     use crate::store::message::AutoCompact;
@@ -2008,7 +2008,7 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_
         toml::from_str("keep_warm = '30m'\nidle_compact = '40k'\nsmart_compact = '30k'").unwrap();
     let make = |kind: &str,
                 profile: Option<&str>,
-                agent_override: Option<&str>,
+                legacy_agent: Option<&str>,
                 child: bool,
                 scope: Option<ProfileScope>,
                 team: Option<&str>| {
@@ -2024,7 +2024,7 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_
             agent.team = Some(team.to_owned());
             agent.role = Some("lead".to_owned());
         }
-        if let Some(base) = agent_override {
+        if let Some(base) = legacy_agent {
             agent.record = Some(Box::new(LaunchRecord {
                 agent: Some(base.to_owned()),
                 ..Default::default()
@@ -2042,75 +2042,54 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_
     };
     let cases = [
         (
-            "child advisor under astra",
+            "child advisor on codex uses codex base not antigravity",
             make(
                 "codex",
                 Some("advisor"),
-                Some("astra"),
+                None,
                 true,
                 Some(ProfileScope::Subagents),
                 None,
             ),
         ),
         (
-            "direct --subagent-profile advisor under astra drops direct-only fields",
+            "direct --subagent-profile advisor on codex drops direct-only fields",
             make(
                 "codex",
                 Some("advisor"),
-                Some("astra"),
+                None,
                 false,
                 Some(ProfileScope::Subagents),
                 None,
             ),
         ),
         (
-            "child advisor under bare codex uses codex base not antigravity",
-            make(
-                "codex",
-                Some("advisor"),
-                Some("codex"),
-                true,
-                Some(ProfileScope::Subagents),
-                None,
-            ),
+            "direct reviewer on codex reads codex base",
+            make("codex", Some("reviewer"), None, false, None, None),
         ),
         (
-            "direct reviewer under astra",
+            "direct reviewer on codex ignores legacy record.agent",
             make("codex", Some("reviewer"), Some("astra"), false, None, None),
         ),
         (
-            "direct writer under astra keeps writer values",
-            make("codex", Some("writer"), Some("astra"), false, None, None),
+            "direct writer on codex keeps writer values",
+            make("codex", Some("writer"), None, false, None, None),
         ),
         (
-            "bare kind under astra",
+            "bare codex reads codex base",
+            make("codex", None, None, false, None, None),
+        ),
+        (
+            "bare codex with legacy record.agent reads codex base",
             make("codex", None, Some("astra"), false, None, None),
         ),
         (
-            "team seat under astra keeps team keep-warm and inherits astra compacting",
-            make(
-                "codex",
-                Some("reviewer"),
-                Some("astra"),
-                false,
-                None,
-                Some("forge"),
-            ),
+            "team seat on codex keeps team keep-warm and inherits codex base compacting",
+            make("codex", Some("reviewer"), None, false, None, Some("forge")),
         ),
         (
-            "unresolved X on reviewer reads as no X under recorded kind",
-            make(
-                "codex",
-                Some("reviewer"),
-                Some("deleted"),
-                false,
-                None,
-                None,
-            ),
-        ),
-        (
-            "unresolved X on bare kind falls back to harness defaults",
-            make("codex", None, Some("deleted"), false, None, None),
+            "bare pi with no kind base falls back to harness defaults",
+            make("pi", None, None, false, None, None),
         ),
     ];
     let actual: Vec<_> = cases
@@ -2119,51 +2098,15 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_
         .collect();
     let expected = vec![
         (
-            "child advisor under astra",
-            (None, None, Some(AutoCompact::Tokens(80_000))),
-        ),
-        (
-            "direct --subagent-profile advisor under astra drops direct-only fields",
-            (Some(1800), Some(40_000), Some(AutoCompact::Tokens(80_000))),
-        ),
-        (
-            "child advisor under bare codex uses codex base not antigravity",
+            "child advisor on codex uses codex base not antigravity",
             (None, None, Some(AutoCompact::Tokens(120_000))),
         ),
         (
-            "direct reviewer under astra",
-            (
-                Some(10_800),
-                Some(90_000),
-                Some(AutoCompact::Tokens(80_000)),
-            ),
+            "direct --subagent-profile advisor on codex drops direct-only fields",
+            (Some(1800), Some(40_000), Some(AutoCompact::Tokens(120_000))),
         ),
         (
-            "direct writer under astra keeps writer values",
-            (
-                Some(14_400),
-                Some(70_000),
-                Some(AutoCompact::Tokens(70_000)),
-            ),
-        ),
-        (
-            "bare kind under astra",
-            (
-                Some(10_800),
-                Some(90_000),
-                Some(AutoCompact::Tokens(80_000)),
-            ),
-        ),
-        (
-            "team seat under astra keeps team keep-warm and inherits astra compacting",
-            (
-                Some(18_000),
-                Some(90_000),
-                Some(AutoCompact::Tokens(80_000)),
-            ),
-        ),
-        (
-            "unresolved X on reviewer reads as no X under recorded kind",
+            "direct reviewer on codex reads codex base",
             (
                 Some(7200),
                 Some(120_000),
@@ -2171,7 +2114,47 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_under_recorded_
             ),
         ),
         (
-            "unresolved X on bare kind falls back to harness defaults",
+            "direct reviewer on codex ignores legacy record.agent",
+            (
+                Some(7200),
+                Some(120_000),
+                Some(AutoCompact::Tokens(120_000)),
+            ),
+        ),
+        (
+            "direct writer on codex keeps writer values",
+            (
+                Some(14_400),
+                Some(70_000),
+                Some(AutoCompact::Tokens(70_000)),
+            ),
+        ),
+        (
+            "bare codex reads codex base",
+            (
+                Some(7200),
+                Some(120_000),
+                Some(AutoCompact::Tokens(120_000)),
+            ),
+        ),
+        (
+            "bare codex with legacy record.agent reads codex base",
+            (
+                Some(7200),
+                Some(120_000),
+                Some(AutoCompact::Tokens(120_000)),
+            ),
+        ),
+        (
+            "team seat on codex keeps team keep-warm and inherits codex base compacting",
+            (
+                Some(18_000),
+                Some(120_000),
+                Some(AutoCompact::Tokens(120_000)),
+            ),
+        ),
+        (
+            "bare pi with no kind base falls back to harness defaults",
             (Some(1800), Some(40_000), Some(AutoCompact::Tokens(30_000))),
         ),
     ];

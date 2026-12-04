@@ -2148,7 +2148,7 @@ fn assert_subagent_checkout_case(
             "brief.md",
         ]);
         if let Some(agent) = agent {
-            command.args(["--agent", agent]);
+            command.args(["--harness", agent]);
         }
     }
     if let Some(cwd) = cwd.filter(|_| !fanout) {
@@ -2872,7 +2872,7 @@ fn assert_subagent_checkout_case(
             )),
             "{stderr}"
         );
-        let override_arg = agent.map_or(String::new(), |agent| format!(" --agent {agent}"));
+        let override_arg = agent.map_or(String::new(), |agent| format!(" --harness {agent}"));
         let equivalent = format!(
             "rimz subagents researcher{override_arg} --cwd {target} --empty-dir --add-dir {target} \"<brief>\""
         );

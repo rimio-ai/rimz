@@ -76,13 +76,13 @@ pub fn resolve_finalized_layout(
     )
 }
 
-/// The launch's `--agent`, `--model` and `--tier` over the machine's tier table.
+/// The launch's `--harness`, `--model` and `--tier` over the machine's tier table.
 fn selection_of(
     machine_config: &MachineConfig,
     overrides: &LaunchOverrides,
 ) -> crate::config::Selection {
     crate::config::Selection::new(&machine_config.tiers)
-        .agent(overrides.agent.as_deref())
+        .harness(overrides.harness)
         .model(overrides.preset.model.as_deref())
         .tier(overrides.tier)
 }
@@ -209,7 +209,7 @@ fn resolve_routed(
                 scope,
                 resolved.team_name.as_deref(),
             )),
-            agent_base: overrides.agent.as_deref(),
+            harness: overrides.harness,
             permission_mode: overrides.mode.map(PermissionModeChoice::Explicit),
             isolation: overrides.isolation,
             preset: &preset,

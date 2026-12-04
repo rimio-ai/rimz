@@ -56,34 +56,86 @@ fn loaded_molt_fixture(
 }
 
 #[test]
-fn replacement_resolves_a_child_fork_and_its_alias_in_the_subagent_table() {
+fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() {
     let (_dir, machine, effective) = loaded_molt_fixture(
-        &[
-            (
-                "subagents/worker.md",
-                "---\ndescription: Worker\nagent: claude\nmodel: opus\n---\n",
-            ),
-            (
-                "subagents/replacement.md",
-                "---\ndescription: Replacement\nagent: codex\nmodel: gpt-6.1-sol\n---\n",
-            ),
-        ],
+        &[(
+            "subagents/worker.md",
+            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\n---\n",
+        )],
         None,
     );
     let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
     agent.profile_scope = Some(ProfileScope::Subagents);
+
+    // Cross-kind `--harness codex` refuses `model: opus` on the child profile.
+    let err = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("codex").unwrap()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("--harness codex") && err.contains("opus") && err.contains("--model"),
+        "{err}"
+    );
+
+    // Passing a codex `--model` alongside `--harness codex` succeeds.
     let actual = replacement_posture(
         &agent,
         &machine,
         &effective,
-        "replacement",
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("codex").unwrap()),
+            model: Some("gpt-6.1-sol".into()),
+            ..Default::default()
+        },
         None,
         &mut |_| Ok(()),
     )
     .map(|(kind, posture)| (kind.to_string(), posture.launch.model))
     .map_err(|error| error.to_string());
     assert_eq!(actual, Ok(("codex".into(), Some("gpt-6.1-sol".into()))));
+
+    // `--model` alone and `--effort` alone each change the replacement's model or effort.
+    let (kind, model_only) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            model: Some("sonnet".into()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("molt with --model alone");
+    assert_eq!(kind.as_str(), "claude");
+    assert_eq!(model_only.launch.model.as_deref(), Some("sonnet"));
+    assert_eq!(model_only.launch.effort.as_deref(), Some("high"));
+
+    let (kind, effort_only) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            effort: Some("low".into()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("molt with --effort alone");
+    assert_eq!(kind.as_str(), "claude");
+    assert_eq!(effort_only.launch.model.as_deref(), Some("opus"));
+    assert_eq!(effort_only.launch.effort.as_deref(), Some("low"));
 }
 
 #[test]
@@ -108,11 +160,14 @@ fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent(
         &agent,
         &machine,
         &effective,
-        "claude",
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("claude").unwrap()),
+            ..Default::default()
+        },
         None,
         &mut |_| Ok(()),
     )
-    .expect("molt with --agent claude on model: inherit child");
+    .expect("molt with --harness claude on model: inherit child");
     assert_eq!(kind.as_str(), "claude");
     assert_eq!(posture.launch.model.as_deref(), Some("sonnet"));
     assert!(
@@ -133,22 +188,34 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
     );
     let mut agent = crate::testkit::agent_state("opencode", "mini", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
-    let actual = ["opencode-mini", "opencode"].map(|base| {
-        replacement_posture(&agent, &machine, &effective, base, None, &mut |_| Ok(()))
-            .map(|(kind, posture)| {
-                (
-                    kind.to_string(),
-                    posture.launch.args.first().map(String::as_str) == Some("mini"),
-                    posture.launch.record.unwrap().agent,
-                )
-            })
-            .map_err(|error| error.to_string())
+    let actual = ["opencode-mini", "opencode"].map(|harness| {
+        replacement_posture(
+            &agent,
+            &machine,
+            &effective,
+            &MoltOverrides {
+                harness: Some(agents::resolve_harness(harness).unwrap()),
+                ..Default::default()
+            },
+            None,
+            &mut |_| Ok(()),
+        )
+        .map(|(kind, posture)| {
+            let record = posture.launch.record.unwrap();
+            (
+                kind.to_string(),
+                posture.launch.args.first().map(String::as_str) == Some("mini"),
+                record.harness,
+                record.agent,
+            )
+        })
+        .map_err(|error| error.to_string())
     });
     assert_eq!(
         actual,
         [
-            Ok(("opencode".into(), true, Some("opencode-mini".into()))),
-            Ok(("opencode".into(), false, Some("opencode".into()))),
+            Ok(("opencode".into(), true, Some("opencode-mini".into()), None)),
+            Ok(("opencode".into(), false, Some("opencode".into()), None)),
         ]
     );
 }
@@ -164,19 +231,23 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
              description = 'Worker'\n\
              agent = 'claude'\n\
              model = 'opus'\n\
-             [profiles.replacement]\n\
-             description = 'Replacement'\n\
+             [profiles.codex_worker]\n\
+             description = 'Codex worker'\n\
              agent = 'codex'\n\
              model = 'gpt-6.1-sol'\n\
-             effort = 'medium'\n\
-             auto-compact = '200k'\n\
              {extra_args}\
              [agents.teams.forge]\nleader = 'coder'\n\
              roles = [{{ role = 'coder', profile = 'worker', system-prompt-file = '{}' }}]\n",
             role_prompt.display()
         )
     };
-    let (dir, machine, effective) = loaded_molt_fixture(&[], Some(&project_toml("")));
+    let (dir, machine, effective) = loaded_molt_fixture(
+        &[(
+            "agents/codex.md",
+            "---\ndescription: codex base\nauto-compact: 200k\ntools: [Read]\n---\ncodex house.\n",
+        )],
+        Some(&project_toml("")),
+    );
     let mut agent = crate::testkit::agent_state("claude", "old", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
     agent.team = Some("forge".into());
@@ -200,7 +271,11 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
         &agent,
         &machine,
         &effective,
-        "replacement",
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("codex").unwrap()),
+            model: Some("gpt-6.1-sol".into()),
+            effort: Some("medium".into()),
+        },
         None,
         &mut |_| Ok(()),
     )
@@ -225,9 +300,10 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
         Some(role_prompt.clone().into())
     );
     assert_eq!(
-        posture.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("replacement")
+        posture.launch.record.as_ref().unwrap().harness.as_deref(),
+        Some("codex")
     );
+    assert_eq!(posture.launch.record.as_ref().unwrap().agent, None);
 
     let home = dir.path().join("home");
     let project = dir.path().join("project");
@@ -238,12 +314,18 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
     .unwrap();
     crate::trust::grant_with_roots(&project, &home).unwrap();
     let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
-    agent.mode = Some(PermissionMode::Auto);
+    let mut codex_agent =
+        crate::testkit::agent_state("codex", "old-codex", jiff::Timestamp::UNIX_EPOCH);
+    codex_agent.profile = Some("codex_worker".into());
+    codex_agent.mode = Some(PermissionMode::Auto);
     let (_, posture) = replacement_posture(
-        &agent,
+        &codex_agent,
         &machine,
         &effective,
-        "replacement",
+        &MoltOverrides {
+            model: Some("gpt-6.1-sol".into()),
+            ..Default::default()
+        },
         None,
         &mut |_| Ok(()),
     )
@@ -255,7 +337,7 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
 }
 
 #[test]
-fn molt_under_already_recorded_agent_does_not_duplicate_crafts() {
+fn molt_under_already_recorded_harness_does_not_duplicate_crafts() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("agents")).unwrap();
     std::fs::write(
@@ -266,11 +348,6 @@ fn molt_under_already_recorded_agent_does_not_duplicate_crafts() {
     std::fs::write(
         dir.path().join("agents/codex.md"),
         "---\ndescription: Codex\n---\nCodex base.",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\ntools: [Bash]\n---\nAstra craft.",
     )
     .unwrap();
     std::fs::write(
@@ -294,24 +371,36 @@ fn molt_under_already_recorded_agent_does_not_duplicate_crafts() {
     let mut agent = crate::testkit::agent_state("codex", "old", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
     agent.record = Some(Box::new(crate::agents::LaunchRecord {
-        agent: Some("astra".into()),
+        harness: Some("codex".into()),
         model: Some("astra".into()),
         ..Default::default()
     }));
+    let overrides = MoltOverrides {
+        harness: Some(agents::resolve_harness("codex").unwrap()),
+        model: Some("astra".into()),
+        ..Default::default()
+    };
     let (kind, first) =
-        replacement_posture(&agent, &machine, &effective, "astra", None, &mut |_| Ok(())).unwrap();
+        replacement_posture(&agent, &machine, &effective, &overrides, None, &mut |_| {
+            Ok(())
+        })
+        .unwrap();
     let (_, second) =
-        replacement_posture(&agent, &machine, &effective, "astra", None, &mut |_| Ok(())).unwrap();
+        replacement_posture(&agent, &machine, &effective, &overrides, None, &mut |_| {
+            Ok(())
+        })
+        .unwrap();
     assert_eq!(kind.as_str(), "codex");
-    assert_eq!(first.launch.append_system_prompt_files.len(), 2);
+    assert_eq!(first.launch.append_system_prompt_files.len(), 1);
     assert_eq!(
         first.launch.append_system_prompt_files,
         second.launch.append_system_prompt_files
     );
     assert_eq!(
-        first.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("astra")
+        first.launch.record.as_ref().unwrap().harness.as_deref(),
+        Some("codex")
     );
+    assert_eq!(first.launch.record.as_ref().unwrap().agent, None);
 }
 
 #[test]
@@ -572,14 +661,9 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
         molt_login(&source, &source.kind, broken_room, &accounts).expect("plain same-kind molt");
     assert_eq!(login.name().as_str(), "personal");
 
-    // Same-kind profile alias resolved through replacement_posture keeps source's stamp.
+    // Same-kind replacement resolved through replacement_posture keeps source's stamp.
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("agents")).unwrap();
-    std::fs::write(
-        dir.path().join("agents/claude-alt.md"),
-        "---\ndescription: Claude alt\nagent: claude\nmodel: sonnet\n---\nAlt craft.",
-    )
-    .unwrap();
     let mut machine = crate::config::MachineConfig {
         accounts: accounts.clone(),
         ..Default::default()
@@ -600,14 +684,18 @@ fn molt_keeps_source_account_on_same_kind_and_takes_room_account_on_other_kind()
         &source,
         &machine,
         &effective,
-        "claude-alt",
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("claude").unwrap()),
+            model: Some("sonnet".into()),
+            ..Default::default()
+        },
         None,
         &mut |_| Ok(()),
     )
     .unwrap();
     assert_eq!(alias_kind, source.kind);
     let login = molt_login(&source, &alias_kind, broken_room, &accounts)
-        .expect("same-kind profile alias molt");
+        .expect("same-kind replacement molt");
     assert_eq!(login.name().as_str(), "personal");
 
     // Default stamp stays `default` on same-kind molt without reading the room.
@@ -668,7 +756,10 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
             &agent,
             &machine,
             &effective,
-            "deepseek",
+            &MoltOverrides {
+                harness: Some(agents::resolve_harness("deepseek").unwrap()),
+                ..Default::default()
+            },
             None,
             &mut |message| {
                 warnings.push(message);
@@ -722,7 +813,10 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         &yolo_agent,
         &machine,
         &effective,
-        "deepseek",
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("deepseek").unwrap()),
+            ..Default::default()
+        },
         None,
         &mut |message| {
             yolo_warnings.push(message);
@@ -753,7 +847,10 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         &role_agent,
         &machine,
         &effective,
-        "deepseek",
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("deepseek").unwrap()),
+            ..Default::default()
+        },
         None,
         &mut |message| {
             role_warnings.push(message);

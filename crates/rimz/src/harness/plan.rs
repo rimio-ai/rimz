@@ -245,11 +245,6 @@ impl<'a> LaunchCompactPolicy<'a> {
             team: cell.launch.team.as_deref().or(self.team),
             role: cell.launch.role.as_deref(),
             profile: cell.launch.profile.as_deref(),
-            agent: cell
-                .launch
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref()),
             kind: Some(cell.kind.as_str()),
             scope: cell.launch.profile_scope.unwrap_or(self.scope),
         };
@@ -316,7 +311,7 @@ impl<'a> LaunchCompactPolicy<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct LaunchFinalizeOptions<'a> {
     pub smart_compact: Option<LaunchCompactPolicy<'a>>,
-    pub agent_base: Option<&'a str>,
+    pub harness: Option<crate::agents::Runtime>,
     pub permission_mode: Option<PermissionModeChoice>,
     pub isolation: Option<crate::config::Isolation>,
     pub preset: &'a crate::agents::LaunchPreset,
@@ -851,20 +846,6 @@ impl EmbeddedAdmission<'_> {
         }
         Ok(())
     }
-
-    fn check_launch(
-        self,
-        spec: Option<&str>,
-        agent_override: Option<&str>,
-    ) -> std::result::Result<(), String> {
-        if let Some(spec) = spec {
-            self.check_spec(spec)?;
-        }
-        if let Some(agent) = agent_override {
-            self.check_word(agent)?;
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -898,9 +879,7 @@ fn unknown_cell(err: &crate::harness::spec::LayoutErr) -> Option<&str> {
 
 fn block_failed_team_prompt(
     launch: &crate::config::effective::LaunchAgents,
-    scope: crate::config::effective::ProfileScope,
     err: &crate::harness::spec::LayoutErr,
-    agent_override: Option<&str>,
 ) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
     let crate::harness::spec::LayoutErr::TeamPromptWithoutBase { team, role, .. } = err else {
         return Ok(());
@@ -917,29 +896,7 @@ fn block_failed_team_prompt(
         crate::config::effective::ProfileScope::Agents,
         &launch.profiles,
     )?;
-    if let Some(name) = agent_override {
-        block_failed_override(launch, scope, name, None)?;
-    }
     Ok(())
-}
-
-/// Refuse a failed `--agent` name of a launch in `scope`, read from its table then, on a
-/// subagent launch, the agents table.
-fn block_failed_override(
-    launch: &crate::config::effective::LaunchAgents,
-    scope: crate::config::effective::ProfileScope,
-    name: &str,
-    target_kind: Option<&str>,
-) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
-    let fallback =
-        (scope == crate::config::effective::ProfileScope::Subagents).then_some(&launch.profiles);
-    launch.block_failed_override(
-        name,
-        target_kind,
-        scope,
-        launch.profiles_for(scope),
-        fallback,
-    )
 }
 
 /// Refuse a failed name the spec reads, the spec itself and then each of its cells, ahead of the
@@ -954,7 +911,7 @@ fn block_failed_spec_words(
         return Ok(());
     };
     for word in spec_words(spec) {
-        launch.block_failed_reference(scope, Some(word), None)?;
+        launch.block_failed_reference(scope, Some(word))?;
     }
     Ok(())
 }
@@ -973,12 +930,33 @@ fn spec_words(spec: &str) -> impl Iterator<Item = &str> {
     std::iter::once(spec).chain(cells)
 }
 
+/// Refuse a failed kind base or kind-named row for an explicit `--harness` pin, checking
+/// `scope`'s table first with the agents fallback on subagent launches.
+fn block_failed_harness(
+    launch: &crate::config::effective::LaunchAgents,
+    scope: crate::config::effective::ProfileScope,
+    harness: Option<crate::agents::Runtime>,
+) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
+    let Some(harness) = harness else {
+        return Ok(());
+    };
+    let fallback =
+        (scope == crate::config::effective::ProfileScope::Subagents).then_some(&launch.profiles);
+    launch.block_failed_override(
+        harness.name(),
+        None,
+        scope,
+        launch.profiles_for(scope),
+        fallback,
+    )
+}
+
 fn block_failed_kind_bases(
     launch: &crate::config::effective::LaunchAgents,
     scope: crate::config::effective::ProfileScope,
     layout: &LayoutSpec,
     spec: Option<&str>,
-    agent_override: Option<&str>,
+    harness: Option<crate::agents::Runtime>,
 ) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
     let profiles = launch.profiles_for(scope);
     // A failed row refuses the launches whose words name it: the spec and each of its cells.
@@ -988,9 +966,7 @@ fn block_failed_kind_bases(
     }) {
         launch.block_failed_profile(name, None, scope, profiles)?;
     }
-    if let Some(name) = agent_override {
-        block_failed_override(launch, scope, name, None)?;
-    }
+    block_failed_harness(launch, scope, harness)?;
     let cell_scope = if spec
         .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
         .is_some()
@@ -1002,9 +978,6 @@ fn block_failed_kind_bases(
     let table = launch.profiles_for(cell_scope);
     for cell in layout.agent_cells() {
         let kind = cell.kind.as_str();
-        if let Some(name) = agent_override {
-            block_failed_override(launch, cell_scope, name, Some(kind))?;
-        }
         let name = match cell.launch.profile.as_deref() {
             Some(profile) => profile,
             // A cell with no profile runs on its kind's base, whose failure is the only one it
@@ -1046,7 +1019,6 @@ pub fn check_subagent_profile_spec(
     launch.block_failed_reference(
         crate::config::effective::ProfileScope::Subagents,
         Some(spec),
-        None,
     )?;
     let what = if launch.teams.0.contains_key(spec) {
         "is a team"
@@ -1081,10 +1053,11 @@ pub fn resolve_launch(
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
-    let agent_override = selection.agent_name();
-    embedded
-        .check_launch(spec, agent_override)
-        .map_err(ResolveLaunchError::Embedded)?;
+    if let Some(spec) = spec {
+        embedded
+            .check_spec(spec)
+            .map_err(ResolveLaunchError::Embedded)?;
+    }
     launch.block_set_failure()?;
     if let Some(raw) = spec.map(str::trim).filter(|raw| !raw.is_empty())
         && !commands.0.contains_key(raw)
@@ -1092,13 +1065,10 @@ pub fn resolve_launch(
         launch.block_failed_team(raw)?;
     }
     let profiles = launch.profiles_for(scope);
-    let fallback =
-        (scope == crate::config::effective::ProfileScope::Subagents).then_some(&launch.profiles);
     let layout = match crate::harness::spec::resolve_spec_in_scope(
         spec,
         profiles,
         &launch.profiles,
-        fallback,
         commands,
         &launch.teams,
         selection,
@@ -1107,8 +1077,8 @@ pub fn resolve_launch(
         Err(err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
         | Err(err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
             launch.block_untrusted_reference(scope, spec, commands)?;
-            launch.block_failed_reference(scope, spec, agent_override)?;
-            launch.block_failed_reference(scope, unknown_cell(&err), None)?;
+            launch.block_failed_reference(scope, spec)?;
+            launch.block_failed_reference(scope, unknown_cell(&err))?;
             if let Some(name) = spec
                 .map(str::trim)
                 .filter(|name| other_profiles(launch, scope).0.contains_key(*name))
@@ -1117,18 +1087,8 @@ pub fn resolve_launch(
             }
             return Err(err.into());
         }
-        Err(err @ crate::harness::spec::LayoutErr::UnknownAgentOverride { .. }) => {
-            launch.block_failed_reference(scope, None, agent_override)?;
-            if let Some(name) = agent_override
-                .map(str::trim)
-                .filter(|name| other_profiles(launch, scope).0.contains_key(*name))
-            {
-                return Err(wrong_doorway(name, scope).into());
-            }
-            return Err(err.into());
-        }
-        // A `--tier` walk under an `--agent` that resolved names why each kind it tried
-        // failed, that agent's own failure included, so no failure record answers over it.
+        // A `--tier` walk names why each kind it tried failed, so no failure record answers over
+        // it.
         Err(err @ crate::harness::spec::LayoutErr::Engine(_))
             if selection.tier_flag().is_some() =>
         {
@@ -1137,14 +1097,12 @@ pub fn resolve_launch(
         }
         Err(err) => {
             block_failed_spec_words(launch, scope, spec)?;
-            block_failed_team_prompt(launch, scope, &err, agent_override)?;
-            if let Some(name) = agent_override {
-                block_failed_override(launch, scope, name, None)?;
-            }
+            block_failed_harness(launch, scope, selection.harness_flag())?;
+            block_failed_team_prompt(launch, &err)?;
             return Err(err.into());
         }
     };
-    block_failed_kind_bases(launch, scope, &layout, spec, agent_override)?;
+    block_failed_kind_bases(launch, scope, &layout, spec, selection.harness_flag())?;
     if selection.tier_flag().is_some() && layout.agent_cells().next().is_none() {
         return Err(crate::harness::spec::LayoutErr::Engine(format!(
             "--tier needs an agent cell, and `{}` launches none",
@@ -1373,6 +1331,7 @@ pub fn plan_supervised_launch(
                 Ok(model) => crate::config::engine::ParentEngine::Resolved {
                     kind: kind.to_owned(),
                     model,
+                    identity: parent.current_model().map(str::to_owned),
                 },
                 Err(reason) => crate::config::engine::ParentEngine::Unsupported {
                     kind: kind.to_owned(),
@@ -1388,7 +1347,7 @@ pub fn plan_supervised_launch(
         }
     });
     let mut selection = crate::config::Selection::new(&machine_config.tiers)
-        .agent(request.agent.as_deref())
+        .harness(request.harness)
         .model(request.model.as_deref())
         .tier(request.tier)
         .parent(parent_engine);
@@ -1493,7 +1452,7 @@ pub fn plan_supervised_launch(
                 scope,
                 resolved.team_name.as_deref(),
             )),
-            agent_base: request.agent.as_deref(),
+            harness: request.harness,
             permission_mode: Some(permission_mode),
             isolation,
             preset: &preset,
@@ -1606,22 +1565,14 @@ pub enum LaunchFinalizeWarning {
 impl LaunchFinalizeWarning {
     /// Drain cell notices after model overrides have been applied.
     pub fn take_cell_notices(cell: &mut AgentCell, profile: &str) -> Vec<Self> {
-        let mut warnings = Vec::new();
-        for notice in std::mem::take(&mut cell.notices) {
-            if matches!(
-                &notice,
-                crate::harness::spec::CellNotice::DroppedModel { .. }
-            ) && cell.launch.model.is_some()
-            {
-                continue;
-            }
-            warnings.push(Self::CellNotice {
+        std::mem::take(&mut cell.notices)
+            .into_iter()
+            .map(|notice| Self::CellNotice {
                 profile: profile.to_owned(),
                 kind: cell.kind.clone(),
                 notice,
-            });
-        }
-        warnings
+            })
+            .collect()
     }
 
     /// Settle `cell`'s permission mode through `adapter`, update
@@ -1687,10 +1638,6 @@ impl fmt::Display for LaunchFinalizeWarning {
             } => {
                 use crate::harness::spec::CellNotice;
                 match notice {
-                    CellNotice::DroppedModel { model } => write!(
-                        formatter,
-                        "warning: profile `{profile}` drops model `{model}` when switching to {kind}"
-                    ),
                     CellNotice::DroppedTools { tools } => write!(
                         formatter,
                         "warning: profile `{profile}` drops tools on {kind}: {}",
@@ -1895,6 +1842,8 @@ pub enum LaunchFinalizeError {
     },
     #[error("{reason}")]
     PromptValidation { reason: String },
+    #[error("{reason}")]
+    IncompatibleHarnessModel { reason: String },
     #[error("{agent} does not support --max-turns")]
     UnsupportedMaxTurns {
         agent: &'static str,
@@ -1914,7 +1863,8 @@ impl LaunchFinalizeError {
             | Self::UnsupportedDefinitionPrompt { .. }
             | Self::MissingSystemPromptBase { .. }
             | Self::ListNeedsAgentFile { .. }
-            | Self::PromptValidation { .. } => &[],
+            | Self::PromptValidation { .. }
+            | Self::IncompatibleHarnessModel { .. } => &[],
         }
     }
 }
@@ -2088,6 +2038,7 @@ pub(super) fn finalize_agent_cell(
         cell.launch.budget = Some(budget.to_string());
     }
     let profile = cell_label(cell, options.smart_compact.and_then(|policy| policy.team));
+    let fresh_harness = (!is_resume).then_some(options.harness).flatten();
     if let Some(adapter) = adapter {
         let model = cell.launch.model.as_deref().map(|model| {
             options
@@ -2115,13 +2066,17 @@ pub(super) fn finalize_agent_cell(
         if rendered_effort || overridden.contains(&crate::agents::PresetField::Effort) {
             settle_effort_arg(cell, adapter)?;
         }
-        reconcile_preset_args(cell, adapter, &overridden, warnings)?;
+        reconcile_preset_args(cell, adapter, &overridden, fresh_harness, warnings)?;
     }
     warnings.extend(LaunchFinalizeWarning::take_cell_notices(cell, &profile));
     if let Some(adapter) = adapter
         && cell.launch.model.is_none()
         && let Some(default) = adapter.default_launch_model(&crate::agents::ambient_env())
     {
+        if let Some(harness) = fresh_harness {
+            crate::config::engine::check_harness_model(harness, &default)
+                .map_err(|reason| LaunchFinalizeError::IncompatibleHarnessModel { reason })?;
+        }
         cell.args.extend(
             adapter
                 .spec()
@@ -2151,12 +2106,13 @@ pub(super) fn finalize_agent_cell(
     cell.launch.record = Some(Box::new(crate::agents::LaunchRecord {
         model: cell.launch.model.clone(),
         effort: cell.launch.effort.clone(),
-        harness: cell
-            .launch
-            .record
-            .as_ref()
-            .and_then(|record| record.harness.clone()),
-        agent: options.agent_base.map(str::to_owned),
+        harness: options.harness.map(|rt| rt.name().to_owned()).or_else(|| {
+            cell.launch
+                .record
+                .as_ref()
+                .and_then(|record| record.harness.clone())
+        }),
+        agent: None,
         fast: cell.launch.fast,
         code_mode: if is_resume {
             cell.launch
@@ -2303,6 +2259,7 @@ fn reconcile_preset_args(
     cell: &mut AgentCell,
     adapter: &crate::agents::AgentDefinition,
     overridden: &[crate::agents::PresetField],
+    fresh_harness: Option<crate::agents::Runtime>,
     warnings: &mut Vec<LaunchFinalizeWarning>,
 ) -> std::result::Result<(), LaunchFinalizeError> {
     use crate::agents::PresetField;
@@ -2328,6 +2285,11 @@ fn reconcile_preset_args(
             if field == PresetField::Model
                 && let Some(winner) = occurrences.last()
             {
+                if let Some(harness) = fresh_harness {
+                    crate::config::engine::check_harness_model(harness, &winner.value).map_err(
+                        |reason| LaunchFinalizeError::IncompatibleHarnessModel { reason },
+                    )?;
+                }
                 for occurrence in &occurrences[..occurrences.len() - 1] {
                     if occurrence.value != winner.value {
                         warnings.push(LaunchFinalizeWarning::LaterModelWins {

@@ -51,7 +51,7 @@ impl LayoutSpec {
     }
 
     /// Every mutable agent cell, in layout order (duplicates included).
-    pub(super) fn agent_cells_mut(&mut self) -> impl Iterator<Item = &mut AgentCell> {
+    pub(crate) fn agent_cells_mut(&mut self) -> impl Iterator<Item = &mut AgentCell> {
         self.columns
             .iter_mut()
             .flat_map(|column| column.rows.iter_mut())
@@ -93,7 +93,6 @@ pub struct Column {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CellNotice {
-    DroppedModel { model: String },
     DroppedTools { tools: Vec<String> },
     ToolRestrictions { tools: Vec<String> },
     ToolsNotApplied,
@@ -234,7 +233,7 @@ pub enum TuningSource {
 }
 
 impl TuningSource {
-    /// The kind-defaults step's own fill, cleared when a role override or `--agent` override fills again.
+    /// The kind-defaults step's own fill, cleared when a role override or `--harness` pin fills again.
     fn is_kind_default(source: &Option<Self>) -> bool {
         matches!(
             source,
@@ -468,7 +467,7 @@ impl ResolvedProfile {
         }
     }
 
-    /// A role's own `fast`, on, off, or `auto`, over everything the chain and an `--agent` override set.
+    /// A role's own `fast`, on, off, or `auto`, over everything the chain and a `--harness` pin set.
     fn apply_role_fast(&mut self, binding: &RoleBinding) {
         if binding.fast.is_some() {
             self.fast = binding.fast;
@@ -824,10 +823,6 @@ pub enum LayoutErr {
     },
     #[error("{0}")]
     FailedProfile(String),
-    #[error(
-        "unknown agent profile or kind `{value}` for --agent; valid profiles and kinds: {valid}"
-    )]
-    UnknownAgentOverride { value: String, valid: String },
     #[error("invalid command `{command}`: {reason}")]
     InvalidCommand { command: String, reason: String },
     #[error("profile `{profile}` references unknown base `{base}`")]
@@ -1070,9 +1065,9 @@ pub(crate) fn validate_team_roster(
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
 ) -> Result<()> {
-    let prepared = prepare_team(name, team, profiles, commands, CellBase::none(), None)?;
+    let prepared = prepare_team(name, team, profiles, commands, no_flags(), None)?;
     if team.layout.is_some() {
-        compile_team(name, prepared, profiles, commands, CellBase::none())?;
+        compile_team(name, prepared, profiles, commands, no_flags())?;
     }
     Ok(())
 }
@@ -1225,7 +1220,7 @@ pub fn parse_layout_spec(
 ) -> Result<LayoutSpec> {
     validate_profile_names(profiles)?;
     validate_command_names(commands)?;
-    parse_layout_spec_validated(raw, profiles, commands, CellBase::none())
+    parse_layout_spec_validated(raw, profiles, commands, no_flags())
 }
 
 #[cfg(test)]
@@ -1235,46 +1230,48 @@ fn resolve_spec(
     commands: &CommandsConfig,
     teams: &TeamsConfig,
 ) -> Result<LayoutSpec> {
-    resolve_spec_with_agent_override(arg, profiles, profiles, commands, teams, None)
+    resolve_spec_in_scope(arg, profiles, profiles, commands, teams, no_flags())
 }
 
 #[cfg(test)]
-pub(crate) fn resolve_spec_with_agent_override(
+pub(crate) fn resolve_spec_with_harness(
     arg: Option<&str>,
     profiles: &ProfilesConfig,
     team_profiles: &ProfilesConfig,
     commands: &CommandsConfig,
     teams: &TeamsConfig,
-    agent_override: Option<&str>,
+    harness: Option<&str>,
 ) -> Result<LayoutSpec> {
+    let harness = harness
+        .map(crate::agents::resolve_harness)
+        .transpose()
+        .map_err(|err| LayoutErr::Engine(err.to_string()))?;
     resolve_spec_in_scope(
         arg,
         profiles,
         team_profiles,
-        None,
         commands,
         teams,
-        &Selection::default().agent(agent_override),
+        &Selection::default().harness(harness),
     )
 }
 
-fn override_target_kind(selection: &Selection) -> Option<&str> {
-    selection
-        .model_flag()
-        .and_then(crate::agents::definition_model_kind)
-        .or_else(|| {
-            selection.parent_engine().map(|parent| match parent {
-                crate::config::engine::ParentEngine::Resolved { kind, .. }
-                | crate::config::engine::ParentEngine::Unsupported { kind, .. } => kind.as_str(),
-            })
-        })
+#[cfg(test)]
+pub(crate) fn resolve_spec_with_selection(
+    arg: Option<&str>,
+    profiles: &ProfilesConfig,
+    team_profiles: &ProfilesConfig,
+    commands: &CommandsConfig,
+    teams: &TeamsConfig,
+    selection: Selection,
+) -> Result<LayoutSpec> {
+    resolve_spec_in_scope(arg, profiles, team_profiles, commands, teams, &selection)
 }
 
 pub(super) fn resolve_spec_in_scope(
     arg: Option<&str>,
     profiles: &ProfilesConfig,
     team_profiles: &ProfilesConfig,
-    fallback: Option<&ProfilesConfig>,
     commands: &CommandsConfig,
     teams: &TeamsConfig,
     selection: &Selection,
@@ -1282,22 +1279,12 @@ pub(super) fn resolve_spec_in_scope(
     validate_profile_names(profiles)?;
     validate_command_names(commands)?;
     validate_team_names(teams.0.keys().map(String::as_str))?;
-    let base_override = resolve_agent_override(
-        selection.agent_name(),
-        override_target_kind(selection),
-        profiles,
-        fallback,
-    )?;
     crate::config::engine::check_flags(
-        base_override.as_ref().map(x_side).as_ref(),
+        selection.harness_flag(),
         selection.model_flag(),
         selection.tier_flag(),
     )
     .map_err(|error| LayoutErr::Engine(error.to_string()))?;
-    let base = CellBase {
-        x: base_override.as_ref(),
-        selection,
-    };
     let Some(raw) = arg.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(LayoutSpec::single(Cell::shell()));
     };
@@ -1310,13 +1297,13 @@ pub(super) fn resolve_spec_in_scope(
         if is_cell_word(raw, profiles, commands) {
             return Err(LayoutErr::ReservedTeamName(raw.to_owned()));
         }
-        return resolve_team_with_base_override(raw, teams, team_profiles, commands, base);
+        return resolve_team_with_selection(raw, teams, team_profiles, commands, selection);
     }
     if let Some((team, role)) = teams.role_spec(raw) {
-        return resolve_team_role(team, role, teams, team_profiles, commands, base);
+        return resolve_team_role(team, role, teams, team_profiles, commands, selection);
     }
     if is_inline_spec(raw, profiles, commands) {
-        return parse_layout_spec_validated(raw, profiles, commands, base);
+        return parse_layout_spec_validated(raw, profiles, commands, selection);
     }
     if let Some(cell) = path_command_cell(raw) {
         return Ok(LayoutSpec::single(cell));
@@ -1351,36 +1338,21 @@ pub(crate) fn resolve_team_under(
     commands: &CommandsConfig,
     selection: &Selection,
 ) -> Result<LayoutSpec> {
-    let base_override = resolve_agent_override(
-        selection.agent_name(),
-        override_target_kind(selection),
-        profiles,
-        None,
-    )?;
-    resolve_team_with_base_override(
-        name,
-        teams,
-        profiles,
-        commands,
-        CellBase {
-            x: base_override.as_ref(),
-            selection,
-        },
-    )
+    resolve_team_with_selection(name, teams, profiles, commands, selection)
 }
 
-fn resolve_team_with_base_override(
+fn resolve_team_with_selection(
     name: &str,
     teams: &TeamsConfig,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<LayoutSpec> {
     let team = teams
         .0
         .get(name)
         .expect("team resolution called with a known team name");
-    let mut prepared = prepare_team(name, team, profiles, commands, base, None)?;
+    let mut prepared = prepare_team(name, team, profiles, commands, selection, None)?;
     resolve_team_prompts(name, &mut prepared)?;
     validate_flip_compact(
         name,
@@ -1389,7 +1361,7 @@ fn resolve_team_with_base_override(
             .harness
             .flip_compact,
     )?;
-    Ok(compile_team(name, prepared, profiles, commands, base)?.layout)
+    Ok(compile_team(name, prepared, profiles, commands, selection)?.layout)
 }
 
 /// Resolve the one agent cell that receives a trailing launch prompt: a team's leader seat, the
@@ -1428,19 +1400,17 @@ fn prompt_leader_token(cell: &AgentCell) -> Option<&str> {
 }
 
 /// A layout word's token as written: the profile of the cell it builds, else its kind, read with
-/// no `--agent`, `--tier`, `--model` or tier fallback, so that a roleless team's `leader` names
+/// no `--harness`, `--tier`, `--model` or tier fallback, so that a roleless team's `leader` names
 /// the cell the layout writes, whatever a launch routes it to. A command cell has none.
 fn written_token(
     word: &str,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
 ) -> Result<Option<String>> {
-    Ok(
-        match parse_cell(word, profiles, commands, CellBase::none())? {
-            Cell::Agent(cell) => prompt_leader_token(&cell).map(str::to_owned),
-            Cell::Command { .. } => None,
-        },
-    )
+    Ok(match parse_cell(word, profiles, commands, no_flags())? {
+        Cell::Agent(cell) => prompt_leader_token(&cell).map(str::to_owned),
+        Cell::Command { .. } => None,
+    })
 }
 
 /// Mark the one cell of `layout` that holds team `team_name`'s leader seat
@@ -1504,13 +1474,20 @@ fn resolve_team_role(
     teams: &TeamsConfig,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<LayoutSpec> {
     let team = teams
         .0
         .get(team_name)
         .expect("team role resolution called with a known team name");
-    let mut prepared = prepare_team(team_name, team, profiles, commands, base, Some(role_name))?;
+    let mut prepared = prepare_team(
+        team_name,
+        team,
+        profiles,
+        commands,
+        selection,
+        Some(role_name),
+    )?;
     resolve_team_prompts(team_name, &mut prepared)?;
     validate_flip_compact(
         team_name,
@@ -1520,17 +1497,8 @@ fn resolve_team_role(
             .flip_compact,
     )?;
     // The layout-only cells are built but not started, so no flag reaches them.
-    let unlaunched = base.selection.without_flags();
-    let mut compiled = compile_team(
-        team_name,
-        prepared,
-        profiles,
-        commands,
-        CellBase {
-            x: None,
-            selection: &unlaunched,
-        },
-    )?;
+    let unlaunched = selection.without_flags();
+    let mut compiled = compile_team(team_name, prepared, profiles, commands, &unlaunched)?;
     let Some(mut cell) = compiled.roles.remove(role_name) else {
         return Err(LayoutErr::UnknownRoleInTeam {
             team: team_name.to_owned(),
@@ -1573,7 +1541,7 @@ fn compile_team(
     prepared: PreparedTeam<'_>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<CompiledTeam> {
     let mut role_cells = BTreeMap::new();
     for mut role in prepared.roles {
@@ -1589,7 +1557,7 @@ fn compile_team(
         role_cells.insert(role.role, cell);
     }
     let mut layout = if let Some(raw) = prepared.team.layout.as_deref() {
-        compile_team_layout(team_name, raw, &role_cells, profiles, commands, base)?
+        compile_team_layout(team_name, raw, &role_cells, profiles, commands, selection)?
     } else {
         LayoutSpec {
             columns: prepared
@@ -1630,7 +1598,7 @@ fn compile_team_layout(
     role_cells: &BTreeMap<String, AgentCell>,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<LayoutSpec> {
     let structure = parse_layout_structure(raw)?;
     let mut placements: BTreeMap<&str, usize> = role_cells
@@ -1644,7 +1612,7 @@ fn compile_team_layout(
                 .expect("placement map mirrors role cells") += 1;
             return Ok(Cell::Agent(cell.clone()));
         }
-        parse_cell(cell_name, profiles, commands, base).map_err(|err| match err {
+        parse_cell(cell_name, profiles, commands, selection).map_err(|err| match err {
             LayoutErr::UnknownCell(_) => LayoutErr::UnknownRoleInLayout {
                 team: team_name.to_owned(),
                 role: cell_name.to_owned(),
@@ -1676,14 +1644,12 @@ pub fn resolve_profile(name: &str, profiles: &ProfilesConfig) -> Result<Resolved
         name: Some(name),
         own: profiles,
         fallback: None,
-        base_override: None,
         selection: no_flags(),
         role: None,
         target_kind: None,
         subagent_scope: false,
-        detect_dropped_model: false,
     })?;
-    resolve_chain(name, chain, None, None)
+    resolve_chain(name, chain, None)
 }
 
 /// Resolve `name` through profile inheritance, pinning a kindless `model: inherit` row to `kind`
@@ -1702,14 +1668,12 @@ pub fn resolve_profile_on_kind(
         name: Some(name),
         own: profiles,
         fallback: None,
-        base_override: None,
         selection: no_flags(),
         role: None,
         target_kind: is_kindless.then_some(kind),
         subagent_scope: false,
-        detect_dropped_model: false,
     })?;
-    resolve_chain(name, chain, None, None)
+    resolve_chain(name, chain, None)
 }
 
 /// A profile whose tools carry a `capabilities:` grant, a TOML profile over a Markdown kind
@@ -1784,153 +1748,55 @@ pub fn listed_tuning(name: &str, profiles: &ProfilesConfig) -> (Option<String>, 
     }
 }
 
-/// Refuse an explicit `--agent` and `--model` pair whose providers disagree, unless the
-/// `--agent` provider keeps that model.
-pub(crate) fn check_agent_model_family(
-    family: &str,
-    kind: &str,
-    model: &str,
-) -> std::result::Result<(), String> {
-    let Some(implied) = crate::agents::definition_model_kind(model) else {
-        return Ok(());
-    };
-    if kind == implied || crate::agents::keeps_model(kind, model) {
-        return Ok(());
-    }
-    Err(format!(
-        "--agent {family} runs on {kind} but --model {model} runs on {implied}; choose the same family"
-    ))
-}
-
-/// The resolved target of an `--agent` flag, looked up in the active table, then the fallback
-/// table (`[agents.profiles]` on a subagent-scope launch), then registered runtimes.
-pub(crate) struct AgentOverride<'a> {
-    pub name: String,
-    pub table: Option<&'a ProfilesConfig>,
-    pub profile: Option<&'a Profile>,
-    pub resolved: ResolvedProfile,
-    /// Whether the override's own written chain (excluding kind bases) sets a `model` or `tier`.
-    pub writes_engine: bool,
-    /// The resolved provider runtime (kind + optional variant).
-    runtime: crate::agents::Runtime,
-}
-
-impl std::fmt::Debug for AgentOverride<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentOverride")
-            .field("name", &self.name)
-            .field("kind", &self.resolved.kind)
-            .field("writes_engine", &self.writes_engine)
-            .finish()
-    }
-}
-
-impl AgentOverride<'_> {
-    pub(crate) fn build_base(&self) -> crate::config::definitions::BuildBase<'_> {
-        use crate::config::definitions::BuildBase;
-        match self.profile {
-            Some(p) if p.definition.is_some() => BuildBase::Profile(p),
-            _ => BuildBase::Runtime(self.runtime),
-        }
-    }
-
-    fn strip_in(&self, own: &ProfilesConfig, subagent_scope: bool) -> bool {
-        subagent_scope
-            && (self.profile.is_none_or(|p| p.kind_base)
-                || self.table.is_some_and(|table| !std::ptr::eq(table, own)))
-    }
-}
-
-/// X and the launch's selection as each agent cell of one launch reads them.
-#[derive(Clone, Copy)]
-pub(super) struct CellBase<'a> {
-    x: Option<&'a AgentOverride<'a>>,
-    selection: &'a Selection,
-}
-
-#[cfg(test)]
-impl<'a> CellBase<'a> {
-    /// A cell resolved under `x` with no flags.
-    pub(super) fn under(x: Option<&'a AgentOverride<'a>>) -> Self {
-        Self {
-            x,
-            selection: no_flags(),
-        }
-    }
-}
-
-impl CellBase<'static> {
-    /// A cell resolved with no `--agent` and no flags.
-    pub(super) fn none() -> Self {
-        Self {
-            x: None,
-            selection: no_flags(),
-        }
-    }
-}
-
 /// A launch with no flags, for resolutions outside a launch (replay, explain, seat settings).
 fn no_flags() -> &'static Selection {
     static NO_FLAGS: std::sync::LazyLock<Selection> = std::sync::LazyLock::new(Selection::default);
     &NO_FLAGS
 }
 
-/// Resolve a profile under an optional `--agent` override using the launch chain rule.
+/// Resolve a profile under an optional `--harness` pin using the launch chain rule.
 #[cfg(test)]
 pub(crate) fn resolve_profile_under(
     name: &str,
-    agent_override: Option<&str>,
+    harness: Option<crate::agents::Runtime>,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
 ) -> Result<ResolvedProfile> {
-    let base = resolve_agent_override(agent_override, None, profiles, fallback)?;
-    resolve_profile_with_fallback(
-        name,
-        profiles,
-        fallback,
-        CellBase {
-            x: base.as_ref(),
-            selection: no_flags(),
-        },
-        None,
-    )
+    let selection = Selection::default().harness(harness);
+    resolve_profile_with_fallback(name, profiles, fallback, &selection, None)
 }
 
-/// The inheritance chain `rimz agents explain` reports for `name`: L's file chain, then X's,
-/// then the final kind base, without any other provider base. Without `--agent`, `--model`,
-/// or a kind change from the row's own kind, preserves the stored profile walk.
+/// The inheritance chain `rimz agents explain` reports for `name`: L's file chain, then the final
+/// kind base, without any other provider base. Without `--model`, `--harness`, or a kind change
+/// from the row's or runtime's own kind, preserves the stored profile walk.
 pub fn explain_profile_chain(
     name: &str,
-    agent_override: Option<&str>,
     target_kind: &str,
-    model_override: bool,
+    override_target: bool,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
 ) -> Vec<String> {
-    let base = resolve_agent_override(agent_override, Some(target_kind), profiles, fallback)
-        .ok()
-        .flatten();
     let key = profiles.key(name);
-    let target_kind_arg = (base.is_some()
-        || model_override
-        || profiles.0.get(key).is_some_and(|profile| {
-            profile
-                .definition
-                .as_ref()
-                .map_or(profile.agent.as_str(), |def| def.original_kind())
-                != target_kind
-        }))
+    let target_kind_arg = (override_target
+        || profiles.0.get(key).map_or_else(
+            || crate::agents::find_runtime(key).is_some_and(|rt| rt.kind() != target_kind),
+            |profile| {
+                profile
+                    .definition
+                    .as_ref()
+                    .map_or(profile.agent.as_str(), |def| def.original_kind())
+                    != target_kind
+            },
+        ))
     .then_some(target_kind);
     let Ok(mut chain) = launch_layers(ChainRequest {
         name: Some(name),
         own: profiles,
         fallback,
-        base_override: base.as_ref(),
         selection: no_flags(),
         role: None,
         target_kind: target_kind_arg,
         subagent_scope: fallback.is_some(),
-        detect_dropped_model: false,
     }) else {
         return Vec::new();
     };
@@ -1944,75 +1810,6 @@ pub fn explain_profile_chain(
         }
     }
     chain.names
-}
-
-pub(crate) fn resolve_agent_override<'a>(
-    agent_override: Option<&str>,
-    target_kind: Option<&str>,
-    own: &'a ProfilesConfig,
-    fallback: Option<&'a ProfilesConfig>,
-) -> Result<Option<AgentOverride<'a>>> {
-    let Some(value) = agent_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return Ok(None);
-    };
-    let own_key = own.key(value);
-    let (key, table) = if let Some(detail) = own.failed(value) {
-        return Err(LayoutErr::FailedProfile(detail.to_owned()));
-    } else if own.0.contains_key(own_key) {
-        (own_key, Some(own))
-    } else if let Some(fb) = fallback
-        && let Some(detail) = fb.failed(value)
-    {
-        return Err(LayoutErr::FailedProfile(detail.to_owned()));
-    } else if let Some(fb) = fallback
-        && fb.0.contains_key(fb.key(value))
-    {
-        (fb.key(value), Some(fb))
-    } else if crate::agents::find_runtime(value).is_some() {
-        (value, None)
-    } else {
-        return Err(LayoutErr::UnknownAgentOverride {
-            value: value.to_owned(),
-            valid: valid_agent_overrides_in(own, fallback),
-        });
-    };
-    let lookup_table = table.unwrap_or(own);
-    let profile = table.and_then(|table| table.0.get(key));
-    let is_kindless = profile.is_some_and(|p| p.inherit_model && p.agent.is_empty());
-    let resolved = match target_kind {
-        Some(kind) => resolve_profile_on_kind(key, kind, lookup_table)?,
-        None if is_kindless => {
-            return Err(LayoutErr::Engine(format!(
-                "`--agent {key}` names no provider (`model: inherit` with no `agent:`); \
-                 pass `--agent` naming a kinded profile, or `--model`"
-            )));
-        }
-        None => resolve_profile(key, lookup_table)?,
-    };
-    let writes_engine = match profile {
-        Some(profile) if profile.kind_base => false,
-        Some(profile) => profile
-            .definition
-            .as_ref()
-            .map_or(profile.inherit_model, |def| def.writes_engine()),
-        None => false,
-    };
-    let runtime = crate::agents::Runtime {
-        definition: crate::agents::find_definition(resolved.kind.as_str())
-            .expect("resolved override terminal kind is known"),
-        variant: resolved.variant,
-    };
-    Ok(Some(AgentOverride {
-        name: key.to_owned(),
-        table,
-        profile,
-        resolved,
-        writes_engine,
-        runtime,
-    }))
 }
 
 fn finalize_resolved_profile(resolved: &mut ResolvedProfile, name: &str) -> Result<()> {
@@ -2046,41 +1843,20 @@ fn fill_layer(resolved: &mut ResolvedProfile, layer: &Profile, name: &str, skip_
 pub(super) fn kind_base_for<'a>(
     kind: &str,
     own: &'a ProfilesConfig,
-    other: Option<&'a ProfilesConfig>,
     fallback: Option<&'a ProfilesConfig>,
 ) -> Option<&'a Profile> {
     let pick = |table: &'a ProfilesConfig| table.0.get(kind).filter(|base| base.kind_base);
-    pick(own)
-        .or_else(|| other.and_then(pick))
-        .or_else(|| fallback.and_then(pick))
+    pick(own).or_else(|| fallback.and_then(pick))
 }
 
-fn apply_role_under(
-    resolved: &mut ResolvedProfile,
-    binding: &RoleBinding,
-    original_kind: &str,
-    base_override: Option<&AgentOverride<'_>>,
-) {
+fn apply_role_under(resolved: &mut ResolvedProfile, binding: &RoleBinding, original_kind: &str) {
     let same_kind = original_kind == resolved.kind.as_str();
     let mut effective = binding.clone();
     if !same_kind {
         effective.args = None;
     }
-    // The engine module ranked the role's model with the flags, X and L's lines.
+    // The engine module ranked the role's model with the flags and L's lines.
     effective.model = None;
-    if let Some(x) = base_override
-        && !x.writes_engine
-        && let Some(role_model) = binding.model.as_deref()
-        && !crate::config::engine::keeps_inherited_model(
-            crate::config::engine::seat_kind(original_kind, Some(role_model), true),
-            &resolved.kind,
-            role_model,
-        )
-    {
-        resolved.notices.push(CellNotice::DroppedModel {
-            model: role_model.to_owned(),
-        });
-    }
     resolved.apply_role(&effective);
 }
 
@@ -2105,13 +1881,11 @@ struct ChainRequest<'a> {
     name: Option<&'a str>,
     own: &'a ProfilesConfig,
     fallback: Option<&'a ProfilesConfig>,
-    base_override: Option<&'a AgentOverride<'a>>,
     selection: &'a Selection,
     /// The team role the cell launches as, whose `model` is an engine input.
     role: Option<&'a RoleBinding>,
     target_kind: Option<&'a str>,
     subagent_scope: bool,
-    detect_dropped_model: bool,
 }
 
 struct ChainLayer<'a> {
@@ -2130,12 +1904,9 @@ struct LaunchChain<'a> {
     kind: String,
     variant: Option<&'static crate::agents::Variant>,
     original_kind: String,
-    dropped_model: Option<String>,
     /// The model and tier stamp the engine module chose, over whatever a layer writes; no model
     /// when a resumed launch recorded none.
     engine: Option<(Option<String>, Option<crate::agents::TierStamp>)>,
-    /// Whether the engine replays a resumed session's recorded one.
-    resumed: bool,
 }
 
 impl LaunchChain<'_> {
@@ -2144,48 +1915,31 @@ impl LaunchChain<'_> {
     }
 }
 
-/// Pick the first layer value in launch chain order (L -> X -> final kind base) for a
-/// post-launch seat setting, falling back to `L`'s row when the chain cannot build.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bridges effective seat resolution into the shared launch_layers walk"
-)]
+/// Pick the first layer value in launch chain order (L -> actual kind base) for a seat setting,
+/// falling back to `L`'s row when the chain cannot build.
 pub(crate) fn pick_in_launch_chain<T>(
     name: Option<&str>,
     own: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
-    base_override: Option<&AgentOverride<'_>>,
     target_kind: Option<&str>,
     subagent_scope: bool,
-    direct_when_unchanged: bool,
     pick: impl Fn(&Profile) -> Option<T>,
 ) -> Option<T> {
     if name.is_some_and(|name| own.failed(name).is_some()) {
         return None;
     }
-    if base_override.is_none() && direct_when_unchanged {
-        let row = name.and_then(|name| own.0.get(own.key(name)))?;
-        if target_kind.is_none_or(|kind| kind == row.agent) {
-            return pick(&strip_direct_only(
-                Cow::Borrowed(row),
-                subagent_scope && row.kind_base,
-            ));
-        }
-    }
     let present = name.filter(|name| own.0.contains_key(own.key(name)));
-    if present.is_none() && base_override.is_none() {
+    if present.is_none() && target_kind.is_none() {
         return None;
     }
     match launch_layers(ChainRequest {
         name: present,
         own,
         fallback,
-        base_override,
         selection: no_flags(),
         role: None,
         target_kind,
         subagent_scope,
-        detect_dropped_model: false,
     }) {
         Ok(chain) => chain.layers.iter().find_map(|layer| pick(&layer.profile)),
         Err(_) => present
@@ -2229,34 +1983,18 @@ impl LaunchedName<'_> {
             side.inherit_model = def.inherits_model();
             side.preference = def.preference().clone();
         } else if let Some(root) = self.root {
+            if !root.kind_base {
+                side.model = root.model.as_deref();
+            }
             side.inherit_model = root.inherit_model;
         }
         side
     }
 }
 
-fn x_side<'a>(x: &'a AgentOverride<'a>) -> crate::config::engine::Side<'a> {
-    let mut side =
-        crate::config::engine::Side::bare(&x.name, x.resolved.kind.as_str(), x.resolved.variant);
-    side.file = x.profile.is_some();
-    if let Some(def) = x.profile.and_then(|profile| profile.definition.as_ref()) {
-        if x.writes_engine {
-            side.model = def.written_model();
-            side.tier = def.written_tier();
-            side.inherit_model = def.inherits_model();
-        }
-        side.preference = def.preference().clone();
-    } else if x.writes_engine
-        && let Some(profile) = x.profile
-    {
-        side.inherit_model = profile.inherit_model;
-    }
-    side
-}
-
 /// Builds L under `kind` with `model` (`None`: what L's lines and the kind base give): a
-/// definition rebuilt under X, or a bare name or kind base with X's layers and, on its own kind
-/// with no X, its own row. A kind-base file moved to another kind needs that kind's base.
+/// definition rebuilt under an optional `--harness` pin, or a bare name or kind base with its own
+/// row on its own kind. A kind-base file moved to another kind needs that kind's base.
 fn build_launched<'a>(
     l: &LaunchedName<'a>,
     req: &ChainRequest<'a>,
@@ -2264,13 +2002,9 @@ fn build_launched<'a>(
     variant: Option<&'static crate::agents::Variant>,
     model: Option<&str>,
 ) -> std::result::Result<Built<'a>, crate::config::definitions::DefinitionErr> {
-    let x = req.base_override;
     let harness = req.selection.harness_flag();
     if let (Some(key), Some(root), Some(def)) = (l.key, l.root, l.def) {
-        let build_base = x
-            .map(AgentOverride::build_base)
-            .or_else(|| harness.map(crate::config::definitions::BuildBase::Runtime));
-        let built = if build_base.is_none()
+        let built = if harness.is_none()
             && model.is_none()
             && kind == root.agent
             && variant == root.variant
@@ -2278,13 +2012,13 @@ fn build_launched<'a>(
         {
             Cow::Borrowed(root)
         } else {
-            let mut built = def.build(build_base, kind, model)?;
+            let mut built = def.build(harness, kind, model)?;
             if harness.is_some() {
                 built.variant = variant;
             }
             Cow::Owned(built)
         };
-        let names = if x.is_some() || harness.is_some() || req.target_kind.is_some() {
+        let names = if harness.is_some() || req.target_kind.is_some() {
             built
                 .definition
                 .as_ref()
@@ -2301,51 +2035,32 @@ fn build_launched<'a>(
         layers: Vec::new(),
         names: Vec::new(),
     };
-    if let Some(x) = x {
-        built.names.extend(l.key.map(str::to_owned));
-        if let Some(x_profile) = x.profile
-            && let Some(x_def) = &x_profile.definition
-        {
-            let x_built = if kind == x_profile.agent && !x_profile.inherit_model {
-                Cow::Borrowed(x_profile)
-            } else {
-                Cow::Owned(x_def.build(None, kind, model)?)
-            };
-            match &x_built.definition {
-                Some(def) => built.names.extend(def.chain().iter().cloned()),
-                None => built.names.push(x.name.clone()),
+    if let (Some(key), Some(root)) = (l.key, l.root) {
+        // Without `--harness`, a launch-time move onto another kind drops the row and runs on
+        // the new kind's base under its own name; an explicit `--harness` pin (or a seat-chain
+        // read pinned to the seat's actual `target_kind`) keeps a non-kind-base profile's
+        // portable settings and drops provider-specific args.
+        let keep_pinned_row = (harness.is_some() || req.target_kind.is_some()) && !root.kind_base;
+        if kind == l.kind || (l.kind.is_empty() && root.inherit_model) || keep_pinned_row {
+            let mut layer_profile = strip_direct_only(Cow::Borrowed(root), req.subagent_scope);
+            if kind != l.kind && !l.kind.is_empty() {
+                layer_profile.to_mut().args = None;
             }
-            let strip_x = x.strip_in(req.own, req.subagent_scope);
-            built
-                .layers
-                .push(layer(x.name.clone(), strip_direct_only(x_built, strip_x)));
-        }
-    } else if let (Some(key), Some(root)) = (l.key, l.root) {
-        // A row moved to another kind runs on that kind's base, under its own name.
-        if kind == l.kind || (l.kind.is_empty() && root.inherit_model) {
-            built.layers.push(layer(
-                key.to_owned(),
-                strip_direct_only(Cow::Borrowed(root), req.subagent_scope),
-            ));
+            built.layers.push(layer(key.to_owned(), layer_profile));
         }
         built.names.push(key.to_owned());
     }
-    // A bare name or a kind base moved onto `kind`, under no X definition, runs on the base of
-    // `kind` as the tables hold it, which no definition build checked: a failed one refuses, as
-    // it does a definition built for `kind`, and so does none under a kind base's prompt.
-    let x_table = x.and_then(|x| x.table);
-    if kind != l.kind
-        && l.root.is_none_or(|root| root.kind_base)
-        && x.is_none_or(|x| x.profile.is_none_or(|profile| profile.definition.is_none()))
-    {
+    // A bare name or a kind base moved onto `kind` runs on the base of `kind` as the tables hold
+    // it, which no definition build checked: a failed one refuses, as it does a definition built
+    // for `kind`, and so does none under a kind base's prompt.
+    if kind != l.kind && l.root.is_none_or(|root| root.kind_base) {
         let failed = req
             .own
             .failed_base(kind)
-            .or_else(|| x_table.and_then(|table| table.failed_base(kind)))
             .or_else(|| req.fallback.and_then(|table| table.failed_base(kind)));
         if failed.is_some()
             || (l.root.is_some()
-                && kind_base_for(kind, req.own, x_table, req.fallback).is_none()
+                && kind_base_for(kind, req.own, req.fallback).is_none()
                 && built_in_base_for(kind, req).is_none())
         {
             return Err(crate::config::definitions::missing_base(kind, failed));
@@ -2388,9 +2103,9 @@ fn engine_refusal(
     }
 }
 
-/// Produce the ordered launch layers (L -> X -> final kind base) for one profile under an
-/// optional `--agent` override and target kind: the engine module chooses the kind, model and
-/// tier from the flags, X, the role's model and L's lines, then L is built under that engine.
+/// Produce the ordered launch layers (L -> final kind base) for one profile under an optional
+/// `--harness` pin and target kind: the engine module chooses the kind, model and tier from the
+/// flags, the role's model and L's lines, then L is built under that engine.
 fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
     if let Some(raw_name) = req.name
         && let Some(detail) = req.own.failed(raw_name)
@@ -2411,7 +2126,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             base: key.unwrap_or(raw_name).to_owned(),
         });
     }
-    if req.base_override.is_none() && req.name.is_none() {
+    if req.target_kind.is_none() && req.name.is_none() {
         return Err(LayoutErr::UnknownProfileBase {
             profile: String::new(),
             base: String::new(),
@@ -2448,21 +2163,16 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
     let (kind, variant, built) = if let Some(target) = req.target_kind {
         let target_rt = crate::agents::find_runtime(target);
         let kind: &str = target_rt.map_or(target, |rt| rt.kind());
-        let variant = match req.base_override {
-            Some(x) => {
-                crate::config::engine::variant(kind, x.resolved.kind.as_str(), x.resolved.variant)
-            }
-            None => req
-                .selection
-                .harness_flag()
-                .filter(|rt| rt.kind() == kind)
-                .map(|rt| rt.variant)
-                .unwrap_or_else(|| {
-                    target_rt
-                        .and_then(|rt| rt.variant)
-                        .or_else(|| crate::config::engine::variant(kind, &l.kind, l.variant))
-                }),
-        };
+        let variant = req
+            .selection
+            .harness_flag()
+            .filter(|rt| rt.kind() == kind)
+            .map(|rt| rt.variant)
+            .unwrap_or_else(|| {
+                target_rt
+                    .and_then(|rt| rt.variant)
+                    .or_else(|| crate::config::engine::variant(kind, &l.kind, l.variant))
+            });
         let built = build_launched(&l, &req, kind, variant, None).map_err(|error| {
             engine_refusal(
                 crate::config::engine::EngineErr::Unbuildable(error),
@@ -2472,16 +2182,11 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             )
         })?;
         (kind.to_owned(), variant, built)
-    } else if let Some(resume) = req.selection.resume_of(
-        l.side(),
-        req.base_override.map(x_side),
-        req.role.and_then(|binding| binding.model.as_deref()),
-    ) {
+    } else if let Some(resume) = req.selection.resume_of(l.side()) {
         let mut build = |kind: &str, variant, model: Option<&str>| {
             // A row with no definition runs on its own kind alone: it no longer builds where
             // the session ran, which reads as the profile having moved.
             if let Some(root) = l.root.filter(|root| l.def.is_none() && !root.kind_base)
-                && req.base_override.is_none()
                 && req.selection.harness_flag().is_none()
                 && kind != root.agent
                 && !(root.agent.is_empty() && root.inherit_model)
@@ -2504,7 +2209,6 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             },
         )
         .map_err(|error| engine_refusal(error, label, session, None))?;
-        chain.resumed = true;
         if !matches!(engine.model, crate::config::engine::Model::FromBase) {
             chain.engine = Some((engine.model.named().map(str::to_owned), engine.tier));
         }
@@ -2522,15 +2226,14 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         (natural.to_owned(), l.variant, built)
     } else {
         let selection = req.selection;
-        let tiers = def
-            .or_else(|| {
-                req.base_override
-                    .and_then(|x| x.profile?.definition.as_ref())
-            })
-            .map_or_else(|| selection.tiers(), |def| def.tiers());
+        let tiers = if selection.tier_flag().is_some() {
+            selection.tiers()
+        } else {
+            def.map_or_else(|| selection.tiers(), |def| def.tiers())
+        };
         let launch = crate::config::engine::Launch {
             l: l.side(),
-            x: req.base_override.map(x_side),
+            harness: selection.harness_flag(),
             role: req.role.and_then(|binding| binding.model.as_deref()),
             model: selection.model_flag(),
             tier: selection.tier_flag(),
@@ -2556,14 +2259,6 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         }
         (engine.kind, engine.variant, built)
     };
-    chain.dropped_model = req
-        .base_override
-        .filter(|x| req.detect_dropped_model && !x.writes_engine)
-        .and(def)
-        .filter(|def| def.written_tier().is_none())
-        .and_then(|def| def.written_model())
-        .filter(|model| !crate::config::engine::keeps_inherited_model(&l.kind, &kind, model))
-        .map(str::to_owned);
     chain.layers = built.layers;
     chain.names = built.names;
     chain.variant = if req.selection.harness_flag().is_some() {
@@ -2579,26 +2274,21 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         _ => kind,
     };
     if !chain.layers.iter().any(|entry| entry.name == chain.kind) {
-        let base = kind_base_for(
-            &chain.kind,
-            req.own,
-            req.base_override.and_then(|x| x.table),
-            req.fallback,
-        )
-        .map(Cow::Borrowed)
-        .or_else(|| {
-            let def = chain
-                .layers
-                .iter()
-                .find_map(|entry| entry.profile.definition.as_ref())?;
-            Some(Cow::Owned(def.built_in_base(&chain.kind)?.clone()))
-        })
-        .or_else(|| {
-            // A kind base moved onto another kind adds no layer of its own, and runs on the
-            // built-in base of the kind it moves onto.
-            root.filter(|profile| profile.kind_base)?;
-            built_in_base_for(&chain.kind, &req).map(Cow::Borrowed)
-        });
+        let base = kind_base_for(&chain.kind, req.own, req.fallback)
+            .map(Cow::Borrowed)
+            .or_else(|| {
+                let def = chain
+                    .layers
+                    .iter()
+                    .find_map(|entry| entry.profile.definition.as_ref())?;
+                Some(Cow::Owned(def.built_in_base(&chain.kind)?.clone()))
+            })
+            .or_else(|| {
+                // A kind base moved onto another kind adds no layer of its own, and runs on the
+                // built-in base of the kind it moves onto.
+                root.filter(|profile| profile.kind_base)?;
+                built_in_base_for(&chain.kind, &req).map(Cow::Borrowed)
+            });
         if let Some(base) = base {
             chain.layers.push(layer(
                 chain.kind.clone(),
@@ -2614,11 +2304,10 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
     Ok(chain)
 }
 
-/// Whether a launch must choose L's engine again rather than run the row as loaded: under X,
-/// a role's model, a flag, a tier L writes, or `model: inherit`.
+/// Whether a launch must choose L's engine again rather than run the row as loaded: under
+/// `--harness`, a role's model, a flag, a tier L writes, or `model: inherit`.
 fn rechooses(req: &ChainRequest<'_>, l: &LaunchedName<'_>) -> bool {
-    req.base_override.is_some()
-        || req.selection.harness_flag().is_some()
+    req.selection.harness_flag().is_some()
         || req.role.is_some_and(|binding| binding.model.is_some())
         || req.selection.tier_flag().is_some()
         || req.selection.model_flag().is_some()
@@ -2630,7 +2319,6 @@ fn rechooses(req: &ChainRequest<'_>, l: &LaunchedName<'_>) -> bool {
 fn resolve_chain(
     name: &str,
     chain: LaunchChain<'_>,
-    base_override: Option<&AgentOverride<'_>>,
     role: Option<&RoleBinding>,
 ) -> Result<ResolvedProfile> {
     let mut resolved = ResolvedProfile::bare(&chain.kind);
@@ -2648,18 +2336,10 @@ fn resolve_chain(
         resolved.launch.tier = stamp.map(Box::new);
     }
     resolved.layers = chain.names;
-    if let Some(model) = chain.dropped_model {
-        resolved.notices.push(CellNotice::DroppedModel { model });
-    }
     resolved.fill_kind_defaults();
     finalize_resolved_profile(&mut resolved, name)?;
     if let Some(binding) = role {
-        apply_role_under(
-            &mut resolved,
-            binding,
-            &chain.original_kind,
-            base_override.filter(|_| !chain.resumed),
-        );
+        apply_role_under(&mut resolved, binding, &chain.original_kind);
     }
     Ok(resolved)
 }
@@ -2667,32 +2347,29 @@ fn resolve_chain(
 fn resolve_profile_with_override(
     name: &str,
     profiles: &ProfilesConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
     role: Option<&RoleBinding>,
 ) -> Result<ResolvedProfile> {
-    resolve_profile_with_fallback(name, profiles, None, base, role)
+    resolve_profile_with_fallback(name, profiles, None, selection, role)
 }
 
 fn resolve_profile_with_fallback(
     name: &str,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
-    base: CellBase<'_>,
+    selection: &Selection,
     role: Option<&RoleBinding>,
 ) -> Result<ResolvedProfile> {
     let chain = launch_layers(ChainRequest {
         name: Some(name),
         own: profiles,
         fallback,
-        base_override: base.x,
-        selection: base.selection,
+        selection,
         role,
         target_kind: None,
         subagent_scope: fallback.is_some(),
-        detect_dropped_model: !base.selection.resumes()
-            && role.is_none_or(|binding| binding.model.is_none()),
     })?;
-    resolve_chain(name, chain, base.x, role)
+    resolve_chain(name, chain, role)
 }
 
 fn normalize_budget(budget: &mut Option<String>, profile: &str) -> Result<()> {
@@ -2763,16 +2440,16 @@ pub(super) fn is_known_spec_token(
         && (spec_team(raw, teams).is_some()
             || is_cell_word(raw, profiles, commands)
             || (raw.contains(':')
-                && parse_layout_spec_validated(raw, profiles, commands, CellBase::none()).is_ok())
+                && parse_layout_spec_validated(raw, profiles, commands, no_flags()).is_ok())
             || (raw.contains([',', '+', '/'])
-                && parse_layout_spec_validated(raw, profiles, commands, CellBase::none()).is_ok()))
+                && parse_layout_spec_validated(raw, profiles, commands, no_flags()).is_ok()))
 }
 
 fn parse_layout_spec_validated(
     raw: &str,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<LayoutSpec> {
     let structure = parse_layout_structure(raw)?;
     let mut seen_roles = BTreeSet::new();
@@ -2786,7 +2463,7 @@ fn parse_layout_spec_validated(
                 });
             }
         }
-        let mut cell = parse_cell(cell_name, profiles, commands, base)?;
+        let mut cell = parse_cell(cell_name, profiles, commands, selection)?;
         if let Some(role) = role {
             let Cell::Agent(agent) = &mut cell else {
                 return Err(LayoutErr::RoleOnCommandCell {
@@ -2917,7 +2594,7 @@ fn parse_cell(
     raw: &str,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<Cell> {
     if let Some(command) = commands.0.get(raw) {
         return command_cell(raw, command);
@@ -2926,10 +2603,10 @@ fn parse_cell(
         return Err(LayoutErr::FailedProfile(detail.to_owned()));
     }
     if profiles.0.contains_key(profiles.key(raw)) {
-        return Ok(Cell::Agent(profile_cell_with_base_override(
+        return Ok(Cell::Agent(profile_cell_with_selection(
             profiles.key(raw),
             profiles,
-            base,
+            selection,
             None,
         )?));
     }
@@ -2937,7 +2614,7 @@ fn parse_cell(
         return Ok(Cell::shell());
     }
     if let Some(runtime) = crate::agents::find_runtime(raw) {
-        let resolved = resolve_profile_with_override(raw, profiles, base, None)?;
+        let resolved = resolve_profile_with_override(raw, profiles, selection, None)?;
         return Ok(Cell::Agent(agent_cell_from(
             &resolved,
             render_profile_args(raw, &resolved)?,
@@ -2946,10 +2623,10 @@ fn parse_cell(
             resolved.launch.mode,
         )));
     }
-    if let Some(cell) = virtual_agent_cell(raw, profiles, base)? {
+    if let Some(cell) = virtual_agent_cell(raw, profiles, selection)? {
         return Ok(cell);
     }
-    if let Some(cell) = fast_suffix_cell(raw, profiles, base)? {
+    if let Some(cell) = fast_suffix_cell(raw, profiles, selection)? {
         return Ok(cell);
     }
     if let Some(cell) = path_command_cell(raw) {
@@ -2974,20 +2651,20 @@ fn path_command_cell(raw: &str) -> Option<Cell> {
 /// the typed launch params it declares.
 #[cfg(test)]
 pub(super) fn profile_cell(name: &str, profiles: &ProfilesConfig) -> Result<AgentCell> {
-    profile_cell_with_base_override(name, profiles, CellBase::none(), None)
+    profile_cell_with_selection(name, profiles, no_flags(), None)
 }
 
-pub(super) fn profile_cell_with_base_override(
+pub(super) fn profile_cell_with_selection(
     name: &str,
     profiles: &ProfilesConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
     role: Option<&RoleBinding>,
 ) -> Result<AgentCell> {
-    let resolved = resolve_profile_with_override(name, profiles, base, role)?;
+    let resolved = resolve_profile_with_override(name, profiles, selection, role)?;
     cell_from_profile(name, &resolved)
 }
 
-/// The cell a relaunch of `name` starts under X and `selection`, which holds it to a resumed
+/// The cell a relaunch of `name` starts under `selection`, which holds it to a resumed
 /// session's recorded engine when it carries one. When `recorded_code_mode` is `Some`, it
 /// replaces the profile's code mode (and marks its source `TuningSource::Recorded`) before
 /// profile args render so argv, `LaunchParams::code_mode`, and `explain` agree.
@@ -2995,21 +2672,11 @@ pub(super) fn profile_cell_for_replay(
     name: &str,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
-    base_override: Option<&AgentOverride<'_>>,
     role: Option<&RoleBinding>,
     selection: &Selection,
     recorded_code_mode: Option<bool>,
 ) -> Result<AgentCell> {
-    let mut resolved = resolve_profile_with_fallback(
-        name,
-        profiles,
-        fallback,
-        CellBase {
-            x: base_override,
-            selection,
-        },
-        role,
-    )?;
+    let mut resolved = resolve_profile_with_fallback(name, profiles, fallback, selection, role)?;
     if let Some(on) = recorded_code_mode {
         resolved.code_mode = Some(on.into());
         resolved.sources.code_mode = Some(TuningSource::Recorded);
@@ -3170,12 +2837,12 @@ fn command_cell(name: &str, raw: &str) -> Result<Cell> {
 fn virtual_agent_cell(
     raw: &str,
     profiles: &ProfilesConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<Option<Cell>> {
     let Some((kind_name, mode)) = virtual_agent_parts(raw) else {
         return Ok(None);
     };
-    let (resolved, profile_name) = virtual_base(kind_name, profiles, base)?;
+    let (resolved, profile_name) = virtual_base(kind_name, profiles, selection)?;
     let Some(resolved) = resolved else {
         return Ok(None);
     };
@@ -3215,7 +2882,7 @@ fn virtual_cell_from(
 fn virtual_base(
     kind_name: &str,
     profiles: &ProfilesConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<(Option<ResolvedProfile>, Option<String>)> {
     if crate::agents::find_definition(kind_name).is_none() {
         return Ok((None, None));
@@ -3228,7 +2895,7 @@ fn virtual_base(
         .0
         .contains_key(kind_name)
         .then(|| kind_name.to_owned());
-    let resolved = resolve_profile_with_override(kind_name, profiles, base, None)?;
+    let resolved = resolve_profile_with_override(kind_name, profiles, selection, None)?;
     Ok((Some(resolved), profile_name))
 }
 
@@ -3246,7 +2913,7 @@ pub(super) fn fast_suffix_base(raw: &str) -> Option<&str> {
 fn fast_suffix_cell(
     raw: &str,
     profiles: &ProfilesConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
 ) -> Result<Option<Cell>> {
     let Some(raw_base) = fast_suffix_base(raw) else {
         return Ok(None);
@@ -3256,13 +2923,13 @@ fn fast_suffix_cell(
     }
     let name = profiles.key(raw_base);
     let (mut resolved, profile_name, mode) = if profiles.0.contains_key(name) {
-        let resolved = resolve_profile_with_override(name, profiles, base, None)?;
+        let resolved = resolve_profile_with_override(name, profiles, selection, None)?;
         (resolved, Some(name.to_owned()), None)
     } else if crate::agents::find_definition(name).is_some() {
-        let resolved = resolve_profile_with_override(name, profiles, base, None)?;
+        let resolved = resolve_profile_with_override(name, profiles, selection, None)?;
         (resolved, None, None)
     } else if let Some((kind_name, mode)) = virtual_agent_parts(name) {
-        let (resolved, profile_name) = virtual_base(kind_name, profiles, base)?;
+        let (resolved, profile_name) = virtual_base(kind_name, profiles, selection)?;
         let Some(resolved) = resolved else {
             return Ok(None);
         };
@@ -3660,23 +3327,20 @@ fn prepare_team<'a>(
     team: &'a Team,
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
-    base: CellBase<'_>,
+    selection: &Selection,
     launched_role: Option<&str>,
 ) -> Result<PreparedTeam<'a>> {
     validate_team_header(name, team)?;
     if team.leader.is_none() {
         return Err(missing_leader(name, team, profiles, commands));
     }
-    let unlaunched = base.selection.without_flags();
+    let unlaunched = selection.without_flags();
     let mut roles = Vec::with_capacity(team.roles.len());
     for binding in &team.roles {
-        let base = if launched_role.is_none_or(|role| role == binding.role) {
-            base
+        let role_selection = if launched_role.is_none_or(|role| role == binding.role) {
+            selection
         } else {
-            CellBase {
-                x: None,
-                selection: &unlaunched,
-            }
+            &unlaunched
         };
         if let Some(detail) = profiles.failed(&binding.profile) {
             return Err(LayoutErr::FailedProfile(detail.to_owned()));
@@ -3690,8 +3354,12 @@ fn prepare_team<'a>(
                 profile: binding.profile.clone(),
             });
         }
-        let mut resolved =
-            resolve_profile_with_override(&binding.profile, profiles, base, Some(binding))?;
+        let mut resolved = resolve_profile_with_override(
+            &binding.profile,
+            profiles,
+            role_selection,
+            Some(binding),
+        )?;
         normalize_auto_compact(&mut resolved.auto_compact, &binding.profile)?;
         if resolved.empty_dir == Some(true) {
             return Err(LayoutErr::TeamEmptyDir {
@@ -3835,20 +3503,6 @@ fn cell_names(profiles: &ProfilesConfig, commands: &CommandsConfig) -> BTreeSet<
     values
 }
 
-fn valid_agent_overrides_in(
-    profiles: &ProfilesConfig,
-    fallback: Option<&ProfilesConfig>,
-) -> String {
-    let mut values = crate::agents::runtime_names()
-        .map(str::to_owned)
-        .collect::<BTreeSet<_>>();
-    values.extend(profiles.nameable().map(|(name, _)| name.clone()));
-    if let Some(fallback) = fallback {
-        values.extend(fallback.nameable().map(|(name, _)| name.clone()));
-    }
-    values.into_iter().collect::<Vec<_>>().join(", ")
-}
-
 fn cell_candidates(profiles: &ProfilesConfig, commands: &CommandsConfig) -> Vec<SpecCandidate> {
     let mut candidates = BTreeMap::new();
     for name in commands.0.keys() {
@@ -3868,7 +3522,7 @@ fn cell_candidates(profiles: &ProfilesConfig, commands: &CommandsConfig) -> Vec<
     let mut cells = cell_names(profiles, commands);
     for base in cells.clone() {
         let fast = format!("{base}-fast");
-        if fast_suffix_cell(&fast, profiles, CellBase::none())
+        if fast_suffix_cell(&fast, profiles, no_flags())
             .ok()
             .flatten()
             .is_some()

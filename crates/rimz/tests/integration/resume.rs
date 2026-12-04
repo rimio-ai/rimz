@@ -1120,21 +1120,14 @@ mod agent_ref {
     }
 
     #[test]
-    fn exact_recorded_id_applies_agent_and_tier_overrides_against_the_session() {
+    fn exact_recorded_id_applies_harness_and_tier_overrides_against_the_session() {
         let fixture = Fixture::new(LaunchParams::default(), false, None);
-        write_definition(
-            &fixture.env,
-            "agents",
-            "reviewer",
-            "description: Reviewer\nagent: claude\nmodel: opus\ntools: []",
-            "Review.",
-        );
         let output = fixture
             .command_args(&[
                 "worker",
                 "--resume=saved-session",
-                "--agent",
-                "reviewer",
+                "--harness",
+                "claude",
                 "--tier",
                 "junior",
             ])
@@ -1152,7 +1145,8 @@ mod agent_ref {
         );
         let record = request.identity.params.record.unwrap();
         assert_eq!(record.model.as_deref(), Some("sonnet"));
-        assert_eq!(record.agent.as_deref(), Some("reviewer"));
+        assert_eq!(record.harness.as_deref(), Some("claude"));
+        assert_eq!(record.agent, None);
     }
 
     #[test]
@@ -1811,6 +1805,37 @@ mod agent_ref {
             Some("opus")
         );
         assert_eq!(request.identity.params.mode, Some(PermissionMode::Yolo));
+    }
+
+    #[test]
+    fn provider_picker_refuses_cross_kind_harness_and_accepts_same_kind() {
+        let fixture = Fixture::new(LaunchParams::default(), false, None);
+        let refused = fixture
+            .command_args(&["claude", "--resume", "--harness", "pi"])
+            .bounded_output()
+            .unwrap();
+        assert!(!refused.status.success(), "{refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains("claude") && stderr.contains("pi"),
+            "cross-kind picker --harness must name both kinds: {stderr}"
+        );
+
+        let accepted = fixture
+            .command_args(&["claude", "--resume", "--harness", "claude", "--new-tab"])
+            .bounded_output()
+            .unwrap();
+        assert!(
+            accepted.status.success(),
+            "{}",
+            String::from_utf8_lossy(&accepted.stderr)
+        );
+        let request = fixture.request();
+        assert!(matches!(request.action, ExecAction::Pick { .. }));
+        assert_eq!(
+            request.identity.params.record.unwrap().harness.as_deref(),
+            Some("claude")
+        );
     }
 
     #[test]

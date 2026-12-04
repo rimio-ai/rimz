@@ -20,7 +20,7 @@ pub(super) fn typed_overrides(
         login: overrides.account.clone(),
         mode: interactive_permission_mode_from_flags(overrides.ask, overrides.yolo)?,
         tier: overrides.tier,
-        agent: overrides.agent.clone(),
+        harness: overrides.harness,
         preset: rimz::agents::LaunchPreset {
             model: rimz::harness::plan::normalized_preset_value(overrides.model.as_deref()),
             effort: rimz::harness::plan::normalized_preset_value(overrides.effort.as_deref()),
@@ -92,8 +92,10 @@ pub(super) fn resume_overrides<'a>(
         team: None,
         permission_mode: interactive_permission_mode_from_flags(overrides.ask, overrides.yolo)?,
         preset: launch_override_preset(overrides)?,
-        agent: overrides.agent.as_deref(),
-        selection: selection.clone().tier(overrides.tier),
+        selection: selection
+            .clone()
+            .tier(overrides.tier)
+            .harness(overrides.harness),
     })
 }
 

@@ -6760,18 +6760,13 @@ fn a_seat_gained_rimz_message_loads_without_the_skill_on_disk() {
     // On-demand builds of a seat under another base keep the same post-policy skill and marker.
     let missing = load_checked(root.path());
     assert_loaded_seats(&missing);
+    let codex_rt = crate::agents::find_runtime("codex").unwrap();
     let rebuilt_judge = missing.agent_profiles.0["probe.judge"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(
-                &missing.agent_profiles.0["codex-listed"],
-            )),
-            "codex",
-            None,
-        )
-        .expect("seat built under codex-listed without rimz-message on disk must succeed");
+        .build(Some(codex_rt), "codex", None)
+        .expect("seat built under codex without rimz-message on disk must succeed");
     assert_eq!(rebuilt_judge.agent, "codex");
     assert_eq!(
         rebuilt_judge
@@ -6873,352 +6868,87 @@ fn renders(profile: &Profile) -> BTreeMap<String, Profile> {
     renders
 }
 
-/// Normalize fields that belong to the stored load wrapper rather than the resolved profile shape,
-/// plus the fixture tempdir prefix in prompt origins, so a built row compares field-by-field
-/// against a definition file loaded with `agent: X` written directly.
-fn comparable_profile(mut profile: Profile, root: &Path) -> Profile {
-    profile.definition = None;
-    let strip = |source: PromptSource| match source {
-        PromptSource::File(path) => {
-            PromptSource::File(path.strip_prefix(root).unwrap_or(&path).to_path_buf())
-        }
-        PromptSource::Text { origin, text } => PromptSource::Text {
-            origin: origin.strip_prefix(root).unwrap_or(&origin).to_path_buf(),
-            text,
-        },
-    };
-    profile.system_prompt_file = profile.system_prompt_file.map(strip);
-    profile.append_system_prompt_files = profile
-        .append_system_prompt_files
-        .into_iter()
-        .map(strip)
-        .collect();
-    profile
-}
-
 #[test]
-fn build_matches_direct_inheritance_for_both_namespaces_seats_plus_lists_tiers_and_toml() {
+fn build_under_runtime_uses_kind_base_and_variant() {
     let base_root = fixture();
-    let direct_root = fixture();
-    for root in [base_root.path(), direct_root.path()] {
-        for kind in ["antigravity", "opencode"] {
-            write(
-                root,
-                &format!("agents/{kind}.md"),
-                "---\ndescription: Foundation.\n---\nBase.",
-            );
-        }
+    for kind in ["antigravity", "opencode"] {
         write(
-            root,
-            "agents/claude.md",
-            "---\ndescription: Claude base.\ntools: [Bash, Skill]\nskills: [two]\n---\nClaude base.",
-        );
-        write(
-            root,
-            "agents/codex.md",
-            "---\ndescription: Codex base.\nbudget: 9\nmodel: sol\n---\nCodex base.",
-        );
-        for skill in ["one", "two", "rimz-reflect"] {
-            write(
-                root,
-                &format!("skills/{skill}/SKILL.md"),
-                "---\ndescription: Skill.\n---\nBody.",
-            );
-        }
-        write(root, "traits/craft_a.md", "Shared trait.");
-        definition(
-            root,
-            "subagents/helper.md",
-            "agent: codex\nmodel: astra\neffort: low\nsmart-compact: 200k\ntools: [Read, Bash]",
-            "Helper craft.",
-        );
-        definition(
-            root,
-            "agents/astra.md",
-            "agent: codex\nmodel: astra\neffort: low\nsmart-compact: 200k\nidle-compact: 150k\nsubagents: [helper]\ntools: [Read, Bash, Skill]\nskills: [two]",
-            "Astra craft.",
-        );
-        definition(
-            root,
-            "agents/tiered.md",
-            "tier: senior\nsmart-compact: 180k\ntools: [Read, Skill]",
-            "Tiered craft.",
-        );
-        definition(
-            root,
-            "agents/x_lists.md",
-            "agent: codex\nmodel: astra\ntools: [Read, Skill]\nskills: [two]",
-            "Lists craft.",
-        );
-        definition(
-            root,
-            "agents/worker.md",
-            "agent: claude\nmodel: opus\ntools: [Read, AskUserQuestion, Skill]\nskills: [one]",
-            "Worker craft.",
-        );
-        definition(
-            root,
-            "agents/ranked.md",
-            "tier: senior\ntools: [Read, Skill]",
-            "Ranked craft.",
-        );
-        team_definition(
-            root,
-            &format!("{REFLECT_STAGES}\nconsensus: [reflect]"),
-            "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n    model: sonnet\n    effort: high\n    mode: auto\n  - agent: worker\n    role: judge\n    owns: [Review, Reflect]\n    tier: senior\n    effort: low",
-            "Pipeline.",
+            base_root.path(),
+            &format!("agents/{kind}.md"),
+            "---\ndescription: Foundation.\n---\nBase.",
         );
     }
-
-    // Standalone definitions in `base_root` do not follow X; `direct_root` writes `agent: X`.
+    write(
+        base_root.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base.\ntools: [Bash, Skill]\nskills: [two]\n---\nClaude base.",
+    );
+    write(
+        base_root.path(),
+        "agents/codex.md",
+        "---\ndescription: Codex base.\nbudget: 9\nmodel: sol\n---\nCodex base.",
+    );
+    for skill in ["one", "two", "rimz-reflect"] {
+        write(
+            base_root.path(),
+            &format!("skills/{skill}/SKILL.md"),
+            "---\ndescription: Skill.\n---\nBody.",
+        );
+    }
+    write(base_root.path(), "traits/craft_a.md", "Shared trait.");
+    definition(
+        base_root.path(),
+        "agents/worker.md",
+        "agent: claude\nmodel: opus\ntools: [Read, AskUserQuestion, Skill]\nskills: [one]",
+        "Worker craft.",
+    );
+    definition(
+        base_root.path(),
+        "agents/ranked.md",
+        "tier: senior\ntools: [Read, Skill]",
+        "Ranked craft.",
+    );
     definition(
         base_root.path(),
         "agents/leaf.md",
         "agent: claude\nmodel: opus\neffort: high\ntools: [Read, Bash, Skill]\ntraits: [craft_a]",
         "Leaf ${traits}",
     );
-    definition(
-        direct_root.path(),
-        "agents/leaf.md",
-        "agent: astra\neffort: high\ntools: [Read, Bash, Skill]\ntraits: [craft_a]",
-        "Leaf ${traits}",
-    );
-    definition(
+    team_definition(
         base_root.path(),
-        "subagents/advisor.md",
-        "agent: antigravity\nmodel: neon\neffort: high\nfast: on\nisolation: scoped\ntools: [Read, Grep, Skill]",
-        "Advisor craft.",
-    );
-    definition(
-        direct_root.path(),
-        "subagents/advisor.md",
-        "agent: helper\neffort: high\nfast: on\nisolation: scoped\ntools: [Read, Grep, Skill]",
-        "Advisor craft.",
-    );
-    definition(
-        base_root.path(),
-        "agents/plus_lists.md",
-        "agent: claude\ntools: [+WebSearch]\nskills: [+one]",
-        "Plus craft.",
-    );
-    definition(
-        direct_root.path(),
-        "agents/plus_lists.md",
-        "agent: x_lists\ntools: [+WebSearch]\nskills: [+one]",
-        "Plus craft.",
-    );
-    definition(
-        base_root.path(),
-        "agents/tier_leaf.md",
-        "agent: claude\nmodel: sonnet\neffort: high\ntools: [Read, Skill]",
-        "Tier leaf.",
-    );
-    definition(
-        direct_root.path(),
-        "agents/tier_leaf.md",
-        "agent: tiered\neffort: high\ntools: [Read, Skill]",
-        "Tier leaf.",
+        &format!("{REFLECT_STAGES}\nconsensus: [reflect]"),
+        "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n    model: sonnet\n    effort: high\n    mode: auto\n  - agent: worker\n    role: judge\n    owns: [Review, Reflect]\n    tier: senior\n    effort: low",
+        "Pipeline.",
     );
 
     let base = load_checked(base_root.path());
     assert!(base.errors.is_empty(), "base errors: {:?}", base.errors);
-    let direct = load_checked(direct_root.path());
-    assert!(
-        direct.errors.is_empty(),
-        "direct errors: {:?}",
-        direct.errors
-    );
-
-    // 1. Direct namespace: `leaf` under `astra`.
-    let built_leaf = base.agent_profiles.0["leaf"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .expect("leaf under astra must succeed");
-    assert_eq!(
-        comparable_profile(built_leaf, base_root.path()),
-        comparable_profile(direct.agent_profiles.0["leaf"].clone(), direct_root.path()),
-    );
-
-    // 2. Subagents namespace under subagent `helper`.
-    let built_sub = base.subagent_profiles.0["advisor"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.subagent_profiles.0["helper"])),
-            "codex",
-            None,
-        )
-        .expect("advisor under helper must succeed");
-    assert_eq!(
-        comparable_profile(built_sub, base_root.path()),
-        comparable_profile(
-            direct.subagent_profiles.0["advisor"].clone(),
-            direct_root.path()
-        ),
-    );
-
-    // 3. Subagent built under direct `agents/astra.md`: strips `subagents` and `idle-compact`,
-    // keeps `smart-compact` and advisor's own fields, composes `[astra, advisor]`.
-    let advisor_under_astra = base.subagent_profiles.0["advisor"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .expect("advisor under astra must succeed");
-    assert_eq!(advisor_under_astra.agent, "codex");
-    assert_eq!(advisor_under_astra.model.as_deref(), Some("astra"));
-    assert_eq!(advisor_under_astra.effort.as_deref(), Some("high"));
-    assert_eq!(advisor_under_astra.fast, Some(crate::agents::Toggle::On));
-    assert_eq!(
-        advisor_under_astra.isolation,
-        Some(crate::config::Isolation::Scoped)
-    );
-    assert_eq!(
-        advisor_under_astra
-            .tools
-            .as_ref()
-            .map(crate::agents::ToolSet::bases),
-        Some(["Read".to_owned(), "Grep".to_owned(), "Skill".to_owned()].as_slice()),
-    );
-    assert!(advisor_under_astra.smart_compact.is_some());
-    assert_eq!(advisor_under_astra.idle_compact, None);
-    assert_eq!(advisor_under_astra.subagents, None);
-    let craft_texts: Vec<&str> = advisor_under_astra
-        .append_system_prompt_files
-        .iter()
-        .filter_map(|source| match source {
-            PromptSource::Text { text, .. } => Some(text.as_str()),
-            PromptSource::File(_) => None,
-        })
-        .collect();
-    assert_eq!(craft_texts, ["Astra craft.", "Advisor craft."]);
-
-    // 4. `+` lists re-merge against X's pre-base lists instead of L's old base.
-    let built_plus = base.agent_profiles.0["plus_lists"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.agent_profiles.0["x_lists"])),
-            "codex",
-            None,
-        )
-        .expect("plus_lists under x_lists must succeed");
-    assert_eq!(
-        comparable_profile(built_plus, base_root.path()),
-        comparable_profile(
-            direct.agent_profiles.0["plus_lists"].clone(),
-            direct_root.path()
-        ),
-    );
-
-    // 5. Tier-carrying X clears L's concrete model; built on the kind and model its tier walk
-    // chose, it matches the direct chain apart from the stamp, which the engine writes.
-    let mut direct_tier = direct.agent_profiles.0["tier_leaf"].clone();
-    direct_tier.model_tier = None;
-    let built_tier = base.agent_profiles.0["tier_leaf"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.agent_profiles.0["tiered"])),
-            &direct_tier.agent,
-            direct_tier.model.as_deref(),
-        )
-        .expect("tier_leaf under tiered must succeed");
-    assert_eq!(
-        comparable_profile(built_tier, base_root.path()),
-        comparable_profile(direct_tier, direct_root.path()),
-    );
-
-    // 6. Team seats: role overlay stays above X, while X's model replaces the role's model/tier.
-    let built_lead = base.agent_profiles.0["probe.lead"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .expect("probe.lead under astra must succeed");
-    assert_eq!(built_lead.agent, "codex");
-    assert_eq!(built_lead.model.as_deref(), Some("astra"));
-    assert_eq!(built_lead.effort.as_deref(), Some("high"));
-    assert_eq!(built_lead.mode, Some(crate::agents::PermissionMode::Auto));
-    assert!(built_lead.smart_compact.is_some());
-    assert!(built_lead.tools.as_ref().unwrap().has("AskUserQuestion"));
-    assert!(
-        built_lead
-            .skills
-            .as_ref()
-            .unwrap()
-            .iter()
-            .any(|skill| skill.as_str() == "rimz-reflect")
-    );
-    let lead_crafts: Vec<&str> = built_lead
-        .append_system_prompt_files
-        .iter()
-        .filter_map(|source| match source {
-            PromptSource::Text { text, .. } => Some(text.as_str()),
-            PromptSource::File(_) => None,
-        })
-        .collect();
-    assert_eq!(lead_crafts, ["Astra craft.", "Worker craft."]);
-
-    let built_judge = base.agent_profiles.0["probe.judge"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&base.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .expect("probe.judge under astra must succeed");
-    assert_eq!(built_judge.agent, "codex");
-    assert_eq!(built_judge.model.as_deref(), Some("astra"));
-    assert_eq!(built_judge.model_tier, None);
-    assert_eq!(built_judge.effort.as_deref(), Some("low"));
-    assert!(!built_judge.tools.as_ref().unwrap().has("AskUserQuestion"));
 
     let codex_rt = crate::agents::find_runtime("codex").unwrap();
     let judge_bare_codex = base.agent_profiles.0["probe.judge"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", Some("astra"))
+        .build(Some(codex_rt), "codex", Some("astra"))
         .expect("probe.judge under bare codex must succeed");
     assert_eq!(judge_bare_codex.agent, "codex");
     assert_eq!(judge_bare_codex.model.as_deref(), Some("astra"));
 
-    // 7. Bare runtime (kind-base X) and bare variant X add no Markdown layer.
     let from_runtime = base.agent_profiles.0["leaf"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", Some("astra"))
+        .build(Some(codex_rt), "codex", Some("astra"))
         .expect("leaf under runtime + explicit model must succeed");
     assert_eq!(from_runtime.agent, "codex");
     assert_eq!(from_runtime.model.as_deref(), Some("astra"));
 
-    // Bare/kind-base runtime X adds no layer, so `ranked` takes the codex base's budget.
+    // Runtime harness pin adds no layer, so `ranked` takes the codex base's budget.
     let ranked_under_runtime = base.agent_profiles.0["ranked"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", Some("astra"))
+        .build(Some(codex_rt), "codex", Some("astra"))
         .expect("ranked under codex runtime must succeed");
     assert_eq!(ranked_under_runtime.agent, "codex");
     assert_eq!(ranked_under_runtime.model.as_deref(), Some("astra"));
@@ -7229,7 +6959,7 @@ fn build_matches_direct_inheritance_for_both_namespaces_seats_plus_lists_tiers_a
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(mini_rt)), "opencode-mini", None)
+        .build(Some(mini_rt), "opencode-mini", None)
         .expect("leaf under opencode-mini must succeed");
     assert_eq!(leaf_mini.agent, "opencode");
     assert_eq!(
@@ -7239,7 +6969,7 @@ fn build_matches_direct_inheritance_for_both_namespaces_seats_plus_lists_tiers_a
 }
 
 #[test]
-fn build_engine_rules_model_keep_and_agent_tool_subagents() {
+fn build_engine_rules_model_keep_across_runtimes() {
     let root = fixture();
     for kind in ["antigravity", "opencode"] {
         write(
@@ -7248,12 +6978,6 @@ fn build_engine_rules_model_keep_and_agent_tool_subagents() {
             "---\ndescription: Foundation.\n---\nBase.",
         );
     }
-    definition(
-        root.path(),
-        "subagents/helper.md",
-        "agent: claude\ntools: [Read]",
-        "Helper.",
-    );
     definition(
         root.path(),
         "subagents/advisor.md",
@@ -7284,24 +7008,6 @@ fn build_engine_rules_model_keep_and_agent_tool_subagents() {
         "agent: opencode\nmodel: opus\ntools: [Read]",
         "Opencode.",
     );
-    definition(
-        root.path(),
-        "agents/codex_only.md",
-        "agent: codex\nsmart-compact: 180k\ntools: [Read]",
-        "Codex only.",
-    );
-    definition(
-        root.path(),
-        "agents/delegator.md",
-        "agent: claude\ntools: [Agent, Read]",
-        "Delegator.",
-    );
-    definition(
-        root.path(),
-        "agents/astra.md",
-        "agent: codex\nmodel: astra\nsubagents: [helper]\ntools: [Read]",
-        "Astra.",
-    );
     let loaded = load_checked(root.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
 
@@ -7309,37 +7015,23 @@ fn build_engine_rules_model_keep_and_agent_tool_subagents() {
     let claude_rt = crate::agents::find_runtime("claude").unwrap();
     let opencode_rt = crate::agents::find_runtime("opencode").unwrap();
 
-    // X writing no model/tier drops an incompatible model.
+    // Direct build with no model drops an incompatible inherited model.
     let advisor_codex = loaded.subagent_profiles.0["advisor"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", None)
+        .build(Some(codex_rt), "codex", None)
         .unwrap();
     assert_eq!(advisor_codex.agent, "codex");
     assert_eq!(advisor_codex.model, None);
     assert_eq!(advisor_codex.effort.as_deref(), Some("high"));
-
-    let advisor_codex_profile = loaded.subagent_profiles.0["advisor"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&loaded.agent_profiles.0["codex_only"])),
-            "codex",
-            None,
-        )
-        .unwrap();
-    assert_eq!(advisor_codex_profile.agent, "codex");
-    assert_eq!(advisor_codex_profile.model, None);
-    assert!(advisor_codex_profile.smart_compact.is_some());
 
     // Multi-provider engine keeps the model.
     let explorer_oc = loaded.subagent_profiles.0["explorer"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(opencode_rt)), "opencode", None)
+        .build(Some(opencode_rt), "opencode", None)
         .unwrap();
     assert_eq!(explorer_oc.agent, "opencode");
     assert_eq!(explorer_oc.model.as_deref(), Some("sonnet"));
@@ -7349,7 +7041,7 @@ fn build_engine_rules_model_keep_and_agent_tool_subagents() {
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", None)
+        .build(Some(codex_rt), "codex", None)
         .unwrap();
     assert_eq!(custom_same.agent, "codex");
     assert_eq!(custom_same.model.as_deref(), Some("custom-codex-model"));
@@ -7359,7 +7051,7 @@ fn build_engine_rules_model_keep_and_agent_tool_subagents() {
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(claude_rt)), "claude", None)
+        .build(Some(claude_rt), "claude", None)
         .unwrap();
     assert_eq!(oc_to_claude.agent, "claude");
     assert_eq!(oc_to_claude.model.as_deref(), Some("opus"));
@@ -7383,21 +7075,6 @@ fn build_engine_rules_model_keep_and_agent_tool_subagents() {
         .unwrap();
     assert_eq!(oc_neon.agent, "opencode");
     assert_eq!(oc_neon.model.as_deref(), Some("neon"));
-
-    // A chain listing the `Agent` tool skips X's `subagents:` list instead of failing.
-    let delegator_astra = loaded.agent_profiles.0["delegator"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&loaded.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .expect("delegator under astra must drop X's subagents list");
-    assert_eq!(delegator_astra.agent, "codex");
-    assert_eq!(delegator_astra.model.as_deref(), Some("astra"));
-    assert_eq!(delegator_astra.subagents, None);
 }
 
 #[test]
@@ -7472,7 +7149,7 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
                 .definition
                 .as_ref()
                 .expect("definition-backed row")
-                .build(Some(BuildBase::Runtime(codex_rt)), "codex", None),
+                .build(Some(codex_rt), "codex", None),
             "lists neither",
         ),
         (
@@ -7481,7 +7158,7 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
                 .definition
                 .as_ref()
                 .expect("definition-backed row")
-                .build(Some(BuildBase::Runtime(codex_rt)), "codex", None),
+                .build(Some(codex_rt), "codex", None),
             "user-only for codex",
         ),
         (
@@ -7490,7 +7167,7 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
                 .definition
                 .as_ref()
                 .expect("definition-backed row")
-                .build(Some(BuildBase::Runtime(amp_rt)), "amp", None),
+                .build(Some(amp_rt), "amp", None),
             "takes no system prompt",
         ),
         (
@@ -7499,20 +7176,16 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
                 .definition
                 .as_ref()
                 .expect("definition-backed row")
-                .build(Some(BuildBase::Runtime(amp_rt)), "amp", None),
+                .build(Some(amp_rt), "amp", None),
             "takes no system prompt",
         ),
         (
-            "model incompatible with X",
+            "model incompatible with harness",
             loaded.agent_profiles.0["parent"]
                 .definition
                 .as_ref()
                 .expect("definition-backed row")
-                .build(
-                    Some(BuildBase::Profile(&loaded.agent_profiles.0["astra"])),
-                    "codex",
-                    Some("opus"),
-                ),
+                .build(Some(codex_rt), "codex", Some("opus")),
             "runs on 'codex' but model 'opus' runs on 'claude'",
         ),
     ] {
@@ -7528,7 +7201,7 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", None)
+        .build(Some(codex_rt), "codex", None)
         .unwrap_err();
     assert!(
         repeat_err.message.contains("lists neither"),
@@ -7541,11 +7214,7 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&cfg_a.agents.profiles.0["astra"])),
-            "codex",
-            None,
-        )
+        .build(Some(codex_rt), "codex", None)
         .unwrap();
     let _ = cfg_a.agents.profiles.0["parent"]
         .definition
@@ -7561,84 +7230,21 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
     drop(root);
     TEXT_READS.with(|reads| reads.borrow_mut().clear());
 
-    // Idempotence: a row built under X asked for X again returns itself without duplicating crafts.
-    let once = loaded.agent_profiles.0["child"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&loaded.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .unwrap();
-    let twice = once
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&loaded.agent_profiles.0["astra"])),
-            "codex",
-            None,
-        )
-        .unwrap();
-    assert_eq!(once, twice);
-    assert_eq!(once.append_system_prompt_files.len(), 3);
-
-    // A build under a bare or kind-base runtime base gives the same render on every call.
-    let codex_rt = crate::agents::find_runtime("codex").unwrap();
+    // A build under a runtime harness gives the same render on every call.
     let under_rt = loaded.agent_profiles.0["child"]
         .definition
         .as_ref()
         .expect("definition-backed row")
-        .build(Some(BuildBase::Runtime(codex_rt)), "codex", None)
+        .build(Some(codex_rt), "codex", None)
         .unwrap();
     assert_eq!(
         under_rt
             .definition
             .as_ref()
             .expect("definition-backed row")
-            .build(Some(BuildBase::Runtime(codex_rt)), "codex", None)
+            .build(Some(codex_rt), "codex", None)
             .unwrap(),
         under_rt
-    );
-
-    // Self keeps the definition's engine and crafts; an ancestor X applies its own engine while
-    // keeping non-engine fields and crafts once.
-    let under_self = loaded.agent_profiles.0["child"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&loaded.agent_profiles.0["child"])),
-            &loaded.agent_profiles.0["child"].agent,
-            None,
-        )
-        .unwrap();
-    assert_eq!(under_self.agent, loaded.agent_profiles.0["child"].agent);
-    assert_eq!(under_self.model, loaded.agent_profiles.0["child"].model);
-    assert_eq!(under_self.effort, loaded.agent_profiles.0["child"].effort);
-    assert_eq!(
-        under_self.append_system_prompt_files,
-        loaded.agent_profiles.0["child"].append_system_prompt_files
-    );
-
-    let under_ancestor = loaded.agent_profiles.0["child"]
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(
-            Some(BuildBase::Profile(&loaded.agent_profiles.0["parent"])),
-            "claude",
-            None,
-        )
-        .unwrap();
-    assert_eq!(under_ancestor.agent, "claude");
-    assert_eq!(under_ancestor.model.as_deref(), Some("sonnet"));
-    assert_eq!(under_ancestor.effort.as_deref(), Some("high"));
-    assert_eq!(
-        under_ancestor.append_system_prompt_files,
-        loaded.agent_profiles.0["child"].append_system_prompt_files
     );
 
     TEXT_READS.with(|reads| {
@@ -8072,100 +7678,6 @@ fn precomputed_renders_preserve_models_for_multi_provider_and_native_kinds() {
 }
 
 #[test]
-fn build_ancestor_matches_engine_only_profile_and_dedupes_plus_lists_and_crafts() {
-    let root = fixture();
-    for skill in ["base_skill", "alpha", "beta"] {
-        write(
-            root.path(),
-            &format!("skills/{skill}/SKILL.md"),
-            "---\ndescription: Skill.\n---\nBody.",
-        );
-    }
-    definition(
-        root.path(),
-        "agents/codex.md",
-        "tools: [Skill, Write]\nskills: [base_skill]",
-        "Codex base.",
-    );
-    definition(
-        root.path(),
-        "agents/claude.md",
-        "tools: [Skill, Write]\nskills: [base_skill]",
-        "Claude base.",
-    );
-    definition(
-        root.path(),
-        "agents/psol.md",
-        "agent: codex\nmodel: sol\neffort: low\ntools: [+Bash(a), +Read, +Bash(b)]\nskills: [+alpha]",
-        "Psol craft.",
-    );
-    definition(
-        root.path(),
-        "agents/e_only.md",
-        "agent: codex\nmodel: sol",
-        "",
-    );
-    definition(
-        root.path(),
-        "agents/reviewer.md",
-        "agent: psol\nmodel: opus\neffort: high\ntools: [+Grep]\nskills: [+beta]",
-        "Reviewer craft.",
-    );
-
-    let loaded = load_checked(root.path());
-    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    let reviewer = &loaded.agent_profiles.0["reviewer"];
-    let psol = &loaded.agent_profiles.0["psol"];
-    let e_only = &loaded.agent_profiles.0["e_only"];
-    assert_eq!(reviewer.agent, "claude");
-    assert_eq!(reviewer.model.as_deref(), Some("opus"));
-
-    let under_psol = reviewer
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(Some(BuildBase::Profile(psol)), "codex", None)
-        .expect("build under ancestor");
-    let under_e = reviewer
-        .definition
-        .as_ref()
-        .expect("definition-backed row")
-        .build(Some(BuildBase::Profile(e_only)), "codex", None)
-        .expect("build under engine-only profile");
-
-    let strip_def = |mut profile: Profile| {
-        profile.definition = None;
-        profile
-    };
-    assert_eq!(strip_def(under_psol.clone()), strip_def(under_e));
-    assert_eq!(under_psol.agent, "codex");
-    assert_eq!(under_psol.model.as_deref(), Some("sol"));
-    assert_eq!(under_psol.effort.as_deref(), Some("high"));
-    let tools = under_psol.tools.as_ref().expect("tools");
-    assert_eq!(
-        tools.bases(),
-        &["Skill", "Write", "Bash", "Read", "Grep"],
-        "expected each tool once in order: {tools:?}"
-    );
-    let skills = under_psol.skills.as_ref().expect("skills");
-    for expected in ["base_skill", "alpha", "beta"] {
-        assert_eq!(
-            skills.iter().filter(|s| s.as_str() == expected).count(),
-            1,
-            "expected {expected} once in {skills:?}"
-        );
-    }
-    let craft_origins: Vec<_> = under_psol
-        .append_system_prompt_files
-        .iter()
-        .map(|src| src.origin().to_path_buf())
-        .collect();
-    assert_eq!(craft_origins.len(), 2, "{craft_origins:?}");
-    assert!(craft_origins[0].ends_with("agents/psol.md"));
-    assert!(craft_origins[1].ends_with("agents/reviewer.md"));
-}
-
-#[test]
 fn shadowed_qualified_foreign_parent_failure_is_reported_once() {
     let root = fixture();
     let pack = tempfile::tempdir().unwrap();
@@ -8326,43 +7838,6 @@ fn a_parent_row_of_the_same_toml_file_holds_its_own_list() {
     );
 }
 
-/// An `--agent` override's `subagents` give way where the leaf names the `Agent` tool, so the
-/// build keeps the leaf's own; a leaf without it takes the override's.
-#[test]
-fn override_subagents_yield_to_a_named_agent_tool() {
-    let root = fixture();
-    definition(
-        root.path(),
-        "agents/leaf.md",
-        "agent: claude\ntools: [Read, Agent]",
-        "Leaf.",
-    );
-    definition(
-        root.path(),
-        "agents/plain.md",
-        "agent: claude\ntools: [Read]",
-        "Plain.",
-    );
-    definition(
-        root.path(),
-        "agents/over.md",
-        "agent: claude\ntools: [Read]\nsubagents: []",
-        "Override.",
-    );
-    let loaded = clean(root.path());
-    let over = &loaded.agent_profiles.0["over"];
-    let built = |leaf: &str| {
-        loaded.agent_profiles.0[leaf]
-            .definition
-            .as_ref()
-            .unwrap()
-            .build(Some(BuildBase::Profile(over)), "claude", None)
-            .unwrap_or_else(|error| panic!("{leaf} under over: {}", error.message))
-            .subagents
-    };
-    assert_eq!([built("leaf"), built("plain")], [None, Some(Vec::new())]);
-}
-
 fn synthetic_fm(agent: &str, model: Option<&str>) -> AgentFrontmatter {
     let mut fm = AgentFrontmatter::default();
     fm.agent = Some(agent.to_owned());
@@ -8372,15 +7847,12 @@ fn synthetic_fm(agent: &str, model: Option<&str>) -> AgentFrontmatter {
 }
 
 #[test]
-fn toml_extras_system_prompt_file_and_append_order_through_chain_and_override() {
+fn toml_extras_system_prompt_file_and_append_order_through_chain() {
     let root = fixture();
     let p_base = PromptSource::File(root.path().join("p-base.md"));
     let c_base = PromptSource::File(root.path().join("c-base.md"));
-    let x_base = PromptSource::File(root.path().join("x-base.md"));
     let p_app = PromptSource::File(root.path().join("p-app.md"));
     let c_app = PromptSource::File(root.path().join("c-app.md"));
-    let l_app = PromptSource::File(root.path().join("l-app.md"));
-    let x_app = PromptSource::File(root.path().join("x-app.md"));
 
     let loaded = resolve_synthetic_agents(
         root.path(),
@@ -8412,24 +7884,6 @@ fn toml_extras_system_prompt_file_and_append_order_through_chain_and_override() 
                     args: None,
                 },
             ),
-            (
-                "plain",
-                synthetic_fm("claude", None),
-                TomlExtras {
-                    system_prompt_file: None,
-                    append_system_prompt_files: vec![l_app.clone()],
-                    args: None,
-                },
-            ),
-            (
-                "over",
-                synthetic_fm("claude", None),
-                TomlExtras {
-                    system_prompt_file: Some(x_base.clone()),
-                    append_system_prompt_files: vec![x_app.clone()],
-                    args: None,
-                },
-            ),
         ],
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
@@ -8448,28 +7902,15 @@ fn toml_extras_system_prompt_file_and_append_order_through_chain_and_override() 
         vec![p_app.clone()]
     );
 
-    let over = &loaded.agent_profiles.0["over"];
-    let child_under_x = child
+    let claude_rt = crate::agents::find_runtime("claude").unwrap();
+    let child_rebuilt = child
         .definition
         .as_ref()
         .unwrap()
-        .build(Some(BuildBase::Profile(over)), "claude", None)
+        .build(Some(claude_rt), "claude", None)
         .unwrap();
-    assert_eq!(child_under_x.system_prompt_file.as_ref(), Some(&p_base));
-    assert_eq!(
-        child_under_x.append_system_prompt_files,
-        vec![x_app.clone(), p_app, c_app]
-    );
-
-    let plain = &loaded.agent_profiles.0["plain"];
-    let plain_under_x = plain
-        .definition
-        .as_ref()
-        .unwrap()
-        .build(Some(BuildBase::Profile(over)), "claude", None)
-        .unwrap();
-    assert_eq!(plain_under_x.system_prompt_file.as_ref(), Some(&x_base));
-    assert_eq!(plain_under_x.append_system_prompt_files, vec![x_app, l_app]);
+    assert_eq!(child_rebuilt.system_prompt_file.as_ref(), Some(&p_base));
+    assert_eq!(child_rebuilt.append_system_prompt_files, vec![p_app, c_app]);
 }
 
 #[test]
@@ -8579,24 +8020,6 @@ fn toml_extras_args_kept_only_when_row_kind_matches_final_kind() {
                 synthetic_fm("claude_row", Some("sol")),
                 TomlExtras::default(),
             ),
-            (
-                "x_codex",
-                synthetic_fm("codex", None),
-                TomlExtras {
-                    system_prompt_file: None,
-                    append_system_prompt_files: Vec::new(),
-                    args: Some("--x-codex".to_owned()),
-                },
-            ),
-            (
-                "x_claude",
-                synthetic_fm("claude", None),
-                TomlExtras {
-                    system_prompt_file: None,
-                    append_system_prompt_files: Vec::new(),
-                    args: Some("--x-claude".to_owned()),
-                },
-            ),
         ],
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
@@ -8638,26 +8061,6 @@ fn toml_extras_args_kept_only_when_row_kind_matches_final_kind() {
     let child_inherit = &loaded.agent_profiles.0["child_inherit"];
     assert_eq!(child_inherit.agent, "codex");
     assert_eq!(child_inherit.args, None);
-
-    let x_codex = &loaded.agent_profiles.0["x_codex"];
-    let l_under_x_codex = claude_row
-        .definition
-        .as_ref()
-        .unwrap()
-        .build(Some(BuildBase::Profile(x_codex)), "codex", None)
-        .unwrap();
-    assert_eq!(l_under_x_codex.agent, "codex");
-    assert_eq!(l_under_x_codex.args.as_deref(), Some("--x-codex"));
-
-    let x_claude = &loaded.agent_profiles.0["x_claude"];
-    let l_under_x_claude = claude_row
-        .definition
-        .as_ref()
-        .unwrap()
-        .build(Some(BuildBase::Profile(x_claude)), "claude", None)
-        .unwrap();
-    assert_eq!(l_under_x_claude.agent, "claude");
-    assert_eq!(l_under_x_claude.args.as_deref(), Some("--claude-flag"));
 }
 
 #[test]
@@ -8695,32 +8098,37 @@ fn embedded_base(kind: &str) -> (String, String) {
     (yaml.to_owned(), body.trim().to_owned())
 }
 
-/// The cell `spec` launches, under an optional `--agent`, as finalized past
+/// The cell `spec` launches, under an optional `--harness`, as finalized past
 /// `validate_finalized_cell`.
 fn launch_cell(
     loaded: &LoadedDefinitions,
     spec: &str,
-    agent: Option<&str>,
+    harness: Option<&str>,
 ) -> crate::harness::spec::AgentCell {
-    let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+    let harness = harness.map(|name| crate::agents::resolve_harness(name).unwrap());
+    let selection = crate::config::Selection::default().harness(harness);
+    let mut layout = crate::harness::spec::resolve_spec_with_selection(
         Some(spec),
         &loaded.agent_profiles,
         &loaded.agent_profiles,
         &CommandsConfig::default(),
         &loaded.teams,
-        agent,
+        selection,
     )
     .unwrap();
-    finalize_layout(&mut layout);
+    finalize_layout(&mut layout, harness);
     layout.agent_cells().next().unwrap().clone()
 }
 
-fn finalize_layout(layout: &mut crate::harness::spec::LayoutSpec) {
+fn finalize_layout(
+    layout: &mut crate::harness::spec::LayoutSpec,
+    harness: Option<crate::agents::Runtime>,
+) {
     crate::harness::plan::finalize_launch_layout(
         layout,
         crate::harness::plan::LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness,
             permission_mode: None,
             isolation: None,
             preset: &Default::default(),
@@ -8878,7 +8286,7 @@ fn a_bodyless_definition_on_the_built_in_base_keeps_the_native_prompt_outside_a_
         &CommandsConfig::default(),
     )
     .unwrap();
-    finalize_layout(&mut spec);
+    finalize_layout(&mut spec, None);
     let seats: Vec<_> = spec
         .agent_cells()
         .map(|cell| {
@@ -8970,7 +8378,6 @@ fn the_built_in_base_adds_no_row_and_leaves_bare_kind_launches_native() {
     }
     let catalog = crate::harness::subagent_policy::catalog(
         Some("worker"),
-        None,
         Some("claude"),
         crate::config::effective::ProfileScope::Agents,
         &loaded.agent_profiles,
@@ -9968,7 +9375,7 @@ fn embedded_definition_failure_is_isolated_and_rejects_bad_names_and_duplicates(
 }
 
 #[test]
-fn definition_source_writes_engine_and_build_clears_stale_inherit_model() {
+fn build_clears_stale_inherit_model() {
     let root = fixture();
     write(
         root.path(),
@@ -9977,42 +9384,20 @@ fn definition_source_writes_engine_and_build_clears_stale_inherit_model() {
     );
     definition(
         root.path(),
-        "subagents/general.md",
-        "model: inherit\ncapabilities: [read]",
-        "General worker.",
-    );
-    definition(
-        root.path(),
         "subagents/pinned.md",
         "agent: claude\nmodel: inherit",
         "Pinned worker.",
     );
-    definition(
-        root.path(),
-        "subagents/worker.md",
-        "agent: claude\nmodel: opus",
-        "Worker.",
-    );
     let loaded = load_checked(root.path());
-    let general = &loaded.subagent_profiles.0["general"];
     let pinned = &loaded.subagent_profiles.0["pinned"];
-    let worker = &loaded.subagent_profiles.0["worker"];
+    let claude_rt = crate::agents::find_runtime("claude").unwrap();
 
-    assert!(
-        general.definition.as_ref().unwrap().writes_engine(),
-        "kindless inheriting profile writes an engine"
-    );
-    assert!(
-        pinned.definition.as_ref().unwrap().writes_engine(),
-        "pinned inheriting profile writes an engine"
-    );
-
-    let built = worker
+    let built = pinned
         .definition
         .as_ref()
         .unwrap()
-        .build(Some(BuildBase::Profile(pinned)), "claude", None)
-        .expect("build worker under pinned inheriting base");
+        .build(Some(claude_rt), "claude", None)
+        .expect("build pinned inheriting profile under claude");
     assert_eq!(
         built.model.as_deref(),
         Some("sonnet"),
@@ -10020,11 +9405,11 @@ fn definition_source_writes_engine_and_build_clears_stale_inherit_model() {
     );
     assert!(
         !built.inherit_model,
-        "built row must not carry a stale inherit_model marker from base"
+        "built row must not carry a stale inherit_model marker"
     );
     assert!(
         !built.definition.as_ref().unwrap().inherits_model(),
-        "retained definition must not carry a stale inherit_model marker from base"
+        "retained definition must not carry a stale inherit_model marker"
     );
 }
 

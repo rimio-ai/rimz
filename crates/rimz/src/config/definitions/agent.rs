@@ -13,8 +13,8 @@ use crate::mcp::catalog::{Capability, LoadMode, SERVER_NAME};
 use super::contest::{self, ListWriters};
 use super::frontmatter::{AddedNames, AgentFrontmatter};
 use super::{
-    BuildBase, DefinitionCause, DefinitionErr, LoadContext, LoadScope, LoadedDefinitions,
-    Namespace, SkillCatalog, SkillCheck, SubagentCheck, frontmatter, traits,
+    DefinitionCause, DefinitionErr, LoadContext, LoadScope, LoadedDefinitions, Namespace,
+    SkillCatalog, SkillCheck, SubagentCheck, frontmatter, traits,
 };
 
 /// Maximum inheritance chain length for project TOML profiles.
@@ -105,20 +105,6 @@ struct KindArgs {
     args: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct PromptLayer {
-    owner: Option<String>,
-    source: PromptSource,
-}
-
-/// Splits subagent validation when a definition inherits from an override (`+` list): names in
-/// `own_names` check against `own`, while inherited names check against `inherited`.
-struct SubagentValidator<'a> {
-    own: Option<&'a SubagentCheck>,
-    inherited: Option<&'a SubagentCheck>,
-    own_names: Option<BTreeSet<String>>,
-}
-
 fn args_for_kind(layers: &[KindArgs], kind: &str) -> Option<String> {
     layers
         .iter()
@@ -134,7 +120,7 @@ struct DefinitionSourceInner {
     chain: Vec<String>,
     frontmatter: AgentFrontmatter,
     writers: TuningWriters,
-    crafts: Vec<PromptLayer>,
+    crafts: Vec<PromptSource>,
     system_prompt_file: Option<PromptSource>,
     args: Vec<KindArgs>,
     /// The kind this definition resolved to at load, preserved across on-demand rebuilds.
@@ -190,34 +176,6 @@ fn lists_agent_tool(fm: &AgentFrontmatter) -> bool {
         .is_some_and(|tools| tools.has("Agent"))
 }
 
-fn merge_crafts(
-    x_crafts: &[PromptLayer],
-    leaf_crafts: &[PromptLayer],
-    leaf_chain: &[String],
-) -> Vec<PromptLayer> {
-    let mut merged: Vec<PromptLayer> = x_crafts
-        .iter()
-        .filter(|layer| {
-            layer
-                .owner
-                .as_deref()
-                .is_none_or(|owner| !leaf_chain.iter().any(|entry| entry == owner))
-        })
-        .cloned()
-        .collect();
-    for layer in leaf_crafts {
-        if matches!(layer.source, PromptSource::Text { .. })
-            && merged
-                .iter()
-                .any(|existing| existing.source.origin() == layer.source.origin())
-        {
-            continue;
-        }
-        merged.push(layer.clone());
-    }
-    merged
-}
-
 impl DefinitionSource {
     pub(crate) fn chain(&self) -> &[String] {
         &self.inner.chain
@@ -241,12 +199,6 @@ impl DefinitionSource {
             .tier
             .as_deref()
             .and_then(|raw| raw.parse().ok())
-    }
-
-    pub(crate) fn writes_engine(&self) -> bool {
-        self.inner.frontmatter.model.is_some()
-            || self.inner.frontmatter.tier.is_some()
-            || self.inner.frontmatter.inherit_model
     }
 
     pub(crate) fn preference(&self) -> &TierPreference {
@@ -320,12 +272,7 @@ impl DefinitionSource {
         let Some(listed) = fm.subagents.as_deref() else {
             return Ok(());
         };
-        let validator = SubagentValidator {
-            own: Some(subagents),
-            inherited: None,
-            own_names: None,
-        };
-        subagent_list(&inner.path, listed, false, &validator).map(drop)
+        subagent_list(&inner.path, listed, false, Some(subagents)).map(drop)
     }
 
     /// This definition with its on-demand builds checking against `context`, the agents context
@@ -398,16 +345,16 @@ impl DefinitionSource {
         )
     }
 
-    /// Builds this definition again under X (`base`) on the kind the engine already chose, with a
-    /// model. Nothing is cached: each call builds.
+    /// Builds this definition again under an optional `--harness` pin on the kind the engine
+    /// already chose, with a model. Nothing is cached: each call builds.
     pub(crate) fn build(
         &self,
-        base: Option<BuildBase<'_>>,
+        harness: Option<agents::Runtime>,
         target_kind: &str,
         model: Option<&str>,
     ) -> Result<Profile, DefinitionErr> {
         self.inner
-            .build_with_craft(base, target_kind, model, &mut CraftState::Rendered, true)
+            .build_with_craft(harness, target_kind, model, &mut CraftState::Rendered, true)
             .map_err(|error| self.inner.name_failed_subagent(error))
     }
 }
@@ -447,51 +394,32 @@ impl DefinitionSourceInner {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "constructs the retained source for one rebuilt profile row"
-    )]
     fn built_source(
         &self,
-        x_def: Option<&Self>,
         frontmatter: AgentFrontmatter,
-        crafts: Vec<PromptLayer>,
-        system_prompt_file: Option<PromptSource>,
-        args: Vec<KindArgs>,
         built: &Profile,
         preference: TierPreference,
         runtime_kind: Option<String>,
-        context: Arc<LoadContext>,
     ) -> DefinitionSource {
-        let mut chain = self.chain.clone();
-        let mut writers = self.writers.clone();
-        if let Some(x) = x_def {
-            for entry in &x.chain {
-                if !chain.contains(entry) {
-                    chain.push(entry.clone());
-                }
-            }
-            writers.inherit(&x.writers);
-        }
         DefinitionSource {
             inner: Arc::new(Self {
                 name: self.name.clone(),
                 path: self.path.clone(),
                 namespace: self.namespace,
-                chain,
+                chain: self.chain.clone(),
                 frontmatter,
-                writers,
-                crafts,
-                system_prompt_file,
-                args,
+                writers: self.writers.clone(),
+                crafts: self.crafts.clone(),
+                system_prompt_file: self.system_prompt_file.clone(),
+                args: self.args.clone(),
                 original_kind: self.original_kind.clone(),
                 natural_kind: built.agent.clone(),
                 natural_variant: built.variant,
                 preference,
                 runtime_kind,
                 seat: self.seat.clone(),
-                is_project: self.is_project || x_def.is_some_and(|x| x.is_project),
-                context,
+                is_project: self.is_project,
+                context: Arc::clone(&self.context),
                 failed_subagents: Arc::clone(&self.failed_subagents),
             }),
         }
@@ -499,28 +427,12 @@ impl DefinitionSourceInner {
 
     fn build_with_craft(
         &self,
-        base: Option<BuildBase<'_>>,
+        harness: Option<agents::Runtime>,
         target_kind: &str,
         model: Option<&str>,
         craft: &mut CraftState<'_>,
         attach_definition: bool,
     ) -> Result<Profile, DefinitionErr> {
-        let (has_base, x_def, base_kind, base_variant, base_writes_engine) = match base {
-            Some(BuildBase::Runtime(rt)) => (true, None, Some(rt.kind()), rt.variant, false),
-            Some(BuildBase::Profile(profile)) => match &profile.definition {
-                Some(other) => (
-                    true,
-                    Some(other.inner.as_ref()),
-                    (!other.inner.natural_kind.is_empty())
-                        .then_some(other.inner.natural_kind.as_str()),
-                    other.inner.natural_variant,
-                    other.writes_engine(),
-                ),
-                _ => (false, None, None, None, false),
-            },
-            None => (false, None, None, None, false),
-        };
-
         let mut fm = self.frontmatter.clone();
         if attach_definition {
             // Launch-time builds have already resolved the kind and model (or `Model::FromBase`),
@@ -530,148 +442,35 @@ impl DefinitionSourceInner {
         if let Some(explicit_model) = model {
             fm.model = Some(explicit_model.to_owned());
             fm.tier = None;
-        } else if base_writes_engine {
-            fm.model = None;
-            fm.tier = None;
-        }
-        let mut subagent_validator = SubagentValidator {
-            own: self.context.subagents.as_deref(),
-            inherited: None,
-            own_names: None,
-        };
-        let mut retained_context = Arc::clone(&self.context);
-        let x_in_chain = x_def.is_some_and(|x| self.chain.iter().any(|entry| entry == &x.name));
-        if let Some(x) = x_def {
-            if x_in_chain {
-                // Non-engine fields and crafts of a shared ancestor are already in `self`;
-                // apply only its engine so `+` lists and crafts enter once.
-                if fm.model.is_none() && fm.tier.is_none() {
-                    fm.model.clone_from(&x.frontmatter.model);
-                    fm.tier.clone_from(&x.frontmatter.tier);
-                }
-            } else {
-                let mut x_fm = x.frontmatter.clone().for_namespace(self.namespace);
-                if lists_agent_tool(&fm) {
-                    x_fm.subagents = None;
-                }
-                if x_fm.subagents.is_some() {
-                    if self.frontmatter.subagents.is_none() {
-                        subagent_validator.own = x.context.subagents.as_deref();
-                        if x.is_project {
-                            retained_context = Arc::clone(&x.context);
-                        }
-                    } else if let Some(own_list) = self.frontmatter.subagents.as_deref()
-                        && own_list.iter().any(|entry| frontmatter::is_plus(entry))
-                    {
-                        subagent_validator.inherited = x.context.subagents.as_deref();
-                        subagent_validator.own_names = Some(
-                            own_list
-                                .iter()
-                                .filter(|entry| !frontmatter::is_plus(entry))
-                                .map(|entry| entry.trim().to_owned())
-                                .collect(),
-                        );
-                        if x.is_project {
-                            retained_context = Arc::clone(&x.context);
-                        }
-                    }
-                }
-                fm.inherit(&x_fm);
-            }
-        }
-        if attach_definition {
-            // Clear any `model: inherit` marker copied from `x` as well so neither the built row
-            // nor its retained definition carries a stale marker.
-            fm.inherit_model = false;
-        }
-        let crafts = match x_def.filter(|_| !x_in_chain) {
-            Some(x) => merge_crafts(&x.crafts, &self.crafts, &self.chain),
-            None => self.crafts.clone(),
-        };
-        let craft_sources: Vec<PromptSource> =
-            crafts.iter().map(|layer| layer.source.clone()).collect();
-        let system_prompt_file = match x_def.filter(|_| !x_in_chain) {
-            Some(x) => self
-                .system_prompt_file
-                .clone()
-                .or_else(|| x.system_prompt_file.clone()),
-            None => self.system_prompt_file.clone(),
-        };
-        let mut merged_args = self.args.clone();
-        if let Some(x) = x_def.filter(|_| !x_in_chain) {
-            merged_args.extend(x.args.iter().cloned());
         }
 
-        let (effective_kind, effective_variant, effective_preference, effective_runtime_kind) =
-            if !has_base {
-                (
-                    self.natural_kind.clone(),
-                    self.natural_variant,
-                    self.preference.clone(),
-                    self.runtime_kind.clone(),
-                )
-            } else if base_writes_engine {
-                if let Some(x) = x_def {
-                    (
-                        x.natural_kind.clone(),
-                        x.natural_variant,
-                        x.preference.clone(),
-                        x.runtime_kind.clone(),
-                    )
-                } else {
-                    let kind = base_kind.unwrap_or(&self.natural_kind).to_owned();
-                    (
-                        kind.clone(),
-                        base_variant,
-                        TierPreference {
-                            model: fm.model.clone(),
-                            family: Some(kind.clone()),
-                        },
-                        Some(kind),
-                    )
-                }
-            } else {
-                let kind = base_kind.unwrap_or(&self.natural_kind).to_owned();
-                (
-                    kind.clone(),
-                    base_variant,
-                    TierPreference {
-                        model: None,
-                        family: base_kind
-                            .map(str::to_owned)
-                            .or_else(|| self.preference.family.clone()),
-                    },
-                    base_kind
-                        .map(str::to_owned)
-                        .or_else(|| self.runtime_kind.clone()),
-                )
-            };
+        let (effective_preference, effective_runtime_kind) = match harness {
+            Some(rt) => (
+                TierPreference {
+                    model: None,
+                    family: Some(rt.kind().to_owned()),
+                },
+                Some(rt.kind().to_owned()),
+            ),
+            None => (self.preference.clone(), self.runtime_kind.clone()),
+        };
 
         let target_rt = agents::find_runtime(target_kind);
         let kind = target_rt.map_or(target_kind, |rt| rt.kind());
-        let variant = target_rt
-            .and_then(|rt| rt.variant)
-            .or_else(|| engine::variant(kind, &effective_kind, effective_variant));
-        if model.is_none() {
-            let from_kind = if base_writes_engine {
-                effective_kind.as_str()
-            } else {
-                self.natural_kind.as_str()
-            };
-            if let Some(inherited) = fm.model.as_deref()
-                && !keeps_inherited_model(from_kind, kind, inherited)
-            {
-                fm.model = None;
-            }
+        let variant = match harness {
+            Some(rt) if rt.kind() == kind => rt.variant,
+            _ => target_rt
+                .and_then(|rt| rt.variant)
+                .or_else(|| engine::variant(kind, &self.natural_kind, self.natural_variant)),
+        };
+        if model.is_none()
+            && let Some(inherited) = fm.model.as_deref()
+            && !keeps_inherited_model(&self.natural_kind, kind, inherited)
+        {
+            fm.model = None;
         }
         let pre_base_fm = fm.clone();
-        let mut writers = self.writers.lists.clone();
-        if let Some(x) = x_def.filter(|_| !x_in_chain) {
-            writers.inherit(&x.writers.lists);
-        }
-        let check_model_family = !((self.frontmatter.inherit_model
-            || x_def.is_some_and(|x| x.frontmatter.inherit_model))
-            && attach_definition);
+        let check_model_family = !(self.frontmatter.inherit_model && attach_definition);
         let mut built = finish_profile(
             &self.context,
             &self.path,
@@ -683,25 +482,20 @@ impl DefinitionSourceInner {
             false,
             self.is_project,
             check_model_family,
-            &subagent_validator,
+            self.context.subagents.as_deref(),
             fm,
-            &writers,
-            craft_sources,
-            system_prompt_file.clone(),
-            args_for_kind(&merged_args, kind),
+            &self.writers.lists,
+            self.crafts.clone(),
+            self.system_prompt_file.clone(),
+            args_for_kind(&self.args, kind),
             craft,
         )?;
         if attach_definition {
             built.definition = Some(self.built_source(
-                x_def,
                 pre_base_fm,
-                crafts,
-                system_prompt_file,
-                merged_args,
                 &built,
                 effective_preference,
                 effective_runtime_kind,
-                retained_context,
             ));
         }
         Ok(built)
@@ -716,7 +510,7 @@ struct Resolved {
     profile: Profile,
     preference: TierPreference,
     runtime_kind: Option<String>,
-    crafts: Vec<PromptLayer>,
+    crafts: Vec<PromptSource>,
     system_prompt_file: Option<PromptSource>,
     args: Vec<KindArgs>,
 }
@@ -1302,31 +1096,15 @@ impl Resolver<'_> {
             }
             None => vec![name.to_owned()],
         };
-        let mut crafts: Vec<PromptLayer>;
+        let mut crafts: Vec<PromptSource>;
         let mut profile = if parent_name.is_empty() {
             let profile = empty_profile("");
-            crafts = self
-                .seat_crafts
-                .iter()
-                .cloned()
-                .map(|source| PromptLayer {
-                    owner: None,
-                    source,
-                })
-                .collect();
+            crafts = self.seat_crafts.to_vec();
             profile
         } else if let Some(runtime) = agents::find_runtime(&parent_name) {
             let mut profile = empty_profile(runtime.kind());
             profile.variant = runtime.variant;
-            crafts = self
-                .seat_crafts
-                .iter()
-                .cloned()
-                .map(|source| PromptLayer {
-                    owner: None,
-                    source,
-                })
-                .collect();
+            crafts = self.seat_crafts.to_vec();
             profile
         } else {
             let in_own = self.tree.problems.contains_key(&parent_name)
@@ -1459,10 +1237,7 @@ impl Resolver<'_> {
             (written_kind, written_variant, tier)
         };
         for extra_prompt in &definition.extras.append_system_prompt_files {
-            crafts.push(PromptLayer {
-                owner: Some(name.to_owned()),
-                source: extra_prompt.clone(),
-            });
+            crafts.push(extra_prompt.clone());
         }
         let mut args = Vec::new();
         if let Some(raw) = &definition.extras.args {
@@ -1547,10 +1322,7 @@ impl Resolver<'_> {
             }
         };
         if let Some(craft_text) = craft_state.rendered_source(path) {
-            source.crafts.push(PromptLayer {
-                owner: None,
-                source: craft_text,
-            });
+            source.crafts.push(craft_text);
         }
         let resolved_crafts = source.crafts.clone();
         source.original_kind = profile.agent.clone();
@@ -1630,11 +1402,6 @@ impl Resolver<'_> {
             trait_names: definition.frontmatter.traits.as_deref().unwrap_or_default(),
             cached: None,
         };
-        let subagent_validator = SubagentValidator {
-            own: self.scope.context.subagents.as_deref(),
-            inherited: None,
-            own_names: None,
-        };
         let writers = ListWriters::own(&fm, name, &definition.path);
         let mut profile = finish_profile(
             self.scope.context,
@@ -1647,7 +1414,7 @@ impl Resolver<'_> {
             true,
             false,
             true,
-            &subagent_validator,
+            self.scope.context.subagents.as_deref(),
             fm,
             &writers,
             Vec::new(),
@@ -1693,7 +1460,7 @@ fn finish_profile(
     kind_base: bool,
     is_project: bool,
     check_model_family: bool,
-    subagent_validator: &SubagentValidator<'_>,
+    subagents: Option<&SubagentCheck>,
     mut fm: AgentFrontmatter,
     writers: &ListWriters,
     crafts: Vec<PromptSource>,
@@ -1937,7 +1704,7 @@ fn finish_profile(
             profile.base_native_wins = wins;
         }
         if let Some(listed) = fm.subagents.as_ref() {
-            profile.subagents = subagent_list(path, listed, profile.kind_base, subagent_validator)?;
+            profile.subagents = subagent_list(path, listed, profile.kind_base, subagents)?;
         }
         let scoped = match shared.skills.check.as_ref() {
             SkillCheck::Check {
@@ -2194,10 +1961,10 @@ fn subagent_list(
     path: &Path,
     listed: &[String],
     kind_base: bool,
-    validator: &SubagentValidator<'_>,
+    subagents: Option<&SubagentCheck>,
 ) -> Result<Option<Vec<String>>, DefinitionErr> {
     if listed.iter().any(|entry| frontmatter::is_plus(entry)) {
-        if let Some(subagents) = validator.own {
+        if let Some(subagents) = subagents {
             let added: Vec<String> = listed
                 .iter()
                 .map(|entry| frontmatter::added(entry).to_owned())
@@ -2210,24 +1977,7 @@ fn subagent_list(
     if kind_base {
         return names(path, "subagents", listed).map(Some);
     }
-    if let (Some(own_names), Some(inh_check)) = (&validator.own_names, validator.inherited) {
-        let (own_listed, inh_listed): (Vec<_>, Vec<_>) = listed
-            .iter()
-            .cloned()
-            .partition(|entry| own_names.contains(entry.trim()));
-        if !own_listed.is_empty() {
-            if let Some(own_check) = validator.own {
-                subagent_names(path, &own_listed, own_check)?;
-            } else {
-                names(path, "subagents", &own_listed)?;
-            }
-        }
-        if !inh_listed.is_empty() {
-            subagent_names(path, &inh_listed, inh_check)?;
-        }
-        return names(path, "subagents", listed).map(Some);
-    }
-    match validator.own {
+    match subagents {
         Some(subagents) => subagent_names(path, listed, subagents).map(Some),
         None => names(path, "subagents", listed).map(Some),
     }
@@ -2240,12 +1990,7 @@ pub(super) fn base_subagents(
     listed: &[String],
     subagents: &SubagentCheck,
 ) -> Result<Option<Vec<String>>, DefinitionErr> {
-    let validator = SubagentValidator {
-        own: Some(subagents),
-        inherited: None,
-        own_names: None,
-    };
-    subagent_list(path, listed, false, &validator)
+    subagent_list(path, listed, false, Some(subagents))
 }
 
 /// Refuses the first of `names` that `subagents` records as failed to load, checking an entry

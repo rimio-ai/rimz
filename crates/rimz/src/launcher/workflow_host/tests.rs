@@ -424,32 +424,58 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
         Some(("child~triager".to_owned(), "5h.left>=20".to_owned()))
     );
 
-    let with_override = serde_json::json!({
+    let with_harness = serde_json::json!({
         "profile": "triager",
-        "agent": "triager",
+        "agent": "pi",
         "prompt": "p",
     });
     let land_launch = layout_launch(
         BlockName::Agent,
-        &with_override,
+        &with_harness,
         dir.path(),
         Some(("land", &effective, &machine.agents.commands)),
     )
     .unwrap();
     assert_eq!(land_launch.spec.as_deref(), Some("land~triager"));
-    assert_eq!(land_launch.overrides.agent.as_deref(), Some("land~triager"));
+    assert_eq!(
+        land_launch
+            .overrides
+            .harness
+            .map(crate::agents::Runtime::name),
+        Some("pi")
+    );
 
     let child_launch = layout_launch(
         BlockName::Agent,
-        &with_override,
+        &with_harness,
         dir.path(),
         Some(("child", &effective, &machine.agents.commands)),
     )
     .unwrap();
     assert_eq!(child_launch.spec.as_deref(), Some("child~triager"));
     assert_eq!(
-        child_launch.overrides.agent.as_deref(),
-        Some("child~triager")
+        child_launch
+            .overrides
+            .harness
+            .map(crate::agents::Runtime::name),
+        Some("pi")
+    );
+
+    // An embedded profile name in the harness slot is refused rather than qualified.
+    let profile_as_harness = serde_json::json!({
+        "profile": "triager",
+        "agent": "triager",
+        "prompt": "p",
+    });
+    assert!(
+        layout_launch(
+            BlockName::Agent,
+            &profile_as_harness,
+            dir.path(),
+            Some(("land", &effective, &machine.agents.commands)),
+        )
+        .is_err(),
+        "harness slot must never resolve an embedded profile name"
     );
 
     // A workflow cannot resolve another workflow's embedded profile, bare or qualified.
@@ -566,7 +592,7 @@ fn embedded_workflow_seats_and_layout_launch_qualify_owner_agent_only_and_isolat
 }
 
 #[test]
-fn embedded_workflow_schedule_refuses_embedded_profile_and_agent_override() {
+fn embedded_workflow_schedule_refuses_embedded_profile() {
     let dir = tempfile::tempdir().unwrap();
     let (machine, effective) = load_embedded_workflow_fixture(dir.path());
     let load = || Ok((effective.clone(), machine.agents.commands.clone()));
@@ -609,17 +635,6 @@ fn embedded_workflow_schedule_refuses_embedded_profile_and_agent_override() {
         .unwrap_err();
         assert!(err.contains(raw) && err.contains("land"), "{raw}: {err}");
     }
-
-    let err = refuse_embedded_schedule(
-        "land",
-        &booking(
-            "agent",
-            serde_json::json!({ "profile": "shared_only", "agent": "triager", "prompt": "p" }),
-        ),
-        load,
-    )
-    .unwrap_err();
-    assert!(err.contains("triager") && err.contains("land"), "{err}");
 
     assert!(
         refuse_embedded_schedule(
@@ -1983,5 +1998,80 @@ fn step_facts_returns_no_snapshot_when_run_list_errors() {
     assert_eq!(
         facts.at_timeout, None,
         "run::list error must store no snapshot, never NotRegistered"
+    );
+}
+
+#[test]
+fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        home.join("agents/claude.md"),
+        "---\ndescription: Claude base\nheadroom: 5h.left>=10\ntools: [Read]\n---\nClaude base.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/codex.md"),
+        "---\ndescription: Codex base\nheadroom: 5h.left>=60\ntools: [Read]\n---\nCodex base.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("agents/reviewer.md"),
+        "---\ndescription: Reviewer\nagent: claude\ntools: [Read]\n---\nReview.\n",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    let effective = crate::config::effective::load_with_roots(&machine, &project, &home).unwrap();
+
+    // Without a pin, `reviewer` inherits `claude` base's headroom.
+    let unpinned = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "reviewer", "prompt": "check" }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(unpinned.len(), 1);
+    assert_eq!(unpinned[0].kind.as_str(), "claude");
+    assert_eq!(
+        unpinned[0].headroom,
+        Some(("reviewer".to_owned(), "5h.left>=10".to_owned()))
+    );
+
+    // Pinning onto `codex` reads `codex` base's headroom instead of `claude`'s.
+    let pinned = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "reviewer", "agent": "codex", "prompt": "check" }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(pinned.len(), 1);
+    assert_eq!(pinned[0].kind.as_str(), "codex");
+    assert_eq!(
+        pinned[0].headroom,
+        Some(("reviewer".to_owned(), "5h.left>=60".to_owned()))
+    );
+
+    // Bare harness seat reads that kind base's headroom.
+    let bare = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({ "profile": "codex", "prompt": "check" }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(bare.len(), 1);
+    assert_eq!(bare[0].kind.as_str(), "codex");
+    assert_eq!(
+        bare[0].headroom,
+        Some(("codex".to_owned(), "5h.left>=60".to_owned()))
     );
 }

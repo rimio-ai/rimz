@@ -998,3 +998,67 @@ fn session_not_recorded_names_only_a_provisional_id_of_a_kind_that_resumes() {
     .map(|(kind, id)| session_not_recorded(kind, &crate::ids::AgentSessionId::from(id)));
     assert_eq!(actual, [true, false, false]);
 }
+
+#[test]
+fn resolve_harness_resolves_kinds_aliases_and_variants_and_refuses_unknown() {
+    use clap::Parser;
+    use std::error::Error;
+
+    assert_eq!(resolve_harness("pi").unwrap().name(), "pi");
+    assert_eq!(
+        resolve_harness(" opencode-mini ").unwrap().name(),
+        "opencode-mini"
+    );
+    assert_eq!(resolve_harness("mcode").unwrap().name(), "minimax");
+    assert_eq!(resolve_harness("agy").unwrap().name(), "antigravity");
+
+    let err = resolve_harness("nosuch").unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("nosuch"), "{msg}");
+    for name in runtime_names() {
+        assert!(msg.contains(name), "missing runtime `{name}` in: {msg}");
+    }
+
+    #[derive(Debug, Parser)]
+    struct HarnessProbe {
+        #[arg(long, value_parser = resolve_harness)]
+        harness: Option<Runtime>,
+    }
+
+    let ok = HarnessProbe::try_parse_from(["probe", "--harness", "opencode-mini"]).unwrap();
+    assert_eq!(ok.harness.map(Runtime::name), Some("opencode-mini"));
+
+    let clap_err = HarnessProbe::try_parse_from(["probe", "--harness", "nosuch"]).unwrap_err();
+    let source = clap_err
+        .source()
+        .and_then(|err| err.downcast_ref::<UnknownHarnessErr>())
+        .expect("clap must retain UnknownHarnessErr as Error::source() for the host relay");
+    assert_eq!(source, &err);
+}
+
+#[test]
+fn runtime_runs_model_matches_provider_and_keeps_model_rules() {
+    let rt = |name: &str| find_runtime(name).unwrap();
+    let cases = [
+        ("claude", "opus", true),
+        ("claude", "gpt-5", false),
+        ("claude", "custom-model", true),
+        ("codex", "gpt-5", true),
+        ("codex", "opus", false),
+        ("codex", "custom-model", true),
+        ("pi", "opus", true),
+        ("pi", "gpt-5", true),
+        ("pi", "neon", true),
+        ("opencode-mini", "opus", true),
+        ("opencode-mini", "gpt-5", true),
+        ("antigravity", "neon", true),
+        ("antigravity", "claude-sonnet-4-6", true),
+        ("antigravity", "gpt-5", false),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(harness, model, _)| rt(harness).runs_model(model))
+        .collect();
+    let expected: Vec<_> = cases.iter().map(|&(_, _, want)| want).collect();
+    assert_eq!(actual, expected);
+}

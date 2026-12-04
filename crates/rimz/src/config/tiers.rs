@@ -204,12 +204,14 @@ impl TierConfig {
         })
     }
 
-    /// Pick the first buildable, available model at `tier` or above. A failed walk names why each
-    /// kind it tried could not build.
+    /// Pick the first buildable, available model at `tier` or above. When `pinned` is `Some`,
+    /// only entries `pinned` can run (`Runtime::runs_model`) qualify and they are keyed to
+    /// `pinned`'s kind. A failed walk names why each kind it tried could not build.
     pub(super) fn walk<'a, R>(
         &self,
         tier: ModelTier,
         preference: &TierPreference,
+        pinned: Option<agents::Runtime>,
         unbuildable: impl Fn(&str) -> Option<&'a str>,
         mut unavailable: impl FnMut(&str, &str) -> Option<R>,
     ) -> Result<TierPick<R>, TierError> {
@@ -217,9 +219,9 @@ impl TierConfig {
         let mut skipped = Vec::new();
         let mut build_passes = Vec::new();
         let mut refused = BTreeMap::new();
-        let engine = preference
-            .family
-            .as_deref()
+        let engine = pinned
+            .map(agents::Runtime::kind)
+            .or(preference.family.as_deref())
             .filter(|kind| agents::runs_other_providers_models(kind));
         for (candidate_tier, row) in self.rows.range(tier..) {
             let mut entries: Vec<_> = row.iter().collect();
@@ -238,7 +240,10 @@ impl TierConfig {
                 }
             });
             for model in entries {
-                let Some(kind) = engine.or_else(|| agents::definition_model_kind(model)) else {
+                let Some(kind) = (match pinned {
+                    Some(harness) => harness.runs_model(model).then(|| harness.kind()),
+                    None => engine.or_else(|| agents::definition_model_kind(model)),
+                }) else {
                     continue;
                 };
                 if let Some(error) = unbuildable(kind) {
@@ -311,6 +316,7 @@ mod tests {
                         family: Some(family.into()),
                         model: None,
                     },
+                    None,
                     |_| None,
                     |_, _| None::<()>,
                 )
@@ -338,6 +344,7 @@ mod tests {
                     family: Some("opencode".into()),
                     model: None,
                 },
+                None,
                 |_| None,
                 |kind, _| (kind == "claude").then_some("exhausted"),
             )
@@ -373,6 +380,7 @@ mod tests {
                     family: family.map(str::to_owned),
                     model: model.map(str::to_owned),
                 },
+                None,
                 |_| None,
                 |kind, model| {
                     checked.push((kind.to_owned(), model.to_owned()));
@@ -419,6 +427,7 @@ mod tests {
                 .walk(
                     ModelTier::Senior,
                     &TierPreference::default(),
+                    None,
                     |kind| (kind == "claude").then_some("drop the user-only skill"),
                     |_, _| spent.then_some("spent"),
                 )
@@ -439,6 +448,7 @@ mod tests {
                         family: Some("codex".into()),
                         ..Default::default()
                     },
+                    None,
                     |kind| (kind == "claude").then_some("drop the user-only skill"),
                     |_, _| spent.then_some("spent"),
                 )
@@ -463,6 +473,7 @@ mod tests {
             .walk(
                 ModelTier::Senior,
                 &preference,
+                None,
                 |_| None,
                 |_, model| (model == "opus").then_some("spent"),
             )
@@ -483,7 +494,7 @@ mod tests {
                 model: model.map(str::to_owned),
                 family: family.map(str::to_owned),
             };
-            let pick = table.walk(tier, &preference, |_| None, |_, _| None::<()>);
+            let pick = table.walk(tier, &preference, None, |_| None, |_, _| None::<()>);
             assert!(pick.is_ok(), "walk must choose {expected}: {pick:?}");
             assert_eq!(pick.unwrap().model, expected);
         }
@@ -492,6 +503,7 @@ mod tests {
             .walk(
                 ModelTier::Senior,
                 &preference,
+                None,
                 |kind| (kind != "codex").then_some("cannot build Claude"),
                 |_, _| None::<()>,
             )
@@ -503,6 +515,7 @@ mod tests {
             .walk(
                 ModelTier::Senior,
                 &preference,
+                None,
                 |_| None,
                 |_, model| (model != "fable").then_some("spent"),
             )
@@ -514,6 +527,7 @@ mod tests {
             .walk(
                 ModelTier::Senior,
                 &preference,
+                None,
                 |_| None,
                 |_, _| Some("spent"),
             )
@@ -525,6 +539,7 @@ mod tests {
                 .walk(
                     ModelTier::Senior,
                     &preference,
+                    None,
                     |_| Some("cannot build"),
                     |_, _| None::<()>
                 )
@@ -536,6 +551,7 @@ mod tests {
             .walk(
                 ModelTier::Senior,
                 &preference,
+                None,
                 |_| None,
                 |_, _| Some("spent"),
             )
@@ -602,6 +618,7 @@ mod tests {
                     model: None,
                     family: Some(family.to_owned()),
                 },
+                None,
                 |_| None,
                 |_, _| None::<()>,
             )

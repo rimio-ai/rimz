@@ -2,7 +2,7 @@
 //! file, a launch, or a resume runs on.
 //!
 //! Three entries share the predicates here: [`file`] for a definition's own engine, [`launch`]
-//! for a fresh launch under its flags and `--agent`, and [`resume`] for a resume held to the
+//! for a fresh launch under its flags and `--harness`, and [`resume`] for a resume held to the
 //! session's kind. None of them reads a table or the disk: whether a kind builds and whether a
 //! model can take a launch come in through a [`Probe`]. The variant
 //! follows one rule, [`variant`], on every path.
@@ -29,13 +29,18 @@ pub(super) fn is_inherit_model(model: &str) -> bool {
 }
 
 /// The parent's engine carried into a supervised subagent launch so a profile with
-/// `model: inherit` resolves against the parent's kind and model without passing through
-/// model-moves-kind or `--agent` override rules.
+/// `model: inherit` resolves against the parent's kind and model.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ParentEngine {
-    /// The parent's kind opted into `model: inherit`; `model` is `Some` when RimZ holds a
-    /// launch-ready model for the parent, else `None` (`Model::FromBase`).
-    Resolved { kind: String, model: Option<String> },
+    /// The parent's kind opted into `model: inherit`; `model` is the parent's launch-ready
+    /// spelling when RimZ holds one (`None` -> `Model::FromBase`), and `identity` is the
+    /// provider-neutral model id (`AgentState::current_model`, stripping Pi's outer provider
+    /// prefix) checked when `--harness` pins a different provider kind.
+    Resolved {
+        kind: String,
+        model: Option<String>,
+        identity: Option<String>,
+    },
     /// The parent's kind does not support `model: inherit` or lacks the facts to reproduce the
     /// engine; launching an inheriting profile refuses with `reason`.
     Unsupported { kind: String, reason: String },
@@ -53,13 +58,12 @@ impl ParentEngine {
 type Availability =
     dyn Fn(&str, Option<&crate::ids::LoginName>, &str) -> Option<TierSkipReason> + Send + Sync;
 
-/// What a launch asks of every agent cell it starts: `--agent`, `--model`, `--tier`, the tier
+/// What a launch asks of every agent cell it starts: `--harness`, `--model`, `--tier`, the tier
 /// table they walk, which models can take a launch now, and, for a resume, the engine the
 /// session's launch recorded. The default is a fresh launch with no flags that reads every model
 /// as available.
 #[derive(Clone, Default)]
 pub struct Selection {
-    agent: Option<String>,
     harness: Option<agents::Runtime>,
     model: Option<String>,
     tier: Option<ModelTier>,
@@ -82,7 +86,6 @@ struct Recorded {
 impl std::fmt::Debug for Selection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Selection")
-            .field("agent", &self.agent)
             .field("harness", &self.harness)
             .field("model", &self.model)
             .field("tier", &self.tier)
@@ -99,13 +102,6 @@ impl Selection {
             tiers: tiers.clone(),
             ..Self::default()
         }
-    }
-
-    /// Sets `--agent`; a blank value is none.
-    #[must_use]
-    pub fn agent(mut self, agent: Option<&str>) -> Self {
-        self.agent = nonblank(agent);
-        self
     }
 
     /// Sets the explicit or replayed runtime pin (`--harness` or converted launch record).
@@ -192,34 +188,18 @@ impl Selection {
         self
     }
 
-    /// The resume this selection asks of a cell with L and X, when it resumes a session.
-    pub(crate) fn resume_of<'a>(
-        &'a self,
-        l: Side<'a>,
-        x: Option<Side<'a>>,
-        role: Option<&'a str>,
-    ) -> Option<Resume<'a>> {
+    /// The resume this selection asks of a cell with L, when it resumes a session.
+    pub(crate) fn resume_of<'a>(&'a self, l: Side<'a>) -> Option<Resume<'a>> {
         let session = self.session.as_ref()?;
         Some(Resume {
             session: &session.kind,
             l,
-            x,
             harness: self.harness,
-            role,
             model: self.model.as_deref(),
             tier: self.tier,
             recorded: session.model.as_ref().map(Option::as_deref),
             stamp: session.stamp.as_ref(),
         })
-    }
-
-    /// Whether this selection resumes a session.
-    pub(crate) fn resumes(&self) -> bool {
-        self.session.is_some()
-    }
-
-    pub fn agent_name(&self) -> Option<&str> {
-        self.agent.as_deref()
     }
 
     pub fn harness_flag(&self) -> Option<agents::Runtime> {
@@ -238,12 +218,11 @@ impl Selection {
         &self.tiers
     }
 
-    /// The same launch with `--agent`, `--model` and `--tier` dropped, for the cells a launch
+    /// The same launch with `--harness`, `--model` and `--tier` dropped, for the cells a launch
     /// builds but does not start.
     #[must_use]
     pub(crate) fn without_flags(&self) -> Self {
         Self {
-            agent: None,
             harness: None,
             model: None,
             tier: None,
@@ -312,8 +291,8 @@ pub(crate) enum EngineErr {
     /// The written lines or the flags contradict each other.
     #[error("{0}")]
     Conflict(String),
-    /// A definition the build under the chosen engine depends on failed: the chain, `--agent`,
-    /// or the final kind's base.
+    /// A definition the build under the chosen engine depends on failed: the chain or the final
+    /// kind's base.
     #[error("{}", .0.message)]
     DependsOnFailed(DefinitionErr),
     /// The build under the chosen engine failed for another reason.
@@ -327,16 +306,6 @@ pub(crate) enum EngineErr {
         reason: String,
         exclusions: BTreeMap<String, DefinitionErr>,
         blocked: Option<DefinitionCause>,
-    },
-    /// `--agent` runs on a kind other than the session's.
-    #[error(
-        "this session is {session}, but --agent {agent} is {requested}; resume with a same-kind \
-         profile or launch fresh"
-    )]
-    OtherKind {
-        session: String,
-        agent: String,
-        requested: String,
     },
     /// L now runs on another kind and does not build under the session's.
     #[error("now resolves to {now}, but this session is {was}")]
@@ -383,7 +352,7 @@ pub(super) struct Lines<'a> {
     pub family: Option<&'a str>,
 }
 
-/// One side of a launch: the launched name L, or the `--agent` value X.
+/// The launched name L as the engine reads it.
 #[derive(Clone, Debug)]
 pub(crate) struct Side<'a> {
     /// The name as the user gave it, for messages.
@@ -415,32 +384,25 @@ impl<'a> Side<'a> {
             file: false,
         }
     }
-
-    fn writes_engine(&self) -> bool {
-        self.model.is_some() || self.tier.is_some() || self.inherit_model
-    }
 }
 
-/// A fresh launch: L, X, the model the launched team role writes, the `--model` and
-/// `--tier` flags, and the parent's engine on a supervised subagent launch.
+/// A fresh launch: L, an optional `--harness` pin, the model the launched team role writes, the
+/// `--model` and `--tier` flags, and the parent's engine on a supervised subagent launch.
 pub(crate) struct Launch<'a> {
     pub l: Side<'a>,
-    pub x: Option<Side<'a>>,
+    pub harness: Option<agents::Runtime>,
     pub role: Option<&'a str>,
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
     pub parent: Option<&'a ParentEngine>,
 }
 
-/// A resume of a session: its kind, L as its lines stand now, X, the flags, and what the
-/// session's launch recorded.
+/// A resume of a session: its kind, L as its lines stand now, an optional `--harness` pin, the
+/// flags, and what the session's launch recorded.
 pub(crate) struct Resume<'a> {
     pub session: &'a str,
     pub l: Side<'a>,
-    pub x: Option<Side<'a>>,
     pub harness: Option<agents::Runtime>,
-    /// The model the resumed team role writes, which only X's fresh choice ranks.
-    pub role: Option<&'a str>,
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
     /// The recorded launch's model when a record exists; `Some(None)` when it ran with none.
@@ -448,8 +410,7 @@ pub(crate) struct Resume<'a> {
     pub stamp: Option<&'a TierStamp>,
 }
 
-/// The variant a launch runs: its owner's (X's when the launch names one, L's otherwise), kept
-/// only when the final kind is the owner's kind.
+/// The variant a launch runs: its owner's, kept only when the final kind is the owner's kind.
 pub(crate) fn variant(
     kind: &str,
     owner_kind: &str,
@@ -536,14 +497,30 @@ pub(super) fn file<T>(
 ) -> Result<(Engine, T), EngineErr> {
     let (kind, variant) = file_kind(lines)?;
     match tier {
-        Some(tier) => walk_tier(tiers, tier, preference, kind, variant, probe),
+        Some(tier) => walk_tier(tiers, tier, preference, kind, variant, None, probe),
         None => build(kind, variant, Model::written(lines.model), None, probe),
     }
 }
 
-/// Refuses flags that contradict each other or `--agent`.
+/// Refuses when an explicit `--harness` cannot run `model`, naming the harness, model, and
+/// recovery flags.
+pub(crate) fn check_harness_model(harness: agents::Runtime, model: &str) -> Result<(), String> {
+    if harness.runs_model(model) {
+        return Ok(());
+    }
+    let implied = agents::definition_model_kind(model)
+        .expect("runs_model returns false only when model names another kind");
+    Err(format!(
+        "--harness {} cannot run model `{model}` ({implied}); pass a {} `--model` or `--tier`, \
+         or omit `--harness`",
+        harness.name(),
+        harness.kind()
+    ))
+}
+
+/// Refuses flags that contradict each other or `--harness`.
 pub(crate) fn check_flags(
-    x: Option<&Side<'_>>,
+    harness: Option<agents::Runtime>,
     model: Option<&str>,
     tier: Option<ModelTier>,
 ) -> Result<(), EngineErr> {
@@ -562,222 +539,214 @@ pub(crate) fn check_flags(
                 .to_owned(),
         ));
     }
-    if let (Some(x), Some(model)) = (x, model) {
-        crate::harness::spec::check_agent_model_family(x.name, x.kind, model)
-            .map_err(EngineErr::Conflict)?;
+    if let (Some(harness), Some(model)) = (harness, model) {
+        check_harness_model(harness, model).map_err(EngineErr::Conflict)?;
     }
     Ok(())
 }
 
-/// A fresh launch's engine, flags first: `--tier` walks under X's family, else L's preference;
-/// `--model` runs on X's kind, else moves a launch that names a file to the model's provider;
-/// then X's written engine; then the role's model, on X's kind where that kind keeps it from the
-/// kind the role moves the seat to, else on that kind; then L's tier, then X's kind with L's model
-/// where that kind keeps it. The chosen engine is built through `probe`.
+/// A fresh launch's engine, flags first: with an explicit `--harness` H, the model is chosen as
+/// without it (flag, `model: inherit`, role, tier, profile chain, else H's base) and refused if H
+/// cannot run it (`runs(H, M)`); without H, a model moves the seat unless its chain keeps it.
+/// The chosen engine is built through `probe`.
 pub(crate) fn launch<T>(
     req: &Launch<'_>,
     tiers: &TierConfig,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
-    check_flags(req.x.as_ref(), req.model, req.tier)?;
-    let owner = req.x.as_ref().unwrap_or(&req.l);
-    let walk_preference = || {
-        req.x
-            .as_ref()
-            .map_or_else(|| req.l.preference.clone(), |x| family(x.kind))
-    };
+    check_flags(req.harness, req.model, req.tier)?;
     if let Some(tier) = req.tier {
         return walk_tier(
             tiers,
             tier,
-            &walk_preference(),
-            owner.kind,
-            owner.variant,
+            &req.l.preference,
+            req.l.kind,
+            req.l.variant,
+            req.harness,
             probe,
         );
     }
-    let (kind, model) = if let Some(model) = req.model {
-        let kind = if let Some(x) = &req.x {
-            x.kind
-        } else if req.l.file || req.l.kind.is_empty() {
-            let from = (!req.l.kind.is_empty()).then_some(req.l.kind);
-            match model_moves_to(from, model) {
-                Some(owner) => owner,
-                None if !req.l.kind.is_empty() => req.l.kind,
-                None => {
-                    return Err(EngineErr::Conflict(format!(
-                        "profile `{}` has `model: inherit` and no `agent:`, and `--model {model}` \
-                         names no runtime; pass `--agent`",
-                        req.l.name
-                    )));
-                }
+    let (kind, chosen_variant, model) = if let Some(model) = req.model {
+        match req.harness {
+            Some(harness) => (
+                harness.kind(),
+                harness.variant,
+                Model::Named(model.to_owned()),
+            ),
+            None => {
+                let kind = if req.l.file || req.l.kind.is_empty() {
+                    let from = (!req.l.kind.is_empty()).then_some(req.l.kind);
+                    match model_moves_to(from, model) {
+                        Some(owner) => owner,
+                        None if !req.l.kind.is_empty() => req.l.kind,
+                        None => {
+                            return Err(EngineErr::Conflict(format!(
+                                "profile `{}` has `model: inherit` and no `agent:`, and `--model \
+                                 {model}` names no runtime; pass `--harness`",
+                                req.l.name
+                            )));
+                        }
+                    }
+                } else {
+                    req.l.kind
+                };
+                (
+                    kind,
+                    variant(kind, req.l.kind, req.l.variant),
+                    Model::Named(model.to_owned()),
+                )
             }
-        } else {
-            req.l.kind
-        };
-        (kind, Model::Named(model.to_owned()))
+        }
     } else if req.l.inherit_model {
         if let Some(parent) = req.parent {
-            return inherit_from_parent(Some(&req.l), req.x.as_ref(), owner, parent, tiers, probe);
-        } else if let Some(x) = &req.x {
-            if let Some(tier) = x.tier {
-                return walk_tier(tiers, tier, &x.preference, x.kind, x.variant, probe);
-            }
-            (x.kind, Model::written(x.model))
+            return inherit_from_parent(&req.l, req.harness, parent, probe);
+        } else if let Some(harness) = req.harness {
+            (harness.kind(), harness.variant, Model::FromBase)
         } else if !req.l.kind.is_empty() {
-            (req.l.kind, Model::FromBase)
+            (req.l.kind, req.l.variant, Model::FromBase)
         } else {
             return Err(EngineErr::Conflict(format!(
                 "profile `{}` has `model: inherit` and no `agent:`, and this launch has no \
-                 parent; pass `--agent` or `--model`",
+                 parent; pass `--harness` or `--model`",
                 req.l.name
             )));
         }
-    } else if let Some(x) = req.x.as_ref().filter(|x| x.writes_engine()) {
-        if let Some(tier) = x.tier {
-            return walk_tier(tiers, tier, &x.preference, x.kind, x.variant, probe);
+    } else if let Some(model) = req.role {
+        match req.harness {
+            Some(harness) => {
+                check_harness_model(harness, model).map_err(EngineErr::Conflict)?;
+                (
+                    harness.kind(),
+                    harness.variant,
+                    Model::Named(model.to_owned()),
+                )
+            }
+            None => {
+                let kind = seat_kind(req.l.kind, Some(model), true);
+                (
+                    kind,
+                    variant(kind, req.l.kind, req.l.variant),
+                    Model::Named(model.to_owned()),
+                )
+            }
         }
-        if x.inherit_model
-            && let Some(parent) = req.parent
-        {
-            return inherit_from_parent(None, Some(x), owner, parent, tiers, probe);
-        }
-        (x.kind, Model::written(x.model))
-    } else if let Some(model) = req.role.filter(|model| {
-        req.x.as_ref().is_none_or(|x| {
-            keeps_inherited_model(seat_kind(req.l.kind, Some(model), true), x.kind, model)
-        })
-    }) {
-        let kind = req
-            .x
-            .as_ref()
-            .map_or_else(|| seat_kind(req.l.kind, Some(model), true), |x| x.kind);
-        (kind, Model::Named(model.to_owned()))
     } else if let Some(tier) = req.l.tier {
         return walk_tier(
             tiers,
             tier,
-            &walk_preference(),
-            owner.kind,
-            owner.variant,
+            &req.l.preference,
+            req.l.kind,
+            req.l.variant,
+            req.harness,
             probe,
         );
     } else {
-        let model = req
-            .l
-            .model
-            .filter(|model| keeps_inherited_model(req.l.kind, owner.kind, model));
-        (owner.kind, Model::written(model))
+        match req.harness {
+            Some(harness) => {
+                if let Some(model) = req.l.model {
+                    check_harness_model(harness, model).map_err(EngineErr::Conflict)?;
+                    (
+                        harness.kind(),
+                        harness.variant,
+                        Model::Named(model.to_owned()),
+                    )
+                } else {
+                    (harness.kind(), harness.variant, Model::FromBase)
+                }
+            }
+            None => (req.l.kind, req.l.variant, Model::written(req.l.model)),
+        }
     };
-    build(
-        kind,
-        variant(kind, owner.kind, owner.variant),
-        model,
-        None,
-        probe,
-    )
+    build(kind, chosen_variant, model, None, probe)
 }
 
 fn inherit_from_parent<T>(
-    profile: Option<&Side<'_>>,
-    agent_override: Option<&Side<'_>>,
-    owner: &Side<'_>,
+    l: &Side<'_>,
+    harness: Option<agents::Runtime>,
     parent: &ParentEngine,
-    tiers: &TierConfig,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
     let parent_kind = parent.kind();
-    if let Some(l) = profile
-        && !l.kind.is_empty()
-        && l.kind != parent_kind
-    {
+    if harness.is_none() && !l.kind.is_empty() && l.kind != parent_kind {
         return Err(EngineErr::Conflict(format!(
             "profile `{}` pins `agent: {}` with `model: inherit`, which cannot inherit \
              from a {parent_kind} parent; pass `--model` or remove `agent:`",
             l.name, l.kind
         )));
     }
-    if let Some(x) = agent_override
-        && x.kind != parent_kind
-    {
-        return Err(EngineErr::Conflict(format!(
-            "`--agent {}` runs on {}, which cannot inherit from a {parent_kind} parent; \
-             pass `--model` or omit `--agent`",
-            x.name, x.kind
-        )));
-    }
-    if let Some(x) = agent_override.filter(|x| x.model.is_some() || x.tier.is_some()) {
-        if let Some(tier) = x.tier {
-            let (engine, built) = walk_tier(tiers, tier, &x.preference, x.kind, x.variant, probe)?;
-            if engine.kind != parent_kind {
-                return Err(EngineErr::Conflict(format!(
-                    "`--agent {}` tier `{tier}` picked {}, which cannot inherit from a \
-                     {parent_kind} parent; pass `--model` or omit `--agent`",
-                    x.name, engine.kind
-                )));
-            }
-            return Ok((engine, built));
-        }
-        return build(
-            x.kind,
-            variant(x.kind, owner.kind, owner.variant),
-            Model::written(x.model),
-            None,
-            probe,
-        );
-    }
     match parent {
         ParentEngine::Unsupported { reason, .. } => Err(EngineErr::Conflict(reason.clone())),
-        ParentEngine::Resolved { kind, model } => build(
+        ParentEngine::Resolved {
             kind,
-            variant(kind, owner.kind, owner.variant),
-            Model::written(model.as_deref()),
-            None,
-            probe,
-        ),
+            model,
+            identity,
+        } => match harness {
+            None => build(
+                kind,
+                variant(kind, l.kind, l.variant),
+                Model::written(model.as_deref()),
+                None,
+                probe,
+            ),
+            Some(harness) if harness.kind() == kind => build(
+                harness.kind(),
+                harness.variant,
+                Model::written(model.as_deref()),
+                None,
+                probe,
+            ),
+            Some(harness) => {
+                let Some(id) = identity.as_deref() else {
+                    return Err(EngineErr::Conflict(format!(
+                        "--harness {} cannot inherit from a {kind} parent whose model is \
+                         unknown; pass `--model` or omit `--harness`",
+                        harness.name()
+                    )));
+                };
+                check_harness_model(harness, id).map_err(EngineErr::Conflict)?;
+                build(
+                    harness.kind(),
+                    harness.variant,
+                    Model::Named(id.to_owned()),
+                    None,
+                    probe,
+                )
+            }
+        },
     }
 }
 
-/// A resume's engine, held to the session's kind: X given on the resume (nothing recorded) of
-/// another kind refuses, while a recorded X keeps the session's kind; `--tier` takes its
-/// own row on that kind and never climbs; `--model` runs as given unless it names a tier or a
-/// model the session's kind does not run; then the record's model when
-/// a record exists, none included, keeping the stamp only when it names that model; else the
-/// stamp's; else X as a fresh launch would choose it, on the session's kind with X's or L's model
-/// where X's choice lands elsewhere; else L's tier, never climbing, or L's model where the
-/// session's kind keeps it. A failed build under the session's kind reads as
-/// [`EngineErr::KindChanged`] only when L now runs on another kind, X given or not.
+/// Why `harness` cannot resume a session of kind `session`, or `None` when it is of that kind.
+pub(crate) fn cross_kind_resume(session: &str, harness: agents::Runtime) -> Option<String> {
+    (harness.kind() != session).then(|| {
+        format!(
+            "this session is {session}, but --harness {} is {}; resume with a same-kind harness \
+             or launch fresh",
+            harness.name(),
+            harness.kind()
+        )
+    })
+}
+
+/// A resume's engine, held to the session's kind: `--harness` of another kind refuses; `--tier`
+/// takes its own row on that kind and never climbs; `--model` runs as given unless it names a
+/// tier or a model the session's kind does not run; then the record's model when a record exists,
+/// none included, keeping the stamp only when it names that model; else the stamp's; else L's
+/// tier, never climbing, or L's model where the session's kind keeps it. A failed build under the
+/// session's kind reads as [`EngineErr::KindChanged`] only when L now runs on another kind.
 pub(crate) fn resume<T>(
     req: &Resume<'_>,
     tiers: &TierConfig,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
     let session = req.session;
-    // A recorded X ran where its tier walk landed, which can be another kind than its own.
-    let given_x = req
-        .x
-        .as_ref()
-        .filter(|_| req.recorded.is_none() && req.stamp.is_none());
-    check_flags(given_x, req.model, req.tier)?;
-    if let Some(x) = given_x
-        && x.kind != session
+    if let Some(reason) = req
+        .harness
+        .and_then(|harness| cross_kind_resume(session, harness))
     {
-        return Err(EngineErr::OtherKind {
-            session: session.to_owned(),
-            agent: x.name.to_owned(),
-            requested: x.kind.to_owned(),
-        });
+        return Err(EngineErr::Conflict(reason));
     }
-    if let Some(harness) = req.harness
-        && harness.kind() != session
-    {
-        return Err(EngineErr::Conflict(format!(
-            "this session is {session}, but --harness {} is {}; resume with a same-kind harness \
-             or launch fresh",
-            harness.name(),
-            harness.kind()
-        )));
-    }
+    check_flags(None, req.model, req.tier)?;
     if let Some(model) = req.model
         && let Some(owner) = model_moves_to(Some(session), model).filter(|owner| *owner != session)
     {
@@ -788,10 +757,7 @@ pub(crate) fn resume<T>(
     }
     let variant = match req.harness {
         Some(harness) => harness.variant,
-        None => {
-            let owner = req.x.as_ref().unwrap_or(&req.l);
-            variant(session, owner.kind, owner.variant)
-        }
+        None => variant(session, req.l.kind, req.l.variant),
     };
     let (model, tier) = if let Some(tier) = req.tier {
         let stamp = session_tier(tiers, tier, session, &mut *probe.unavailable)?;
@@ -807,29 +773,6 @@ pub(crate) fn resume<T>(
         (model, tier)
     } else if let Some(stamp) = req.stamp {
         (Model::Named(stamp.model.clone()), Some(stamp.clone()))
-    } else if let Some(x) = &req.x {
-        let fresh = Launch {
-            l: req.l.clone(),
-            x: Some(x.clone()),
-            role: req.role,
-            model: None,
-            tier: None,
-            parent: None,
-        };
-        if let Ok(built) = launch(&fresh, tiers, probe)
-            && built.0.kind == session
-        {
-            return Ok(built);
-        }
-        let model = if x.writes_engine() {
-            x.model
-        } else {
-            req.l.model
-        };
-        (
-            Model::written(model.filter(|model| keeps_inherited_model(x.kind, session, model))),
-            None,
-        )
     } else if let Some(tier) = req.l.tier {
         let stamp = session_tier(tiers, tier, session, &mut *probe.unavailable)?;
         (Model::Named(stamp.model.clone()), Some(stamp))
@@ -893,17 +836,25 @@ fn client(preference: &TierPreference) -> Option<&str> {
         .filter(|kind| agents::runs_other_providers_models(kind))
 }
 
-/// Builds each kind a walk of `tier` under `preference` tries, once: the one engine when the
-/// family runs every provider's models, else each kind the tier table names from `tier` up,
-/// under its first entry's model. Returns the builds and the refusals, by kind.
+/// Builds each kind a walk of `tier` under `preference` (or a pinned `--harness`) tries, once:
+/// the pinned harness under its first eligible entry, else the one engine when the family runs
+/// every provider's models, else each kind the tier table names from `tier` up under its first
+/// entry's model. Returns the builds and the refusals, by kind.
 fn tier_builds<T>(
     tiers: &TierConfig,
     tier: ModelTier,
     preference: &TierPreference,
     (owner_kind, owner_variant): (&str, Option<&'static Variant>),
+    pinned: Option<agents::Runtime>,
     probe: &mut Probe<'_, T>,
 ) -> (BTreeMap<String, T>, BTreeMap<String, DefinitionErr>) {
-    let candidates: Vec<(&str, Option<&str>)> = if let Some(client) = client(preference) {
+    let candidates: Vec<(&str, Option<&str>)> = if let Some(harness) = pinned {
+        tiers
+            .entries(tier)
+            .find(|(_, _, model)| harness.runs_model(model))
+            .map(|(_, _, model)| vec![(harness.kind(), Some(model))])
+            .unwrap_or_default()
+    } else if let Some(client) = client(preference) {
         vec![(client, None)]
     } else {
         tiers
@@ -939,7 +890,7 @@ pub(super) fn tier_exclusions<T>(
     probe: &mut Probe<'_, T>,
 ) -> Vec<TierExclusion> {
     let client = client(preference);
-    let (_, exclusions) = tier_builds(tiers, tier, preference, owner, probe);
+    let (_, exclusions) = tier_builds(tiers, tier, preference, owner, None, probe);
     exclusions
         .into_iter()
         .filter_map(|(kind, error)| {
@@ -956,40 +907,43 @@ pub(super) fn tier_exclusions<T>(
         .collect()
 }
 
-/// Walks `tier` upward under `preference`: builds each candidate kind once, as
-/// [`tier_builds`] does, then picks as [`pick_tier`] does.
+/// Walks `tier` upward under `preference` and an optional `--harness` pin: builds each candidate
+/// kind once, as [`tier_builds`] does, then picks as [`pick_tier`] does.
 pub(super) fn walk_tier<T>(
     tiers: &TierConfig,
     tier: ModelTier,
     preference: &TierPreference,
     owner_kind: &str,
     owner_variant: Option<&'static Variant>,
+    pinned: Option<agents::Runtime>,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
-    let owner = (owner_kind, owner_variant);
-    let (built, exclusions) = tier_builds(tiers, tier, preference, owner, probe);
+    let owner = pinned.map_or((owner_kind, owner_variant), |harness| {
+        (harness.kind(), harness.variant)
+    });
+    let builds = tier_builds(tiers, tier, preference, owner, pinned, probe);
     pick_tier(
         tiers,
         tier,
         preference,
         owner,
-        built,
-        &exclusions,
+        pinned,
+        builds,
         &mut *probe.unavailable,
     )
 }
 
-/// Walks `tier` upward under `preference` over kinds already built (`built`) or refused
-/// (`exclusions`): passes over the refused kinds and the models `unavailable` names, takes the
-/// first buildable entry when every one is unavailable, and never descends. The variant is the
-/// owner's, by [`variant`].
+/// Walks `tier` upward under `preference` (and an optional `--harness` pin) over kinds already
+/// built (`built`) or refused (`exclusions`): passes over the refused kinds and the models
+/// `unavailable` names, takes the first buildable eligible entry when every one is unavailable,
+/// and never descends. The variant is the pin's or owner's, by [`variant`].
 fn pick_tier<T>(
     tiers: &TierConfig,
     tier: ModelTier,
     preference: &TierPreference,
     (owner_kind, owner_variant): (&str, Option<&'static Variant>),
-    mut built: BTreeMap<String, T>,
-    exclusions: &BTreeMap<String, DefinitionErr>,
+    pinned: Option<agents::Runtime>,
+    (mut built, exclusions): (BTreeMap<String, T>, BTreeMap<String, DefinitionErr>),
     unavailable: &mut dyn FnMut(&str, &str) -> Option<TierSkipReason>,
 ) -> Result<(Engine, T), EngineErr> {
     // Any one model clears the tier, so the first failed dependency met is the one to fix.
@@ -998,6 +952,7 @@ fn pick_tier<T>(
         .walk(
             tier,
             preference,
+            pinned,
             |kind| {
                 let error: &DefinitionErr = exclusions.get(kind)?;
                 if matches!(error.cause, DefinitionCause::DependsOnFailed { .. }) {
@@ -1009,8 +964,16 @@ fn pick_tier<T>(
         )
         .map_err(|error| EngineErr::NoEligible {
             tier,
-            reason: error.to_string(),
-            exclusions: exclusions.clone(),
+            reason: match pinned {
+                Some(harness) => format!(
+                    "--harness {} has {error}; pass a {} `--model` or `--tier`, or omit \
+                     `--harness`",
+                    harness.name(),
+                    harness.kind()
+                ),
+                None => error.to_string(),
+            },
+            exclusions,
             blocked: blocked.get().cloned(),
         })?;
     let render = built

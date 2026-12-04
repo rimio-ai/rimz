@@ -353,15 +353,7 @@ pub(super) fn refresh_heavy_lanes(
             &resume_messages,
         )
     });
-    let seated = base.agents.iter().any(|agent| {
-        agent.team.is_some()
-            || agent.profile.is_some()
-            || agent
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref())
-                .is_some()
-    });
+    let seated = !base.agents.is_empty();
     let policy = if seated {
         SeatPolicy::load(config, base.project_root.as_deref())
     } else {
@@ -689,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn heavy_lanes_load_seat_policy_for_bare_kind_with_recorded_agent() {
+    fn heavy_lanes_load_seat_policy_for_bare_harness_seat() {
         let dir = tempfile::tempdir().unwrap();
         let workspace = WorkspaceId::from_project_root(dir.path());
         let state_paths = crate::StatePaths::under(workspace.clone(), dir.path()).unwrap();
@@ -700,12 +692,12 @@ mod tests {
         std::fs::create_dir_all(home.join("agents")).unwrap();
         std::fs::write(
             home.join("agents/codex.md"),
-            "---\ndescription: Codex base\ntools: [Read]\n---\nCodex house.\n",
+            "---\ndescription: Codex base\nkeep-warm: 3h\ntools: [Read]\n---\nCodex house.\n",
         )
         .unwrap();
         std::fs::write(
             home.join("agents/astra.md"),
-            "---\ndescription: Astra\nagent: codex\nkeep-warm: 3h\n---\n",
+            "---\ndescription: Astra\nagent: codex\nkeep-warm: 5h\n---\n",
         )
         .unwrap();
         let mut config = MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
@@ -716,6 +708,7 @@ mod tests {
         bare.status = AgentStatus::Idle;
         bare.profile = None;
         bare.team = None;
+        // Even a bare seat with no profile and a legacy `record.agent` reads its actual kind base.
         bare.record = Some(Box::new(crate::agents::LaunchRecord {
             agent: Some("astra".to_owned()),
             ..Default::default()
@@ -737,7 +730,7 @@ mod tests {
         assert_eq!(
             cache.horizons.get(&keep_warm::horizon_key(&bare)),
             Some(&10_800),
-            "bare kind launched under --agent X must load seat policy in refresh_heavy_lanes: {cache:?}"
+            "bare harness seat must load its actual kind base policy in refresh_heavy_lanes: {cache:?}"
         );
     }
 }

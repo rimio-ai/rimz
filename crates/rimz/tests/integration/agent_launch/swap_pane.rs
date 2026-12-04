@@ -339,7 +339,7 @@ fn molt_onto_antigravity_with_a_broken_base_refuses_before_swap() {
             &[1],
             false,
             seat_launch(),
-            &["--agent", "antigravity"],
+            &["--harness", "antigravity"],
             |env| {
                 write_seat(env, base);
             },

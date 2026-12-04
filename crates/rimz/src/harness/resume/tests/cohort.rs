@@ -589,33 +589,27 @@ fn member_posture_carries_the_fresh_team_prompt_layer() {
 }
 
 #[test]
-fn member_posture_rebases_into_the_fresh_team_prompt_layer() {
+fn member_posture_keeps_the_fresh_team_prompt_layer_and_discards_legacy_agent() {
     let (mut teams, mut profiles, commands) = staged_member_configs();
     let team = teams.0.get_mut("forge").unwrap();
     let base = team.roles[0].system_prompt_file.take();
-    let built = project_profiles(
-        "[profiles.claude-plan]\ndescription = 'Plan'\nagent = 'claude'\n\
-         [profiles.base]\ndescription = 'Base'\nagent = 'claude'\n",
-    );
-    profiles.0.extend(built.0);
-    if let Some(base_src) = base
-        && let Some(row) = profiles.0.get_mut("base")
-    {
-        row.system_prompt_file = Some(base_src);
-    }
-    let fresh = crate::harness::spec::resolve_spec_with_agent_override(
+    let mut claude_base = profile("claude");
+    claude_base.kind_base = true;
+    claude_base.system_prompt_file = base;
+    profiles.0.insert("claude".into(), claude_base);
+    let fresh = crate::harness::spec::resolve_spec_with_selection(
         Some("forge.planner"),
         &profiles,
         &profiles,
         &commands,
         &teams,
-        Some("base"),
+        crate::config::Selection::default(),
     )
     .unwrap();
     let expected = fresh.agent_cells().next().unwrap().team_prompt.clone();
     assert!(expected.is_some());
     let record = crate::agents::LaunchRecord {
-        agent: Some("base".into()),
+        agent: Some("legacy-base".into()),
         ..Default::default()
     };
     let posture = resolve_member_posture(
@@ -633,8 +627,12 @@ fn member_posture_rebases_into_the_fresh_team_prompt_layer() {
         Some("planner"),
     );
     assert_eq!(
-        (posture.degraded, posture.launch.team_prompt),
-        (None, expected)
+        (
+            posture.degraded,
+            posture.launch.team_prompt,
+            posture.launch.discarded_legacy_agent.as_deref()
+        ),
+        (None, expected, Some("legacy-base"))
     );
 }
 
@@ -795,8 +793,7 @@ fn replacement_base_rescues_a_deleted_base() {
 }
 
 fn check_replacement_base(saved_base: Option<&str>) {
-    let mut profiles = profiles("planner", profile("claude"));
-    profiles.0.insert("reviewer".into(), profile("claude"));
+    let profiles = profiles("planner", profile("claude"));
     let mut agent = agent("claude", "a1", "/repo", 1);
     agent.profile = Some("planner".into());
     agent.mode = Some(PermissionMode::Yolo);
@@ -813,7 +810,8 @@ fn check_replacement_base(saved_base: Option<&str>) {
         &profiles,
         None,
         &ResumeOverrides {
-            agent: Some("reviewer"),
+            selection: crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness("claude").unwrap())),
             ..Default::default()
         },
     )
@@ -821,6 +819,9 @@ fn check_replacement_base(saved_base: Option<&str>) {
     let cell = layout.agent_cells().next().unwrap();
     assert_eq!(cell.launch.mode, Some(PermissionMode::Yolo));
     assert!(cell.args.contains(&"--dangerously-skip-permissions".into()));
+    let rec = cell.launch.record.as_ref().unwrap();
+    assert_eq!(rec.harness.as_deref(), Some("claude"));
+    assert_eq!(rec.agent, None);
 }
 
 #[test]
@@ -1148,17 +1149,13 @@ fn absent_record_effort_reaches_the_cohort_exec_request() {
 #[test]
 fn resume_overrides_keep_provider_args_and_record_in_sync() {
     use crate::config::tiers::ModelTier;
-    let mut profiles = project_profiles(
-        "[profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'claude'\n\
-         model = 'sonnet'\neffort = 'low'\nargs = '--strict-mcp-config'\n",
-    );
-    let (_definitions, planner) = tiered_claude("planner", None);
-    profiles.0.extend(planner.0);
+    let (_definitions, profiles) = tiered_claude("planner", None);
     let tiers = crate::config::tiers::TierConfig::default();
     let root = tempfile::tempdir().unwrap();
     let runtime =
         RuntimePaths::under(WorkspaceId::from_project_root(root.path()), root.path()).unwrap();
-    for base in [None, Some("reviewer")] {
+    let claude = crate::agents::resolve_harness("claude").unwrap();
+    for harness in [None, Some(claude)] {
         for tier in [None, Some(ModelTier::Principal)] {
             for (model, effort) in [
                 (None, None),
@@ -1186,8 +1183,9 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                     &profiles,
                     None,
                     &ResumeOverrides {
-                        agent: base,
-                        selection: crate::config::Selection::new(&tiers).tier(tier),
+                        selection: crate::config::Selection::new(&tiers)
+                            .tier(tier)
+                            .harness(harness),
                         preset: crate::agents::LaunchPreset {
                             model: model.map(str::to_owned),
                             effort: effort.map(str::to_owned),
@@ -1236,30 +1234,21 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                     assert_eq!(
                         values,
                         vec![expected.as_deref().unwrap()],
-                        "{base:?} {tier:?} {model:?} {effort:?}: {flag}"
+                        "{harness:?} {tier:?} {model:?} {effort:?}: {flag}"
                     );
                 }
                 assert_eq!(record.model, request.identity.params.model);
                 assert_eq!(record.effort, request.identity.params.effort);
                 assert_eq!(
                     record.model.as_deref(),
-                    model.or(Some(if tier.is_some() {
-                        "fable"
-                    } else if base.is_some() {
-                        "sonnet"
-                    } else {
-                        "opus[1m]"
-                    }))
+                    model.or(Some(if tier.is_some() { "fable" } else { "opus[1m]" }))
                 );
-                assert_eq!(record.agent.as_deref(), base);
+                assert_eq!(record.agent, None);
                 assert_eq!(
-                    cell.args.iter().any(|arg| arg == "--strict-mcp-config"),
-                    base.is_some()
+                    record.harness.as_deref(),
+                    harness.map(crate::agents::Runtime::name)
                 );
-                assert_eq!(
-                    cell.discarded_legacy_agent.as_deref(),
-                    base.is_none().then_some("reviewer")
-                );
+                assert_eq!(cell.discarded_legacy_agent.as_deref(), Some("reviewer"));
                 if let Some(stamp) = &cell.launch.tier {
                     assert_eq!(record.model.as_deref(), Some(stamp.model.as_str()));
                 }
@@ -1280,14 +1269,7 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                 );
                 assert!(reopened.degraded.is_none());
                 assert_eq!(reopened.launch.record.as_ref().unwrap().agent, None);
-                assert_eq!(reopened.launch.discarded_legacy_agent.as_deref(), base);
-                assert!(
-                    !reopened
-                        .launch
-                        .args
-                        .iter()
-                        .any(|arg| arg == "--strict-mcp-config")
-                );
+                assert_eq!(reopened.launch.discarded_legacy_agent, None);
             }
         }
     }
@@ -1301,7 +1283,8 @@ fn mini_cohort_restore_replays_and_can_drop_the_variant() {
     saved.profile = Some("worker".into());
     saved.record = Some(Box::default());
     let seeds = [CohortSeed::Resume(Box::new(saved))];
-    let actual = [None, Some("opencode")].map(|base| {
+    let full = crate::agents::resolve_harness("opencode").unwrap();
+    let actual = [None, Some(full)].map(|harness| {
         let mut layout = LayoutSpec::single(crate::harness::spec::Cell::agent(
             AgentKind::new_unchecked("opencode"),
         ));
@@ -1311,7 +1294,7 @@ fn mini_cohort_restore_replays_and_can_drop_the_variant() {
             &profiles,
             None,
             &ResumeOverrides {
-                agent: base,
+                selection: crate::config::Selection::default().harness(harness),
                 ..Default::default()
             },
         )
@@ -1334,17 +1317,22 @@ fn mini_cohort_restore_replays_and_can_drop_the_variant() {
 }
 
 #[test]
-fn resume_agent_override_requires_same_kind_and_records_base() {
+fn resume_harness_override_requires_same_kind_and_records_harness() {
     let profiles = project_profiles(
         "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'claude'\nmodel = 'sonnet'\n\
          [profiles.coder]\ndescription = 'Coder'\nagent = 'codex'\n",
     );
+    let claude = crate::agents::resolve_harness("claude").unwrap();
+    let codex = crate::agents::resolve_harness("codex").unwrap();
     let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
         crate::harness::spec::profile_cell("planner", &profiles).unwrap(),
     ));
     let mut agent = agent("claude", "a1", "/repo", 1);
     agent.profile = Some("planner".into());
+    agent.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("opus".into()),
+        ..Default::default()
+    }));
     let mut seeds = vec![CohortSeed::Resume(Box::new(agent))];
     restore_routed_cells(
         &mut layout,
@@ -1352,7 +1340,7 @@ fn resume_agent_override_requires_same_kind_and_records_base() {
         &profiles,
         None,
         &ResumeOverrides {
-            agent: Some("reviewer"),
+            selection: crate::config::Selection::default().harness(Some(claude)),
             ..Default::default()
         },
     )
@@ -1360,17 +1348,19 @@ fn resume_agent_override_requires_same_kind_and_records_base() {
     let cell = layout.agent_cells().next().unwrap();
     assert_eq!(cell.launch.profile.as_deref(), Some("planner"));
     assert_eq!(
-        cell.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("reviewer")
+        cell.launch.record.as_ref().unwrap().harness.as_deref(),
+        Some("claude")
     );
-    assert_eq!(cell.launch.model.as_deref(), Some("sonnet"));
+    assert_eq!(cell.launch.record.as_ref().unwrap().agent, None);
+    assert_eq!(cell.launch.model.as_deref(), Some("opus"));
+    assert!(!cell.resume_model_override);
     let err = restore_routed_cells(
         &mut layout,
         &seeds,
         &profiles,
         None,
         &ResumeOverrides {
-            agent: Some("coder"),
+            selection: crate::config::Selection::default().harness(Some(codex)),
             ..Default::default()
         },
     )
@@ -1395,7 +1385,7 @@ fn resume_agent_override_requires_same_kind_and_records_base() {
         &profiles,
         None,
         &ResumeOverrides {
-            agent: Some("reviewer"),
+            selection: crate::config::Selection::default().harness(Some(claude)),
             ..Default::default()
         },
     )
@@ -2166,7 +2156,7 @@ fn stamped_cohort_resume_replays_recorded_code_mode_over_differing_profile() {
 }
 
 #[test]
-fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_when_unrecorded() {
+fn resume_harness_override_keeps_recorded_code_mode_and_falls_back_to_profile_when_unrecorded() {
     use crate::harness::spec::TuningSource;
 
     let mut profiles = project_profiles(
@@ -2174,13 +2164,11 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
          [profiles.planner]\ndescription = 'Planner'\nagent = 'codex'\ncode-mode = true\n\
          [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'codex'\ncode-mode = false\n",
     );
-    profiles.0.insert(
-        "claude_plain".into(),
-        toml::from_str("agent = 'claude'").unwrap(),
-    );
-    let mut claude_off: Profile = toml::from_str("agent = 'claude'\ncode-mode = false").unwrap();
-    claude_off.tools = Some(crate::agents::ToolSet::parse(&["Read".to_owned()]).unwrap());
-    profiles.0.insert("claude_off".into(), claude_off);
+    let mut claude_plain: Profile = toml::from_str("agent = 'claude'").unwrap();
+    claude_plain.tools = Some(crate::agents::ToolSet::parse(&["Read".to_owned()]).unwrap());
+    profiles.0.insert("claude_plain".into(), claude_plain);
+    let codex_rt = crate::agents::resolve_harness("codex").unwrap();
+    let claude_rt = crate::agents::resolve_harness("claude").unwrap();
     let codex_on = ["-c", "features.code_mode_only=true"];
     let codex_off = [
         "-c",
@@ -2194,40 +2182,34 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
     };
 
     let mut codex_cases = Vec::new();
-    for (saved_profile, recorded, override_agent, want, want_source) in [
+    for (saved_profile, recorded, want, want_source) in [
         (
             "plain",
             Some(Some(true)),
-            "reviewer",
             Some(true),
             Some(TuningSource::Recorded),
         ),
         (
             "plain",
             Some(Some(false)),
-            "planner",
             Some(false),
             Some(TuningSource::Recorded),
         ),
         (
-            "plain",
-            Some(None),
             "reviewer",
+            Some(None),
             Some(false),
             Some(TuningSource::Profile("reviewer".into())),
         ),
         (
-            "plain",
-            None,
             "planner",
+            None,
             Some(true),
             Some(TuningSource::Profile("planner".into())),
         ),
-        // Saved profile sits above the --agent base in the effective chain when unrecorded.
         (
             "planner",
             Some(None),
-            "reviewer",
             Some(true),
             Some(TuningSource::Profile("planner".into())),
         ),
@@ -2249,7 +2231,7 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
             &profiles,
             None,
             &ResumeOverrides {
-                agent: Some(override_agent),
+                selection: crate::config::Selection::default().harness(Some(codex_rt)),
                 ..Default::default()
             },
         )
@@ -2257,10 +2239,11 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
         let cell = layout.agent_cells().next().unwrap();
         let rec = cell.launch.record.as_deref().unwrap();
         codex_cases.push((
-            (saved_profile, recorded, override_agent),
+            (saved_profile, recorded),
             (
                 cell.launch.code_mode,
                 rec.code_mode,
+                rec.harness.clone(),
                 rec.agent.clone(),
                 cell.tuning.code_mode.clone(),
                 has(&cell.args, &codex_on),
@@ -2269,7 +2252,8 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
             (
                 want,
                 recorded.flatten(),
-                Some(override_agent.to_owned()),
+                Some("codex".to_owned()),
+                None,
                 want_source,
                 want == Some(true),
                 want == Some(false),
@@ -2287,7 +2271,7 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
             .collect::<Vec<_>>(),
     );
 
-    // Claude with a tools list also renders REPL/Poll from the recorded code_mode under --agent.
+    // Claude with a tools list also renders REPL/Poll from the recorded code_mode under --harness.
     let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
         crate::harness::spec::profile_cell("claude_plain", &profiles).unwrap(),
     ));
@@ -2303,7 +2287,7 @@ fn resume_agent_override_keeps_recorded_code_mode_and_falls_back_to_override_whe
         &profiles,
         None,
         &ResumeOverrides {
-            agent: Some("claude_off"),
+            selection: crate::config::Selection::default().harness(Some(claude_rt)),
             ..Default::default()
         },
     )
@@ -3759,11 +3743,10 @@ fn explicit_resume_mode_beats_recorded_and_profile_modes() {
 }
 
 #[test]
-fn agent_override_kind_default_mode_does_not_replace_the_saved_mode() {
-    let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-         [profiles.base]\ndescription = 'Base'\nagent = 'claude'\n",
-    );
+fn harness_override_kind_default_mode_does_not_replace_the_saved_mode() {
+    let profiles =
+        project_profiles("[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n");
+    let claude = crate::agents::resolve_harness("claude").unwrap();
     let mut actual = Vec::new();
     for mode in [None, Some(PermissionMode::Ask), Some(PermissionMode::Yolo)] {
         let cell = crate::harness::spec::profile_cell("planner", &profiles).unwrap();
@@ -3771,13 +3754,14 @@ fn agent_override_kind_default_mode_does_not_replace_the_saved_mode() {
         let mut agent = agent("claude", "a1", "/repo", 1);
         agent.profile = Some("planner".into());
         agent.mode = mode;
+        agent.record = Some(Box::default());
         restore_routed_cells(
             &mut layout,
             &[CohortSeed::Resume(Box::new(agent))],
             &profiles,
             None,
             &ResumeOverrides {
-                agent: Some("base"),
+                selection: crate::config::Selection::default().harness(Some(claude)),
                 ..Default::default()
             },
         )
@@ -3791,10 +3775,10 @@ fn agent_override_kind_default_mode_does_not_replace_the_saved_mode() {
             (
                 Some(PermissionMode::Auto),
                 vec![
-                    "--effort".into(),
-                    "xhigh".into(),
                     "--tools".into(),
                     "Read".into(),
+                    "--effort".into(),
+                    "xhigh".into(),
                     "--permission-mode".into(),
                     "auto".into(),
                 ]
@@ -3802,10 +3786,10 @@ fn agent_override_kind_default_mode_does_not_replace_the_saved_mode() {
             (
                 Some(PermissionMode::Ask),
                 vec![
-                    "--effort".into(),
-                    "xhigh".into(),
                     "--tools".into(),
                     "Read".into(),
+                    "--effort".into(),
+                    "xhigh".into(),
                     "--permission-mode".into(),
                     "default".into(),
                 ]
@@ -3813,10 +3797,10 @@ fn agent_override_kind_default_mode_does_not_replace_the_saved_mode() {
             (
                 Some(PermissionMode::Yolo),
                 vec![
-                    "--effort".into(),
-                    "xhigh".into(),
                     "--tools".into(),
                     "Read".into(),
+                    "--effort".into(),
+                    "xhigh".into(),
                     "--dangerously-skip-permissions".into(),
                 ]
             ),
@@ -3825,13 +3809,13 @@ fn agent_override_kind_default_mode_does_not_replace_the_saved_mode() {
 }
 
 #[test]
-fn agent_override_mode_precedence_and_refusals() {
+fn harness_override_mode_precedence_and_refusals() {
     let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\nmode = 'plan'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'claude'\nmode = 'auto'\n\
-         [profiles.helper]\ndescription = 'Helper'\nagent = 'claude'\n",
+        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\nmode = 'plan'\n",
     );
-    let restore = |seed: CohortSeed, base: &str| {
+    let claude = crate::agents::resolve_harness("claude").unwrap();
+    let codex = crate::agents::resolve_harness("codex").unwrap();
+    let restore = |seed: CohortSeed, harness: crate::agents::Runtime| {
         let mut cell = crate::harness::spec::profile_cell("planner", &profiles).unwrap();
         cell.launch.mode = Some(PermissionMode::Yolo);
         let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(cell));
@@ -3842,49 +3826,46 @@ fn agent_override_mode_precedence_and_refusals() {
             &profiles,
             None,
             &ResumeOverrides {
-                agent: Some(base),
+                selection: crate::config::Selection::default().harness(Some(harness)),
                 ..Default::default()
             },
         );
         (before, layout, result)
     };
-    let resumed = |mode: Option<PermissionMode>, profile: &str| {
+    let resumed = |mode: Option<PermissionMode>, profile: &str, recorded: bool| {
         let mut agent = agent("claude", "a1", "/repo", 1);
         agent.profile = Some(profile.into());
         agent.mode = mode;
+        agent.record = recorded.then(Box::default);
         CohortSeed::Resume(Box::new(agent))
     };
-    for (label, seed, base, mode, mode_args) in [
+    for (label, seed, mode, mode_args) in [
         (
-            "a base-declared mode beats the saved mode",
-            resumed(Some(PermissionMode::Yolo), "planner"),
-            "reviewer",
-            PermissionMode::Auto,
-            vec!["--permission-mode", "auto"],
-        ),
-        (
-            "a fresh seat replays its layout cell's mode",
-            CohortSeed::Fresh,
-            "helper",
+            "a recorded resumed seat keeps its saved mode under --harness",
+            resumed(Some(PermissionMode::Yolo), "planner", true),
             PermissionMode::Yolo,
             vec!["--dangerously-skip-permissions"],
         ),
         (
-            "an unstamped seat falls back to the rebased profile's mode",
-            resumed(None, "planner"),
-            "helper",
+            "a fresh refill seat replays its layout cell's mode",
+            CohortSeed::Fresh,
+            PermissionMode::Yolo,
+            vec!["--dangerously-skip-permissions"],
+        ),
+        (
+            "a recorded seat with no saved mode falls back to the profile's mode",
+            resumed(None, "planner", true),
             PermissionMode::Plan,
             vec!["--permission-mode", "plan"],
         ),
         (
-            "a blank base keeps the seat's own profile",
-            resumed(Some(PermissionMode::Yolo), "planner"),
-            "",
+            "an unrecorded unstamped seat keeps its layout cell's mode under --harness",
+            resumed(None, "planner", false),
             PermissionMode::Yolo,
             vec!["--dangerously-skip-permissions"],
         ),
     ] {
-        let (_, layout, result) = restore(seed, base);
+        let (_, layout, result) = restore(seed, claude);
         result.unwrap();
         let cell = layout.agent_cells().next().unwrap();
         assert_eq!(cell.launch.mode, Some(mode), "{label}");
@@ -3894,27 +3875,32 @@ fn agent_override_mode_precedence_and_refusals() {
             cell.args
         );
         assert_eq!(
-            cell.launch.record.as_ref().unwrap().agent.as_deref(),
-            Some(base),
+            cell.launch.record.as_ref().unwrap().harness.as_deref(),
+            Some("claude"),
             "{label}"
         );
-        assert!(cell.resume_model_override, "{label}");
+        assert_eq!(cell.launch.record.as_ref().unwrap().agent, None, "{label}");
+        assert!(!cell.resume_model_override, "{label}");
     }
-    let unknown =
-        crate::harness::spec::resolve_agent_override(Some("ghost"), None, &profiles, None)
-            .unwrap_err()
-            .to_string();
     let retired = crate::harness::spec::profile_cell("retired", &profiles)
         .unwrap_err()
         .to_string();
-    for (seed, base, reason) in [
-        (resumed(None, "planner"), "ghost", unknown),
-        (resumed(None, "retired"), "reviewer", retired),
-    ] {
-        let (before, after, result) = restore(seed, base);
-        assert_eq!(result, Err(PostureDegrade::OverrideRejected { reason }));
-        assert_eq!(after, before);
-    }
+    let (before, after, result) = restore(resumed(None, "retired", true), claude);
+    assert_eq!(
+        result,
+        Err(PostureDegrade::Unresolved {
+            profile: "retired".into(),
+            reason: retired,
+        })
+    );
+    assert_eq!(after, before);
+
+    let (before, after, result) = restore(resumed(None, "planner", true), codex);
+    assert!(
+        matches!(result, Err(PostureDegrade::OverrideRejected { .. })),
+        "{result:?}"
+    );
+    assert_eq!(after, before);
 }
 
 #[test]
@@ -4249,8 +4235,8 @@ fn cohort_continue_resolves_subagent_override_and_refuses_cross_provider_model()
         cell.append_system_prompt_files
     );
 
-    // 2. Cohort `--continue` with `--agent astra` (in agents table) and `--model opus` across
-    //    providers must refuse with the exact cross-provider line.
+    // 2. Cohort `--continue` with `--harness codex` and `--model opus` across providers must
+    //    refuse with the session-kind conflict line.
     let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
         crate::harness::spec::profile_cell("advisor", &machine.subagents.profiles).unwrap(),
     ));
@@ -4260,7 +4246,8 @@ fn cohort_continue_resolves_subagent_override_and_refuses_cross_provider_model()
         &machine.agents.profiles,
         Some(&machine.subagents.profiles),
         &ResumeOverrides {
-            agent: Some("astra"),
+            selection: crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
             preset: crate::agents::LaunchPreset {
                 model: Some("opus".into()),
                 ..Default::default()
@@ -4268,19 +4255,19 @@ fn cohort_continue_resolves_subagent_override_and_refuses_cross_provider_model()
             ..Default::default()
         },
     )
-    .expect_err("cross-provider --agent + --model on cohort resume must refuse");
+    .expect_err("cross-provider --harness + --model on cohort resume must refuse");
     assert_eq!(
         err,
         PostureDegrade::OverrideRejected {
             reason:
-                "--agent astra runs on codex but --model opus runs on claude; choose the same family"
+                "this session is codex, but --model opus runs on claude; resume with a codex model or launch fresh"
                     .into()
         }
     );
 }
 
 #[test]
-fn cohort_resume_same_kind_agent_override_on_tiered_profile_and_kind_base_fallback_succeed() {
+fn cohort_resume_same_kind_harness_override_on_tiered_profile_and_kind_base_fallback_succeed() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::write(
@@ -4303,7 +4290,7 @@ fn cohort_resume_same_kind_agent_override_on_tiered_profile_and_kind_base_fallba
             .unwrap();
 
     // Finding 9 via `restore_routed_cells`: codex session on a claude-only principal-tier profile
-    // resumed with `--agent codex` (with and without `--model sol`).
+    // resumed with `--harness codex` (with and without `--model sol`).
     let codex_seed = AgentState {
         name: Some("codex-worker".into()),
         profile: Some("principal_worker".into()),
@@ -4314,9 +4301,10 @@ fn cohort_resume_same_kind_agent_override_on_tiered_profile_and_kind_base_fallba
         })),
         ..agent("codex", "codex-principal", "/repo", 0)
     };
+    let codex = crate::agents::resolve_harness("codex").unwrap();
     for (label, model_flag, expected_model) in [
-        ("--agent codex", None, None),
-        ("--agent codex --model sol", Some("sol"), Some("sol")),
+        ("--harness codex", None, Some("sol")),
+        ("--harness codex --model sol", Some("sol"), Some("sol")),
     ] {
         let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
             crate::harness::spec::profile_cell("principal_worker", &machine.agents.profiles)
@@ -4328,7 +4316,7 @@ fn cohort_resume_same_kind_agent_override_on_tiered_profile_and_kind_base_fallba
             &machine.agents.profiles,
             Some(&machine.subagents.profiles),
             &ResumeOverrides {
-                agent: Some("codex"),
+                selection: crate::config::Selection::default().harness(Some(codex)),
                 preset: crate::agents::LaunchPreset {
                     model: model_flag.map(str::to_owned),
                     ..Default::default()
@@ -4558,7 +4546,6 @@ fn restore_routed_cells_routes_each_seat_on_its_own_login_availability() {
             &profiles,
             None,
             None,
-            None,
             &crate::config::Selection::new(&tiers),
             None,
         )
@@ -4567,7 +4554,6 @@ fn restore_routed_cells_routes_each_seat_on_its_own_login_availability() {
         let mut coder_cell = crate::harness::spec::profile_cell_for_replay(
             "coder",
             &profiles,
-            None,
             None,
             None,
             &crate::config::Selection::new(&tiers),
@@ -4745,4 +4731,84 @@ fn cohort_resume_blocks_on_live_straggler_and_foreign_namespace_but_ignores_same
     )
     .expect("ended row superseded by same-PID unended row must not block resume");
     assert_eq!(plan.seeds.len(), 1);
+}
+
+#[test]
+fn unstamped_cohort_member_under_harness_keeps_role_model_and_applies_variant() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    std::fs::create_dir(root.path().join("teams")).unwrap();
+    std::fs::write(
+        root.path().join("agents/opencode.md"),
+        "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("agents/worker.md"),
+        "---\ndescription: Worker\nagent: opencode\nmodel: anthropic/claude-sonnet-4-5\n---\nWorker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("teams/squad.md"),
+        "---\ndescription: Squad\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    agent: worker\n    model: anthropic/claude-opus-4-6\n    owns: [Work]\n---\nSquad.\n",
+    )
+    .unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let launch = crate::config::effective::load(&machine, root.path()).unwrap();
+    let resolved = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("squad"),
+        &crate::config::Selection::default(),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .unwrap();
+    let mut layout = resolved.layout;
+    let initial_model = layout.agent_cells().next().unwrap().launch.model.clone();
+    assert_eq!(
+        initial_model.as_deref(),
+        Some("anthropic/claude-opus-4-6"),
+        "team role model must override profile model in layout"
+    );
+
+    let mut member = agent("opencode", "a1", "/repo", 1);
+    member.profile = Some("worker".into());
+    member.team = Some("squad".into());
+    member.role = Some("lead".into());
+    member.record = None;
+    member.tier = None;
+
+    let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
+    restore_routed_cells(
+        &mut layout,
+        &[CohortSeed::Resume(Box::new(member))],
+        &launch.profiles,
+        Some(&launch.subagent_profiles),
+        &ResumeOverrides {
+            team: launch.teams.0.get("squad"),
+            selection: crate::config::Selection::default().harness(Some(mini)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cell = layout.agent_cells().next().unwrap();
+    assert_eq!(
+        cell.launch.model.as_deref(),
+        Some("anthropic/claude-opus-4-6"),
+        "unstamped cohort resume with --harness must keep the team role model"
+    );
+    assert_eq!(
+        cell.args.first().map(String::as_str),
+        Some("mini"),
+        "expected opencode-mini variant args in {:?}",
+        cell.args
+    );
+    assert!(!cell.resume_model_override);
+    let rec = cell.launch.record.as_ref().unwrap();
+    assert_eq!(rec.model.as_deref(), Some("anthropic/claude-opus-4-6"));
+    assert_eq!(rec.harness.as_deref(), Some("opencode-mini"));
+    assert_eq!(rec.agent, None);
 }

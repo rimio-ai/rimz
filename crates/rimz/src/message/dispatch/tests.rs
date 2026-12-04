@@ -1129,22 +1129,20 @@ fn resume_start_follows_what_the_kind_reports_on_resume() {
 }
 
 #[test]
-fn bare_kind_with_recorded_agent_loads_seat_smart_compact() {
+fn bare_harness_seat_loads_kind_base_smart_compact_and_ignores_legacy_record_agent() {
     let mut bare = agent("codex-bare", AgentStatus::Idle);
     bare.kind = AgentKind::new_unchecked("codex");
     bare.profile = None;
     bare.team = None;
-    assert!(!has_seat_config(&bare));
     bare.record = Some(Box::new(crate::agents::LaunchRecord {
         agent: Some("astra".to_owned()),
         ..Default::default()
     }));
-    assert!(has_seat_config(&bare));
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
     std::fs::write(
         home.path().join("agents/codex.md"),
-        "---\ndescription: Codex base\ntools: [Read]\n---\nCodex house.\n",
+        "---\ndescription: Codex base\ntools: [Read]\nsmart-compact: 60k\n---\nCodex house.\n",
     )
     .unwrap();
     std::fs::write(
@@ -1163,8 +1161,19 @@ fn bare_kind_with_recorded_agent_loads_seat_smart_compact() {
     );
     assert_eq!(
         line,
-        Some(crate::store::message::AutoCompact::Tokens(80_000))
+        Some(crate::store::message::AutoCompact::Tokens(60_000))
     );
+    // Dispatch loads seat tables whenever any target resolves to an agent (profile-less included).
+    let snapshot = SidebarSnapshot::build_with_agents(
+        crate::ids::WorkspaceId::from_project_root(home.path()),
+        vec![bare.clone()],
+        Timestamp::now(),
+    );
+    let target = ResolvedTarget {
+        agent: Some(bare),
+        pane: None,
+    };
+    let _loaded = CompactDefaults::load(home.path(), &snapshot, &[target]);
 }
 
 #[test]

@@ -1021,14 +1021,14 @@ impl<'a> ExplainReport<'a> {
             &effective.subagent_profiles,
         );
         let fallback = (resolved_scope == ProfileScope::Subagents).then_some(&effective.profiles);
-        let recorded_agent = rimz::harness::plan::normalized_preset_value(
-            params
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref()),
-        );
-        let model_override =
-            rimz::harness::plan::normalized_preset_value(args.overrides.model.as_deref()).is_some();
+        let override_target =
+            rimz::harness::plan::normalized_preset_value(args.overrides.model.as_deref()).is_some()
+                || args.overrides.harness.is_some()
+                || params
+                    .record
+                    .as_ref()
+                    .and_then(|record| record.harness.as_deref())
+                    .is_some();
         let adapter = rimz::agents::find_definition(request.kind.as_str())
             .expect("compiled agent has an adapter");
         // A source names the layer that supplied the planned value; a value the plan
@@ -1044,9 +1044,8 @@ impl<'a> ExplainReport<'a> {
             name,
             chain: rimz::harness::spec::explain_profile_chain(
                 name,
-                recorded_agent.as_deref(),
                 request.kind.as_str(),
-                model_override,
+                override_target,
                 profiles,
                 fallback,
             ),
@@ -1230,7 +1229,6 @@ impl<'a> ExplainReport<'a> {
                 } else {
                     rimz::harness::subagent_policy::allowed_specs(
                         params.profile.as_deref(),
-                        recorded_agent.as_deref(),
                         Some(request.kind.as_str()),
                         scope,
                         &effective.profiles,
@@ -1397,14 +1395,14 @@ fn applied_overrides(
             effort.unwrap_or("-")
         ));
     }
-    for (flag, value) in [
-        ("--model", &overrides.model),
-        ("--agent", &overrides.agent),
-        ("--effort", &overrides.effort),
-    ] {
-        if let Some(value) = value {
-            flags.push(format!("{flag} {value}"));
-        }
+    if let Some(model) = &overrides.model {
+        flags.push(format!("--model {model}"));
+    }
+    if let Some(harness) = overrides.harness {
+        flags.push(format!("--harness {}", harness.name()));
+    }
+    if let Some(effort) = &overrides.effort {
+        flags.push(format!("--effort {effort}"));
     }
     match overrides.fast_override() {
         Some(true) => flags.push("--fast".to_owned()),

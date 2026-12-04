@@ -2888,14 +2888,14 @@ fn seat_added_rimz_message_is_settled_at_launch() {
     };
     let seat_cell = |loaded: &crate::config::definitions::LoadedDefinitions,
                      spec: &str,
-                     agent_override: Option<&str>| {
-        let layout = crate::harness::spec::resolve_spec_with_agent_override(
+                     harness: Option<&str>| {
+        let layout = crate::harness::spec::resolve_spec_with_harness(
             Some(spec),
             &loaded.agent_profiles,
             &loaded.agent_profiles,
             &base_machine.agents.commands,
             &loaded.teams,
-            agent_override,
+            harness,
         )
         .unwrap();
         layout.agent_cells().next().unwrap().clone()
@@ -3345,7 +3345,7 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
         base_machine.harness.auto_compact_default(),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    let layout = crate::harness::spec::resolve_spec_with_agent_override(
+    let layout = crate::harness::spec::resolve_spec_with_harness(
         Some("probe.judge"),
         &loaded.agent_profiles,
         &loaded.agent_profiles,
@@ -3731,7 +3731,7 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
         let mut request = launch(kind, None, &[]);
         request.subagent = subagent;
         if let Some(spec) = spec {
-            let layout = crate::harness::spec::resolve_spec_with_agent_override(
+            let layout = crate::harness::spec::resolve_spec_with_harness(
                 Some(spec),
                 &loaded.agent_profiles,
                 &loaded.agent_profiles,
@@ -3960,20 +3960,20 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
     assert!(native(&granted, "claude").0);
     // A bare launch on a kind base whose own `tools:` names `Agent` beside default `mcps` warns
     // in its words.
-    let agent_base = compile(
+    let kind_base = compile(
         &[("agents/claude.md", "tools: [Bash, Read, Agent, Skill]")],
         Some("claude"),
         "claude",
         false,
     );
-    let [message] = messages(&agent_base).try_into().unwrap();
+    let [message] = messages(&kind_base).try_into().unwrap();
     assert!(
         message.contains(
             "/.rimz/agents/claude.md lists `Agent` in `tools:` and gets `rimz-subagents`"
         ),
         "{message}"
     );
-    assert!(native(&agent_base, "claude").1);
+    assert!(native(&kind_base, "claude").1);
     // A blanket that reaches `rimz-subagents` neither served nor as a skill keeps `Agent`
     // without a warning.
     for (tools, warned) in [

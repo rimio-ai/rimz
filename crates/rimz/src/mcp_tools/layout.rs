@@ -31,7 +31,7 @@ struct Launch {
     prompt: String,
     description: Option<String>,
     name: Option<String>,
-    agent: Option<String>,
+    harness: Option<crate::agents::Runtime>,
     worktree: Option<String>,
     cwd: Option<PathBuf>,
     existing: bool,
@@ -59,7 +59,11 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
     if let Some(name) = args.name.as_deref() {
         crate::harness::plan::validate_agent_name(name)?;
     }
-    let agent = crate::harness::plan::normalized_preset_value(args.agent.as_deref());
+    let harness = crate::harness::plan::normalized_preset_value(args.agent.as_deref())
+        .map(|raw| {
+            crate::agents::resolve_harness(&raw).map_err(|err| Failure::new(err.to_string()))
+        })
+        .transpose()?;
     let call = CallSpec {
         stay: args.stay,
         schema: args.schema.clone(),
@@ -84,7 +88,7 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
         request.existing = args.existing;
         request.name.clone_from(&args.name);
         request.description.clone_from(&args.description);
-        request.agent = agent;
+        request.harness = harness;
         request.call = Some(call);
         return launch_worker(&room, machine, &request);
     }
@@ -96,7 +100,7 @@ pub(super) fn launch_agent(tools: &Tools, args: &Agent) -> Result<Answer, Failur
             prompt: args.prompt.clone(),
             description: args.description.clone(),
             name: args.name.clone(),
-            agent,
+            harness,
             worktree: args.worktree.clone(),
             cwd,
             existing: args.existing,
@@ -139,7 +143,7 @@ pub(super) fn launch_team(tools: &Tools, args: &Team) -> Result<Answer, Failure>
             prompt: args.prompt.clone(),
             description: args.description.clone(),
             name: None,
-            agent: None,
+            harness: None,
             worktree: Some(args.worktree.clone()),
             cwd: None,
             existing: args.existing,
@@ -439,7 +443,7 @@ fn enter_and_launch(
             ..CohortRequest::default()
         },
         overrides: LaunchOverrides {
-            agent: launch.agent,
+            harness: launch.harness,
             ..LaunchOverrides::default()
         },
         teams_scene: launch.teams_scene,

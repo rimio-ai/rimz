@@ -32,7 +32,6 @@ pub enum SubagentCatalog {
 /// allowed; a home with no subagent profiles otherwise lists nothing.
 pub fn catalog(
     caller_profile: Option<&str>,
-    caller_agent: Option<&str>,
     caller_kind: Option<&str>,
     scope: ProfileScope,
     profiles: &ProfilesConfig,
@@ -41,7 +40,6 @@ pub fn catalog(
 ) -> SubagentCatalog {
     let allowed = allowed_specs(
         caller_profile,
-        caller_agent,
         caller_kind,
         scope,
         profiles,
@@ -53,7 +51,6 @@ pub fn catalog(
 
     let caller_workflow = caller_profile
         .and_then(crate::config::split_embedded_profile)
-        .or_else(|| caller_agent.and_then(crate::config::split_embedded_profile))
         .map(|(workflow, _)| workflow);
     let claimed = |bare: &str| {
         caller_workflow.is_some_and(|workflow| {
@@ -172,10 +169,9 @@ fn reminder_profile(profile: &SubagentProfile) -> String {
 }
 
 /// The effective `subagents:` allowlist for a caller, resolved in launch chain order under
-/// its recorded `--agent` and kind.
+/// its actual kind.
 pub fn allowed_specs(
     caller_profile: Option<&str>,
-    caller_agent: Option<&str>,
     caller_kind: Option<&str>,
     scope: ProfileScope,
     profiles: &ProfilesConfig,
@@ -183,15 +179,13 @@ pub fn allowed_specs(
 ) -> Option<Vec<String>> {
     resolve_seat_setting(
         caller_profile,
-        caller_agent,
         caller_kind,
         scope,
         profiles,
         subagent_profiles,
-        true,
         |profile| {
             // A Markdown definition listing the native Agent tool refuses any `subagents:`
-            // list from lower layers (override or final kind base).
+            // list from lower layers (actual kind base).
             if profile.definition.is_some()
                 && profile
                     .tools
@@ -216,10 +210,6 @@ pub fn check_allowed(
     let scope = ProfileScope::for_launch(caller.profile_scope, caller.is_launched_child());
     let Some(allowed) = allowed_specs(
         caller.profile.as_deref(),
-        caller
-            .record
-            .as_ref()
-            .and_then(|record| record.agent.as_deref()),
         Some(caller.kind.as_str()),
         scope,
         profiles,
@@ -238,12 +228,6 @@ pub fn check_allowed(
         caller_profile: caller
             .profile
             .clone()
-            .or_else(|| {
-                caller
-                    .record
-                    .as_ref()
-                    .and_then(|record| record.agent.clone())
-            })
             .unwrap_or_else(|| caller.kind.to_string()),
         profile: requested.to_owned(),
         allowed: format!("[{}]", allowed.join(", ")),
