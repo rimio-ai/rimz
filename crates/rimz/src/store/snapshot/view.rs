@@ -37,7 +37,9 @@ mod score;
 use providers::format_plan_label;
 pub(crate) use providers::sort_windows;
 
-pub(crate) use budget::{CreditDisplay, ProviderBar, ProviderBudget, WindowReading};
+pub(crate) use budget::{
+    BalanceBar, BalanceBarKind, CreditDisplay, ProviderBar, ProviderBudget, WindowReading,
+};
 pub use layout::{AgentWorktreeGroup, group_live_agents_by_worktree};
 pub(crate) use layout::{HeldRank, group_partition};
 use model::cohort_team;
@@ -157,7 +159,7 @@ fn agent_panes_is_empty(panes: &Arc<Vec<PaneAgent>>) -> bool {
 /// A bump renames the one `*_contract_is_version_<N>` test in
 /// `assemble/tests.rs` rather than adding a second, and its reason goes in its
 /// own `pre_<x>_..._is_not_a_fresh_view` test.
-pub const SNAPSHOT_VERSION: u32 = 136;
+pub const SNAPSHOT_VERSION: u32 = 137;
 
 /// The first rollup row matching an exact provider and session identity.
 pub fn find_agent<'a>(

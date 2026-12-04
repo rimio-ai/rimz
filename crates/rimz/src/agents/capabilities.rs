@@ -1710,6 +1710,14 @@ pub trait AccountCapability: CoreCapability {
         false
     }
 
+    /// Whether an unmetered, decided account still schedules direct
+    /// account-usage reads and earns a provider panel (for example, a prepaid
+    /// wallet balance). Defaults to `false` so API-key panels do not start
+    /// direct reads.
+    fn reads_unmetered_usage(&self) -> bool {
+        false
+    }
+
     /// How a launch or loop refusal names the provider account behind an exact
     /// binding of `scope`; `None` names it by kind and the scope's raw parts.
     fn account_label(&self, _scope: &ProviderAccountScope) -> Option<String> {

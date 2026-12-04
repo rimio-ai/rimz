@@ -515,6 +515,24 @@ fn aggregate_values(snapshot: &SidebarSnapshot) -> Vec<(AggregateKey, Option<Str
                 }),
             ),
             (
+                PanelField::Balance,
+                panel.balance.as_ref().map(|wallets| {
+                    wallets
+                        .iter()
+                        .map(|wallet| match wallet.bonus {
+                            Some(bonus) => format!(
+                                "{}:{}+{}",
+                                wallet.currency,
+                                cents(wallet.amount),
+                                cents(bonus)
+                            ),
+                            None => format!("{}:{}", wallet.currency, cents(wallet.amount)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }),
+            ),
+            (
                 PanelField::RedeemForecast,
                 panel.redeem_forecast.map(|forecast| {
                     match forecast {
@@ -662,6 +680,18 @@ mod tests {
                 effect: crate::agents::RedeemEffect::RestartsWindow,
                 grants: Vec::new(),
             }),
+            balance: Some(vec![
+                crate::agents::WalletBalance {
+                    currency: "CNY".to_owned(),
+                    amount: 42.5,
+                    bonus: Some(10.25),
+                },
+                crate::agents::WalletBalance {
+                    currency: "USD".to_owned(),
+                    amount: 3.0,
+                    bonus: None,
+                },
+            ]),
             redeem_forecast: Some(crate::store::snapshot::RedeemForecast::Armed),
             ..provider_panel(
                 "claude",
@@ -714,6 +744,10 @@ mod tests {
             .collect::<Vec<_>>();
         let expected = [
             ("cockpit_tally", "400001"),
+            (
+                "provider_field:claude@default:balance",
+                "CNY:4250+1025,USD:300",
+            ),
             (
                 "provider_field:claude@default:day_budget",
                 "1250/5000/parked",

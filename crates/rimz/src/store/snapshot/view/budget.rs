@@ -6,7 +6,7 @@
 use jiff::Timestamp;
 
 use crate::agents::context::PaceReading;
-use crate::agents::{Entitlement, ExtraCredits, RateLimitWindow};
+use crate::agents::{Entitlement, ExtraCredits, RateLimitWindow, WalletBalance};
 
 use super::SidebarProviderPanel;
 
@@ -17,8 +17,12 @@ pub(crate) enum ProviderBudget<'a> {
     Undecided,
     /// The plan lapsed; `since` is `None` when the stamp is unrepresentable.
     Lapsed { since: Option<Timestamp> },
-    /// An unmetered account: one `api` credit row.
-    Api(CreditDisplay),
+    /// An unmetered account: one `api` credit row, plus optional prepaid wallet
+    /// balance rows kept separate from USD extra credits.
+    Api {
+        credits: CreditDisplay,
+        balances: Vec<BalanceBar<'a>>,
+    },
     /// A metered account whose windows have not arrived: one unknown row per
     /// definition-declared label, or one blank-label row when there are none.
     Pending(&'a [String]),
@@ -57,6 +61,21 @@ pub(crate) enum WindowReading {
         /// The absolute-amount ceiling a longer window sets, in percent.
         ceiling: Option<u8>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BalanceBarKind {
+    /// Topped-up / normal wallet balance (`bal`).
+    Normal,
+    /// Granted / bonus wallet balance (`bns`), emitted only when positive.
+    Bonus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BalanceBar<'a> {
+    pub kind: BalanceBarKind,
+    pub currency: &'a str,
+    pub amount: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -126,7 +145,13 @@ impl SidebarProviderPanel {
         }
         let credits = CreditDisplay::classify(self.extra_credits.as_ref());
         if !self.metered {
-            return ProviderBudget::Api(credits);
+            return ProviderBudget::Api {
+                credits,
+                balances: self
+                    .balance
+                    .as_deref()
+                    .map_or_else(Vec::new, select_balance_bars),
+            };
         }
         if self.windows.is_empty() {
             return ProviderBudget::Pending(&self.window_placeholders);
@@ -148,6 +173,29 @@ impl SidebarProviderPanel {
         });
         ProviderBudget::Bars(bars)
     }
+}
+
+/// Normal and positive bonus wallet bars in the order supplied by the adapter.
+/// Bonus rows emit only when `bonus > 0`.
+fn select_balance_bars(wallets: &[WalletBalance]) -> Vec<BalanceBar<'_>> {
+    let mut bars: Vec<BalanceBar<'_>> = wallets
+        .iter()
+        .map(|wallet| BalanceBar {
+            kind: BalanceBarKind::Normal,
+            currency: wallet.currency.as_str(),
+            amount: wallet.amount,
+        })
+        .collect();
+    for wallet in wallets {
+        if let Some(bonus) = wallet.bonus.filter(|bonus| *bonus > 0.0) {
+            bars.push(BalanceBar {
+                kind: BalanceBarKind::Bonus,
+                currency: wallet.currency.as_str(),
+                amount: bonus,
+            });
+        }
+    }
+    bars
 }
 
 /// The rows in draw order. Named quotas each keep a row; otherwise the two

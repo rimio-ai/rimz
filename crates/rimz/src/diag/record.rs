@@ -2464,6 +2464,7 @@ pub enum PanelField {
     MonthBudget,
     ExtraCredits,
     ResetCredits,
+    Balance,
     RedeemForecast,
 }
 
@@ -2478,6 +2479,7 @@ impl PanelField {
             Self::MonthBudget => "month_budget",
             Self::ExtraCredits => "extra_credits",
             Self::ResetCredits => "reset_credits",
+            Self::Balance => "balance",
             Self::RedeemForecast => "redeem_forecast",
         }
     }

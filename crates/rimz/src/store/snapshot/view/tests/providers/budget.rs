@@ -124,7 +124,10 @@ fn budget_precedence_runs_undecided_lapsed_api_pending_then_bars() {
     panel.entitlement = Entitlement::Ok;
     assert_eq!(
         panel.budget(now()),
-        ProviderBudget::Api(CreditDisplay::Missing),
+        ProviderBudget::Api {
+            credits: CreditDisplay::Missing,
+            balances: Vec::new(),
+        },
         "an unmetered panel reads credit even beside windows"
     );
 
@@ -475,4 +478,209 @@ fn a_spent_window_hides_only_the_shorter_windows_it_gates() {
 
     panel.windows = vec![durationless(30), window(WEEK, Some(100))];
     assert_eq!(durations(&panel), [0, WEEK]);
+}
+
+#[test]
+fn unmetered_wallet_balances_emit_normal_then_positive_bonus_in_reported_order() {
+    use crate::agents::WalletBalance;
+    use crate::store::snapshot::{BalanceBar, BalanceBarKind};
+
+    let mut p = panel(false);
+    p.balance = Some(vec![WalletBalance {
+        currency: "CNY".to_owned(),
+        amount: 42.5,
+        bonus: Some(10.0),
+    }]);
+    assert_eq!(
+        p.budget(now()),
+        ProviderBudget::Api {
+            credits: CreditDisplay::Missing,
+            balances: vec![
+                BalanceBar {
+                    kind: BalanceBarKind::Normal,
+                    currency: "CNY",
+                    amount: 42.5,
+                },
+                BalanceBar {
+                    kind: BalanceBarKind::Bonus,
+                    currency: "CNY",
+                    amount: 10.0,
+                },
+            ],
+        }
+    );
+
+    // Zero normal with positive bonus keeps `bal` at 0 and shows `bns` separately.
+    p.balance = Some(vec![WalletBalance {
+        currency: "CNY".to_owned(),
+        amount: 0.0,
+        bonus: Some(5.0),
+    }]);
+    assert_eq!(
+        p.budget(now()),
+        ProviderBudget::Api {
+            credits: CreditDisplay::Missing,
+            balances: vec![
+                BalanceBar {
+                    kind: BalanceBarKind::Normal,
+                    currency: "CNY",
+                    amount: 0.0,
+                },
+                BalanceBar {
+                    kind: BalanceBarKind::Bonus,
+                    currency: "CNY",
+                    amount: 5.0,
+                },
+            ],
+        }
+    );
+
+    // Non-positive bonus emits no bonus row.
+    p.balance = Some(vec![WalletBalance {
+        currency: "USD".to_owned(),
+        amount: 0.0,
+        bonus: Some(0.0),
+    }]);
+    assert_eq!(
+        p.budget(now()),
+        ProviderBudget::Api {
+            credits: CreditDisplay::Missing,
+            balances: vec![BalanceBar {
+                kind: BalanceBarKind::Normal,
+                currency: "USD",
+                amount: 0.0,
+            }],
+        }
+    );
+
+    // Multiple currencies preserve reported order (no CNY-first reordering).
+    p.balance = Some(vec![
+        WalletBalance {
+            currency: "USD".to_owned(),
+            amount: 12.0,
+            bonus: None,
+        },
+        WalletBalance {
+            currency: "CNY".to_owned(),
+            amount: 88.0,
+            bonus: Some(3.0),
+        },
+        WalletBalance {
+            currency: "EUR".to_owned(),
+            amount: 5.0,
+            bonus: None,
+        },
+    ]);
+    assert_eq!(
+        p.budget(now()),
+        ProviderBudget::Api {
+            credits: CreditDisplay::Missing,
+            balances: vec![
+                BalanceBar {
+                    kind: BalanceBarKind::Normal,
+                    currency: "USD",
+                    amount: 12.0,
+                },
+                BalanceBar {
+                    kind: BalanceBarKind::Normal,
+                    currency: "CNY",
+                    amount: 88.0,
+                },
+                BalanceBar {
+                    kind: BalanceBarKind::Normal,
+                    currency: "EUR",
+                    amount: 5.0,
+                },
+                BalanceBar {
+                    kind: BalanceBarKind::Bonus,
+                    currency: "CNY",
+                    amount: 3.0,
+                },
+            ],
+        }
+    );
+
+    p.balance = Some(Vec::new());
+    assert_eq!(
+        p.budget(now()),
+        ProviderBudget::Api {
+            credits: CreditDisplay::Missing,
+            balances: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn signed_in_unmetered_deepseek_earns_provider_panel_without_sessions() {
+    use crate::agents::AgentAccount;
+    use crate::ids::{AgentKind, LoginKey, WorkspaceId};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let ds_key = LoginKey::default_for(AgentKind::new_unchecked("deepseek"));
+    let claude_key = LoginKey::default_for(AgentKind::new_unchecked("claude"));
+    let unmetered_account = || AgentAccount {
+        metered: Some(false),
+        account_key: Some("hashed-key".to_owned()),
+        ..Default::default()
+    };
+    let probed = BTreeMap::from([
+        (ds_key.clone(), unmetered_account()),
+        (claude_key.clone(), unmetered_account()),
+    ]);
+    let logins = BTreeSet::from([ds_key, claude_key]);
+    let snapshot = crate::store::snapshot::SidebarSnapshot::build(
+        WorkspaceId::from_project_root(std::path::Path::new("/tmp/deepseek-panel")),
+        Vec::new(),
+        now(),
+    )
+    .with_provider_aggregates(
+        &crate::config::AccountsConfig::default(),
+        &probed,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &logins,
+    );
+    let kinds: Vec<&str> = snapshot.providers.iter().map(|p| p.kind.as_str()).collect();
+    assert_eq!(kinds, vec!["deepseek"]);
+    assert!(snapshot.providers[0].logged_in);
+
+    // A logged-out version-only stub keeps its history-earned panel but reads as
+    // signed out, so it schedules no wallet read.
+    let ds_key = LoginKey::default_for(AgentKind::new_unchecked("deepseek"));
+    let version_only = BTreeMap::from([(
+        ds_key.clone(),
+        AgentAccount {
+            version: Some("0.20.2".to_owned()),
+            ..Default::default()
+        },
+    )]);
+    let spending = BTreeMap::from([(
+        ds_key.clone(),
+        crate::agents::SpendTally {
+            year: crate::agents::SpendWindow {
+                usd: 5.0,
+                sessions: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )]);
+    let logged_out = crate::store::snapshot::SidebarSnapshot::build(
+        WorkspaceId::from_project_root(std::path::Path::new("/tmp/deepseek-panel")),
+        Vec::new(),
+        now(),
+    )
+    .with_provider_aggregates(
+        &crate::config::AccountsConfig::default(),
+        &version_only,
+        &BTreeMap::new(),
+        &spending,
+        &BTreeSet::from([ds_key]),
+    );
+    let [panel] = logged_out.providers.as_slice() else {
+        panic!("expected one panel: {:?}", logged_out.providers);
+    };
+    assert_eq!(panel.kind, "deepseek");
+    assert!(!panel.logged_in);
+    assert!(!panel.reads_unmetered_usage());
 }

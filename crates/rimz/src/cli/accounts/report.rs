@@ -21,6 +21,7 @@ use rimz::agents::spending::{ProviderSpendingCache, read_provider_spending_cache
 use rimz::agents::{
     AccountStatus, BirthLoginErr, Entitlement, ExtraCredits, PlanCapacitySource,
     ProviderAccountScope, RateLimitWindow, ResetCredits, SpendWindow, SpendWindowMode,
+    WalletBalance,
 };
 use rimz::agents::{LoginCatalog, ProviderLogin, RoomLoginSet};
 use rimz::config::{AccountHistory, AutoRedeemConfig, MachineConfig, RedeemLevel, SpendOrder};
@@ -221,6 +222,7 @@ pub(super) fn list(args: ListArgs, target: Option<&str>, globals: &GlobalFlags) 
                     windows: report.windows.clone(),
                     extra_credits: report.extra_credits.clone(),
                     reset_credits: report.reset_credits.clone(),
+                    balance: report.balance.clone(),
                     spend_step: report.spend_step,
                 },
             )
@@ -384,6 +386,7 @@ struct ProviderReport {
     windows: Vec<RateLimitWindow>,
     extra_credits: Option<ExtraCredits>,
     reset_credits: Option<ResetCredits>,
+    balance: Option<Vec<WalletBalance>>,
     spend_step: SpendStep,
     spending: Option<ProviderSpend>,
     day_budget: Option<DailyBudgetView>,
@@ -522,6 +525,7 @@ fn build_report(
         windows: panel.map_or_else(Vec::new, |panel| panel.windows.clone()),
         extra_credits: panel.and_then(|panel| panel.extra_credits.clone()),
         reset_credits: panel.and_then(|panel| panel.reset_credits.clone()),
+        balance: panel.and_then(|panel| panel.balance.clone()),
         spend_step: (context.spend_step)(&login.key()),
         spending: panel
             .and_then(|panel| panel.spending.as_deref())
@@ -802,6 +806,9 @@ struct AccountRow {
     extra_credits: Option<ExtraCredits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reset_credits: Option<ResetCredits>,
+    /// Prepaid provider wallet balances in their native currency.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    balance: Option<Vec<WalletBalance>>,
     /// Where the account's spend ladder stands; `None` without a reading.
     spend_step: Option<SpendStep>,
     /// `false` for an account without subscription windows.
@@ -851,6 +858,7 @@ impl AccountRow {
             .collect();
         self.extra_credits.clone_from(&report.extra_credits);
         self.reset_credits.clone_from(&report.reset_credits);
+        self.balance.clone_from(&report.balance);
         self.pool = report.pool.clone();
         self.product_name = report.product_name.clone();
         self.probed_at = report.probed_at;
@@ -902,6 +910,7 @@ impl AccountRow {
             .collect();
         self.extra_credits.clone_from(&reading.extra_credits);
         self.reset_credits.clone_from(&reading.reset_credits);
+        self.balance.clone_from(&reading.balance);
         self.spend_step = Some(reading.spend_step);
         if !setup_problem(self) && matches!(self.entitlement, Entitlement::Lapsed { .. }) {
             self.problem = Some(format!(
@@ -981,6 +990,7 @@ struct LoginReading {
     windows: Vec<RateLimitWindow>,
     extra_credits: Option<ExtraCredits>,
     reset_credits: Option<ResetCredits>,
+    balance: Option<Vec<WalletBalance>>,
     spend_step: SpendStep,
 }
 
@@ -1040,6 +1050,7 @@ fn account_rows(
             quota_week: None,
             extra_credits: None,
             reset_credits: None,
+            balance: None,
             spend_step: None,
             metered: None,
             login: None,
@@ -1142,7 +1153,8 @@ fn write_overview(
             !row.without_login()
                 && (!row.windows.is_empty()
                     || row.extra_credits.is_some()
-                    || row.reset_credits.is_some())
+                    || row.reset_credits.is_some()
+                    || row.balance.is_some())
         });
         if group.len() == 1 && !reading {
             single_logins.push(&group[0]);
@@ -1463,6 +1475,7 @@ fn write_comparison(
         }
     }
     let extra = reports.iter().any(|report| report.extra_credits.is_some());
+    let balance = reports.iter().any(|report| report.balance.is_some());
     let credits = reports.iter().any(|report| report.reset_credits.is_some());
     let labelled = reports.iter().any(|report| report.label.is_some());
     let mut headers = vec!["".to_owned(), "NAME".to_owned()];
@@ -1470,6 +1483,7 @@ fn write_comparison(
     headers.push("PLAN".to_owned());
     headers.extend(windows.iter().map(|(_, label)| label.clone()));
     headers.extend(extra.then(|| "EXTRA LEFT".to_owned()));
+    headers.extend(balance.then(|| "BALANCE".to_owned()));
     headers.extend(credits.then(|| "RESET CREDITS".to_owned()));
     headers.push("AGENTS".to_owned());
     headers.extend(standalone.then(|| "SPEND 7d".to_owned()));
@@ -1538,6 +1552,13 @@ fn write_comparison(
                     report.extra_credits.as_ref(),
                     report.spend_step == Some(SpendStep::PaidCredit),
                 )
+            });
+        }
+        if balance {
+            cells.push(if report.without_login() {
+                unknown_cell()
+            } else {
+                balance_cell(report.balance.as_deref())
             });
         }
         if credits {
@@ -1741,6 +1762,15 @@ fn write_pretty(
                 spans.push(cell(" · paying"));
             }
             rows.push_spans("extra", spans);
+        }
+        if !report.without_login()
+            && let Some(wallets) = report.balance.as_deref()
+            && !wallets.is_empty()
+        {
+            rows.push_spans("balance", wallet_balance_spans(wallets));
+            if let Some(bonus) = wallet_bonus_spans(wallets) {
+                rows.push_spans("bonus", bonus);
+            }
         }
         if let Some(reset) = &report.reset_credits
             && reset.count > 0
@@ -1979,6 +2009,61 @@ fn window_spans(window: &RateLimitWindow, now: Timestamp) -> Option<Vec<render::
 
 fn money_cell(value: f64) -> render::Cell {
     cell(rimz::theme::fmt::dollars2(value)).fg(render::palette::money())
+}
+
+fn currency_money_cell(currency: &str, value: f64) -> render::Cell {
+    cell(rimz::theme::fmt::currency2(currency, value)).fg(render::palette::money())
+}
+
+fn balance_cell(wallets: Option<&[WalletBalance]>) -> render::Cell {
+    let Some(wallets) = wallets.filter(|wallets| !wallets.is_empty()) else {
+        return unknown_cell();
+    };
+    let normal_text = wallets
+        .iter()
+        .map(|wallet| rimz::theme::fmt::currency2(&wallet.currency, wallet.amount))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let bonus_parts: Vec<_> = wallets
+        .iter()
+        .filter_map(|wallet| {
+            let bonus = wallet.bonus.filter(|bonus| *bonus > 0.0)?;
+            Some(rimz::theme::fmt::currency2(&wallet.currency, bonus))
+        })
+        .collect();
+    let out = cell(normal_text).fg(render::palette::money());
+    if bonus_parts.is_empty() {
+        out
+    } else {
+        out.suffix("·", render::palette::body())
+            .suffix(bonus_parts.join(", "), render::palette::money())
+            .suffix("bonus", render::palette::body())
+    }
+}
+
+fn wallet_balance_spans(wallets: &[WalletBalance]) -> Vec<render::Cell> {
+    let mut spans = Vec::new();
+    for wallet in wallets {
+        if !spans.is_empty() {
+            spans.push(cell(" · "));
+        }
+        spans.push(currency_money_cell(&wallet.currency, wallet.amount));
+    }
+    spans
+}
+
+fn wallet_bonus_spans(wallets: &[WalletBalance]) -> Option<Vec<render::Cell>> {
+    let mut spans = Vec::new();
+    for wallet in wallets {
+        let Some(bonus) = wallet.bonus.filter(|bonus| *bonus > 0.0) else {
+            continue;
+        };
+        if !spans.is_empty() {
+            spans.push(cell(" · "));
+        }
+        spans.push(currency_money_cell(&wallet.currency, bonus));
+    }
+    (!spans.is_empty()).then_some(spans)
 }
 
 fn extra_credit_spans(extra: &ExtraCredits) -> Option<Vec<render::Cell>> {

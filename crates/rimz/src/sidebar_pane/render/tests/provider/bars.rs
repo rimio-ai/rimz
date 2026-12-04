@@ -1663,3 +1663,77 @@ fn missing_credit_draws_unlimited_on_an_api_row() {
     assert!(text.contains('∞'), "{text}");
     assert!(!budget_track(&rows[0]).contains('▱'), "{text}");
 }
+
+#[test]
+fn deepseek_wallet_balance_renders_beside_api_row_in_native_currency_and_aligns() {
+    use crate::agents::WalletBalance;
+
+    let theme = Theme::fixed(true);
+    let mut panel = provider_panel("deepseek", "DeepSeek", 69, false, false, None);
+    panel.extra_credits = Some(crate::agents::ExtraCredits::known(
+        Some(12.5),
+        None,
+        Some(50.0),
+    ));
+    panel.balance = Some(vec![WalletBalance {
+        currency: "CNY".to_owned(),
+        amount: 42.99,
+        bonus: Some(9.5),
+    }]);
+    let lines: Vec<String> = Dashboard::stacked(&theme, &[panel])
+        .width(34)
+        .lines()
+        .into_iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect();
+    let header = lines
+        .iter()
+        .find(|line| line.contains("$3.50"))
+        .expect("spend header");
+    let api = lines
+        .iter()
+        .find(|line| line.contains("api"))
+        .expect("api row kept for 30-day spend projection");
+    let bal = lines
+        .iter()
+        .find(|line| line.contains("bal"))
+        .expect("normal balance row");
+    let bns = lines
+        .iter()
+        .find(|line| line.contains("bns"))
+        .expect("bonus balance row");
+    assert!(api.contains("$37"), "30-day spend ceiling kept: {api:?}");
+    assert!(bal.contains("¥42"), "CNY normal balance floored: {bal:?}");
+    assert!(
+        bns.contains("¥9.50"),
+        "CNY bonus balance kept apart: {bns:?}"
+    );
+    assert_eq!(text_width(header.trim_end()), text_width(api.trim_end()));
+    assert_eq!(text_width(header.trim_end()), text_width(bal.trim_end()));
+    assert_eq!(text_width(header.trim_end()), text_width(bns.trim_end()));
+}
+
+#[test]
+fn zero_normal_wallet_draws_empty_track_and_omits_zero_bonus_row() {
+    use crate::agents::WalletBalance;
+
+    let theme = Theme::fixed(false);
+    let mut panel = provider_panel("deepseek", "DeepSeek", 69, false, false, None);
+    panel.balance = Some(vec![WalletBalance {
+        currency: "CNY".to_owned(),
+        amount: 0.0,
+        bonus: None,
+    }]);
+    let rows = metered_bar_rows(&theme, &panel);
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].to_string().starts_with("api"));
+    let bal = rows[1].to_string();
+    assert!(bal.starts_with("bal"), "{bal}");
+    assert!(bal.contains("¥0"), "{bal}");
+    assert!(!budget_track(&rows[1]).contains('▰'), "{bal}");
+}

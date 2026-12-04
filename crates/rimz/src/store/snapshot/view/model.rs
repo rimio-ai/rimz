@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::agents::{AgentState, AgentStatus, ParkDemotion, TurnPhase};
 use crate::agents::{
     Entitlement, ExtraCredits, ProviderAccountScope, RateLimitWindow, ResetCredits, SpendTally,
+    WalletBalance,
 };
 use crate::config::PaletteRole;
 use crate::ids::LinkTier;
@@ -267,6 +268,10 @@ pub struct SidebarProviderPanel {
     /// No backing credential is known yet; show neither plan nor budget bars.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undecided: bool,
+    /// Whether this login has a substantive probed signed-in account record
+    /// (not merely a live session or a logged-out CLI version stub).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub logged_in: bool,
     /// Other reported backing credentials, with shared stats and no nesting. A
     /// write to the panel after the fold goes through `for_each_credential_mut`,
     /// so the alternates keep the shared fields equal to the top level's.
@@ -296,6 +301,10 @@ pub struct SidebarProviderPanel {
     /// Banked rate-limit reset credits, shown as a compact header marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<ResetCredits>,
+    /// Currency-tagged prepaid wallet balances reported by the provider, kept
+    /// apart from USD [`extra_credits`](Self::extra_credits).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<Vec<WalletBalance>>,
     /// The reset-credit marker's answer (see [`RedeemForecast`]). `None`
     /// without reset credits, and on alternates and scoped credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,12 +343,22 @@ impl SidebarProviderPanel {
         !self.metered && !self.undecided
     }
 
+    /// Whether this panel backs a decided, signed-in unmetered account whose
+    /// adapter opts into direct usage reads (such as prepaid wallet balances).
+    pub(crate) fn reads_unmetered_usage(&self) -> bool {
+        self.is_api_key() && self.logged_in && kind_reads_unmetered_usage(&self.kind)
+    }
+
     pub(crate) fn login_key(&self) -> crate::ids::LoginKey {
         crate::ids::LoginKey {
             kind: crate::ids::AgentKind::new_unchecked(&self.kind),
             name: self.account.clone(),
         }
     }
+}
+
+pub(super) fn kind_reads_unmetered_usage(kind: &str) -> bool {
+    crate::agents::find_definition(kind).is_some_and(|adapter| adapter.reads_unmetered_usage())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

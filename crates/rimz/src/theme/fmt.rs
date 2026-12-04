@@ -290,24 +290,77 @@ pub(crate) fn dollars_cap(usd: f64) -> String {
     }
 }
 
+fn currency_symbol(currency: &str) -> std::borrow::Cow<'static, str> {
+    match currency {
+        "USD" => std::borrow::Cow::Borrowed("$"),
+        "CNY" => std::borrow::Cow::Borrowed("¥"),
+        other => std::borrow::Cow::Owned(format!("{other} ")),
+    }
+}
+
+fn compact_positive_money(symbol: &str, amount: f64) -> String {
+    let amount = amount.max(0.0);
+    if amount < 10.0 {
+        // Decimal cents such as 0.29 can multiply to just below an integer.
+        let cents = (amount * 100.0 + 1e-9).floor() as u64;
+        if cents.is_multiple_of(100) {
+            return format!("{symbol}{}", cents / 100);
+        }
+        return format!("{symbol}{}.{:02}", cents / 100, cents % 100);
+    }
+    if amount < 100_000.0 {
+        return format!("{symbol}{}", group_thousands(amount.floor() as u64));
+    }
+    if amount < 1_000_000.0 {
+        return format!("{symbol}{:.0}k", (amount / 1_000.0).floor());
+    }
+    format!("{symbol}{:.1}M", (amount / 100_000.0).floor() / 10.0)
+}
+
+/// Currency-tagged balance formatted to two decimal places, truncating
+/// magnitudes toward zero so positive spendable credit is never overstated and
+/// matching `currency_left` (`CNY` -> `¥`, `USD` -> `$`, unknown ISO codes ->
+/// `<CODE> `). Tiny positive amounts show `<¥0.01`, tiny negative amounts
+/// `-¥0.01`.
+pub fn currency2(currency: &str, amount: f64) -> String {
+    let sym = currency_symbol(currency);
+    if !amount.is_finite() || amount == 0.0 {
+        return format!("{sym}0.00");
+    }
+    if amount > 0.0 {
+        let cents = (amount * 100.0 + 1e-9).floor() as u64;
+        if cents == 0 {
+            return format!("<{sym}0.01");
+        }
+        return format!("{sym}{}.{:02}", group_thousands(cents / 100), cents % 100);
+    }
+    let cents = ((-amount) * 100.0 + 1e-9).floor() as u64;
+    let cents = cents.max(1);
+    format!("-{sym}{}.{:02}", group_thousands(cents / 100), cents % 100)
+}
+
+/// Compact currency-tagged balance for a fixed-width sidebar budget row.
+pub(crate) fn currency_left(currency: &str, amount: f64) -> String {
+    let sym = currency_symbol(currency);
+    if !amount.is_finite() || amount == 0.0 {
+        return format!("{sym}0");
+    }
+    if amount > 0.0 {
+        if amount < 10.0 && ((amount * 100.0 + 1e-9).floor() as u64) == 0 {
+            return format!("<{sym}0.01");
+        }
+        return compact_positive_money(&sym, amount);
+    }
+    let abs = -amount;
+    if abs < 0.01 {
+        return format!("-{sym}0.01");
+    }
+    format!("-{}", compact_positive_money(&sym, abs))
+}
+
 /// Dollars left, floored at the display tier and compact enough for a budget row.
 pub(crate) fn dollars_left(usd: f64) -> String {
-    let usd = usd.max(0.0);
-    if usd < 10.0 {
-        // Decimal cents such as 0.29 can multiply to just below an integer.
-        let cents = (usd * 100.0 + 1e-9).floor() as u64;
-        if cents.is_multiple_of(100) {
-            return format!("${}", cents / 100);
-        }
-        return format!("${}.{:02}", cents / 100, cents % 100);
-    }
-    if usd < 100_000.0 {
-        return format!("${}", group_thousands(usd.floor() as u64));
-    }
-    if usd < 1_000_000.0 {
-        return format!("${:.0}k", (usd / 1_000.0).floor());
-    }
-    format!("${:.1}M", (usd / 100_000.0).floor() / 10.0)
+    compact_positive_money("$", usd)
 }
 
 pub fn group_thousands(n: u64) -> String {
@@ -476,6 +529,47 @@ mod tests {
     fn money_groups_and_rounds() {
         assert_eq!(dollars2(1_240.567), "$1,240.57");
         assert_eq!(dollars_cap(1_240.0), "$1,240");
+    }
+
+    #[test]
+    fn currency_formatters_preserve_symbol_sign_and_sidebar_width() {
+        for (currency, amount, expected_full, expected_compact) in [
+            ("CNY", 0.0, "¥0.00", "¥0"),
+            ("CNY", -0.0, "¥0.00", "¥0"),
+            ("CNY", f64::NAN, "¥0.00", "¥0"),
+            ("CNY", 0.004, "<¥0.01", "<¥0.01"),
+            ("CNY", 0.29, "¥0.29", "¥0.29"),
+            ("CNY", 7.0, "¥7.00", "¥7"),
+            ("CNY", 9.999, "¥9.99", "¥9.99"),
+            ("CNY", 42.99, "¥42.99", "¥42"),
+            ("CNY", 2_414.19, "¥2,414.19", "¥2,414"),
+            ("CNY", 99_999.99, "¥99,999.99", "¥99,999"),
+            ("CNY", 100_000.0, "¥100,000.00", "¥100k"),
+            ("CNY", 1_299_999.0, "¥1,299,999.00", "¥1.2M"),
+            ("CNY", -0.004, "-¥0.01", "-¥0.01"),
+            ("CNY", -0.29, "-¥0.29", "-¥0.29"),
+            ("CNY", -1.239, "-¥1.23", "-¥1.23"),
+            ("CNY", -1.5, "-¥1.50", "-¥1.50"),
+            ("CNY", -9.999, "-¥9.99", "-¥9.99"),
+            ("CNY", -42.99, "-¥42.99", "-¥42"),
+            ("CNY", -99_999.0, "-¥99,999.00", "-¥99,999"),
+            ("USD", 12.34, "$12.34", "$12"),
+            ("EUR", 5.5, "EUR 5.50", "EUR 5.50"),
+        ] {
+            assert_eq!(
+                currency2(currency, amount),
+                expected_full,
+                "{currency} {amount}"
+            );
+            let compact = currency_left(currency, amount);
+            assert_eq!(compact, expected_compact, "{currency} {amount}");
+            if matches!(currency, "CNY" | "USD") {
+                assert!(
+                    unicode_width::UnicodeWidthStr::width(compact.as_str()) <= 8,
+                    "{compact:?} exceeds 8 cells"
+                );
+            }
+        }
     }
 
     #[test]

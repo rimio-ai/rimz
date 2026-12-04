@@ -172,6 +172,8 @@ pub(crate) struct ProviderCreditsEntry {
     pub extra_credits: Option<ExtraCredits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_credits: Option<ResetCredits>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<Vec<WalletBalance>>,
     /// One cross-workspace direct-query lease. Old cache files omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_query_claim: Option<DirectQueryClaim>,
@@ -464,7 +466,20 @@ pub struct AccountUsageSnapshot {
     pub rate_limits: Option<AgentRateLimits>,
     pub extra_credits: Option<ExtraCredits>,
     pub reset_credits: Option<ResetCredits>,
+    pub balance: Option<Vec<WalletBalance>>,
     pub plan: Option<String>,
+}
+
+/// One currency's prepaid provider wallet balance, kept apart from USD
+/// [`ExtraCredits`] so non-USD wallets are never converted or read as paid
+/// extra usage by the spend ladder. Topped-up (`amount`) and granted (`bonus`)
+/// wallets remain separate per currency.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WalletBalance {
+    pub currency: String,
+    pub amount: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonus: Option<f64>,
 }
 
 /// Paid usage beyond the subscription windows: Claude extra usage, Codex

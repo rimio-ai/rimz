@@ -2679,6 +2679,7 @@ fn provider_panel(
         }),
         metered,
         undecided: false,
+        logged_in: false,
         alternates: Vec::new(),
         remote_control: if remote_control {
             RemoteControlBadge::Healthy
@@ -2691,6 +2692,7 @@ fn provider_panel(
         month_budget: None,
         extra_credits: matches!(kind, "pi" | "opencode").then_some(crate::ExtraCredits::Disabled),
         reset_credits: None,
+        balance: None,
         redeem_forecast: None,
         window_placeholders: Vec::new(),
         windows,

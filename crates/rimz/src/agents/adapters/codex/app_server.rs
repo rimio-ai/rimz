@@ -191,6 +191,7 @@ impl AppServerObservation {
             rate_limits: self.context.rate_limits.clone(),
             extra_credits: self.extra_credits.clone(),
             reset_credits: self.reset_credits.clone(),
+            balance: None,
         })
     }
 }
