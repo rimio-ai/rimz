@@ -9,10 +9,10 @@ use crate::sidebar_pane::pixel::meter::MeterPixels;
 use crate::sidebar_pane::pixel::{image_id_color, placeholder_cluster};
 use crate::sidebar_pane::render::labels::value_seam;
 use crate::store::snapshot::{
-    CreditDisplay, ProviderBar, ProviderBudget, RedeemForecast, RemoteControlBadge,
-    SidebarProviderPanel, WindowReading,
+    BalanceBar, BalanceBarKind, CreditDisplay, ProviderBar, ProviderBudget, RedeemForecast,
+    RemoteControlBadge, SidebarProviderPanel, WindowReading,
 };
-use crate::theme::fmt::dollars_left;
+use crate::theme::fmt::{currency_left, dollars_left};
 use crate::{SpendTally, SpendWindow};
 use jiff::Timestamp;
 use ratatui::style::{Color, Modifier, Style};
@@ -56,11 +56,11 @@ const PROVIDER_NORMAL_MIN_WIDTH: usize = 40;
 /// pet rides beside the dashboard.
 const PET_COLUMN_GAP: usize = 1;
 
-/// The provider bar's label slot (`5h` / `7d` / `mo` / `ex` / `api`) and value
-/// column, shared by every provider bar so they align front and back. The label
-/// fits three cells (`api`); the value holds `↻ ` plus a six-cell reset countdown
-/// slot (`↻  4h50m` / `↻ 20h20m`), an unknown slot, or a compact paid-usage
-/// value.
+/// The provider bar's label slot (`5h` / `7d` / `mo` / `ex` / `api` / `bal` /
+/// `bns`) and value column, shared by every provider bar so they align front
+/// and back. The label fits three cells (`api`); the value holds `↻ ` plus a
+/// six-cell reset countdown slot (`↻  4h50m` / `↻ 20h20m`), an unknown slot, or
+/// a compact paid-usage or wallet-balance value.
 const PROVIDER_LABEL_WIDTH: usize = 3;
 const PROVIDER_VALUE_WIDTH: usize = 8;
 const PROVIDER_BAR_ROW_FRAME_WIDTH: usize = 13;
@@ -1538,10 +1538,26 @@ fn provider_bar_rows(
                 region,
             )]
         }
-        ProviderBudget::Api(credits) => {
-            vec![extra_credits_bar_row(
-                theme, "api", credits, region, zones, pixels,
-            )]
+        ProviderBudget::Api { credits, balances } => {
+            let mut rows = Vec::with_capacity(1 + balances.len());
+            rows.push(extra_credits_bar_row(
+                theme,
+                "api",
+                credits,
+                region,
+                zones,
+                pixels.as_deref_mut(),
+            ));
+            for balance in balances {
+                rows.push(wallet_balance_bar_row(
+                    theme,
+                    balance,
+                    region,
+                    zones,
+                    pixels.as_deref_mut(),
+                ));
+            }
+            rows
         }
         ProviderBudget::Pending([]) => vec![unknown_bar_row(theme, "", region, pixels)],
         ProviderBudget::Pending(labels) => labels
@@ -1743,6 +1759,29 @@ fn extra_credits_bar_row(
         mana_style(theme, remaining, zones),
         budget_bar_spans(theme, Some(remaining), bar_width, zones, &[], pixels),
         value,
+    )
+}
+
+/// Prepaid provider wallet balance in its own currency: full bar when
+/// positive, empty track when zero or negative.
+fn wallet_balance_bar_row(
+    theme: &Theme,
+    balance: BalanceBar<'_>,
+    region: usize,
+    zones: &BudgetBarConfig,
+    pixels: Option<&mut MeterPixels>,
+) -> Vec<Span<'static>> {
+    let label = match balance.kind {
+        BalanceBarKind::Normal => "bal",
+        BalanceBarKind::Bonus => "bns",
+    };
+    let remaining = if balance.amount > 0.0 { 100 } else { 0 };
+    let bar_width = provider_bar_width(region);
+    bar_row(
+        label,
+        mana_style(theme, remaining, zones),
+        budget_bar_spans(theme, Some(remaining), bar_width, zones, &[], pixels),
+        money_value_spans(theme, &currency_left(balance.currency, balance.amount)),
     )
 }
 

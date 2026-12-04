@@ -103,7 +103,7 @@ use context::{ContextObservation, ModReport, SessionContextRefresh, SubagentObse
 use credits::HttpErrKind;
 pub use credits::{
     AccountUsageProbe, AccountUsageSnapshot, Entitlement, ExtraCredits, RedeemEffect, ResetCredits,
-    ResetGrant,
+    ResetGrant, WalletBalance,
 };
 pub use definition::{
     AgentDefinition, AgentSpec, CapabilityLevel, ConcernCoverage, HookCoverage, IntegrationConcern,

@@ -150,6 +150,7 @@ fn provider_panel(index: usize) -> SidebarProviderPanel {
         }),
         metered: true,
         undecided: false,
+        logged_in: false,
         alternates: Vec::new(),
         remote_control: Default::default(),
         active_sessions: 0,
@@ -167,6 +168,7 @@ fn provider_panel(index: usize) -> SidebarProviderPanel {
         month_budget: None,
         extra_credits: None,
         reset_credits: None,
+        balance: None,
         redeem_forecast: None,
         window_placeholders: Vec::new(),
         // Two budget windows per panel so the mana bars and the fleet store's

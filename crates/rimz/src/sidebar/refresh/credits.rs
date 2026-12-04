@@ -15,7 +15,7 @@ pub(super) use crate::agents::credits::{
 };
 use crate::agents::{
     AccountUsageIdentity, AccountUsageProbe, AccountUsageSnapshot, Entitlement, ExtraCredits,
-    ProviderAccountScope, ResetCredits,
+    ProviderAccountScope, ResetCredits, WalletBalance,
 };
 use crate::config::AccountsConfig;
 use crate::ids::LoginKey;
@@ -62,6 +62,7 @@ impl ProviderCreditsEntry {
             credentials_stamp: claim.credentials_stamp,
         };
         let not_entitled = matches!(&probe, AccountUsageProbe::NotEntitled(_));
+        let no_credentials = matches!(&probe, AccountUsageProbe::NoCredentials(_));
         let NormalizedProbe {
             identity,
             snapshot,
@@ -79,7 +80,7 @@ impl ProviderCreditsEntry {
         if not_entitled && entitlement == Entitlement::Ok {
             entitlement = Entitlement::Lapsed { since_ms: now_ms };
         }
-        let (plan, extra_credits, reset_credits) = account_usage_credit_fields(snapshot.as_ref());
+        let fields = account_usage_credit_fields(snapshot.as_ref());
         let consecutive_failures = if !failed {
             0
         } else if account_changed {
@@ -99,9 +100,10 @@ impl ProviderCreditsEntry {
             credentials_stamp: identity.credentials_stamp,
             account_key: identity.account_key.clone(),
             ok: snapshot.is_some(),
-            plan,
-            extra_credits,
-            reset_credits,
+            plan: fields.plan,
+            extra_credits: fields.extra_credits,
+            reset_credits: fields.reset_credits,
+            balance: fields.balance,
             direct_query_claim: None,
         };
         if !account_changed {
@@ -111,6 +113,15 @@ impl ProviderCreditsEntry {
                 next.plan = self.plan.clone();
                 next.extra_credits = self.extra_credits.clone();
                 next.reset_credits = self.reset_credits.clone();
+                if !no_credentials {
+                    next.balance = self.balance.clone();
+                } else if self.balance.is_some()
+                    && next.plan.is_none()
+                    && next.extra_credits.is_none()
+                    && next.reset_credits.is_none()
+                {
+                    next.ok = false;
+                }
                 if failed {
                     if next.scope == ProviderAccountScope::KindWide {
                         next.scope = self.scope.clone();
@@ -200,6 +211,7 @@ fn fill_missing_display_fields(entry: &mut ProviderCreditsEntry, prior: &Provide
         .reset_credits
         .take()
         .or_else(|| prior.reset_credits.clone());
+    entry.balance = entry.balance.take().or_else(|| prior.balance.clone());
 }
 
 #[derive(Debug)]
@@ -315,16 +327,20 @@ pub(super) fn merge_provider_realtime_usage(
     identity: AccountUsageIdentity,
     snapshot: AccountUsageSnapshot,
 ) -> bool {
-    let (plan, extra_credits, reset_credits) = account_usage_credit_fields(Some(&snapshot));
+    let fields = account_usage_credit_fields(Some(&snapshot));
     let mut entry = ProviderCreditsEntry {
         scope: identity.scope,
         account_key: identity.account_key,
         credentials_stamp: identity.credentials_stamp,
         observed_at_ms: unix_now_ms(),
-        ok: plan.is_some() || extra_credits.is_some() || reset_credits.is_some(),
-        plan,
-        extra_credits,
-        reset_credits,
+        ok: fields.plan.is_some()
+            || fields.extra_credits.is_some()
+            || fields.reset_credits.is_some()
+            || fields.balance.is_some(),
+        plan: fields.plan,
+        extra_credits: fields.extra_credits,
+        reset_credits: fields.reset_credits,
+        balance: fields.balance,
         ..Default::default()
     };
     let key = AccountUsageKey::new(key.clone(), entry.scope.clone());
@@ -692,15 +708,22 @@ fn complete_claimed_account_usage(
     Some(completion)
 }
 
-fn account_usage_credit_fields(
-    snapshot: Option<&AccountUsageSnapshot>,
-) -> (Option<String>, Option<ExtraCredits>, Option<ResetCredits>) {
-    let plan = snapshot
-        .and_then(|usage| usage.plan.as_deref())
-        .and_then(crate::agents::non_empty_trimmed);
-    let extra_credits = snapshot.and_then(|usage| usage.extra_credits.clone());
-    let reset_credits = snapshot.and_then(|usage| usage.reset_credits.clone());
-    (plan, extra_credits, reset_credits)
+struct CreditFields {
+    plan: Option<String>,
+    extra_credits: Option<ExtraCredits>,
+    reset_credits: Option<ResetCredits>,
+    balance: Option<Vec<WalletBalance>>,
+}
+
+fn account_usage_credit_fields(snapshot: Option<&AccountUsageSnapshot>) -> CreditFields {
+    CreditFields {
+        plan: snapshot
+            .and_then(|usage| usage.plan.as_deref())
+            .and_then(crate::agents::non_empty_trimmed),
+        extra_credits: snapshot.and_then(|usage| usage.extra_credits.clone()),
+        reset_credits: snapshot.and_then(|usage| usage.reset_credits.clone()),
+        balance: snapshot.and_then(|usage| usage.balance.clone()),
+    }
 }
 
 /// Make the entry's next direct read due once its per-account floor allows it.
@@ -815,30 +838,34 @@ fn apply_credits_cache_with(
     let in_use = logins.keys_in_use();
     for panel in &mut snapshot.providers {
         panel.for_each_credential_mut(|panel| {
-            let entry = in_use
+            let scoped_entry = in_use
                 .contains(&panel.login_key())
                 .then(|| panel.login_key())
                 .and_then(|key| cache.get(&AccountUsageKey::new(key, panel.account_scope.clone())))
-                .filter(|entry| panel.metered && entry.scope == panel.account_scope);
-            panel.entitlement = entry.map_or(Entitlement::Ok, |entry| entry.entitlement);
+                .filter(|entry| entry.scope == panel.account_scope);
+            let metered_entry = scoped_entry.filter(|_| panel.metered);
+            panel.entitlement = metered_entry.map_or(Entitlement::Ok, |entry| entry.entitlement);
             if matches!(panel.entitlement, Entitlement::Lapsed { .. }) {
                 panel.plan = None;
                 panel.windows.clear();
                 panel.extra_credits = None;
                 panel.reset_credits = None;
+                panel.balance = None;
                 return;
             }
             let ceiling = accounts.usage_limit(&panel.kind);
+            let displayable_entry =
+                scoped_entry.filter(|entry| entry_is_displayable(entry, now_ms));
             if panel.metered {
                 // The plan comes from the login's account record, which the
                 // usage read writes; only credits age out here.
-                let displayable_entry = entry.filter(|entry| entry_is_displayable(entry, now_ms));
                 panel.extra_credits = displayable_entry
                     .and_then(|entry| entry.extra_credits.clone())
                     .map(|credits| credits.with_limit_if_missing(ceiling))
                     .or_else(|| ceiling.map(|limit| ExtraCredits::known(None, None, Some(limit))));
                 panel.reset_credits =
                     displayable_entry.and_then(|entry| entry.reset_credits.clone());
+                panel.balance = displayable_entry.and_then(|entry| entry.balance.clone());
                 return;
             }
 
@@ -847,6 +874,10 @@ fn apply_credits_cache_with(
                 .is_api_key()
                 .then(|| ExtraCredits::known(used, None, ceiling));
             panel.reset_credits = None;
+            panel.balance = panel
+                .reads_unmetered_usage()
+                .then(|| displayable_entry.and_then(|entry| entry.balance.clone()))
+                .flatten();
         });
     }
 }

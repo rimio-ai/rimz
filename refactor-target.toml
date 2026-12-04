@@ -582,7 +582,10 @@ upward-dependencies = [
 # ProviderLogin::health fails fast instead of inspecting a fallback directory (+1).
 # LaunchSpec::permission_env and LaunchSpec::unsupported_preset_reason expose env-var permission
 # transport and per-launch preset refusal reasons to harness and config definition load (+2).
-surface-budget = 1476
+# WalletBalance (plus agents::WalletBalance re-export) carries currency-tagged prepaid wallet
+# balances separately from USD ExtraCredits, and AccountCapability::reads_unmetered_usage lets
+# unmetered adapters opt into direct usage scheduling and zero-session panel creation (+3).
+surface-budget = 1479
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -5137,7 +5140,8 @@ path = "crates/rimz/src/store"
 # RuntimeDropReason and AuditRows::runtime_drop_reason share snapshot exclusions with the strand wake read (+2).
 # store::ingress::{admit_sampled, record_sampled, clear_sampled} maintain the per-session hook-feed sampler cache (+3).
 # store::raised::{RaisedRecord::awaiting_ask, attach_slice} share the awaiting-ask predicate and slice overlay attach with owed wakes, idle-stop rows, and workflow host reads (+2).
-surface-budget = 702
+# BalanceBar and BalanceBarKind carry ordered native-currency normal and positive bonus wallet bars inside ProviderBudget::Api to the sidebar renderer (+2).
+surface-budget = 704
 
 [[verdict]]
 kind = "item"
@@ -5454,7 +5458,8 @@ upward-dependencies = ["agents"]
 # `fmt::refill_in` words a refill wait for the CLI and the ended-child resume refusal (+1).
 # `fmt::format_compact_duration` moves with the digest text out of the CLI, whose copy delegates (+1).
 # `fmt::cpu_duration` formats second-precision CPU durations for repeating shell status lines (+1).
-surface-budget = 52
+# `fmt::currency2` and `fmt::currency_left` share native-currency balance formatting across `rimz accounts` and fixed-width sidebar wallet rows (+2).
+surface-budget = 54
 
 [[verdict]]
 kind = "item"

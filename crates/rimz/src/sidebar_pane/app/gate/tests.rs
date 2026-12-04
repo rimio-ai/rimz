@@ -56,6 +56,7 @@ fn provider(
         plan: None,
         metered: true,
         undecided: false,
+        logged_in: false,
         alternates: Vec::new(),
         remote_control: Default::default(),
         active_sessions: 0,
@@ -64,6 +65,7 @@ fn provider(
         month_budget: None,
         extra_credits: None,
         reset_credits: None,
+        balance: None,
         redeem_forecast: None,
         window_placeholders: Vec::new(),
         windows: vec![crate::agents::RateLimitWindow {

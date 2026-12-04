@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_existing_session_launch_noop_contract_is_version_136() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 136);
+fn snapshot_provider_panel_balance_contract_is_version_137() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 137);
+}
+
+#[test]
+fn pre_137_provider_panel_balance_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(136);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before SidebarProviderPanel carried balance must refold"
+    );
 }
 
 #[test]

@@ -81,7 +81,7 @@ impl SidebarSnapshot {
             // creates the provider section for a logged-out provider by itself.
             if sessions.is_empty()
                 && !probed_accounts.get(&key).is_some_and(|account| {
-                    account_creates_provider_panel(account, provider_spending.get(&key))
+                    account_creates_provider_panel(&kind, account, provider_spending.get(&key))
                 })
             {
                 continue;
@@ -151,6 +151,9 @@ impl SidebarSnapshot {
                 .unwrap_or_default();
             let tally = provider_spending.get(&key);
             let spending = tally.cloned();
+            let logged_in = probed_accounts
+                .get(&key)
+                .is_some_and(account_has_login_facts);
             let rank = ProviderRank {
                 live: !sessions.is_empty(),
                 week_sessions: tally.map_or(0, |tally| tally.week.sessions),
@@ -158,7 +161,7 @@ impl SidebarSnapshot {
                 year_sessions: tally.map_or(0, |tally| tally.year.sessions),
                 logged_in: probed_accounts
                     .get(&key)
-                    .is_some_and(|account| account_creates_provider_panel(account, tally)),
+                    .is_some_and(|account| account_creates_provider_panel(&kind, account, tally)),
                 credentials_updated_at_ms: probed_accounts
                     .get(&key)
                     .and_then(|account| account.credentials_updated_at_ms),
@@ -181,6 +184,7 @@ impl SidebarSnapshot {
                 plan,
                 metered,
                 undecided,
+                logged_in,
                 alternates: Vec::new(),
                 remote_control,
                 active_sessions,
@@ -189,6 +193,7 @@ impl SidebarSnapshot {
                 month_budget: None,
                 extra_credits: None,
                 reset_credits: None,
+                balance: None,
                 redeem_forecast: None,
                 window_placeholders,
                 windows: Vec::new(),
@@ -358,8 +363,22 @@ impl ProviderRank {
     }
 }
 
-fn account_creates_provider_panel(account: &AgentAccount, tally: Option<&SpendTally>) -> bool {
+fn account_has_login_facts(account: &AgentAccount) -> bool {
+    AgentAccount {
+        version: None,
+        ..account.clone()
+    } != AgentAccount::default()
+}
+
+fn account_creates_provider_panel(
+    kind: &str,
+    account: &AgentAccount,
+    tally: Option<&SpendTally>,
+) -> bool {
     account.metered == Some(true)
+        || (account.metered == Some(false)
+            && !account.is_undecided()
+            && super::model::kind_reads_unmetered_usage(kind))
         || account
             .account_id
             .as_deref()

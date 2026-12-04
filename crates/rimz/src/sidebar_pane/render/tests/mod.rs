@@ -905,6 +905,7 @@ fn provider_panel(
         }),
         metered,
         undecided: false,
+        logged_in: false,
         alternates: Vec::new(),
         remote_control: if remote_control {
             crate::store::snapshot::RemoteControlBadge::Healthy
@@ -932,6 +933,7 @@ fn provider_panel(
         month_budget: None,
         extra_credits: None,
         reset_credits: None,
+        balance: None,
         redeem_forecast: None,
         window_placeholders: Vec::new(),
         windows: windows

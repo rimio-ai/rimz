@@ -69,7 +69,9 @@ pub use view::{
     SkippedSettings, agent_idle_since, card_status, find_agent, group_live_agents_by_worktree,
     needs_you,
 };
-pub(crate) use view::{CreditDisplay, ProviderBar, ProviderBudget, WindowReading};
+pub(crate) use view::{
+    BalanceBar, BalanceBarKind, CreditDisplay, ProviderBar, ProviderBudget, WindowReading,
+};
 pub use view::{
     DailyBudgetView, PipelinePosition, PrStack, PresenceSample, ProviderPlan, RedeemForecast,
     RemoteControlBadge, RuntimeReapInputs, SNAPSHOT_VERSION, SidebarCohortEffort, SidebarInactive,

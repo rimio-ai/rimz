@@ -1,7 +1,9 @@
 //! DeepSeek (`dsh-tui`) built-in adapter: in-process Cordis plugin hooks and
-//! installer, pane recognition, composer messaging keys, and session-log-derived
-//! discovery, fallback lifecycle, resume, history, context fill, and spend.
+//! installer, pane recognition, composer messaging keys, platform account grant
+//! and wallet balance probes, and session-log-derived discovery, fallback
+//! lifecycle, resume, history, context fill, and spend.
 
+mod account;
 mod context;
 mod install;
 mod log;
@@ -83,7 +85,7 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
         reports_start_on_resume: true,
         local_session_discovery: LocalSessionDiscovery::FullScan,
         daemon_hooked_sessions: false,
-        direct_account_usage: false,
+        direct_account_usage: true,
         same_pane_session: crate::agents::SamePaneSessionPolicy::KeepPrimary,
         remote_control: RemoteControlCapability {
             pane_sessions: false,
@@ -221,8 +223,8 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "$DSH_HOME/profiles/dsh-tui/rimz.mjs via cordis.patch.yml",
     },
     account_spend: ConcernCoverage::Partial {
-        via: "dsh session.v4.jsonl[.zstd] token usage under $DSH_HOME/sessions priced through the shared price book at peak USD list rates",
-        gap: "account login and balance are not wired; peak list-rate USD is not the wallet charge (off-peak is half price and CNY wallets use separate CNY rates)",
+        via: "dsh session.v4.jsonl[.zstd] token usage under $DSH_HOME/sessions priced through the shared price book at peak USD list rates, plus platform sign-in grant probe ($DSH_HOME/.credentials.yaml) and wallet balance query (platform.deepseek.com)",
+        gap: "API-key balances (api.deepseek.com/user/balance) are not queried; peak list-rate USD is not the wallet charge (off-peak is half price and CNY wallets use separate CNY rates); no plan tier or quota windows",
     },
     tool_stats: ConcernCoverage::Partial {
         via: "tool_end tool_name on live turns",
@@ -245,8 +247,9 @@ const DEEPSEEK_USER_COVERAGE: UserCoverage = UserCoverage {
         shows: "live and exited sessions with per-turn tokens and list-rate USD spend",
         limit: "peak list-rate USD API spend, not off-peak or CNY wallet charges",
     },
-    account: CapabilityLevel::Unsupported {
-        reason: "account sign-in and usage probes are not wired yet",
+    account: CapabilityLevel::Partial {
+        shows: "DeepSeek platform sign-in status from $DSH_HOME/.credentials.yaml and prepaid normal/bonus wallet balances in their native currency",
+        limit: "API-key balances are not queried; DeepSeek grants expose no email, plan tier, or subscription quota windows",
     },
     ask: CapabilityLevel::Partial {
         shows: "tool approvals, plan reviews, and questions enter rimz asks and route to the pane",
@@ -1121,6 +1124,29 @@ impl InstallationCapability for DeepSeekAdapter {
     }
 }
 
+impl AccountCapability for DeepSeekAdapter {
+    fn probe_account(
+        &self,
+        login_env: &BTreeMap<String, String>,
+    ) -> crate::agents::account::AccountProbe {
+        account::probe(login_env)
+    }
+
+    fn account_inputs_stamp(&self, login_env: &BTreeMap<String, String>) -> Option<u64> {
+        account::inputs_stamp(login_env)
+    }
+
+    fn probe_account_usage(
+        &self,
+        login_env: &BTreeMap<String, String>,
+    ) -> crate::agents::AccountUsageProbe {
+        account::probe_usage(login_env)
+    }
+
+    fn reads_unmetered_usage(&self) -> bool {
+        true
+    }
+}
+
 // Capabilities this adapter has no wiring for; every method keeps its default.
-impl AccountCapability for DeepSeekAdapter {}
 impl RuntimeControlCapability for DeepSeekAdapter {}

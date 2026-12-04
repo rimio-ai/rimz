@@ -529,6 +529,7 @@ fn provider_key_vocabulary_keeps_prior_shapes_and_round_trips_new_ones() {
         (PanelField::DayBudget, "day_budget"),
         (PanelField::ExtraCredits, "extra_credits"),
         (PanelField::ResetCredits, "reset_credits"),
+        (PanelField::Balance, "balance"),
         (PanelField::RedeemForecast, "redeem_forecast"),
     ] {
         let key = AggregateKey::ProviderField {

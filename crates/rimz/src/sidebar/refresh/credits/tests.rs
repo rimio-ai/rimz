@@ -1454,6 +1454,7 @@ fn panel(kind: &str, metered: bool) -> SidebarProviderPanel {
         plan: None,
         metered,
         undecided: false,
+        logged_in: false,
         alternates: Vec::new(),
         remote_control: Default::default(),
         active_sessions: 0,
@@ -1471,6 +1472,7 @@ fn panel(kind: &str, metered: bool) -> SidebarProviderPanel {
         month_budget: None,
         extra_credits: None,
         reset_credits: None,
+        balance: None,
         redeem_forecast: None,
         window_placeholders: Vec::new(),
         windows: Vec::new(),
@@ -3071,4 +3073,296 @@ fn published_reset_grants_reach_the_cache_and_panel_and_outlive_a_reading_withou
         );
         assert_eq!(sidebar.providers[0].reset_credits.as_ref(), Some(&granted));
     }
+}
+
+#[test]
+fn balance_completes_carries_forward_drops_on_owner_switch_and_projects_on_unmetered_panels() {
+    use crate::agents::WalletBalance;
+
+    let wallets = vec![
+        WalletBalance {
+            currency: "USD".to_owned(),
+            amount: 0.0,
+            bonus: None,
+        },
+        WalletBalance {
+            currency: "CNY".to_owned(),
+            amount: 42.5,
+            bonus: Some(10.0),
+        },
+    ];
+    let owner_a = identity(Some(10), Some("hash-a"), ProviderAccountScope::KindWide);
+    let owner_b = identity(Some(20), Some("hash-b"), ProviderAccountScope::KindWide);
+
+    let claim = DirectQueryClaim {
+        nonce: nonce(1),
+        claimed_at_ms: 100,
+        hint: Some(owner_a.clone()),
+        requested_scope: ProviderAccountScope::KindWide,
+        credentials_stamp: Some(10),
+        preflight_account_key: Some("hash-a".to_owned()),
+    };
+    let seeded = ProviderCreditsEntry {
+        direct_query_claim: Some(claim),
+        ..Default::default()
+    };
+    let (completed, _) = seeded
+        .complete_account_usage(
+            nonce(1),
+            AccountUsageProbe::Found {
+                identity: owner_a.clone(),
+                snapshot: AccountUsageSnapshot {
+                    balance: Some(wallets.clone()),
+                    ..Default::default()
+                },
+            },
+            1_000,
+        )
+        .expect("completion saved");
+    assert!(completed.ok);
+    assert_eq!(completed.balance.as_ref(), Some(&wallets));
+    assert_eq!(completed.extra_credits, None);
+
+    // Same-owner transient failure carries prior balance forward.
+    let mut retrying = completed.clone();
+    retrying.direct_query_claim = Some(DirectQueryClaim {
+        nonce: nonce(2),
+        claimed_at_ms: 2_000,
+        hint: Some(owner_a.clone()),
+        requested_scope: ProviderAccountScope::KindWide,
+        credentials_stamp: Some(10),
+        preflight_account_key: Some("hash-a".to_owned()),
+    });
+    let (carried, _) = retrying
+        .complete_account_usage(nonce(2), AccountUsageProbe::Failed(owner_a.clone()), 2_500)
+        .expect("failed completion saved");
+    assert!(carried.ok);
+    assert_eq!(carried.balance.as_ref(), Some(&wallets));
+
+    // Owner switch drops prior balance.
+    let mut switching = carried.clone();
+    switching.direct_query_claim = Some(DirectQueryClaim {
+        nonce: nonce(3),
+        claimed_at_ms: 3_000,
+        hint: Some(owner_b.clone()),
+        requested_scope: ProviderAccountScope::KindWide,
+        credentials_stamp: Some(20),
+        preflight_account_key: Some("hash-b".to_owned()),
+    });
+    let (switched, completion) = switching
+        .complete_account_usage(nonce(3), AccountUsageProbe::NoCredentials(owner_b), 3_500)
+        .expect("switched completion saved");
+    assert!(completion.account_changed);
+    assert_eq!(switched.balance, None);
+
+    // Balance is ignored by paid_usage_carries (never treated as USD paid credit).
+    let key = LoginKey::default_for(crate::ids::AgentKind::new_unchecked("deepseek"));
+    let cache = cache_with_reading(key.clone(), completed.clone());
+    let now = jiff::Timestamp::from_millisecond(1_000).unwrap();
+    assert!(!cache.paid_usage_carries(&key, now));
+
+    // Fresh balance projects onto a signed-in, decided unmetered panel while preserving API extra_credits spend.
+    let (_dir, runtime) = runtime();
+    let mut decided = panel("deepseek", false);
+    decided.logged_in = true;
+    let mut undecided = panel("deepseek", false);
+    undecided.logged_in = true;
+    undecided.undecided = true;
+    let mut mismatched = panel("deepseek", false);
+    mismatched.logged_in = true;
+    mismatched.account_scope = ProviderAccountScope::sub_provider("other", "oauth");
+    let mut sidebar = crate::sidebar::test_support::snapshot_with_panels(
+        runtime.workspace_id.clone(),
+        vec![decided.clone(), undecided, mismatched],
+    );
+    apply_credits_cache_with(
+        &mut sidebar,
+        &cache,
+        &AccountsConfig::default(),
+        &RoomLoginSet::native(),
+        1_000,
+    );
+    assert_eq!(sidebar.providers[0].balance.as_ref(), Some(&wallets));
+    assert_eq!(
+        sidebar.providers[0].extra_credits,
+        Some(ExtraCredits::known(Some(12.5), None, None))
+    );
+    assert_eq!(sidebar.providers[1].balance, None);
+    assert_eq!(sidebar.providers[2].balance, None);
+
+    // Entries older than CREDITS_DISPLAY_MAX_AGE expire out of panel.balance.
+    decided.balance = Some(wallets);
+    let mut stale_sidebar = crate::sidebar::test_support::snapshot_with_panels(
+        runtime.workspace_id.clone(),
+        vec![decided],
+    );
+    apply_credits_cache_with(
+        &mut stale_sidebar,
+        &cache,
+        &AccountsConfig::default(),
+        &RoomLoginSet::native(),
+        1_000 + CREDITS_DISPLAY_MAX_AGE.as_millis() as u64 + 1,
+    );
+    assert_eq!(stale_sidebar.providers[0].balance, None);
+}
+
+#[test]
+fn sign_out_hides_cached_deepseek_balance_and_no_credentials_clears_cache() {
+    use crate::agents::{AgentAccount, WalletBalance};
+    use std::collections::BTreeSet;
+
+    let (_dir, runtime) = runtime();
+    let key = LoginKey::default_for(crate::ids::AgentKind::new_unchecked("deepseek"));
+    let logins = BTreeSet::from([key.clone()]);
+    let wallets = vec![WalletBalance {
+        currency: "CNY".to_owned(),
+        amount: 42.5,
+        bonus: Some(10.0),
+    }];
+    let owner_a = identity(Some(10), Some("hash-a"), ProviderAccountScope::KindWide);
+    let spending = BTreeMap::from([(
+        key.clone(),
+        SpendTally {
+            month: SpendWindow {
+                usd: 12.5,
+                ..Default::default()
+            },
+            year: SpendWindow {
+                usd: 12.5,
+                sessions: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )]);
+    let build_snapshot = |probed: BTreeMap<LoginKey, AgentAccount>| {
+        let mut snapshot = SidebarSnapshot::build(
+            runtime.workspace_id.clone(),
+            Vec::new(),
+            jiff::Timestamp::UNIX_EPOCH,
+        );
+        snapshot.agents = vec![crate::testkit::agent_state(
+            "deepseek",
+            "s1",
+            jiff::Timestamp::UNIX_EPOCH,
+        )]
+        .into();
+        snapshot.with_provider_aggregates(
+            &AccountsConfig::default(),
+            &probed,
+            &BTreeMap::new(),
+            &spending,
+            &logins,
+        )
+    };
+
+    // 1. Sign in: claim with hint and complete Found.
+    let signed_in_claim = claim_provider_account_usage_with_hint_at(
+        &runtime,
+        &key,
+        Some(owner_a.clone()),
+        900,
+        nonce(1),
+    )
+    .saved()
+    .expect("initial claim");
+    let mut cache = read_credits_cache(&runtime.shared_credits_path());
+    complete_claimed_account_usage(
+        &mut cache,
+        &key,
+        signed_in_claim,
+        AccountUsageProbe::Found {
+            identity: owner_a,
+            snapshot: AccountUsageSnapshot {
+                balance: Some(wallets.clone()),
+                ..Default::default()
+            },
+        },
+        1_000,
+    )
+    .expect("found completion");
+    write_credits_cache(&runtime.shared_credits_path(), &cache).unwrap();
+
+    let mut signed_in = build_snapshot(BTreeMap::from([(
+        key.clone(),
+        AgentAccount {
+            metered: Some(false),
+            account_key: Some("hash-a".to_owned()),
+            ..Default::default()
+        },
+    )]));
+    apply_credits_cache_with(
+        &mut signed_in,
+        &cache,
+        &AccountsConfig::default(),
+        &RoomLoginSet::native(),
+        1_500,
+    );
+    assert_eq!(signed_in.providers[0].balance.as_ref(), Some(&wallets));
+
+    // 2. Sign out (both empty probed record and logged-out version-only stub):
+    //    even before a refresh runs, the cached balance must not project, while
+    //    API spend stays visible.
+    for (label, probed) in [
+        ("absent record", BTreeMap::new()),
+        (
+            "version-only logout stub",
+            BTreeMap::from([(
+                key.clone(),
+                AgentAccount {
+                    version: Some("0.20.2".to_owned()),
+                    ..Default::default()
+                },
+            )]),
+        ),
+    ] {
+        let mut signed_out = build_snapshot(probed);
+        assert!(
+            !signed_out.providers[0].metered && !signed_out.providers[0].undecided,
+            "{label}"
+        );
+        apply_credits_cache_with(
+            &mut signed_out,
+            &cache,
+            &AccountsConfig::default(),
+            &RoomLoginSet::native(),
+            1_500,
+        );
+        assert_eq!(signed_out.providers[0].balance, None, "{label}");
+        assert_eq!(
+            signed_out.providers[0].extra_credits,
+            Some(ExtraCredits::known(Some(12.5), None, None)),
+            "{label}"
+        );
+    }
+
+    // 3. Claim after sign-out with no hint and complete with NoCredentials:
+    //    credits.json must drop the prior balance instead of carrying it forward.
+    let later = 1_000 + OAUTH_USAGE_TTL.as_millis() as u64 + 1_000;
+    let signed_out_claim =
+        claim_provider_account_usage_with_hint_at(&runtime, &key, None, later, nonce(2))
+            .saved()
+            .expect("signed-out claim");
+    let mut cache = read_credits_cache(&runtime.shared_credits_path());
+    complete_claimed_account_usage(
+        &mut cache,
+        &key,
+        signed_out_claim,
+        AccountUsageProbe::NoCredentials(AccountUsageIdentity::default()),
+        later + 100,
+    )
+    .expect("no-credentials completion");
+    assert_eq!(cache.logins[&key].balance, None);
+    assert!(!cache.logins[&key].ok);
+    assert!(cache.logins[&key].auth_settled);
+
+    // Applying the cleared cache leaves even a signed-in panel empty until a new Found.
+    apply_credits_cache_with(
+        &mut signed_in,
+        &cache,
+        &AccountsConfig::default(),
+        &RoomLoginSet::native(),
+        later + 200,
+    );
+    assert_eq!(signed_in.providers[0].balance, None);
 }

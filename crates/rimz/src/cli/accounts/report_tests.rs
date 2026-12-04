@@ -136,6 +136,7 @@ fn merged(reports: &[ProviderReport], now: Timestamp) -> Vec<AccountRow> {
             quota_week: None,
             extra_credits: report.extra_credits.clone(),
             reset_credits: report.reset_credits.clone(),
+            balance: report.balance.clone(),
             spend_step: Some(report.spend_step),
             metered: report.metered,
             login: Some(report.status),
@@ -262,6 +263,7 @@ fn panel(kind: &str) -> SidebarProviderPanel {
         }),
         metered: true,
         undecided: false,
+        logged_in: false,
         alternates: Vec::new(),
         remote_control: RemoteControlBadge::Hidden,
         active_sessions: 0,
@@ -270,6 +272,7 @@ fn panel(kind: &str) -> SidebarProviderPanel {
         month_budget: None,
         extra_credits: None,
         reset_credits: None,
+        balance: None,
         redeem_forecast: None,
         window_placeholders: Vec::new(),
         windows: Vec::new(),
@@ -3449,4 +3452,80 @@ spend_order = "resets_first"
     assert_eq!(claude_no_inv["agents"], serde_json::Value::Null);
     assert_eq!(claude_no_inv["agent_states"], serde_json::Value::Null);
     assert_eq!(claude_no_inv["awake_agents"], serde_json::Value::Null);
+}
+
+#[test]
+fn wallet_balance_renders_in_accounts_overview_detail_and_json_without_changing_extra_credits() {
+    use rimz::agents::WalletBalance;
+
+    let mut provider = panel("deepseek");
+    provider.metered = false;
+    provider.plan = None;
+    provider.extra_credits = Some(ExtraCredits::known(Some(12.4), None, None));
+    provider.balance = Some(vec![WalletBalance {
+        currency: "CNY".to_owned(),
+        amount: 42.5,
+        bonus: Some(10.0),
+    }]);
+    let reports = group("deepseek", vec![("default", provider)]);
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+
+    let text = overview(&reports, now, &BTreeMap::new(), false);
+    assert!(text.contains("BALANCE"), "{text}");
+    assert!(text.contains("¥42.50"), "{text}");
+    assert!(text.contains("¥10.00"), "{text}");
+    assert!(text.contains("$12.40 used"), "{text}");
+
+    let mut out = anstream::StripStream::new(Vec::new());
+    write_pretty(&mut out, &reports, now, &TimeZone::UTC).unwrap();
+    let detail = String::from_utf8(out.into_inner()).unwrap();
+    assert!(
+        detail.contains("balance") && detail.contains("¥42.50"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("bonus") && detail.contains("¥10.00"),
+        "{detail}"
+    );
+    assert!(detail.contains("$12.40 used"), "{detail}");
+
+    let json = serde_json::to_value(&reports).unwrap();
+    assert_eq!(
+        json[0]["balance"],
+        serde_json::json!([
+            {"currency": "CNY", "amount": 42.5, "bonus": 10.0}
+        ])
+    );
+    assert_eq!(
+        json[0]["extra_credits"],
+        serde_json::json!({"known": {"used_usd": 12.4}})
+    );
+
+    // Multi-currency balances keep reported order without CNY-first reordering.
+    let mut multi = panel("deepseek");
+    multi.metered = false;
+    multi.balance = Some(vec![
+        WalletBalance {
+            currency: "USD".to_owned(),
+            amount: 12.0,
+            bonus: None,
+        },
+        WalletBalance {
+            currency: "CNY".to_owned(),
+            amount: 42.5,
+            bonus: Some(10.0),
+        },
+    ]);
+    let multi_reports = group("deepseek", vec![("default", multi)]);
+    let multi_text = overview(&multi_reports, now, &BTreeMap::new(), false);
+    assert!(multi_text.contains("$12.00, ¥42.50"), "{multi_text}");
+    let mut multi_out = anstream::StripStream::new(Vec::new());
+    write_pretty(&mut multi_out, &multi_reports, now, &TimeZone::UTC).unwrap();
+    let multi_detail = String::from_utf8(multi_out.into_inner()).unwrap();
+    assert!(multi_detail.contains("$12.00 · ¥42.50"), "{multi_detail}");
+
+    // Accounts without a balance omit the key in JSON.
+    let plain = group("claude", vec![("default", panel("claude"))]);
+    let plain_json = serde_json::to_value(&plain).unwrap();
+    assert!(plain_json[0].get("balance").is_none());
 }

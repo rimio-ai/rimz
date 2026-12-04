@@ -239,6 +239,7 @@ fn complete_realtime() -> AccountUsageSnapshot {
         extra_credits: Some(crate::agents::ExtraCredits::Disabled),
         rate_limits: Some(AgentRateLimits::default()),
         reset_credits: None,
+        balance: None,
     }
 }
 
@@ -2681,5 +2682,135 @@ fn quota_ledger_files_default_reading_under_native_home_when_declared_home_is_ex
         records[0].identity().home,
         std::fs::canonicalize(&native_codex).unwrap(),
         "default reading must file under native home, not exported declared home or process HOME"
+    );
+}
+
+#[test]
+fn usage_refresh_claims_unmetered_deepseek_only_and_skips_undecided_and_api_key_panels() {
+    let (_dir, runtime) = account_usage_runtime();
+    let unmetered_panel = |kind: &str, undecided: bool| {
+        let mut p = provider_panel(kind, Vec::new());
+        p.metered = false;
+        p.undecided = undecided;
+        p.logged_in = true;
+        p
+    };
+    let snapshot = snapshot_with_panels(
+        runtime.workspace_id.clone(),
+        vec![
+            unmetered_panel("deepseek", false),
+            unmetered_panel("claude", false),
+            unmetered_panel("pi", false),
+            unmetered_panel("opencode", false),
+            unmetered_panel("grok", false),
+            unmetered_panel("qwen", false),
+        ],
+    );
+    let mut spawned = Vec::new();
+    refresh_account_usage_with(
+        &snapshot,
+        &runtime,
+        &RoomLoginSet::native(),
+        |_, key, _, _| {
+            spawned.push(key.kind.as_str().to_owned());
+            true
+        },
+    );
+    assert_eq!(spawned, vec!["deepseek"]);
+
+    // An undecided DeepSeek panel must not schedule a direct read.
+    let (_dir2, runtime2) = account_usage_runtime();
+    let undecided = snapshot_with_panels(
+        runtime2.workspace_id.clone(),
+        vec![unmetered_panel("deepseek", true)],
+    );
+    let mut spawned_undecided = Vec::new();
+    refresh_account_usage_with(
+        &undecided,
+        &runtime2,
+        &RoomLoginSet::native(),
+        |_, key, _, _| {
+            spawned_undecided.push(key.kind.as_str().to_owned());
+            true
+        },
+    );
+    assert!(spawned_undecided.is_empty());
+}
+
+#[test]
+fn signed_out_deepseek_panel_schedules_no_unmetered_usage_read() {
+    use crate::agents::{AgentAccount, SpendTally, SpendWindow};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let ds_key = LoginKey::default_for(crate::ids::AgentKind::new_unchecked("deepseek"));
+    let logins = BTreeSet::from([ds_key.clone()]);
+    let spending = BTreeMap::from([(
+        ds_key.clone(),
+        SpendTally {
+            year: SpendWindow {
+                usd: 5.0,
+                sessions: 1,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )]);
+    let run_for = |probed: BTreeMap<LoginKey, AgentAccount>| {
+        let (_dir, runtime) = account_usage_runtime();
+        let mut snapshot = SidebarSnapshot::build(
+            runtime.workspace_id.clone(),
+            Vec::new(),
+            jiff::Timestamp::UNIX_EPOCH,
+        );
+        snapshot.agents = vec![crate::testkit::agent_state(
+            "deepseek",
+            "s1",
+            jiff::Timestamp::UNIX_EPOCH,
+        )]
+        .into();
+        let snapshot = snapshot.with_provider_aggregates(
+            &crate::config::AccountsConfig::default(),
+            &probed,
+            &BTreeMap::new(),
+            &spending,
+            &logins,
+        );
+        let mut spawned = Vec::new();
+        refresh_account_usage_with(
+            &snapshot,
+            &runtime,
+            &RoomLoginSet::native(),
+            |_, key, _, _| {
+                spawned.push(key.kind.as_str().to_owned());
+                true
+            },
+        );
+        spawned
+    };
+
+    // Absent account record (signed out or API-key only) starts no read.
+    assert!(run_for(BTreeMap::new()).is_empty());
+    // Logged-out version-only stub with historical spend starts no read.
+    assert!(
+        run_for(BTreeMap::from([(
+            ds_key.clone(),
+            AgentAccount {
+                version: Some("0.20.2".to_owned()),
+                ..Default::default()
+            },
+        )]))
+        .is_empty()
+    );
+    // Probed signed-in unmetered DeepSeek account still schedules a read.
+    assert_eq!(
+        run_for(BTreeMap::from([(
+            ds_key,
+            AgentAccount {
+                metered: Some(false),
+                account_key: Some("hash-a".to_owned()),
+                ..Default::default()
+            },
+        )])),
+        vec!["deepseek"]
     );
 }

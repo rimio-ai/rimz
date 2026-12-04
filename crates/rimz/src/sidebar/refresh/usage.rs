@@ -89,7 +89,7 @@ fn refresh_account_usage_with(
         .iter()
         .flat_map(|panel| std::iter::once(panel).chain(&panel.alternates))
     {
-        if !panel.metered {
+        if !panel.metered && !panel.reads_unmetered_usage() {
             continue;
         }
         let started = Instant::now();
@@ -476,7 +476,8 @@ fn complete_realtime_account_usage_for(
     }
     let publish = realtime.plan.is_some()
         || realtime.extra_credits.is_some()
-        || realtime.reset_credits.is_some();
+        || realtime.reset_credits.is_some()
+        || realtime.balance.is_some();
     let run_direct = realtime.plan.is_none()
         || realtime.extra_credits.is_none()
         || realtime.rate_limits.is_none();
@@ -612,7 +613,8 @@ pub fn publish_account_usage_snapshot(
     }
     let has_credits = snapshot.plan.is_some()
         || snapshot.extra_credits.is_some()
-        || snapshot.reset_credits.is_some();
+        || snapshot.reset_credits.is_some()
+        || snapshot.balance.is_some();
     let credits_saved =
         has_credits && merge_provider_realtime_usage(runtime, key, identity.clone(), snapshot);
     let windows_saved = publish_account_usage_windows(runtime, key, resolved, identity, windows);
