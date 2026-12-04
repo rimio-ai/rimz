@@ -292,6 +292,11 @@ impl WorkflowRunPaths {
         self.home.join("steps").join(number.to_string())
     }
 
+    /// The run-scoped directory step commands share across steps, nested calls, and resume.
+    pub fn shared(&self) -> PathBuf {
+        self.home.join("shared")
+    }
+
     /// The results too large for a line of the answer log.
     pub fn results(&self) -> PathBuf {
         self.home.join("results")

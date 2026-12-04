@@ -57,7 +57,7 @@ fn the_command_runs_in_its_cwd_with_its_context_and_the_runs_variables() {
     let h = Harness::new();
     std::fs::create_dir_all(h.checkout.join("sub")).unwrap();
     let mut input = h.input(script(
-        "return (await shell({ command: 'cat \"$RIMZ_WORKFLOW_DIR/context.json\"; echo; echo ---; echo \"$RIMZ_WORKFLOW_FILES\"; echo \"$RIMZ_WORKFLOW_RUN\"; pwd -P; cat <&0 2>/dev/null | wc -c', cwd: 'sub', input: { n: 1 } })).stdout",
+        "return (await shell({ command: 'cat \"$RIMZ_WORKFLOW_DIR/context.json\"; echo; echo ---; echo \"$RIMZ_WORKFLOW_FILES\"; echo \"$RIMZ_WORKFLOW_RUN\"; echo \"$RIMZ_WORKFLOW_SHARED\"; test -d \"$RIMZ_WORKFLOW_SHARED\" && echo shared_dir_ok || echo shared_dir_missing; pwd -P; cat <&0 2>/dev/null | wc -c', cwd: 'sub', input: { n: 1 } })).stdout",
     ));
     input.args = Some(json!({ "goal": "g" }));
     h.start_with(input);
@@ -70,14 +70,27 @@ fn the_command_runs_in_its_cwd_with_its_context_and_the_runs_variables() {
         context,
         json!({ "run": h.id.as_str(), "step": 1, "args": { "goal": "g" }, "input": { "n": 1 } })
     );
-    let files = h.state.workflow_run(&h.id).files(1).join("root/workflow");
+    let paths = h.state.workflow_run(&h.id);
+    let files = paths.files(1).join("root/workflow");
+    let shared = paths.shared();
     assert_eq!(lines[0], files.display().to_string());
     assert_eq!(lines[1], h.id.as_str());
+    assert_eq!(lines[2], shared.display().to_string());
     assert_eq!(
-        std::path::Path::new(lines[2]),
+        lines[3], "shared_dir_ok",
+        "shared directory must exist before command runs"
+    );
+    assert_eq!(
+        std::path::Path::new(lines[4]),
         h.checkout.join("sub").canonicalize().unwrap()
     );
-    assert_eq!(lines[3].trim(), "0", "stdin is closed");
+    assert_eq!(lines[5].trim(), "0", "stdin is closed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "shared dir mode must be 0700, got {mode:o}");
+    }
 }
 
 #[test]
@@ -327,6 +340,39 @@ fn a_sealed_executable_check_runs_from_the_sealed_copy() {
             "arg1": "hello world",
             "arg2": "42",
             "self": sealed_probe.display().to_string(),
+        })
+    );
+}
+
+#[test]
+fn a_nested_workflow_step_shares_the_runs_shared_folder() {
+    let h = Harness::new();
+    let child = h.workflow(
+        "child",
+        "const seen = (await shell({ command: 'printf \"%s\\n\" \"$RIMZ_WORKFLOW_SHARED\"; cat \"$RIMZ_WORKFLOW_SHARED/from-root\"; printf child-wrote > \"$RIMZ_WORKFLOW_SHARED/from-child\"' })).stdout\n\
+         return seen",
+    );
+    h.fake.install("child", &child);
+
+    h.start(script(
+        "const rootDir = (await shell({ command: 'printf root-wrote > \"$RIMZ_WORKFLOW_SHARED/from-root\"; printf \"%s\" \"$RIMZ_WORKFLOW_SHARED\"' })).stdout\n\
+         const childOut = await workflow({ name: 'child' })\n\
+         const back = (await shell({ command: 'cat \"$RIMZ_WORKFLOW_SHARED/from-child\"' })).stdout\n\
+         return { rootDir, childOut, back }",
+    ));
+    for _ in 0..8 {
+        if h.record().ended.is_some() {
+            break;
+        }
+        h.run_hosts();
+    }
+    let expected = h.state.workflow_run(&h.id).shared().display().to_string();
+    assert_eq!(
+        h.done(),
+        json!({
+            "rootDir": expected,
+            "childOut": format!("{expected}\nroot-wrote"),
+            "back": "child-wrote",
         })
     );
 }

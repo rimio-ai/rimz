@@ -2046,6 +2046,7 @@ fn spawn_env_names(
             "RIMZ_WORKFLOW_RUN",
             "RIMZ_WORKFLOW_DIR",
             "RIMZ_WORKFLOW_FILES",
+            "RIMZ_WORKFLOW_SHARED",
             "RIMZ_WORKFLOW_STEP",
             "TMPDIR",
             "SCCACHE_CLIENT_SIDE",

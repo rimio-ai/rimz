@@ -4805,6 +4805,7 @@ fn a_provider_temp_root_follows_tmpdir() {
                         "RIMZ_WORKFLOW_RUN"
                             | "RIMZ_WORKFLOW_DIR"
                             | "RIMZ_WORKFLOW_FILES"
+                            | "RIMZ_WORKFLOW_SHARED"
                             | "RIMZ_WORKFLOW_STEP"
                             | "RIMZ_LAUNCH_FAST"
                             | "RIMZ_LAUNCH_AUTO_APPROVE"
@@ -6846,6 +6847,60 @@ fn named_grok_launch_unsets_grok_auth_path_while_default_keeps_it() {
             !default_plan.process().unset.contains("GROK_AUTH_PATH"),
             "default grok launch must keep GROK_AUTH_PATH (exported={exported}): {:?}",
             default_plan.process().unset
+        );
+    }
+}
+
+#[test]
+fn workflow_launches_unset_rimz_workflow_shared() {
+    let project = tempfile::tempdir().unwrap();
+    let machine = crate::config::MachineConfig::default();
+    let id = crate::WorkspaceId::from_project_root(project.path());
+    let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
+    let state = StatePaths::under(id, project.path()).unwrap();
+    let keys = [
+        "RIMZ_WORKFLOW_RUN",
+        "RIMZ_WORKFLOW_DIR",
+        "RIMZ_WORKFLOW_FILES",
+        "RIMZ_WORKFLOW_SHARED",
+        "RIMZ_WORKFLOW_STEP",
+    ];
+    let ambient: BTreeMap<String, String> = keys
+        .iter()
+        .map(|key| ((*key).to_owned(), format!("inherited-{key}")))
+        .collect();
+
+    let request = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    let plan = compile(LaunchPlanInputs {
+        recorded_system_prompt_digest: None,
+        request: &request,
+        cwd: project.path(),
+        project_root: project.path(),
+        rimz_bin: Path::new("/bin/rimz"),
+        runtime: &runtime,
+        state: &state,
+        effective: None,
+        machine: &machine,
+        accounts: &machine.accounts,
+        agent_shell: None,
+        hibernate: false,
+        isolation: Isolation::Host,
+        bwrap: None,
+        agents: Ok(&crate::store::runtime::AuditRows::default()),
+        ambient_env: &ambient,
+        host_mnt_ns: None,
+        host_relay: None,
+    })
+    .unwrap();
+    for key in keys {
+        assert!(
+            plan.process().unset.contains(key),
+            "provider launch must unset {key}: {:?}",
+            plan.process().unset
+        );
+        assert!(
+            !plan.process().env.contains_key(key),
+            "provider launch must not set {key}"
         );
     }
 }

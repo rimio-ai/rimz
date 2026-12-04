@@ -2154,3 +2154,44 @@ fn resume_drops_unused_timeout_line_when_edited_child_settles() {
         "expected step 1 settled with 7 and step 2 agent: {merged3:#?}"
     );
 }
+
+#[test]
+fn the_shared_folder_and_its_files_survive_resume() {
+    let h = Harness::new();
+    let v1 = "const one = await shell({ command: 'printf kept-across-resume > \"$RIMZ_WORKFLOW_SHARED/sentinel\"; echo one' })\n\
+              const two = await shell({ command: 'exit 7' })\n\
+              return [one.stdout, two.stdout]";
+    let v2 = "const one = await shell({ command: 'printf kept-across-resume > \"$RIMZ_WORKFLOW_SHARED/sentinel\"; echo one' })\n\
+              const two = await shell({ command: 'cat \"$RIMZ_WORKFLOW_SHARED/sentinel\"' })\n\
+              return [one.stdout, two.stdout]";
+    let dir = h.workflow("shared-resume", v1);
+    h.start(Origin::Path(dir.clone()));
+    for _ in 0..8 {
+        if h.record().ended.is_some() {
+            break;
+        }
+        h.run_hosts();
+    }
+    assert_eq!(h.failed().1, Some(2));
+    let sentinel = h.state.workflow_run(&h.id).shared().join("sentinel");
+    assert_eq!(
+        std::fs::read_to_string(&sentinel).unwrap(),
+        "kept-across-resume"
+    );
+
+    std::fs::write(dir.join("workflow.js"), module(v2)).unwrap();
+    resumed(&h);
+    assert_eq!(
+        std::fs::read_to_string(&sentinel).unwrap(),
+        "kept-across-resume",
+        "resume must keep the shared folder and its files"
+    );
+    assert_eq!(
+        h.record().open.keys().copied().collect::<Vec<_>>(),
+        [2],
+        "step 1 must keep its answer and not re-run"
+    );
+    h.run_hosts();
+    assert_eq!(h.done(), json!(["one\n", "kept-across-resume"]));
+    assert_eq!(h.record().files, 2);
+}

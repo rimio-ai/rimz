@@ -1218,6 +1218,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         "RIMZ_WORKFLOW_RUN",
         "RIMZ_WORKFLOW_DIR",
         "RIMZ_WORKFLOW_FILES",
+        "RIMZ_WORKFLOW_SHARED",
         "RIMZ_WORKFLOW_STEP",
     ] {
         unset.insert(key.to_owned(), sandbox::EnvPin::Unset);

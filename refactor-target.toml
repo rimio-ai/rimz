@@ -1935,7 +1935,8 @@ allowed-dependencies = [
 # A workflow run's home and the files under it (`WorkflowRunPaths`, its fields and accessors,
 # `StatePaths::workflow_run`, `StatePaths::workflow_runs_dir`) (+7).
 # `RuntimePaths::wrapper_control_socket_path` places each pane's per-wrapper unload/wake control socket (+1).
-surface-budget = 357
+# `WorkflowRunPaths::shared` names the run's shared folder (`<run-home>/shared`) for step commands (+1).
+surface-budget = 358
 
 [[verdict]]
 kind = "item"
