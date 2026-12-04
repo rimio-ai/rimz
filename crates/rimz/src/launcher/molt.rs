@@ -34,8 +34,6 @@ pub enum MoltErr {
     Subagent,
     #[error("unknown agent kind `{0}`")]
     UnknownKind(AgentKind),
-    #[error("unknown replacement provider")]
-    UnknownReplacement,
     #[error("molt produced no agent cell")]
     MissingCell,
     #[error("molt needs the caller's own pane; nothing was changed")]
@@ -613,6 +611,7 @@ fn replacement_posture(
         None,
         &LaunchOverrides {
             agent: Some(alias.into()),
+            mode: agent.mode,
             isolation: agent.isolation,
             ..Default::default()
         },
@@ -633,18 +632,6 @@ fn replacement_posture(
         .next()
         .ok_or(MoltErr::MissingCell)?
         .clone();
-    if let Some(mode) = agent.mode {
-        let adapter = crate::agents::find_definition(cell.kind.as_str())
-            .ok_or(MoltErr::UnknownReplacement)?;
-        adapter.spec().launch.strip_permission_args(&mut cell.args);
-        cell.args
-            .extend(adapter.spec().launch.permission_args(mode));
-        cell.launch.mode =
-            adapter
-                .spec()
-                .launch
-                .settle_permission_mode(&mut cell.args, Some(mode), None);
-    }
     cell.launch.isolation = agent.isolation;
     let record = cell.launch.record.get_or_insert_with(Default::default);
     record.agent = Some(alias.into());

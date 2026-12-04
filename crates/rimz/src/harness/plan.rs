@@ -743,7 +743,7 @@ fn cap_child_permission(
     };
     let permission = LaunchPermissionArgs::of_kind(child_kind.as_str());
     let requested = permission
-        .resolve_mode(explicit.or(default))
+        .resolve_mode(Some(explicit.or(default).unwrap_or(PermissionMode::Auto)))
         .unwrap_or(PermissionMode::Auto);
     let ceiling = permission
         .resolve_mode(Some(caller.mode.unwrap_or(PermissionMode::Auto)))
@@ -776,7 +776,7 @@ pub fn check_child_permission_mode(
 ) -> Result<(), ChildPermissionErr> {
     let permission = LaunchPermissionArgs::of_kind(child_kind.as_str());
     let child = permission
-        .resolve_mode(child)
+        .resolve_mode(Some(child.unwrap_or(PermissionMode::Auto)))
         .unwrap_or(PermissionMode::Auto);
     let ceiling = permission
         .resolve_mode(Some(parent.unwrap_or(PermissionMode::Auto)))
@@ -1589,6 +1589,12 @@ pub enum LaunchFinalizeWarning {
         profile: String,
         setting: String,
     },
+    PermissionModeRemapped {
+        profile: String,
+        agent: &'static str,
+        requested: PermissionMode,
+        effective: PermissionMode,
+    },
 }
 
 impl LaunchFinalizeWarning {
@@ -1611,6 +1617,58 @@ impl LaunchFinalizeWarning {
         }
         warnings
     }
+
+    /// Settle `cell`'s permission mode through `adapter`, update
+    /// `cell.launch.mode`, and return [`Self::PermissionModeRemapped`] when
+    /// `explicit.or(default)` settles to a different mode.
+    pub(crate) fn settle_permission_mode(
+        cell: &mut AgentCell,
+        adapter: &crate::agents::AgentDefinition,
+        explicit: Option<PermissionMode>,
+        default: Option<PermissionMode>,
+    ) -> Option<Self> {
+        settle_permission_mode_with_label(cell, adapter, explicit, default, None)
+    }
+}
+
+fn cell_label(cell: &AgentCell, fallback_team: Option<&str>) -> String {
+    match (
+        cell.launch.team.as_deref().or(fallback_team),
+        cell.launch.role.as_deref(),
+    ) {
+        (Some(team), Some(role)) => format!("{team}.{role}"),
+        _ => cell
+            .launch
+            .profile
+            .clone()
+            .unwrap_or_else(|| cell.kind.to_string()),
+    }
+}
+
+fn settle_permission_mode_with_label(
+    cell: &mut AgentCell,
+    adapter: &crate::agents::AgentDefinition,
+    explicit: Option<PermissionMode>,
+    default: Option<PermissionMode>,
+    profile: Option<&str>,
+) -> Option<LaunchFinalizeWarning> {
+    let requested = explicit.or(default);
+    let settled = adapter
+        .spec()
+        .launch
+        .settle_permission_mode(&mut cell.args, explicit, default);
+    cell.launch.mode = settled;
+    let (Some(requested), Some(effective)) = (requested, settled) else {
+        return None;
+    };
+    (effective != requested).then(|| LaunchFinalizeWarning::PermissionModeRemapped {
+        profile: profile
+            .map(str::to_owned)
+            .unwrap_or_else(|| cell_label(cell, None)),
+        agent: adapter.spec().kind,
+        requested,
+        effective,
+    })
 }
 
 impl fmt::Display for LaunchFinalizeWarning {
@@ -1654,10 +1712,16 @@ impl fmt::Display for LaunchFinalizeWarning {
                         formatter,
                         "warning: `{profile}` auto-compact {value} is unsupported on {agent}; launching without it"
                     ),
-                    SkippedPresetField::Effort(value) => write!(
-                        formatter,
-                        "warning: `{profile}` effort {value} is unsupported on {agent}; launching without it"
-                    ),
+                    SkippedPresetField::Effort { value, reason } => {
+                        write!(
+                            formatter,
+                            "warning: `{profile}` effort {value} is unsupported on {agent}; launching without it"
+                        )?;
+                        match reason {
+                            Some(reason) => write!(formatter, "; {reason}"),
+                            None => Ok(()),
+                        }
+                    }
                     SkippedPresetField::EffortNeedsModel(value) => write!(
                         formatter,
                         "warning: `{profile}` effort {value} needs a model on {agent}; launching without it; set `model:` or pass --model"
@@ -1757,7 +1821,31 @@ impl fmt::Display for LaunchFinalizeWarning {
                 formatter,
                 "warning: profile `{profile}` args set {setting}; declared system prompt wins"
             ),
+            Self::PermissionModeRemapped {
+                profile,
+                agent,
+                requested,
+                effective,
+            } => match requested {
+                PermissionMode::Auto => write!(
+                    formatter,
+                    "warning: `{profile}`: {agent} has no automatic-approval mode under RimZ; launching in {effective} mode"
+                ),
+                _ => write!(
+                    formatter,
+                    "warning: `{profile}`: {agent} has no {requested} permission mode under RimZ; launching in {effective} mode"
+                ),
+            },
         }
+    }
+}
+
+fn format_unsupported_preset_field(agent: &str, field: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{agent} does not support --{field}; {reason}; remove it"),
+        None => format!(
+            "{agent} does not support --{field}; remove it or put provider-specific flags in `args`"
+        ),
     }
 }
 
@@ -1769,12 +1857,11 @@ pub enum LaunchFinalizeError {
     UnknownAdapter { kind: String },
     #[error(transparent)]
     PromptFile(#[from] ProfilePromptFileError),
-    #[error(
-        "{agent} does not support --{field}; remove it or put provider-specific flags in `args`"
-    )]
+    #[error("{}", format_unsupported_preset_field(agent, field, *reason))]
     UnsupportedPresetField {
         agent: &'static str,
         field: &'static str,
+        reason: Option<&'static str>,
     },
     #[error(
         "{agent} does not support config key `system-prompt-file` / flag `--system-prompt-file`; remove it or put provider-specific flags in `args`"
@@ -1994,19 +2081,7 @@ pub(super) fn finalize_agent_cell(
     if let Some(budget) = options.budget {
         cell.launch.budget = Some(budget.to_string());
     }
-    let team = cell
-        .launch
-        .team
-        .as_deref()
-        .or_else(|| options.smart_compact.and_then(|policy| policy.team));
-    let profile = match (team, cell.launch.role.as_deref()) {
-        (Some(team), Some(role)) => format!("{team}.{role}"),
-        _ => cell
-            .launch
-            .profile
-            .clone()
-            .unwrap_or_else(|| cell.kind.to_string()),
-    };
+    let profile = cell_label(cell, options.smart_compact.and_then(|policy| policy.team));
     if let Some(adapter) = adapter {
         let model = cell.launch.model.as_deref().map(|model| {
             options
@@ -2057,11 +2132,15 @@ pub(super) fn finalize_agent_cell(
             Some(PermissionModeChoice::Default(mode)) => Some(mode),
             _ => None,
         };
-        cell.launch.mode =
-            adapter
-                .spec()
-                .launch
-                .settle_permission_mode(&mut cell.args, cell.launch.mode, default);
+        if let Some(warning) = settle_permission_mode_with_label(
+            cell,
+            adapter,
+            cell.launch.mode,
+            default,
+            Some(&profile),
+        ) {
+            warnings.push(warning);
+        }
     }
     cell.launch.record = Some(Box::new(crate::agents::LaunchRecord {
         model: cell.launch.model.clone(),
@@ -2422,9 +2501,15 @@ fn unsupported_preset_error(err: crate::agents::PresetErr) -> LaunchFinalizeErro
         | crate::agents::PresetErr::UnsupportedFast { .. }) => {
             LaunchFinalizeError::PresetValue(err)
         }
-        crate::agents::PresetErr::UnsupportedField { agent, field } => {
-            LaunchFinalizeError::UnsupportedPresetField { agent, field }
-        }
+        crate::agents::PresetErr::UnsupportedField {
+            agent,
+            field,
+            reason,
+        } => LaunchFinalizeError::UnsupportedPresetField {
+            agent,
+            field,
+            reason,
+        },
     }
 }
 

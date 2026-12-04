@@ -124,6 +124,7 @@ static KIRO_DESCRIPTOR: AgentSpec = AgentSpec {
             effort: Some(super::StaticPresetMatcher::Flag(&["--effort"])),
             system_prompt_file: None,
             fast: super::FastSwitch::NONE,
+            ..super::PresetMatchers::EMPTY
         },
         message_keys: crate::agents::MessageKeys::NOT_YET_IMPLEMENTED,
         ..super::LaunchSpec::EMPTY

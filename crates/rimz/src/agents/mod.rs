@@ -492,18 +492,28 @@ pub enum PresetErr {
         value: String,
         values: &'static [&'static str],
     },
-    #[error(
-        "agent `{agent}` does not support profile field `{field}`; remove it or put provider-specific flags in `args`"
-    )]
+    #[error("{}", format_unsupported_field(agent, field, *reason))]
     UnsupportedField {
         agent: &'static str,
         field: &'static str,
+        reason: Option<&'static str>,
     },
     #[error("agent `{agent}` has no fast-mode launch switch; {fix}")]
     UnsupportedFast {
         agent: &'static str,
         fix: &'static str,
     },
+}
+
+fn format_unsupported_field(agent: &str, field: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => {
+            format!("agent `{agent}` does not support profile field `{field}`; {reason}; remove it")
+        }
+        None => format!(
+            "agent `{agent}` does not support profile field `{field}`; remove it or put provider-specific flags in `args`"
+        ),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

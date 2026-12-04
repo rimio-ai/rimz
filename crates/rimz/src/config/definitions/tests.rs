@@ -2108,6 +2108,7 @@ fn unsupported_preset_fields_fail_at_the_definition() {
     let expected = crate::agents::PresetErr::UnsupportedField {
         agent: "droid",
         field: "model",
+        reason: None,
     }
     .to_string();
     assert!(loaded.errors.iter().any(
@@ -2116,6 +2117,31 @@ fn unsupported_preset_fields_fail_at_the_definition() {
     assert!(!loaded.agent_profiles.0.contains_key("parent"));
     assert!(!loaded.agent_profiles.0.contains_key("child"));
     error(root.path(), "follows `parent`, which failed to load");
+
+    definition(
+        root.path(),
+        "agents/ds.md",
+        "agent: deepseek\nmodel: deepseek-v4-pro",
+        "",
+    );
+    let ds_loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &crate::config::tiers::TierConfig::default(),
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    let ds_err = ds_loaded
+        .errors
+        .iter()
+        .find(|error| error.path == root.path().join("agents/ds.md"))
+        .expect("deepseek model definition error");
+    assert!(
+        ds_err.message.contains("model.json") && !ds_err.message.contains("in `args`"),
+        "{}",
+        ds_err.message
+    );
 }
 
 #[test]

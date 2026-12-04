@@ -580,7 +580,9 @@ upward-dependencies = [
 # workflow timers (+1).
 # LaunchCapability::invalid_config_home lets adapters report an invalid home override so
 # ProviderLogin::health fails fast instead of inspecting a fallback directory (+1).
-surface-budget = 1474
+# LaunchSpec::permission_env and LaunchSpec::unsupported_preset_reason expose env-var permission
+# transport and per-launch preset refusal reasons to harness and config definition load (+2).
+surface-budget = 1476
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -6148,7 +6150,9 @@ allowed-dependencies = [
 # --subagent-profile refusal (+1).
 # EmbeddedAdmission and EmbeddedAdmission::check_word gate workflow-embedded profile names at
 # resolve_launch, check_subagent_profile_spec, explain, and molt (+2).
-surface-budget = 61
+# LaunchFinalizeWarning::settle_permission_mode shares permission-mode settlement and remap
+# warning construction across finalize and supervised prepare (+1).
+surface-budget = 62
 
 [[verdict]]
 kind = "item"

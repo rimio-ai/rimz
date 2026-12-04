@@ -2551,6 +2551,184 @@ fn process_compiler_stamps_or_clears_the_declared_code_mode_env() {
     assert_eq!(actual, expected);
 }
 
+#[test]
+fn process_compiler_stamps_or_clears_deepseek_permission_mode_env() {
+    use crate::agents::PermissionMode::{Ask, Auto, Plan, Yolo};
+
+    const KEY: &str = "DSH_PERMISSION_MODE";
+    const MARKER: &str = "RIMZ_PERMISSION_MODE_ENV";
+
+    let project = tempfile::tempdir().expect("project");
+    let compile =
+        |kind: &str, mode: Option<crate::agents::PermissionMode>, inherited: &[(&str, &str)]| {
+            let mut invocation = team_request(kind);
+            invocation.identity.params.mode = mode;
+            let process = compile_agent_process_with_extra_env(
+                None,
+                project.path(),
+                &invocation,
+                project.path(),
+                &BTreeMap::new(),
+                &LaunchReminders {
+                    settings: Some((project.path().into(), env(inherited))),
+                    ..Default::default()
+                },
+            )
+            .expect("process");
+            (
+                process.env.get(KEY).cloned(),
+                process.unset.contains(KEY),
+                process.env.get(MARKER).cloned(),
+                process.unset.contains(MARKER),
+            )
+        };
+    let stamped = |value: &str| {
+        (
+            Some(value.to_owned()),
+            false,
+            Some(format!("{KEY}={value}")),
+            false,
+        )
+    };
+    let cleared = (None, true, None, true);
+    let untouched = (None, false, None, true);
+    let yolo_marker = format!("{KEY}=danger-full-access");
+
+    assert_eq!(compile("deepseek", Some(Plan), &[]), stamped("read-only"));
+    assert_eq!(
+        compile("deepseek", Some(Ask), &[]),
+        stamped("workspace-write")
+    );
+    // An unsettled Auto request resolves to Ask rather than dropping the env var.
+    assert_eq!(
+        compile("deepseek", Some(Auto), &[]),
+        stamped("workspace-write")
+    );
+    assert_eq!(
+        compile("deepseek", Some(Yolo), &[]),
+        stamped("danger-full-access")
+    );
+    // No requested mode sets nothing so dsh keeps ~/.dsh-tui/permission.json.
+    assert_eq!(compile("deepseek", None, &[]), untouched);
+    // An explicit mode overrides an inherited user export.
+    assert_eq!(
+        compile("deepseek", Some(Ask), &[(KEY, "danger-full-access")]),
+        stamped("workspace-write")
+    );
+    // A nested bare launch releases an outer RimZ stamp, of the same or another kind.
+    assert_eq!(
+        compile(
+            "deepseek",
+            None,
+            &[(KEY, "danger-full-access"), (MARKER, &yolo_marker)]
+        ),
+        cleared
+    );
+    assert_eq!(
+        compile(
+            "claude",
+            None,
+            &[(KEY, "danger-full-access"), (MARKER, &yolo_marker)]
+        ),
+        cleared
+    );
+    // A user's own exported value (unmarked or altered since the outer stamp) passes through.
+    assert_eq!(compile("deepseek", None, &[(KEY, "read-only")]), untouched);
+    assert_eq!(
+        compile(
+            "deepseek",
+            None,
+            &[(KEY, "read-only"), (MARKER, &yolo_marker)]
+        ),
+        untouched
+    );
+
+    // `ask_mode_enforced` treats env-transport Ask (including unsettled Auto->Ask) as enforced.
+    let ds_launch = crate::agents::spec_by_kind("deepseek")
+        .expect("deepseek")
+        .launch;
+    assert!(ask_mode_enforced(ds_launch, &[], Some(Ask)));
+    assert!(ask_mode_enforced(ds_launch, &[], Some(Auto)));
+    assert!(!ask_mode_enforced(ds_launch, &[], None));
+    assert!(!ask_mode_enforced(ds_launch, &[], Some(Plan)));
+    assert!(!ask_mode_enforced(ds_launch, &[], Some(Yolo)));
+}
+
+#[test]
+fn process_compiler_keeps_a_trusted_deepseek_permission_env_over_an_inherited_marker() {
+    use crate::agents::PermissionMode::Yolo;
+
+    const KEY: &str = "DSH_PERMISSION_MODE";
+    const MARKER: &str = "RIMZ_PERMISSION_MODE_ENV";
+
+    if std::env::var_os("RIMZ_TEST_PERMISSION_MODE_TRUSTED_ENV").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "harness::launch::tests::process_compiler_keeps_a_trusted_deepseek_permission_env_over_an_inherited_marker",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path().join(".rimz"))
+            .env("RIMZ_TEST_PERMISSION_MODE_TRUSTED_ENV", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/config.toml"),
+        format!("[[agents]]\nname = 'deepseek'\nenv = {{{KEY} = 'read-only'}}\n"),
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), &crate::disk::paths::rimz_home()).unwrap();
+    let compile = |mode: Option<crate::agents::PermissionMode>, inherited: &[(&str, &str)]| {
+        let mut invocation = team_request("deepseek");
+        invocation.identity.params.mode = mode;
+        let process = compile_agent_process_with_extra_env(
+            None,
+            project.path(),
+            &invocation,
+            project.path(),
+            &BTreeMap::new(),
+            &LaunchReminders {
+                settings: Some((project.path().into(), env(inherited))),
+                ..Default::default()
+            },
+        )
+        .expect("process");
+        (
+            process.env.get(KEY).cloned(),
+            process.unset.contains(KEY),
+            process.env.get(MARKER).cloned(),
+            process.unset.contains(MARKER),
+        )
+    };
+    let marker = format!("{KEY}=read-only");
+    let inherited = [(KEY, "read-only"), (MARKER, marker.as_str())];
+    assert_eq!(
+        [&inherited[..], &[]].map(|inherited| compile(None, inherited)),
+        [0, 1].map(|_| (Some("read-only".into()), false, None, true))
+    );
+    // An explicit mode stamps over the trusted `[[agents]]` env value.
+    assert_eq!(
+        [&inherited[..], &[]].map(|inherited| compile(Some(Yolo), inherited)),
+        [0, 1].map(|_| (
+            Some("danger-full-access".into()),
+            false,
+            Some(format!("{KEY}=danger-full-access")),
+            false
+        ))
+    );
+}
+
 const PI_CODEMODE_ONLY: &str = "RIMZ_PI_CODEMODE_ONLY";
 
 /// Pi's code mode `on` asks its installed extension for codemode `only` through the code-mode

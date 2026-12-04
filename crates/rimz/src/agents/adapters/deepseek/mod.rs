@@ -108,6 +108,45 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             home_series: Some("DeepSeek"),
             ..DefinitionSpec::EMPTY
         },
+        // `DSH_PERMISSION_MODE` is read on fresh launches; dsh ignores it when resuming a session
+        // that already recorded permission planes. `auto` is reserved and refused by dsh, so Auto
+        // downgrades to Ask (`workspace-write`). No default keeps `~/.dsh-tui/permission.json`.
+        permission: LaunchPermissionArgs {
+            env: Some(PermissionEnv {
+                key: "DSH_PERMISSION_MODE",
+                ask: Some("workspace-write"),
+                auto: None,
+                yolo: Some("danger-full-access"),
+                plan: Some("read-only"),
+            }),
+            default: None,
+            mapped_modes: [
+                PermissionMode::Plan,
+                PermissionMode::Ask,
+                PermissionMode::Ask,
+                PermissionMode::Yolo,
+            ],
+            ..LaunchPermissionArgs::EMPTY
+        },
+        // dsh-tui intercepts `/compact` locally ignoring trailing text, and refuses it with a
+        // warning toast while `state.working` is true (`channel/compaction.js`).
+        compact_command: Some(CompactCommand {
+            command: "/compact",
+            instruction: CompactInstruction::Unsupported,
+            steer_checked: false,
+        }),
+        // Built-in `dsh-compaction-basic` ships with `auto: true`, `thresholdRatio: 0.8`,
+        // `headroomTokens: 65536` and no launch ceiling flag, so RimZ must not double-enforce.
+        native_auto_compact: true,
+        presets: PresetMatchers {
+            model_unsupported_reason: Some(
+                "dsh-tui reads ~/.dsh-tui/model.json globally with no per-launch override",
+            ),
+            effort_unsupported_reason: Some(
+                "dsh-tui reads ~/.dsh-tui/effort.json globally with no per-launch override",
+            ),
+            ..PresetMatchers::EMPTY
+        },
         message_keys: MessageKeys {
             send_now: &[KeyStep::now(NamedKey::Enter)],
             // On Chat, Tab runs queueSend only while working (no-op when resting); Space
@@ -147,7 +186,7 @@ const DEEPSEEK_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         reason: "native prompt choreography is not mapped; answer in DeepSeek's pane",
     },
     compaction: ConcernCoverage::Wired {
-        via: "compaction_start/compaction_end",
+        via: "compaction_start/compaction_end and bare /compact",
     },
     subagents: ConcernCoverage::Wired {
         via: "subagent_start/subagent_end",

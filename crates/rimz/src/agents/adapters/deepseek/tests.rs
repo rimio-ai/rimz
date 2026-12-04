@@ -4750,3 +4750,46 @@ fn hook_session_start_maps_origin_for_fresh_resume_and_forked() {
         }
     }
 }
+
+#[test]
+fn deepseek_compact_command_is_bare_unsteered_and_not_rimz_auto_compacted() {
+    use crate::agents::definition::CompactInstruction;
+    use crate::agents::{
+        SoftCompactSkip, auto_compact_enforcer, find_definition, reminder_skip, soft_compact_skip,
+    };
+
+    let compact = DEEPSEEK_SPEC
+        .launch
+        .compact_command
+        .expect("deepseek declares /compact");
+    assert_eq!(compact.command, "/compact");
+    assert_eq!(compact.instruction, CompactInstruction::Unsupported);
+    assert!(!compact.steer_checked);
+    assert_eq!(
+        DEEPSEEK_SPEC
+            .launch
+            .compact_command("preserve context")
+            .as_deref(),
+        Some("/compact")
+    );
+
+    let def = find_definition("deepseek").expect("deepseek builtin");
+    assert_eq!(auto_compact_enforcer(def), None);
+    assert_eq!(soft_compact_skip(def), None);
+    assert_eq!(reminder_skip(def), Some(SoftCompactSkip::NoHookContext));
+}
+
+#[test]
+fn deepseek_profile_model_preset_refusal_names_model_json() {
+    let err = DEEPSEEK_SPEC
+        .render_preset(&crate::agents::LaunchPreset {
+            model: Some("deepseek-v4-pro".to_owned()),
+            ..Default::default()
+        })
+        .expect_err("deepseek refuses profile model")
+        .to_string();
+    assert!(
+        err.contains("model.json") && !err.contains("in `args`"),
+        "{err}"
+    );
+}

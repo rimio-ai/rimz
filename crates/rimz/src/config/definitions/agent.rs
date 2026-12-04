@@ -1790,6 +1790,10 @@ fn finish_profile(
                 agents::PresetErr::UnsupportedField {
                     agent: definition.spec().kind,
                     field: "model",
+                    reason: definition
+                        .spec()
+                        .launch
+                        .unsupported_preset_reason(PresetField::Model),
                 }
                 .to_string(),
             ));

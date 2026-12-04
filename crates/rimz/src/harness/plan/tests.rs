@@ -613,6 +613,204 @@ fn unsupported_effort_override_warns_and_leaves_no_launch_stamp() {
 }
 
 #[test]
+fn deepseek_model_refusal_and_effort_skip_name_global_tui_files() {
+    let mut model_layout = LayoutSpec::single(preset_cell("deepseek", &[], None, None));
+    let model_err = finalize(
+        &mut model_layout,
+        &crate::agents::LaunchPreset {
+            model: Some("deepseek-v4-pro".into()),
+            ..Default::default()
+        },
+        &[],
+    )
+    .expect_err("deepseek refuses --model")
+    .to_string();
+    assert!(
+        model_err.contains("model.json") && !model_err.contains("in `args`"),
+        "{model_err}"
+    );
+
+    let mut effort_layout = LayoutSpec::single(preset_cell("deepseek", &[], None, None));
+    let effort_warnings = finalize(
+        &mut effort_layout,
+        &crate::agents::LaunchPreset {
+            effort: Some("high".into()),
+            ..Default::default()
+        },
+        &[],
+    )
+    .expect("deepseek skips --effort with a warning");
+    assert_eq!(effort_warnings.len(), 1, "{effort_warnings:?}");
+    let warning = effort_warnings[0].to_string();
+    assert!(
+        warning.contains("effort high is unsupported on deepseek")
+            && warning.contains("effort.json"),
+        "{warning}"
+    );
+    let cell = effort_layout.agent_cells().next().unwrap();
+    assert_eq!(cell.launch.effort, None);
+    assert_eq!(cell.launch.record.as_deref().unwrap().effort, None);
+
+    let mut compact_layout = LayoutSpec::single(preset_cell("deepseek", &[], None, None));
+    compact_layout
+        .agent_cells_mut()
+        .next()
+        .unwrap()
+        .auto_compact = Some("200000".into());
+    let compact_warnings = finalize(
+        &mut compact_layout,
+        &crate::agents::LaunchPreset::default(),
+        &[],
+    )
+    .expect("deepseek skips auto-compact with a warning");
+    assert_eq!(
+        compact_warnings
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [
+            "warning: `deepseek-coder` auto-compact 200000 is unsupported on deepseek; launching without it"
+        ]
+    );
+    assert_eq!(
+        compact_layout
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .record
+            .as_deref()
+            .unwrap()
+            .auto_compact,
+        None
+    );
+}
+
+#[test]
+fn permission_mode_remap_warns_and_deepseek_child_cap_avoids_false_clamp() {
+    use PermissionMode::{Ask, Auto, Plan, Yolo};
+
+    let empty_preset = crate::agents::LaunchPreset::default();
+    let finalize_mode = |kind: &str, choice: Option<PermissionModeChoice>| {
+        let mut layout = LayoutSpec::single(preset_cell(kind, &[], None, None));
+        let warnings = finalize_launch_layout(
+            &mut layout,
+            LaunchFinalizeOptions {
+                smart_compact: None,
+                agent_base: None,
+                permission_mode: choice,
+                isolation: None,
+                preset: &empty_preset,
+                passthrough: &[],
+                budget: None,
+                max_turns: None,
+                machine_config: None,
+            },
+        )
+        .expect("finalize");
+        let mode = layout.agent_cells().next().unwrap().launch.mode;
+        (
+            mode,
+            warnings
+                .into_iter()
+                .map(|w| w.to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    for choice in [
+        Some(PermissionModeChoice::Explicit(Auto)),
+        Some(PermissionModeChoice::Default(Auto)),
+    ] {
+        let (mode, warnings) = finalize_mode("deepseek", choice);
+        assert_eq!(mode, Some(Ask), "{choice:?}");
+        assert_eq!(
+            warnings,
+            [
+                "warning: `deepseek-coder`: deepseek has no automatic-approval mode under RimZ; launching in ask mode"
+            ],
+            "{choice:?}"
+        );
+    }
+    for (choice, expected) in [
+        (None, None),
+        (Some(PermissionModeChoice::Explicit(Plan)), Some(Plan)),
+        (Some(PermissionModeChoice::Explicit(Ask)), Some(Ask)),
+        (Some(PermissionModeChoice::Explicit(Yolo)), Some(Yolo)),
+    ] {
+        let (mode, warnings) = finalize_mode("deepseek", choice);
+        assert_eq!(mode, expected, "{choice:?}");
+        assert!(warnings.is_empty(), "{choice:?}: {warnings:?}");
+    }
+
+    // Bare kind defaults do not warn on OpenCode or Pi; requested remaps do.
+    assert_eq!(finalize_mode("opencode", None), (Some(Auto), vec![]));
+    assert_eq!(
+        finalize_mode("opencode", Some(PermissionModeChoice::Explicit(Ask))),
+        (
+            Some(Auto),
+            vec!["warning: `opencode-coder`: opencode has no ask permission mode under RimZ; launching in auto mode".to_owned()],
+        )
+    );
+    assert_eq!(finalize_mode("pi", None), (Some(Yolo), vec![]));
+    assert_eq!(
+        finalize_mode("pi", Some(PermissionModeChoice::Default(Auto))),
+        (
+            Some(Yolo),
+            vec!["warning: `pi-coder`: pi has no automatic-approval mode under RimZ; launching in yolo mode".to_owned()],
+        )
+    );
+
+    // An Auto parent launching a bare DeepSeek child sees Auto->Ask remap, not a parent clamp.
+    let kind = AgentKind::new_unchecked("deepseek");
+    let mut auto_parent = crate::agents::AgentState::stub("claude", "parent", AgentStatus::Running);
+    auto_parent.mode = Some(Auto);
+    assert_eq!(
+        cap_child_permission(
+            &kind,
+            Some(&auto_parent),
+            None,
+            None,
+            PermissionClampSource::AutoDefault,
+        )
+        .unwrap(),
+        (PermissionModeChoice::Default(Auto), None)
+    );
+    assert!(check_child_permission_mode(&kind, Some(Auto), None).is_ok());
+
+    let mut plan_parent = auto_parent.clone();
+    plan_parent.mode = Some(Plan);
+    assert_eq!(
+        cap_child_permission(
+            &kind,
+            Some(&plan_parent),
+            None,
+            None,
+            PermissionClampSource::AutoDefault,
+        )
+        .unwrap(),
+        (
+            PermissionModeChoice::Explicit(Plan),
+            Some(PermissionClamp {
+                mode: Plan,
+                requested: Ask,
+                source: PermissionClampSource::AutoDefault,
+            }),
+        )
+    );
+    assert!(
+        cap_child_permission(
+            &kind,
+            Some(&auto_parent),
+            Some(Yolo),
+            None,
+            PermissionClampSource::AutoDefault,
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn opencode_effort_needs_a_final_model_and_is_recorded_only_when_applicable() {
     for (profile_model, cli_model) in [
         (None, None),
