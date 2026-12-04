@@ -127,6 +127,7 @@ fn adapter(hooks: Hooks, discovery: LocalSessionDiscovery, wired: bool) -> Agent
         extra_bin_dirs: &[],
         thread_key: base.thread_key,
         launch: LaunchSpec::EMPTY,
+        actions: ActionRecipes::EMPTY,
         host_skills: skills::HostSkills::Unsupported,
         tool_rules: skills::ToolRules::Unsupported,
     };

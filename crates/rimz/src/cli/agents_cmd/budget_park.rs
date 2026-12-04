@@ -42,8 +42,17 @@ pub fn run_budget_park(request: BudgetParkRequest) -> Result<()> {
         rimz::harness::budget::read_ledger(store.runtime_paths(), &request.kind, &request.agent_id)
             .and_then(|ledger| ledger.parked.map(|park| park.at_cost))
     });
-    let interrupted = writer
-        .and_then(|writer| writer.press_keys(rimz::agents::message_keys(&agent.kind).interrupt));
+    let interrupted = writer.map_err(anyhow::Error::from).and_then(|writer| {
+        let keys = rimz::agents::plan_deliver(&agent.kind, rimz::agents::DeliverRequest::Interrupt)
+            .recipe()
+            .with_context(|| {
+                format!(
+                    "agent kind `{}` does not support interrupt delivery",
+                    agent.kind
+                )
+            })?;
+        writer.press_keys(keys).map_err(anyhow::Error::from)
+    });
 
     for record in rimz::harness::run::list(store.paths())? {
         if record.kind != request.kind

@@ -153,6 +153,110 @@ fn auto_compact_enforcer_pins_every_builtin() {
 }
 
 #[test]
+fn auto_compact_enforcer_requires_verified_interrupt_plan() {
+    use crate::agents::capabilities::*;
+    use crate::agents::{ActionPlan, ActionRecipes, DeliverRecipes, DeliverRequest};
+    use crate::pane::keys::{KeyStep, NamedKey};
+
+    struct Stub(&'static AgentSpec);
+    impl CoreCapability for Stub {
+        fn spec(&self) -> &'static AgentSpec {
+            self.0
+        }
+    }
+    impl HookCapability for Stub {}
+    impl LaunchCapability for Stub {}
+    impl SessionCapability for Stub {}
+    impl TranscriptCapability for Stub {}
+    impl ContextCapability for Stub {}
+    impl AccountCapability for Stub {}
+    impl SpendingCapability for Stub {}
+    impl RuntimeControlCapability for Stub {}
+    impl InstallationCapability for Stub {}
+
+    let with_actions = |actions: ActionRecipes| {
+        let base = find_definition("pi").expect("pi is a built-in").spec();
+        let spec = AgentSpec {
+            kind: base.kind,
+            aliases: base.aliases,
+            display_name: base.display_name,
+            brand: crate::agents::definition::Brand {
+                emblem: base.brand.emblem,
+                color: base.brand.color,
+                color_rgb: base.brand.color_rgb,
+            },
+            plan_label: crate::agents::definition::PlanLabel::TitleCaseOnly,
+            plan_capacities: None,
+            sub_providers: base.sub_providers,
+            expected_windows: base.expected_windows,
+            tools: crate::agents::definition::ToolClassification {
+                input_key: base.tools.input_key,
+                mutating: base.tools.mutating,
+                editing: base.tools.editing,
+                blocking: base.tools.blocking,
+            },
+            capabilities: base.capabilities,
+            coverage: base.coverage,
+            user_coverage: base.user_coverage,
+            lifecycle_hooks: base.lifecycle_hooks,
+            default_context_window: base.default_context_window,
+            default_model: base.default_model,
+            process_names: base.process_names,
+            bin_names: base.bin_names,
+            bin_identity: base.bin_identity,
+            extra_bin_dirs: base.extra_bin_dirs,
+            thread_key: base.thread_key,
+            launch: base.launch,
+            actions,
+            host_skills: crate::agents::skills::HostSkills::Unsupported,
+            tool_rules: crate::agents::skills::ToolRules::Unsupported,
+        };
+        AgentDefinition::new(Box::leak(Box::new(Stub(Box::leak(Box::new(spec))))))
+    };
+
+    const VERIFIED_RECIPES: DeliverRecipes = DeliverRecipes {
+        send_now: Some(&[KeyStep::now(NamedKey::Enter)]),
+        queue: Some(&[KeyStep::now(NamedKey::Enter)]),
+        slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
+        interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
+    };
+    let verified = with_actions(ActionRecipes {
+        deliver: Some(VERIFIED_RECIPES),
+    });
+    let fallback = with_actions(ActionRecipes::EMPTY);
+    let no_interrupt = with_actions(ActionRecipes {
+        deliver: Some(DeliverRecipes {
+            interrupt: None,
+            ..VERIFIED_RECIPES
+        }),
+    });
+
+    for def in [&verified, &fallback, &no_interrupt] {
+        assert_eq!(soft_compact_skip(def), None);
+        assert!(def.spec().launch.presets.auto_compact.is_none());
+        assert!(!def.spec().launch.native_auto_compact);
+    }
+    assert_eq!(
+        auto_compact_enforcer(&verified),
+        Some(AutoCompactEnforcer::Rimz)
+    );
+    assert_eq!(auto_compact_enforcer(&fallback), None);
+    assert_eq!(
+        fallback.plan_deliver(DeliverRequest::Interrupt),
+        ActionPlan::UnverifiedFallback(&[KeyStep::now(NamedKey::Escape)][..])
+    );
+    assert_eq!(
+        fallback.plan_deliver(DeliverRequest::SendNow).recipe(),
+        Some(&[KeyStep::now(NamedKey::Enter)][..])
+    );
+    assert_eq!(auto_compact_enforcer(&no_interrupt), None);
+    assert_eq!(
+        no_interrupt.plan_deliver(DeliverRequest::Interrupt),
+        ActionPlan::Unsupported
+    );
+}
+
+#[test]
 fn native_compaction_reports_rimz_enforced_ceiling_under_window() {
     assert_eq!(
         native_compaction("antigravity", Some(372_000), 1_000_000, None, None),

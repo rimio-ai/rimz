@@ -472,8 +472,8 @@ upward-dependencies = [
 # grant-aware skill rule both skill enforcers apply (+2).
 # A provider with no home override runs a named account in a mount: mounted_home_target and
 # foreign_login (decode_hook takes login_env directly).
-# MessageKeys and agents::message_keys give delivery and the budget park each agent's declared
-# key sequences, read by kind (+4).
+# ActionPlan, DeliverRequest, AgentDefinition::plan_deliver, registry::plan_deliver, and
+# agents::plan_deliver plan each agent's delivery key sequences, read by kind.
 # AgentState::rest_clears_background_shells lets record_provider_rest decide in log order whether a
 # provider rest report empties listed background shells (+1).
 # skills::available_skills exposes full on-disk skill names so `agents validate` checks `skill(x)` (+1).
@@ -596,7 +596,9 @@ upward-dependencies = [
 # resolve_optional_harness (plus agents re-export) shares optional JSON/blank-as-none harness resolution (+2, within budget).
 # Transition::is_superseded_turn_report and TransitionKind::from_replay keep superseded turn report
 # detection single-sourced across reducer, replay recovery, and hook ingestion (+2).
-surface-budget = 1495
+# ActionPlan, DeliverRequest, AgentDefinition::plan_deliver, registry::plan_deliver, and
+# agents::plan_deliver replace the four prior message-key exports across the agents seam (+1).
+surface-budget = 1496
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

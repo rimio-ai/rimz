@@ -543,9 +543,9 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
             tools: definition::DefinitionTools::Ignored,
             ..definition::DefinitionSpec::EMPTY
         },
-        message_keys: crate::agents::MessageKeys::NOT_YET_IMPLEMENTED,
         ..LaunchSpec::EMPTY
     },
+    actions: crate::agents::ActionRecipes::EMPTY,
 };
 
 const EXTENSION_SOURCE: &str = include_str!("extension.ts");

@@ -1254,6 +1254,10 @@ fn is_per_target_err_separates_pane_failures_from_room_wide_errors() {
     assert!(is_per_target_err(&send(send::SendErr::Deferred {
         reason: "busy".to_owned(),
     })));
+    assert!(is_per_target_err(&send(send::SendErr::Unsupported {
+        kind: AgentKind::new_unchecked("fixture"),
+        request: crate::agents::DeliverRequest::Interrupt,
+    })));
     assert!(is_per_target_err(&send(send::SendErr::Hibernate(
         HibernateErr::Cgroup(CgroupErr::FreezeTimeout)
     ))));

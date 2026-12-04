@@ -8,6 +8,7 @@
 
 pub mod account;
 pub mod account_links;
+mod actions;
 mod adapters;
 mod agent_file;
 mod answer;
@@ -82,6 +83,8 @@ pub use account::{
     AccountUsageIdentity, ManagedLaunchState, ProviderAccountBinding, ProviderCapacity,
     RateLimitCacheEntry, RateLimitsCache, WindowSpan,
 };
+pub use actions::{ActionPlan, DeliverRequest};
+use actions::{ActionRecipes, DeliverRecipes};
 use agent_file::SiblingMigrator;
 pub use agent_file::{
     AgentFile, AgentFileInput, AgentFileMaintenance, AgentFileRefusal, publish_agent_file,
@@ -110,7 +113,7 @@ pub use credits::{
 };
 pub use definition::{
     AgentDefinition, AgentSpec, CapabilityLevel, ConcernCoverage, HookCoverage, IntegrationConcern,
-    LocalSessionDiscovery, MessageKeys, PermissionMode, PlanCapacitySource, ResolvedPlanCapacity,
+    LocalSessionDiscovery, PermissionMode, PlanCapacitySource, ResolvedPlanCapacity,
     SamePaneSessionPolicy, Toggle, UserCapability, Variant, resolve_plan_capacity,
 };
 use definition::{
@@ -163,7 +166,7 @@ pub(crate) use provider_file::create_empty_if_absent as create_empty_provider_fi
 pub use registry::{
     AutoCompactEnforcer, Runtime, SoftCompactSkip, UnknownHarnessErr, all_definitions,
     auto_compact_enforcer, compact_command, compact_reminder, definition_by_kind, find_definition,
-    find_runtime, known_kinds, message_keys, reminder_skip, resolve_harness,
+    find_runtime, known_kinds, plan_deliver, reminder_skip, resolve_harness,
     resolve_optional_harness, runtime_names, soft_compact_skip, spec_by_kind,
 };
 pub(crate) use registry::{

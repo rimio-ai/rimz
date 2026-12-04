@@ -265,11 +265,16 @@ pub(crate) fn session_not_recorded(kind: &str, session_id: &crate::ids::AgentSes
         && find_definition(kind).is_some_and(|definition| definition.supports_resume())
 }
 
-/// The message keys `kind` declares; an unknown kind takes the defaults.
-pub fn message_keys(kind: &crate::ids::AgentKind) -> super::MessageKeys {
-    spec_by_kind(kind.as_str()).map_or(super::MessageKeys::NOT_YET_IMPLEMENTED, |spec| {
-        spec.launch.message_keys
-    })
+/// Plan a key-driven delivery request for `kind`; an unknown kind takes the unverified fallback
+/// recipes.
+pub fn plan_deliver(
+    kind: &crate::ids::AgentKind,
+    request: super::DeliverRequest,
+) -> super::ActionPlan<&'static [crate::pane::keys::KeyStep]> {
+    find_definition(kind.as_str()).map_or_else(
+        || super::ActionRecipes::EMPTY.plan_deliver(request),
+        |definition| definition.plan_deliver(request),
+    )
 }
 
 /// The native trigger and model capacity, with any configured count the provider lowered.
@@ -354,7 +359,9 @@ pub enum AutoCompactEnforcer {
     /// The provider CLI enforces the ceiling through its native window switch.
     Native,
     /// RimZ watches occupied context and hard-compacts a busy agent at the ceiling, on a kind
-    /// whose message keys were checked against the agent.
+    /// whose interrupt delivery recipe is verified ([`ActionPlan::Available`]).
+    ///
+    /// [`ActionPlan::Available`]: super::ActionPlan::Available
     Rimz,
 }
 
@@ -362,11 +369,12 @@ pub enum AutoCompactEnforcer {
 /// neither the provider nor RimZ can enforce one. RimZ enforces it where the provider has no
 /// native window switch, does not run its own unconfigurable built-in auto-compaction
 /// (`LaunchSpec::native_auto_compact`), takes part in compaction ([`soft_compact_skip`] is
-/// `None`), and its message keys were checked against the agent ([`MessageKeys::implemented`]),
-/// since enforcing interrupts a busy agent with a key that must stop it and a stop its decoder
-/// must report.
+/// `None`), and its interrupt delivery recipe is verified ([`AgentDefinition::plan_deliver`]
+/// returns [`ActionPlan::Available`] for [`DeliverRequest::Interrupt`]), since enforcing
+/// interrupts a busy agent with a key that must stop it and a stop its decoder must report.
 ///
-/// [`MessageKeys::implemented`]: super::MessageKeys::implemented
+/// [`ActionPlan::Available`]: super::ActionPlan::Available
+/// [`DeliverRequest::Interrupt`]: super::DeliverRequest::Interrupt
 pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompactEnforcer> {
     let launch = &definition.spec().launch;
     if launch.presets.auto_compact.is_some() {
@@ -375,8 +383,11 @@ pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompact
     if launch.native_auto_compact {
         return None;
     }
-    (launch.message_keys.implemented && soft_compact_skip(definition).is_none())
-        .then_some(AutoCompactEnforcer::Rimz)
+    (definition
+        .plan_deliver(super::DeliverRequest::Interrupt)
+        .is_available()
+        && soft_compact_skip(definition).is_none())
+    .then_some(AutoCompactEnforcer::Rimz)
 }
 
 /// Derive reminder participation from the adapter's declared command and coverage.
