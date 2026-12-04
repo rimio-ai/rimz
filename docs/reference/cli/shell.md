@@ -86,7 +86,7 @@ A shell check-in is a repeating status message sent while the command still runs
 
 An explicit `--check-in` sets the interval; without one, every shell defaults to `20m` for every agent, independent of `loop.default-timeout` and cache keepalive. A configuration change does not alter intervals already recorded.
 
-On Linux and macOS, each status reports the live command process count, CPU time used in the interval, output growth age (or the idle span when neither CPU nor output moved), and the deepest running process and PID. When every live command process is stopped by a signal, the status reads `stopped after <ELAPSED>`, reports how long the host has observed the group stopped, and notes that a stopped command does not resume on its own. On targets without process inspection, or when no live command process remains while the watcher lives, the status omits the process lines and still reports elapsed time and output growth.
+On Linux and macOS, each status reports the live command process count, CPU time used in the interval, output growth age (or the idle span since the baseline or last activity when neither CPU nor output moved), and the deepest running process and PID. When the host has no prior CPU baseline yet, or has observed less than one second since the baseline or last activity with no CPU or output growth, the `processes:` line omits the CPU and idle clause while keeping the live process count, any output growth age, and the `now running:` line. When every live command process is stopped by a signal, the status reads `stopped after <ELAPSED>`, reports how long the host has observed the group stopped, and notes that a stopped command does not resume on its own. On targets without process inspection, or when no live command process remains while the watcher lives, the status omits the process lines and still reports elapsed time and output growth.
 
 ### Refusals
 
@@ -194,7 +194,7 @@ waited on `cargo build`
 exit 1 after 0s · output: /tmp/rimz-sandbox-MVVdEJ/home/.rimz/ws/room-d7eb/out/smart-beacon/shell-smart-drift.output (<1k tokens, 2 lines) [shell-smart-drift]
 ```
 
-A running status reports the live process tree, CPU used in the interval, output growth age (or the idle span when neither CPU nor output moved), the deepest process, the next status interval, and the cancel command:
+A running status reports the live process tree, CPU used in the interval, output growth age (or the idle span when neither CPU nor output moved), the deepest process, the next status interval, and the cancel command. Before a CPU baseline exists (or with less than one second observed since the baseline or last activity and no CPU or output growth), the `processes:` line omits the CPU and idle clause (`processes: <N> running`, with ` · output last grew <AGE> ago` when non-empty):
 
 ```text
 waited on `cargo xtask gate` · full gate before PR

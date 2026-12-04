@@ -50,13 +50,18 @@ const SHELL_SAMPLE_SECS: i64 = 60;
 ///
 /// `window_cpu_ticks` sums positive sample-to-sample rises in the subtree's
 /// CPU total (`last_cpu_ticks` to the current sample) within the current
-/// status window and resets when a status is recorded as sent; the first
-/// sample of a cache entry sets `last_cpu_ticks` without adding to the window
-/// so a rebuilt entry does not attribute pre-restart CPU to the window. A fall
-/// when a child exits counts as zero for that sample and rebases
-/// `last_cpu_ticks` downward so later rises still count. On macOS, `sysinfo`
-/// exposes no waited-child CPU counter (`child_cpu_ticks == 0`), so exited
-/// children are uncounted and reported CPU there is a lower bound.
+/// status window and resets when a status is recorded as sent. The first
+/// usable sample of a cache entry sets `last_cpu_ticks` and advances
+/// `last_active_at` to at least `now` without adding to the window so a
+/// rebuilt or late-sampled entry neither attributes pre-baseline CPU nor
+/// claims idle time the host did not observe; a due running status built
+/// without a prior baseline (or with zero elapsed seconds since
+/// `last_active_at` and no CPU or output rise) emits
+/// `ShellProcessState::RunningUnmeasured`. A fall when a child exits counts as
+/// zero for that sample and rebases `last_cpu_ticks` downward so later rises
+/// still count. On macOS, `sysinfo` exposes no waited-child CPU counter
+/// (`child_cpu_ticks == 0`), so exited children are uncounted and reported CPU
+/// there is a lower bound.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ShellStatusCache {
     armed_at: Timestamp,
@@ -101,8 +106,10 @@ impl ShellStatusCache {
                 let prev_secs = self.window_cpu_ticks / clk_tck;
                 self.window_cpu_ticks = self.window_cpu_ticks.saturating_add(rise);
                 if self.window_cpu_ticks / clk_tck > prev_secs {
-                    self.last_active_at = now;
+                    self.last_active_at = self.last_active_at.max(now);
                 }
+            } else {
+                self.last_active_at = self.last_active_at.max(now);
             }
             self.last_cpu_ticks = Some(sample.cpu_ticks);
             if sample.all_stopped {
@@ -127,6 +134,7 @@ impl ShellStatusCache {
         &self,
         sample: Option<&crate::proc::ProcessSubtreeSample>,
         output_mtime: Option<Timestamp>,
+        had_cpu_baseline: bool,
         now: Timestamp,
         clk_tck: u64,
     ) -> crate::harness::signal::ShellStatus {
@@ -143,13 +151,25 @@ impl ShellStatusCache {
                     .stopped_since
                     .map_or(0, |since| now.duration_since(since).as_secs().max(0) as u64);
                 crate::harness::signal::ShellProcessState::AllStopped { stopped_for_secs }
+            } else if !had_cpu_baseline {
+                crate::harness::signal::ShellProcessState::RunningUnmeasured
             } else {
                 let cpu_secs = self.window_cpu_ticks / clk_tck;
-                let idle_for_secs = (cpu_secs == 0 && !output_grew_in_window)
-                    .then(|| now.duration_since(self.last_active_at).as_secs().max(0) as u64);
-                crate::harness::signal::ShellProcessState::Running {
-                    cpu_secs,
-                    idle_for_secs,
+                if cpu_secs == 0 && !output_grew_in_window {
+                    let idle_secs = now.duration_since(self.last_active_at).as_secs().max(0) as u64;
+                    if idle_secs == 0 {
+                        crate::harness::signal::ShellProcessState::RunningUnmeasured
+                    } else {
+                        crate::harness::signal::ShellProcessState::Running {
+                            cpu_secs: 0,
+                            idle_for_secs: Some(idle_secs),
+                        }
+                    }
+                } else {
+                    crate::harness::signal::ShellProcessState::Running {
+                        cpu_secs,
+                        idle_for_secs: None,
+                    }
                 }
             };
             Some(crate::harness::signal::ShellProcessStatus {
@@ -284,13 +304,14 @@ fn plan_shell_statuses(
     {
         let sample = samples.as_ref().and_then(|map| map.get(&watcher_pid));
         let output_mtime = output_mtime(&key, &tasks[&key]);
+        let had_cpu_baseline = entry.last_cpu_ticks.is_some();
         entry.record_sample(sample, output_mtime, now, clk_tck);
         if due {
             due_statuses.push(DueShellStatus {
                 key: key.clone(),
                 boundary,
                 elapsed_ms,
-                status: entry.build_status(sample, output_mtime, now, clk_tck),
+                status: entry.build_status(sample, output_mtime, had_cpu_baseline, now, clk_tck),
             });
         }
         next_cache.insert(key, entry);

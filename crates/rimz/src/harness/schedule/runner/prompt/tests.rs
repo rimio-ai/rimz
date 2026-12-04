@@ -335,6 +335,86 @@ fn shell_status_renders_healthy_idle_stopped_and_degraded_wording() {
          RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.\n\
          Stop it: rimz shell cancel shell-quiet-fern"
     );
+
+    let unmeasured_with_output = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 1_200_000,
+            },
+            output: String::new(),
+            output_path: Some("/state/out/planner/shell-quiet-fern.output".into()),
+            summary,
+            readings: std::collections::BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: Some(60),
+                processes: Some(ShellProcessStatus {
+                    count: 7,
+                    state: ShellProcessState::RunningUnmeasured,
+                    deepest: Some(ShellProcess {
+                        command: "cargo nextest run --profile gate".to_owned(),
+                        pid: 3_170_412,
+                    }),
+                }),
+            }),
+        }),
+        ..signal("shell.shell-quiet-fern", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "shell-quiet-fern",
+            &healthy_task,
+            Some(&meta("@coder#feat-x")),
+            Evidence::Signal(&unmeasured_with_output),
+            "",
+            now(),
+        ),
+        "waited on `cargo xtask gate` · full gate before PR\n\
+         still running after 20m · output: /state/out/planner/shell-quiet-fern.output (~3.2k tokens, 410 lines) [shell-quiet-fern]\n\
+         processes: 7 running · output last grew 1m ago\n\
+         now running: `cargo nextest run --profile gate` (pid 3170412)\n\n\
+         RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.\n\
+         Stop it: rimz shell cancel shell-quiet-fern"
+    );
+
+    let unmeasured_no_output = Signal {
+        watch: Some(WatchOutcome {
+            verdict: WatchVerdict::Running {
+                elapsed_ms: 1_200_000,
+            },
+            output: String::new(),
+            output_path: Some("/state/out/planner/shell-quiet-fern.output".into()),
+            summary: FileSummary::default(),
+            readings: std::collections::BTreeMap::new(),
+            shell_status: Some(ShellStatus {
+                output_grew_ago_secs: None,
+                processes: Some(ShellProcessStatus {
+                    count: 7,
+                    state: ShellProcessState::RunningUnmeasured,
+                    deepest: Some(ShellProcess {
+                        command: "cargo nextest run --profile gate".to_owned(),
+                        pid: 3_170_412,
+                    }),
+                }),
+            }),
+        }),
+        ..signal("shell.shell-quiet-fern", serde_json::json!({}))
+    };
+    assert_eq!(
+        compose_wait(
+            "shell-quiet-fern",
+            &healthy_task,
+            Some(&meta("@coder#feat-x")),
+            Evidence::Signal(&unmeasured_no_output),
+            "",
+            now(),
+        ),
+        "waited on `cargo xtask gate` · full gate before PR\n\
+         still running after 20m · no output [shell-quiet-fern]\n\
+         processes: 7 running\n\
+         now running: `cargo nextest run --profile gate` (pid 3170412)\n\n\
+         RimZ has not stopped it. Its outcome comes as a message when it exits, and the next status in 20m. Read the output file for progress. Do not start it again.\n\
+         Stop it: rimz shell cancel shell-quiet-fern"
+    );
 }
 
 #[test]

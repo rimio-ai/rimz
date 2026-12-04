@@ -2895,6 +2895,11 @@ fn shell_status_repeats_at_boundaries_without_consuming_or_killing_command() {
             first_notice.text
         );
         assert!(
+            !first_notice.text.contains("· no CPU") && !first_notice.text.contains("· CPU "),
+            "first status without CPU baseline must omit CPU/idle claims: {}",
+            first_notice.text
+        );
+        assert!(
             first_notice.text.contains("now running:"),
             "{}",
             first_notice.text
@@ -2997,6 +3002,11 @@ fn shell_status_repeats_at_boundaries_without_consuming_or_killing_command() {
         assert!(
             second_notice.text.contains("still running after"),
             "{}",
+            second_notice.text
+        );
+        assert!(
+            second_notice.text.contains("· no CPU") || second_notice.text.contains("· CPU "),
+            "second status after CPU baseline must include CPU or idle claim: {}",
             second_notice.text
         );
         #[cfg(target_os = "linux")]
