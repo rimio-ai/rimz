@@ -21,7 +21,7 @@ export default async function () {
 }
 ```
 
-To check inputs before anything runs, add an optional `args` schema to `meta` as a plain literal in the five keywords an agent answer schema uses (`type`, `required`, `properties`, `enum`, and `items`). Unknown keys are refused wherever the schema lists `properties`, while an object with no listed `properties` stays open. Omitted start args are checked as `{}`, so a workflow whose fields are all optional starts without `--args` while the script sees `args` as `undefined`; an explicit top-level or booked value (`null` included) is checked as passed (in a nested `workflow` call, `args: null` reaches the callee as `undefined` and checks as `{}`). RimZ checks `meta.args` shape whenever the script loads, and checks start args on `rimz workflow run`, the MCP `workflow` tool, nested `workflow` calls, and workflow bookings (`schedule` and `rimz loop add --workflow`).
+To check inputs before anything runs, add an optional `args` [type string](../reference/cli/workflow.md#type-strings) to `meta` (a string literal or a backtick template literal without `${...}` substitution), the same notation an `agent({ schema })` call and `rimz agents --schema` take. Object shapes with listed fields refuse unknown keys (`{}` refuses every key), while `object` stays open. Omitted start args are checked as `{}`, so a workflow whose fields are all optional starts without `--args` while the script sees `args` as `undefined`; an explicit top-level or booked value (`null` included) is checked as passed (in a nested `workflow` call, `args: null` reaches the callee as `undefined` and checks as `{}`). RimZ parses `meta.args` whenever the script loads, and checks start args on `rimz workflow run`, the MCP `workflow` tool, nested `workflow` calls, and workflow bookings (`schedule` and `rimz loop add --workflow`).
 
 Any file inside the workflow directory can import sibling or subfolder helpers with static relative `import` statements (`./` or `../`). Helpers reach the same globals as `workflow.js` (`agent`, `team`, `shell`, `watch`, `workflow`, `schedule`, `now`, `sleep`, `cases`, `poll`, `check`, `file`, `brief`, `phase`, `args`, `pipeline`, `parallel`, `onCause`, `pool`, `dag`, `ms`, `reads`, `log`, and `describe`). Imports that leave the workflow directory, bare package specifiers, and dynamic `import()` are refused.
 
@@ -124,6 +124,6 @@ Embedded definitions follow the workflow that owns each step:
 
 ## See also
 
-- [Workflow CLI reference](../reference/cli/workflow.md): every flag, printed line, file of a run home, and exit code.
+- [Workflow CLI reference](../reference/cli/workflow.md): every flag, printed line, file of a run home, type-string schema grammar, and exit code.
 - [Workflow engine](../internals/harness/workflow.md): how a run replays, what wakes it, and what the room decides.
 - [Loops](./loops.md): triggers, signals, and the timer that keeps a run's minute tick going with no room open.
