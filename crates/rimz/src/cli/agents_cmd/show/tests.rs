@@ -60,6 +60,81 @@ fn raised_waiting_activity_shows_the_question_instead_of_the_old_task() {
 }
 
 #[test]
+fn raised_waiting_subagent_activity_shows_the_question_instead_of_subagent_description() {
+    let now = jiff::Timestamp::from_second(1_000).unwrap();
+    let mut parent = rimz::testkit::agent_state("antigravity", "root", now);
+    parent.status = AgentStatus::Idle;
+    let mut parent_pane =
+        rimz::pane::PaneRef::from_id(PaneId::from_parts(rimz::MuxName::Tmux, "%1"));
+    parent_pane.command = Some("agy".into());
+    parent.pane = Some(parent_pane.clone());
+
+    let mut child = rimz::testkit::agent_state("antigravity", "child", now);
+    child.status = AgentStatus::Success;
+    child.parent_agent_id = Some(parent.agent_id.clone());
+    child.parent_agent_kind = Some(parent.kind.clone());
+    child.launch_depth = Some(1);
+    child.subagent_description = Some("ask deadline check".into());
+    child.description = Some("ask deadline check".into());
+    child.raised_ask = Some(rimz::agents::state::RaisedAsk {
+        ask_id: rimz::ids::AskId::new(),
+        state: rimz::agents::state::RaisedAskState::Open,
+        raised_at: now,
+        basis_at: now,
+        opened_at: Some(now),
+        raised_by: Some("@coder#probe".into()),
+        text: Some("Hold for user decision?".into()),
+        brief: None,
+    });
+    let mut child_pane =
+        rimz::pane::PaneRef::from_id(PaneId::from_parts(rimz::MuxName::Tmux, "%2"));
+    child_pane.command = Some("agy".into());
+    child.pane = Some(child_pane.clone());
+
+    let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        WorkspaceId::from_project_root(std::path::Path::new("/repo")),
+        vec![parent, child.clone()],
+        now,
+    )
+    .with_live_panes(vec![parent_pane, child_pane], None);
+
+    assert!(row_for_agent(&snapshot, &child).is_none());
+    let nested = child_for_agent(&snapshot, &child).expect("launched child nested under parent");
+    assert_eq!(nested.status, AgentStatus::Waiting);
+
+    let entry = build_entry(
+        &Default::default(),
+        &child,
+        None,
+        None,
+        "@solid-iris".into(),
+        None,
+        now,
+        ReportOverrides {
+            attention_now: Some(now),
+            child: Some(nested),
+            ..ReportOverrides::default()
+        },
+    );
+    let text = strip(|w| {
+        render_activity_section(
+            w,
+            &entry,
+            None,
+            None,
+            Some("rimz answer @solid-iris --text \"<answer>\""),
+            false,
+            now,
+        )
+    });
+    assert!(
+        text.contains("  waiting: Hold for user decision? → rimz answer @solid-iris"),
+        "{text}"
+    );
+    assert!(!text.contains("ask deadline check"), "{text}");
+}
+
+#[test]
 fn delegated_wait_show_activity_names_subagent_and_focuses_answering_pane() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = rimz::ResolvedWorkspace {

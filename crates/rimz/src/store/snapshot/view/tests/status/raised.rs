@@ -189,6 +189,61 @@ fn needs_you_uses_the_displayed_raised_question_and_its_attention_clock() {
 }
 
 #[test]
+fn needs_you_uses_raised_question_and_clock_for_a_rowless_launched_child() {
+    let parent = agent("claude", "root", AgentStatus::Idle, 0).worktree("/repo/main");
+    let mut child = child_state("root", "child", AgentStatus::Success, 0)
+        .worktree("/repo/main")
+        .active_ago(100);
+    child.launch_depth = Some(1);
+    child.parent_agent_kind = Some(AgentKind::new_unchecked("claude"));
+    child.subagent_description = Some("ask deadline check".into());
+    child.description = Some("ask deadline check".into());
+    child.turn_ended_at = Some(ago(5));
+    child.raised_ask = Some(RaisedAsk {
+        text: Some("Hold for user decision?".into()),
+        opened_at: Some(ago(20)),
+        raised_at: ago(25),
+        ..raised()
+    });
+    let snapshot = room_with_agent_panes(vec![parent, child]);
+    let root = row(&snapshot, "root");
+    let nested = &root.sub_agents()[0];
+    assert_eq!(nested.status, AgentStatus::Waiting);
+    let child_state = rollup_agent(&snapshot, "child");
+    let attention = crate::store::snapshot::needs_you(
+        child_state,
+        None,
+        Some(nested),
+        &Default::default(),
+        snapshot.now,
+    )
+    .expect("waiting launched child needs you");
+    assert_eq!(attention.status, AgentStatus::Waiting);
+    assert_eq!(attention.reason.as_deref(), Some("Hold for user decision?"));
+    assert_eq!(
+        attention.since,
+        ago(5),
+        "clock matches the later of ask open and turn rest"
+    );
+
+    let mut no_request_nested = nested.clone();
+    no_request_nested.turn_error_label = Some("no request yet".into());
+    let no_request_attention = crate::store::snapshot::needs_you(
+        child_state,
+        None,
+        Some(&no_request_nested),
+        &Default::default(),
+        snapshot.now,
+    )
+    .expect("no-request child still needs you");
+    assert_eq!(
+        no_request_attention.reason.as_deref(),
+        Some("no request yet"),
+        "a nested no-request label still outranks a raised ask"
+    );
+}
+
+#[test]
 fn raised_card_lines_show_the_brief_whole_collapsed_and_capped() {
     for (brief, expected) in [
         (

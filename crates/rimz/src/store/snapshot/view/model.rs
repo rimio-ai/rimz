@@ -64,20 +64,32 @@ pub fn needs_you(
         Some(card) => card,
         None => {
             let (status, phase) = card_status(agent, row, child, demotion, now);
-            fallback = AgentCard {
-                status,
-                phase,
-                // A waiting nested line's label is its reason (the no-request sentence).
-                turn_error_label: child
-                    .filter(|child| child.status == AgentStatus::Waiting)
-                    .and_then(|child| child.turn_error_label.clone())
-                    .or_else(|| {
-                        agent
-                            .displayed_turn_error(now)
-                            .and_then(|(_, error)| error.label.clone())
-                    }),
-                ..AgentCard::from_agent(agent, now)
-            };
+            let child_label = child
+                .filter(|child| child.status == AgentStatus::Waiting)
+                .and_then(|child| child.turn_error_label.clone());
+            let mut card = AgentCard::from_agent(agent, now);
+            card.status = status;
+            card.phase = phase;
+            // A waiting nested line's label is its reason (the no-request sentence).
+            card.turn_error_label = child_label.clone().or_else(|| {
+                agent
+                    .displayed_turn_error(now)
+                    .and_then(|(_, error)| error.label.clone())
+            });
+            // A live launched child lifted to Waiting by its raised ask carries no
+            // sidebar row of its own, so mirror project_display's ask detail and clock.
+            if status == AgentStatus::Waiting
+                && card.ask_detail.is_none()
+                && child_label.is_none()
+                && agent.attention_ask(now).is_none()
+                && agent.ended_at.is_none()
+                && let Some(ask) = agent.raised_ask.as_ref()
+            {
+                card.ask_detail = ask.detail();
+                card.turn_error_label = None;
+                card.overlay_raised_at = Some(raised_ask_overlay_at(agent, ask));
+            }
+            fallback = card;
             &fallback
         }
     };
@@ -117,6 +129,35 @@ pub fn needs_you(
             |ask| agent.permission_review_until().unwrap_or(ask.since),
         ),
     })
+}
+
+/// Attention clock for a raised ask lifted onto a resting card: the later of
+/// when the ask opened and when the turn rested (mirroring `project_display`).
+fn raised_ask_overlay_at(
+    agent: &AgentState,
+    ask: &crate::agents::state::RaisedAsk,
+) -> jiff::Timestamp {
+    let opened_at = ask.since();
+    let marker = agent
+        .context
+        .as_ref()
+        .and_then(crate::agents::AgentContext::resting_marker)
+        .filter(|settle| {
+            settle.at > agent.last_activity
+                && match settle.outcome {
+                    crate::agents::TurnSettleOutcome::Interrupted => {
+                        matches!(agent.status, AgentStatus::Running | AgentStatus::Waiting)
+                    }
+                    crate::agents::TurnSettleOutcome::Complete
+                    | crate::agents::TurnSettleOutcome::PlanProposed
+                    | crate::agents::TurnSettleOutcome::NativeWait => {
+                        agent.status == AgentStatus::Running
+                    }
+                }
+        })
+        .map(|settle| settle.at);
+    let rested_at = agent.turn_ended_at.max(marker);
+    opened_at.max(rested_at.unwrap_or(opened_at))
 }
 
 /// Starts held by one cause needing a fix, with the oldest start's reason.
