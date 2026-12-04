@@ -251,7 +251,6 @@ fn allowed_tools_cards_and_json_follow_profile_and_subagent_catalogs() {
         let catalog = rimz::harness::subagent_policy::catalog(
             None,
             None,
-            None,
             ProfileScope::Agents,
             &Default::default(),
             &profiles,
@@ -457,7 +456,6 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let catalog = rimz::harness::subagent_policy::catalog(
         Some("land~triager"),
-        None,
         Some("claude"),
         ProfileScope::Agents,
         &loaded.agent_profiles,

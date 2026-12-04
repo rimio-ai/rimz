@@ -2476,8 +2476,8 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
     assert_eq!(team_posture.launch.effort.as_deref(), Some("high"));
 
     // Same team seat replay for a TOML RoleBinding writing `model = "opus"` and `effort = "high"`,
-    // launched under `--agent codex` (bare kind, no model written) with recorded model `sol`:
-    // role's `opus` must be stripped so replay neither overwrites `sol` nor emits DroppedModel.
+    // launched under `--harness codex` with recorded model `sol`: role's `opus` is superseded on
+    // replay so `sol` stands without emitting any drop notice.
     let mut toml_profiles: ProfilesConfig =
         toml::from_str("[worker]\nagent = 'claude'\n[codex]\nagent = 'codex'\n").unwrap();
     toml_profiles.0.get_mut("codex").unwrap().kind_base = true;
@@ -2514,7 +2514,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
     assert_eq!(toml_team_posture.launch.effort.as_deref(), Some("high"));
     assert!(
         toml_team_posture.launch.notices.is_empty(),
-        "replaying a recorded model must not emit DroppedModel for stripped role model: {:?}",
+        "replaying a recorded model must not emit notices for the superseded role model: {:?}",
         toml_team_posture.launch.notices
     );
 }
@@ -2882,7 +2882,6 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
     assert_eq!(
         crate::harness::spec::explain_profile_chain(
             "claude",
-            None,
             "codex",
             true,
             &launch.profiles,
@@ -3532,4 +3531,87 @@ fn selection_harness_pin_switches_opencode_interface_on_replay_including_natural
         "{:?}",
         rejected.skipped
     );
+}
+
+#[test]
+fn cohort_refill_seat_applies_same_kind_harness_and_refuses_cross_kind() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    for (name, body) in [
+        (
+            "opencode",
+            "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+        ),
+        (
+            "oc_worker",
+            "---\ndescription: OC Worker\nagent: opencode\nmodel: anthropic/claude-sonnet-4-5\n---\nOC work.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let mini = crate::agents::find_runtime("opencode-mini").unwrap();
+    let pi = crate::agents::find_runtime("pi").unwrap();
+    let mini_args: Vec<String> = mini
+        .variant
+        .unwrap()
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+
+    // Matching kind (`opencode-mini` on an `opencode` Fresh refill seat): takes mini argv, keeps model, stamps record.harness.
+    let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+        crate::harness::spec::profile_cell("oc_worker", &machine.agents.profiles).unwrap(),
+    ));
+    let seeds = [CohortSeed::Fresh];
+    restore_routed_cells(
+        &mut layout,
+        &seeds,
+        &machine.agents.profiles,
+        Some(&machine.subagents.profiles),
+        &ResumeOverrides {
+            selection: crate::config::Selection::default().harness(Some(mini)),
+            ..Default::default()
+        },
+    )
+    .expect("same-kind harness on refill seat");
+    let cell = layout.agent_cells().next().unwrap();
+    assert_eq!(cell.kind.as_str(), "opencode");
+    assert!(
+        cell.args.starts_with(&mini_args),
+        "expected mini variant args on refill seat: {:?}",
+        cell.args
+    );
+    assert_eq!(
+        cell.launch.model.as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+    assert_eq!(
+        cell.launch
+            .record
+            .as_ref()
+            .and_then(|record| record.harness.as_deref()),
+        Some("opencode-mini")
+    );
+
+    // Cross-kind (`pi` on an `opencode` Fresh refill seat): refuses naming session kind.
+    let mut cross_layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+        crate::harness::spec::profile_cell("oc_worker", &machine.agents.profiles).unwrap(),
+    ));
+    let err = restore_routed_cells(
+        &mut cross_layout,
+        &seeds,
+        &machine.agents.profiles,
+        Some(&machine.subagents.profiles),
+        &ResumeOverrides {
+            selection: crate::config::Selection::default().harness(Some(pi)),
+            ..Default::default()
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("opencode") && err.contains("pi"), "{err}");
 }

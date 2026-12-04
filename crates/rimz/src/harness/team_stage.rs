@@ -798,7 +798,7 @@ pub fn rewake_resumed(
 }
 
 /// Whether resumed `member` holds `team`'s leader seat. A team with roles is led by the role its
-/// `leader` names. A roleless team's member records the kind `--agent` or `--tier` routed its cell
+/// `leader` names. A roleless team's member records the kind `--harness` or `--tier` routed its cell
 /// to, not the cell as written, so it leads when its launch ordinal (its agent-cell index) is
 /// `written_leader`, the leader cell's index in the layout as written. A member with no ordinal
 /// leads nobody, nor does any member while that layout does not resolve.
@@ -816,7 +816,7 @@ fn leads_resumed_team(
 }
 
 /// The agent-cell index of team `name`'s leader in its layout as written, resolved with no
-/// `--agent` or flags; `None`, logged, when the team no longer resolves.
+/// `--harness` or flags; `None`, logged, when the team no longer resolves.
 fn written_leader_index(workspace: &ResolvedWorkspace, name: &str) -> Option<usize> {
     let resolve = || -> Result<usize, MemberTeamErr> {
         let machine = MachineConfig::load()?;

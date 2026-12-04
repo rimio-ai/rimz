@@ -198,8 +198,10 @@ fn explain_shows_the_model_step_without_changing_the_provider_command() {
             "agents",
             "explain",
             "claude-worker",
-            "--agent",
-            "model-worker",
+            "--harness",
+            "opencode",
+            "--model",
+            "deepseek-v4.1-flash",
             "--json",
         ])
         .env("PATH", path_with_front(&dir))
@@ -260,7 +262,7 @@ fn explain_opencode_keeps_effort_for_carried_and_cli_models() {
             "agents",
             "explain",
             "model-worker",
-            "--agent",
+            "--harness",
             "opencode",
             "--json",
         ]);

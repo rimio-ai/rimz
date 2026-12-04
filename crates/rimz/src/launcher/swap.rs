@@ -698,7 +698,7 @@ pub fn restart_posture(
     let warning = match &posture.degraded {
         Some(reason @ PostureDegrade::KindChanged { .. }) => {
             return Err(SwapErr::Refused(format!(
-                "{reason}; launch it fresh to change providers (rimz agents <profile> --agent <kind>)"
+                "{reason}; launch it fresh to change providers (rimz agents <profile> --harness <harness>)"
             )));
         }
         Some(

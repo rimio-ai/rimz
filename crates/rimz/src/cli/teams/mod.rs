@@ -182,9 +182,9 @@ struct ResumeArgs {
     /// Save fast mode off for subsequent resumes.
     #[arg(long)]
     no_fast: bool,
-    /// Replace the saved launch record with a same-provider profile or kind base.
-    #[arg(long, value_name = "PROFILE|KIND")]
-    agent: Option<String>,
+    /// Switch resumed seats to a same-kind provider harness and save it.
+    #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
+    harness: Option<rimz::agents::Runtime>,
     /// Pick this tier's same-provider entry and save the launch record.
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
@@ -230,7 +230,7 @@ impl ResumeArgs {
                     effort: self.effort,
                     fast: self.fast,
                     no_fast: self.no_fast,
-                    agent: self.agent,
+                    harness: self.harness,
                     tier: self.tier,
                     ask: self.ask,
                     yolo: self.yolo,

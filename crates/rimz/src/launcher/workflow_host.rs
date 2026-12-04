@@ -68,22 +68,13 @@ fn seats(
         ),
         None => std::borrow::Cow::Borrowed(raw_spec),
     };
-    let agent = match block {
+    let harness = match block {
         BlockName::Agent => {
             let agent: block::Agent =
                 block::parse(object.clone(), Caller::Script).map_err(anyhow::Error::msg)?;
-            crate::harness::plan::normalized_preset_value(agent.agent.as_deref()).map(|agent| {
-                match workflow {
-                    Some(workflow) => crate::config::qualify_embedded_profile(
-                        &agent,
-                        workflow,
-                        effective,
-                        &machine.agents.commands,
-                    )
-                    .into_owned(),
-                    None => agent,
-                }
-            })
+            crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
+                .map(|raw| crate::agents::resolve_harness(&raw))
+                .transpose()?
         }
         _ => None,
     };
@@ -96,7 +87,7 @@ fn seats(
         crate::config::effective::ProfileScope::Agents,
         &machine.agents.commands,
         Some(spec.as_ref()),
-        &crate::config::Selection::new(&machine.tiers).agent(agent.as_deref()),
+        &crate::config::Selection::new(&machine.tiers).harness(harness),
         embedded,
     )?;
     let seats = resolved
@@ -105,9 +96,21 @@ fn seats(
         .map(|cell| Seat {
             kind: cell.kind.clone(),
             account: cell.launch.login.clone(),
-            headroom: cell.launch.profile.as_ref().and_then(|name| {
-                let clause = effective.profiles.0.get(name)?.headroom.clone()?;
-                Some((name.clone(), clause))
+            headroom: crate::config::effective::resolve_seat_setting(
+                cell.launch.profile.as_deref(),
+                Some(cell.kind.as_str()),
+                crate::config::effective::ProfileScope::Agents,
+                &effective.profiles,
+                &effective.subagent_profiles,
+                |profile| profile.headroom.clone(),
+            )
+            .map(|clause| {
+                let label = cell
+                    .launch
+                    .profile
+                    .clone()
+                    .unwrap_or_else(|| cell.kind.to_string());
+                (label, clause)
             }),
         })
         .collect();
@@ -1043,8 +1046,8 @@ fn assists(
     assists
 }
 
-/// Refuses a script `schedule` call whose target profile or `--agent` would qualify into its
-/// owning `workflow`: a scheduled launch fires outside the run and takes shared profiles.
+/// Refuses a script `schedule` call whose target profile would qualify into its owning
+/// `workflow`: a scheduled launch fires outside the run and takes shared profiles.
 /// Non-`agent` schedules return before `load` runs so a broken project agent config never blocks
 /// them.
 fn refuse_embedded_schedule(
@@ -1070,16 +1073,6 @@ fn refuse_embedded_schedule(
         return Err(format!(
             "`{profile}` is an embedded profile of workflow `{workflow}`; a scheduled launch runs \
              outside the run and takes shared profiles"
-        ));
-    }
-    if let Some(override_name) =
-        crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
-        && crate::config::qualify_embedded_profile(&override_name, workflow, &effective, &commands)
-            != override_name
-    {
-        return Err(format!(
-            "`{override_name}` is an embedded profile of workflow `{workflow}`; a scheduled launch \
-             runs outside the run and takes shared profiles"
         ));
     }
     Ok(())
@@ -1110,6 +1103,9 @@ fn layout_launch(
                 .cwd
                 .as_deref()
                 .map_or_else(|| base.to_owned(), |cwd| base.join(cwd));
+            let harness = crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
+                .map(|raw| crate::agents::resolve_harness(&raw).map_err(|err| err.to_string()))
+                .transpose()?;
             super::LayoutLaunch {
                 spec: Some(qualify(agent.profile.trim())),
                 prompt: Some(agent.prompt),
@@ -1124,8 +1120,7 @@ fn layout_launch(
                     ..Default::default()
                 },
                 overrides: super::LaunchOverrides {
-                    agent: crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
-                        .map(|agent| qualify(&agent)),
+                    harness,
                     ..Default::default()
                 },
                 one_seat: true,

@@ -375,8 +375,12 @@ fn launch(
                     "`arguments.profile` `{profile}` is a team; book it with `tool` `team`"
                 )));
             }
-            let agent_override =
-                crate::harness::plan::normalized_preset_value(agent.agent.as_deref());
+            let harness = crate::harness::plan::normalized_preset_value(agent.agent.as_deref())
+                .map(|raw| {
+                    crate::agents::resolve_harness(&raw)
+                        .map_err(|err| Failure::new(err.to_string()))
+                })
+                .transpose()?;
             let lane = crate::harness::lanes::directory_channel(root, root);
             let snapshot = lane
                 .as_ref()
@@ -384,7 +388,7 @@ fn launch(
                 .transpose()
                 .map_err(anyhow::Error::from)?;
             let overrides = LaunchOverrides {
-                agent: agent_override.clone(),
+                harness,
                 ..LaunchOverrides::default()
             };
             let finalized = crate::launcher::resolve::resolve_finalized_layout(
@@ -469,8 +473,8 @@ fn launch(
             if let Some(name) = &agent.name {
                 tail.push(format!("--name={name}"));
             }
-            if let Some(agent_override) = &agent_override {
-                tail.push(format!("--agent={agent_override}"));
+            if let Some(harness) = harness {
+                tail.push(format!("--harness={}", harness.name()));
             }
             if let Some(cwd) = &cwd {
                 tail.push(format!("--cwd={cwd}"));

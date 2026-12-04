@@ -216,7 +216,7 @@ fn provider_resume_accepts_launch_overrides_with_or_without_an_id() {
         for suffix in [
             vec!["--model", "opus"],
             vec!["--tier", "senior"],
-            vec!["--agent", "claude"],
+            vec!["--harness", "claude"],
             vec!["--effort", "high"],
             vec!["--fast"],
             vec!["--no-fast"],
@@ -245,7 +245,7 @@ fn session_resume_accepts_launch_overrides() {
             "--yolo",
         ],
         vec![
-            "--agent",
+            "--harness",
             "claude",
             "--tier",
             "senior",
@@ -293,7 +293,7 @@ fn session_resume_help_limits_each_launch_override_to_a_handle() {
         "yolo",
         "model",
         "tier",
-        "agent",
+        "harness",
         "effort",
         "fast",
         "no_fast",
@@ -1406,7 +1406,7 @@ mod parse {
             vec!["--fast"],
             vec!["--no-fast"],
             vec!["--isolation", "host"],
-            vec!["--agent", "claude"],
+            vec!["--harness", "claude"],
             vec!["--tier", "senior"],
             vec!["ship"],
         ] {
@@ -2316,21 +2316,30 @@ mod launch_options {
         );
         assert!(definitions.errors.is_empty(), "{:?}", definitions.errors);
         machine.agents.profiles = definitions.agent_profiles;
-        let args = AgentsHarness::try_parse_from([
-            "agents",
-            "worker",
-            "--tier",
-            "principal",
-            "--agent",
-            "codex",
-        ])
-        .unwrap()
-        .args;
+        let args = AgentsHarness::try_parse_from(["agents", "worker", "--tier", "principal"])
+            .unwrap()
+            .args;
         let (resolved, _) = resolve_and_validate(&args, &machine, root.path()).unwrap();
         let cell = resolved.layout.agent_cells().next().unwrap();
         assert_eq!(cell.kind.as_str(), "claude");
         assert_eq!(cell.launch.model.as_deref(), Some("fable"));
         assert!(cell.args.iter().any(|arg| arg == "--tools"));
+
+        // Pinning `--harness codex` refuses when no codex entry exists at `--tier principal`.
+        let pinned = AgentsHarness::try_parse_from([
+            "agents",
+            "worker",
+            "--tier",
+            "principal",
+            "--harness",
+            "codex",
+        ])
+        .unwrap()
+        .args;
+        let err = resolve_and_validate(&pinned, &machine, root.path())
+            .expect_err("pinned codex principal must refuse")
+            .to_string();
+        assert!(err.contains("codex") && err.contains("principal"), "{err}");
     }
 
     #[test]
@@ -2374,8 +2383,8 @@ mod launch_options {
             "rimz",
             "codex",
             "fix-it",
-            "--agent",
-            " reviewer ",
+            "--harness",
+            " claude ",
             "--model",
             " gpt-5 ",
             "--effort",
@@ -2385,7 +2394,10 @@ mod launch_options {
 
         let (request, _) = into_supervised_request(args).expect("build supervised request");
 
-        assert_eq!(request.agent.as_deref(), Some("reviewer"));
+        assert_eq!(
+            request.harness.map(rimz::agents::Runtime::name),
+            Some("claude")
+        );
         assert_eq!(request.model.as_deref(), Some(" gpt-5 "));
         assert_eq!(request.effort.as_deref(), Some(" low "));
     }
@@ -2420,37 +2432,20 @@ mod launch_options {
     }
 
     #[test]
-    fn agent_override_parses_and_unknown_value_lists_choices() {
-        let args = parse_agents(&["rimz", "coder", "--agent", "claude"]);
-        assert_eq!(args.launch.overrides.agent.as_deref(), Some("claude"));
+    fn harness_override_parses_and_unknown_value_lists_choices() {
+        let args = parse_agents(&["rimz", "coder", "--harness", "claude"]);
         assert_eq!(
-            rimz::harness::plan::normalized_preset_value(args.launch.overrides.agent.as_deref())
-                .as_deref(),
+            args.launch
+                .overrides
+                .harness
+                .map(rimz::agents::Runtime::name),
             Some("claude")
         );
 
-        let dir = tempfile::tempdir().expect("temp dir");
-        let machine = MachineConfig::default();
-        let effective = rimz::config::effective::load_with_roots(
-            &machine,
-            dir.path(),
-            &dir.path().join("config"),
-        )
-        .expect("effective config");
-        let err = rimz::harness::plan::resolve_launch(
-            &effective,
-            rimz::config::effective::ProfileScope::Agents,
-            &machine.agents.commands,
-            Some("codex"),
-            &rimz::config::Selection::default().agent(Some("ghost")),
-            rimz::harness::plan::EmbeddedAdmission::None,
-        )
-        .expect_err("unknown");
+        let err = AgentsHarness::try_parse_from(["rimz", "coder", "--harness", "ghost"])
+            .expect_err("unknown harness must refuse");
         let message = err.to_string();
-        assert!(
-            message.contains("unknown agent profile or kind `ghost`"),
-            "{message}"
-        );
+        assert!(message.contains("unknown harness `ghost`"), "{message}");
         assert!(message.contains("claude"), "{message}");
         assert!(message.contains("codex"), "{message}");
     }
@@ -2765,7 +2760,7 @@ mod launch_options {
             &mut warning_layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &LaunchPreset::default(),

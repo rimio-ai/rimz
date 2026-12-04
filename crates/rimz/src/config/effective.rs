@@ -764,17 +764,10 @@ impl LaunchAgents {
     }
 
     /// Refuse names whose definitions failed to load, asking first the tables `scope` resolves
-    /// them from: a spec's teams and `scope`'s table, and an `--agent` name's table then the
-    /// agents table on a subagent launch. A healthy row there ends the lookup ahead of the machine
-    /// failure record; a name they lack refuses with the other table's failure by that name. A
-    /// launch asks this only for a name it does not resolve.
-    pub fn block_failed_reference(
-        &self,
-        scope: ProfileScope,
-        spec: Option<&str>,
-        agent_override: Option<&str>,
-    ) -> Result<()> {
-        let fallback = (scope == ProfileScope::Subagents).then_some(ProfileScope::Agents);
+    /// them from: a spec's teams and `scope`'s table. A healthy row there ends the lookup ahead of
+    /// the machine failure record; a name they lack refuses with the other table's failure by that
+    /// name. A launch asks this only for a name it does not resolve.
+    pub fn block_failed_reference(&self, scope: ProfileScope, spec: Option<&str>) -> Result<()> {
         let spec = spec.map(str::trim).filter(|spec| !spec.is_empty());
         let spec_cell = spec.and_then(|spec| spec.split_once(':').map(|(cell, _)| cell));
         let spec_fast = spec_cell
@@ -787,15 +780,6 @@ impl LaunchAgents {
         let other = scope.other();
         for name in [spec, spec_cell, spec_fast].into_iter().flatten() {
             self.block_failed_row(name, &[scope], Some(other))?;
-        }
-        if let Some(name) = agent_override
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-        {
-            // A subagent launch's `--agent` already reads the agents table as its fallback.
-            let unread = (scope == ProfileScope::Agents).then_some(other);
-            let scopes: Vec<_> = std::iter::once(scope).chain(fallback).collect();
-            self.block_failed_row(name, &scopes, unread)?;
         }
         if let Some(team) = spec.and_then(|spec| spec.split_once('.').map(|(team, _)| team))
             && let Some(detail) = self.failed_definitions.get(team)
@@ -936,40 +920,20 @@ pub enum ProfileScope {
     Subagents,
 }
 
-/// Resolve a profile-level setting in launch chain order (L -> X -> final kind base) from
-/// in-memory tables without reading disk. An `agent_override` that no longer resolves reads
-/// as absent. When `direct_when_unchanged` is set and neither `--agent` nor a kind switch
-/// moved the profile, reads the profile row directly without walking parents or kind bases.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "caller identity, launch scope, both profile tables, and unchanged-read mode are passed explicitly"
-)]
+/// Resolve a profile-level setting in launch chain order (launched profile chain -> actual kind's
+/// base) from in-memory tables without reading disk.
 pub(crate) fn resolve_seat_setting<T>(
     profile: Option<&str>,
-    agent_override: Option<&str>,
     target_kind: Option<&str>,
     scope: ProfileScope,
     profiles: &ProfilesConfig,
     subagent_profiles: &ProfilesConfig,
-    direct_when_unchanged: bool,
     pick: impl Fn(&Profile) -> Option<T>,
 ) -> Option<T> {
     let (resolved_scope, own) = scope.resolve_launch(profile, profiles, subagent_profiles);
     let subagent_scope = resolved_scope == ProfileScope::Subagents;
     let fallback = subagent_scope.then_some(profiles);
-    let x = agents_spec::resolve_agent_override(agent_override, target_kind, own, fallback)
-        .ok()
-        .flatten();
-    agents_spec::pick_in_launch_chain(
-        profile,
-        own,
-        fallback,
-        x.as_ref(),
-        target_kind,
-        subagent_scope,
-        direct_when_unchanged,
-        pick,
-    )
+    agents_spec::pick_in_launch_chain(profile, own, fallback, target_kind, subagent_scope, pick)
 }
 
 /// A seat's declared keep-warm rule, before TTL admission and live stage evaluation.
@@ -977,7 +941,6 @@ pub(crate) struct KeepWarmSeat<'a> {
     pub team: Option<&'a str>,
     pub role: Option<&'a str>,
     pub profile: Option<&'a str>,
-    pub agent: Option<&'a str>,
     pub kind: Option<&'a str>,
     pub scope: ProfileScope,
     pub launched_child: bool,
@@ -989,10 +952,6 @@ impl<'a> From<&'a crate::agents::AgentState> for KeepWarmSeat<'a> {
             team: agent.team.as_deref(),
             role: agent.role.as_deref(),
             profile: agent.profile.as_deref(),
-            agent: agent
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref()),
             kind: Some(agent.kind.as_str()),
             scope: ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child()),
             launched_child: agent.is_launched_child(),
@@ -1020,12 +979,10 @@ impl KeepWarmSeat<'_> {
                 max: Some(
                     resolve_seat_setting(
                         self.profile,
-                        self.agent,
                         self.kind,
                         self.scope,
                         profiles,
                         subagent_profiles,
-                        false,
                         |profile| {
                             profile
                                 .keep_warm
@@ -1054,7 +1011,6 @@ pub(crate) struct IdleCompactSeat<'a> {
     pub team: Option<&'a str>,
     pub role: Option<&'a str>,
     pub profile: Option<&'a str>,
-    pub agent: Option<&'a str>,
     pub kind: Option<&'a str>,
     pub scope: ProfileScope,
     pub launched_child: bool,
@@ -1066,10 +1022,6 @@ impl<'a> From<&'a crate::agents::AgentState> for IdleCompactSeat<'a> {
             team: agent.team.as_deref(),
             role: agent.role.as_deref(),
             profile: agent.profile.as_deref(),
-            agent: agent
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref()),
             kind: Some(agent.kind.as_str()),
             scope: ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child()),
             launched_child: agent.is_launched_child(),
@@ -1102,12 +1054,10 @@ impl IdleCompactSeat<'_> {
             .or_else(|| {
                 resolve_seat_setting(
                     self.profile,
-                    self.agent,
                     self.kind,
                     self.scope,
                     profiles,
                     subagent_profiles,
-                    false,
                     |profile| profile.idle_compact,
                 )
             })
@@ -1124,7 +1074,6 @@ pub(crate) struct SmartCompactSeat<'a> {
     pub team: Option<&'a str>,
     pub role: Option<&'a str>,
     pub profile: Option<&'a str>,
-    pub agent: Option<&'a str>,
     pub kind: Option<&'a str>,
     pub scope: ProfileScope,
 }
@@ -1135,10 +1084,6 @@ impl<'a> From<&'a crate::agents::AgentState> for SmartCompactSeat<'a> {
             team: agent.team.as_deref(),
             role: agent.role.as_deref(),
             profile: agent.profile.as_deref(),
-            agent: agent
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref()),
             kind: Some(agent.kind.as_str()),
             scope: ProfileScope::for_launch(agent.profile_scope, agent.is_launched_child()),
         }
@@ -1165,12 +1110,10 @@ impl SmartCompactSeat<'_> {
         role.or_else(|| {
             resolve_seat_setting(
                 self.profile,
-                self.agent,
                 self.kind,
                 self.scope,
                 profiles,
                 subagent_profiles,
-                false,
                 |profile| profile.smart_compact,
             )
         })

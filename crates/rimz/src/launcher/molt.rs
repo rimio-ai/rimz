@@ -74,6 +74,23 @@ pub struct MoltFailure {
     pub notices: Vec<String>,
 }
 
+/// Optional engine and preset overrides on `molt`: any non-empty field resolves the replacement
+/// fresh from the caller's seat rather than replaying its restart posture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MoltOverrides {
+    pub harness: Option<agents::Runtime>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+impl MoltOverrides {
+    fn is_empty(&self) -> bool {
+        self.harness.is_none()
+            && crate::harness::plan::normalized_preset_value(self.model.as_deref()).is_none()
+            && crate::harness::plan::normalized_preset_value(self.effort.as_deref()).is_none()
+    }
+}
+
 /// The caller and its retained runtime projection, resolved before CLI input is read.
 pub struct MoltSource<'a> {
     store: &'a Store,
@@ -107,16 +124,23 @@ impl<'a> MoltSource<'a> {
         mux: Option<MuxName>,
         machine: &MachineConfig,
         note: String,
-        alias: Option<String>,
+        overrides: MoltOverrides,
         mut present: impl FnMut(&str) -> std::io::Result<()>,
     ) -> std::result::Result<Molted, MoltFailure> {
         let mut notices = Vec::new();
-        let result =
-            launch_replacement(workspace, self, mux, machine, note, alias, &mut |notice| {
+        let result = launch_replacement(
+            workspace,
+            self,
+            mux,
+            machine,
+            note,
+            overrides,
+            &mut |notice| {
                 let result = present(&notice);
                 notices.push(notice);
                 result
-            });
+            },
+        );
         match result {
             Ok(mut receipt) => {
                 receipt.notices = notices;
@@ -196,14 +220,14 @@ pub fn molt(
     mux: Option<MuxName>,
     machine: &MachineConfig,
     note: String,
-    alias: Option<String>,
+    overrides: MoltOverrides,
 ) -> std::result::Result<Molted, MoltFailure> {
     MoltSource::resolve(store)
         .map_err(|error| MoltFailure {
             error,
             notices: Vec::new(),
         })?
-        .launch(workspace, mux, machine, note, alias, |_| Ok(()))
+        .launch(workspace, mux, machine, note, overrides, |_| Ok(()))
 }
 
 /// What the hidden `rimz agents molt-close` helper is asked to close: a session a molt replaced.
@@ -331,7 +355,7 @@ fn launch_replacement(
     mux: Option<MuxName>,
     machine: &MachineConfig,
     note: String,
-    alias: Option<String>,
+    overrides: MoltOverrides,
     report: &mut impl FnMut(String) -> std::io::Result<()>,
 ) -> Result<Molted> {
     if note.trim().is_empty() {
@@ -343,7 +367,8 @@ fn launch_replacement(
         .worktree_path
         .as_deref()
         .map_or_else(|| workspace.worktree_root.clone(), PathBuf::from);
-    let (kind, posture) = if let Some(alias) = alias.as_deref() {
+    let fresh_overrides = !overrides.is_empty();
+    let (kind, posture) = if fresh_overrides {
         let effective = crate::config::effective::load(machine, &workspace.project_root)
             .map_err(MoltErr::other)?;
         effective.block_set_failure().map_err(MoltErr::other)?;
@@ -351,7 +376,7 @@ fn launch_replacement(
             source,
             machine,
             &effective,
-            alias,
+            &overrides,
             Some((store.runtime_paths(), store.paths())),
             report,
         )?
@@ -403,7 +428,10 @@ fn launch_replacement(
         || {
             crate::config::definitions::hook_trust_fix(
                 &kind,
-                alias.as_deref().or(source.profile.as_deref()),
+                source
+                    .profile
+                    .as_deref()
+                    .or_else(|| overrides.harness.map(agents::Runtime::name)),
                 None,
             )
         },
@@ -517,7 +545,7 @@ fn launch_replacement(
         let _ = report(warning);
     }
     withdrawal.confirm();
-    if alias.is_some() {
+    if fresh_overrides {
         crate::harness::assist_log::record_tier_fallbacks(batch.identities());
     }
     let peers = caller
@@ -582,7 +610,7 @@ fn replacement_posture(
     agent: &AgentState,
     machine: &crate::config::MachineConfig,
     effective: &crate::config::effective::LaunchAgents,
-    alias: &str,
+    overrides: &MoltOverrides,
     room: Option<(&crate::RuntimePaths, &crate::StatePaths)>,
     report: &mut impl FnMut(String) -> std::io::Result<()>,
 ) -> Result<(AgentKind, ResumePosture)> {
@@ -599,9 +627,6 @@ fn replacement_posture(
             .clone()
             .unwrap_or_else(|| agent.kind.to_string()),
     };
-    crate::harness::plan::EmbeddedAdmission::None
-        .check_word(alias)
-        .map_err(|message| MoltErr::other(anyhow::Error::msg(message)))?;
     let finalized = resolve::resolve_finalized_layout(
         None,
         machine,
@@ -610,9 +635,14 @@ fn replacement_posture(
         Some(&spec),
         None,
         &LaunchOverrides {
-            agent: Some(alias.into()),
+            harness: overrides.harness,
             mode: agent.mode,
             isolation: agent.isolation,
+            preset: crate::agents::LaunchPreset {
+                model: crate::harness::plan::normalized_preset_value(overrides.model.as_deref()),
+                effort: crate::harness::plan::normalized_preset_value(overrides.effort.as_deref()),
+                ..Default::default()
+            },
             ..Default::default()
         },
         None,
@@ -634,7 +664,6 @@ fn replacement_posture(
         .clone();
     cell.launch.isolation = agent.isolation;
     let record = cell.launch.record.get_or_insert_with(Default::default);
-    record.agent = Some(alias.into());
     record.loop_section = agent
         .record
         .as_ref()
@@ -650,7 +679,7 @@ fn replacement_posture(
 
 /// The account a molt launches its replacement under: cross-kind swaps take the
 /// room's account for the replacement kind; same-kind swaps stay on the source
-/// agent's recorded account, whether or not `--agent` was passed.
+/// agent's recorded account, whether or not `--harness` was passed.
 fn molt_login(
     source: &AgentState,
     replacement_kind: &AgentKind,

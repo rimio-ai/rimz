@@ -156,7 +156,7 @@ mod pack_failures {
         );
         assert!(
             launch
-                .block_failed_reference(effective::ProfileScope::Agents, Some("good"), None)
+                .block_failed_reference(effective::ProfileScope::Agents, Some("good"))
                 .is_ok()
         );
     }
@@ -331,7 +331,7 @@ mod pack_failures {
         healthy(&launch);
         for name in ["dependent", "dependent2"] {
             let failure = launch
-                .block_failed_reference(effective::ProfileScope::Agents, Some(name), None)
+                .block_failed_reference(effective::ProfileScope::Agents, Some(name))
                 .unwrap_err();
             assert!(
                 failure
@@ -356,13 +356,12 @@ mod pack_failures {
         )
         .unwrap();
         let launch = launch(&dir);
-        let result =
-            launch.block_failed_reference(effective::ProfileScope::Agents, Some("amp"), None);
+        let result = launch.block_failed_reference(effective::ProfileScope::Agents, Some("amp"));
         assert!(result.is_ok(), "trait claimed a launch name: {result:?}");
         healthy(&launch);
         assert!(
             launch
-                .block_failed_reference(effective::ProfileScope::Agents, Some("consumer"), None)
+                .block_failed_reference(effective::ProfileScope::Agents, Some("consumer"))
                 .unwrap_err()
                 .to_string()
                 .contains("pack conflict")

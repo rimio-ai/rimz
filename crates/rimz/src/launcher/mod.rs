@@ -135,7 +135,7 @@ pub struct LaunchOverrides {
     pub login: Option<crate::ids::LoginName>,
     pub mode: Option<PermissionMode>,
     pub tier: Option<crate::config::tiers::ModelTier>,
-    pub agent: Option<String>,
+    pub harness: Option<crate::agents::Runtime>,
     pub preset: crate::agents::LaunchPreset,
     pub isolation: Option<crate::config::Isolation>,
     pub passthrough: Vec<String>,
@@ -228,7 +228,7 @@ pub enum Notice<'a> {
     UntrustedCwdFallback {
         provider: &'a str,
         profile: &'a str,
-        agent: Option<&'a str>,
+        harness: Option<&'a str>,
         target: &'a Path,
         cwd: &'a Path,
     },
@@ -284,7 +284,7 @@ impl Notice<'_> {
             Self::UntrustedCwdFallback {
                 provider,
                 profile,
-                agent,
+                harness,
                 target,
                 cwd,
             } => {
@@ -294,7 +294,7 @@ impl Notice<'_> {
                 let command = shell_command(
                     ["rimz", "subagents", profile]
                         .into_iter()
-                        .chain(agent.iter().flat_map(|agent| ["--agent", *agent])),
+                        .chain(harness.iter().flat_map(|harness| ["--harness", *harness])),
                 );
                 format!(
                     "warning: {target} has no {provider} folder-trust decision; started as\n  \
@@ -516,8 +516,12 @@ pub fn prepare_layout(
         None
     };
     let matching_overrides = LaunchOverrides {
-        agent: None,
+        harness: None,
         tier: None,
+        ..args.launch.overrides.clone()
+    };
+    let picker_overrides = LaunchOverrides {
+        harness: None,
         ..args.launch.overrides.clone()
     };
     let embedded = args.embedded_workflow.as_deref().map_or(
@@ -562,10 +566,10 @@ pub fn prepare_layout(
             .prompt
             .as_deref()
             .filter(|_| args.launch.selection != Selection::Cohort),
-        if args.launch.selection == Selection::Cohort {
-            &matching_overrides
-        } else {
-            &args.launch.overrides
+        match args.launch.selection {
+            Selection::Cohort => &matching_overrides,
+            Selection::Picker => &picker_overrides,
+            Selection::Fresh => &args.launch.overrides,
         },
         args.launch.cohort.budget,
         args.launch.max_turns,
@@ -608,6 +612,9 @@ pub fn prepare_layout(
     let pick_session = args.launch.selection == Selection::Picker;
     if pick_session {
         validate_picker(&layout, team_name.as_deref())?;
+        if let Some(harness) = args.launch.overrides.harness {
+            apply_picker_harness(&mut layout, harness)?;
+        }
     }
     let team = team_name.as_deref().and_then(|name| teams.0.get(name));
     let mut preflight_workspace = match cwd.as_deref() {
@@ -2332,9 +2339,29 @@ fn resume_overrides<'a>(
         team: None,
         permission_mode: overrides.mode,
         preset: resolve::launch_override_preset(overrides)?,
-        agent: overrides.agent.as_deref(),
-        selection: selection.tier(overrides.tier),
+        selection: selection.tier(overrides.tier).harness(overrides.harness),
     })
+}
+
+fn apply_picker_harness(layout: &mut LayoutSpec, harness: crate::agents::Runtime) -> Result<()> {
+    let Some(cell) = layout.agent_cells_mut().next() else {
+        return Ok(());
+    };
+    if harness.kind() != cell.kind.as_str() {
+        bail!(
+            "this picker is {}, but --harness {} is {}; resume with a same-kind harness or \
+             launch fresh",
+            cell.kind,
+            harness.name(),
+            harness.kind()
+        );
+    }
+    harness.apply_variant_args(&mut cell.args);
+    cell.launch
+        .record
+        .get_or_insert_with(Default::default)
+        .harness = Some(harness.name().to_owned());
+    Ok(())
 }
 
 fn validate_picker(layout: &LayoutSpec, team: Option<&str>) -> Result<()> {

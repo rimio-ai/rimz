@@ -592,8 +592,8 @@ fn all_team_launch_doorways_parse_the_same_cohort_payload() {
         "ship",
         "--isolation",
         "host",
-        "--agent",
-        "reviewer",
+        "--harness",
+        "opencode-mini",
         "--model",
         "opus[1m]",
         "--effort",
@@ -608,7 +608,13 @@ fn all_team_launch_doorways_parse_the_same_cohort_payload() {
     assert_eq!(args.launch.spec.as_deref(), Some("forge"));
     assert!(args.launch.cohort.continue_cohort);
     assert_eq!(args.launch.prompt(), Some("ship"));
-    assert_eq!(args.launch.overrides.agent.as_deref(), Some("reviewer"));
+    assert_eq!(
+        args.launch
+            .overrides
+            .harness
+            .map(rimz::agents::Runtime::name),
+        Some("opencode-mini")
+    );
     assert_eq!(args.launch.overrides.model.as_deref(), Some("opus[1m]"));
     assert_eq!(args.launch.overrides.effort.as_deref(), Some("high"));
     assert!(args.launch.overrides.fast && !args.launch.overrides.no_fast);

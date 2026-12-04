@@ -396,7 +396,7 @@ fn fanout_task_matches_the_single_launch_surface() {
             "add_dirs": ["/one", "/two"],
             "empty_dir": true,
             "model": "opus",
-            "agent": "reviewer",
+            "agent": "claude",
             "effort": "high",
             "fast": true,
             "timeout": "5m",
@@ -414,8 +414,8 @@ fn fanout_task_matches_the_single_launch_surface() {
         "/tmp/clean",
         "--model",
         "opus",
-        "--agent",
-        "reviewer",
+        "--harness",
+        "claude",
         "--effort",
         "high",
         "--fast",
@@ -816,7 +816,6 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
     );
 
     let catalog = rimz::harness::subagent_policy::catalog(
-        None,
         None,
         None,
         rimz::config::effective::ProfileScope::Agents,

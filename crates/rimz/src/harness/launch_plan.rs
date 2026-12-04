@@ -770,10 +770,6 @@ fn long_cache_requested(
         team: params.team.as_deref(),
         role: params.role.as_deref(),
         profile: params.profile.as_deref(),
-        agent: params
-            .record
-            .as_ref()
-            .and_then(|record| record.agent.as_deref()),
         kind: Some(request.kind.as_str()),
         scope: ProfileScope::for_launch(params.profile_scope, request.subagent || launched_child),
         launched_child,
@@ -807,10 +803,6 @@ fn idle_compact_covered(
         team: params.team.as_deref(),
         role: params.role.as_deref(),
         profile: params.profile.as_deref(),
-        agent: params
-            .record
-            .as_ref()
-            .and_then(|record| record.agent.as_deref()),
         kind: Some(request.kind.as_str()),
         scope: ProfileScope::for_launch(params.profile_scope, request.subagent || launched_child),
         launched_child,
@@ -1529,31 +1521,23 @@ fn reminders(
     };
     let params = &request.identity.params;
     let scope = ProfileScope::for_launch(params.profile_scope, request.subagent);
-    let recorded_agent = params
-        .record
-        .as_ref()
-        .and_then(|record| record.agent.as_deref());
     let lsp_configured = !effective.lsp_servers.is_empty();
     let model = crate::config::effective::resolve_seat_setting(
         params.profile.as_deref(),
-        recorded_agent,
         Some(request.kind.as_str()),
         scope,
         &effective.profiles,
         &effective.subagent_profiles,
-        true,
         |profile| profile.model_reminder,
     )
     .unwrap_or(true);
     let first_in_chain = |pick: fn(&crate::config::Profile) -> Option<bool>| {
         crate::config::effective::resolve_seat_setting(
             params.profile.as_deref(),
-            recorded_agent,
             Some(request.kind.as_str()),
             scope,
             &effective.profiles,
             &effective.subagent_profiles,
-            false,
             pick,
         )
     };
@@ -1574,7 +1558,6 @@ fn reminders(
     }
     let subagent_catalog = Some(super::subagent_policy::catalog(
         params.profile.as_deref(),
-        recorded_agent,
         Some(request.kind.as_str()),
         scope,
         &effective.profiles,
@@ -1616,19 +1599,13 @@ fn native_tool_warnings(
         return Vec::new();
     };
     let params = &request.identity.params;
-    let recorded_agent = params
-        .record
-        .as_ref()
-        .and_then(|record| record.agent.as_deref());
     // The first row of the chain with a definition, or else its kind base.
     let (source, base_wins) = crate::config::effective::resolve_seat_setting(
         params.profile.as_deref(),
-        recorded_agent,
         Some(request.kind.as_str()),
         ProfileScope::for_launch(params.profile_scope, request.subagent),
         &effective.profiles,
         &effective.subagent_profiles,
-        false,
         |profile| match &profile.definition {
             Some(source) => Some((Some(source.clone()), Vec::new())),
             None => profile

@@ -41,23 +41,6 @@ use crate::config::effective::ProfileScope;
 use crate::packs::{ClaimResolution, ItemFate, PackItem, PackName, Problem, ResolvedPacks};
 use frontmatter::AgentFrontmatter;
 
-/// An override base passed to `DefinitionSource::build`: a definition-backed row (Markdown or
-/// trusted project TOML), or a resolved provider runtime (bare kind or kind base).
-#[derive(Clone, Copy)]
-pub enum BuildBase<'a> {
-    Profile(&'a Profile),
-    Runtime(crate::agents::Runtime),
-}
-
-impl std::fmt::Debug for BuildBase<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Profile(profile) => f.debug_tuple("Profile").field(profile).finish(),
-            Self::Runtime(runtime) => f.debug_tuple("Runtime").field(&runtime.name()).finish(),
-        }
-    }
-}
-
 /// A user-shell launch that can reach a provider's hook-trust prompt.
 pub fn hook_trust_fix(
     kind: &crate::ids::AgentKind,

@@ -208,9 +208,9 @@ struct SubagentLaunchArgs {
     /// Capability tier for the child.
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
-    /// Inherit this profile (subagent or agent) or provider kind below the child profile.
-    #[arg(long, value_name = "PROFILE|KIND")]
-    agent: Option<String>,
+    /// Provider harness to run the child on (kind, alias, or launch variant).
+    #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
+    harness: Option<rimz::agents::Runtime>,
     /// Reasoning effort for the child.
     #[arg(long, value_name = "LEVEL")]
     effort: Option<String>,
@@ -556,6 +556,9 @@ impl FanoutTask {
             .map_err(anyhow::Error::msg)
             .context("parsing grace")?
             .or(fanout.grace);
+        let harness = rimz::harness::plan::normalized_preset_value(self.agent.as_deref())
+            .map(|raw| rimz::agents::resolve_harness(&raw))
+            .transpose()?;
         let launch = SubagentLaunchArgs {
             cwd: self.cwd,
             add_dirs: self.add_dirs,
@@ -566,7 +569,7 @@ impl FanoutTask {
             prompt_file: self.prompt_file,
             model: self.model,
             tier: self.tier,
-            agent: self.agent,
+            harness,
             effort: self.effort,
             fast: self.fast == Some(true),
             no_fast: self.fast == Some(false),
@@ -626,7 +629,7 @@ impl SubagentLaunchArgs {
             overrides: agents_cmd::LaunchOverrideArgs {
                 model: self.model,
                 tier: self.tier,
-                agent: self.agent,
+                harness: self.harness,
                 effort: self.effort,
                 fast: self.fast,
                 no_fast: self.no_fast,
@@ -1019,12 +1022,6 @@ fn list_profiles(json: bool, path: bool, globals: &GlobalFlags) -> Result<()> {
     effective.overlay_profile_sources(&mut sources);
     let catalog = rimz::harness::subagent_policy::catalog(
         caller.as_ref().and_then(|caller| caller.profile.as_deref()),
-        caller.as_ref().and_then(|caller| {
-            caller
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.as_deref())
-        }),
         caller.as_ref().map(|caller| caller.kind.as_str()),
         caller
             .as_ref()

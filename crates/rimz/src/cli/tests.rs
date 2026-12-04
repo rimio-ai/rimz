@@ -728,7 +728,7 @@ fn free_text_positionals_refuse_unknown_flags_and_accept_plain_text_and_escapes(
         Case {
             name: "agents molt",
             prefix: &["agents", "molt"],
-            flag: &["--agent", "claude"],
+            flag: &["--harness", "claude"],
             double_dash_escapes: true,
         },
         Case {

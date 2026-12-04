@@ -176,7 +176,7 @@ fn antigravity_effort_settles_for_the_final_model() {
             &mut layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &preset,
@@ -250,7 +250,7 @@ fn antigravity_orchestrator_launches_without_effort() {
             &mut layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &preset,
@@ -322,7 +322,7 @@ fn antigravity_orchestrator_profile_effort_follows_a_model_override() {
             &mut resolved.layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &preset,
@@ -380,7 +380,7 @@ fn a_pin_keeps_a_cataloged_names_built_in_effort_unless_its_id_is_listed() {
             &mut layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &crate::agents::LaunchPreset::default(),
@@ -697,7 +697,7 @@ fn permission_mode_remap_warns_and_deepseek_child_cap_avoids_false_clamp() {
             &mut layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: choice,
                 isolation: None,
                 preset: &empty_preset,
@@ -913,13 +913,14 @@ fn role_tools_render_once_for_every_profile_cell_path() {
         "crew",
         "crew.lead",
     ] {
-        let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+        let mut layout = crate::harness::spec::resolve_spec_with_selection(
             Some(spec),
             &profiles,
             &profiles,
             &crate::config::CommandsConfig::default(),
             &teams,
-            Some("pi"),
+            crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness("pi").unwrap())),
         )
         .unwrap();
         let warnings = finalize(&mut layout, &Default::default(), &[]).unwrap();
@@ -1019,13 +1020,14 @@ fn carried_tools_warn_for_loss_and_skip_only_where_unsupported() {
         );
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         let profiles = loaded.agent_profiles;
-        let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+        let mut layout = crate::harness::spec::resolve_spec_with_selection(
             Some("worker"),
             &profiles,
             &profiles,
             &crate::config::CommandsConfig::default(),
             &crate::config::TeamsConfig::default(),
-            Some(target),
+            crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness(target).unwrap())),
         )
         .unwrap();
         let warnings = finalize(&mut layout, &Default::default(), &[]).unwrap();
@@ -1081,13 +1083,14 @@ fn carried_tools_warn_for_loss_and_skip_only_where_unsupported() {
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let profiles = loaded.agent_profiles;
-    let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+    let mut layout = crate::harness::spec::resolve_spec_with_selection(
         Some("worker"),
         &profiles,
         &profiles,
         &crate::config::CommandsConfig::default(),
         &crate::config::TeamsConfig::default(),
-        Some("codex"),
+        crate::config::Selection::default()
+            .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
     )
     .unwrap();
     assert!(
@@ -1136,12 +1139,12 @@ fn unsupported_auto_compact_launches_without_the_field_and_warns_once() {
 }
 
 #[test]
-fn cross_kind_model_drops_warn_unless_the_launch_supplies_a_replacement() {
+fn cross_kind_harness_refuses_incompatible_model_unless_launch_replaces_it() {
     for (source, model, target, replacement, tier) in [
         ("claude", "sonnet", "codex", None, false),
         ("codex", "astra", "claude", None, false),
-        ("claude", "sonnet", "codex", Some("explicit"), false),
-        ("claude", "sonnet", "codex", Some("tier-model"), true),
+        ("claude", "sonnet", "codex", Some("sol"), false),
+        ("claude", "sonnet", "codex", None, true),
     ] {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("agents")).unwrap();
@@ -1167,45 +1170,39 @@ fn cross_kind_model_drops_warn_unless_the_launch_supplies_a_replacement() {
         );
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
         let profiles = loaded.agent_profiles;
-        let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+        let harness = crate::agents::resolve_harness(target).unwrap();
+        let selection = crate::config::Selection::default()
+            .harness(Some(harness))
+            .model(replacement)
+            .tier(tier.then_some(crate::config::tiers::ModelTier::Senior));
+        let resolved = crate::harness::spec::resolve_spec_with_selection(
             Some("worker"),
             &profiles,
             &profiles,
             &crate::config::CommandsConfig::default(),
             &crate::config::TeamsConfig::default(),
-            Some(target),
-        )
-        .unwrap();
-        if tier {
-            let cell = layout.agent_cells_mut().next().unwrap();
-            cell.launch.model = replacement.map(str::to_owned);
-            cell.launch.tier = Some(Box::new(crate::agents::TierStamp {
-                tier: crate::config::tiers::ModelTier::Senior,
-                model: replacement.unwrap().into(),
-                used_tier: None,
-                unbuildable: Vec::new(),
-                skipped: Vec::new(),
-            }));
-        }
-        let preset = crate::agents::LaunchPreset {
-            model: replacement.filter(|_| !tier).map(str::to_owned),
-            ..Default::default()
-        };
-        let warnings = finalize(&mut layout, &preset, &[]).unwrap();
-        if replacement.is_none() {
-            assert_eq!(warnings.len(), 1, "{source} to {target}: {warnings:?}");
-            let warning = warnings[0].to_string();
+            selection,
+        );
+        if replacement.is_none() && !tier {
+            let err = resolved
+                .expect_err("incompatible harness + profile model must refuse")
+                .to_string();
             assert!(
-                warning.contains("worker") && warning.contains(model) && warning.contains(target),
-                "{warning}"
+                err.contains(model) && err.contains(target),
+                "{source} to {target}: {err}"
             );
-        } else {
-            assert!(warnings.is_empty(), "{warnings:?}");
+            continue;
         }
+        let mut layout = resolved.expect("replacement model or tier should launch");
+        let warnings = finalize(&mut layout, &Default::default(), &[]).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
         let cell = layout.agent_cells().next().unwrap();
+        assert_eq!(cell.kind.as_str(), target);
         assert_ne!(cell.launch.model.as_deref(), Some(model));
         if let Some(replacement) = replacement {
             assert_eq!(cell.launch.model.as_deref(), Some(replacement));
+        } else {
+            assert!(cell.launch.tier.is_some());
         }
         assert!(cell.notices.is_empty());
     }
@@ -1249,13 +1246,14 @@ fn compaction_default_follows_the_engine_but_declared_values_warn() {
         ("inherited", "codex", 0, Some("272000")),
         ("declared", "codex", 0, Some("272000")),
     ] {
-        let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+        let mut layout = crate::harness::spec::resolve_spec_with_selection(
             Some(name),
             &loaded.agent_profiles,
             &loaded.agent_profiles,
             &Default::default(),
             &Default::default(),
-            Some(kind),
+            crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness(kind).unwrap())),
         )
         .expect("switched profile renders");
         let notices = finalize(&mut layout, &Default::default(), &[]).unwrap();
@@ -2595,7 +2593,7 @@ fn finalize<'a>(
         layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset,
@@ -2710,7 +2708,7 @@ fn finalized_smart_compact_warnings(
                 scope,
                 resolved.team_name.as_deref(),
             )),
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset: &Default::default(),
@@ -2825,7 +2823,7 @@ fn finalized_smart_compact_warns_only_for_explicit_skipping_seats() {
                     scope,
                     resolved.team_name.as_deref(),
                 )),
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &Default::default(),
@@ -2981,19 +2979,6 @@ fn failed_definitions_refuse_only_the_requested_launch() {
             machine.definition_failure_for(failed_name).unwrap()
         );
     }
-    let error = super::resolve_launch(
-        &launch,
-        ProfileScope::Agents,
-        &machine.agents.commands,
-        None,
-        &crate::config::Selection::default().agent(Some("broken")),
-        EmbeddedAdmission::None,
-    )
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        machine.definition_failure_for("broken").unwrap()
-    );
     resolve_launch(&launch, &machine.agents.commands, Some("good"), None).unwrap();
     assert!(matches!(
         resolve_launch(
@@ -3092,7 +3077,7 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
     let launch = effective_launch(&machine, root.path());
     let mut actual = Vec::new();
     for scope in [ProfileScope::Agents, ProfileScope::Subagents] {
-        for (spec, agent_override) in [
+        for (spec, harness_override) in [
             (Some("amp"), None),
             (Some("amp,term"), None),
             (Some("amp-ask"), None),
@@ -3105,7 +3090,9 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
                     scope,
                     &machine.agents.commands,
                     spec,
-                    &crate::config::Selection::default().agent(agent_override),
+                    &crate::config::Selection::default().harness(
+                        harness_override.map(|n| crate::agents::resolve_harness(n).unwrap()),
+                    ),
                     EmbeddedAdmission::None,
                 )
                 .err()
@@ -3119,7 +3106,8 @@ fn failed_kind_bases_refuse_bare_cells_and_overrides() {
             ProfileScope::Agents,
             &machine.agents.commands,
             Some("good"),
-            &crate::config::Selection::default().agent(Some("amp")),
+            &crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness("amp").unwrap())),
             EmbeddedAdmission::None,
         )
         .err()
@@ -3192,15 +3180,15 @@ roles = [{role = 'worker', profile = 'good-codex'}]
         (ProfileScope::Agents, Some("myprof"), None),
         (ProfileScope::Agents, Some("inherited"), None),
         (ProfileScope::Agents, Some("myprof"), Some("codex")),
-        (ProfileScope::Agents, Some("codex"), Some("myprof")),
+        (ProfileScope::Agents, Some("good-codex"), Some("claude")),
         (ProfileScope::Agents, Some("myprof,term"), None),
-        (ProfileScope::Agents, Some("codex,term"), Some("myprof")),
-        (ProfileScope::Agents, None, Some("myprof")),
+        (ProfileScope::Agents, Some("codex,term"), Some("claude")),
+        (ProfileScope::Agents, None, Some("claude")),
         (ProfileScope::Subagents, Some("child"), None),
         (ProfileScope::Subagents, Some("child-fast"), None),
         (ProfileScope::Subagents, Some("child"), Some("codex")),
-        (ProfileScope::Subagents, Some("codex"), Some("child")),
-        (ProfileScope::Subagents, Some("sub-codex"), Some("child")),
+        (ProfileScope::Subagents, Some("codex"), Some("claude")),
+        (ProfileScope::Subagents, Some("sub-codex"), Some("claude")),
         (ProfileScope::Agents, Some("crew"), None),
         (ProfileScope::Agents, Some("crew.worker"), None),
         (ProfileScope::Agents, Some("crew"), Some("codex")),
@@ -3209,20 +3197,21 @@ roles = [{role = 'worker', profile = 'good-codex'}]
         (ProfileScope::Subagents, Some("crew.worker"), Some("codex")),
     ];
     let claude_failure = machine.definition_failure_for("claude").unwrap();
-    for (scope, spec, agent_override) in cases {
+    for (scope, spec, harness_override) in cases {
         let err = super::resolve_launch(
             &launch,
             scope,
             &machine.agents.commands,
             spec,
-            &crate::config::Selection::default().agent(agent_override),
+            &crate::config::Selection::default()
+                .harness(harness_override.map(|n| crate::agents::resolve_harness(n).unwrap())),
             EmbeddedAdmission::None,
         )
         .unwrap_err()
         .to_string();
         assert!(
             err.contains(&claude_failure),
-            "({scope:?}, {spec:?}, {agent_override:?}): expected `{claude_failure}` in `{err}`"
+            "({scope:?}, {spec:?}, {harness_override:?}): expected `{claude_failure}` in `{err}`"
         );
     }
     for (scope, spec) in [
@@ -3338,13 +3327,12 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
         crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
     let mut actual = Vec::new();
     for scope in [ProfileScope::Agents, ProfileScope::Subagents] {
-        for (spec, agent_override) in [
+        for (spec, harness_override) in [
             ("crew", None),
             ("crew.lead", None),
             ("crew", Some("codex")),
-            ("other", Some("worker")),
+            ("other", Some("claude")),
             ("other.lead", Some("claude")),
-            ("other.lead", Some("inherited")),
         ] {
             actual.push(
                 super::resolve_launch(
@@ -3352,7 +3340,9 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
                     scope,
                     &Default::default(),
                     Some(spec),
-                    &crate::config::Selection::default().agent(agent_override),
+                    &crate::config::Selection::default().harness(
+                        harness_override.map(|n| crate::agents::resolve_harness(n).unwrap()),
+                    ),
                     EmbeddedAdmission::None,
                 )
                 .err()
@@ -3360,19 +3350,7 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
             );
         }
     }
-    actual.push(
-        super::resolve_launch(
-            &launch,
-            ProfileScope::Subagents,
-            &Default::default(),
-            Some("other.lead"),
-            &crate::config::Selection::default().agent(Some("child-override")),
-            EmbeddedAdmission::None,
-        )
-        .err()
-        .map(|err| err.to_string()),
-    );
-    assert_eq!(actual.len(), 13);
+    assert_eq!(actual.len(), 10);
     for err in &actual {
         let text = err
             .as_deref()
@@ -3399,17 +3377,9 @@ fn agent_launch_precondition_surfaces_definition_error() {
             cause: crate::config::definitions::DefinitionCause::Invalid,
         });
     let launch = effective_launch(&config, root.path());
-    for (spec, agent_override) in [
-        (Some(" broken "), None),
-        (None, Some(" broken ")),
-        (Some("broken.worker"), None),
-    ] {
+    for spec in [Some(" broken "), Some("broken.worker")] {
         let error = launch
-            .block_failed_reference(
-                crate::config::effective::ProfileScope::Agents,
-                spec,
-                agent_override,
-            )
+            .block_failed_reference(crate::config::effective::ProfileScope::Agents, spec)
             .unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -3421,7 +3391,6 @@ fn agent_launch_precondition_surfaces_definition_error() {
             .block_failed_reference(
                 crate::config::effective::ProfileScope::Agents,
                 Some("never-defined"),
-                None
             )
             .is_ok()
     );
@@ -3431,14 +3400,15 @@ fn resolve_launch(
     launch: &crate::config::effective::LaunchAgents,
     commands: &crate::config::CommandsConfig,
     spec: Option<&str>,
-    agent_override: Option<&str>,
+    harness: Option<&str>,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
     super::resolve_launch(
         launch,
         crate::config::effective::ProfileScope::Agents,
         commands,
         spec,
-        &crate::config::Selection::default().agent(agent_override),
+        &crate::config::Selection::default()
+            .harness(harness.map(|n| crate::agents::resolve_harness(n).unwrap())),
         EmbeddedAdmission::None,
     )
 }
@@ -3933,13 +3903,14 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
             None,
         );
         assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-        let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+        let mut layout = crate::harness::spec::resolve_spec_with_selection(
             Some(profile),
             &loaded.agent_profiles,
             &loaded.agent_profiles,
             &Default::default(),
             &Default::default(),
-            Some("antigravity"),
+            crate::config::Selection::default()
+                .harness(Some(crate::agents::resolve_harness("antigravity").unwrap())),
         )
         .expect("cell renders with kind base");
         if strip_prompt {
@@ -3964,13 +3935,14 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
     );
     // Without a base the bodyless seat runs on the built-in one, whose body rides Antigravity's
     // agent file.
-    let built_in_layout = crate::harness::spec::resolve_spec_with_agent_override(
+    let built_in_layout = crate::harness::spec::resolve_spec_with_selection(
         Some("readseat"),
         &loaded_without_base.agent_profiles,
         &loaded_without_base.agent_profiles,
         &Default::default(),
         &Default::default(),
-        Some("antigravity"),
+        crate::config::Selection::default()
+            .harness(Some(crate::agents::resolve_harness("antigravity").unwrap())),
     )
     .expect("a seat on the built-in antigravity base resolves");
     let built_in_cell = built_in_layout.agent_cells().next().unwrap();
@@ -4138,7 +4110,7 @@ fn cli_prompt_replaces_profile_path_and_requires_replacement_support() {
         &mut resolved.layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset: &crate::agents::LaunchPreset {
@@ -4176,7 +4148,7 @@ fn cli_prompt_replaces_profile_path_and_requires_replacement_support() {
         &mut resolved.layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset: &crate::agents::LaunchPreset::default(),
@@ -4376,7 +4348,7 @@ fn provider_override_replaces_provider_fields_and_carries_portable_fields() {
     let cell = resolved.layout.agent_cells().next().expect("cell");
     assert_eq!(cell.kind, "claude");
     assert_eq!(cell.launch.profile.as_deref(), Some("coder"));
-    assert_eq!(cell.launch.model, None);
+    assert_eq!(cell.launch.model.as_deref(), Some("profile-model"));
     assert_eq!(cell.launch.effort.as_deref(), Some("high"));
     assert!(
         cell.args.windows(2).any(|w| w == ["--effort", "high"])
@@ -4444,7 +4416,7 @@ fn resolved_launch_finalizes_profile_cli_and_passthrough_precedence() {
         &mut resolved.layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: Some(PermissionModeChoice::Explicit(PermissionMode::Yolo)),
             isolation: None,
             preset: &preset,
@@ -4515,7 +4487,7 @@ fn fresh_permission_modes_default_and_map_at_finalization() {
             &mut layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: choice,
                 isolation: None,
                 preset: &crate::agents::LaunchPreset::default(),
@@ -4562,7 +4534,7 @@ fn raw_permission_flags_in_profiles_and_passthrough_keep_the_mode_unknown() {
                     &mut resolved.layout,
                     LaunchFinalizeOptions {
                         smart_compact: None,
-                        agent_base: None,
+                        harness: None,
                         permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
                         isolation: None,
                         preset: &crate::agents::LaunchPreset::default(),
@@ -4606,7 +4578,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
         &mut resolved.layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Yolo)),
             isolation: Some(crate::config::Isolation::Scoped),
             preset: &preset,
@@ -4637,7 +4609,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
         &mut resolved.layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
             isolation: None,
             preset: &preset,
@@ -4668,7 +4640,7 @@ fn resolved_launch_retains_profile_mode_and_wires_turn_limits() {
             &mut resolved.layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Auto)),
                 isolation: None,
                 preset: &preset,
@@ -4716,7 +4688,7 @@ fn explicit_permission_mode_replaces_profile_and_virtual_modes() {
                 &mut resolved.layout,
                 LaunchFinalizeOptions {
                     smart_compact: None,
-                    agent_base: None,
+                    harness: None,
                     permission_mode: Some(PermissionModeChoice::Explicit(chosen)),
                     isolation: None,
                     preset: &crate::agents::LaunchPreset::default(),
@@ -4763,7 +4735,7 @@ fn explicit_permission_mode_replaces_profile_and_virtual_modes() {
         &mut resolved.layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: Some(PermissionModeChoice::Explicit(PermissionMode::Ask)),
             isolation: None,
             preset: &crate::agents::LaunchPreset::default(),
@@ -4827,7 +4799,7 @@ fn launch_options_apply_without_overwriting_spec_identity() {
         &mut layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: Some(PermissionModeChoice::Default(PermissionMode::Yolo)),
             isolation: None,
             preset: &crate::agents::LaunchPreset {
@@ -5311,7 +5283,7 @@ fn supervised_turn_limit_renders_supported_adapter_and_fails_fast() {
         &mut layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset: &preset,
@@ -5342,7 +5314,7 @@ fn supervised_turn_limit_renders_supported_adapter_and_fails_fast() {
         &mut layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset: &preset,
@@ -5391,7 +5363,7 @@ fn finalization_handles_mixed_cells_without_leaking_state() {
         &mut layout,
         LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: Some(PermissionModeChoice::Explicit(PermissionMode::Yolo)),
             isolation: None,
             preset: &Default::default(),
@@ -5829,7 +5801,7 @@ fn matched_resume_isolation_overrides_without_stamping_one_shot_values() {
             &mut layout,
             LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: Some(PermissionModeChoice::Explicit(PermissionMode::Yolo)),
                 isolation: flag,
                 preset: &preset,
@@ -6661,72 +6633,6 @@ fn subagent_profile_print_plan_resolves_the_subagent_table_as_a_top_level_agent(
 }
 
 #[test]
-fn profile_agent_override_replaces_the_tier_model_and_is_recorded() {
-    let root = tempfile::tempdir().unwrap();
-    let project = tempfile::tempdir().unwrap();
-    std::fs::create_dir(root.path().join("agents")).unwrap();
-    for (name, body) in [
-        ("claude", "tools: [Read]\n"),
-        ("worker", "agent: claude\ntier: junior\ntools: [Bash]\n"),
-    ] {
-        std::fs::write(
-            root.path().join(format!("agents/{name}.md")),
-            format!("---\ndescription: Worker\n{body}---\nCraft."),
-        )
-        .unwrap();
-    }
-    let mut machine =
-        MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
-    std::fs::create_dir(project.path().join(".rimz")).unwrap();
-    std::fs::write(
-        project.path().join(".rimz/config.toml"),
-        "[profiles.fast]\ndescription = 'Fast'\nagent = 'claude'\nmodel = 'haiku'\n\
-         effort = 'low'\nmode = 'yolo'\nargs = '--profile-flag'\n",
-    )
-    .unwrap();
-    crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
-    let effective =
-        crate::config::effective::load_with_roots(&machine, project.path(), root.path()).unwrap();
-    machine.agents.profiles = effective.profiles;
-    let actual = [false, true].map(|tier| {
-        let mut request = supervised_request("worker", "Read the brief.");
-        request.agent = Some("fast".into());
-        request.tier = tier.then_some(crate::config::tiers::ModelTier::Junior);
-        let launch = plan_one(&request, &machine, root.path());
-        let cell = planned_cell(&launch);
-        (
-            cell.launch.model.clone(),
-            cell.launch.effort.clone(),
-            cell.launch.mode,
-            cell.args.iter().any(|arg| arg == "--profile-flag"),
-            cell.launch.record.as_ref().unwrap().agent.clone(),
-            cell.launch.tier.is_some(),
-        )
-    });
-    assert_eq!(
-        actual,
-        [
-            (
-                Some("haiku".into()),
-                Some("low".into()),
-                Some(PermissionMode::Yolo),
-                true,
-                Some("fast".into()),
-                false,
-            ),
-            (
-                Some("sonnet".into()),
-                Some("low".into()),
-                Some(PermissionMode::Yolo),
-                true,
-                Some("fast".into()),
-                true,
-            ),
-        ]
-    );
-}
-
-#[test]
 fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("agents")).unwrap();
@@ -6753,7 +6659,7 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
     machine.agents.profiles = definitions.agent_profiles;
     let actual = [false, true].map(|tier| {
         let mut request = supervised_request("worker", "Read the brief.");
-        request.agent = Some("opencode-mini".into());
+        request.harness = Some(crate::agents::resolve_harness("opencode-mini").unwrap());
         request.tier = tier.then_some(crate::config::tiers::ModelTier::Junior);
         let (launch, _) = SupervisedPlan {
             request: &request,
@@ -6766,14 +6672,13 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
         launch
             .map(|launch| {
                 let cell = planned_cell(&launch);
+                let record = cell.launch.record.as_ref().unwrap();
                 (
                     cell.kind.to_string(),
                     cell.args.first().map(String::as_str) == Some("mini"),
                     cell.launch.model.clone(),
-                    cell.launch
-                        .record
-                        .as_ref()
-                        .and_then(|record| record.agent.clone()),
+                    record.harness.clone(),
+                    record.agent.clone(),
                     cell.launch.tier.is_some(),
                 )
             })
@@ -6787,6 +6692,7 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
                 true,
                 Some("deepseek-v4.1-flash".into()),
                 Some("opencode-mini".into()),
+                None,
                 false
             )),
             Ok((
@@ -6794,6 +6700,7 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
                 true,
                 Some("sol".into()),
                 Some("opencode-mini".into()),
+                None,
                 true
             )),
         ]
@@ -6801,7 +6708,7 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
 }
 
 #[test]
-fn tier_override_changes_the_supervised_launch_runtime() {
+fn tier_override_changes_the_supervised_launch_runtime_unless_pinned() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("agents")).unwrap();
     for kind in ["claude", "codex"] {
@@ -6827,18 +6734,33 @@ fn tier_override_changes_the_supervised_launch_runtime() {
     );
     assert!(definitions.errors.is_empty(), "{:?}", definitions.errors);
     machine.agents.profiles = definitions.agent_profiles;
+    // Without a harness pin, `--tier principal` moves to Claude (`fable`).
     let mut request = supervised_request("worker", "Read the brief.");
     request.tier = Some(crate::config::tiers::ModelTier::Principal);
-    request.agent = Some("codex".into());
     let launch = plan_one(&request, &machine, root.path());
     let cell = planned_cell(&launch);
     assert_eq!(cell.kind.as_str(), "claude");
     assert_eq!(cell.launch.model.as_deref(), Some("fable"));
     assert!(cell.args.iter().any(|arg| arg == "--tools"));
+
+    // Pinning `--harness codex` refuses `--tier principal` when no principal entry runs on codex.
+    request.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    let (refused, _) = SupervisedPlan {
+        request: &request,
+        caller: None,
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(root.path());
+    let err = refused
+        .expect_err("pinned codex must not fall back to claude on principal")
+        .to_string();
+    assert!(err.contains("codex"), "{err}");
 }
 
 #[test]
-fn definition_timeout_survives_agent_tier_and_model_overrides() {
+fn definition_timeout_survives_harness_tier_and_model_overrides() {
     let root = tempfile::tempdir().unwrap();
     for dir in ["agents", "subagents"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
@@ -6868,7 +6790,7 @@ fn definition_timeout_survives_agent_tier_and_model_overrides() {
     machine.subagents.profiles = definitions.subagent_profiles;
     let overrides: [fn(&mut crate::harness::run::SupervisedRunRequest); 4] = [
         |_| {},
-        |request| request.agent = Some("claude".into()),
+        |request| request.harness = Some(crate::agents::resolve_harness("claude").unwrap()),
         |request| request.tier = Some(crate::config::tiers::ModelTier::Principal),
         |request| request.model = Some("sol".into()),
     ];
@@ -7712,19 +7634,20 @@ fn kind_base_code_mode_on_a_kind_without_it_warns_and_launches_without_it() {
         ),
     ]));
     let mut actual = Vec::new();
-    for (spec, agent) in [
+    for (spec, harness) in [
         ("copilot", None),
         ("worker", None),
         ("worker", Some("claude")),
         ("worker", Some("codex")),
     ] {
-        let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+        let mut layout = crate::harness::spec::resolve_spec_with_selection(
             Some(spec),
             &profiles,
             &profiles,
             &crate::config::CommandsConfig::default(),
             &crate::config::TeamsConfig::default(),
-            agent,
+            crate::config::Selection::default()
+                .harness(harness.map(|n| crate::agents::resolve_harness(n).unwrap())),
         )
         .unwrap();
         let warnings = finalize(&mut layout, &Default::default(), &[]).unwrap();
@@ -7758,7 +7681,7 @@ fn kind_base_code_mode_on_a_kind_without_it_warns_and_launches_without_it() {
 }
 
 #[test]
-fn one_chain_rule_and_handoff_examples_through_supervised_entry() {
+fn harness_pin_and_model_routing_through_supervised_entry() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::create_dir(root.path().join("subagents")).unwrap();
@@ -7780,32 +7703,13 @@ fn one_chain_rule_and_handoff_examples_through_supervised_entry() {
             "---\ndescription: OpenCode base\n---\nOpenCode house.",
         ),
         (
-            "agents/astra.md",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: medium\n\
-             smart-compact: 60%\nsubagents: [general]\ntools: [Bash, Read]\n---\nAstra craft.",
-        ),
-        (
-            "agents/tiered_codex.md",
-            "---\ndescription: Tiered Codex\nagent: codex\ntier: senior\neffort: low\n\
-             tools: [Bash, Read]\n---\nTiered codex craft.",
-        ),
-        (
             "agents/tiered_worker.md",
             "---\ndescription: Tiered worker\nagent: claude\ntier: senior\neffort: medium\n\
              tools: [Bash]\n---\nWorker craft.",
         ),
         (
-            "subagents/general.md",
-            "---\ndescription: General\nagent: codex\ntools: [Read]\n---\nGeneral craft.",
-        ),
-        (
             "subagents/advisor.md",
             "---\ndescription: Advisor\nagent: antigravity\nmodel: neon\neffort: high\n\
-             fast: on\nisolation: sandbox\ntools: [Read, Grep]\n---\nAdvisor craft.",
-        ),
-        (
-            "subagents/advisor_direct_astra.md",
-            "---\ndescription: Advisor on astra\nagent: astra\neffort: high\n\
              fast: on\nisolation: sandbox\ntools: [Read, Grep]\n---\nAdvisor craft.",
         ),
         (
@@ -7834,10 +7738,10 @@ fn one_chain_rule_and_handoff_examples_through_supervised_entry() {
     machine.agents.profiles = definitions.agent_profiles;
     machine.subagents.profiles = definitions.subagent_profiles;
 
-    let plan_sub = |spec: &str, agent: Option<&str>, model: Option<&str>| {
+    let plan_sub = |spec: &str, harness: Option<&str>, model: Option<&str>| {
         let mut request = supervised_request(spec, "Advise.");
         request.subagent = true;
-        request.agent = agent.map(str::to_owned);
+        request.harness = harness.map(|n| crate::agents::resolve_harness(n).unwrap());
         request.model = model.map(str::to_owned);
         SupervisedPlan {
             request: &request,
@@ -7849,99 +7753,50 @@ fn one_chain_rule_and_handoff_examples_through_supervised_entry() {
         .run(root.path())
     };
 
-    // One rule + handoff example: advisor --agent astra matches advisor_direct_astra.
-    let (via_flag, flag_warnings) = plan_sub("advisor", Some("astra"), None);
-    let via_flag = via_flag.expect("advisor --agent astra must succeed across tables");
-    let flag_cell = planned_cell(&via_flag);
-    let (direct, _) = plan_sub("advisor_direct_astra", None, None);
-    let direct = direct.unwrap();
-    let direct_cell = planned_cell(&direct);
-    assert_eq!(flag_cell.kind.as_str(), "codex");
-    assert_eq!(flag_cell.launch.model, direct_cell.launch.model);
-    assert_eq!(flag_cell.launch.model.as_deref(), Some("astra"));
-    assert_eq!(flag_cell.launch.effort, direct_cell.launch.effort);
-    assert_eq!(flag_cell.launch.effort.as_deref(), Some("high"));
-    assert_eq!(flag_cell.launch.fast, direct_cell.launch.fast);
-    assert_eq!(flag_cell.launch.fast, Some(true));
-    assert_eq!(flag_cell.isolation_default, direct_cell.isolation_default);
-    assert_eq!(flag_cell.tools, direct_cell.tools);
-    assert_eq!(flag_cell.system_prompt_file, direct_cell.system_prompt_file);
+    // advisor (model: neon) + --harness codex refuses (A4 supervised path).
+    let (codex_refused, _) = plan_sub("advisor", Some("codex"), None);
+    let err = codex_refused
+        .expect_err("advisor --harness codex must refuse incompatible model neon")
+        .to_string();
     assert!(
-        flag_cell
-            .system_prompt_file
-            .as_ref()
-            .unwrap()
-            .origin()
-            .ends_with("agents/codex.md"),
-        "{:?}",
-        flag_cell.system_prompt_file
-    );
-    fn crafts(cell: &crate::harness::spec::AgentCell) -> Vec<&str> {
-        cell.append_system_prompt_files
-            .iter()
-            .map(|src| match src {
-                crate::config::PromptSource::Text { text, .. } => text.as_str(),
-                crate::config::PromptSource::File(_) => "<file>",
-            })
-            .collect()
-    }
-    assert_eq!(crafts(flag_cell), vec!["Astra craft.", "Advisor craft."]);
-    assert_eq!(crafts(flag_cell), crafts(direct_cell));
-    assert_eq!(
-        flag_cell.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("astra")
-    );
-    assert!(
-        !flag_warnings
-            .iter()
-            .any(|w| w.to_string().contains("drops model")),
-        "{flag_warnings:?}"
+        err.contains("codex") && err.contains("neon"),
+        "expected codex + neon refusal, got: {err}"
     );
 
-    // Handoff example: advisor --agent codex drops neon with warning, keeps fast, records codex.
-    let (bare_codex, bare_warnings) = plan_sub("advisor", Some("codex"), None);
-    let bare_codex = bare_codex.expect("advisor --agent codex");
-    let bare_cell = planned_cell(&bare_codex);
-    assert_eq!(bare_cell.kind.as_str(), "codex");
-    assert_eq!(bare_cell.launch.fast, Some(true));
-    assert_eq!(bare_cell.launch.effort.as_deref(), Some("high"));
-    assert_eq!(
-        bare_cell.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("codex")
-    );
-    assert!(
-        bare_cell
-            .system_prompt_file
-            .as_ref()
-            .unwrap()
-            .origin()
-            .ends_with("agents/codex.md")
-    );
-    assert!(
-        bare_warnings.iter().any(|w| {
-            w.to_string() == "warning: profile `advisor` drops model `neon` when switching to codex"
-        }),
-        "{bare_warnings:?}"
-    );
+    // advisor + --harness codex --model astra succeeds and records codex.
+    let (codex_ok, codex_warnings) = plan_sub("advisor", Some("codex"), Some("astra"));
+    let codex_ok = codex_ok.expect("advisor --harness codex --model astra");
+    let codex_cell = planned_cell(&codex_ok);
+    assert_eq!(codex_cell.kind.as_str(), "codex");
+    assert_eq!(codex_cell.launch.model.as_deref(), Some("astra"));
+    assert_eq!(codex_cell.launch.fast, Some(true));
+    assert_eq!(codex_cell.launch.effort.as_deref(), Some("high"));
+    let codex_record = codex_cell.launch.record.as_ref().unwrap();
+    assert_eq!(codex_record.harness.as_deref(), Some("codex"));
+    assert_eq!(codex_record.agent, None);
+    assert!(codex_warnings.is_empty(), "{codex_warnings:?}");
 
-    // Handoff example: explorer --agent opencode keeps sonnet without a drop warning.
+    // explorer (model: sonnet) + --harness opencode keeps sonnet and records opencode.
     let (oc, oc_warnings) = plan_sub("explorer", Some("opencode"), None);
-    let oc = oc.expect("explorer --agent opencode");
+    let oc = oc.expect("explorer --harness opencode");
     let oc_cell = planned_cell(&oc);
     assert_eq!(oc_cell.kind.as_str(), "opencode");
     assert_eq!(oc_cell.launch.model.as_deref(), Some("sonnet"));
-    assert_eq!(
-        oc_cell.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("opencode")
-    );
+    let oc_record = oc_cell.launch.record.as_ref().unwrap();
+    assert_eq!(oc_record.harness.as_deref(), Some("opencode"));
+    assert_eq!(oc_record.agent, None);
     assert!(
-        !oc_warnings
-            .iter()
-            .any(|w| w.to_string().contains("drops model")),
+        oc_warnings.iter().all(|warning| matches!(
+            warning,
+            LaunchFinalizeWarning::CellNotice {
+                notice: crate::harness::spec::CellNotice::ToolsNotApplied,
+                ..
+            }
+        )),
         "{oc_warnings:?}"
     );
 
-    // Handoff example: finder --model neon builds antigravity even outside the tier table.
+    // finder --model neon builds antigravity even outside the tier table.
     let (finder_neon, _) = plan_sub("finder", None, Some("neon"));
     let finder_neon = finder_neon.expect("finder --model neon");
     let finder_cell = planned_cell(&finder_neon);
@@ -7957,9 +7812,9 @@ fn one_chain_rule_and_handoff_examples_through_supervised_entry() {
             .ends_with("agents/antigravity.md")
     );
 
-    // Tier under bare-kind X keeps tier, prefers X's family, and records X.
+    // Tier under --harness codex keeps tier, pins codex, and records harness: codex.
     let mut tier_req = supervised_request("tiered_worker", "Work.");
-    tier_req.agent = Some("codex".into());
+    tier_req.harness = Some(crate::agents::resolve_harness("codex").unwrap());
     let (tiered_codex, _) = SupervisedPlan {
         request: &tier_req,
         caller: None,
@@ -7972,63 +7827,18 @@ fn one_chain_rule_and_handoff_examples_through_supervised_entry() {
     let tc_cell = planned_cell(&tiered_codex);
     assert_eq!(tc_cell.kind.as_str(), "codex");
     assert!(tc_cell.launch.tier.is_some());
-    assert_eq!(
-        tc_cell.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("codex")
-    );
+    let tc_record = tc_cell.launch.record.as_ref().unwrap();
+    assert_eq!(tc_record.harness.as_deref(), Some("codex"));
+    assert_eq!(tc_record.agent, None);
 
-    // Tier under X writing a model drops tier and takes X's model.
-    tier_req.agent = Some("astra".into());
-    let (tiered_astra, _) = SupervisedPlan {
-        request: &tier_req,
-        caller: None,
-        lane: None,
-        parent_isolation: None,
-        machine: &machine,
-    }
-    .run(root.path());
-    let tiered_astra = tiered_astra.unwrap();
-    let ta_cell = planned_cell(&tiered_astra);
-    assert_eq!(ta_cell.kind.as_str(), "codex");
-    assert_eq!(ta_cell.launch.model.as_deref(), Some("astra"));
-    assert!(ta_cell.launch.tier.is_none());
-    assert_eq!(
-        ta_cell.launch.record.as_ref().unwrap().agent.as_deref(),
-        Some("astra")
-    );
-
-    // Concrete-model L under tier-carrying X takes X's tier.
-    let (adv_tiered, _) = plan_sub("advisor", Some("tiered_codex"), None);
-    let adv_tiered = adv_tiered.unwrap();
-    let adv_tiered_cell = planned_cell(&adv_tiered);
-    assert_eq!(adv_tiered_cell.kind.as_str(), "codex");
-    assert!(adv_tiered_cell.launch.tier.is_some());
-    assert_eq!(adv_tiered_cell.launch.effort.as_deref(), Some("high"));
-
-    // Cross-provider X + M refused even when X sits in `[agents.profiles]` on a subagent launch.
-    let (mismatch, _) = plan_sub("advisor", Some("astra"), Some("neon"));
-    let mismatch_err = mismatch.expect_err("cross-provider --agent + --model must refuse");
-    assert_eq!(
-        mismatch_err.to_string(),
-        "--agent astra runs on codex but --model neon runs on antigravity; choose the same family"
-    );
-
-    // Direct doorway still refuses a subagent-only profile as --agent.
-    let mut wrong_door = supervised_request("tiered_worker", "Work.");
-    wrong_door.agent = Some("advisor".into());
-    let (refused, _) = SupervisedPlan {
-        request: &wrong_door,
-        caller: None,
-        lane: None,
-        parent_isolation: None,
-        machine: &machine,
-    }
-    .run(root.path());
-    let err = refused.expect_err("rimz agents must refuse subagent-only --agent");
+    // Cross-provider --harness + --model refuses.
+    let (mismatch, _) = plan_sub("advisor", Some("codex"), Some("neon"));
+    let mismatch_err = mismatch
+        .expect_err("cross-provider --harness + --model must refuse")
+        .to_string();
     assert!(
-        err.to_string()
-            .contains("defined under [subagents.profiles]"),
-        "{err:#}"
+        mismatch_err.contains("codex") && mismatch_err.contains("neon"),
+        "{mismatch_err}"
     );
 
     // Without an antigravity base, --model M outside the tier table takes the built-in one.
@@ -8081,13 +7891,13 @@ fn built_in_base_launch(
         None,
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    let mut layout = crate::harness::spec::resolve_spec_with_agent_override(
+    let mut layout = crate::harness::spec::resolve_spec_with_selection(
         Some(spec),
         &loaded.agent_profiles,
         &loaded.agent_profiles,
         &Default::default(),
         &loaded.teams,
-        None,
+        crate::config::Selection::default(),
     )
     .unwrap();
     finalize(&mut layout, preset, &[])?;
@@ -8295,14 +8105,49 @@ fn model_inherit_supervised_launch_rules() {
         "{err_pinned}"
     );
 
-    let mut req_agent_mismatch = subagent_req("general");
-    req_agent_mismatch.agent = Some("codex".to_owned());
-    let err_agent = run(&req_agent_mismatch, Some(&claude_parent))
-        .expect_err("rule 4 --agent mismatch")
+    let mut req_harness_mismatch = subagent_req("general");
+    req_harness_mismatch.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    let err_harness = run(&req_harness_mismatch, Some(&claude_parent))
+        .expect_err("rule 4 --harness mismatch")
         .to_string();
     assert!(
-        err_agent.contains("codex") && err_agent.contains("claude"),
-        "{err_agent}"
+        err_harness.contains("codex") && err_harness.contains("claude-sonnet-4-6"),
+        "{err_harness}"
+    );
+
+    // A6: Claude parent + `--harness pi` launches on Pi with the parent's Claude model;
+    // Pi parent on `anthropic/claude-opus-4-6` + `--harness codex` refuses;
+    // Pi parent + `--harness pi` keeps `anthropic/claude-opus-4-6`.
+    let mut req_claude_to_pi = subagent_req("general");
+    req_claude_to_pi.harness = Some(crate::agents::resolve_harness("pi").unwrap());
+    let planned_claude_to_pi = run(&req_claude_to_pi, Some(&claude_parent))
+        .expect("A6: Claude parent + --harness pi launches");
+    assert_eq!(planned_cell(&planned_claude_to_pi).kind.as_str(), "pi");
+    assert_eq!(
+        planned_cell(&planned_claude_to_pi).launch.model.as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+
+    let mut req_pi_to_codex = subagent_req("general");
+    req_pi_to_codex.harness = Some(crate::agents::resolve_harness("codex").unwrap());
+    let err_pi_to_codex = run(&req_pi_to_codex, Some(&pi_parent))
+        .expect_err("A6: Pi parent on anthropic/claude-opus-4-6 + --harness codex refuses")
+        .to_string();
+    assert!(
+        err_pi_to_codex.contains("codex")
+            && err_pi_to_codex.contains("claude-opus-4-6")
+            && !err_pi_to_codex.contains("names no provider"),
+        "{err_pi_to_codex}"
+    );
+
+    let mut req_pi_to_pi = subagent_req("general");
+    req_pi_to_pi.harness = Some(crate::agents::resolve_harness("pi").unwrap());
+    let planned_pi_to_pi =
+        run(&req_pi_to_pi, Some(&pi_parent)).expect("A6: Pi parent + --harness pi");
+    assert_eq!(planned_cell(&planned_pi_to_pi).kind.as_str(), "pi");
+    assert_eq!(
+        planned_cell(&planned_pi_to_pi).launch.model.as_deref(),
+        Some("anthropic/claude-opus-4-6")
     );
 
     // Rule 5: explicit launch-time model wins over inherit.
@@ -8338,15 +8183,15 @@ fn model_inherit_supervised_launch_rules() {
         .expect_err("rule 6 kindless no parent refuses")
         .to_string();
     assert!(
-        err_top.contains("--agent") && err_top.contains("--model"),
+        err_top.contains("--harness") && err_top.contains("--model"),
         "{err_top}"
     );
 
-    top_kindless.agent = Some("claude".to_owned());
-    let planned_top_agent = run(&top_kindless, None).expect("rule 6 kindless with --agent");
-    assert_eq!(planned_cell(&planned_top_agent).kind.as_str(), "claude");
+    top_kindless.harness = Some(crate::agents::resolve_harness("claude").unwrap());
+    let planned_top_harness = run(&top_kindless, None).expect("rule 6 kindless with --harness");
+    assert_eq!(planned_cell(&planned_top_harness).kind.as_str(), "claude");
     assert_eq!(
-        planned_cell(&planned_top_agent).launch.model.as_deref(),
+        planned_cell(&planned_top_harness).launch.model.as_deref(),
         Some("sonnet")
     );
 
@@ -8366,49 +8211,6 @@ fn model_inherit_supervised_launch_rules() {
         "{err_agy}"
     );
 
-    // B1: `--agent <kindless>` resolves on the parent's kind (inheriting its model), on `--model`'s
-    // kind when `--model` is supplied, and refuses naming no provider when neither is given.
-    let mut req_kindless_override = subagent_req("pinned_claude");
-    req_kindless_override.agent = Some("general".to_owned());
-    let planned_kindless_override =
-        run(&req_kindless_override, Some(&claude_parent)).expect("--agent <kindless> from parent");
-    assert_eq!(
-        planned_cell(&planned_kindless_override).kind.as_str(),
-        "claude"
-    );
-    assert_eq!(
-        planned_cell(&planned_kindless_override)
-            .launch
-            .model
-            .as_deref(),
-        Some("claude-sonnet-4-6")
-    );
-    let mut req_kindless_with_model = subagent_req("pinned_claude");
-    req_kindless_with_model.agent = Some("general".to_owned());
-    req_kindless_with_model.model = Some("gpt-5.5".to_owned());
-    let planned_kindless_model = run(&req_kindless_with_model, Some(&claude_parent))
-        .expect("--agent <kindless> --model resolves on model's kind");
-    assert_eq!(planned_cell(&planned_kindless_model).kind.as_str(), "codex");
-    assert_eq!(
-        planned_cell(&planned_kindless_model)
-            .launch
-            .model
-            .as_deref(),
-        Some("gpt-5.5")
-    );
-    let mut top_kindless_override = supervised_request("pinned_claude", "check");
-    top_kindless_override.subagent_profile = true;
-    top_kindless_override.agent = Some("general".to_owned());
-    let err_kindless_override = run(&top_kindless_override, None)
-        .expect_err("--agent <kindless> without parent or --model refuses")
-        .to_string();
-    assert!(
-        err_kindless_override.contains("names no provider")
-            && err_kindless_override.contains("--agent")
-            && err_kindless_override.contains("--model"),
-        "{err_kindless_override}"
-    );
-
     // Rule 11: launch-time --model inherit refuses.
     let mut req_flag_inherit = subagent_req("pinned_claude");
     req_flag_inherit.model = Some("inherit".to_owned());
@@ -8419,61 +8221,7 @@ fn model_inherit_supervised_launch_rules() {
 }
 
 #[test]
-fn model_inherit_tiered_agent_override_refuses_cross_kind_fallback() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(root.path().join("agents")).unwrap();
-    std::fs::create_dir_all(root.path().join("subagents")).unwrap();
-    std::fs::write(
-        root.path().join("agents/claude.md"),
-        "---\ndescription: Claude base.\n---\nClaude base.",
-    )
-    .unwrap();
-    std::fs::write(
-        root.path().join("agents/codex.md"),
-        "---\ndescription: Codex base.\n---\nCodex base.",
-    )
-    .unwrap();
-    std::fs::write(
-        root.path().join("agents/tiered_claude.md"),
-        "---\ndescription: Tiered claude.\nagent: claude\ntier: senior\ncapabilities: [read]\n---\nTiered.",
-    )
-    .unwrap();
-    std::fs::write(
-        root.path().join("subagents/general.md"),
-        "---\ndescription: General.\nmodel: inherit\ncapabilities: [read]\n---\nWork.",
-    )
-    .unwrap();
-    let machine =
-        MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
-    let launch =
-        crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
-    let selection = crate::config::Selection::new(&machine.tiers)
-        .agent(Some("tiered_claude"))
-        .parent(Some(crate::config::engine::ParentEngine::Resolved {
-            kind: "claude".to_owned(),
-            model: Some("claude-sonnet-4-6".to_owned()),
-        }))
-        .availability(|kind, _| {
-            (kind == "claude").then_some(crate::agents::TierSkipReason::LoggedOut)
-        });
-    let err = crate::harness::plan::resolve_launch(
-        &launch,
-        crate::config::effective::ProfileScope::Subagents,
-        &machine.agents.commands,
-        Some("general"),
-        &selection,
-        EmbeddedAdmission::None,
-    )
-    .expect_err("tiered --agent fallback to another kind must refuse on an inheriting child")
-    .to_string();
-    assert!(
-        err.contains("codex") && err.contains("claude") && err.contains("--model"),
-        "{err}"
-    );
-}
-
-#[test]
-fn resolve_launch_embedded_admission_controls_spec_and_agent_override() {
+fn resolve_launch_embedded_admission_controls_spec() {
     let root = tempfile::tempdir().unwrap();
     for (rel, body) in [
         (
@@ -8511,29 +8259,25 @@ fn resolve_launch_embedded_admission_controls_spec_and_agent_override() {
     let commands = &machine.agents.commands;
     let selection = crate::config::Selection::default();
 
-    // `None` refuses `land~x` as spec, in multi-cell spec, and as `--agent`.
-    for (spec, agent) in [
-        (Some("land~x"), None),
-        (Some("claude, land~x"), None),
-        (Some("claude"), Some("land~x")),
-    ] {
+    // `None` refuses `land~x` as spec and in multi-cell spec.
+    for spec in [Some("land~x"), Some("claude, land~x")] {
         let err = super::resolve_launch(
             &launch,
             crate::config::effective::ProfileScope::Agents,
             commands,
             spec,
-            &selection.clone().agent(agent),
+            &selection,
             EmbeddedAdmission::None,
         )
         .unwrap_err()
         .to_string();
         assert!(
             err.contains("land~x") && err.contains("land") && err.contains("only"),
-            "spec={spec:?} agent={agent:?}: {err}"
+            "spec={spec:?}: {err}"
         );
     }
 
-    // `Workflow("land")` admits `land~x`, `land~x-fast`, and `--agent land~x`, and refuses `other~x`.
+    // `Workflow("land")` admits `land~x` and `land~x-fast`, and refuses `other~x`.
     assert!(
         super::resolve_launch(
             &launch,
@@ -8552,17 +8296,6 @@ fn resolve_launch_embedded_admission_controls_spec_and_agent_override() {
             commands,
             Some("land~x-fast"),
             &selection,
-            EmbeddedAdmission::Workflow("land"),
-        )
-        .is_ok()
-    );
-    assert!(
-        super::resolve_launch(
-            &launch,
-            crate::config::effective::ProfileScope::Agents,
-            commands,
-            Some("claude"),
-            &selection.clone().agent(Some("land~x")),
             EmbeddedAdmission::Workflow("land"),
         )
         .is_ok()
@@ -8723,4 +8456,190 @@ fn stray_file_or_unreadable_workflow_tree_never_blocks_shared_launches() {
     let launch = effective_launch(&machine, project.path());
     resolve_launch(&launch, &machine.agents.commands, Some("planner"), None)
         .expect("unreadable home workflows/ dir must not block shared launch");
+}
+
+#[test]
+fn harness_pin_refuses_incompatible_model_on_solo_team_role_and_raw_passthrough() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("agents")).unwrap();
+    std::fs::create_dir(dir.path().join("teams")).unwrap();
+    std::fs::write(
+        dir.path().join("agents/claude_worker.md"),
+        "---\ndescription: Claude worker\nmodel: opus\ntools: [Read]\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("agents/codex_worker.md"),
+        "---\ndescription: Codex worker\nmodel: gpt-5\ntools: [Read]\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("teams/mix.md"),
+        "---\ndescription: Mix\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    agent: claude_worker\n    owns: [Work]\n  - role: coder\n    agent: codex_worker\n---\nMix.\n",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path()).unwrap();
+    let launch = effective_launch(&machine, dir.path());
+    let codex = crate::agents::find_runtime("codex").unwrap();
+
+    // Solo profile with `model: opus` refuses `--harness codex`.
+    let solo_err = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("claude_worker"),
+        &crate::config::Selection::default().harness(Some(codex)),
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        solo_err.contains("codex") && solo_err.contains("opus"),
+        "{solo_err}"
+    );
+
+    // Team launch where the launched leader role is `claude_worker` (`model: opus`) refuses `--harness codex`.
+    let team_err = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("mix"),
+        &crate::config::Selection::default().harness(Some(codex)),
+        EmbeddedAdmission::None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        team_err.contains("codex") && team_err.contains("opus"),
+        "{team_err}"
+    );
+
+    // Compatible sibling role (`mix.coder` with `model: gpt-5`) succeeds under `--harness codex`.
+    let sibling = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("mix.coder"),
+        &crate::config::Selection::default().harness(Some(codex)),
+        EmbeddedAdmission::None,
+    )
+    .expect("compatible sibling role should launch under --harness codex");
+    let cell = sibling.layout.agent_cells().next().unwrap();
+    assert_eq!(cell.kind.as_str(), "codex");
+    assert_eq!(cell.launch.model.as_deref(), Some("gpt-5"));
+
+    // Raw passthrough `-- --model opus` under `--harness codex` refuses at finalization.
+    let mut passthrough_layout = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("codex"),
+        &crate::config::Selection::default().harness(Some(codex)),
+        EmbeddedAdmission::None,
+    )
+    .expect("bare codex layout")
+    .layout;
+    let passthrough = vec!["--model".to_owned(), "opus".to_owned()];
+    let raw_err = crate::harness::plan::finalize_launch_layout(
+        &mut passthrough_layout,
+        crate::harness::plan::LaunchFinalizeOptions {
+            smart_compact: None,
+            harness: Some(codex),
+            permission_mode: None,
+            isolation: None,
+            preset: &Default::default(),
+            passthrough: &passthrough,
+            budget: None,
+            max_turns: None,
+            machine_config: Some(&machine),
+        },
+    )
+    .expect_err("raw passthrough `--model opus` under `--harness codex` must refuse")
+    .to_string();
+    assert!(
+        raw_err.contains("codex") && raw_err.contains("opus"),
+        "{raw_err}"
+    );
+}
+
+#[test]
+fn harness_pin_refuses_incompatible_adapter_default_model() {
+    let homes = crate::agents::testkit::AccountHomes::new("CODEX_HOME");
+    homes.write_pair("config.toml", "model = \"opus\"\n", "");
+    let dir = tempfile::tempdir().unwrap();
+    let machine =
+        MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path()).unwrap();
+    let launch = effective_launch(&machine, dir.path());
+    let codex = crate::agents::find_runtime("codex").unwrap();
+
+    let mut layout = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("codex"),
+        &crate::config::Selection::default().harness(Some(codex)),
+        EmbeddedAdmission::None,
+    )
+    .expect("bare codex layout")
+    .layout;
+
+    // Fresh launch with `--harness codex` must refuse Codex's configured default `model = "opus"`.
+    let err = crate::harness::plan::finalize_launch_layout(
+        &mut layout,
+        crate::harness::plan::LaunchFinalizeOptions {
+            smart_compact: None,
+            harness: Some(codex),
+            permission_mode: None,
+            isolation: None,
+            preset: &Default::default(),
+            passthrough: &[],
+            budget: None,
+            max_turns: None,
+            machine_config: Some(&machine),
+        },
+    )
+    .expect_err("fresh --harness codex must refuse incompatible CODEX_HOME default model `opus`")
+    .to_string();
+    assert!(
+        err.contains("codex") && err.contains("opus"),
+        "expected harness/model refusal, got: {err}"
+    );
+
+    // Unpinned launch does not enforce runs(H, M) on the adapter default model.
+    let mut unpinned = crate::harness::plan::resolve_launch(
+        &launch,
+        crate::config::effective::ProfileScope::Agents,
+        &machine.agents.commands,
+        Some("codex"),
+        &crate::config::Selection::default(),
+        EmbeddedAdmission::None,
+    )
+    .expect("bare codex layout")
+    .layout;
+    crate::harness::plan::finalize_launch_layout(
+        &mut unpinned,
+        crate::harness::plan::LaunchFinalizeOptions {
+            smart_compact: None,
+            harness: None,
+            permission_mode: None,
+            isolation: None,
+            preset: &Default::default(),
+            passthrough: &[],
+            budget: None,
+            max_turns: None,
+            machine_config: Some(&machine),
+        },
+    )
+    .expect("unpinned codex launch should keep adapter default model");
+    assert_eq!(
+        unpinned
+            .agent_cells()
+            .next()
+            .unwrap()
+            .launch
+            .model
+            .as_deref(),
+        Some("opus")
+    );
 }

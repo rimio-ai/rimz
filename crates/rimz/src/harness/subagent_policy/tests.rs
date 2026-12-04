@@ -62,7 +62,7 @@ fn allowlist_checks_spec_and_agent_override() {
 }
 
 #[test]
-fn caller_recorded_agent_override_governs_allowlist_and_catalog() {
+fn caller_actual_kind_base_governs_allowlist_and_catalog() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::create_dir(root.path().join("subagents")).unwrap();
@@ -73,11 +73,11 @@ fn caller_recorded_agent_override_governs_allowlist_and_catalog() {
         ),
         (
             "agents/codex.md",
-            "---\ndescription: Codex base\ntools: [Read]\n---\nCodex.",
+            "---\ndescription: Codex base\nsubagents: [advisor]\ntools: [Read]\n---\nCodex.",
         ),
         (
-            "agents/astra.md",
-            "---\ndescription: Astra\nagent: codex\nsubagents: [advisor]\n---\nAstra.",
+            "agents/pi.md",
+            "---\ndescription: Pi base\nsubagents: []\n---\nPi.",
         ),
         (
             "agents/mute.md",
@@ -111,10 +111,10 @@ fn caller_recorded_agent_override_governs_allowlist_and_catalog() {
     let profiles = definitions.agent_profiles;
     let subagents = definitions.subagent_profiles;
 
-    let make_caller = |profile: Option<&str>, recorded_agent: Option<&str>| {
-        let mut agent = AgentState::stub("codex", "parent", AgentStatus::Running);
+    let make_caller = |kind: &str, profile: Option<&str>, legacy_agent: Option<&str>| {
+        let mut agent = AgentState::stub(kind, "parent", AgentStatus::Running);
         agent.profile = profile.map(str::to_owned);
-        if let Some(base) = recorded_agent {
+        if let Some(base) = legacy_agent {
             agent.record = Some(Box::new(crate::agents::LaunchRecord {
                 agent: Some(base.to_owned()),
                 ..Default::default()
@@ -122,48 +122,51 @@ fn caller_recorded_agent_override_governs_allowlist_and_catalog() {
         }
         agent
     };
-    let reviewer_astra = make_caller(Some("reviewer"), Some("astra"));
-    let bare_astra = make_caller(None, Some("astra"));
-    let bare_mute = make_caller(None, Some("mute"));
-    let reviewer_missing = make_caller(Some("reviewer"), Some("deleted"));
+    let reviewer_codex = make_caller("codex", Some("reviewer"), None);
+    let reviewer_codex_legacy = make_caller("codex", Some("reviewer"), Some("mute"));
+    let bare_codex = make_caller("codex", None, None);
+    let bare_pi = make_caller("pi", None, None);
+    let reviewer_agy = make_caller("antigravity", Some("reviewer"), None);
     let actual = vec![
         (
-            "reviewer under astra allows advisor",
-            check_allowed(&reviewer_astra, &profiles, &subagents, "advisor").is_ok(),
+            "reviewer on codex allows advisor",
+            check_allowed(&reviewer_codex, &profiles, &subagents, "advisor").is_ok(),
         ),
         (
-            "reviewer under astra refuses other",
-            check_allowed(&reviewer_astra, &profiles, &subagents, "other").is_err(),
+            "reviewer on codex refuses other",
+            check_allowed(&reviewer_codex, &profiles, &subagents, "other").is_err(),
         ),
         (
-            "bare codex under astra allows advisor",
-            check_allowed(&bare_astra, &profiles, &subagents, "advisor").is_ok(),
+            "reviewer on codex ignores legacy record.agent",
+            check_allowed(&reviewer_codex_legacy, &profiles, &subagents, "advisor").is_ok(),
         ),
         (
-            "bare codex under astra refuses other",
-            check_allowed(&bare_astra, &profiles, &subagents, "other").is_err(),
+            "bare codex allows advisor",
+            check_allowed(&bare_codex, &profiles, &subagents, "advisor").is_ok(),
         ),
         (
-            "bare codex under mute refuses advisor",
-            check_allowed(&bare_mute, &profiles, &subagents, "advisor").is_err(),
+            "bare codex refuses other",
+            check_allowed(&bare_codex, &profiles, &subagents, "other").is_err(),
         ),
         (
-            "unresolved X on reviewer under codex leaves list unrestricted",
-            check_allowed(&reviewer_missing, &profiles, &subagents, "other").is_ok(),
+            "bare pi refuses advisor",
+            check_allowed(&bare_pi, &profiles, &subagents, "advisor").is_err(),
+        ),
+        (
+            "reviewer on antigravity allows other",
+            check_allowed(&reviewer_agy, &profiles, &subagents, "other").is_ok(),
         ),
     ];
     assert_eq!(
         actual,
         vec![
-            ("reviewer under astra allows advisor", true),
-            ("reviewer under astra refuses other", true),
-            ("bare codex under astra allows advisor", true),
-            ("bare codex under astra refuses other", true),
-            ("bare codex under mute refuses advisor", true),
-            (
-                "unresolved X on reviewer under codex leaves list unrestricted",
-                true
-            ),
+            ("reviewer on codex allows advisor", true),
+            ("reviewer on codex refuses other", true),
+            ("reviewer on codex ignores legacy record.agent", true),
+            ("bare codex allows advisor", true),
+            ("bare codex refuses other", true),
+            ("bare pi refuses advisor", true),
+            ("reviewer on antigravity allows other", true),
         ]
     );
 }
@@ -188,7 +191,6 @@ fn mini_catalog_and_allowlist_keep_literal_runtime_names() {
     let children: ProfilesConfig = toml::from_str("[opencode]\nagent = 'opencode'").unwrap();
     let listed = catalog(
         Some("planner"),
-        None,
         None,
         ProfileScope::Agents,
         &profiles,
@@ -216,7 +218,6 @@ fn alias_allowlists_name_their_kinds_base() {
             let listed = catalog(
                 Some("planner"),
                 None,
-                None,
                 ProfileScope::Agents,
                 &profiles,
                 &children,
@@ -237,7 +238,6 @@ fn alias_allowlists_name_their_kinds_base() {
     let (agent, profiles) = caller(Some(vec!["agy"]));
     let listed = catalog(
         Some("planner"),
-        None,
         None,
         ProfileScope::Agents,
         &profiles,
@@ -296,7 +296,6 @@ fn catalog_lists_subagent_profiles() {
     let SubagentCatalog::Available(specs) = catalog(
         None,
         None,
-        None,
         ProfileScope::Agents,
         &profiles,
         &subagent_profiles,
@@ -321,7 +320,6 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
     let SubagentCatalog::Available(specs) = catalog(
         Some("planner"),
         None,
-        None,
         ProfileScope::Agents,
         &profiles,
         &subagent_profiles,
@@ -343,7 +341,6 @@ fn catalog_filters_by_literal_name_and_distinguishes_disabled() {
             catalog(
                 Some("planner"),
                 None,
-                None,
                 ProfileScope::Agents,
                 &profiles,
                 &subagent_profiles,
@@ -361,7 +358,6 @@ fn catalog_without_profiles_is_disabled() {
         catalog(
             Some("planner"),
             None,
-            None,
             ProfileScope::Agents,
             &profiles,
             &ProfilesConfig::default(),
@@ -378,7 +374,6 @@ fn catalog_with_no_matching_allowed_specs_is_disabled() {
     assert_eq!(
         catalog(
             Some("planner"),
-            None,
             None,
             ProfileScope::Agents,
             &profiles,
@@ -439,7 +434,7 @@ fn reminder_renders_available_specs_and_disabled_policy() {
 }
 
 #[test]
-fn unchanged_profile_reads_subagents_directly_without_parent_or_kind_base_walk() {
+fn profile_without_own_subagents_falls_back_to_kind_base_unless_native_agent_tool_is_set() {
     let home = tempfile::tempdir().unwrap();
     let def = |rel: &str, yaml: &str| {
         let path = home.path().join(rel);
@@ -451,6 +446,7 @@ fn unchanged_profile_reads_subagents_directly_without_parent_or_kind_base_walk()
     def("subagents/other.md", "agent: claude");
     def("agents/parent.md", "agent: claude\nsubagents: [advisor]");
     def("agents/child.md", "agent: parent");
+    def("agents/native.md", "agent: claude\ntools: [Agent]");
     let loaded = crate::config::definitions::load(
         home.path(),
         crate::config::definitions::SkillCheck::Skip,
@@ -465,20 +461,22 @@ fn unchanged_profile_reads_subagents_directly_without_parent_or_kind_base_walk()
         profiles.0["child"].definition.as_ref().unwrap().chain(),
         &["child", "parent"]
     );
-    // Clear `child`'s own allowlist so a post-launch walk up `parent` or `claude` would leak.
+    // Clear `child`'s own allowlist: under A11's unified seat rule, a profile without its own
+    // `subagents:` reads the actual kind base; a Markdown profile listing native `Agent` still
+    // blocks the kind base's allowlist.
     profiles.0.get_mut("child").unwrap().subagents = None;
     let empty = ProfilesConfig::default();
     let check = |name| {
         allowed_specs(
             Some(name),
-            None,
             Some("claude"),
             ProfileScope::Agents,
             &profiles,
             &empty,
         )
     };
-    assert_eq!(check("child"), None);
+    assert_eq!(check("child"), Some(vec!["other".to_owned()]));
+    assert_eq!(check("native"), None);
     assert_eq!(check("parent"), Some(vec!["advisor".to_owned()]));
 }
 
@@ -546,7 +544,6 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
     let entries = |caller: Option<&str>| {
         let SubagentCatalog::Available(specs) = catalog(
             caller,
-            None,
             Some("claude"),
             ProfileScope::Agents,
             &loaded.agent_profiles,
@@ -604,27 +601,6 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
             ("secret", "other~secret")
         ]
     );
-
-    // B5: a caller whose workflow comes from its recorded `--agent` sees its workflow's subagents.
-    let SubagentCatalog::Available(override_specs) = catalog(
-        Some("claude"),
-        Some("land~triager"),
-        Some("claude"),
-        ProfileScope::Agents,
-        &loaded.agent_profiles,
-        &loaded.subagent_profiles,
-        |key| loaded.failed.contains_key(key),
-    ) else {
-        panic!("expected available catalog for claude with --agent land~triager");
-    };
-    let override_keys: Vec<(&str, &str)> = override_specs
-        .iter()
-        .map(|spec| (spec.name.as_str(), spec.key.as_str()))
-        .collect();
-    assert_eq!(
-        override_keys,
-        [("helper", "land~helper"), ("scout", "scout")]
-    );
 }
 
 #[test]
@@ -675,7 +651,6 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
 
     let SubagentCatalog::Available(land_specs) = catalog(
         Some("land~open_triager"),
-        None,
         Some("claude"),
         ProfileScope::Agents,
         &loaded.agent_profiles,
@@ -688,7 +663,6 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
     assert_eq!(land_names, ["scout"]);
 
     let SubagentCatalog::Available(outsider_specs) = catalog(
-        None,
         None,
         Some("claude"),
         ProfileScope::Agents,
@@ -703,4 +677,58 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
         .map(|spec| spec.name.as_str())
         .collect();
     assert_eq!(outsider_names, ["helper", "reviewer", "scout"]);
+}
+
+#[test]
+fn bare_harness_seat_reads_actual_kind_base_allowlist_and_catalog() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    std::fs::create_dir(root.path().join("subagents")).unwrap();
+    for (rel, content) in [
+        (
+            "agents/codex.md",
+            "---\ndescription: Codex base\ntools: [Read]\nsubagents: [scout]\n---\nCodex.\n",
+        ),
+        (
+            "subagents/scout.md",
+            "---\ndescription: Scout\nagent: codex\ntools: [Read]\n---\nScout.\n",
+        ),
+        (
+            "subagents/other.md",
+            "---\ndescription: Other\nagent: codex\ntools: [Read]\n---\nOther.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(rel), content).unwrap();
+    }
+    let machine = crate::config::MachineConfig::default();
+    let definitions = crate::config::definitions::load(
+        root.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &machine.agents.commands,
+        &root.path().join("config.toml"),
+        &machine.tiers,
+        None,
+    );
+    assert!(definitions.errors.is_empty(), "{:?}", definitions.errors);
+
+    let bare_codex = AgentState::stub("codex", "bare-codex", AgentStatus::Running);
+    assert!(
+        check_allowed(
+            &bare_codex,
+            &definitions.agent_profiles,
+            &definitions.subagent_profiles,
+            "scout"
+        )
+        .is_ok()
+    );
+    assert!(
+        check_allowed(
+            &bare_codex,
+            &definitions.agent_profiles,
+            &definitions.subagent_profiles,
+            "other"
+        )
+        .is_err(),
+        "bare codex seat must inherit subagents allowlist from codex kind base"
+    );
 }

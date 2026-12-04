@@ -211,7 +211,7 @@ pub struct SupervisedRunRequest {
     /// The launch's `--isolation` override; a subagent without one inherits
     /// its parent's.
     pub isolation: Option<crate::config::Isolation>,
-    pub agent: Option<String>,
+    pub harness: Option<crate::agents::Runtime>,
     pub tier: Option<crate::config::tiers::ModelTier>,
     pub model: Option<String>,
     pub system_prompt_file: Option<PathBuf>,
@@ -293,7 +293,7 @@ impl SupervisedRunRequest {
             agent_shell_persistence: crate::harness::launch::AgentShellPersistence::Room,
             permission_mode,
             isolation: None,
-            agent: None,
+            harness: None,
             tier: None,
             model: None,
             system_prompt_file: None,

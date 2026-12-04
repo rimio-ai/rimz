@@ -11189,16 +11189,28 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
     );
     embedded_open.close();
 
-    // 2b. Caller whose embedded identity is its recorded `--agent` (`profile: claude`,
-    // `agent: land~triager`) sees and launches `land~helper`.
+    // 2b. Caller whose launched profile is `claude` with a legacy recorded `agent: land~triager`
+    // is NOT admitted to `land`'s embedded subagents (admission is judged on the launched profile
+    // alone): requesting `land~helper` refuses and bare `helper` resolves the shared `helper`.
     let mut embedded_override = serve("embedded-override-launch");
+    let (refused, is_error) = embedded_override.answer(
+        1,
+        "subagent",
+        json!({"profile": "land~helper", "prompt": "legacy override must not admit"}),
+    );
+    assert!(is_error, "{refused}");
+    let err = refused["error"].as_str().unwrap();
+    assert!(
+        err.contains("land~helper") && err.contains("land"),
+        "expected embedded refusal for legacy record.agent caller: {err}"
+    );
     let launched = std::sync::atomic::AtomicBool::new(false);
     let (answer, is_error) = std::thread::scope(|scope| {
         scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
         let answered = embedded_override.answer(
-            1,
+            2,
             "subagent",
-            json!({"profile": "helper", "prompt": "from override caller"}),
+            json!({"profile": "helper", "prompt": "from legacy override caller"}),
         );
         launched.store(true, std::sync::atomic::Ordering::Relaxed);
         answered
@@ -11220,8 +11232,8 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
         .iter()
         .find(|agent| agent.name.as_deref() == Some(override_child_name.as_str()))
         .expect("override caller child row");
-    assert_eq!(override_child.profile.as_deref(), Some("land~helper"));
-    assert_eq!(override_child.kind.as_str(), "codex");
+    assert_eq!(override_child.profile.as_deref(), Some("helper"));
+    assert_eq!(override_child.kind.as_str(), "qwen");
 
     // 3. Outsider with no allowlist is refused the stored embedded name and gets the shared row
     // for the bare name.

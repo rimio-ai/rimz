@@ -120,6 +120,60 @@ impl Runtime {
         self.variant
             .map_or_else(|| self.kind(), |variant| variant.name)
     }
+
+    /// Whether this harness can run `model`: `model` names no provider, names this harness's
+    /// kind, or this harness's kind keeps foreign-prefix / multi-provider models.
+    pub(crate) fn runs_model(self, model: &str) -> bool {
+        let kind = self.kind();
+        super::definition_model_kind(model)
+            .is_none_or(|implied| implied == kind || super::keeps_model(kind, model))
+    }
+
+    /// Replace any leading variant argv prefix for this kind with this runtime's own variant
+    /// args (clearing an inherited variant when `self.variant` is `None`).
+    pub(crate) fn apply_variant_args(self, args: &mut Vec<String>) {
+        if let Some(prefix_len) = self
+            .definition
+            .spec()
+            .launch
+            .definitions
+            .variants
+            .iter()
+            .filter(|variant| {
+                !variant.args.is_empty()
+                    && args.len() >= variant.args.len()
+                    && args
+                        .iter()
+                        .zip(variant.args)
+                        .all(|(arg, expected)| arg == expected)
+            })
+            .map(|variant| variant.args.len())
+            .max()
+        {
+            args.drain(..prefix_len);
+        }
+        if let Some(variant) = self.variant {
+            args.splice(0..0, variant.args.iter().map(|arg| (*arg).to_owned()));
+        }
+    }
+}
+
+/// Unknown `--harness` value: names the bad value and every registered runtime.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown harness `{value}`; valid harnesses: {}", valid.join(", "))]
+pub struct UnknownHarnessErr {
+    value: String,
+    valid: Vec<&'static str>,
+}
+
+/// Resolve a `--harness` value to its registered provider runtime (kind, alias, or launch
+/// variant). Never looks up a profile name.
+pub fn resolve_harness(raw: &str) -> std::result::Result<Runtime, UnknownHarnessErr> {
+    let trimmed = raw.trim();
+    find_runtime(trimmed).ok_or_else(|| UnknownHarnessErr {
+        value: trimmed.to_owned(),
+        valid: runtime_names().collect(),
+    })
 }
 
 impl std::fmt::Debug for Runtime {

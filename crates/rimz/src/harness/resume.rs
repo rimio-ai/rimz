@@ -458,11 +458,8 @@ impl ResumePosture {
                 let discarded_legacy_agent =
                     replay.and_then(|replay| replay.discarded_legacy_agent);
                 let mut launch = bare_posture(request.stamped_mode, request.kind);
-                if let Some(variant) = effective_harness.and_then(|rt| rt.variant) {
-                    let mut args: Vec<String> =
-                        variant.args.iter().map(|arg| (*arg).to_owned()).collect();
-                    args.extend(launch.args);
-                    launch.args = args;
+                if let Some(harness) = effective_harness {
+                    harness.apply_variant_args(&mut launch.args);
                 }
                 let code_mode = request
                     .record
@@ -645,8 +642,21 @@ fn resolve_posture_with_role(
         .harness_flag()
         .or_else(|| replay.as_ref().and_then(|replay| replay.runtime));
     let discarded_legacy_agent = replay.and_then(|replay| replay.discarded_legacy_agent);
-    if request.profile.is_none() && request.record.is_none() && effective_harness.is_none() {
-        return Ok(bare_posture(request.stamped_mode, request.kind));
+    if request.profile.is_none() && request.record.is_none() {
+        let mut posture = bare_posture(request.stamped_mode, request.kind);
+        if let Some(harness) = effective_harness {
+            if let Some(reason) =
+                crate::config::engine::cross_kind_resume(request.kind.as_str(), harness)
+            {
+                return Err(PostureDegrade::OverrideRejected { reason });
+            }
+            harness.apply_variant_args(&mut posture.args);
+            posture.record = Some(Box::new(crate::agents::LaunchRecord {
+                harness: Some(harness.name().to_owned()),
+                ..Default::default()
+            }));
+        }
+        return Ok(posture);
     }
     let name = request.profile.unwrap_or(request.kind.as_str());
     // A recorded launch replays its engine on the session's kind: the record's model when a
@@ -660,24 +670,29 @@ fn resolve_posture_with_role(
             .get(profiles.key(name))
             .or_else(|| fallback.and_then(|fb| fb.0.get(fb.key(name))))
             .is_some_and(|profile| profile.inherit_model);
-    let recorded = (request.record.is_some()
-        || request.stamped_tier.is_some()
-        || inherits_without_record
-        || effective_harness.is_some())
-    .then(|| {
-        selection.clone().harness(effective_harness).resume(
-            request.kind.as_str(),
-            request.record.map(|record| record.model.as_deref()),
-            request.stamped_tier,
-        )
-    });
+    let recorded =
+        (request.record.is_some() || request.stamped_tier.is_some() || inherits_without_record)
+            .then(|| {
+                selection.clone().harness(effective_harness).resume(
+                    request.kind.as_str(),
+                    request.record.map(|record| record.model.as_deref()),
+                    request.stamped_tier,
+                )
+            });
+    if recorded.is_none()
+        && let Some(reason) = effective_harness.and_then(|harness| {
+            crate::config::engine::cross_kind_resume(request.kind.as_str(), harness)
+        })
+    {
+        return Err(PostureDegrade::OverrideRejected { reason });
+    }
+    let plain = recorded.is_none().then(|| selection.clone().harness(None));
     let resolved = crate::harness::spec::profile_cell_for_replay(
         name,
         profiles,
         fallback,
-        None,
         role,
-        recorded.as_ref().unwrap_or(selection),
+        recorded.as_ref().or(plain.as_ref()).unwrap_or(selection),
         request.record.and_then(|record| record.code_mode),
     );
     let mut cell = match resolved {
@@ -704,6 +719,11 @@ fn resolve_posture_with_role(
             was: request.kind.clone(),
             now: cell.kind,
         });
+    }
+    if recorded.is_none()
+        && let Some(harness) = effective_harness
+    {
+        harness.apply_variant_args(&mut cell.args);
     }
     if request.record.is_some() || request.stamped_tier.is_some() {
         cell.launch.tier = request.stamped_tier.cloned().map(Box::new);
@@ -2944,8 +2964,6 @@ fn plan_resume_candidates_detailed(
             .harness(single_harness.or_else(|| ctx.selection.harness_flag()));
         let (mut posture, member_warning) = if let Some(split) = &split {
             split.posture(&candidate, request, profiles, fallback)
-        } else if single.is_some_and(|options| options.overrides.agent.is_some()) {
-            (ResumePosture::default(), None)
         } else {
             (
                 resolve_posture_under(request, profiles, fallback, &seat_selection),
@@ -2957,7 +2975,6 @@ fn plan_resume_candidates_detailed(
             let overrides = &options.overrides;
             if overrides.permission_mode.is_some()
                 || !overrides.preset.is_empty()
-                || overrides.agent.is_some()
                 || overrides.selection.tier_flag().is_some()
                 || overrides.selection.harness_flag().is_some()
             {
@@ -3469,16 +3486,15 @@ fn fresh_cohort_plan(
     }
 }
 
-/// Overrides applied after durable posture replay, before stamping the next
-/// launch record; `agent` replaces that replay with the overridden chain.
+/// Overrides applied to a resumed session (or a cohort refill seat), before
+/// stamping the next launch record.
 #[derive(Default)]
 pub struct ResumeOverrides<'a> {
     pub team: Option<&'a crate::config::Team>,
     pub permission_mode: Option<PermissionMode>,
     pub preset: crate::agents::LaunchPreset,
-    pub agent: Option<&'a str>,
-    /// `--tier` with the tier table and availability it reads: only that row on the session's
-    /// engine, never a higher tier.
+    /// `--harness` and `--tier` with the tier table and availability they read: `--tier` takes
+    /// only that row on the session's engine, never a higher tier.
     pub selection: crate::config::Selection,
 }
 
@@ -3608,88 +3624,33 @@ fn restore_resume_cell(
             .iter()
             .find(|role| cell.launch.role.as_deref() == Some(role.role.as_str()))
     });
+    let explicit_harness = selection.harness_flag();
     let flags = selection.clone().model(preset.model.as_deref());
-    if overrides.agent.is_none()
-        && let Some(harness) = flags.harness_flag()
-        && harness.kind() != kind.as_str()
+    if let Some(reason) = explicit_harness
+        .and_then(|harness| crate::config::engine::cross_kind_resume(kind.as_str(), harness))
     {
-        return Err(error(format!(
-            "this session is {kind}, but --harness {} is {}; resume with a same-kind harness or \
-             launch fresh",
-            harness.name(),
-            harness.kind()
-        )));
+        return Err(error(reason));
     }
     // Legacy unstamped members retain the resolved layout, including role prompt layers.
-    let mut posture = if let Some(base_name) = overrides.agent {
-        let base = crate::harness::spec::resolve_agent_override(
-            Some(base_name),
-            Some(kind.as_str()),
-            profiles,
-            fallback,
-        )
-        .map_err(|err| error(err.to_string()))?;
-        if let Some(base_override) = &base
-            && let Some(model) = preset
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|model| !model.is_empty())
+    let mut posture = if let Some(replayed) = replayed {
+        let mut posture = replayed.launch.clone();
+        if replayed.degraded.is_some()
+            && let Some(harness) = explicit_harness
         {
-            crate::harness::spec::check_agent_model_family(
-                base_override.name.as_str(),
-                base_override.resolved.kind.as_str(),
-                model,
-            )
-            .map_err(error)?;
+            harness.apply_variant_args(&mut posture.args);
         }
-        // X replaces the record, so the resume entry chooses under X, `--model` and `--tier`
-        // alone, held to the session's kind.
-        let selection = flags.clone().resume(kind.as_str(), None, None);
-        let overridden = crate::harness::spec::profile_cell_for_replay(
-            profile.unwrap_or(kind.as_str()),
-            profiles,
-            fallback,
-            base.as_ref(),
-            role,
-            &selection,
-            request.record.and_then(|record| record.code_mode),
-        )
-        .map_err(|err| error(err.to_string()))?;
-        ResumeLaunchPosture {
-            mode: base
-                .as_ref()
-                .and_then(|base| base.resolved.launch.mode)
-                .or(request.stamped_mode)
-                .or(overridden.launch.mode),
-            record: Some(Box::new(crate::agents::LaunchRecord {
-                model: overridden.launch.model.clone(),
-                effort: overridden.launch.effort.clone(),
-                harness: None,
-                agent: Some(base_name.to_owned()),
-                fast: overridden.launch.fast,
-                code_mode: request.record.and_then(|record| record.code_mode),
-                auto_compact: None,
-                loop_section: request
-                    .record
-                    .and_then(|record| record.loop_section.clone()),
-            })),
-            ..ResumeLaunchPosture::from(&overridden)
-        }
-    } else if let Some(replayed) = replayed {
-        replayed.launch.clone()
+        posture
     } else if is_resume
         && (request.record.is_some()
             || request.stamped_tier.is_some()
-            || (cell.launch.tier.is_some() && flags.has_availability())
-            || flags.harness_flag().is_some())
+            || (cell.launch.tier.is_some() && flags.has_availability()))
     {
         let replay_selection = if request.record.is_some() || request.stamped_tier.is_some() {
-            crate::config::Selection::default().harness(flags.harness_flag())
+            crate::config::Selection::default().harness(explicit_harness)
         } else {
             flags
                 .without_flags()
-                .harness(flags.harness_flag())
+                .harness(explicit_harness)
                 .resume(kind.as_str(), None, None)
         };
         resolve_posture_with_role(
@@ -3704,12 +3665,16 @@ fn restore_resume_cell(
             &replay_selection,
         )?
     } else {
-        ResumeLaunchPosture::from(&*cell)
+        let mut posture = ResumeLaunchPosture::from(&*cell);
+        if let Some(harness) = explicit_harness {
+            harness.apply_variant_args(&mut posture.args);
+        }
+        posture
     };
-    if overrides.agent.is_none() && (flags.tier_flag().is_some() || flags.model_flag().is_some()) {
+    if flags.tier_flag().is_some() || flags.model_flag().is_some() {
         // As a fresh `--tier` or `--model` launch: the build under that model on the session's
-        // kind, under the `--agent` the session recorded, gives the effort, from the definition,
-        // then that agent, then the kind base, then the built-in default.
+        // kind gives the effort, from the definition, then the kind base, then the built-in
+        // default.
         if let Some(model) = flags.model_flag()
             && let Some(adapter) = find_definition(kind.as_str())
         {
@@ -3730,9 +3695,9 @@ fn restore_resume_cell(
         // as the resume without the flag runs.
         let degraded = replayed.is_some_and(|replayed| replayed.degraded.is_some());
         let effective_harness = if degraded {
-            None
+            explicit_harness
         } else {
-            flags.harness_flag().or_else(|| {
+            explicit_harness.or_else(|| {
                 request
                     .record
                     .and_then(|record| record.replay_harness(kind.as_str()).runtime)
@@ -3747,7 +3712,6 @@ fn restore_resume_cell(
             profile.filter(|_| !degraded).unwrap_or(kind.as_str()),
             profiles,
             fallback,
-            None,
             role,
             &selection,
             None,
@@ -3775,16 +3739,16 @@ fn restore_resume_cell(
             .map_err(|err| error(err.to_string()))?;
         }
     }
-    let replay_mode = overrides.agent.is_some() || (is_resume && request.record.is_some());
-    let mode = overrides.permission_mode.or(if replay_mode {
-        posture.mode
-    } else {
-        cell.launch.mode.or(posture.mode)
-    });
+    let mode = overrides
+        .permission_mode
+        .or(if is_resume && request.record.is_some() {
+            posture.mode
+        } else {
+            cell.launch.mode.or(posture.mode)
+        });
     cell.kind = kind;
-    cell.resume_model_override = preset.model.is_some()
-        || overrides.selection.tier_flag().is_some()
-        || overrides.agent.is_some();
+    cell.resume_model_override =
+        preset.model.is_some() || overrides.selection.tier_flag().is_some();
     cell.args = posture.args;
     cell.notices = posture.notices;
     cell.auto_compact = posture.auto_compact;
@@ -3825,7 +3789,7 @@ fn restore_resume_cell(
         cell,
         crate::harness::plan::LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: overrides.agent,
+            harness: explicit_harness,
             permission_mode: mode.map(crate::harness::plan::PermissionModeChoice::Explicit),
             isolation: None,
             preset: &preset,

@@ -928,7 +928,7 @@ fn agents_explain_names_definition_prompt_on_kind_override() {
         "Craft.",
     );
     env.rimz()
-        .args(["agents", "explain", "reviewer", "--agent", "amp"])
+        .args(["agents", "explain", "reviewer", "--harness", "amp"])
         .assert()
         .code(1)
         .stderr(

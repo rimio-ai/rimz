@@ -2,7 +2,7 @@
 
 use super::*;
 use rimz::harness::ancestry::resolve_caller;
-use rimz::launcher::molt::{MoltErr, MoltSource};
+use rimz::launcher::molt::{MoltErr, MoltOverrides, MoltSource};
 
 #[derive(Debug, Args)]
 pub(super) struct MoltArgs {
@@ -12,9 +12,15 @@ pub(super) struct MoltArgs {
     /// Read the note from stdin; an inline instruction goes first.
     #[arg(long)]
     pub(super) stdin: bool,
-    /// Inherit this profile or provider kind below the same job.
-    #[arg(long, value_name = "PROFILE|KIND")]
-    agent: Option<String>,
+    /// Provider harness for the fresh session (kind, alias, or launch variant).
+    #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
+    harness: Option<rimz::agents::Runtime>,
+    /// Model for the fresh session.
+    #[arg(long, value_name = "MODEL")]
+    model: Option<String>,
+    /// Reasoning effort for the fresh session (provider-specific levels).
+    #[arg(long, value_name = "LEVEL")]
+    effort: Option<String>,
     /// Keep this session open until it has rested this long after its turn ends (`3m`);
     /// by default it closes when the turn ends.
     #[arg(long, value_name = "REST", value_parser = rimz::utils::time::parse_compact_duration)]
@@ -41,7 +47,11 @@ pub(super) fn run_molt(args: MoltArgs, globals: &GlobalFlags) -> Result<()> {
             ctx.mux(),
             &crate::cli::machine_config(),
             note,
-            args.agent,
+            MoltOverrides {
+                harness: args.harness,
+                model: args.model,
+                effort: args.effort,
+            },
             |notice| writeln!(crate::cli::render::err(), "{notice}"),
         )
         .map_err(|failure| molt_error(failure.error))?;

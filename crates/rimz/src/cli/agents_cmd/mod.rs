@@ -329,9 +329,9 @@ pub(crate) struct LaunchOverrideArgs {
     /// Capability tier; on resume, picks a same-provider entry and saves the launch record.
     #[arg(long, value_name = "TIER")]
     pub(crate) tier: Option<rimz::config::tiers::ModelTier>,
-    /// Inherit this profile or provider kind below the launched profile. On resume, must match the provider and becomes the saved launch record.
-    #[arg(long, value_name = "PROFILE|KIND")]
-    pub(crate) agent: Option<String>,
+    /// Provider harness to run the agents on (kind, alias, or launch variant). On resume, must match the session's kind and becomes the saved launch record.
+    #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
+    pub(crate) harness: Option<rimz::agents::Runtime>,
     /// Replace each agent's base system prompt with a file's contents.
     #[arg(long, value_name = "PATH")]
     pub(crate) system_prompt_file: Option<PathBuf>,
@@ -386,9 +386,9 @@ struct SessionResumeOverrides {
     /// Select a same-provider tier and save it (@handle only).
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
-    /// Inherit a same-provider profile or kind below the launched profile (@handle only).
-    #[arg(long, value_name = "PROFILE|KIND")]
-    agent: Option<String>,
+    /// Switch to a same-kind provider harness and save it (@handle only).
+    #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
+    harness: Option<rimz::agents::Runtime>,
     /// Save this reasoning effort for later resumes (@handle only).
     #[arg(long, value_name = "LEVEL")]
     effort: Option<String>,
@@ -410,7 +410,7 @@ impl SessionResumeOverrides {
             yolo: self.yolo,
             model: self.model,
             tier: self.tier,
-            agent: self.agent,
+            harness: self.harness,
             effort: self.effort,
             fast: self.fast,
             no_fast: self.no_fast,
@@ -1825,8 +1825,7 @@ fn into_supervised_request(
     request.name = args.launch.name;
     request.subagent_profile = args.launch.subagent_profile;
     request.force_new_tab = args.launch.cohort.new_tab;
-    request.agent =
-        rimz::harness::plan::normalized_preset_value(args.launch.overrides.agent.as_deref());
+    request.harness = args.launch.overrides.harness;
     request.fast = args.launch.overrides.fast_override();
     request.login = args.launch.overrides.account.into();
     request.model = args.launch.overrides.model;
@@ -2040,7 +2039,6 @@ pub(super) fn create_on_miss(
         launch.block_failed_reference(
             rimz::config::effective::ProfileScope::Agents,
             Some(&create.selector),
-            None,
         )?;
         bail!(
             "`{target}` names a specific agent that is not running; create one with `@<kind>` or a configured profile (`rimz agents profiles`)"

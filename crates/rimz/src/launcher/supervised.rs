@@ -215,30 +215,19 @@ fn prepare(
                         .profile
                         .as_deref()
                         .and_then(crate::config::split_embedded_profile)
-                        .or_else(|| {
-                            caller
-                                .record
-                                .as_ref()
-                                .and_then(|record| record.agent.as_deref())
-                                .and_then(crate::config::split_embedded_profile)
-                        })
                 })
                 .map(|(workflow, _)| workflow.to_owned())
         })
         .flatten();
     let qualified_request = caller_workflow.as_deref().map(|workflow| {
-        let qualify = |word: &str| {
-            crate::config::qualify_embedded_profile(
-                word,
-                workflow,
-                &effective,
-                &machine_config.agents.commands,
-            )
-            .into_owned()
-        };
         let mut next = request.clone();
-        next.spec = qualify(&request.spec);
-        next.agent = request.agent.as_deref().map(qualify);
+        next.spec = crate::config::qualify_embedded_profile(
+            &request.spec,
+            workflow,
+            &effective,
+            &machine_config.agents.commands,
+        )
+        .into_owned();
         next
     });
     let request = qualified_request.as_ref().unwrap_or(request);
@@ -784,7 +773,7 @@ fn prepare(
         interaction.notice(Notice::UntrustedCwdFallback {
             provider: adapter.spec().display_name,
             profile: &request.spec,
-            agent: request.agent.as_deref(),
+            harness: request.harness.map(crate::agents::Runtime::name),
             target,
             cwd: &launch.cwd,
         })?;

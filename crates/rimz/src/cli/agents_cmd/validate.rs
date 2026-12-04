@@ -651,7 +651,6 @@ fn capability_errors(
     let full_catalog = rimz::harness::subagent_policy::catalog(
         None,
         None,
-        None,
         rimz::config::effective::ProfileScope::Agents,
         &loaded.agent_profiles,
         &loaded.subagent_profiles,
@@ -776,7 +775,6 @@ fn capability_errors(
             let profile_catalog = (row.namespace != "subagents").then(|| {
                 rimz::harness::subagent_policy::catalog(
                     Some(&row.name),
-                    None,
                     Some(&row.kind),
                     rimz::config::effective::ProfileScope::Agents,
                     &loaded.agent_profiles,

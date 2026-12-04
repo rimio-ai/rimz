@@ -14,14 +14,15 @@ fn launch_under(
     spec: &str,
     tier: Option<crate::config::tiers::ModelTier>,
     model: Option<&str>,
-    agent: Option<&str>,
+    harness: Option<&str>,
     unavailable: impl Fn(&str, &str) -> Option<crate::agents::TierSkipReason> + Send + Sync + 'static,
 ) -> std::result::Result<
     crate::harness::plan::ResolvedLaunch,
     crate::harness::plan::ResolveLaunchError,
 > {
+    let harness = harness.map(|name| crate::agents::resolve_harness(name).unwrap());
     let selection = crate::config::Selection::new(tiers)
-        .agent(agent)
+        .harness(harness)
         .model(model)
         .tier(tier)
         .availability(unavailable);
@@ -85,7 +86,6 @@ fn keep_warm_declared_horizon_resolves_seats_without_live_admission() {
             team,
             role,
             profile,
-            agent: None,
             kind: None,
             scope: ProfileScope::Agents,
             launched_child,
@@ -114,7 +114,6 @@ fn keep_warm_declared_horizon_resolves_seats_without_live_admission() {
             team: Some("staged"),
             role: None,
             profile: None,
-            agent: None,
             kind: None,
             scope: ProfileScope::Agents,
             launched_child: false,
@@ -187,8 +186,27 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
         [Some(senior), Some(senior)],
         "--tier outranks the role's model and reaches the layout-only cell: {tiered:?}"
     );
-    // Under an `--agent` of the profile's own kind the role's model is judged from the kind it
-    // moves the seat to, as a Markdown seat's is: claude keeps none of codex's, so it drops.
+    // Under `--harness`, a role's model is kept or refused per `runs(H, M)`, never dropped:
+    // `crew.lead` writes `model = 'astra'` (codex), so `--harness claude` refuses while
+    // `--harness codex` keeps `astra`.
+    let refused = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "crew.lead",
+        None,
+        None,
+        Some("claude"),
+        |_, _| None,
+    )
+    .expect_err("crew.lead with model=astra must refuse under --harness claude");
+    let refused_text = refused.to_string();
+    assert!(
+        refused_text.contains("--harness claude")
+            && refused_text.contains("astra")
+            && refused_text.contains("--model"),
+        "{refused_text}"
+    );
     let lead = first_cell(
         launch_under(
             &launch,
@@ -197,22 +215,14 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
             "crew.lead",
             None,
             None,
-            Some("claude"),
+            Some("codex"),
             |_, _| None,
         )
         .unwrap(),
     );
     assert_eq!(
         (lead.kind.as_str(), lead.launch.model.as_deref()),
-        ("claude", None)
-    );
-    assert!(
-        lead.notices
-            .contains(&crate::harness::spec::CellNotice::DroppedModel {
-                model: "astra".to_owned()
-            }),
-        "{:?}",
-        lead.notices
+        ("codex", Some("astra"))
     );
 
     let commands = CommandsConfig(BTreeMap::from([(
@@ -696,7 +706,6 @@ fn smart_compact_resolves_role_profile_scope_and_explicit_off() {
             team: Some("forge"),
             role,
             profile: Some(profile),
-            agent: None,
             kind: None,
             scope,
         };
@@ -762,67 +771,22 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
 }
 
 #[test]
-fn agent_override_errors_reach_the_launch_failure_ladder() {
-    let root = tempdir().unwrap();
-    std::fs::create_dir(root.path().join("agents")).unwrap();
-    std::fs::write(root.path().join("agents/broken.md"), "---\n[broken\n---\n").unwrap();
-    let mut machine =
-        MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path()).unwrap();
-    let broken = machine.definition_failure_for("broken").unwrap();
-    machine.agents.profiles.0.insert(
-        "main-only".into(),
-        toml::from_str("agent = 'claude'").unwrap(),
-    );
-    machine.subagents.profiles.0.insert(
-        "sub-only".into(),
-        toml::from_str("agent = 'claude'").unwrap(),
-    );
-    let errors = [
-        (ProfileScope::Agents, "bogus"),
-        (ProfileScope::Agents, "broken"),
-        (ProfileScope::Agents, "sub-only"),
-    ]
-    .map(|(scope, name)| {
-        let launch = load_with_roots(&machine, root.path(), root.path()).unwrap();
-        launch_under(
-            &launch,
-            &machine.tiers,
-            scope,
-            "claude",
-            None,
-            None,
-            Some(name),
-            |_, _| None,
-        )
-        .map_err(|error| error.to_string())
-        .err()
-        .unwrap_or_default()
-    });
+fn harness_resolver_refuses_unknown_and_profile_names_listing_runtimes() {
+    for bad in ["bogus", "broken", "sub-only", "main-only"] {
+        let err = crate::agents::resolve_harness(bad)
+            .expect_err(bad)
+            .to_string();
+        assert!(
+            err.contains(bad) && err.contains("claude") && err.contains("opencode-mini"),
+            "{bad}: {err}"
+        );
+    }
     assert_eq!(
-        [
-            errors[0].starts_with(
-                "unknown agent profile or kind `bogus` for --agent; valid profiles and kinds: ",
-            ),
-            errors[1] == broken,
-            errors[2].contains("is defined under [subagents.profiles]")
-                && errors[2].contains("`rimz agents` resolves [agents.profiles]"),
-        ],
-        [true; 3],
-        "{errors:#?}"
+        crate::agents::resolve_harness("opencode-mini")
+            .unwrap()
+            .name(),
+        "opencode-mini"
     );
-    // On subagent scope, `--agent main-only` resolves from `[agents.profiles]`.
-    let sub_launch = load_with_roots(&machine, root.path(), root.path()).unwrap();
-    launch_under(
-        &sub_launch,
-        &machine.tiers,
-        ProfileScope::Subagents,
-        "claude",
-        None,
-        None,
-        Some("main-only"),
-        |_, _| None,
-    )
-    .expect("subagents scope resolves --agent from [agents.profiles]");
 }
 
 #[test]
@@ -921,21 +885,19 @@ fn definition_routing_overlay_keeps_load_choice_and_provider_fields() {
     for fragment in ["skilled", "opus", "claude", user_only.as_str()] {
         assert!(error.to_string().contains(fragment), "{error}");
     }
-    for family in ["codex", "codex-worker"] {
-        let error = launch_under(
-            &launch,
-            &machine.tiers,
-            ProfileScope::Agents,
-            "exact",
-            None,
-            Some("opus"),
-            Some(family),
-            |_, _| None,
-        )
-        .unwrap_err();
-        for fragment in ["--agent", family, "opus", "claude", "codex"] {
-            assert!(error.to_string().contains(fragment), "{error}");
-        }
+    let error = launch_under(
+        &launch,
+        &machine.tiers,
+        ProfileScope::Agents,
+        "exact",
+        None,
+        Some("opus"),
+        Some("codex"),
+        |_, _| None,
+    )
+    .unwrap_err();
+    for fragment in ["--harness", "codex", "opus", "claude", "--model"] {
+        assert!(error.to_string().contains(fragment), "{error}");
     }
     let selected = first_cell(
         launch_under(
@@ -1095,7 +1057,7 @@ fn mini_tier_and_model_overrides_keep_the_selected_interface() {
             &mut resolved.layout,
             crate::harness::plan::LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &crate::agents::LaunchPreset {
@@ -1191,7 +1153,7 @@ fn concrete_models_keep_multi_provider_definitions_on_their_engine_until_agent_s
             &mut layout,
             crate::harness::plan::LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &crate::agents::LaunchPreset {
@@ -1255,7 +1217,7 @@ fn opencode_model_overrides_finalize_without_provider_model_args() {
             &mut layout,
             crate::harness::plan::LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: Some("opencode"),
+                harness: Some(crate::agents::resolve_harness("opencode").unwrap()),
                 permission_mode: None,
                 isolation: None,
                 preset: &crate::agents::LaunchPreset {
@@ -1387,7 +1349,7 @@ fn team_cli_models_route_each_markdown_role() {
             &mut layout,
             crate::harness::plan::LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &crate::agents::LaunchPreset {
@@ -1454,7 +1416,7 @@ fn team_cli_models_route_each_markdown_role() {
         &mut layout,
         crate::harness::plan::LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            harness: None,
             permission_mode: None,
             isolation: None,
             preset: &crate::agents::LaunchPreset {
@@ -3643,10 +3605,9 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
     let r7 = agents_spec::resolve_profile("r7_effort", &launch.profiles).unwrap();
     assert_eq!(r7.launch.effort.as_deref(), Some("xhigh"));
 
-    // Row 16: project X over Markdown L beats provider base on mode, skills, mcps, subagents,
-    // budget, and compaction settings.
-    let r16 =
-        agents_spec::resolve_profile_under("md_l", Some("r16_x"), &launch.profiles, None).unwrap();
+    // Row 16: project row beats provider base on mode, skills, mcps, subagents, budget, and
+    // compaction settings.
+    let r16 = agents_spec::resolve_profile("r16_x", &launch.profiles).unwrap();
     assert_eq!(r16.launch.mode, Some(PermissionMode::Ask));
     assert_eq!(
         r16.skills
@@ -3671,8 +3632,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
         SmartCompactSeat {
             team: None,
             role: None,
-            profile: Some("md_l"),
-            agent: Some("r16_x"),
+            profile: Some("r16_x"),
             kind: Some("claude"),
             scope: ProfileScope::Agents,
         }
@@ -3685,8 +3645,7 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
         IdleCompactSeat {
             team: None,
             role: None,
-            profile: Some("md_l"),
-            agent: Some("r16_x"),
+            profile: Some("r16_x"),
             kind: Some("claude"),
             scope: ProfileScope::Agents,
             launched_child: false,
@@ -3701,7 +3660,6 @@ roles = [{ role = "lead", profile = "r7_effort", model = "sonnet" }]
     );
     assert_eq!(
         crate::harness::subagent_policy::catalog(
-            Some("md_l"),
             Some("r16_x"),
             Some("claude"),
             ProfileScope::Agents,
@@ -3795,7 +3753,10 @@ roles = [{ role = "lead", profile = "toml_same" }]
     md_team.roles[0].profile = "md_same".to_owned();
     teams.0.insert("t_md".to_owned(), md_team);
 
-    let compare = |spec_a: &str, ov_a: Option<&str>, spec_b: &str, ov_b: Option<&str>| {
+    let compare = |spec_a: &str,
+                   harness_a: Option<crate::agents::Runtime>,
+                   spec_b: &str,
+                   harness_b: Option<crate::agents::Runtime>| {
         let mut launch_cmp = launch.clone();
         launch_cmp.teams = teams.clone();
         let a = crate::harness::plan::resolve_launch(
@@ -3803,7 +3764,7 @@ roles = [{ role = "lead", profile = "toml_same" }]
             ProfileScope::Agents,
             &machine.agents.commands,
             Some(spec_a),
-            &crate::config::Selection::default().agent(ov_a),
+            &crate::config::Selection::default().harness(harness_a),
             crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
@@ -3812,7 +3773,7 @@ roles = [{ role = "lead", profile = "toml_same" }]
             ProfileScope::Agents,
             &machine.agents.commands,
             Some(spec_b),
-            &crate::config::Selection::default().agent(ov_b),
+            &crate::config::Selection::default().harness(harness_b),
             crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
@@ -3831,10 +3792,10 @@ roles = [{ role = "lead", profile = "toml_same" }]
         assert_eq!(ca.tools, cb.tools);
     };
 
-    // As L, as X over MD L, under MD X, and as a team seat.
+    // As L, under `--harness pi`, and as a team seat.
+    let pi = crate::agents::resolve_harness("pi").unwrap();
     compare("toml_same", None, "md_same", None);
-    compare("md_other", Some("toml_same"), "md_other", Some("md_same"));
-    compare("toml_same", Some("md_other"), "md_same", Some("md_other"));
+    compare("toml_same", Some(pi), "md_same", Some(pi));
     compare("t_toml", None, "t_md", None);
 }
 
@@ -3883,21 +3844,16 @@ roles = [{ role = "lead", profile = "bad" }]
     )
     .expect("unrelated team launches");
 
-    for (spec, agent_ov) in [
-        (Some("bad"), None),
-        (Some("good"), Some("bad")),
-        (Some("bad_team"), None),
-        (Some("bad_team.lead"), None),
-    ] {
+    for spec in [Some("bad"), Some("bad_team"), Some("bad_team.lead")] {
         let err = crate::harness::plan::resolve_launch(
             &launch,
             ProfileScope::Agents,
             &machine.agents.commands,
             spec,
-            &crate::config::Selection::default().agent(agent_ov),
+            &crate::config::Selection::default(),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .expect_err(&format!("spec={spec:?} ov={agent_ov:?} must refuse"));
+        .expect_err(&format!("spec={spec:?} must refuse"));
         let text = err.to_string();
         assert!(text.contains("[profiles.bad]"), "{text}");
         assert!(text.contains("description"), "{text}");
@@ -3935,20 +3891,16 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
         "shared",
         "description",
     );
-    for (spec, ov) in [
-        (Some("claude"), None),
-        (Some("claude-yolo"), None),
-        (Some("md_child"), Some("claude")),
-    ] {
+    for spec in [Some("claude"), Some("claude-yolo")] {
         let err = crate::harness::plan::resolve_launch(
             &launch,
             ProfileScope::Agents,
             &machine.agents.commands,
             spec,
-            &crate::config::Selection::default().agent(ov),
+            &crate::config::Selection::default(),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .expect_err(&format!("spec={spec:?} ov={ov:?} must refuse"));
+        .expect_err(&format!("spec={spec:?} must refuse"));
         assert!(err.to_string().contains("[profiles.claude]"), "{err}");
     }
     // Machine Markdown definitions on `claude` still work!
@@ -4020,7 +3972,8 @@ append-system-prompt-files = ["c-app.md"]
         ProfileScope::Agents,
         &machine.agents.commands,
         Some("child"),
-        &crate::config::Selection::default().agent(Some("codex")),
+        &crate::config::Selection::default()
+            .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
         crate::harness::plan::EmbeddedAdmission::None,
     )
     .unwrap();
@@ -4051,7 +4004,7 @@ fn project_config_loads_without_machine_load_contexts() {
 }
 
 #[test]
-fn machine_definition_under_edited_project_override_never_serves_stale_memo() {
+fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -4063,26 +4016,24 @@ fn machine_definition_under_edited_project_override_never_serves_stale_memo() {
     let cfg_path = home.path().join("config.toml");
     let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
 
-    // First project config: X sets effort = low.
+    // First project config: child sets effort = low.
     write_project_config(
         &project,
         "[profiles.px]\ndescription = 'X v1'\nagent = 'claude'\neffort = 'low'\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let launch1 = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    let r1 =
-        agents_spec::resolve_profile_under("md_l", Some("px"), &launch1.profiles, None).unwrap();
+    let r1 = agents_spec::resolve_profile("px", &launch1.profiles).unwrap();
     assert_eq!(r1.launch.effort.as_deref(), Some("low"));
 
-    // Second project config in the same process sharing `machine`: X sets effort = high.
+    // Second project config in the same process sharing `machine`: child sets effort = high.
     write_project_config(
         &project,
         "[profiles.px]\ndescription = 'X v2'\nagent = 'claude'\neffort = 'high'\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let launch2 = load_with_roots(&machine, project.path(), home.path()).unwrap();
-    let r2 =
-        agents_spec::resolve_profile_under("md_l", Some("px"), &launch2.profiles, None).unwrap();
+    let r2 = agents_spec::resolve_profile("px", &launch2.profiles).unwrap();
     assert_eq!(r2.launch.effort.as_deref(), Some("high"));
 }
 
@@ -4152,7 +4103,7 @@ fn team_role_args_drop_on_provider_switch_for_model_and_tier_on_fresh_and_replay
             &mut resolved.layout,
             crate::harness::plan::LaunchFinalizeOptions {
                 smart_compact: None,
-                agent_base: None,
+                harness: None,
                 permission_mode: None,
                 isolation: None,
                 preset: &preset,
@@ -4715,35 +4666,18 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
         }
     }
 
-    // Seat settings must NOT read machine agents/worker.md for failing [subagents.profiles.worker]
-    // or machine agents/ov.md for failing [subagents.profiles.ov].
+    // Seat settings must NOT read machine agents/worker.md for failing [subagents.profiles.worker].
     let kw_worker = resolve_seat_setting(
         Some("worker"),
-        None,
         Some("claude"),
         ProfileScope::Subagents,
         &launch.profiles,
         &launch.subagent_profiles,
-        false,
         |p| p.keep_warm.clone(),
     );
     assert!(
         kw_worker.is_none(),
         "failed [subagents.profiles.worker] must not read machine worker keep-warm: {kw_worker:?}"
-    );
-    let kw_ov = resolve_seat_setting(
-        Some("ok_sub"),
-        Some("ov"),
-        Some("claude"),
-        ProfileScope::Subagents,
-        &launch.profiles,
-        &launch.subagent_profiles,
-        false,
-        |p| p.keep_warm.clone(),
-    );
-    assert!(
-        kw_ov.is_none(),
-        "failed [subagents.profiles.ov] override must not read machine ov keep-warm: {kw_ov:?}"
     );
     // Kind-named failing [profiles.codex] must not read retained kind base codex.
     let mut launch_with_base_kw = launch.clone();
@@ -4755,12 +4689,10 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
         .keep_warm = launch.profiles.0["worker"].keep_warm.clone();
     let kw_codex = resolve_seat_setting(
         Some("codex"),
-        None,
         Some("codex"),
         ProfileScope::Agents,
         &launch_with_base_kw.profiles,
         &launch_with_base_kw.subagent_profiles,
-        false,
         |p| p.keep_warm.clone(),
     );
     assert!(
@@ -4770,7 +4702,42 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
 }
 
 #[test]
-fn machine_definition_under_project_override_validates_project_subagents_and_isolates_memo() {
+fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    seed_definition_home(home.path());
+    std::fs::create_dir_all(home.path().join("subagents")).unwrap();
+    std::fs::write(
+        home.path().join("subagents/ok_sub.md"),
+        "---\ndescription: Healthy subagent.\nagent: claude\n---\nOk sub.\n",
+    )
+    .unwrap();
+    let project_toml = "\
+        [subagents.profiles.claude]\n\
+        description = \"Illegal kind-named subagent\"\n\
+        agent = \"claude\"\n";
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+    let claude = crate::agents::resolve_harness("claude").unwrap();
+    let err = crate::harness::plan::resolve_launch(
+        &launch,
+        ProfileScope::Subagents,
+        &machine.agents.commands,
+        Some("ok_sub"),
+        &crate::config::Selection::default().harness(Some(claude)),
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect_err(
+        "subagent launch with --harness claude must refuse failed [subagents.profiles.claude]",
+    )
+    .to_string();
+    assert!(
+        err.contains("takes the name of an agent runtime"),
+        "expected failed [subagents.profiles.claude] refusal, got: {err}"
+    );
+}
+
+#[test]
+fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -4786,11 +4753,6 @@ fn machine_definition_under_project_override_validates_project_subagents_and_iso
     )
     .unwrap();
     std::fs::write(
-        home.path().join("agents/m.md"),
-        "---\ndescription: Machine override.\nagent: claude\nsubagents: [mkid]\n---\nMachine ov.\n",
-    )
-    .unwrap();
-    std::fs::write(
         home.path().join("agents/l_bad.md"),
         "---\ndescription: Machine leaf naming project subagent directly.\nagent: claude\nsubagents: [kid]\n---\nBad leaf.\n",
     )
@@ -4802,25 +4764,25 @@ fn machine_definition_under_project_override_validates_project_subagents_and_iso
         agent = \"claude\"\n\
         \n\
         [profiles.x]\n\
-        description = \"Project override\"\n\
+        description = \"Project profile\"\n\
         agent = \"claude\"\n\
         subagents = [\"kid\"]\n";
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
 
-    // Ordinary launch: machine `l` under project `--agent x` must succeed and inherit `kid`.
+    // Project profile listing project subagent `kid` launches cleanly.
     let resolved = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
         &machine.agents.commands,
-        Some("l"),
-        &crate::config::Selection::default().agent(Some("x")),
+        Some("x"),
+        &crate::config::Selection::default(),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("machine l under project --agent x listing project subagent kid must succeed");
+    .expect("project profile x listing project subagent kid must succeed");
     let cell = resolved.layout.agent_cells().next().unwrap();
     assert_eq!(cell.kind.as_str(), "claude");
 
-    // Replay of `l` under recorded `--agent x` must also succeed without degrading.
+    // Replay of `l` under legacy recorded `record.agent = "x"` discards `"x"` under D6 without degrading.
     let record = crate::agents::LaunchRecord {
         agent: Some("x".to_owned()),
         ..Default::default()
@@ -4838,40 +4800,42 @@ fn machine_definition_under_project_override_validates_project_subagents_and_iso
     );
     assert!(
         replay.degraded.is_none(),
-        "replay of l under project --agent x must not degrade: {:?}",
+        "replay of l under legacy record.agent x must not degrade: {:?}",
         replay.degraded
     );
+    assert_eq!(replay.launch.discarded_legacy_agent.as_deref(), Some("x"));
 
-    // Machine `l_bad` (listing `kid` itself, not inherited from project X) still fails at load.
+    // Machine `l_bad` (listing `kid` itself) still fails at load.
     assert!(
         launch.definition_failure_for("l_bad").is_some(),
         "machine definition writing project-only subagent itself must still fail"
     );
 
-    // Building `l` under machine `--agent m` after project `x` must remain isolated.
-    let resolved_m = crate::harness::plan::resolve_launch(
+    // Building `l` under `--harness codex` launches cleanly.
+    let resolved_codex = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
         &machine.agents.commands,
         Some("l"),
-        &crate::config::Selection::default().agent(Some("m")),
+        &crate::config::Selection::default()
+            .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("machine l under machine --agent m must succeed");
+    .expect("machine l under --harness codex must succeed");
     assert_eq!(
-        resolved_m
+        resolved_codex
             .layout
             .agent_cells()
             .next()
             .unwrap()
             .kind
             .as_str(),
-        "claude"
+        "codex"
     );
 }
 
 #[test]
-fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_override_and_replay() {
+fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_harness_and_replay() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     seed_definition_home(home.path());
@@ -4935,32 +4899,26 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_override_and
             .collect()
     };
 
-    let pieces_for = |spec: &str, ov: Option<&str>| {
+    let pieces_for = |spec: &str, harness: Option<crate::agents::Runtime>| {
         let resolved = crate::harness::plan::resolve_launch(
             &launch,
             ProfileScope::Agents,
             &machine.agents.commands,
             Some(spec),
-            &crate::config::Selection::default().agent(ov),
+            &crate::config::Selection::default().harness(harness),
             crate::harness::plan::EmbeddedAdmission::None,
         )
-        .unwrap_or_else(|e| panic!("resolve {spec} ov={ov:?}: {e}"));
+        .unwrap_or_else(|e| panic!("resolve {spec} harness={harness:?}: {e}"));
         let cell = resolved.layout.agent_cells().next().unwrap();
         read_pieces(&cell.append_system_prompt_files)
     };
 
+    let codex = crate::agents::resolve_harness("codex").unwrap();
     assert_eq!(pieces_for("kid", None), vec!["AAA", "BBB", "AAA"]);
+    assert_eq!(pieces_for("kid", Some(codex)), vec!["AAA", "BBB", "AAA"]);
     assert_eq!(pieces_for("rep", None), vec!["BBB", "AAA", "BBB"]);
     assert_eq!(
-        pieces_for("one", Some("kid")),
-        vec!["BBB", "AAA", "AAA", "CCC"]
-    );
-    assert_eq!(
-        pieces_for("base", Some("top")),
-        vec!["BBB", "AAA", "CCC", "AAA"]
-    );
-    assert_eq!(
-        pieces_for("md_base", Some("md_top")),
+        pieces_for("md_top", Some(codex)),
         vec!["MD_BASE", "MD_KID", "MD_TOP"]
     );
 
@@ -5115,8 +5073,8 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
     let (machine, launch) =
         load_trusted_project(home.path(), project.path(), machine_toml, project_toml);
     let commands = &machine.agents.commands;
-    let resolve = |launch: &LaunchAgents, spec: &str, ov: Option<&str>| {
-        let selection = crate::config::Selection::new(&machine.tiers).agent(ov);
+    let resolve = |launch: &LaunchAgents, spec: &str, harness: Option<crate::agents::Runtime>| {
+        let selection = crate::config::Selection::new(&machine.tiers).harness(harness);
         crate::harness::plan::resolve_launch(
             launch,
             ProfileScope::Agents,
@@ -5152,37 +5110,40 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
             home.path().join(file).display()
         )
     };
-    let refused = |launch: &LaunchAgents, spec: &str, ov: Option<&str>, file: &str| {
-        resolve(launch, spec, ov)
-            .err()
-            .filter(|text| text.contains(&refusal(file)))
-            .map(|_| ())
-            .ok_or_else(|| format!("{spec} --agent {ov:?}: {:?}", resolve(launch, spec, ov)))
-    };
+    let refused =
+        |launch: &LaunchAgents, spec: &str, harness: Option<crate::agents::Runtime>, file: &str| {
+            resolve(launch, spec, harness)
+                .err()
+                .filter(|text| text.contains(&refusal(file)))
+                .map(|_| ())
+                .ok_or_else(|| {
+                    format!(
+                        "{spec} --harness {harness:?}: {:?}",
+                        resolve(launch, spec, harness)
+                    )
+                })
+        };
+    let opencode_mini = crate::agents::resolve_harness("opencode-mini").unwrap();
     let cases = [
         ("m1", None, "agents/m1.md"),
         ("m2", None, "agents/m2.md"),
-        ("m1", Some("x"), "agents/m1.md"),
-        ("m2", Some("x"), "agents/m2.md"),
-        ("y", Some("m1"), "agents/m1.md"),
         ("both", None, "agents/both.md"),
         ("codex", None, "agents/codex.md"),
         ("on_codex", None, "agents/on_codex.md"),
         ("crew", None, "teams/crew.md"),
         ("pi", None, "agents/pi.md"),
         ("opencode-mini", None, "agents/opencode.md"),
-        ("plain", Some("opencode-mini"), "agents/opencode.md"),
+        ("plain", Some(opencode_mini), "agents/opencode.md"),
     ];
     assert_eq!(
         cases
             .iter()
-            .map(|(spec, ov, file)| refused(&launch, spec, *ov, file))
+            .map(|(spec, harness, file)| refused(&launch, spec, *harness, file))
             .collect::<Vec<_>>(),
         vec![Ok(()); cases.len()],
     );
     let launches = [
         ("plain", None),
-        ("plain", Some("x")),
         ("m_ok", None),
         ("codex_own", None),
         ("calm", None),
@@ -5191,7 +5152,7 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
     assert_eq!(
         launches
             .iter()
-            .map(|(spec, ov)| resolve(&launch, spec, *ov))
+            .map(|(spec, harness)| resolve(&launch, spec, *harness))
             .collect::<Vec<_>>(),
         vec![Ok(()); launches.len()],
     );
@@ -5474,32 +5435,6 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
             expected.push((*spec, tier.is_some(), outcome.clone()));
         }
     }
-    // An agents launch's `--agent` reads the subagents table only for its failure.
-    let with_agent = |tier| {
-        let selection = crate::config::Selection::new(&machine.tiers)
-            .agent(Some("sy"))
-            .tier(tier);
-        crate::harness::plan::resolve_launch(
-            &launch,
-            ProfileScope::Agents,
-            &machine.agents.commands,
-            Some("claude"),
-            &selection,
-            crate::harness::plan::EmbeddedAdmission::None,
-        )
-        .map(drop)
-        .map_err(|err| {
-            err.to_string()
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        })
-    };
-    outcomes.push(("claude --agent sy", false, with_agent(None)));
-    outcomes.push(("claude --agent sy", true, with_agent(intern)));
-    expected.push(("claude --agent sy", false, Err(into_agents.to_owned())));
-    expected.push(("claude --agent sy", true, Err(into_agents.to_owned())));
     let ax_hint = crate::harness::plan::check_subagent_profile_spec(
         &launch,
         &machine.agents.commands,
