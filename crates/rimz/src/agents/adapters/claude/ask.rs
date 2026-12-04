@@ -1,14 +1,39 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
+use crate::agents::answer::{DecisionOffer, DecisionOption, StaticAnswerStep};
 use crate::agents::payload::non_empty_trimmed;
-use crate::agents::{AnswerPlanErr, AnswerStep, AskKind, AskReply};
+use crate::agents::{AnswerActions, AnswerStep, PermissionDecision, PlanDecision, QuestionAnswers};
 use crate::pane::keys::NamedKey;
-use crate::transcript::{AskAnswer, AskOption, AskQuestion};
+use crate::transcript::{AskAnswer, AskQuestion};
 
-pub(super) const PERMISSION_PANE_ACTIONS: &str = "deny and persistent grants";
-pub(super) const PLAN_PANE_ACTIONS: &str =
-    "keep-planning, refinement text, and manual-review approval";
+const PERMISSION_OFFER: DecisionOffer<PermissionDecision> = DecisionOffer {
+    decision: PermissionDecision::Allow,
+    option: DecisionOption {
+        label: "allow",
+        description: None,
+        caution: None,
+    },
+    steps: &[StaticAnswerStep::Text("1")],
+    pane_actions: "deny and persistent grants",
+};
+
+const PLAN_OFFER: DecisionOffer<PlanDecision> = DecisionOffer {
+    decision: PlanDecision::Approve,
+    option: DecisionOption {
+        label: "approve",
+        description: Some("Approve in Claude with auto-accept edits"),
+        caution: Some("enables auto-accept for subsequent edits"),
+    },
+    steps: &[StaticAnswerStep::Key(NamedKey::ShiftTab)],
+    pane_actions: "keep-planning, refinement text, and manual-review approval",
+};
+
+pub(super) const ANSWER_ACTIONS: AnswerActions = AnswerActions {
+    permission: Some(&PERMISSION_OFFER),
+    plan_approval: Some(&PLAN_OFFER),
+    question: Some(plan_questions),
+};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -27,9 +52,10 @@ pub(super) fn question_detail(tool_name: &str, tool_input: &Value) -> Option<Vec
             tool_input,
             super::super::question::PreviewPolicy::AnyValue,
         ),
-        "ExitPlanMode" => {
-            super::super::question::plan_question(tool_input.get("plan")?.as_str()?, plan_options())
-        }
+        "ExitPlanMode" => super::super::question::plan_question(
+            tool_input.get("plan")?.as_str()?,
+            vec![PLAN_OFFER.ask_option()],
+        ),
         _ => None,
     }
 }
@@ -42,95 +68,31 @@ pub(super) fn answer_detail(tool_name: &str, tool_response: &Value) -> Option<Ve
     }
 }
 
-pub(super) fn permission_options() -> Vec<AskOption> {
-    vec![AskOption::from("allow".to_owned())]
-}
-
-pub(super) fn plan_options() -> Vec<AskOption> {
-    vec![AskOption {
-        label: "approve".to_owned(),
-        description: Some("Approve in Claude with auto-accept edits".to_owned()),
-        caution: Some("enables auto-accept for subsequent edits".to_owned()),
-    }]
-}
-
-pub(super) fn answer_plan(
-    kind: AskKind,
-    questions: &[AskQuestion],
-    answers: &[AskReply],
-) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    match kind {
-        AskKind::Permission => single_option_answer_plan(
-            answers,
-            "permission asks",
-            "allow",
-            PERMISSION_PANE_ACTIONS,
-            AnswerStep::Text("1".to_owned()),
-        ),
-        AskKind::PlanApproval => single_option_answer_plan(
-            answers,
-            "plan approvals",
-            "approve",
-            PLAN_PANE_ACTIONS,
-            AnswerStep::Key(NamedKey::ShiftTab),
-        ),
-        AskKind::Question => question_answer_plan(questions, answers),
-    }
-}
-
-fn single_option_answer_plan(
-    answers: &[AskReply],
-    subject: &str,
-    option: &str,
-    pane_actions: &str,
-    step: AnswerStep,
-) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    let [answer] = answers else {
-        return Err(AnswerPlanErr::Invalid(format!(
-            "{subject} require exactly one answer"
-        )));
-    };
-    match answer.picks.as_slice() {
-        [0] if answer.text.is_none() => Ok(vec![step]),
-        _ => Err(AnswerPlanErr::Invalid(format!(
-            "{subject} accept only `{option}`; {pane_actions} require the Claude pane"
-        ))),
-    }
-}
-
-fn question_answer_plan(
-    questions: &[AskQuestion],
-    answers: &[AskReply],
-) -> Result<Vec<AnswerStep>, AnswerPlanErr> {
-    if questions.len() != answers.len() {
-        return Err(AnswerPlanErr::Invalid(format!(
-            "expected {} answers, got {}",
-            questions.len(),
-            answers.len()
-        )));
-    }
+fn plan_questions(answers: QuestionAnswers<'_>) -> Result<Vec<AnswerStep>, String> {
+    let items = answers.items();
     let mut steps = Vec::new();
-    let mut needs_review = questions.len() > 1;
-    for (question, answer) in questions.iter().zip(answers) {
-        if answer.text.is_some() && !answer.picks.is_empty() && !question.multi_select {
-            return Err(AnswerPlanErr::Invalid(
+    let mut needs_review = items.len() > 1;
+    for answer in items {
+        let question = answer.question();
+        if answer.text().is_some() && !answer.picks().is_empty() && !question.multi_select {
+            return Err(
                 "picks and text can be combined only on a multi-select question".to_owned(),
-            ));
+            );
         }
-        if let Some(text) = answer.text.as_ref() {
+        if let Some(text) = answer.text() {
             steps.push(AnswerStep::Text((question.options.len() + 1).to_string()));
-            steps.push(AnswerStep::Paste(text.clone()));
+            steps.push(AnswerStep::Paste(text.to_owned()));
             steps.push(AnswerStep::Key(NamedKey::Enter));
         }
-        for pick in &answer.picks {
-            steps.push(AnswerStep::Text((pick + 1).to_string()));
+        for pick in answer.picks() {
+            steps.push(AnswerStep::Text((pick.index() + 1).to_string()));
             if question.has_option_previews {
                 steps.push(AnswerStep::Key(NamedKey::Enter));
             }
         }
         if question.multi_select {
             needs_review = true;
-            let down_count = if answer.text.is_some() {
+            let down_count = if answer.text().is_some() {
                 1
             } else {
                 question.options.len() + 1
@@ -277,6 +239,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents::{AnswerErr, AnswerRequest, OptionRef, QuestionAnswer};
+    use crate::transcript::AskOption;
     use serde_json::json;
 
     #[test]
@@ -461,15 +425,41 @@ mod tests {
     }
 
     #[test]
-    fn question_answer_plan_emits_supported_menu_sequences() {
-        let cases = [
+    fn decision_recipes_emit_allow_digit_and_approve_shift_tab() {
+        assert_eq!(
+            ANSWER_ACTIONS
+                .plan(
+                    "claude",
+                    &AnswerRequest::Permission(PermissionDecision::Allow)
+                )
+                .unwrap(),
+            vec![AnswerStep::Text("1".to_owned())]
+        );
+        assert_eq!(
+            ANSWER_ACTIONS
+                .plan(
+                    "claude",
+                    &AnswerRequest::PlanApproval(PlanDecision::Approve)
+                )
+                .unwrap(),
+            vec![AnswerStep::Key(NamedKey::ShiftTab)]
+        );
+    }
+
+    #[test]
+    fn question_answer_emits_supported_menu_sequences() {
+        type ReplySpec<'a> = (&'a [usize], Option<&'a str>);
+        type Case<'a> = (
+            &'a str,
+            Vec<AskQuestion>,
+            Vec<ReplySpec<'a>>,
+            Vec<AnswerStep>,
+        );
+        let cases: [Case<'_>; 4] = [
             (
                 "preview selection",
                 vec![question("Path?", &["safe", "fast"], false, true)],
-                vec![AskReply {
-                    picks: vec![0],
-                    ..AskReply::default()
-                }],
+                vec![(&[0], None)],
                 vec![
                     AnswerStep::Text("1".to_owned()),
                     AnswerStep::Key(NamedKey::Enter),
@@ -478,10 +468,7 @@ mod tests {
             (
                 "free-text Other",
                 vec![question("Path?", &["safe", "fast"], false, false)],
-                vec![AskReply {
-                    text: Some("stage it".to_owned()),
-                    ..AskReply::default()
-                }],
+                vec![(&[], Some("stage it"))],
                 vec![
                     AnswerStep::Text("3".to_owned()),
                     AnswerStep::Paste("stage it".to_owned()),
@@ -494,16 +481,7 @@ mod tests {
                     question("Path?", &["safe", "fast"], false, false),
                     question("Scopes?", &["read", "write"], true, false),
                 ],
-                vec![
-                    AskReply {
-                        picks: vec![1],
-                        ..AskReply::default()
-                    },
-                    AskReply {
-                        picks: vec![0, 1],
-                        ..AskReply::default()
-                    },
-                ],
+                vec![(&[1], None), (&[0, 1], None)],
                 vec![
                     AnswerStep::Text("2".to_owned()),
                     AnswerStep::Text("1".to_owned()),
@@ -515,29 +493,59 @@ mod tests {
                     AnswerStep::Key(NamedKey::Enter),
                 ],
             ),
+            (
+                "multiselect picks and text",
+                vec![question("Scopes?", &["read", "write"], true, false)],
+                vec![(&[0], Some("extra"))],
+                vec![
+                    AnswerStep::Text("3".to_owned()),
+                    AnswerStep::Paste("extra".to_owned()),
+                    AnswerStep::Key(NamedKey::Enter),
+                    AnswerStep::Text("1".to_owned()),
+                    AnswerStep::Key(NamedKey::Down),
+                    AnswerStep::Key(NamedKey::Enter),
+                    AnswerStep::Key(NamedKey::Enter),
+                ],
+            ),
         ];
 
-        for (case, questions, answers, expected) in cases {
+        for (case, questions, specs, expected) in cases {
+            let items = build_answers(&questions, &specs);
+            let request =
+                AnswerRequest::Question(QuestionAnswers::new(&questions, &items).unwrap());
             assert_eq!(
-                answer_plan(AskKind::Question, &questions, &answers).unwrap(),
+                ANSWER_ACTIONS.plan("claude", &request).unwrap(),
                 expected,
                 "{case}"
             );
         }
 
-        let error = answer_plan(
-            AskKind::Question,
-            &[question("Path?", &["safe", "fast"], false, false)],
-            &[AskReply {
-                picks: vec![0],
-                text: Some("stage it".to_owned()),
-            }],
-        )
-        .unwrap_err();
+        let questions = vec![question("Path?", &["safe", "fast"], false, false)];
+        let items = build_answers(&questions, &[(&[0], Some("stage it"))]);
+        let request = AnswerRequest::Question(QuestionAnswers::new(&questions, &items).unwrap());
         assert_eq!(
-            error.to_string(),
-            "picks and text can be combined only on a multi-select question"
+            ANSWER_ACTIONS.plan("claude", &request),
+            Err(AnswerErr::Invalid(
+                "picks and text can be combined only on a multi-select question".to_owned()
+            ))
         );
+    }
+
+    fn build_answers<'a>(
+        questions: &'a [AskQuestion],
+        specs: &[(&[usize], Option<&str>)],
+    ) -> Vec<QuestionAnswer<'a>> {
+        questions
+            .iter()
+            .zip(specs)
+            .map(|(q, (picks, text))| {
+                let refs = picks
+                    .iter()
+                    .map(|&index| OptionRef::from_question(q, index).unwrap())
+                    .collect();
+                QuestionAnswer::new(q, refs, text.map(str::to_owned)).unwrap()
+            })
+            .collect()
     }
 
     fn question(

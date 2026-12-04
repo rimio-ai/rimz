@@ -65,11 +65,10 @@ use super::managed_source::ManagedSource;
 use super::observation::{payload_context_pct, payload_has_context_observation};
 use super::pricing::PriceBook;
 use super::{
-    AgentLifecycleObservation, AnswerPlanErr, AnswerStep, AskReply, HookOutput, HookRouting,
-    Result, SanitizedPrompt, SubagentIdentity, TranscriptMessage, non_empty_trimmed,
-    optional_payload_string, resolve_subagent_identity, sanitize_user_prompt,
+    AgentLifecycleObservation, AnswerActions, HookOutput, HookRouting, Result, SanitizedPrompt,
+    SubagentIdentity, TranscriptMessage, non_empty_trimmed, optional_payload_string,
+    resolve_subagent_identity, sanitize_user_prompt,
 };
-use crate::transcript::AskQuestion;
 
 /// Everything `const` about Pi, in one place. See [`AgentSpec`] for the
 /// spec-vs-trait split.
@@ -1026,13 +1025,8 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
         Ok(decoded)
     }
 
-    fn answer_plan(
-        &self,
-        kind: AskKind,
-        questions: &[AskQuestion],
-        answers: &[AskReply],
-    ) -> std::result::Result<Vec<AnswerStep>, AnswerPlanErr> {
-        ask::answer_plan(kind, questions, answers)
+    fn answer_actions(&self) -> AnswerActions {
+        ask::ANSWER_ACTIONS
     }
 }
 

@@ -492,17 +492,6 @@ pub trait HookCapability: CoreCapability {
         Vec::new()
     }
 
-    /// Canonical options for an ask whose native event does not carry a
-    /// structured question list.
-    fn ask_options(&self, _kind: AskKind) -> Option<Vec<AskOption>> {
-        None
-    }
-
-    /// Actions reserved for the native pane on an otherwise answerable ask.
-    fn pane_actions(&self, _kind: AskKind) -> Option<&'static str> {
-        None
-    }
-
     /// Prove from this hook payload that the call behind `native_key` already
     /// resolved. A keyed ask holds through sibling tools until its own
     /// completion edge, and a user who answers a native prompt with typed
@@ -514,14 +503,12 @@ pub trait HookCapability: CoreCapability {
         false
     }
 
-    /// Map validated semantic answers to this agent's native TUI choreography.
-    fn answer_plan(
-        &self,
-        _kind: AskKind,
-        _questions: &[AskQuestion],
-        _answers: &[AskReply],
-    ) -> std::result::Result<Vec<AnswerStep>, AnswerPlanErr> {
-        Err(AnswerPlanErr::Unsupported(self.spec().kind))
+    /// Per-kind shell answer capability, pairing each offered permission or
+    /// plan decision with its presented option, constant key recipe, and
+    /// pane-only actions, plus the pure question planner. Defaults to every
+    /// kind unsupported.
+    fn answer_actions(&self) -> AnswerActions {
+        AnswerActions::UNSUPPORTED
     }
 }
 

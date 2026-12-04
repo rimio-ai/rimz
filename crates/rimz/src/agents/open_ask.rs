@@ -5,9 +5,7 @@
 //! only by exact ask ID; adapter-owned safe options supply the fallback shape.
 //! Raised questions materialize directly from their attached attention record.
 
-use crate::agents::{
-    AgentErr, AgentState, AnswerPlanErr, AskDelivery, AskKind, OpenAsk, definition_by_kind,
-};
+use crate::agents::{AgentErr, AgentState, AskDelivery, AskKind, OpenAsk, definition_by_kind};
 use crate::disk::paths::StatePaths;
 use crate::transcript::{
     AskQuestion, TranscriptKind, TranscriptLogErr, latest_open_ask, read_since, recent_floor,
@@ -101,21 +99,22 @@ pub fn read_open_ask(
         }
         AskKind::Permission => (synthetic_questions(&open, adapter), None),
     };
-    let route = if delivery == AskDelivery::Async {
-        AskRoute::AsyncPane
-    } else if matches!(
-        adapter.answer_plan(open.kind, &questions, &[]),
-        Err(AnswerPlanErr::Unsupported(_))
-    ) || (matches!(open.kind, AskKind::Permission | AskKind::PlanApproval)
-        && questions
-            .first()
-            .is_none_or(|question| question.options.is_empty()))
-    {
-        AskRoute::Pane
+    let (route, pane_actions) = if delivery == AskDelivery::Async {
+        (AskRoute::AsyncPane, None)
     } else {
-        AskRoute::Shell
+        let answers = adapter.answer_actions();
+        let route = if !answers.supports(open.kind)
+            || (matches!(open.kind, AskKind::Permission | AskKind::PlanApproval)
+                && questions
+                    .first()
+                    .is_none_or(|question| question.options.is_empty()))
+        {
+            AskRoute::Pane
+        } else {
+            AskRoute::Shell
+        };
+        (route, answers.pane_actions(open.kind))
     };
-    let pane_actions = adapter.pane_actions(open.kind);
     Ok(Some(OpenAskDetail {
         open,
         delivery,
@@ -137,7 +136,7 @@ fn synthetic_questions(
             .as_deref()
             .unwrap_or_else(|| open.kind.short_label())
             .to_owned(),
-        options: adapter.ask_options(open.kind).unwrap_or_default(),
+        options: adapter.answer_actions().options(open.kind),
         multi_select: false,
         has_option_previews: false,
     }]
@@ -292,5 +291,28 @@ mod tests {
             ask.pane_actions,
             Some("keep-planning, clear-context implementation, and refinement")
         );
+    }
+
+    #[test]
+    fn pi_extension_dialog_routes_to_shell_with_zero_option_question() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = crate::ids::WorkspaceId::from_project_root(root.path());
+        let paths = StatePaths::under(workspace, root.path()).unwrap();
+        let mut agent = AgentState::stub("pi", "session", crate::agents::AgentStatus::Waiting);
+        agent.waiting_since = Some(agent.last_activity);
+        agent.open_ask = Some(OpenAsk {
+            extra_questions: 0,
+            id: crate::ids::AskId::parse("ask_0123456789abcdef").unwrap(),
+            kind: AskKind::Question,
+            detail: Some("Allow rm -rf build?".to_owned()),
+            native_key: Some("ui_prompt:1".to_owned()),
+            since: agent.last_activity,
+        });
+        let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
+        assert_eq!(ask.route, AskRoute::Shell);
+        assert_eq!(ask.pane_actions, None);
+        assert_eq!(ask.questions.len(), 1);
+        assert_eq!(ask.questions[0].question, "Allow rm -rf build?");
+        assert!(ask.questions[0].options.is_empty());
     }
 }

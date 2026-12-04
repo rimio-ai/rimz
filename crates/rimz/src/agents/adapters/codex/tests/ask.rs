@@ -1,7 +1,10 @@
 use serde_json::json;
 
 use super::super::ask;
-use crate::agents::{AnswerPlanErr, AnswerStep, AskKind, AskReply};
+use crate::agents::{
+    AnswerErr, AnswerRequest, AnswerStep, AskKind, OptionRef, PermissionDecision, PlanDecision,
+    QuestionAnswer, QuestionAnswers,
+};
 use crate::pane::keys::NamedKey;
 use crate::transcript::{AskOption, AskQuestion};
 
@@ -256,15 +259,9 @@ fn submitted_prompt_answer_trims_and_caps_native_plan_reply() {
 #[test]
 fn plan_and_single_select_answer_steps_match_codex_01443() {
     assert_eq!(
-        ask::answer_plan(
-            AskKind::PlanApproval,
-            &[],
-            &[AskReply {
-                picks: vec![0],
-                text: None,
-            }],
-        )
-        .unwrap(),
+        ask::ANSWER_ACTIONS
+            .plan("codex", &AnswerRequest::PlanApproval(PlanDecision::Approve))
+            .unwrap(),
         vec![AnswerStep::Key(NamedKey::Enter)]
     );
 
@@ -273,17 +270,12 @@ fn plan_and_single_select_answer_steps_match_codex_01443() {
         question("Second?", &["X", "Y", "Z"]),
     ];
     let answers = vec![
-        AskReply {
-            picks: vec![1],
-            text: None,
-        },
-        AskReply {
-            picks: vec![2],
-            text: None,
-        },
+        pick_answer(&questions[0], &[1], None),
+        pick_answer(&questions[1], &[2], None),
     ];
+    let request = AnswerRequest::Question(QuestionAnswers::new(&questions, &answers).unwrap());
     assert_eq!(
-        ask::answer_plan(AskKind::Question, &questions, &answers).unwrap(),
+        ask::ANSWER_ACTIONS.plan("codex", &request).unwrap(),
         vec![
             AnswerStep::Key(NamedKey::Down),
             AnswerStep::Key(NamedKey::Enter),
@@ -295,42 +287,63 @@ fn plan_and_single_select_answer_steps_match_codex_01443() {
 }
 
 #[test]
-fn answer_plan_rejects_unverified_codex_interactions() {
+fn answer_rejects_unverified_codex_interactions() {
     let mut multi = question("Many?", &["A", "B"]);
     multi.multi_select = true;
+    let multi_questions = vec![multi];
+    let multi_answers = vec![pick_answer(&multi_questions[0], &[0, 1], None)];
     assert_invalid(
-        ask::answer_plan(
-            AskKind::Question,
-            &[multi],
-            &[AskReply {
-                picks: vec![0, 1],
-                text: None,
-            }],
+        ask::ANSWER_ACTIONS.plan(
+            "codex",
+            &AnswerRequest::Question(
+                QuestionAnswers::new(&multi_questions, &multi_answers).unwrap(),
+            ),
         ),
-        "multi-select",
+        "multi-select questions require the Codex pane",
     );
+
+    let free_questions = vec![question("Explain?", &["A", "B"])];
+    let free_answers = vec![pick_answer(&free_questions[0], &[], Some("custom"))];
     assert_invalid(
-        ask::answer_plan(
-            AskKind::Question,
-            &[question("Other?", &["A", "None of the above"])],
-            &[AskReply {
-                picks: vec![1],
-                text: None,
-            }],
+        ask::ANSWER_ACTIONS.plan(
+            "codex",
+            &AnswerRequest::Question(QuestionAnswers::new(&free_questions, &free_answers).unwrap()),
         ),
-        "free-text",
+        "free-text question answers require the Codex pane",
     );
-    assert_invalid(
-        ask::answer_plan(
-            AskKind::Permission,
-            &[],
-            &[AskReply {
-                picks: vec![0],
-                text: None,
-            }],
+
+    for custom_label in ["Other", "None of the above"] {
+        let other_questions = vec![question("Other?", &["A", custom_label])];
+        let other_answers = vec![pick_answer(&other_questions[0], &[1], None)];
+        assert_invalid(
+            ask::ANSWER_ACTIONS.plan(
+                "codex",
+                &AnswerRequest::Question(
+                    QuestionAnswers::new(&other_questions, &other_answers).unwrap(),
+                ),
+            ),
+            "custom free-text options require the Codex pane",
+        );
+    }
+
+    assert_eq!(
+        ask::ANSWER_ACTIONS.plan(
+            "codex",
+            &AnswerRequest::Permission(PermissionDecision::Allow)
         ),
-        "Codex pane",
+        Err(AnswerErr::Unsupported {
+            kind: "codex",
+            ask_kind: AskKind::Permission,
+        })
     );
+}
+
+fn pick_answer<'a>(q: &'a AskQuestion, picks: &[usize], text: Option<&str>) -> QuestionAnswer<'a> {
+    let refs = picks
+        .iter()
+        .map(|&index| OptionRef::from_question(q, index).unwrap())
+        .collect();
+    QuestionAnswer::new(q, refs, text.map(str::to_owned)).unwrap()
 }
 
 fn question(text: &str, labels: &[&str]) -> AskQuestion {
@@ -345,12 +358,9 @@ fn question(text: &str, labels: &[&str]) -> AskQuestion {
     }
 }
 
-fn assert_invalid(result: Result<Vec<AnswerStep>, AnswerPlanErr>, needle: &str) {
-    let AnswerPlanErr::Invalid(message) = result.expect_err("interaction must be rejected") else {
+fn assert_invalid(result: Result<Vec<AnswerStep>, AnswerErr>, expected: &str) {
+    let AnswerErr::Invalid(message) = result.expect_err("interaction must be rejected") else {
         panic!("expected Invalid");
     };
-    assert!(
-        message.contains(needle),
-        "{message:?} should contain {needle:?}"
-    );
+    assert_eq!(message, expected);
 }

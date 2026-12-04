@@ -38,48 +38,40 @@ fn question(multi_select: bool) -> AskQuestion {
 
 #[test]
 fn selectors_accept_indices_labels_and_multiselect() {
-    let options = question(false).options;
-    assert_eq!(resolve_selector("1", &options).unwrap(), 0);
-    assert_eq!(resolve_selector("FAST", &options).unwrap(), 1);
+    let single = question(false);
+    let multi = question(true);
+    fn picks<'a>(q: &'a AskQuestion, indices: &[usize]) -> Vec<OptionRef<'a>> {
+        indices
+            .iter()
+            .map(|&index| OptionRef::from_question(q, index).unwrap())
+            .collect()
+    }
+
+    assert_eq!(
+        resolve_selector("1", &single).unwrap(),
+        OptionRef::from_question(&single, 0).unwrap()
+    );
+    assert_eq!(
+        resolve_selector("FAST", &single).unwrap(),
+        OptionRef::from_question(&single, 1).unwrap()
+    );
     assert!(
-        resolve_selector("3", &options)
+        resolve_selector("3", &single)
             .unwrap_err()
             .contains("out of range")
     );
 
-    let reply = validate_reply(
-        &question(true),
-        AskReply {
-            picks: vec![0, 1],
-            ..AskReply::default()
-        },
-        None,
-    )
-    .unwrap();
-    assert_eq!(reply.picks, vec![0, 1]);
+    let reply = validate_reply(&multi, picks(&multi, &[0, 1]), None, None).unwrap();
+    assert_eq!(reply.picks(), picks(&multi, &[0, 1]).as_slice());
     assert!(
-        validate_reply(
-            &question(false),
-            AskReply {
-                picks: vec![0, 1],
-                ..AskReply::default()
-            },
-            None,
-        )
-        .unwrap_err()
-        .contains("single-select")
+        validate_reply(&single, picks(&single, &[0, 1]), None, None)
+            .unwrap_err()
+            .contains("single-select")
     );
     assert!(
-        validate_reply(
-            &question(true),
-            AskReply {
-                picks: vec![0, 0],
-                ..AskReply::default()
-            },
-            None,
-        )
-        .unwrap_err()
-        .contains("only once")
+        validate_reply(&multi, picks(&multi, &[0, 0]), None, None)
+            .unwrap_err()
+            .contains("only once")
     );
 }
 
@@ -100,12 +92,17 @@ fn structured_answers_require_one_object_per_question() {
 
 #[test]
 fn label_resolution_rejects_case_insensitive_ambiguity() {
-    let options = vec![
-        AskOption::from("Safe".to_owned()),
-        AskOption::from("safe".to_owned()),
-    ];
+    let q = AskQuestion {
+        question: "Choose?".to_owned(),
+        options: vec![
+            AskOption::from("Safe".to_owned()),
+            AskOption::from("safe".to_owned()),
+        ],
+        multi_select: false,
+        has_option_previews: false,
+    };
     assert!(
-        resolve_selector("SAFE", &options)
+        resolve_selector("SAFE", &q)
             .unwrap_err()
             .contains("ambiguous")
     );

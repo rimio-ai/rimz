@@ -1,6 +1,9 @@
 use super::*;
 
-use crate::agents::{AnswerStep, AskReply};
+use crate::agents::{
+    AnswerErr, AnswerRequest, AnswerStep, OptionRef, PermissionDecision, PlanDecision,
+    QuestionAnswer, QuestionAnswers,
+};
 use crate::pane::keys::NamedKey;
 use crate::transcript::{AskAnswer, AskOption, AskQuestion};
 
@@ -315,22 +318,32 @@ fn native_answer_detail_maps_rpiv_2_answer_kinds() {
     );
 }
 
+fn build_answer<'a>(
+    question: &'a AskQuestion,
+    picks: &[usize],
+    text: Option<&str>,
+) -> QuestionAnswer<'a> {
+    let refs = picks
+        .iter()
+        .map(|&index| OptionRef::from_question(question, index).unwrap())
+        .collect();
+    QuestionAnswer::new(question, refs, text.map(str::to_owned)).unwrap()
+}
+
 #[test]
-fn answer_plan_drives_single_multi_and_free_text() {
-    let plan = |question: AskQuestion, reply: AskReply| {
+fn answer_drives_single_multi_and_free_text() {
+    let plan = |question: AskQuestion, picks: &[usize], text: Option<&str>| {
+        let questions = [question];
+        let answers = [build_answer(&questions[0], picks, text)];
+        let request = AnswerRequest::Question(QuestionAnswers::new(&questions, &answers).unwrap());
         PiAdapter
-            .answer_plan(AskKind::Question, &[question], &[reply])
+            .answer_actions()
+            .plan("pi", &request)
             .expect("answer plan")
     };
 
     assert_eq!(
-        plan(
-            ask_question(3, false, false),
-            AskReply {
-                picks: vec![2],
-                text: None,
-            },
-        ),
+        plan(ask_question(3, false, false), &[2], None),
         vec![
             AnswerStep::Key(NamedKey::Down),
             AnswerStep::Key(NamedKey::Down),
@@ -339,13 +352,7 @@ fn answer_plan_drives_single_multi_and_free_text() {
     );
 
     assert_eq!(
-        plan(
-            ask_question(2, false, true),
-            AskReply {
-                picks: vec![1],
-                text: None,
-            },
-        ),
+        plan(ask_question(2, false, true), &[1], None),
         vec![
             AnswerStep::Key(NamedKey::Down),
             AnswerStep::Key(NamedKey::Enter),
@@ -357,10 +364,8 @@ fn answer_plan_drives_single_multi_and_free_text() {
         assert_eq!(
             plan(
                 ask_question(2, multi_select, has_option_previews),
-                AskReply {
-                    picks: vec![],
-                    text: Some("Use a canary".to_owned()),
-                },
+                &[],
+                Some("Use a canary"),
             ),
             vec![
                 AnswerStep::Key(NamedKey::Down),
@@ -372,15 +377,18 @@ fn answer_plan_drives_single_multi_and_free_text() {
         );
     }
 
+    // Synthesized extension dialogs have zero options: zero Downs before paste.
+    assert_eq!(
+        plan(ask_question(0, false, false), &[], Some("yes")),
+        vec![
+            AnswerStep::Paste("yes".to_owned()),
+            AnswerStep::Key(NamedKey::Enter),
+        ]
+    );
+
     // Multi-select toggles in ascending order, then walks to submit.
     assert_eq!(
-        plan(
-            ask_question(4, true, false),
-            AskReply {
-                picks: vec![2, 0],
-                text: None,
-            },
-        ),
+        plan(ask_question(4, true, false), &[2, 0], None),
         vec![
             AnswerStep::Text(" ".to_owned()),
             AnswerStep::Key(NamedKey::Down),
@@ -394,22 +402,16 @@ fn answer_plan_drives_single_multi_and_free_text() {
     );
 
     // A multi-question ask needs one extra Enter to submit the whole form.
+    let questions = [ask_question(2, false, false), ask_question(2, false, false)];
+    let answers = [
+        build_answer(&questions[0], &[1], None),
+        build_answer(&questions[1], &[], Some("Custom")),
+    ];
+    let request = AnswerRequest::Question(QuestionAnswers::new(&questions, &answers).unwrap());
     assert_eq!(
         PiAdapter
-            .answer_plan(
-                AskKind::Question,
-                &[ask_question(2, false, false), ask_question(2, false, false)],
-                &[
-                    AskReply {
-                        picks: vec![1],
-                        text: None,
-                    },
-                    AskReply {
-                        picks: vec![],
-                        text: Some("Custom".to_owned()),
-                    },
-                ],
-            )
+            .answer_actions()
+            .plan("pi", &request)
             .expect("answer plan"),
         vec![
             AnswerStep::Key(NamedKey::Down),
@@ -424,41 +426,33 @@ fn answer_plan_drives_single_multi_and_free_text() {
 }
 
 #[test]
-fn answer_plan_rejects_mismatched_answers() {
-    assert!(
+fn answer_actions_refuse_menu_kinds_and_combined_answers() {
+    let questions = [ask_question(2, false, false)];
+    assert_eq!(
         PiAdapter
-            .answer_plan(AskKind::Question, &[ask_question(2, false, false)], &[])
-            .unwrap_err()
-            .to_string()
-            .contains("expected 1 answers, got 0")
+            .answer_actions()
+            .plan("pi", &AnswerRequest::Permission(PermissionDecision::Allow)),
+        Err(AnswerErr::Unsupported {
+            kind: "pi",
+            ask_kind: AskKind::Permission,
+        })
     );
-    assert!(
+    assert_eq!(
         PiAdapter
-            .answer_plan(
-                AskKind::Permission,
-                &[ask_question(2, false, false)],
-                &[AskReply {
-                    picks: vec![0],
-                    text: None,
-                }],
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("only for questionnaire asks")
+            .answer_actions()
+            .plan("pi", &AnswerRequest::PlanApproval(PlanDecision::Approve)),
+        Err(AnswerErr::Unsupported {
+            kind: "pi",
+            ask_kind: AskKind::PlanApproval,
+        })
     );
-    assert!(
-        PiAdapter
-            .answer_plan(
-                AskKind::Question,
-                &[ask_question(2, false, false)],
-                &[AskReply {
-                    picks: vec![0],
-                    text: Some("Custom".to_owned()),
-                }],
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("cannot combine picks and text")
+    let combined = [build_answer(&questions[0], &[0], Some("Custom"))];
+    let request = AnswerRequest::Question(QuestionAnswers::new(&questions, &combined).unwrap());
+    assert_eq!(
+        PiAdapter.answer_actions().plan("pi", &request),
+        Err(AnswerErr::Invalid(
+            "pi questionnaire answers cannot combine picks and text".to_owned()
+        ))
     );
 }
 
@@ -543,12 +537,4 @@ fn extension_dialog_waits_until_its_own_prompt_end() {
     );
     assert_eq!(resumed.next.status, AgentStatus::Running);
     assert!(resumed.waiting_cleared);
-
-    assert!(
-        PiAdapter
-            .answer_plan(AskKind::Question, &[], &[])
-            .unwrap_err()
-            .to_string()
-            .contains("answer in the pane")
-    );
 }

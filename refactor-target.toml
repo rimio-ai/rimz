@@ -256,7 +256,7 @@ upward-dependencies = [
 # AgentState::rests_in_lifecycle is the durable rest both the ping-open rule and the keep-warm hold read (+1).
 # AgentState::displayed_turn_error_label shares the nested entry and list wording (+1).
 # `RateLimitWindow::pace` and `PaceReading` share the pace fact and floor gate across renderers (+5).
-# AskRoute and pane_actions share one answerability decision with both CLI consumers (+2).
+# AskRoute and OpenAskDetail::pane_actions share one answerability decision with both CLI consumers.
 # AgentState::silent_child_for shares one stall predicate between projection and notice detection (+1).
 # AgentState::root_lane, lane_name and in_trunk share fold-derived root identity with consumers.
 # Spent-child CLI parity shares ParkDemotion and its constructor, predicate, and window query (+4).
@@ -585,7 +585,11 @@ upward-dependencies = [
 # WalletBalance (plus agents::WalletBalance re-export) carries currency-tagged prepaid wallet
 # balances separately from USD ExtraCredits, and AccountCapability::reads_unmetered_usage lets
 # unmetered adapters opt into direct usage scheduling and zero-session panel creation (+3).
-surface-budget = 1479
+# HookCapability::answer_actions and agents::{AnswerActions, AnswerErr, AnswerRequest, OptionRef,
+# PermissionDecision, PlanDecision, QuestionAnswer, QuestionAnswerErr, QuestionAnswers} (with
+# AnswerStep re-exported from private mod answer) replace AskReply, AnswerPlanErr, and
+# HookCapability::{ask_options, pane_actions, answer_plan} (+5).
+surface-budget = 1484
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -7241,11 +7245,6 @@ key = "auto_flag+blocking_tool_kind+optional_payload_string+session_start_signal
 reason = "The callees live once in AgentSpec, payload, SessionSource, and CompactTrigger; the three mappers retain fix-pinned per-event provider policy (pass 2; re-keyed pass 33a)."
 
 [[verdict]]
-kind = "shape"
-key = "AnswerPlanErr::Invalid+AnswerStep::Key+Vec::new+std::iter::repeat_n+zip"
-reason = "Question extraction is shared in agents::question; the planners share only a small validation shell and otherwise implement distinct provider TUI state machines (pass 2)."
-
-[[verdict]]
 kind = "guard"
 key = "$0.kind()!=ValueRefreshKind::Cached"
 reason = "These cfg(test) counters observe one StableValueCache policy; production already has one implementation (pass 2)."
@@ -7744,11 +7743,6 @@ reason = "Claude's config home (ClaudeAdapter::config_home, first CLAUDE_CONFIG_
 kind = "item"
 key = "agents::adapters::claude::subagent_cost::advance_cursor"
 reason = "The child fold keeps the stored SubagentUsageCursor shape, filters by agent_id, hides cost on any unpriced request and records last_call on unpriceable ones; 1060e82e8 shared the only common pieces with parse_claude_spend (pass 27a)."
-
-[[verdict]]
-kind = "item"
-key = "agents::adapters::claude::ask::answer_plan"
-reason = "Claude's question menu (number keys, multi-select, free-text Other, review Enter; Shift-Tab plan approval) is a different TUI from Codex's Down×n + Enter; the answer planners are provider policy (pass 27a)."
 
 [[verdict]]
 kind = "item"

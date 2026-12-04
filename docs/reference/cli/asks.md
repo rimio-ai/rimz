@@ -206,9 +206,9 @@ On success `answer` prints `answered <handle>: <choice>  <ask_id>`, or `sent ans
 | --- | --- | --- | --- |
 | Claude | Single picks, multi-select picks, and free text. Picks and text together only on a multi-select question, through `--json`. | `allow`, which approves the current tool call once. | `approve`, which approves the plan and turns on auto-accept edits. |
 | Codex | Blocking questions: one pick per question; free text and custom options are refused. Async questions: refused; focus the pane and press Shift+Left. No multi-select. | Refused. | `implement`, which picks "Yes, implement this plan" and switches Codex from Plan mode to Default mode. |
-| Pi | Single picks, multi-select picks, and free text, on every questionnaire question. Picks and text together are refused, and an extension dialog with no structured questions is answered in the pane. | Not raised. | Not raised. |
+| Pi | Single picks, multi-select picks, and free text, on every questionnaire question. Picks and text together are refused. An extension dialog (`ui_prompt_start`) exposes one optionless question; `--text` types the text into the dialog and presses Enter. | Not raised. | Not raised. |
 
-Pi asks come from the [`@juicesharp/rpiv-ask-user-question`](https://github.com/juicesharp/rpiv-mono/tree/v2.7.1/packages/rpiv-ask-user-question) extension's questionnaire; Pi raises no permission or plan prompts of its own. Cancel and "Chat about this" stay in the Pi pane.
+Pi questionnaire asks come from the [`@juicesharp/rpiv-ask-user-question`](https://github.com/juicesharp/rpiv-mono/tree/v2.7.1/packages/rpiv-ask-user-question) extension, and the in-turn `ctx.ui` extension dialogs the RimZ extension forwards ([which ones](../../internals/agents/adapter_pi.md#extension-dialogs)) open optionless questions; Pi raises no permission or plan prompts of its own. Cancel and "Chat about this" stay in the Pi pane.
 
 Every other action stays in the agent's pane: denying a permission, a persistent grant, keep-planning, refinement text, and Claude's manual-review approval. Dismissing a Claude prompt with Escape emits no lifecycle event, so RimZ could not confirm a deny or keep-planning it sent. A refused action exits `3` and names the pane as the place to take it.
 

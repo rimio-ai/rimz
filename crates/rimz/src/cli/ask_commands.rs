@@ -1,6 +1,6 @@
 //! Shared pane-first commands and answer receipts for actionable asks.
 
-use rimz::agents::{AskKind, AskReply, AskRoute, OpenAskDetail};
+use rimz::agents::{AskKind, AskRoute, OpenAskDetail, QuestionAnswer};
 
 pub(super) struct AskCommands<'a> {
     pub(super) detail: &'a OpenAskDetail,
@@ -164,17 +164,15 @@ pub(super) fn question_line(kind: AskKind, question: &str) -> &str {
     }
 }
 
-pub(super) fn choice(detail: &OpenAskDetail, replies: &[AskReply]) -> String {
-    detail
-        .questions
+pub(super) fn choice(replies: &[QuestionAnswer<'_>]) -> String {
+    replies
         .iter()
-        .zip(replies)
-        .map(|(question, reply)| {
+        .map(|reply| {
             let mut choices = reply
-                .picks
+                .picks()
                 .iter()
-                .map(|&pick| {
-                    let option = &question.options[pick];
+                .map(|pick| {
+                    let option = pick.option();
                     option
                         .caution
                         .as_ref()
@@ -182,7 +180,7 @@ pub(super) fn choice(detail: &OpenAskDetail, replies: &[AskReply]) -> String {
                         .unwrap_or_else(|| option.label.clone())
                 })
                 .collect::<Vec<_>>();
-            if let Some(text) = &reply.text {
+            if let Some(text) = reply.text() {
                 choices.push(format!("{text:?}"));
             }
             choices.join(", ")

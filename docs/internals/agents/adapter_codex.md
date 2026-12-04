@@ -68,7 +68,7 @@ Codex takes text into a running turn with Enter and queues it behind the turn wi
 
 | Ask | Opened by | Closed by | `rimz answer` |
 | --- | --- | --- | --- |
-| Permission | `PermissionRequest` | the agent's next activity, a newer turn-ending error, or the asking Code Mode cell finishing for a recorded Auto row ([waiting and asks](./model.md#waiting-and-asks)) | refused: "permission answers require the Codex pane" |
+| Permission | `PermissionRequest` | the agent's next activity, a newer turn-ending error, or the asking Code Mode cell finishing for a recorded Auto row ([waiting and asks](./model.md#waiting-and-asks)) | unsupported (`AskRoute::Pane`); refused with exit 3 and a pane focus command (`AskCommands::pane_refusal`: "can only be answered in its pane: rimz agents focus ...") |
 | Question | `PreToolUse` for `request_user_input`, with question ids, headings, labels, and descriptions parsed into options | `PostToolUse` for the same tool, carrying the id-keyed answers | one option per question: Down to the option, then Enter, which advances to the next question and submits after the last |
 | Async question | an accepted `PostToolUse` for `request_user_input_async`; one ask per title, with optional string options | a `UserPromptSubmit` reply envelope that names the question; an ordinary prompt or a turn close clears all | refused with a pane pointer; answer in Codex's question editor with Shift+Left |
 | Plan approval | `Stop` resting on a rollout plan | `UserPromptSubmit`, which records the submitted prompt (capped at 1000 characters) as the answer | the single option `implement`: Enter on the default "Yes, implement this plan" row, which also switches Codex from Plan mode to Default mode |
