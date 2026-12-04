@@ -1446,6 +1446,7 @@ fn classify_diagnostic(
         | DiagEvent::LocalSessionBindRejected { .. }
         | DiagEvent::SubagentDigestBackstopped { .. }
         | DiagEvent::SoftCompactReminderWithheld { .. }
+        | DiagEvent::LegacyAgentOverrideDiscarded { .. }
         | DiagEvent::LiveRosterHeld { .. }
         | DiagEvent::ClientReaped { settled: true, .. } => model::DoctorState::Contained,
         DiagEvent::FrameShrinkVerified { .. }

@@ -1085,6 +1085,7 @@ fn request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,
@@ -5586,9 +5587,15 @@ fn exec_refuses_only_fresh_launches_of_an_unshadowed_failed_profile() {
         agent: Some("dependent".into()),
         ..Default::default()
     }));
-    let mut actual: Vec<_> = [&chained, &pick, &bare, &overridden]
+    let mut actual: Vec<_> = [&chained, &pick, &bare]
         .map(|request| definition_failure(request, &machine, Some(&effective)))
         .into();
+    // Legacy `record.agent` naming a profile on an unrelated kind is discarded under D6 rather
+    // than blocking on that profile's failed kind base.
+    assert_eq!(
+        definition_failure(&overridden, &machine, Some(&effective)),
+        None
+    );
     for action in [resume.action.clone(), fork.action.clone()] {
         let mut continued = chained.clone();
         continued.action = action;
@@ -5622,7 +5629,7 @@ fn exec_refuses_only_fresh_launches_of_an_unshadowed_failed_profile() {
     actual.push(definition_failure(&seat, &machine, Some(&effective)));
     effective.profiles.0.remove("dependent");
     actual.push(definition_failure(&seat, &machine, Some(&effective)));
-    assert_eq!(actual, vec![machine.definition_failure_for("amp"); 7]);
+    assert_eq!(actual, vec![machine.definition_failure_for("amp"); 6]);
 
     let mut legacy = bare;
     legacy.identity.params.record = None;

@@ -167,6 +167,7 @@ fn resume_of<'a>(session: &'a str, l: Side<'a>) -> Resume<'a> {
         session,
         l,
         x: None,
+        harness: None,
         role: None,
         model: None,
         tier: None,

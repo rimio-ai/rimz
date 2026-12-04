@@ -811,6 +811,14 @@ pub enum DiagEvent {
         paths: Vec<PathBuf>,
         error: String,
     },
+    LegacyAgentOverrideDiscarded {
+        agent_kind: AgentKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<AgentSessionId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_name: Option<String>,
+        discarded: String,
+    },
     HostRelayRefused {
         command: String,
         reason: String,
@@ -1042,6 +1050,7 @@ impl DiagEvent {
             | Self::PaneWinsizeRepaired { .. }
             | Self::SidebarViewRepaired { .. }
             | Self::ScopedBindRestored { .. }
+            | Self::LegacyAgentOverrideDiscarded { .. }
             | Self::HiddenViewsFitted { .. }
             | Self::SupervisorConvergence { .. }
             | Self::RendererExit {
@@ -1125,6 +1134,7 @@ impl DiagEvent {
             Self::ProviderStartupExit { .. } => "provider_startup_exit",
             Self::ScopedBindRestored { .. } => "scoped_bind_restored",
             Self::ScopedBindRestoreFailed { .. } => "scoped_bind_restore_failed",
+            Self::LegacyAgentOverrideDiscarded { .. } => "legacy_agent_override_discarded",
             Self::HostRelayRefused { .. } => "host_relay_refused",
             Self::PaneWinsizeRepaired { .. } => "pane_winsize_repaired",
             Self::SidebarViewRepaired { .. } => "sidebar_view_repaired",
@@ -1469,6 +1479,15 @@ impl DiagEvent {
                 paths,
                 ..
             } => format!("{}:{agent_kind}:{agent_name:?}:{paths:?}", self.kind_name()),
+            Self::LegacyAgentOverrideDiscarded {
+                agent_kind,
+                agent_id,
+                agent_name,
+                discarded,
+            } => format!(
+                "{}:{agent_kind}:{agent_id:?}:{agent_name:?}:{discarded}",
+                self.kind_name()
+            ),
             Self::HostRelayRefused { command, .. } => format!("{}:{command}", self.kind_name()),
             Self::PaneWinsizeRepaired { pane, .. } => format!("{}:{pane}", self.kind_name()),
             Self::SidebarViewRepaired {
@@ -1622,6 +1641,15 @@ impl DiagEvent {
                     }
                     _ => format!("{agent}: protected binds restored for {paths}"),
                 }
+            }
+            Self::LegacyAgentOverrideDiscarded {
+                agent_kind,
+                agent_name,
+                discarded,
+                ..
+            } => {
+                let agent = agent_name.as_deref().unwrap_or(agent_kind.as_str());
+                format!("{agent}: discarded legacy launch-record agent override `{discarded}`")
             }
             Self::HostRelayRefused { command, reason } => {
                 format!("host launch relay refused `{command}`: {reason}")

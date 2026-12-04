@@ -211,6 +211,7 @@ fn fresh_exec(kind: &str, prompt: Option<&str>) -> ExecRequest {
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
     }
 }
 
@@ -9790,12 +9791,12 @@ fn explain_reports_one_chain_for_subagent_flags_model_routing_and_recorded_handl
             "finder_chain": ["finder", "antigravity"],
             "child_degraded": false,
             "child_kind": "codex",
-            "child_chain": ["advisor", "astra", "codex"],
+            "child_chain": ["advisor", "codex"],
             "direct_degraded": false,
             "direct_kind": "codex",
-            "direct_chain": ["reviewer", "astra", "codex"],
-            "direct_subagents": ["advisor"],
-            "direct_model_reminder": false,
+            "direct_chain": ["reviewer", "codex"],
+            "direct_subagents": null,
+            "direct_model_reminder": true,
         }),
         "sub_flag_err={sub_flag_err}\nchild_err={child_err}\ndirect_err={direct_err}"
     );
@@ -10508,6 +10509,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
         };
         resume.identity.params.isolation = Some(rimz::config::Isolation::Host);
         resume.identity.params.record = Some(Box::new(rimz::agents::LaunchRecord {
@@ -10672,6 +10674,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
         };
         env.rimz()
             .args(exec_args(&env, &request))
@@ -10955,6 +10958,7 @@ esac"#,
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
         };
         request.identity.params.isolation = Some(rimz::config::Isolation::Host);
         let wrapper = env
@@ -11194,6 +11198,7 @@ esac"#,
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
     };
     resume.identity.params.isolation = Some(rimz::config::Isolation::Host);
     let duty_marker = env.home_root.join("supervise-duty.log");
@@ -15847,5 +15852,269 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
     assert!(
         stdout.contains("general") && stdout.contains("inherit"),
         "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_second_replay() {
+    use rimz::diag::record::{DiagEvent, DiagSeverity};
+    use rimz::harness::resume::{
+        ResumeContext, SingleResumeOptions, plan_recorded_resume, plan_resume,
+    };
+
+    let decode_argv = |argv: &[String]| -> rimz::harness::launch::ExecRequest {
+        let path = argv
+            .windows(2)
+            .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+            .expect("exec request path");
+        let payload = std::fs::read_to_string(path).expect("exec request contents");
+        let worktree = argv.windows(2).find_map(|pair| {
+            (pair[0] == "--worktree-path").then(|| std::path::Path::new(&pair[1]))
+        });
+        let kind = &argv
+            .windows(3)
+            .find(|words| words[0] == "agents" && words[1] == "exec")
+            .expect("exec wrapper")[2];
+        rimz::harness::launch::decode_exec_request(kind, worktree, &payload)
+            .expect("decode exec request")
+    };
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    for (name, front, body) in [
+        (
+            "claude",
+            "description: Claude base\ntools: [Read]",
+            "Claude.",
+        ),
+        (
+            "worker",
+            "description: Worker\nagent: claude\nmodel: opus\neffort: high",
+            "Work.",
+        ),
+        (
+            "reviewer",
+            "description: Reviewer\nagent: claude\nmodel: sonnet\neffort: low",
+            "Review.",
+        ),
+    ] {
+        crate::common::write_definition(&env, "agents", name, front, body);
+    }
+    let workspace = env.resolve_workspace(&env.project_root);
+    let session_id = AgentSessionId::from("legacy-diag-sess");
+    let launch_id = AgentSessionId::from("launch_legacy_diag");
+    let kind = AgentKind::new_unchecked("claude");
+    env.store()
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &kind,
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: session_id.clone(),
+                launch_id: Some(launch_id.clone()),
+                agent_name: "legacy-otter".to_owned(),
+                agent_name_explicit: true,
+                launch: LaunchParams {
+                    profile: Some("worker".to_owned()),
+                    isolation: Some(rimz::config::Isolation::Host),
+                    record: Some(Box::new(rimz::agents::LaunchRecord {
+                        model: Some("opus".to_owned()),
+                        effort: Some("high".to_owned()),
+                        agent: Some("reviewer".to_owned()),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+
+    let discard_records = || {
+        env.diag_records(&workspace.session_name)
+            .into_iter()
+            .filter(|rec| matches!(rec.event, DiagEvent::LegacyAgentOverrideDiscarded { .. }))
+            .collect::<Vec<_>>()
+    };
+
+    // 1. Preview (`rimz agents explain @legacy-otter --json`) emits zero diagnostics.
+    env.rimz()
+        .args(["agents", "explain", "@legacy-otter", "--json"])
+        .assert()
+        .success();
+    assert!(
+        discard_records().is_empty(),
+        "explain must emit zero discard diagnostics"
+    );
+
+    // 2. Store fold, hibernation preflight (`restart_posture`), resume planning, and team-restore
+    //    hold planning emit zero diagnostics.
+    let audit = env
+        .store()
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap();
+    let stored = audit
+        .agents
+        .iter()
+        .find(|row| row.agent_id == session_id)
+        .expect("stored legacy agent")
+        .clone();
+    let machine = rimz::config::MachineConfig::parse_text(
+        &env.rimz_home().join("config.toml"),
+        &std::fs::read_to_string(env.rimz_home().join("config.toml")).unwrap(),
+        &env.rimz_home(),
+    )
+    .unwrap();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, &env.project_root, &env.rimz_home())
+            .unwrap();
+    let _ = rimz::launcher::swap::restart_posture(&stored, &env.project_root, &machine).unwrap();
+    let runtime = env.runtime_paths();
+    let resume_ctx = ResumeContext {
+        in_place: false,
+        project_root: Some(&env.project_root),
+        workspace_id: &workspace.workspace_id,
+        rimz_bin: &env.rimz_bin(),
+        runtime: &runtime,
+        profiles: &effective.profiles,
+        subagent_profiles: &effective.subagent_profiles,
+        selection: &rimz::config::Selection::default(),
+        max: 10,
+        accounts: &machine.accounts,
+    };
+    let (first_plan, _) = plan_recorded_resume(
+        &stored,
+        resume_ctx,
+        &SingleResumeOptions::default(),
+        |_| true,
+        |_| true,
+    );
+    assert!(first_plan.skipped.is_empty(), "{:?}", first_plan.skipped);
+    let _ = plan_resume(&audit.agents, &audit.ended, resume_ctx, |_| true, |_| true);
+    // Building a team-restore / unload hold command (`rimz agents exec --hold-unloaded`) emits
+    // zero discard diagnostics too.
+    let hold_request = rimz::harness::launch::HoldUnloadedRequest {
+        workspace_id: workspace.workspace_id.clone(),
+        session_name: workspace.session_name.clone(),
+        project_root: env.project_root.clone(),
+        kind: kind.clone(),
+        agent_id: session_id.clone(),
+        launch_id: Some(launch_id.clone()),
+        name: Some("legacy-otter".to_owned()),
+        handle: Some("legacy-otter".to_owned()),
+        epoch: None,
+        cwd: Some(env.project_root.clone()),
+        entered_worktree: None,
+        close_pane_on_exit: false,
+        attach_on_start: false,
+        wake_error: None,
+        frozen_at: None,
+        unloaded_at: None,
+        reclaimed_bytes: 0,
+    };
+    let _hold_argv =
+        rimz::harness::launch::hold_unloaded_argv(&env.rimz_bin(), &runtime, &hold_request)
+            .unwrap();
+    assert!(
+        discard_records().is_empty(),
+        "preflight, plan, and hold must emit zero discard diagnostics"
+    );
+
+    // 3. Actual relaunch through `rimz agents exec` emits exactly one diagnostic after spawn
+    //    and writes the converted record on attach.
+    let shim_path = write_env_dump_shim(&env, "claude");
+    let shim_dir = shim_path.parent().expect("shim dir");
+    let dump = env.home_root.join("legacy-diag-env.dump");
+    let first_argv = &first_plan.tabs[0].layout.columns[0].panes[0].argv;
+    let first_req = decode_argv(first_argv);
+    assert_eq!(
+        first_req.discarded_legacy_agent.as_deref(),
+        Some("reviewer")
+    );
+    assert_eq!(
+        first_req
+            .identity
+            .params
+            .record
+            .as_ref()
+            .and_then(|r| r.agent.as_deref()),
+        None
+    );
+    env.rimz()
+        .args(&first_argv[1..])
+        .arg("--root")
+        .arg(&env.project_root)
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(shim_dir))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+        .env("TMUX_PANE", "%9")
+        .assert_success_within_timeout("first legacy resume exec");
+
+    let after_first = discard_records();
+    assert_eq!(after_first.len(), 1, "{after_first:#?}");
+    assert_eq!(after_first[0].severity, DiagSeverity::Info);
+    assert_eq!(
+        after_first[0].event,
+        DiagEvent::LegacyAgentOverrideDiscarded {
+            agent_kind: kind.clone(),
+            agent_id: Some(session_id.clone()),
+            agent_name: Some("legacy-otter".to_owned()),
+            discarded: "reviewer".to_owned(),
+        }
+    );
+
+    // 4. The next replay of the now-converted row emits zero new diagnostics.
+    let converted = env
+        .store()
+        .runtime_projection(rimz::RuntimeScope::Audit)
+        .unwrap()
+        .agents
+        .into_iter()
+        .find(|row| row.agent_id == session_id)
+        .expect("converted row");
+    assert_eq!(
+        converted
+            .record
+            .as_deref()
+            .and_then(|record| record.agent.as_deref()),
+        None
+    );
+    let (second_plan, _) = plan_recorded_resume(
+        &converted,
+        resume_ctx,
+        &SingleResumeOptions::default(),
+        |_| true,
+        |_| true,
+    );
+    let second_argv = &second_plan.tabs[0].layout.columns[0].panes[0].argv;
+    let second_req = decode_argv(second_argv);
+    assert_eq!(second_req.discarded_legacy_agent, None);
+    env.rimz()
+        .args(&second_argv[1..])
+        .arg("--root")
+        .arg(&env.project_root)
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(shim_dir))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+        .env("TMUX_PANE", "%9")
+        .assert_success_within_timeout("second converted resume exec");
+    assert_eq!(
+        discard_records().len(),
+        1,
+        "second replay of converted row must emit no new diagnostic"
     );
 }

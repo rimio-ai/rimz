@@ -481,6 +481,9 @@ pub struct ResumeLaunchPosture {
     pub fast: Option<bool>,
     pub code_mode: Option<bool>,
     pub budget: Option<String>,
+    /// Legacy `LaunchRecord::agent` override discarded on replay; carried separately from the
+    /// converted `record` and emitted once after spawn.
+    pub discarded_legacy_agent: Option<String>,
 }
 
 impl ResumeLaunchPosture {
@@ -506,6 +509,7 @@ impl ResumeLaunchPosture {
             rimz_capabilities: self.rimz_capabilities,
             allowed_tools: self.allowed_tools,
             tools: self.tools,
+            discarded_legacy_agent: self.discarded_legacy_agent,
             launch: crate::agents::LaunchParams {
                 profile,
                 tier: self.tier,
@@ -558,6 +562,7 @@ impl ResumeLaunchPosture {
             tools: self.tools.clone(),
             isolation_default: self.isolation_default,
             reminder_section,
+            discarded_legacy_agent: self.discarded_legacy_agent.clone(),
             ..crate::harness::launch::ExecRequest::bare_launch(kind, Vec::new())
         }
     }
@@ -591,6 +596,7 @@ impl From<&AgentCell> for ResumeLaunchPosture {
             fast: cell.launch.fast,
             code_mode: cell.launch.code_mode,
             budget: cell.launch.budget.clone(),
+            discarded_legacy_agent: cell.discarded_legacy_agent.clone(),
         }
     }
 }
@@ -2145,12 +2151,12 @@ pub(super) fn finalize_agent_cell(
     cell.launch.record = Some(Box::new(crate::agents::LaunchRecord {
         model: cell.launch.model.clone(),
         effort: cell.launch.effort.clone(),
-        agent: options.agent_base.map(str::to_owned).or_else(|| {
-            cell.launch
-                .record
-                .as_ref()
-                .and_then(|record| record.agent.clone())
-        }),
+        harness: cell
+            .launch
+            .record
+            .as_ref()
+            .and_then(|record| record.harness.clone()),
+        agent: options.agent_base.map(str::to_owned),
         fast: cell.launch.fast,
         code_mode: if is_resume {
             cell.launch

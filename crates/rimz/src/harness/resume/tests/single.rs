@@ -131,11 +131,11 @@ fn recorded_model_override_refuses_a_tier_name_and_another_provider_model() {
     }
 }
 
-/// `--model` on a resume rebuilds under the `--agent` the session recorded, so the effort is the
-/// one the build under that agent and model gives, not the record's.
+/// `--model` on a resume rebuilds on the session's kind and profile (discarding any legacy
+/// profile name in `record.agent` under D6), so the effort is the one that build gives.
 #[test]
 fn recorded_model_override_takes_the_effort_of_the_build_under_the_recorded_agent() {
-    for (agent, expected) in [(None, "medium"), (Some("low"), "low")] {
+    for agent in [None, Some("low")] {
         let mut profiles = project_profiles(
             "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
              [profiles.low]\ndescription = 'Low'\nagent = 'claude'\neffort = 'low'\n",
@@ -164,11 +164,12 @@ fn recorded_model_override_takes_the_effort_of_the_build_under_the_recorded_agen
         assert_eq!(request.identity.params.model.as_deref(), Some("sonnet"));
         assert_eq!(
             request.identity.params.effort.as_deref(),
-            Some(expected),
+            Some("medium"),
             "{agent:?}"
         );
+        assert_eq!(request.discarded_legacy_agent.as_deref(), agent);
         let record = request.identity.params.record.unwrap();
-        assert_eq!(record.agent.as_deref(), agent);
+        assert_eq!(record.agent, None);
     }
 }
 
@@ -392,8 +393,8 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
     assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
 }
 
-/// `--tier` on a resume rebuilds under the `--agent` the session recorded, so the tier changes
-/// only the model, tier and effort, and the effort is the one the build under that agent gives.
+/// `--tier` on a resume rebuilds on the session's profile and kind, discarding a legacy profile
+/// name in `record.agent` under D6.
 #[test]
 fn recorded_tier_override_rebuilds_under_the_recorded_agent() {
     let profiles = project_profiles(
@@ -417,7 +418,9 @@ fn recorded_tier_override_rebuilds_under_the_recorded_agent() {
     );
     let request = decode_exec_request(&single_pane_argv(&plan));
     assert_eq!(request.identity.params.model.as_deref(), Some("sonnet"));
-    assert_eq!(request.identity.params.effort.as_deref(), Some("low"));
+    assert_eq!(request.identity.params.effort.as_deref(), Some("xhigh"));
+    assert_eq!(request.discarded_legacy_agent.as_deref(), Some("low"));
+    assert_eq!(request.identity.params.record.unwrap().agent, None);
 }
 
 #[test]
@@ -741,8 +744,9 @@ fn unsupported_explicit_effort_warns_and_resumes() {
     assert!(facts.is_some());
 }
 
-/// A resume whose recorded `--agent` or profile no longer resolves degrades to bare with a
-/// warning, and `--model` or `--tier` applies on that bare posture rather than refusing.
+/// A resume whose profile no longer resolves degrades to bare with a warning, while an unknown
+/// legacy `record.agent` is discarded without degrading; `--model` or `--tier` applies in both
+/// cases rather than refusing.
 #[test]
 fn model_or_tier_override_applies_on_a_degraded_replay() {
     let tiers = crate::config::tiers::TierConfig::default();
@@ -771,12 +775,25 @@ fn model_or_tier_override_applies_on_a_degraded_replay() {
                 },
             );
             assert!(plan.skipped.is_empty(), "{gone} {tier}: {:?}", plan.skipped);
-            assert!(
-                plan.warnings.iter().any(|w| w.contains("resuming bare")),
-                "{gone} {tier}: {:?}",
-                plan.warnings
-            );
             let request = decode_exec_request(&single_pane_argv(&plan));
+            if gone == "profile" {
+                assert!(
+                    plan.warnings.iter().any(|w| w.contains("resuming bare")),
+                    "{gone} {tier}: {:?}",
+                    plan.warnings
+                );
+            } else {
+                assert!(
+                    plan.warnings.is_empty(),
+                    "{gone} {tier}: {:?}",
+                    plan.warnings
+                );
+                assert_eq!(
+                    request.discarded_legacy_agent.as_deref(),
+                    Some("gone"),
+                    "{gone} {tier}"
+                );
+            }
             assert_eq!(
                 request.identity.params.model.as_deref(),
                 Some(if tier { "sonnet" } else { "haiku" }),
@@ -1010,6 +1027,8 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
     assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     assert!(plan.skipped.is_empty(), "{:?}", plan.skipped);
     let request = decode_exec_request(&single_pane_argv(&plan));
+    // Legacy profile `record.agent = "astra"` is discarded under D6 while the portable subagent
+    // definition still replays on the session's `codex` kind with saved model and effort.
     assert_eq!(
         request
             .identity
@@ -1017,8 +1036,9 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
             .record
             .as_ref()
             .and_then(|r| r.agent.as_deref()),
-        Some("astra")
+        None
     );
+    assert_eq!(request.discarded_legacy_agent.as_deref(), Some("astra"));
     assert_eq!(request.identity.params.model.as_deref(), Some("astra"));
     assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
     let base_prompt = std::fs::read_to_string(
@@ -1357,10 +1377,12 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
     let runtime = crate::RuntimePaths::for_state(&state).unwrap();
     let options = SingleResumeOptions::default();
-    for (label, agent) in [
-        ("sub_worker", &sub_worker),
-        ("kind_named", &kind_named),
-        ("failed_ov", &failed_ov),
+    for (label, agent, expect_degrade) in [
+        ("sub_worker", &sub_worker, true),
+        ("kind_named", &kind_named, true),
+        // Legacy profile `record.agent = "ov"` is discarded under D6 rather than degrading on
+        // `[subagents.profiles.ov]`.
+        ("failed_ov", &failed_ov, false),
     ] {
         let (plan, _) = plan_recorded_resume(
             agent,
@@ -1381,11 +1403,21 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
             |_| true,
         );
         assert_eq!(plan.tabs.len(), 1, "{label}");
-        assert!(
-            plan.warnings.iter().any(|w| w.contains("resuming bare")),
-            "{label}: expected degrade warning, got {:?}",
-            plan.warnings
-        );
+        if expect_degrade {
+            assert!(
+                plan.warnings.iter().any(|w| w.contains("resuming bare")),
+                "{label}: expected degrade warning, got {:?}",
+                plan.warnings
+            );
+        } else {
+            assert!(
+                plan.warnings.is_empty(),
+                "{label}: expected clean D6 replay, got {:?}",
+                plan.warnings
+            );
+            let request = decode_exec_request(&single_pane_argv(&plan));
+            assert_eq!(request.discarded_legacy_agent.as_deref(), Some("ov"));
+        }
     }
 }
 

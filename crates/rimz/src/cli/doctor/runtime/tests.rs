@@ -1734,3 +1734,17 @@ fn duplicate_sidebar_sessions_group_by_backend_and_session() {
         ]
     );
 }
+
+#[test]
+fn legacy_agent_override_discarded_classifies_as_contained_info() {
+    let event = DiagEvent::LegacyAgentOverrideDiscarded {
+        agent_kind: rimz::ids::AgentKind::new_unchecked("claude"),
+        agent_id: Some("sess-1".into()),
+        agent_name: Some("bright-otter".into()),
+        discarded: "reviewer".into(),
+    };
+    assert_eq!(
+        classify_diagnostic(&event, event.severity()),
+        (model::DoctorState::Contained, model::DoctorImpact::Info)
+    );
+}

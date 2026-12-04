@@ -721,8 +721,9 @@ impl LaunchAgents {
     }
 
     /// Refuse failed definitions consumed by a launch in `scope`, leaving legacy bare rows alone:
-    /// the profile is read from the table `scope` resolves it from, and the recorded `--agent`
-    /// from that table then, on a subagent launch, the agents table.
+    /// the profile is read from the table `scope` resolves it from, and the session's actual kind
+    /// base is checked when the launch carries a profile or record. Legacy `LaunchRecord.agent`
+    /// values are not looked up here.
     pub fn block_failed_launch(
         &self,
         kind: &crate::ids::AgentKind,
@@ -732,18 +733,32 @@ impl LaunchAgents {
     ) -> Result<()> {
         let (table_scope, profiles) =
             scope.resolve_launch(profile, &self.profiles, &self.subagent_profiles);
-        let fallback = (scope == ProfileScope::Subagents).then_some(&self.profiles);
         if let Some(name) = profile.or_else(|| record.map(|_| kind.as_str())) {
             self.block_failed_profile(name, Some(kind.as_str()), table_scope, profiles)?;
         }
-        if let Some(agent) = record.and_then(|record| record.agent.as_deref()) {
-            self.block_failed_override(
-                agent,
-                Some(kind.as_str()),
-                table_scope,
-                profiles,
-                fallback,
-            )?;
+        let kind_name = kind.as_str();
+        let profile_valid_on_kind = profile.is_some_and(|name| {
+            profiles
+                .0
+                .get(profiles.key(name))
+                .is_some_and(|row| row.agent == kind_name)
+        });
+        if (profile.is_some() || record.is_some())
+            && !profile_valid_on_kind
+            && let Some(detail) = profiles
+                .failed(kind_name)
+                .or_else(|| self.profiles.failed(kind_name))
+                .or_else(|| {
+                    (!profiles.0.contains_key(kind_name)
+                        && !self.profiles.0.contains_key(kind_name))
+                    .then(|| {
+                        self.machine_failure(ProfileScope::Agents, kind_name)
+                            .map(String::as_str)
+                    })
+                    .flatten()
+                })
+        {
+            return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
         }
         Ok(())
     }

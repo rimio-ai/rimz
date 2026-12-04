@@ -278,6 +278,7 @@ fn exec_request(kind: &str, action: ExecAction) -> ExecRequest {
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
     }
 }
 

@@ -2097,6 +2097,7 @@ impl Fixture {
             identity: ExecIdentity::default(),
             rimz_capabilities: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
         };
         request.identity.params = rimz::agents::LaunchParams {
             team: Some("forge".to_owned()),

@@ -1778,3 +1778,30 @@ fn upload_failures_round_trip_as_warnings_with_upload_failed_summary() {
     };
     assert_ne!(decoded.identity_key(), other.identity_key());
 }
+
+#[test]
+fn legacy_agent_override_discarded_round_trips_as_info_and_keys_per_agent() {
+    let wire = serde_json::json!({
+        "kind": "legacy_agent_override_discarded",
+        "agent_kind": "claude",
+        "agent_id": "sess-1",
+        "agent_name": "bright-otter",
+        "discarded": "reviewer",
+    });
+    let decoded = serde_json::from_value::<DiagEvent>(wire.clone()).expect("decode discard event");
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), wire);
+    assert_eq!(decoded.severity(), DiagSeverity::Info);
+    assert_eq!(decoded.kind_name(), "legacy_agent_override_discarded");
+    assert_eq!(decoded.family(), "legacy_agent_override_discarded");
+    assert!(decoded.summary().contains("bright-otter"));
+    assert!(decoded.summary().contains("reviewer"));
+
+    // Distinct legacy agents discarding the same profile name must not suppress one another.
+    let other_agent = DiagEvent::LegacyAgentOverrideDiscarded {
+        agent_kind: AgentKind::new_unchecked("claude"),
+        agent_id: Some("sess-2".into()),
+        agent_name: Some("quiet-fox".into()),
+        discarded: "reviewer".into(),
+    };
+    assert_ne!(decoded.identity_key(), other_agent.identity_key());
+}

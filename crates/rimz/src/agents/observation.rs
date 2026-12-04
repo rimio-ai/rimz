@@ -53,8 +53,12 @@ pub struct LaunchedBy {
 pub struct LaunchRecord {
     pub model: Option<String>,
     pub effort: Option<String>,
-    /// The `--agent <PROFILE|KIND>` override this launch replays on restart, or `None`. Not
-    /// the launched profile: that is `AgentState::profile`.
+    /// The canonical `Runtime::name()` of an explicitly chosen harness, omitted when none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// The legacy `--agent <PROFILE|KIND>` override recorded by older binaries; read and carried
+    /// through unconverted rows, omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
     /// Provider fast mode, replayed like `model`: `true` on, `false` forced off, omitted
     /// for auto. A record written before off was forced omits it for off too, and replays as
@@ -75,6 +79,14 @@ pub struct LaunchRecord {
     pub loop_section: Option<String>,
 }
 
+/// The replay-time harness recovered from a [`LaunchRecord`] on a session kind, plus any legacy
+/// `LaunchRecord::agent` value discarded because it did not name a runtime of that kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplayHarness {
+    pub runtime: Option<super::Runtime>,
+    pub discarded_legacy_agent: Option<String>,
+}
+
 impl LaunchRecord {
     pub fn replay_or_new(
         record: Option<&Self>,
@@ -85,12 +97,47 @@ impl LaunchRecord {
         Box::new(record.cloned().unwrap_or_else(|| Self {
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
+            harness: None,
             agent: None,
             fast,
             code_mode: None,
             auto_compact: None,
             loop_section: None,
         }))
+    }
+
+    /// Map a stored record and its session kind to the same-kind harness runtime to replay and
+    /// any discarded legacy `agent` override value.
+    pub fn replay_harness(&self, session_kind: &str) -> ReplayHarness {
+        if let Some(harness) = self
+            .harness
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+        {
+            return ReplayHarness {
+                runtime: super::find_runtime(harness).filter(|rt| rt.kind() == session_kind),
+                discarded_legacy_agent: None,
+            };
+        }
+        let Some(legacy) = self
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|raw| !raw.is_empty())
+        else {
+            return ReplayHarness::default();
+        };
+        match super::find_runtime(legacy) {
+            Some(runtime) if runtime.kind() == session_kind => ReplayHarness {
+                runtime: Some(runtime),
+                discarded_legacy_agent: None,
+            },
+            _ => ReplayHarness {
+                runtime: None,
+                discarded_legacy_agent: Some(legacy.to_owned()),
+            },
+        }
     }
 }
 
@@ -1145,5 +1192,91 @@ mod tests {
         }
         let old_row: OldAgentState = serde_json::from_value(state_nobody).unwrap();
         assert_eq!(old_row.agent_id, "peer-1");
+    }
+
+    #[test]
+    fn replay_harness_converts_legacy_agent_and_keeps_same_kind_harness() {
+        use super::{LaunchRecord, ReplayHarness};
+        use crate::agents::find_runtime;
+
+        let opencode = find_runtime("opencode").expect("opencode runtime");
+        let opencode_mini = find_runtime("opencode-mini").expect("opencode-mini runtime");
+        let antigravity = find_runtime("antigravity").expect("antigravity runtime");
+
+        // Converted `harness` matching session kind replays without a discard notice.
+        let converted = LaunchRecord {
+            harness: Some("opencode-mini".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            converted.replay_harness("opencode"),
+            ReplayHarness {
+                runtime: Some(opencode_mini),
+                discarded_legacy_agent: None,
+            }
+        );
+
+        // `harness` naming another kind does not apply and emits no legacy discard notice.
+        let wrong_harness = LaunchRecord {
+            harness: Some("codex".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            wrong_harness.replay_harness("claude"),
+            ReplayHarness::default()
+        );
+
+        // Legacy `agent` naming a same-kind variant, canonical kind, or alias converts cleanly.
+        for (legacy_agent, session_kind, expected_runtime) in [
+            ("opencode-mini", "opencode", opencode_mini),
+            ("opencode", "opencode", opencode),
+            ("agy", "antigravity", antigravity),
+        ] {
+            let record = LaunchRecord {
+                agent: Some(legacy_agent.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                record.replay_harness(session_kind),
+                ReplayHarness {
+                    runtime: Some(expected_runtime),
+                    discarded_legacy_agent: None,
+                },
+                "legacy_agent={legacy_agent} session_kind={session_kind}"
+            );
+        }
+
+        // Legacy `agent` naming another kind, a profile, or an unknown word is discarded.
+        for (legacy_agent, session_kind) in [
+            ("codex", "claude"),
+            ("astra", "codex"),
+            ("nosuch", "claude"),
+        ] {
+            let record = LaunchRecord {
+                agent: Some(legacy_agent.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                record.replay_harness(session_kind),
+                ReplayHarness {
+                    runtime: None,
+                    discarded_legacy_agent: Some(legacy_agent.into()),
+                },
+                "legacy_agent={legacy_agent} session_kind={session_kind}"
+            );
+        }
+
+        // Blank or absent values yield neither runtime nor discard notice.
+        for agent in [None, Some(""), Some("   ")] {
+            let record = LaunchRecord {
+                agent: agent.map(str::to_owned),
+                ..Default::default()
+            };
+            assert_eq!(
+                record.replay_harness("claude"),
+                ReplayHarness::default(),
+                "agent={agent:?}"
+            );
+        }
     }
 }

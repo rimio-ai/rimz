@@ -822,6 +822,10 @@ pub struct ExecRequest {
     /// a refusal or pre-session exit returns the wrapper to the hold instead of settling ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unload_wake: Option<UnloadWakeContext>,
+    /// Legacy `LaunchRecord::agent` value discarded on replay; emitted once by the exec wrapper
+    /// after a successful provider spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discarded_legacy_agent: Option<String>,
     #[serde(default)]
     pub identity: ExecIdentity,
 }
@@ -1180,6 +1184,7 @@ impl ExecRequest {
             allowed_tools: cell.allowed_tools.clone(),
             tools: cell.tools.clone(),
             isolation_default: cell.isolation_default,
+            discarded_legacy_agent: cell.discarded_legacy_agent.clone(),
             identity,
             worktree_path,
             close_pane_on_exit,
@@ -1217,6 +1222,7 @@ impl ExecRequest {
             reminder_section: None,
             result_file: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
             identity: ExecIdentity::default(),
         }
     }

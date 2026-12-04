@@ -137,6 +137,7 @@ fn exec_resume(kind: &str, id: &str) -> Vec<String> {
         &crate::harness::launch::ExecRequest {
             result_file: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
             isolation_default: None,
             kind: AgentKind::new_unchecked(kind),
             action: crate::harness::launch::ExecAction::Resume {

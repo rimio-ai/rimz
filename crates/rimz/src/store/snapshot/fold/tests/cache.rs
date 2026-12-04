@@ -91,6 +91,93 @@ fn pre_code_mode_rollup_cache_is_refolded() {
 }
 
 #[test]
+fn pre_harness_rollup_cache_is_refolded() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let cache = RollupCache {
+        version: 93,
+        extent: event_log::LogExtent {
+            generation: 0,
+            offset: 0,
+        },
+        file_id: None,
+        raw_agents: Vec::new(),
+        resume_outcomes: Vec::new(),
+        agent_identity: AgentIdentityState::default(),
+        saw_session_rebirth: false,
+    };
+    write_rollup_cache(&paths, &cache).unwrap();
+    assert!(read_rollup_cache(&paths.rollup_cache().unwrap()).is_none());
+}
+
+#[test]
+fn legacy_launch_record_agent_survives_warm_cache_rotation_and_cold_fold() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace.clone(), dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let launched = EventEnvelope::agent_launched(
+        workspace.clone(),
+        "session",
+        &AgentKind::new_unchecked("claude"),
+        AgentLaunchPayload {
+            system_prompt_digest: None,
+            agent_id: AgentSessionId::from("legacy-sess"),
+            launch_id: Some(AgentSessionId::from("launch_legacy")),
+            agent_name: "legacy-fox".to_owned(),
+            agent_name_explicit: true,
+            launch: crate::agents::LaunchParams {
+                profile: Some("worker".to_owned()),
+                record: Some(Box::new(crate::agents::LaunchRecord {
+                    model: Some("opus".to_owned()),
+                    effort: Some("high".to_owned()),
+                    agent: Some("reviewer".to_owned()),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            },
+            state: AgentLaunchState::Bound,
+            run_id: None,
+            pane_id: None,
+            runtime_owner: None,
+            worktree_path: Some(dir.path().display().to_string()),
+            worktree_branch: None,
+            prompt: None,
+            description: None,
+        },
+    );
+    event_log::append(&paths.events_log, &launched).unwrap();
+
+    // Warm cache fold keeps the legacy value verbatim.
+    let (cache, warm_agents, _) = catch_up_rollup(&paths).unwrap();
+    write_rollup_cache(&paths, &cache).unwrap();
+    let warm_record = warm_agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "legacy-sess")
+        .and_then(|row| row.record.as_deref())
+        .expect("warm record");
+    assert_eq!(warm_record.agent.as_deref(), Some("reviewer"));
+    assert_eq!(warm_record.harness, None);
+
+    // Stage carryover, rotate the event log, drop the rollup cache, and cold-fold.
+    stage_carryover_for_rotation(&paths, 1).unwrap();
+    assert!(rotate(&paths).rotation.is_rotated());
+    let _ = std::fs::remove_file(paths.rollup_cache().unwrap());
+    let (_, cold_agents, _) = RollupCursor::new().fold(&paths).unwrap();
+    let cold_record = cold_agents
+        .iter()
+        .find(|row| row.agent_id.as_str() == "legacy-sess")
+        .and_then(|row| row.record.as_deref())
+        .expect("cold record after rotation");
+    assert_eq!(cold_record.agent.as_deref(), Some("reviewer"));
+    assert_eq!(cold_record.harness, None);
+    assert_eq!(cold_record.model.as_deref(), Some("opus"));
+    assert_eq!(cold_record.effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn rollup_rows_keep_the_plain_row_wire_bytes() {
     use std::borrow::Borrow;
 

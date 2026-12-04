@@ -148,7 +148,7 @@ pub use managed_source::{
 };
 pub use observation::{
     AgentLifecycleObservation, AgentUsageSummary, AnsweredQuestion, AskQueueEdit, Automation,
-    LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, ReportTo, SessionOrigin,
+    LaunchParams, LaunchRecord, LaunchedBy, QueuedQuestion, ReplayHarness, ReportTo, SessionOrigin,
     SpawnedSubagent, SubagentCorrelation, SubagentCorrelationInput, SubagentSpawnInput, TierPass,
     TierSkip, TierSkipReason, TierStamp, TierUnbuildable,
 };

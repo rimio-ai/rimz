@@ -312,6 +312,7 @@ fn spawn_unload_fixture(opts: ShimOptions) -> Option<UnloadFixture> {
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: Some(rimz::config::Isolation::Host),
         kind: AgentKind::new_unchecked(kind_name),
         action: rimz::harness::launch::ExecAction::Launch {

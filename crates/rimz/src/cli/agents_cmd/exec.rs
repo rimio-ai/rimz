@@ -638,6 +638,35 @@ fn launch_and_supervise(
     let child = command
         .spawn()
         .with_context(|| format!("running {program}"))?;
+    if let Some(discarded) = &request.discarded_legacy_agent {
+        let agent_id = attach_target
+            .as_ref()
+            .map(|target| target.1.clone())
+            .or_else(|| {
+                launch_identity
+                    .as_ref()
+                    .map(|identity| identity.agent_id.clone())
+            })
+            .or_else(|| {
+                request
+                    .identity
+                    .launch_id
+                    .as_deref()
+                    .map(AgentSessionId::from)
+            });
+        let agent_name = launch_identity
+            .as_ref()
+            .map(|identity| identity.name.clone())
+            .or_else(|| request.identity.name.clone());
+        diag.emit(
+            rimz::diag::record::DiagEvent::LegacyAgentOverrideDiscarded {
+                agent_kind: request.kind.clone(),
+                agent_id,
+                agent_name,
+                discarded: discarded.clone(),
+            },
+        );
+    }
     if let Some(guard) = &bind_guard {
         guard.point(child.id());
     }

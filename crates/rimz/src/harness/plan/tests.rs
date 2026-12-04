@@ -1356,17 +1356,14 @@ fn off_launch_record_keeps_its_wire_bytes() {
     };
     assert_eq!(
         serde_json::to_string(&record).unwrap(),
-        r#"{"model":"opus","effort":null,"agent":null}"#
+        r#"{"model":"opus","effort":null}"#
     );
     let forced_off = crate::agents::LaunchRecord {
         fast: Some(false),
         ..record.clone()
     };
     let wire = serde_json::to_string(&forced_off).unwrap();
-    assert_eq!(
-        wire,
-        r#"{"model":"opus","effort":null,"agent":null,"fast":false}"#
-    );
+    assert_eq!(wire, r#"{"model":"opus","effort":null,"fast":false}"#);
     assert_eq!(
         serde_json::from_str::<crate::agents::LaunchRecord>(&wire).unwrap(),
         forced_off
@@ -1376,10 +1373,7 @@ fn off_launch_record_keeps_its_wire_bytes() {
         ..record
     };
     let wire = serde_json::to_string(&fast).unwrap();
-    assert_eq!(
-        wire,
-        r#"{"model":"opus","effort":null,"agent":null,"fast":true}"#
-    );
+    assert_eq!(wire, r#"{"model":"opus","effort":null,"fast":true}"#);
     assert_eq!(
         serde_json::from_str::<crate::agents::LaunchRecord>(&wire).unwrap(),
         fast
@@ -1426,14 +1420,89 @@ fn code_mode_launch_record_keeps_wire_bytes_and_round_trips() {
             decoded_off.ok(),
         ),
         (
-            legacy,
+            r#"{"model":"opus","effort":null}"#,
             Some(record),
-            r#"{"model":"opus","effort":null,"agent":null,"code_mode":true}"#,
+            r#"{"model":"opus","effort":null,"code_mode":true}"#,
             Some(on_record),
-            r#"{"model":"opus","effort":null,"agent":null,"code_mode":false}"#,
+            r#"{"model":"opus","effort":null,"code_mode":false}"#,
             Some(off_record),
         )
     );
+}
+
+#[test]
+fn harness_launch_record_omits_agent_and_decodes_with_legacy_struct() {
+    #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+    struct LegacyLaunchRecord {
+        model: Option<String>,
+        effort: Option<String>,
+        agent: Option<String>,
+        #[serde(default)]
+        fast: Option<bool>,
+        #[serde(default)]
+        code_mode: Option<bool>,
+        #[serde(default)]
+        auto_compact: Option<u64>,
+        #[serde(default)]
+        loop_section: Option<String>,
+    }
+
+    let plain = crate::agents::LaunchRecord {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    let plain_wire = serde_json::to_string(&plain).unwrap();
+    assert_eq!(plain_wire, r#"{"model":"opus","effort":"high"}"#);
+
+    let with_harness = crate::agents::LaunchRecord {
+        model: Some("gpt-5".into()),
+        effort: Some("medium".into()),
+        harness: Some("opencode-mini".into()),
+        ..Default::default()
+    };
+    let harness_wire = serde_json::to_string(&with_harness).unwrap();
+    assert_eq!(
+        harness_wire,
+        r#"{"model":"gpt-5","effort":"medium","harness":"opencode-mini"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<crate::agents::LaunchRecord>(&harness_wire).unwrap(),
+        with_harness
+    );
+
+    // An older binary without `harness` ignores the new key and reads absent `agent` as `None`.
+    assert_eq!(
+        serde_json::from_str::<LegacyLaunchRecord>(&plain_wire).unwrap(),
+        LegacyLaunchRecord {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            agent: None,
+            fast: None,
+            code_mode: None,
+            auto_compact: None,
+            loop_section: None,
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<LegacyLaunchRecord>(&harness_wire).unwrap(),
+        LegacyLaunchRecord {
+            model: Some("gpt-5".into()),
+            effort: Some("medium".into()),
+            agent: None,
+            fast: None,
+            code_mode: None,
+            auto_compact: None,
+            loop_section: None,
+        }
+    );
+
+    // Legacy records written by older binaries keep `agent` intact through decode/re-encode.
+    let legacy_wire = r#"{"model":"opus","effort":"high","agent":"reviewer"}"#;
+    let decoded_legacy: crate::agents::LaunchRecord = serde_json::from_str(legacy_wire).unwrap();
+    assert_eq!(decoded_legacy.agent.as_deref(), Some("reviewer"));
+    assert_eq!(decoded_legacy.harness, None);
+    assert_eq!(serde_json::to_string(&decoded_legacy).unwrap(), legacy_wire);
 }
 
 #[test]
@@ -2265,6 +2334,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
         rimz_capabilities: Some(vec!["rimz-lsp:deferred".parse().unwrap()]),
         allowed_tools: Some(vec!["Read".parse().unwrap()]),
         tools: Some(vec!["Read".to_owned()]),
+        discarded_legacy_agent: Some("reviewer".to_owned()),
         launch: LaunchParams {
             mode: Some(PermissionMode::Yolo),
             model: Some("o3".to_owned()),
@@ -2295,6 +2365,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
         rimz_capabilities,
         allowed_tools,
         tools,
+        discarded_legacy_agent,
         launch,
     } = cell.clone();
 
@@ -2326,6 +2397,7 @@ fn cell_posture_projection_covers_every_agent_cell_field() {
             fast: launch.fast,
             code_mode: launch.code_mode,
             budget: launch.budget,
+            discarded_legacy_agent,
         }
     );
     for skills in [None, Some(Vec::new())] {
@@ -2400,6 +2472,7 @@ fn agent_cell_with_role(role: Option<&str>) -> Cell {
         rimz_capabilities: None,
         allowed_tools: None,
         tools: None,
+        discarded_legacy_agent: None,
         launch: LaunchParams {
             profile: role.map(|role| format!("{role}-profile")),
             role: role.map(ToOwned::to_owned),
@@ -2503,6 +2576,7 @@ fn preset_cell(kind: &str, args: &[&str], model: Option<&str>, effort: Option<&s
         rimz_capabilities: None,
         allowed_tools: None,
         tools: None,
+        discarded_legacy_agent: None,
         launch: LaunchParams {
             profile: Some(format!("{kind}-coder")),
             model: model.map(str::to_owned),
@@ -4734,6 +4808,7 @@ fn launch_options_apply_without_overwriting_spec_identity() {
             rimz_capabilities: None,
             allowed_tools: None,
             tools: None,
+            discarded_legacy_agent: None,
             launch: LaunchParams {
                 profile: Some("codex-coder".to_owned()),
                 mode,
@@ -4842,6 +4917,7 @@ fn codex_launch_leaves_native_default_unset_and_preserves_explicit_model() {
         rimz_capabilities: None,
         allowed_tools: None,
         tools: None,
+        discarded_legacy_agent: None,
         launch: LaunchParams {
             model: Some("gpt-6-astra".to_owned()),
             ..Default::default()
@@ -5365,6 +5441,7 @@ fn launch_request_names_and_metadata() {
         rimz_capabilities: None,
         allowed_tools: None,
         tools: None,
+        discarded_legacy_agent: None,
         launch: LaunchParams {
             profile: Some("codex-coder".to_owned()),
             mode: Some(PermissionMode::Yolo),
@@ -6228,6 +6305,7 @@ fn pane_command_stamps_cli_identity_and_close_policy() {
         rimz_capabilities: None,
         allowed_tools: None,
         tools: None,
+        discarded_legacy_agent: None,
         launch: LaunchParams::default(),
     });
     let launch = AgentLaunchIdentity {
@@ -6351,6 +6429,7 @@ fn pane_command_resume_keeps_prior_identity_and_replays_cell_posture() {
         rimz_capabilities: None,
         allowed_tools: None,
         tools: None,
+        discarded_legacy_agent: None,
         launch: LaunchParams {
             profile: Some("new-profile".to_owned()),
             role: Some("new-role".to_owned()),
