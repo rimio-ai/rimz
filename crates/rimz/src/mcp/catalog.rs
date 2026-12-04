@@ -85,7 +85,7 @@ impl Capability {
     /// The groups a profile's `capabilities` or `mcps` entry may name, and what `rimz`, `*`,
     /// and an absent `mcps` stand for there: every group but `rimz-blackboard` (a staged team's
     /// role seat alone, `LaunchReminders::board_seat`) and `rimz-submit` (a launch whose call
-    /// record carries an answer `schema` alone), whatever its lists say.
+    /// record carries `answer_type` alone), whatever its lists say.
     pub const LISTED: [Capability; 12] = [
         Self::Lsp,
         Self::Shell,

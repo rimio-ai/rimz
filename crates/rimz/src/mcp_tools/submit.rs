@@ -37,7 +37,9 @@ pub(super) fn submit(tools: &Tools, args: &SubmitArgs) -> Result<Answer, Failure
         Timestamp::now(),
     )
     .map_err(|error| match error {
-        SubmitErr::NoSchema | SubmitErr::Misfit(_) => Failure::new(error.to_string()),
+        SubmitErr::NoSchema | SubmitErr::Misfit(_) | SubmitErr::InvalidSchema(_) => {
+            Failure::new(error.to_string())
+        }
         SubmitErr::Store(error) => Failure::from(anyhow::Error::from(error)),
     })?;
     Ok(Answer::data(&Receipt {

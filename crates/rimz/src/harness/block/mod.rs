@@ -24,9 +24,11 @@ use crate::harness::when::WhenExpr;
 use crate::utils::time::OnceAt;
 
 mod template;
+mod type_schema;
 mod typescript;
 
 pub use template::template;
+pub use type_schema::Schema;
 pub use typescript::typescript;
 
 /// Who made a call: an agent through its MCP tool, or a workflow script.
@@ -266,10 +268,11 @@ pub struct Agent {
     /// withdraws the close.
     #[serde(default)]
     pub stay: Stay,
-    /// JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
-    /// `enum`, and `items` only. The agent is told how to hand the answer in, and the
-    /// answer stands in for its last message in `join`, any report, and the call's result.
-    pub schema: Option<Map<String, Value>>,
+    /// Type string the agent's answer must fit (e.g. `"{ verdict: 'pass' | 'fail' }"`). The
+    /// agent is told how to hand the answer in, and the answer stands in for its last message in
+    /// `join`, any report, and the call's result.
+    #[serde(default, deserialize_with = "agent_schema")]
+    pub schema: Option<Schema>,
     /// Stop the agent after this long (`90m`, `2h`, `3d`), staying or not: `join`, any report,
     /// and a script's call read timed out. A script's call pauses this clock while the agent
     /// waits on the user; the MCP tool's clock runs from launch without pausing. None by default.
@@ -765,11 +768,6 @@ impl Block for Agent {
             return Some("`existing` needs `worktree`".to_owned());
         }
         blank_worktree(self.worktree.as_deref())
-            .or_else(|| {
-                self.schema
-                    .as_ref()
-                    .and_then(|schema| schema_refusal("schema", schema))
-            })
             .or_else(|| duration_refusal("timeout", self.timeout.as_deref()))
     }
 }
@@ -1063,6 +1061,7 @@ impl Booked for Agent {
                 let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
                 nul_refusal("arguments.cwd", cwd.as_deref())
             })
+            .or_else(|| nul_refusal("arguments.schema", self.schema.as_ref().map(Schema::as_str)))
     }
 }
 
@@ -1215,179 +1214,11 @@ fn at_refusal(field: &str, raw: &str) -> Option<String> {
     })
 }
 
-/// Why `answer` does not fit `schema`, a schema `schema_refusal` passed: the path of the first
-/// misfit (`answer` for the whole, then `.field` and `[index]`) and its reason. Keys a schema's
-/// `properties` does not list are ignored.
-pub(crate) fn answer_misfit(schema: &Map<String, Value>, answer: &Value) -> Option<String> {
-    misfit_at("answer", schema, answer, false)
-}
-
-/// Why a workflow start's `args` do not fit `schema`, a schema `schema_refusal` passed: the path
-/// of the first misfit (`args` for the whole, then `.field` and `[index]`) and its reason.
-/// Unknown keys are refused wherever the schema lists `properties`; an object with no listed
-/// `properties` stays open.
-pub(in crate::harness) fn args_misfit(schema: &Map<String, Value>, args: &Value) -> Option<String> {
-    misfit_at("args", schema, args, true)
-}
-
-fn misfit_at(at: &str, schema: &Map<String, Value>, value: &Value, strict: bool) -> Option<String> {
-    if let Some(expected) = schema.get("type") {
-        let types: Vec<&str> = match expected {
-            Value::Array(types) => types.iter().filter_map(Value::as_str).collect(),
-            other => other.as_str().into_iter().collect(),
-        };
-        if !types.iter().any(|kind| is_type(kind, value)) {
-            return Some(format!("`{at}` is not of type {}", types.join(" or ")));
-        }
-    }
-    if let Some(Value::Array(allowed)) = schema.get("enum")
-        && !allowed.iter().any(|allowed| same_value(allowed, value))
-    {
-        return Some(format!("`{at}` is not one of the schema's `enum` values"));
-    }
-    if let Value::Object(fields) = value {
-        if strict
-            && let Some(Value::Object(properties)) = schema.get("properties")
-            && let Some(unknown) = fields.keys().find(|name| !properties.contains_key(*name))
-        {
-            return Some(unknown_key_refusal(at, unknown, properties));
-        }
-        if let Some(Value::Array(required)) = schema.get("required")
-            && let Some(missing) = required
-                .iter()
-                .filter_map(Value::as_str)
-                .find(|name| !fields.contains_key(*name))
-        {
-            return Some(format!("`{at}` lacks the required `{missing}`"));
-        }
-        if let Some(Value::Object(properties)) = schema.get("properties")
-            && let Some(misfit) = properties.iter().find_map(|(name, property)| {
-                let (Value::Object(property), Some(field)) = (property, fields.get(name)) else {
-                    return None;
-                };
-                misfit_at(&format!("{at}.{name}"), property, field, strict)
-            })
-        {
-            return Some(misfit);
-        }
-    }
-    if let (Value::Array(items), Some(Value::Object(item))) = (value, schema.get("items")) {
-        return items
-            .iter()
-            .enumerate()
-            .find_map(|(index, value)| misfit_at(&format!("{at}[{index}]"), item, value, strict));
-    }
-    None
-}
-
-fn unknown_key_refusal(at: &str, unknown: &str, properties: &Map<String, Value>) -> String {
-    let allowed: Vec<String> = properties.keys().map(|name| format!("`{name}`")).collect();
-    match allowed.as_slice() {
-        [] => format!("`{at}` has unknown key `{unknown}`; expected no keys"),
-        [only] => format!("`{at}` has unknown key `{unknown}`; expected only {only}"),
-        keys => format!(
-            "`{at}` has unknown key `{unknown}`; expected one of {}",
-            keys.join(", ")
-        ),
-    }
-}
-
-/// Whether a schema's `type` is a JSON type name or a non-empty array of them, so some answer
-/// can fit it.
-fn names_json_types(kind: &Value) -> bool {
-    let named = |kind: &Value| {
-        kind.as_str().is_some_and(|kind| {
-            [
-                "object", "array", "string", "number", "integer", "boolean", "null",
-            ]
-            .contains(&kind)
-        })
-    };
-    match kind {
-        Value::Array(kinds) => !kinds.is_empty() && kinds.iter().all(named),
-        kind => named(kind),
-    }
-}
-
-/// Whether `left` and `right` are the same JSON value, numbers compared by value (`1` and
-/// `1.0` alike), as JSON Schema compares an `enum` member.
-fn same_value(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(left), Value::Number(right)) => {
-            left == right
-                || left
-                    .as_f64()
-                    .is_some_and(|left| Some(left) == right.as_f64())
-        }
-        (Value::Array(left), Value::Array(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(left, right)| same_value(left, right))
-        }
-        (Value::Object(left), Value::Object(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .all(|(key, left)| right.get(key).is_some_and(|right| same_value(left, right)))
-        }
-        _ => left == right,
-    }
-}
-
-fn is_type(kind: &str, value: &Value) -> bool {
-    match kind {
-        "object" => value.is_object(),
-        "array" => value.is_array(),
-        "string" => value.is_string(),
-        "number" => value.is_number(),
-        // A number with no fractional part is an integer, `1.0` included.
-        "integer" => {
-            value.is_i64()
-                || value.is_u64()
-                || value.as_f64().is_some_and(|number| number.fract() == 0.0)
-        }
-        "boolean" => value.is_boolean(),
-        "null" => value.is_null(),
-        _ => false,
-    }
-}
-
-/// The keywords an agent's answer schema or a workflow's `meta.args` schema may use.
-const SCHEMA_KEYWORDS: [&str; 5] = ["type", "required", "properties", "enum", "items"];
-
-/// Why `schema`, given at `at`, is no valid schema: a keyword beyond `SCHEMA_KEYWORDS`, or one
-/// whose value is not that keyword's shape. `rimz agents --schema` and `meta.args` check with it
-/// too.
-pub fn schema_refusal(at: &str, schema: &Map<String, Value>) -> Option<String> {
-    schema.iter().find_map(|(keyword, value)| {
-        if !SCHEMA_KEYWORDS.contains(&keyword.as_str()) {
-            return Some(format!(
-                "`{at}` uses `{keyword}`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
-            ));
-        }
-        match (keyword.as_str(), value) {
-            ("items", Value::Object(items)) => schema_refusal(&format!("{at}.items"), items),
-            ("properties", Value::Object(properties)) => {
-                properties.iter().find_map(|(name, property)| match property {
-                    Value::Object(property) => {
-                        schema_refusal(&format!("{at}.properties.{name}"), property)
-                    }
-                    _ => Some(format!("`{at}.properties.{name}` is not a schema object")),
-                })
-            }
-            ("items" | "properties", _) => Some(format!("`{at}.{keyword}` is not an object")),
-            ("enum", Value::Array(values)) if !values.is_empty() => None,
-            ("enum", _) => Some(format!("`{at}.enum` is not a non-empty array of values")),
-            ("required", Value::Array(names)) if names.iter().all(Value::is_string) => None,
-            ("required", _) => Some(format!("`{at}.required` is not an array of field names")),
-            ("type", kind) if !names_json_types(kind) => Some(format!(
-                "`{at}.type` names no JSON type: one of `object`, `array`, `string`, `number`, `integer`, `boolean`, and `null`, or an array of them"
-            )),
-            _ => None,
-        }
-    })
+fn agent_schema<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Schema>, D::Error> {
+    Option::<Schema>::deserialize(deserializer)
+        .map_err(|error| serde::de::Error::custom(format!("`schema`: {error}")))
 }
 
 #[cfg(test)]

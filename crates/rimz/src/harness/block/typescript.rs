@@ -283,7 +283,7 @@ fn declare_block<B: Block>(out: &mut String) {
     }
     if B::NAME == BlockName::Agent {
         out.push_str(&format!(
-            "declare function {name}(block: {object} & {{ schema: object }}): Promise<any>;\n"
+            "declare function {name}(block: {object} & {{ schema: string }}): Promise<any>;\n"
         ));
     }
     out.push_str(&format!(

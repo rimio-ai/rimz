@@ -23,8 +23,7 @@ const LENSES = ['correctness', 'tests', 'docs']
 // Each takes its prompt file's name as its handle.
 const judge = (name, words, data) => agent({
   profile: 'judge', name, stay: false, timeout: '30m', prompt: brief('prompts/' + name + '.md', data),
-  schema: { type: 'object', required: ['outcome'],
-            properties: { outcome: { enum: words }, list: { type: 'array' } } } })
+  schema: `{ outcome: ${words.map(word => JSON.stringify(word)).join(' | ')}, list?: any[] }` })
 
 export default async function () {
   // Each reviewer answers clean, or findings with its list. The three run side by side, and

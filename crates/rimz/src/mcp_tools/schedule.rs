@@ -484,10 +484,7 @@ fn launch(
                 )),
             }
             if let Some(schema) = &agent.schema {
-                tail.push(format!(
-                    "--schema={}",
-                    serde_json::Value::Object(schema.clone())
-                ));
+                tail.push(format!("--schema={}", schema.as_str()));
             }
             if let Some(timeout) = &agent.timeout {
                 tail.push(format!("--timeout={timeout}"));

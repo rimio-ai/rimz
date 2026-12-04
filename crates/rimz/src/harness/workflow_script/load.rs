@@ -3,20 +3,24 @@
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::harness::block::Schema;
+
 /// What a workflow says of itself in its first statement.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Meta {
     pub name: String,
     pub description: String,
-    #[serde(default, deserialize_with = "schema_map")]
-    pub args: Option<Map<String, Value>>,
+    #[serde(default, deserialize_with = "args_schema")]
+    pub args: Option<Schema>,
 }
 
-fn schema_map<'de, D: serde::Deserializer<'de>>(
+fn args_schema<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Map<String, Value>>, D::Error> {
-    Map::<String, Value>::deserialize(deserializer).map(Some)
+) -> Result<Option<Schema>, D::Error> {
+    Schema::deserialize(deserializer)
+        .map(Some)
+        .map_err(|error| serde::de::Error::custom(format!("`args`: {error}")))
 }
 
 impl Meta {
@@ -33,7 +37,8 @@ impl Meta {
         let schema = self.args.as_ref()?;
         let none = Value::Object(Map::new());
         let args = args.unwrap_or(&none);
-        crate::harness::block::args_misfit(schema, args)
+        schema
+            .args_misfit(args)
             .map(|reason| format!("the workflow's args do not fit its schema: {reason}"))
     }
 }
@@ -70,14 +75,7 @@ pub(super) fn load(text: &str) -> Result<Meta, String> {
             cursor.line()
         ));
     }
-    let meta: Meta =
-        serde_json::from_value(value).map_err(|error| format!("line {line}: `meta`: {error}"))?;
-    if let Some(schema) = &meta.args
-        && let Some(refusal) = crate::harness::block::schema_refusal("meta.args", schema)
-    {
-        return Err(format!("line {line}: {refusal}"));
-    }
-    Ok(meta)
+    serde_json::from_value(value).map_err(|error| format!("line {line}: `meta`: {error}"))
 }
 
 /// Check the `meta` statement of a called workflow's script: required for file and name calls,

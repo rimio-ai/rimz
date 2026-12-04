@@ -343,96 +343,136 @@ fn a_watch_takes_the_watch_tool_fields_and_a_timeout() {
 }
 
 #[test]
-fn an_answer_schema_uses_only_the_named_keywords() {
+fn an_answer_schema_takes_a_type_string_and_refuses_json_schema_and_bad_unions() {
     let schema = |schema: Value| json!({ "profile": "judge", "prompt": "x", "schema": schema });
+    let json_schema_msg = "`schema`: JSON Schema is no longer accepted; write a type string such as \
+                           `{ verdict: 'pass' | 'fail' }`";
+    let json_object_text_msg = "`schema`: JSON Schema is no longer accepted; write a type string \
+                                such as `{ verdict: 'pass' | 'fail' }` (text that parses as a \
+                                JSON object reads as JSON Schema; use unquoted keys such as \
+                                `{ kind: 'ping' }` for an object type of literals)";
     let cases = [
-        schema(json!({ "type": "object", "required": ["outcome"],
-                       "properties": { "outcome": { "enum": ["done", "blocked"] },
-                                       "question": { "type": "string" },
-                                       "list": { "type": "array", "items": { "type": "string" } } } })),
-        schema(json!({ "type": "object", "additionalProperties": false })),
-        schema(json!({ "properties": { "outcome": { "type": "string", "minLength": 1 } } })),
-        schema(json!({ "type": "array", "items": { "oneOf": [] } })),
-        schema(json!({ "properties": { "outcome": true } })),
-        schema(json!({ "items": [] })),
-        schema(json!({ "type": "strng" })),
-        schema(json!({ "properties": { "n": { "type": [] } } })),
-        schema(json!({ "type": ["string", "null"] })),
-        schema(json!({ "enum": "pass" })),
-        schema(json!({ "properties": { "outcome": { "enum": [] } } })),
-        schema(json!({ "required": "outcome" })),
-        schema(json!({ "required": ["outcome", 1] })),
+        (
+            "valid type string",
+            schema(json!(
+                "{ outcome: 'done' | 'blocked', question?: string, list?: string[] }"
+            )),
+            None,
+        ),
+        ("nullable primitive", schema(json!("string | null")), None),
+        ("null clears schema", schema(json!(null)), None),
+        (
+            "json schema object",
+            schema(json!({ "type": "object", "required": ["outcome"] })),
+            Some(json_schema_msg),
+        ),
+        (
+            "empty object value",
+            schema(json!({})),
+            Some(json_schema_msg),
+        ),
+        (
+            "json object schema string",
+            schema(json!(r#"{"type":"string"}"#)),
+            Some(json_object_text_msg),
+        ),
+        (
+            "non-string boolean",
+            schema(json!(true)),
+            Some(
+                "`schema`: invalid type: boolean `true`, expected a type string such as `{ verdict: 'pass' | 'fail' }`",
+            ),
+        ),
+        (
+            "unknown type keyword",
+            schema(json!("strng")),
+            Some("`schema`: line 1, column 1: unknown type `strng`"),
+        ),
+        (
+            "two objects in union",
+            schema(json!("{ a: string } | { b: number }")),
+            Some("`schema`: line 1, column 17: a union cannot contain more than one object type"),
+        ),
+        (
+            "two arrays in union",
+            schema(json!("string[] | number[]")),
+            Some("`schema`: line 1, column 12: a union cannot contain more than one array type"),
+        ),
     ];
     let got: Vec<_> = cases
-        .into_iter()
-        .map(|object| refusal::<Agent>(object, Caller::Script))
-        .map(|refusal| refusal.map(|refusal| refusal.split(';').next().map(str::to_owned)))
+        .iter()
+        .map(|(label, object, _)| (*label, parse::<Agent>(object.clone(), Caller::Script).err()))
         .collect();
-    let want: Vec<Option<Option<String>>> = [
-        None,
-        Some("`schema` uses `additionalProperties`"),
-        Some("`schema.properties.outcome` uses `minLength`"),
-        Some("`schema.items` uses `oneOf`"),
-        Some("`schema.properties.outcome` is not a schema object"),
-        Some("`schema.items` is not an object"),
-        Some("`schema.type` names no JSON type"),
-        Some("`schema.properties.n.type` names no JSON type"),
-        None,
-        Some("`schema.enum` is not a non-empty array of values"),
-        Some("`schema.properties.outcome.enum` is not a non-empty array of values"),
-        Some("`schema.required` is not an array of field names"),
-        Some("`schema.required` is not an array of field names"),
-    ]
-    .into_iter()
-    .map(|refusal| refusal.map(|refusal| Some(refusal.to_owned())))
-    .collect();
+    let want: Vec<_> = cases
+        .iter()
+        .map(|(label, _, expected)| (*label, expected.map(str::to_owned)))
+        .collect();
     assert_eq!(got, want);
+
+    let booking = |schema: Value| {
+        json!({
+            "name": "n",
+            "trigger": "at",
+            "value": "5m",
+            "tool": "agent",
+            "arguments": { "profile": "judge", "prompt": "x", "schema": schema },
+        })
+    };
+    assert_eq!(
+        parse::<Schedule>(
+            booking(json!("{ verdict: 'pass' | 'fail' }")),
+            Caller::Script
+        )
+        .err(),
+        None
+    );
+    assert_eq!(
+        parse::<Schedule>(booking(json!({ "type": "object" })), Caller::Script).err(),
+        Some(format!("`arguments`: {json_schema_msg}"))
+    );
+    assert_eq!(
+        parse::<Schedule>(booking(json!("'a\0b'")), Caller::Script).err(),
+        Some(
+            "`arguments.schema` holds a NUL character, which a fire's launch cannot pass"
+                .to_owned()
+        )
+    );
 }
 
 #[test]
 fn an_answer_fits_its_schema_or_names_its_first_misfit() {
-    let schema = json!({
-        "type": "object",
-        "required": ["verdict", "notes"],
-        "properties": {
-            "verdict": { "type": "string", "enum": ["pass", "fail"] },
-            "notes": { "type": "array", "items": { "type": "string" } },
-            "score": { "type": ["integer", "null"] },
-            "rank": { "enum": [1, [2, { "of": 3 }]] },
-        },
-    });
-    let schema = schema.as_object().unwrap();
-    let misfit = |answer: Value| answer_misfit(schema, &answer);
+    let schema = Schema::parse(
+        "{ verdict: 'pass' | 'fail', notes: string[], score?: integer | null, rank?: 1 | 2 }",
+    )
+    .expect("valid schema");
+    let misfit = |answer: Value| schema.answer_misfit(&answer);
     assert_eq!(misfit(json!({ "verdict": "pass", "notes": [] })), None);
     assert_eq!(
         misfit(json!({ "verdict": "pass", "notes": ["a"], "score": null, "extra": 1 })),
         None
     );
-    // A number with no fractional part is an integer, and `enum` compares numbers by value.
-    for rank in [json!(1.0), json!([2.0, { "of": 3.0 }])] {
-        assert_eq!(
-            misfit(json!({ "verdict": "pass", "notes": [], "score": 2.0, "rank": rank })),
-            None,
-            "{rank}"
-        );
-    }
+    // A number with no fractional part is an integer, and number literals compare numerically.
+    assert_eq!(
+        misfit(json!({ "verdict": "pass", "notes": [], "score": 2.0, "rank": 1.0 })),
+        None
+    );
     for (answer, expected) in [
-        (json!("pass"), "`answer` is not of type object"),
+        (json!("pass"), "`answer` is not `object`"),
         (
             json!({ "verdict": "pass" }),
             "`answer` lacks the required `notes`",
         ),
         (
             json!({ "verdict": "maybe", "notes": [] }),
-            "`answer.verdict` is not one of the schema's `enum` values",
+            "`answer.verdict` is not `'pass' | 'fail'`",
         ),
         (
             json!({ "verdict": "fail", "notes": ["a", 2] }),
-            "`answer.notes[1]` is not of type string",
+            "`answer.notes[1]` is not `string`",
         ),
         (
             json!({ "verdict": "fail", "notes": [], "score": 1.5 }),
-            "`answer.score` is not of type integer or null",
+            "`answer.score` is not `integer | null`",
         ),
     ] {
         assert_eq!(misfit(answer).as_deref(), Some(expected));
@@ -441,118 +481,85 @@ fn an_answer_fits_its_schema_or_names_its_first_misfit() {
 
 #[test]
 fn args_misfit_is_strict_on_listed_properties_and_keeps_open_objects_and_lenient_answers() {
-    let strict_schema = json!({
-        "type": "object",
-        "required": ["base"],
-        "properties": {
-            "base": { "type": "string" },
-            "limit": { "type": "integer" },
-            "nested": {
-                "type": "object",
-                "properties": {
-                    "only": { "type": "boolean" },
-                },
-            },
-            "meta": { "type": "object" },
-            "items": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "id": { "type": "string" },
-                    },
-                },
-            },
-        },
-    });
-    let strict_schema = strict_schema.as_object().unwrap();
-    let empty_props = json!({ "type": "object", "properties": {} });
-    let empty_props = empty_props.as_object().unwrap();
-    let open_schema = json!({ "type": "object" });
-    let open_schema = open_schema.as_object().unwrap();
-    let open_required = json!({ "type": "object", "required": ["base"] });
-    let open_required = open_required.as_object().unwrap();
+    let strict_schema = Schema::parse(
+        "{\n\
+           base: string,\n\
+           limit?: integer,\n\
+           nested?: { only?: boolean },\n\
+           meta?: object,\n\
+           items?: { id?: string }[],\n\
+         }",
+    )
+    .expect("valid strict schema");
+    let empty_props = Schema::parse("{}").expect("valid empty shape");
+    let open_schema = Schema::parse("object").expect("valid open object");
 
     let cases: Vec<(&str, Option<String>, Option<&str>)> = vec![
         (
             "valid args with open nested object",
-            args_misfit(
-                strict_schema,
-                &json!({
-                    "base": "origin/main",
-                    "nested": { "only": true },
-                    "meta": { "anything": 1, "deep": [2] },
-                    "items": [{ "id": "a" }],
-                }),
-            ),
+            strict_schema.args_misfit(&json!({
+                "base": "origin/main",
+                "nested": { "only": true },
+                "meta": { "anything": 1, "deep": [2] },
+                "items": [{ "id": "a" }],
+            })),
             None,
         ),
         (
             "unknown top-level key",
-            args_misfit(strict_schema, &json!({ "base": "main", "bogus": 1 })),
+            strict_schema.args_misfit(&json!({ "base": "main", "bogus": 1 })),
             Some(
                 "`args` has unknown key `bogus`; expected one of `base`, `items`, `limit`, `meta`, `nested`",
             ),
         ),
         (
             "typo of required key names unknown key first",
-            args_misfit(strict_schema, &json!({ "baze": "main" })),
+            strict_schema.args_misfit(&json!({ "baze": "main" })),
             Some(
                 "`args` has unknown key `baze`; expected one of `base`, `items`, `limit`, `meta`, `nested`",
             ),
         ),
         (
             "missing required key",
-            args_misfit(strict_schema, &json!({})),
+            strict_schema.args_misfit(&json!({})),
             Some("`args` lacks the required `base`"),
         ),
         (
             "unknown nested key with single property",
-            args_misfit(
-                strict_schema,
-                &json!({ "base": "main", "nested": { "only": true, "extra": 2 } }),
-            ),
+            strict_schema
+                .args_misfit(&json!({ "base": "main", "nested": { "only": true, "extra": 2 } })),
             Some("`args.nested` has unknown key `extra`; expected only `only`"),
         ),
         (
             "unknown key in array item object",
-            args_misfit(
-                strict_schema,
+            strict_schema.args_misfit(
                 &json!({ "base": "main", "items": [{ "id": "a" }, { "id": "b", "extra": 3 }] }),
             ),
             Some("`args.items[1]` has unknown key `extra`; expected only `id`"),
         ),
         (
-            "unknown key when properties is empty",
-            args_misfit(empty_props, &json!({ "extra": 1 })),
+            "unknown key when shape is empty",
+            empty_props.args_misfit(&json!({ "extra": 1 })),
             Some("`args` has unknown key `extra`; expected no keys"),
         ),
         (
-            "empty object accepted when properties is empty",
-            args_misfit(empty_props, &json!({})),
+            "empty object accepted when shape is empty",
+            empty_props.args_misfit(&json!({})),
             None,
         ),
         (
-            "open object with no properties stays open",
-            args_misfit(open_schema, &json!({ "anything": 1, "else": true })),
-            None,
-        ),
-        (
-            "open object with required key still stays open for extra keys",
-            args_misfit(open_required, &json!({ "base": "main", "extra": 1 })),
+            "open object stays open",
+            open_schema.args_misfit(&json!({ "anything": 1, "else": true })),
             None,
         ),
         (
             "agent answer stays lenient for unknown top-level and nested keys",
-            answer_misfit(
-                strict_schema,
-                &json!({
-                    "base": "main",
-                    "extra": 1,
-                    "nested": { "only": true, "nested_extra": 2 },
-                    "items": [{ "id": "a", "item_extra": 3 }],
-                }),
-            ),
+            strict_schema.answer_misfit(&json!({
+                "base": "main",
+                "extra": 1,
+                "nested": { "only": true, "nested_extra": 2 },
+                "items": [{ "id": "a", "item_extra": 3 }],
+            })),
             None,
         ),
     ];
@@ -814,11 +821,11 @@ fn a_booking_takes_what_the_loop_scheduler_takes() {
 
 #[test]
 fn the_digest_hashes_the_block_name_and_the_object_with_sorted_keys() {
-    let object = json!({ "prompt": "Review.", "profile": "judge", "schema": { "type": "object", "required": ["b", "a"] } });
-    let canonical = r#"agent
-{"profile":"judge","prompt":"Review.","schema":{"required":["b","a"],"type":"object"}}"#;
+    let object = json!({ "command": "check", "input": { "zeta": "ok", "alpha": ["b", "a"] } });
+    let canonical = r#"shell
+{"command":"check","input":{"alpha":["b","a"],"zeta":"ok"}}"#;
     let want = hex::encode(Sha256::digest(canonical.as_bytes()));
-    let got = digest(BlockName::Agent, &object);
+    let got = digest(BlockName::Shell, &object);
     assert_eq!(
         (got.clone(), got == digest(BlockName::Team, &object)),
         (want, false)
@@ -937,15 +944,17 @@ fn the_types_are_stable() {
 
 #[test]
 fn an_answer_template_follows_the_result_its_call_gives() {
-    let answer = json!({ "type": "object", "required": ["outcome"],
-                         "properties": { "outcome": { "enum": ["none", "rule"] },
-                                         "notes": { "type": "array" } } });
+    let answer = "{ outcome: 'none' | 'rule', notes: string[], reason?: string }";
     assert_eq!(
         [
             template(BlockName::Shell, &json!({ "command": "true" })),
             template(
                 BlockName::Agent,
                 &json!({ "profile": "judge", "prompt": "Rule." })
+            ),
+            template(
+                BlockName::Agent,
+                &json!({ "profile": "judge", "prompt": "Rule.", "schema": null })
             ),
             template(
                 BlockName::Agent,
@@ -965,6 +974,7 @@ fn an_answer_template_follows_the_result_its_call_gives() {
         ],
         [
             json!({ "code": 0, "stdout": "", "output": "" }),
+            json!({ "report": "", "handle": "" }),
             json!({ "report": "", "handle": "" }),
             json!({ "outcome": "none", "notes": [] }),
             json!({ "report": "" }),

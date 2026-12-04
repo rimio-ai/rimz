@@ -2684,11 +2684,7 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
         "export const meta = {\n\
            name: 'strict',\n\
            description: 'Strict args',\n\
-           args: {\n\
-             type: 'object',\n\
-             required: ['base'],\n\
-             properties: { base: { type: 'string' } },\n\
-           },\n\
+           args: '{ base: string }',\n\
          }\n\
          export default async function () { return args }\n",
     );
@@ -2697,7 +2693,7 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
         "export const meta = {\n\
            name: 'triage',\n\
            description: 'Optional args',\n\
-           args: { type: 'object', properties: { notes_dir: { type: 'string' } } },\n\
+           args: '{ notes_dir?: string }',\n\
          }\n\
          export default async function () { return 1 }\n",
     );
@@ -2728,7 +2724,7 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
                 "--args",
                 "null",
             ],
-            "loop task `t`: --workflow `strict`: the workflow's args do not fit its schema: `args` is not of type object",
+            "loop task `t`: --workflow `strict`: the workflow's args do not fit its schema: `args` is not `object`",
         ),
         (
             "explicit null on all-optional object",
@@ -2741,7 +2737,7 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
                 "--args",
                 "null",
             ],
-            "loop task `t`: --workflow `triage`: the workflow's args do not fit its schema: `args` is not of type object",
+            "loop task `t`: --workflow `triage`: the workflow's args do not fit its schema: `args` is not `object`",
         ),
         (
             "unknown key",
@@ -2759,7 +2755,7 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
         (
             "malformed schema",
             &["--workflow", "bad-schema", "--cron", "0 * * * *"],
-            "loop task `t`: --workflow `bad-schema`: the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`",
+            "loop task `t`: --workflow `bad-schema`: the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`",
         ),
     ];
     for (label, flags, expected) in refusals {

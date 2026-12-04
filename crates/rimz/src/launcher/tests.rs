@@ -1033,8 +1033,8 @@ fn agent_file_adapters_keep_subagent_reminder_out_of_user_prompt_only_with_promp
         )
     );
 
-    let schema = serde_json::json!({ "type": "object" });
-    let section = crate::harness::launch_reminders::answer_section(schema.as_object().unwrap());
+    let schema = crate::harness::block::Schema::parse("object").unwrap();
+    let section = crate::harness::launch_reminders::answer_section(&schema);
     let in_prompt = format!(
         "agy\n\n{}",
         crate::harness::launch_reminders::section_reminder(&section)
@@ -1049,7 +1049,7 @@ fn agent_file_adapters_keep_subagent_reminder_out_of_user_prompt_only_with_promp
     );
     let call = crate::harness::call::CallSpec {
         stay: crate::harness::block::Stay::TurnEnd,
-        schema: schema.as_object().cloned(),
+        schema: Some(schema),
         timeout: None,
     };
     assert_eq!(

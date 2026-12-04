@@ -554,9 +554,9 @@ pub(crate) struct AgentLaunchArgs {
         conflicts_with_all = ["print", "resume", "continue_cohort"]
     )]
     pub(crate) stay: Option<rimz::harness::block::Stay>,
-    /// The JSON Schema the agent's answer must fit, inline (`{...}`) or a file path; the agent
+    /// The type string the agent's answer must fit, or a path to a file holding one; the agent
     /// hands the answer in with the MCP `submit` tool or `rimz submit`.
-    #[arg(long, value_name = "JSON|PATH", conflicts_with_all = ["resume", "continue_cohort"])]
+    #[arg(long, value_name = "TYPE|PATH", conflicts_with_all = ["resume", "continue_cohort"])]
     pub(crate) schema: Option<String>,
     #[arg(skip)]
     pub(crate) warn: Option<Vec<Duration>>,
@@ -1506,7 +1506,7 @@ fn validate_report(launch: &AgentLaunchArgs) -> Result<()> {
 /// The call `--stay`, `--schema`, and `--timeout` ask of a launch beyond opening it; none when
 /// they ask nothing. Refuses, as usage errors, the retired `-p --bg`, a one-task run's flag on a
 /// launch that starts no such run, a `--stay false` or `--schema` with no prompt, and a schema
-/// that cannot be read or that a block's schema validator refuses.
+/// that cannot be read or parsed as a type string.
 fn call_options(launch: &AgentLaunchArgs) -> Result<Option<rimz::harness::call::CallSpec>> {
     use rimz::harness::block::Stay;
     let usage = |text: &str| -> anyhow::Error { UsageError::new(text.to_owned()).into() };
@@ -1560,13 +1560,24 @@ fn call_options(launch: &AgentLaunchArgs) -> Result<Option<rimz::harness::call::
     }))
 }
 
-/// The `--schema` value, which the block's schema validator checks.
-fn answer_schema(raw: &str) -> Result<serde_json::Map<String, serde_json::Value>> {
-    let schema = crate::cli::json_object_arg("--schema", raw)?;
-    if let Some(refusal) = rimz::harness::block::schema_refusal("--schema", &schema) {
-        return Err(UsageError::new(refusal).into());
+/// Resolve `--schema`: a path whose metadata reads as a non-directory file (mapped from a sandbox
+/// caller when set) is read with trailing whitespace trimmed before parsing; anything else parses
+/// inline as a type string.
+fn answer_schema(raw: &str) -> Result<rimz::harness::block::Schema> {
+    let host = rimz::sandbox::map_caller_path(Path::new(raw));
+    if std::fs::metadata(&host).is_ok_and(|meta| !meta.is_dir()) {
+        let contents = std::fs::read_to_string(&host).map_err(|error| {
+            UsageError::new(format!("--schema `{raw}` cannot be read: {error}"))
+        })?;
+        return rimz::harness::block::Schema::parse(contents.trim_end())
+            .map_err(|error| UsageError::new(format!("--schema `{raw}`: {error}")).into());
     }
-    Ok(schema)
+    rimz::harness::block::Schema::parse(raw).map_err(|error| {
+        UsageError::new(format!(
+            "--schema `{raw}` is neither a file nor a valid type: {error}"
+        ))
+        .into()
+    })
 }
 
 /// `rimz loop add --agent`'s check: refuse what a fire's launch cannot carry, then resolve the

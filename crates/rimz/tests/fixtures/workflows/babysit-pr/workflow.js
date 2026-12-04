@@ -46,8 +46,7 @@ export default async function () {
     if (open.outcome === 'unsure') {
       const ruling = await agent({
         profile: 'haiku', stay: false, timeout: '3d', prompt: brief('checks/triage-judge.md', { open }),
-        schema: { type: 'object', required: ['outcome'],
-                  properties: { outcome: { enum: ['skip', 'triage'] }, answer: { type: 'string' } } } })
+        schema: "{ outcome: 'skip' | 'triage', answer?: string }" })
       if (ruling.outcome === 'skip') return { pr: 'merged', notes: 'skipped' }
       open.answer = ruling.answer
     }

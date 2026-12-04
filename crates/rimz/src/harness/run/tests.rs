@@ -8032,9 +8032,7 @@ fn stranded_ask_park_on_schema_call_queues_answer_notice_once_when_ask_closes_wi
     let t0 = Timestamp::now() - Duration::from_secs(10);
     CallSpec {
         stay: Stay::TurnEnd,
-        schema: serde_json::json!({"type": "object", "required": ["ok"]})
-            .as_object()
-            .cloned(),
+        schema: Some(crate::harness::block::Schema::parse("{ ok: any }").unwrap()),
         timeout: None,
     }
     .publish(
@@ -8206,9 +8204,7 @@ fn answer_raised_human_message_in_flight_precedes_answer_notice_on_strand() {
     let t0 = Timestamp::now() - Duration::from_secs(10);
     CallSpec {
         stay: Stay::TurnEnd,
-        schema: serde_json::json!({"type": "object", "required": ["ok"]})
-            .as_object()
-            .cloned(),
+        schema: Some(crate::harness::block::Schema::parse("{ ok: any }").unwrap()),
         timeout: None,
     }
     .publish(

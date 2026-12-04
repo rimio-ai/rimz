@@ -190,7 +190,7 @@ declare function poll<T>(
  * `stay: false` agent finishes a turn with nothing owed. A script's call with a `worktree`
  * enters that worktree as it is, whatever `existing` it passes.
  */
-declare function agent(block: Agent & { schema: object }): Promise<any>;
+declare function agent(block: Agent & { schema: string }): Promise<any>;
 declare function agent(block: Agent): Promise<AgentResult>;
 
 interface Agent {
@@ -222,11 +222,11 @@ interface Agent {
   /** Distinct handle when the channel already holds this profile's, the caller's own included. */
   name?: string;
   /**
-   * JSON Schema the agent's answer must fit, over `type`, `required`, `properties`,
-   * `enum`, and `items` only. The agent is told how to hand the answer in, and the
-   * answer stands in for its last message in `join`, any report, and the call's result.
+   * Type string the agent's answer must fit (e.g. `"{ verdict: 'pass' | 'fail' }"`). The
+   * agent is told how to hand the answer in, and the answer stands in for its last message in
+   * `join`, any report, and the call's result.
    */
-  schema?: Record<string, unknown>;
+  schema?: string;
   /**
    * `true` or `"true"` (the default): the agent stays in the room after its first turn until
    * it is closed. `false` or `"false"`: one task, and it closes once a turn ends with nothing

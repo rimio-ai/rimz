@@ -139,7 +139,7 @@ fn an_agent_that_completed_answers_its_last_message_and_handle() {
 
 #[test]
 fn an_agent_with_a_schema_answers_what_it_handed_in_or_fails_invalid() {
-    let body = "try { return await agent({ profile: 'judge', prompt: 'p', schema: { type: 'object' } }) } catch (e) { return [e.cause, e.reason, e.handle] }";
+    let body = "try { return await agent({ profile: 'judge', prompt: 'p', schema: 'object' }) } catch (e) { return [e.cause, e.reason, e.handle] }";
     let h = Harness::new();
     h.start(script(body));
     let id = h.fake.live()[0].id.clone();

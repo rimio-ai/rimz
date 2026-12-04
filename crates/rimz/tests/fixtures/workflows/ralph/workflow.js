@@ -69,13 +69,11 @@ const ralph = (entry, outcomes, input, timeout = '10m') =>
 // A judge: an agent that answers one of the words it is given. Its prompt sits under checks/.
 const judge = (name, words, data, timeout = '2h') => agent({
   profile: 'judge', stay: false, timeout, prompt: promptFor('checks/' + name, data),
-  schema: { type: 'object', required: ['outcome'], properties: { outcome: { enum: words } } } })
+  schema: `{ outcome: ${words.map(word => JSON.stringify(word)).join(' | ')} }` })
 
 // What a worker hands in: done, or blocked with its question. A timed-out or dead attempt is
 // handed on as its failure, and is checked like any other.
-const CLAIM = { type: 'object', required: ['outcome'],
-                properties: { outcome: { enum: ['done', 'blocked'] },
-                              question: { type: 'string' } } }
+const CLAIM = "{ outcome: 'done' | 'blocked', question?: string }"
 const worker = (name, timeout, data, profile = 'opus') =>
   agent({ profile, stay: false, timeout, schema: CLAIM, prompt: promptFor('prompts/' + name, data) })
     .catch(onCause(['died', 'timeout', 'capacity', 'invalid'], failure => ({

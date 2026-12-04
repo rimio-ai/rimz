@@ -282,7 +282,7 @@ fn human_views_never_emit_raw_json_for_any_block_shape() {
     );
     agent_schema.input = Some(json!({
         "profile": "classifier",
-        "schema": { "type": "object" },
+        "schema": "object",
         "prompt": "Classify."
     }));
 

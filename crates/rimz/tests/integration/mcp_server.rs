@@ -964,13 +964,7 @@ fn a_cli_launch_with_a_timeout_records_its_deadline_from_the_launch() {
             "`solo` is a team; `--stay false` launches one agent",
         ),
         (
-            &[
-                "agents",
-                "solo",
-                "build it",
-                "--schema",
-                r#"{"type": "object"}"#,
-            ],
+            &["agents", "solo", "build it", "--schema", "object"],
             "`solo` is a team; `--schema` launches one agent",
         ),
         (
@@ -1224,7 +1218,7 @@ fn an_agent_call_for_one_task_records_its_deadline() {
         .unwrap()
         .expect("the call record");
     assert!(!record.stay, "{record:?}");
-    assert_eq!(record.schema, None, "{record:?}");
+    assert_eq!(record.answer_type, None, "{record:?}");
     assert_eq!(
         record
             .deadline
@@ -7530,11 +7524,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
         "export const meta = {\n\
            name: 'strict',\n\
            description: 'Strict args',\n\
-           args: {\n\
-             type: 'object',\n\
-             required: ['base'],\n\
-             properties: { base: { type: 'string' }, limit: { type: 'integer' } },\n\
-           },\n\
+           args: '{ base: string, limit?: integer }',\n\
          }\n\
          export default async function () { return await watch({ when: 'pr=merged' }) }\n",
     );
@@ -7544,7 +7534,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
         "export const meta = {\n\
            name: 'triage',\n\
            description: 'Optional args',\n\
-           args: { type: 'object', properties: { notes_dir: { type: 'string' } } },\n\
+           args: '{ notes_dir?: string }',\n\
          }\n\
          export default async function () { return await watch({ when: 'pr=merged' }) }\n",
     );
@@ -7626,7 +7616,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
                 "arguments": { "name": "strict", "args": null },
             })
         ),
-        "the workflow's args do not fit its schema: `args` is not of type object"
+        "the workflow's args do not fit its schema: `args` is not `object`"
     );
     assert_eq!(
         refuse(
@@ -7641,7 +7631,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
                 "arguments": { "name": "triage", "args": null },
             })
         ),
-        "the workflow's args do not fit its schema: `args` is not of type object"
+        "the workflow's args do not fit its schema: `args` is not `object`"
     );
     assert_eq!(
         refuse(
@@ -7671,7 +7661,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
                 "arguments": { "name": "bad-schema" },
             })
         ),
-        "the workflow's script does not load: line 1: `meta.args` uses `additionalProperties`; a schema takes only `type`, `required`, `properties`, `enum`, and `items`"
+        "the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`"
     );
 
     // MCP `workflow` tool checks meta.args before creating a run.
@@ -7686,7 +7676,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
             "workflow",
             json!({ "name": "strict", "args": null })
         ),
-        "the workflow's args do not fit its schema: `args` is not of type object"
+        "the workflow's args do not fit its schema: `args` is not `object`"
     );
     assert_eq!(
         refuse(
@@ -7695,7 +7685,7 @@ fn the_workflow_and_schedule_tools_check_meta_args() {
             "workflow",
             json!({ "name": "triage", "args": null })
         ),
-        "the workflow's args do not fit its schema: `args` is not of type object"
+        "the workflow's args do not fit its schema: `args` is not `object`"
     );
     assert_eq!(
         refuse(
@@ -10016,17 +10006,13 @@ fn submit_tool_stores_replaces_refuses_and_stays_scoped_to_caller() {
     crate::common::wait::register_calling_agent(&env);
     let paths = env.state_path_for(&env.project_root);
     let now = jiff::Timestamp::now();
-    let schema = serde_json::json!({"type": "object", "required": ["verdict"]})
-        .as_object()
-        .cloned()
-        .unwrap();
     let record = rimz::store::call::CallRecord {
         launch_id: "launch-session".into(),
         seats: Vec::new(),
         stay: false,
         rest_secs: None,
         rest_booked_at: None,
-        schema: Some(schema),
+        answer_type: Some("{ verdict: any }".to_owned()),
         created_at: now,
         deadline: None,
         answer: None,

@@ -1212,3 +1212,45 @@ fn resolve_reach_maps_tools_and_skills_to_short_form() {
         ]
     );
 }
+
+#[test]
+fn answer_reminder_keeps_multiline_comments_in_fence_escapes_html_and_wraps_non_object_types() {
+    let body = "{\n  // verdict: <pass> & \"fail\"\n  verdict: 'pass' | 'fail',\n  // optional note\n  note?: string,\n}";
+    let rendered = render_answer(body, SubmitReach::Tool);
+    assert_eq!(
+        rendered,
+        "Your launcher asked for an answer that fits this type:\n\n\
+         ```\n\
+         {\n  // verdict: &lt;pass&gt; &amp; \"fail\"\n  verdict: 'pass' | 'fail',\n  // optional note\n  note?: string,\n}\n\
+         ```\n\n\
+         Once the task is done, hand the answer in as one JSON value with the `submit` tool. RimZ \
+         refuses an answer that does not fit, with the reason, and stores one that fits as this \
+         task's result in place of your last message; a later `submit` replaces it."
+    );
+    assert!(!rendered.contains("JSON Schema"), "{rendered}");
+
+    // Non-object type strings (no leading `{`) must still render inside the Answer template.
+    let scalar = render_answer("'yes' | 'no'", SubmitReach::Command);
+    assert_eq!(
+        scalar,
+        "Your launcher asked for an answer that fits this type:\n\n\
+         ```\n\
+         'yes' | 'no'\n\
+         ```\n\n\
+         Once the task is done, hand the answer in as one JSON value with `rimz submit '<answer>'`. \
+         RimZ refuses an answer that does not fit, with the reason, and stores one that fits as \
+         this task's result in place of your last message; a later `rimz submit` replaces it."
+    );
+    let fallback = render_answer("string[]", SubmitReach::ToolOrCommand);
+    assert_eq!(
+        fallback,
+        "Your launcher asked for an answer that fits this type:\n\n\
+         ```\n\
+         string[]\n\
+         ```\n\n\
+         Once the task is done, hand the answer in as one JSON value with the `submit` tool (or \
+         `rimz submit '<answer>'` if you do not have that tool). RimZ refuses an answer that does \
+         not fit, with the reason, and stores one that fits as this task's result in place of your \
+         last message; a later call replaces it."
+    );
+}
