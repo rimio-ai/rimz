@@ -47,6 +47,7 @@ How to find the sentences a change made false.
 - A renamed identifier's stem is also grepped over test function names without `-w` (`rg -n 'fn <stem>_'`), since `rg -w` cannot match `fn agent_breakdown_folds_tail`.
 - A test whose body a change edits is grepped by name across `docs/` (`rg -n '<test_name>' docs`): a contributing page can cite it as the shape of a rule the edit breaks.
 - A changed argv is grepped with any separator between its tokens (`'attach.{1,4}--create'`): a test joins them with a tab or lists them as array elements.
+- A sentence a new general rule covers (a refusal, a default, an accepted key) is false only where it contradicts the rule: leave it as written when the rule's own wording settles its case, and never qualify it with the rule's terms.
 - Every `rg` names its path (`rg PATTERN .`): in an agent shell stdin is not a terminal, so a pathless `rg` reads stdin and hangs.
 - A tree-wide sweep passes `--no-ignore-dot -g '!examples/**'`, and `--hidden` or `.github` when workflows are in scope.
 - Scan Markdown with `rg -o '.{0,80}PATTERN.{0,80}'`, never `cut -c`: a paragraph is one line.
