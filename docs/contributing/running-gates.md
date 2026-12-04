@@ -110,7 +110,7 @@ A test in a module you never edited can pin the old behaviour, and only the full
 A new `pub` or `pub(crate)` item, module, or cross-module import can fail the ratchet until `refactor-target.toml` admits it.
 
 - For an item, add a `[[verdict]]`. A `pub` method on an existing type needs no verdict but still counts toward its module's surface.
-- When the module's surface is at the cap, raise its `surface-budget`: paste the rule the ratchet prints, and add a `#` line above the budget that names the item, why it escapes, and the raise (`(+1)`). Keep every earlier line.
+- When the module's surface is at the cap, raise its `surface-budget`: paste the rule the ratchet prints, and add a `#` line above the budget that names the item, why it escapes, and the raise (`(+1)`). Keep every earlier line, and rewrite one whose items the change removes as [Keep the comment lines true](#keep-the-comment-lines-true) says.
 - For a new import, name the imported module in the importing module's `allowed-dependencies`, with a comment that says why the edge is deliberate.
 - Count every item the change adds in its `(+N)`, including those that fit under the cap at the branch point. Trunk can use that slack before the rebase, and the [rebase sum](#rebasing) then comes out short.
 - A `pub(super)` item whose parent module sits inside the same `[[module]]` boundary (`harness::spec` inside `crates/rimz/src/harness`) escapes nothing and needs no admission. Share a helper at that visibility in preference to copying it.
