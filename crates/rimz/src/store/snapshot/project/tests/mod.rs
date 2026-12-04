@@ -1293,7 +1293,8 @@ fn tier_stamp_survives_observed_model_and_hot_events() {
     let mut payload = serde_json::to_value(launch_payload("launch_a", "lucid-atlas")).unwrap();
     payload["tier"] = stamp.clone();
     let record = json!({"model": "gpt-6-astra", "effort": "high", "agent": null});
-    payload["record"] = record.clone();
+    let expected_record = json!({"model": "gpt-6-astra", "effort": "high"});
+    payload["record"] = record;
     let launch = launch_event("codex", serde_json::from_value(payload).unwrap());
     let mut events = vec![launch];
     for (offset, signal) in [(1, "registered"), (2, "turn_started")] {
@@ -1309,7 +1310,7 @@ fn tier_stamp_survives_observed_model_and_hot_events() {
         assert_eq!(agents[0].model.as_deref(), Some("observed-model"));
         let wire = serde_json::to_value(&agents[0]).unwrap();
         assert_eq!(wire["tier"], stamp);
-        assert_eq!(wire["record"], record);
+        assert_eq!(wire["record"], expected_record);
         let decoded: crate::agents::AgentState = serde_json::from_value(wire).unwrap();
         assert_eq!(serde_json::to_value(decoded).unwrap()["tier"], stamp);
     }

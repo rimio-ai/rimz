@@ -4621,10 +4621,12 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     let state = crate::StatePaths::for_project_root(&workspace.project_root).unwrap();
     let runtime = crate::RuntimePaths::for_state(&state).unwrap();
     let options = crate::harness::resume::SingleResumeOptions::default();
-    for (label, agent) in [
-        ("sub_worker", &sub_worker),
-        ("kind_named", &kind_named),
-        ("failed_ov", &failed_ov),
+    for (label, agent, expect_degrade) in [
+        ("sub_worker", &sub_worker, true),
+        ("kind_named", &kind_named, true),
+        // Legacy `record.agent` naming a profile is discarded under D6 rather than degrading on
+        // the failed `[subagents.profiles.ov]` row.
+        ("failed_ov", &failed_ov, false),
     ] {
         let (plan, _) = crate::harness::resume::plan_recorded_resume(
             agent,
@@ -4650,55 +4652,67 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
             "{label}: expected 1 planned tab, got {}",
             plan.tabs.len()
         );
-        assert!(
-            plan.warnings.iter().any(|w| w.contains("resuming bare")),
-            "{label}: failed project row must degrade with reason instead of silently falling back, got warnings: {:?}",
-            plan.warnings
-        );
+        if expect_degrade {
+            assert!(
+                plan.warnings.iter().any(|w| w.contains("resuming bare")),
+                "{label}: failed project row must degrade with reason instead of silently falling back, got warnings: {:?}",
+                plan.warnings
+            );
+        } else {
+            assert!(
+                plan.warnings.is_empty(),
+                "{label}: legacy record.agent must be discarded cleanly, got warnings: {:?}",
+                plan.warnings
+            );
+        }
     }
 
-    // Child resume gate (`block_failed_launch` via `profiles_for_launch`) refuses all three:
-    // failing `[subagents.profiles.worker]`, kind-named `[subagents.profiles.claude]`, and
-    // failing override `[subagents.profiles.ov]` shadowing machine `agents/ov.md`.
+    // Child resume gate (`block_failed_launch` via `profiles_for_launch`) refuses failing
+    // `[subagents.profiles.worker]` and kind-named `[subagents.profiles.claude]`, and ignores
+    // legacy `record.agent` under D6.
     for (label, kind, profile, record_agent, expected) in [
         (
             "child_worker",
             "claude",
             Some("worker"),
             None,
-            "description",
+            Some("description"),
         ),
         (
             "child_claude",
             "claude",
             Some("claude"),
             None,
-            "takes the name of an agent runtime",
+            Some("takes the name of an agent runtime"),
         ),
         (
             "child_failed_ov",
             "claude",
             Some("ok_sub"),
             Some("ov"),
-            "description",
+            None,
         ),
     ] {
         let record = crate::agents::LaunchRecord {
             agent: record_agent.map(str::to_owned),
             ..Default::default()
         };
-        let err = launch
-            .block_failed_launch(
-                &crate::ids::AgentKind::new_unchecked(kind),
-                profile,
-                Some(&record),
-                ProfileScope::Subagents,
-            )
-            .expect_err(&format!("{label} must refuse on child resume"));
-        assert!(
-            err.to_string().contains(expected),
-            "{label} must report `{expected}`, got: {err}"
+        let result = launch.block_failed_launch(
+            &crate::ids::AgentKind::new_unchecked(kind),
+            profile,
+            Some(&record),
+            ProfileScope::Subagents,
         );
+        match expected {
+            Some(expected) => {
+                let err = result.expect_err(&format!("{label} must refuse on child resume"));
+                assert!(
+                    err.to_string().contains(expected),
+                    "{label} must report `{expected}`, got: {err}"
+                );
+            }
+            None => assert!(result.is_ok(), "{label} must pass under D6: {result:?}"),
+        }
     }
 
     // Seat settings must NOT read machine agents/worker.md for failing [subagents.profiles.worker]
@@ -4950,10 +4964,11 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_override_and
         vec!["MD_BASE", "MD_KID", "MD_TOP"]
     );
 
-    // Replay of `one --agent kid` and `base --agent top` preserves exact order and repeats.
+    // Replay of legacy `record.agent` naming a profile discards the legacy word under D6 and keeps
+    // the launched profile's own prompt pieces in trunk order.
     for (profile, ov, expected) in [
-        ("one", "kid", vec!["BBB", "AAA", "AAA", "CCC"]),
-        ("base", "top", vec!["BBB", "AAA", "CCC", "AAA"]),
+        ("one", "kid", vec!["AAA", "CCC"]),
+        ("base", "top", vec!["AAA"]),
     ] {
         let record = crate::agents::LaunchRecord {
             agent: Some(ov.to_owned()),
@@ -4971,6 +4986,11 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_override_and
             None,
         );
         assert!(replay.degraded.is_none(), "{:?}", replay.degraded);
+        assert_eq!(
+            replay.launch.discarded_legacy_agent.as_deref(),
+            Some(ov),
+            "replay {profile} --agent {ov}"
+        );
         assert_eq!(
             read_pieces(&replay.launch.append_system_prompt_files),
             expected,
@@ -5240,26 +5260,36 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         ],
     );
 
-    // Fork, restart, child resume, and the exec wrapper all refuse through `block_failed_launch`.
+    // Fork, restart, child resume, and the exec wrapper refuse failed launched profiles and actual
+    // kind bases through `block_failed_launch`; legacy `record.agent` words are ignored under D6.
     let claude = crate::ids::AgentKind::new_unchecked("claude");
-    for (profile, agent) in [
-        (Some("m1"), None),
-        (Some("y"), Some("m1")),
-        (Some("m2"), None),
-        (Some("opencode-mini"), None),
-        (Some("plain"), Some("opencode-mini")),
+    let opencode = crate::ids::AgentKind::new_unchecked("opencode");
+    for (kind, profile, agent, expect_err) in [
+        (&claude, Some("m1"), None, true),
+        (&claude, Some("y"), Some("m1"), false),
+        (&claude, Some("m2"), None, true),
+        (&claude, Some("opencode-mini"), None, true),
+        (&claude, Some("plain"), Some("opencode-mini"), false),
+        (&opencode, Some("plain"), Some("opencode-mini"), true),
     ] {
         let record = crate::agents::LaunchRecord {
             agent: agent.map(str::to_owned),
             ..Default::default()
         };
         let gate = launch
-            .block_failed_launch(&claude, profile, Some(&record), ProfileScope::Agents)
+            .block_failed_launch(kind, profile, Some(&record), ProfileScope::Agents)
             .map_err(|err| err.to_string());
-        assert!(
-            gate.as_ref().is_err_and(|text| text.contains(&cause)),
-            "{profile:?} --agent {agent:?}: {gate:?}"
-        );
+        if expect_err {
+            assert!(
+                gate.as_ref().is_err_and(|text| text.contains(&cause)),
+                "{kind} {profile:?} --agent {agent:?}: {gate:?}"
+            );
+        } else {
+            assert!(
+                gate.is_ok(),
+                "{kind} {profile:?} --agent {agent:?} must ignore legacy record.agent: {gate:?}"
+            );
+        }
     }
 
     std::fs::create_dir_all(untrusted.path().join(".rimz")).unwrap();

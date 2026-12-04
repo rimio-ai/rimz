@@ -353,8 +353,9 @@ fn card_fast_projects_live_precedence_and_omits_standard() {
 #[test]
 fn card_auto_compact_projects_the_record_and_accepts_legacy_json() {
     let legacy = serde_json::json!({"model": null, "effort": null, "agent": null});
+    let expected = serde_json::json!({"model": null, "effort": null});
     let record: crate::agents::LaunchRecord = serde_json::from_value(legacy.clone()).unwrap();
-    assert_eq!(serde_json::to_value(record).unwrap(), legacy);
+    assert_eq!(serde_json::to_value(record).unwrap(), expected);
     let card: AgentCard =
         serde_json::from_value(serde_json::to_value(AgentCard::default()).unwrap()).unwrap();
     assert!(
@@ -366,12 +367,15 @@ fn card_auto_compact_projects_the_record_and_accepts_legacy_json() {
 
     let mut configured = legacy;
     configured["auto_compact"] = serde_json::json!(372_000);
+    let mut expected_configured = expected;
+    expected_configured["auto_compact"] = serde_json::json!(372_000);
     let mut agent = AgentState::stub("claude", "session", AgentStatus::Idle);
-    agent.record = Some(Box::new(
-        serde_json::from_value(configured.clone()).unwrap(),
-    ));
+    agent.record = Some(Box::new(serde_json::from_value(configured).unwrap()));
     let card = AgentCard::from_agent(&agent, row_time());
-    assert_eq!(serde_json::to_value(&agent.record).unwrap(), configured);
+    assert_eq!(
+        serde_json::to_value(&agent.record).unwrap(),
+        expected_configured
+    );
     let encoded = serde_json::to_value(&card).unwrap();
     assert_eq!(encoded["auto_compact"], 372_000);
     assert_eq!(serde_json::from_value::<AgentCard>(encoded).unwrap(), card);

@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_provider_panel_balance_contract_is_version_137() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 137);
+fn snapshot_launch_record_harness_contract_is_version_138() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 138);
+}
+
+#[test]
+fn pre_138_launch_record_harness_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(137);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before LaunchRecord carried harness must refold"
+    );
 }
 
 #[test]

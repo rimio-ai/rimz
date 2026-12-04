@@ -4658,6 +4658,7 @@ fn run_exiting_resume_wrapper(
         },
         rimz_capabilities: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
     };
     let shell = write_fake_login_shell(env, "rimz-test-sh", &[]);
     let shim_dir = write_failing_agent_shim(env, "codex", 0);

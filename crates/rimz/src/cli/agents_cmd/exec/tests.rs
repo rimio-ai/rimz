@@ -1324,6 +1324,7 @@ fn only_terminal_subagent_resumes_await_reopening() {
     let mut request = ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked("codex"),
         action: ExecAction::Resume {
@@ -1496,6 +1497,7 @@ pub(super) fn minimal_exec_request(kind: &str, action: ExecAction) -> ExecReques
     ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,
@@ -1632,6 +1634,7 @@ fn bare_exec_args() -> ExecRequest {
     ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked("codex"),
         action: ExecAction::Launch {
@@ -1728,6 +1731,7 @@ fn exec_argv_round_trips_identity_actions_and_bindings() {
     let input = ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked("claude"),
         action: ExecAction::Launch {

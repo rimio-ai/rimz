@@ -131,6 +131,8 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
         agent: Some("worker".into()),
         ..Default::default()
     }));
+    // Legacy `record.agent` naming a profile is discarded under D6 rather than blocked on the
+    // legacy profile's failed kind base; the launched profile and actual kind base still refuse.
     let actual = [&direct, &bare, &overridden].map(|seed| {
         super::fork_posture(seed, &effective)
             .err()
@@ -138,7 +140,11 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
     });
     assert_eq!(
         Vec::from(actual),
-        vec![machine.definition_failure_for("claude"); 3]
+        vec![
+            machine.definition_failure_for("claude"),
+            machine.definition_failure_for("claude"),
+            None,
+        ]
     );
     let md_team_seat = seed("codex", Some("crew.lead"), None);
     assert_eq!(
@@ -853,4 +859,145 @@ fn fork_validation_records_the_source_profile_doorway_transitively() {
             None,
         ]
     );
+}
+
+#[test]
+fn fork_replays_legacy_record_agent_per_d6_and_leaves_source_row_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("agents")).unwrap();
+    for (name, body) in [
+        ("claude", "---\ndescription: Claude base\n---\nClaude.\n"),
+        ("codex", "---\ndescription: Codex base\n---\nCodex.\n"),
+        (
+            "opencode",
+            "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+        ),
+        (
+            "worker",
+            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+        ),
+        (
+            "oc_worker",
+            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+        ),
+        (
+            "astra",
+            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let machine =
+        rimz::config::MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path())
+            .unwrap();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, dir.path(), &dir.path().join("home"))
+            .unwrap();
+    let mini_args: Vec<String> = rimz::agents::find_runtime("opencode-mini")
+        .unwrap()
+        .variant
+        .unwrap()
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+
+    for (
+        label,
+        kind,
+        profile,
+        model,
+        effort,
+        legacy_agent,
+        want_mini,
+        want_harness,
+        want_discard,
+    ) in [
+        (
+            "same-kind variant",
+            "opencode",
+            "oc_worker",
+            "anthropic/claude-sonnet-4-5",
+            "high",
+            "opencode-mini",
+            true,
+            Some("opencode-mini"),
+            None,
+        ),
+        (
+            "other kind",
+            "claude",
+            "worker",
+            "opus",
+            "medium",
+            "codex",
+            false,
+            None,
+            Some("codex"),
+        ),
+        (
+            "profile name",
+            "codex",
+            "worker",
+            "sol",
+            "high",
+            "astra",
+            false,
+            None,
+            Some("astra"),
+        ),
+    ] {
+        let mut src = source("src-1");
+        src.kind = AgentKind::new_unchecked(kind);
+        src.profile = Some(profile.into());
+        src.record = Some(Box::new(rimz::agents::LaunchRecord {
+            model: Some(model.into()),
+            effort: Some(effort.into()),
+            agent: Some(legacy_agent.into()),
+            ..Default::default()
+        }));
+        let original_source_record = src.record.clone();
+
+        let mut fork_seed =
+            validate_fork_source(&src, None, &NO_ACCOUNTS, |_| true, |_| true).expect("fork seed");
+        let posture = super::fork_posture(&fork_seed, &effective).unwrap();
+        assert!(
+            posture.degraded.is_none(),
+            "{label}: {:?}",
+            posture.degraded
+        );
+        super::apply_fork_posture(&mut fork_seed, &posture);
+
+        // Source row's legacy record is untouched; only the fork's record is converted.
+        assert_eq!(
+            src.record, original_source_record,
+            "source untouched {label}"
+        );
+        let rec = fork_seed.launch.record.as_ref().expect("fork record");
+        assert_eq!(rec.agent, None, "fork agent cleared {label}");
+        assert_eq!(rec.harness.as_deref(), want_harness, "fork harness {label}");
+        assert_eq!(rec.model.as_deref(), Some(model), "fork model {label}");
+        assert_eq!(rec.effort.as_deref(), Some(effort), "fork effort {label}");
+
+        let exec = posture.launch.exec_request(
+            fork_seed.kind.clone(),
+            rimz::harness::launch::ExecAction::Fork {
+                session_id: fork_seed.source_session_id.to_string(),
+                extra_args: Vec::new(),
+            },
+        );
+        let rimz::harness::launch::ExecAction::Fork { extra_args, .. } = &exec.action else {
+            panic!("expected fork action");
+        };
+        assert_eq!(
+            extra_args.starts_with(&mini_args),
+            want_mini,
+            "fork mini {label}: {extra_args:?}"
+        );
+        assert_eq!(
+            exec.discarded_legacy_agent.as_deref(),
+            want_discard,
+            "fork discard {label}"
+        );
+    }
 }

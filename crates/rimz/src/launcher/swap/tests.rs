@@ -441,6 +441,7 @@ fn relaunch_request_replays_loop_sections_without_replaying_supervision() {
         ExecRequest {
             result_file: None,
             unload_wake: None,
+            discarded_legacy_agent: None,
             isolation_default: Some(crate::config::Isolation::Scoped),
             kind: agent.kind.clone(),
             action: ExecAction::Resume {
@@ -817,9 +818,18 @@ fn restart_posture_refuses_failed_kind_chains_before_degrading() {
             .degraded
             .is_none()
     );
+    // Legacy `record.agent = Some("worker")` on a healthy `codex` seat is discarded under D6
+    // rather than refusing on `claude.md`; `rebased` still refuses via its launched `worker`
+    // profile.
     assert_eq!(
         Vec::from(actual),
-        vec![machine.definition_failure_for("claude"); 5]
+        vec![
+            machine.definition_failure_for("claude"),
+            machine.definition_failure_for("claude"),
+            machine.definition_failure_for("claude"),
+            None,
+            machine.definition_failure_for("claude"),
+        ]
     );
     let mut team_seat =
         crate::testkit::agent_state("codex", "team-seat", jiff::Timestamp::UNIX_EPOCH);
@@ -1276,4 +1286,213 @@ fn relaunch_and_fresh_launch_preserve_agent_report_to() {
     );
     assert_eq!(fresh.launch.report_to, ReportTo::Nobody);
     assert_eq!(relaunch.identity.params.report_to, ReportTo::Nobody);
+}
+
+#[test]
+fn restart_replays_legacy_record_agent_per_d6() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("rimz-home");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    for (name, body) in [
+        ("claude", "---\ndescription: Claude base\n---\nClaude.\n"),
+        ("codex", "---\ndescription: Codex base\n---\nCodex.\n"),
+        (
+            "opencode",
+            "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+        ),
+        (
+            "worker",
+            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+        ),
+        (
+            "oc_worker",
+            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+        ),
+        (
+            "astra",
+            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+        ),
+    ] {
+        std::fs::write(home.join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    let mini_args: Vec<String> = crate::agents::find_runtime("opencode-mini")
+        .unwrap()
+        .variant
+        .unwrap()
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+
+    for (
+        label,
+        kind,
+        profile,
+        model,
+        effort,
+        legacy_agent,
+        want_mini,
+        want_harness,
+        want_discard,
+    ) in [
+        (
+            "same-kind variant",
+            "opencode",
+            "oc_worker",
+            "anthropic/claude-sonnet-4-5",
+            "high",
+            "opencode-mini",
+            true,
+            Some("opencode-mini"),
+            None,
+        ),
+        (
+            "other kind",
+            "claude",
+            "worker",
+            "opus",
+            "medium",
+            "codex",
+            false,
+            None,
+            Some("codex"),
+        ),
+        (
+            "profile name",
+            "codex",
+            "worker",
+            "sol",
+            "high",
+            "astra",
+            false,
+            None,
+            Some("astra"),
+        ),
+    ] {
+        let mut agent = crate::testkit::agent_state(kind, "sess-1", jiff::Timestamp::UNIX_EPOCH);
+        agent.profile = Some(profile.into());
+        agent.record = Some(Box::new(crate::agents::LaunchRecord {
+            model: Some(model.into()),
+            effort: Some(effort.into()),
+            agent: Some(legacy_agent.into()),
+            ..Default::default()
+        }));
+        let (posture, warning) =
+            restart_posture(&agent, &workspace.project_root, &machine).unwrap();
+        assert!(warning.is_none(), "{label}: {warning:?}");
+        assert!(
+            posture.degraded.is_none(),
+            "{label}: {:?}",
+            posture.degraded
+        );
+        let req = relaunch_request(
+            &agent,
+            &posture,
+            ExecAction::Resume {
+                session_id: "sess-1".into(),
+                extra_args: Vec::new(),
+            },
+            None,
+            None,
+        );
+        let ExecAction::Resume { extra_args, .. } = &req.action else {
+            panic!("expected resume action");
+        };
+        assert_eq!(
+            extra_args.starts_with(&mini_args),
+            want_mini,
+            "{label}: {extra_args:?}"
+        );
+        let rec = req.identity.params.record.as_ref().expect("record");
+        assert_eq!(rec.agent, None, "{label}");
+        assert_eq!(rec.harness.as_deref(), want_harness, "{label}");
+        assert_eq!(rec.model.as_deref(), Some(model), "{label}");
+        assert_eq!(rec.effort.as_deref(), Some(effort), "{label}");
+        assert_eq!(
+            req.discarded_legacy_agent.as_deref(),
+            want_discard,
+            "{label}"
+        );
+
+        // Fresh-restart cell path keeps the converted record and discard notice too.
+        let crate::harness::spec::Cell::Agent(cell) = restart_cell(&agent, &posture) else {
+            panic!("expected agent cell");
+        };
+        assert_eq!(
+            cell.discarded_legacy_agent.as_deref(),
+            want_discard,
+            "restart_cell {label}"
+        );
+        assert_eq!(
+            cell.launch
+                .record
+                .as_ref()
+                .and_then(|r| r.harness.as_deref()),
+            want_harness,
+            "restart_cell {label}"
+        );
+        assert_eq!(
+            cell.launch.record.as_ref().and_then(|r| r.agent.as_deref()),
+            None,
+            "restart_cell {label}"
+        );
+    }
+}
+
+#[test]
+fn restart_degrades_legacy_record_when_profile_cannot_build_alone_on_session_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    for (name, body) in [
+        ("claude", "---\ndescription: Claude base\n---\nClaude.\n"),
+        ("pi", "---\ndescription: Pi base\n---\nPi.\n"),
+        (
+            "job",
+            "---\ndescription: Pi job without tools\nagent: pi\n---\nJob.\n",
+        ),
+        (
+            "runner",
+            "---\ndescription: Claude runner supplying tools\nagent: claude\ntools: [Bash, Read]\n---\nRunner.\n",
+        ),
+    ] {
+        std::fs::write(home.join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    let mut agent =
+        crate::testkit::agent_state("claude", "sess-legacy", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("job".into());
+    agent.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        agent: Some("runner".into()),
+        ..Default::default()
+    }));
+
+    let (posture, warning) = restart_posture(&agent, &workspace.project_root, &machine)
+        .unwrap_or_else(|err| panic!("legacy restart must degrade rather than refuse: {err}"));
+    assert!(
+        matches!(posture.degraded, Some(PostureDegrade::Unresolved { .. })),
+        "expected Unresolved degrade, got {:?}",
+        posture.degraded
+    );
+    assert_eq!(
+        posture.launch.discarded_legacy_agent.as_deref(),
+        Some("runner")
+    );
+    let warning = warning.expect("degraded restart must carry a bare-launch warning");
+    assert!(warning.contains("launching as bare claude"), "{warning}");
+    let converted = posture
+        .launch
+        .record
+        .as_deref()
+        .expect("degraded legacy restart must carry converted record");
+    assert_eq!(converted.agent, None);
+    assert_eq!(converted.model.as_deref(), Some("opus"));
+    assert_eq!(converted.effort.as_deref(), Some("high"));
 }

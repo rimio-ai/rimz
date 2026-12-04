@@ -589,7 +589,9 @@ upward-dependencies = [
 # PermissionDecision, PlanDecision, QuestionAnswer, QuestionAnswerErr, QuestionAnswers} (with
 # AnswerStep re-exported from private mod answer) replace AskReply, AnswerPlanErr, and
 # HookCapability::{ask_options, pane_actions, answer_plan} (+5).
-surface-budget = 1484
+# ReplayHarness (plus agents::ReplayHarness re-export) and LaunchRecord::replay_harness share
+# D6 legacy LaunchRecord.agent conversion across harness, launcher, and CLI replay paths (+3).
+surface-budget = 1487
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -1404,7 +1406,9 @@ upward-dependencies = [
 # AccountCapacityOverrides and AccountsConfig::capacity_warnings share `[accounts.capacity.<kind>]`
 # overrides and warn-only diagnostics with capacity resolution, room entry, and `rimz accounts` (+1).
 # ThemeConfig::load_lenient reads only theme.toml without populating the machine-config memo (+1).
-surface-budget = 374
+# Selection::{harness, harness_flag} carry an explicit or replayed Runtime harness pin across
+# config::engine, harness::spec, and harness::resume (+2).
+surface-budget = 375
 
 [[verdict]]
 kind = "item"

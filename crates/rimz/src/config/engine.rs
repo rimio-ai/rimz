@@ -60,6 +60,7 @@ type Availability =
 #[derive(Clone, Default)]
 pub struct Selection {
     agent: Option<String>,
+    harness: Option<agents::Runtime>,
     model: Option<String>,
     tier: Option<ModelTier>,
     tiers: TierConfig,
@@ -82,6 +83,7 @@ impl std::fmt::Debug for Selection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Selection")
             .field("agent", &self.agent)
+            .field("harness", &self.harness)
             .field("model", &self.model)
             .field("tier", &self.tier)
             .field("availability", &self.availability.is_some())
@@ -103,6 +105,13 @@ impl Selection {
     #[must_use]
     pub fn agent(mut self, agent: Option<&str>) -> Self {
         self.agent = nonblank(agent);
+        self
+    }
+
+    /// Sets the explicit or replayed runtime pin (`--harness` or converted launch record).
+    #[must_use]
+    pub fn harness(mut self, harness: Option<agents::Runtime>) -> Self {
+        self.harness = harness;
         self
     }
 
@@ -195,6 +204,7 @@ impl Selection {
             session: &session.kind,
             l,
             x,
+            harness: self.harness,
             role,
             model: self.model.as_deref(),
             tier: self.tier,
@@ -210,6 +220,10 @@ impl Selection {
 
     pub fn agent_name(&self) -> Option<&str> {
         self.agent.as_deref()
+    }
+
+    pub fn harness_flag(&self) -> Option<agents::Runtime> {
+        self.harness
     }
 
     pub fn model_flag(&self) -> Option<&str> {
@@ -230,6 +244,7 @@ impl Selection {
     pub(crate) fn without_flags(&self) -> Self {
         Self {
             agent: None,
+            harness: None,
             model: None,
             tier: None,
             ..self.clone()
@@ -423,6 +438,7 @@ pub(crate) struct Resume<'a> {
     pub session: &'a str,
     pub l: Side<'a>,
     pub x: Option<Side<'a>>,
+    pub harness: Option<agents::Runtime>,
     /// The model the resumed team role writes, which only X's fresh choice ranks.
     pub role: Option<&'a str>,
     pub model: Option<&'a str>,
@@ -752,6 +768,16 @@ pub(crate) fn resume<T>(
             requested: x.kind.to_owned(),
         });
     }
+    if let Some(harness) = req.harness
+        && harness.kind() != session
+    {
+        return Err(EngineErr::Conflict(format!(
+            "this session is {session}, but --harness {} is {}; resume with a same-kind harness \
+             or launch fresh",
+            harness.name(),
+            harness.kind()
+        )));
+    }
     if let Some(model) = req.model
         && let Some(owner) = model_moves_to(Some(session), model).filter(|owner| *owner != session)
     {
@@ -760,8 +786,13 @@ pub(crate) fn resume<T>(
              {session} model or launch fresh"
         )));
     }
-    let owner = req.x.as_ref().unwrap_or(&req.l);
-    let variant = variant(session, owner.kind, owner.variant);
+    let variant = match req.harness {
+        Some(harness) => harness.variant,
+        None => {
+            let owner = req.x.as_ref().unwrap_or(&req.l);
+            variant(session, owner.kind, owner.variant)
+        }
+    };
     let (model, tier) = if let Some(tier) = req.tier {
         let stamp = session_tier(tiers, tier, session, &mut *probe.unavailable)?;
         (Model::Named(stamp.model.clone()), Some(stamp))

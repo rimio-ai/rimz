@@ -441,6 +441,7 @@ impl ResumePosture {
     fn degrade_to_bare(
         request: PostureRequest<'_>,
         resolved: Result<ResumeLaunchPosture, PostureDegrade>,
+        harness: Option<crate::agents::Runtime>,
     ) -> Self {
         match resolved {
             Ok(launch) => Self {
@@ -448,7 +449,21 @@ impl ResumePosture {
                 degraded: None,
             },
             Err(reason) => {
+                let replay = request
+                    .record
+                    .map(|record| record.replay_harness(request.kind.as_str()));
+                let effective_harness = harness
+                    .filter(|rt| rt.kind() == request.kind.as_str())
+                    .or_else(|| replay.as_ref().and_then(|replay| replay.runtime));
+                let discarded_legacy_agent =
+                    replay.and_then(|replay| replay.discarded_legacy_agent);
                 let mut launch = bare_posture(request.stamped_mode, request.kind);
+                if let Some(variant) = effective_harness.and_then(|rt| rt.variant) {
+                    let mut args: Vec<String> =
+                        variant.args.iter().map(|arg| (*arg).to_owned()).collect();
+                    args.extend(launch.args);
+                    launch.args = args;
+                }
                 let code_mode = request
                     .record
                     .and_then(|record| record.code_mode)
@@ -472,13 +487,29 @@ impl ResumePosture {
                 let loop_section = request
                     .record
                     .and_then(|record| record.loop_section.clone());
-                launch.record = (loop_section.is_some() || code_mode.is_some()).then(|| {
-                    Box::new(crate::agents::LaunchRecord {
-                        code_mode,
-                        loop_section,
-                        ..Default::default()
+                let harness_name = effective_harness.map(|rt| rt.name().to_owned());
+                launch.record = if discarded_legacy_agent.is_some() {
+                    request.record.map(|record| {
+                        let mut converted = record.clone();
+                        converted.harness = harness_name;
+                        converted.agent = None;
+                        converted.code_mode = code_mode;
+                        converted.loop_section = loop_section;
+                        Box::new(converted)
                     })
-                });
+                } else {
+                    (harness_name.is_some() || loop_section.is_some() || code_mode.is_some()).then(
+                        || {
+                            Box::new(crate::agents::LaunchRecord {
+                                harness: harness_name,
+                                code_mode,
+                                loop_section,
+                                ..Default::default()
+                            })
+                        },
+                    )
+                };
+                launch.discarded_legacy_agent = discarded_legacy_agent;
                 Self {
                     launch,
                     degraded: Some(reason),
@@ -552,6 +583,7 @@ pub(crate) fn resolve_posture_under(
     ResumePosture::degrade_to_bare(
         request,
         resolve_posture_with_role(request, profiles, fallback, None, None, selection),
+        selection.harness_flag(),
     )
 }
 
@@ -584,6 +616,7 @@ pub fn resolve_member_posture(
             team,
             &crate::config::Selection::default(),
         ),
+        None,
     )
 }
 
@@ -605,11 +638,17 @@ fn resolve_posture_with_role(
     team: Option<(&str, &crate::config::Team)>,
     selection: &crate::config::Selection,
 ) -> Result<ResumeLaunchPosture, PostureDegrade> {
-    if request.profile.is_none() && request.record.is_none() {
+    let replay = request
+        .record
+        .map(|record| record.replay_harness(request.kind.as_str()));
+    let effective_harness = selection
+        .harness_flag()
+        .or_else(|| replay.as_ref().and_then(|replay| replay.runtime));
+    let discarded_legacy_agent = replay.and_then(|replay| replay.discarded_legacy_agent);
+    if request.profile.is_none() && request.record.is_none() && effective_harness.is_none() {
         return Ok(bare_posture(request.stamped_mode, request.kind));
     }
     let name = request.profile.unwrap_or(request.kind.as_str());
-    let base_name = request.record.and_then(|record| record.agent.as_deref());
     // A recorded launch replays its engine on the session's kind: the record's model when a
     // record exists, none included, else the stamp's, over whatever the role or a layer gained.
     // A recordless replay of a `model: inherit` profile also pins to the session's kind with
@@ -621,35 +660,31 @@ fn resolve_posture_with_role(
             .get(profiles.key(name))
             .or_else(|| fallback.and_then(|fb| fb.0.get(fb.key(name))))
             .is_some_and(|profile| profile.inherit_model);
-    let recorded =
-        (request.record.is_some() || request.stamped_tier.is_some() || inherits_without_record)
-            .then(|| {
-                selection.clone().resume(
-                    request.kind.as_str(),
-                    request.record.map(|record| record.model.as_deref()),
-                    request.stamped_tier,
-                )
-            });
-    let resolved = crate::harness::spec::resolve_agent_override(
-        base_name,
-        Some(request.kind.as_str()),
-        profiles,
-        fallback,
-    )
-    .and_then(|base| {
-        crate::harness::spec::profile_cell_for_replay(
-            name,
-            profiles,
-            fallback,
-            base.as_ref(),
-            role,
-            recorded.as_ref().unwrap_or(selection),
-            request.record.and_then(|record| record.code_mode),
+    let recorded = (request.record.is_some()
+        || request.stamped_tier.is_some()
+        || inherits_without_record
+        || effective_harness.is_some())
+    .then(|| {
+        selection.clone().harness(effective_harness).resume(
+            request.kind.as_str(),
+            request.record.map(|record| record.model.as_deref()),
+            request.stamped_tier,
         )
     });
+    let resolved = crate::harness::spec::profile_cell_for_replay(
+        name,
+        profiles,
+        fallback,
+        None,
+        role,
+        recorded.as_ref().unwrap_or(selection),
+        request.record.and_then(|record| record.code_mode),
+    );
     let mut cell = match resolved {
         Ok(cell) => cell,
-        Err(crate::harness::spec::LayoutErr::KindChanged { now, .. }) => {
+        Err(crate::harness::spec::LayoutErr::KindChanged { now, .. })
+            if discarded_legacy_agent.is_none() =>
+        {
             return Err(PostureDegrade::KindChanged {
                 profile: name.to_owned(),
                 was: request.kind.clone(),
@@ -658,7 +693,7 @@ fn resolve_posture_with_role(
         }
         Err(err) => {
             return Err(PostureDegrade::Unresolved {
-                profile: base_name.unwrap_or(name).to_owned(),
+                profile: name.to_owned(),
                 reason: err.to_string(),
             });
         }
@@ -675,6 +710,8 @@ fn resolve_posture_with_role(
     }
     if let Some(record) = request.record {
         let mut record = record.clone();
+        record.harness = effective_harness.map(|rt| rt.name().to_owned());
+        record.agent = None;
         if record.effort.is_some() {
             cell.tuning.effort = Some(TuningSource::Recorded);
         }
@@ -779,7 +816,7 @@ fn resolve_posture_with_role(
         .auto_compact
         .as_deref()
         .and_then(|value| value.parse::<u64>().ok());
-    if auto_compact.is_some() || cell.launch.record.is_some() {
+    if auto_compact.is_some() || cell.launch.record.is_some() || effective_harness.is_some() {
         let record = cell.launch.record.get_or_insert_with(|| {
             crate::agents::LaunchRecord::replay_or_new(
                 None,
@@ -789,8 +826,11 @@ fn resolve_posture_with_role(
             )
         });
         record.auto_compact = auto_compact;
+        record.harness = effective_harness.map(|rt| rt.name().to_owned());
+        record.agent = None;
     }
     let mut posture = ResumeLaunchPosture::from(&cell);
+    posture.discarded_legacy_agent = discarded_legacy_agent;
     // Recorded launches replay the last grant; legacy rows retain profile precedence.
     if (request.record.is_some() || posture.mode.is_none())
         && let Some(mode) = request.stamped_mode
@@ -2895,9 +2935,13 @@ fn plan_resume_candidates_detailed(
             stamped_tier: candidate.identity.tier.as_deref(),
         };
         let seat_login = candidate.identity.login.clone().unwrap_or_default();
+        let single_harness = single
+            .and_then(|options| options.overrides.selection.harness_flag())
+            .filter(|rt| rt.kind() == candidate.identity.kind.as_str());
         let seat_selection = ctx
             .selection
-            .for_login(candidate.identity.kind.as_str(), Some(&seat_login));
+            .for_login(candidate.identity.kind.as_str(), Some(&seat_login))
+            .harness(single_harness.or_else(|| ctx.selection.harness_flag()));
         let (mut posture, member_warning) = if let Some(split) = &split {
             split.posture(&candidate, request, profiles, fallback)
         } else if single.is_some_and(|options| options.overrides.agent.is_some()) {
@@ -2915,6 +2959,7 @@ fn plan_resume_candidates_detailed(
                 || !overrides.preset.is_empty()
                 || overrides.agent.is_some()
                 || overrides.selection.tier_flag().is_some()
+                || overrides.selection.harness_flag().is_some()
             {
                 let mut cell = posture.launch.clone().into_cell(
                     candidate.identity.kind.clone(),
@@ -3564,6 +3609,17 @@ fn restore_resume_cell(
             .find(|role| cell.launch.role.as_deref() == Some(role.role.as_str()))
     });
     let flags = selection.clone().model(preset.model.as_deref());
+    if overrides.agent.is_none()
+        && let Some(harness) = flags.harness_flag()
+        && harness.kind() != kind.as_str()
+    {
+        return Err(error(format!(
+            "this session is {kind}, but --harness {} is {}; resume with a same-kind harness or \
+             launch fresh",
+            harness.name(),
+            harness.kind()
+        )));
+    }
     // Legacy unstamped members retain the resolved layout, including role prompt layers.
     let mut posture = if let Some(base_name) = overrides.agent {
         let base = crate::harness::spec::resolve_agent_override(
@@ -3609,6 +3665,7 @@ fn restore_resume_cell(
             record: Some(Box::new(crate::agents::LaunchRecord {
                 model: overridden.launch.model.clone(),
                 effort: overridden.launch.effort.clone(),
+                harness: None,
                 agent: Some(base_name.to_owned()),
                 fast: overridden.launch.fast,
                 code_mode: request.record.and_then(|record| record.code_mode),
@@ -3624,12 +3681,16 @@ fn restore_resume_cell(
     } else if is_resume
         && (request.record.is_some()
             || request.stamped_tier.is_some()
-            || (cell.launch.tier.is_some() && flags.has_availability()))
+            || (cell.launch.tier.is_some() && flags.has_availability())
+            || flags.harness_flag().is_some())
     {
         let replay_selection = if request.record.is_some() || request.stamped_tier.is_some() {
-            crate::config::Selection::default()
+            crate::config::Selection::default().harness(flags.harness_flag())
         } else {
-            flags.without_flags().resume(kind.as_str(), None, None)
+            flags
+                .without_flags()
+                .harness(flags.harness_flag())
+                .resume(kind.as_str(), None, None)
         };
         resolve_posture_with_role(
             PostureRequest {
@@ -3668,18 +3729,16 @@ fn restore_resume_cell(
         // A replay that degraded to bare takes the flag as a bare launch of the session's kind,
         // as the resume without the flag runs.
         let degraded = replayed.is_some_and(|replayed| replayed.degraded.is_some());
-        let recorded_agent = if degraded {
+        let effective_harness = if degraded {
             None
         } else {
-            crate::harness::spec::resolve_agent_override(
-                request.record.and_then(|record| record.agent.as_deref()),
-                Some(kind.as_str()),
-                profiles,
-                fallback,
-            )
-            .map_err(|err| error(err.to_string()))?
+            flags.harness_flag().or_else(|| {
+                request
+                    .record
+                    .and_then(|record| record.replay_harness(kind.as_str()).runtime)
+            })
         };
-        let selection = flags.resume(
+        let selection = flags.harness(effective_harness).resume(
             kind.as_str(),
             request.record.map(|record| record.model.as_deref()),
             request.stamped_tier,
@@ -3688,7 +3747,7 @@ fn restore_resume_cell(
             profile.filter(|_| !degraded).unwrap_or(kind.as_str()),
             profiles,
             fallback,
-            recorded_agent.as_ref(),
+            None,
             role,
             &selection,
             None,
@@ -3740,6 +3799,7 @@ fn restore_resume_cell(
     cell.allowed_tools = posture.allowed_tools;
     cell.tools = posture.tools;
     cell.isolation_default = posture.isolation_default;
+    cell.discarded_legacy_agent = posture.discarded_legacy_agent;
     cell.launch.model = posture.model;
     cell.launch.effort = posture.effort;
     cell.launch.fast = posture.fast;
@@ -3765,7 +3825,7 @@ fn restore_resume_cell(
         cell,
         crate::harness::plan::LaunchFinalizeOptions {
             smart_compact: None,
-            agent_base: None,
+            agent_base: overrides.agent,
             permission_mode: mode.map(crate::harness::plan::PermissionModeChoice::Explicit),
             isolation: None,
             preset: &preset,

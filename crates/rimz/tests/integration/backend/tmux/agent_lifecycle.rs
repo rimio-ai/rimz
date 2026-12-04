@@ -1053,6 +1053,7 @@ fn tmux_agent_exec_command(
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: rimz::ids::AgentKind::new_unchecked("claude"),
         action: rimz::harness::launch::ExecAction::Resume {
@@ -1110,6 +1111,7 @@ fn tmux_resume_command(
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: rimz::ids::AgentKind::new_unchecked(kind),
         action: rimz::harness::launch::ExecAction::Resume {
@@ -1162,6 +1164,7 @@ fn tmux_failing_agent_exec_command(env: &Env, agent_bin: &Path, launch_id: &str)
     let request = rimz::harness::launch::ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: rimz::ids::AgentKind::new_unchecked("codex"),
         action: rimz::harness::launch::ExecAction::Launch {

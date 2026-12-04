@@ -188,6 +188,7 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
         effort: Some("xhigh".into()),
         fast: Some(true),
         code_mode: None,
+        harness: None,
         agent: None,
         auto_compact: None,
         loop_section: None,
@@ -768,4 +769,134 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
             "warning: `forge.coder`: deepseek has no automatic-approval mode under RimZ; launching in ask mode"
         ]
     );
+}
+
+#[test]
+fn plain_molt_replays_legacy_record_agent_per_d6() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("rimz-home");
+    std::fs::create_dir_all(home.join("agents")).unwrap();
+    for (name, body) in [
+        ("claude", "---\ndescription: Claude base\n---\nClaude.\n"),
+        ("codex", "---\ndescription: Codex base\n---\nCodex.\n"),
+        (
+            "opencode",
+            "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+        ),
+        (
+            "worker",
+            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+        ),
+        (
+            "oc_worker",
+            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+        ),
+        (
+            "astra",
+            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+        ),
+    ] {
+        std::fs::write(home.join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+    let mini_args: Vec<String> = crate::agents::find_runtime("opencode-mini")
+        .unwrap()
+        .variant
+        .unwrap()
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+
+    for (
+        label,
+        kind,
+        profile,
+        model,
+        effort,
+        legacy_agent,
+        want_mini,
+        want_harness,
+        want_discard,
+    ) in [
+        (
+            "same-kind variant",
+            "opencode",
+            "oc_worker",
+            "anthropic/claude-sonnet-4-5",
+            "high",
+            "opencode-mini",
+            true,
+            Some("opencode-mini"),
+            None,
+        ),
+        (
+            "other kind",
+            "claude",
+            "worker",
+            "opus",
+            "medium",
+            "codex",
+            false,
+            None,
+            Some("codex"),
+        ),
+        (
+            "profile name",
+            "codex",
+            "worker",
+            "sol",
+            "high",
+            "astra",
+            false,
+            None,
+            Some("astra"),
+        ),
+    ] {
+        let mut agent = crate::testkit::agent_state(kind, "molt-src", jiff::Timestamp::UNIX_EPOCH);
+        agent.profile = Some(profile.into());
+        agent.record = Some(Box::new(crate::agents::LaunchRecord {
+            model: Some(model.into()),
+            effort: Some(effort.into()),
+            agent: Some(legacy_agent.into()),
+            ..Default::default()
+        }));
+        let (posture, warning) = plain_molt_posture(&agent, &workspace, &machine).unwrap();
+        assert!(warning.is_none(), "{label}: {warning:?}");
+        assert!(
+            posture.degraded.is_none(),
+            "{label}: {:?}",
+            posture.degraded
+        );
+        let req = crate::launcher::swap::relaunch_request(
+            &agent,
+            &posture,
+            crate::harness::launch::ExecAction::Launch {
+                prompt: None,
+                extra_args: Vec::new(),
+            },
+            None,
+            None,
+        );
+        let crate::harness::launch::ExecAction::Launch { extra_args, .. } = &req.action else {
+            panic!("expected launch action");
+        };
+        assert_eq!(
+            extra_args.starts_with(&mini_args),
+            want_mini,
+            "{label}: {extra_args:?}"
+        );
+        let rec = req.identity.params.record.as_ref().expect("record");
+        assert_eq!(rec.agent, None, "{label}");
+        assert_eq!(rec.harness.as_deref(), want_harness, "{label}");
+        assert_eq!(rec.model.as_deref(), Some(model), "{label}");
+        assert_eq!(rec.effort.as_deref(), Some(effort), "{label}");
+        assert_eq!(
+            req.discarded_legacy_agent.as_deref(),
+            want_discard,
+            "{label}"
+        );
+    }
 }

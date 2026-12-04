@@ -758,6 +758,7 @@ pub fn restart_cell(agent: &AgentState, posture: &ResumePosture) -> Cell {
         allowed_tools: posture.launch.allowed_tools.clone(),
         tools: posture.launch.tools.clone(),
         isolation_default: posture.launch.isolation_default,
+        discarded_legacy_agent: posture.launch.discarded_legacy_agent.clone(),
         launch: crate::agents::LaunchParams {
             automation: agent.automation.clone(),
             checkout: agent.checkout.clone(),

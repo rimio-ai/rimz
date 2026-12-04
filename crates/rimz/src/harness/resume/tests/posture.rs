@@ -1291,11 +1291,13 @@ fn absent_record_effort_adopts_kind_default_and_replays_it() {
             agent: base.map(str::to_owned),
             ..Default::default()
         };
+        // Legacy profile name in `record.agent` is cleared on replay under D6.
         let expected = crate::agents::LaunchRecord {
             effort: Some("xhigh".into()),
+            agent: None,
             ..record.clone()
         };
-        for _ in 0..2 {
+        for pass in 0..2 {
             let posture = resolve_posture(
                 PostureRequest {
                     record: Some(&record),
@@ -1311,6 +1313,10 @@ fn absent_record_effort_adopts_kind_default_and_replays_it() {
             assert_eq!(posture.launch.effort.as_deref(), Some("xhigh"));
             assert_eq!(posture.launch.model.as_deref(), Some("opus"));
             assert_eq!(posture.launch.record.as_deref(), Some(&expected));
+            assert_eq!(
+                posture.launch.discarded_legacy_agent.as_deref(),
+                if pass == 0 { base } else { None }
+            );
             assert_eq!(
                 matcher
                     .occurrences(&posture.launch.args)
@@ -1411,6 +1417,7 @@ fn recorded_base_replays_and_missing_base_degrades() {
         effort: Some("medium".into()),
         fast: None,
         code_mode: None,
+        harness: None,
         agent: Some("reviewer".into()),
         auto_compact: None,
         loop_section: Some("Keep the loop brief across relaunches.".into()),
@@ -1430,16 +1437,36 @@ fn recorded_base_replays_and_missing_base_degrades() {
     };
     let posture = resolve(&profiles);
     assert!(posture.degraded.is_none());
-    assert!(posture.launch.args.iter().any(|arg| arg == "--verbose"));
+    // Legacy profile name `reviewer` is discarded under D6 rather than layering `--verbose` or
+    // degrading when removed.
+    assert!(!posture.launch.args.iter().any(|arg| arg == "--verbose"));
     assert_eq!(posture.launch.model, record.model);
     assert_eq!(posture.launch.effort, record.effort);
+    assert_eq!(
+        posture.launch.discarded_legacy_agent.as_deref(),
+        Some("reviewer")
+    );
+    assert_eq!(posture.launch.record.as_ref().unwrap().agent, None);
     profiles.0.remove("reviewer");
+    let without_reviewer = resolve(&profiles);
+    assert!(without_reviewer.degraded.is_none());
+    assert_eq!(without_reviewer.launch.model, record.model);
+    assert_eq!(without_reviewer.launch.effort, record.effort);
+
+    // Deleting the launched profile itself still degrades to bare while preserving `loop_section`,
+    // the discard notice, and the converted record (without legacy `agent`) so a later degraded
+    // resume does not repeat the diagnostic.
+    profiles.0.remove("planner");
     let bare = resolve(&profiles);
     let expected = crate::agents::LaunchRecord {
-        loop_section: record.loop_section.clone(),
-        ..Default::default()
+        agent: None,
+        ..record.clone()
     };
     assert_eq!(bare.launch.record.as_deref(), Some(&expected));
+    assert_eq!(
+        bare.launch.discarded_legacy_agent.as_deref(),
+        Some("reviewer")
+    );
     let request = bare.launch.exec_request(
         AgentKind::new_unchecked("claude"),
         crate::harness::launch::ExecAction::Resume {
@@ -1453,7 +1480,80 @@ fn recorded_base_replays_and_missing_base_degrades() {
     assert!(bare.launch.model.is_none());
     assert!(bare.launch.effort.is_none());
     assert_eq!(bare.launch.fast, None);
-    assert!(bare.degraded.unwrap().to_string().contains("reviewer"));
+    assert!(bare.degraded.unwrap().to_string().contains("planner"));
+}
+
+#[test]
+fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
+    let claude = AgentKind::new_unchecked("claude");
+    let legacy = crate::agents::LaunchRecord {
+        model: Some("opus".into()),
+        effort: Some("high".into()),
+        agent: Some("reviewer".into()),
+        ..Default::default()
+    };
+    let empty = ProfilesConfig::default();
+
+    // First degraded resume discards legacy `agent` and writes the converted record so the
+    // store replaces the old row (keeping saved model/effort for a later non-degraded replay).
+    let first = resolve_posture(
+        PostureRequest {
+            record: Some(&legacy),
+            profile: Some("planner"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    assert!(first.degraded.is_some(), "{first:?}");
+    assert_eq!(
+        first.launch.discarded_legacy_agent.as_deref(),
+        Some("reviewer")
+    );
+    let converted = first
+        .launch
+        .record
+        .as_deref()
+        .expect("degraded legacy resume must write a converted record");
+    assert_eq!(converted.agent, None, "{converted:?}");
+    assert_eq!(converted.model.as_deref(), Some("opus"), "{converted:?}");
+    assert_eq!(converted.effort.as_deref(), Some("high"), "{converted:?}");
+
+    // Second degraded resume against the converted record emits no discard diagnostic.
+    let second = resolve_posture(
+        PostureRequest {
+            record: Some(converted),
+            profile: Some("planner"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    assert!(second.degraded.is_some(), "{second:?}");
+    assert_eq!(second.launch.discarded_legacy_agent, None);
+
+    // Restoring the profile later replays the saved model and effort from the converted record.
+    let restored_profiles =
+        project_profiles("[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n");
+    let restored = resolve_posture(
+        PostureRequest {
+            record: Some(converted),
+            profile: Some("planner"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &restored_profiles,
+        None,
+    );
+    assert!(restored.degraded.is_none(), "{:?}", restored.degraded);
+    assert_eq!(restored.launch.discarded_legacy_agent, None);
+    assert_eq!(restored.launch.model.as_deref(), Some("opus"));
+    assert_eq!(restored.launch.effort.as_deref(), Some("high"));
 }
 
 #[test]
@@ -2472,9 +2572,9 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         ..Default::default()
     };
 
-    // Bare kind (`profile: None`) and kind base (`profile: Some("claude")`) replayed under a
-    // tier-carrying X whose current tier resolves to claude, while the recorded session ran on
-    // codex with astra.
+    // Bare kind (`profile: None`) and kind base (`profile: Some("claude")`) replayed with legacy
+    // profile `record.agent = "tiered_x"` discard `tiered_x` under D6, keep the session kind
+    // (`codex`) and saved model (`astra`), and run on `agents/codex.md`.
     for launched in [None, Some("claude")] {
         let posture = resolve_posture(
             PostureRequest {
@@ -2493,8 +2593,13 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
             posture.degraded
         );
         assert_eq!(posture.launch.model.as_deref(), Some("astra"));
-        assert_eq!(posture.launch.effort.as_deref(), Some("low"));
-        assert_eq!(posture.launch.budget.as_deref(), Some("$7.00"));
+        assert_eq!(posture.launch.budget, None);
+        assert_eq!(
+            posture.launch.discarded_legacy_agent.as_deref(),
+            Some("tiered_x")
+        );
+        assert_eq!(posture.launch.record.as_ref().unwrap().agent, None);
+        assert_eq!(posture.launch.record.as_ref().unwrap().harness, None);
         assert!(
             posture
                 .launch
@@ -2505,7 +2610,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
             posture.launch.system_prompt_file
         );
         assert!(
-            posture
+            !posture
                 .launch
                 .append_system_prompt_files
                 .iter()
@@ -2515,7 +2620,8 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         );
     }
 
-    // TOML L replayed under the same tier-carrying X whose recorded session ran on codex.
+    // Project TOML L (built as a portable definition) replays cleanly on `codex` after discarding
+    // legacy profile `tiered_x`, keeping its saved model, its own effort, and `agents/codex.md`.
     let toml_fallback = resolve_posture(
         PostureRequest {
             record: Some(&fallback_record),
@@ -2529,11 +2635,16 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
     );
     assert!(
         toml_fallback.degraded.is_none(),
-        "TOML L replay under tiered X must not degrade: {:?}",
+        "TOML L replay after discarding legacy tiered X must not degrade: {:?}",
         toml_fallback.degraded
     );
     assert_eq!(toml_fallback.launch.model.as_deref(), Some("astra"));
     assert_eq!(toml_fallback.launch.effort.as_deref(), Some("high"));
+    assert_eq!(
+        toml_fallback.launch.discarded_legacy_agent.as_deref(),
+        Some("tiered_x")
+    );
+    assert_eq!(toml_fallback.launch.record.as_ref().unwrap().agent, None);
     assert!(
         toml_fallback
             .launch
@@ -2544,8 +2655,9 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         toml_fallback.launch.system_prompt_file
     );
 
-    // TOML L whose claude model (`opus`) was dropped at fresh launch under `--agent codex` must
-    // not get `opus` back on replay when the record carries no model.
+    // TOML L whose claude model (`opus`) was dropped at fresh launch under `--agent codex`
+    // converts same-kind `agent: "codex"` into `harness: "codex"` and must not get `opus` back on
+    // replay when the record carries no model.
     let dropped_record = crate::agents::LaunchRecord {
         model: None,
         effort: None,
@@ -2569,6 +2681,18 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         dropped_posture.degraded
     );
     assert_eq!(dropped_posture.launch.model, None);
+    assert_eq!(
+        dropped_posture
+            .launch
+            .record
+            .as_ref()
+            .unwrap()
+            .harness
+            .as_deref(),
+        Some("codex")
+    );
+    assert_eq!(dropped_posture.launch.record.as_ref().unwrap().agent, None);
+    assert_eq!(dropped_posture.launch.discarded_legacy_agent, None);
     assert!(
         !dropped_posture
             .launch
@@ -2992,4 +3116,420 @@ fn deepseek_resume_replays_settled_permission_mode_for_env_transport() {
             resolved.launch.args
         );
     }
+}
+
+#[test]
+fn legacy_record_agent_replays_per_d6_across_single_and_cohort_resume() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    for (name, body) in [
+        ("claude", "---\ndescription: Claude base\n---\nClaude.\n"),
+        ("codex", "---\ndescription: Codex base\n---\nCodex.\n"),
+        (
+            "opencode",
+            "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+        ),
+        (
+            "worker",
+            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+        ),
+        (
+            "oc_worker",
+            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+        ),
+        (
+            "mini_worker",
+            "---\ndescription: Mini Worker\nagent: opencode-mini\ncapabilities: [read]\n---\nMini work.\n",
+        ),
+        (
+            "astra",
+            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let mini_args: Vec<String> = crate::agents::find_runtime("opencode-mini")
+        .unwrap()
+        .variant
+        .unwrap()
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    let runtime =
+        RuntimePaths::for_state(&crate::StatePaths::for_project_root(root.path()).unwrap())
+            .unwrap();
+    let resume_ctx = ResumeContext {
+        in_place: false,
+        project_root: Some(root.path()),
+        workspace_id: &runtime.workspace_id,
+        rimz_bin: Path::new("rimz"),
+        runtime: &runtime,
+        profiles: &machine.agents.profiles,
+        subagent_profiles: &machine.subagents.profiles,
+        selection: &crate::config::Selection::default(),
+        max: 10,
+        accounts: &machine.accounts,
+    };
+
+    // 1. Same-kind variant (`opencode-mini` on `opencode`): keeps mini args, converts to `harness`.
+    // 2. Explicit full kind (`opencode` on naturally-mini profile): clears mini args, converts to `harness`.
+    // 3. Another kind (`codex` on `claude`), profile (`astra` on `codex`), unknown word (`nosuch` on `claude`):
+    //    stays on session kind with saved model & effort, clears `agent`/`harness`, carries discard notice.
+    for (
+        label,
+        kind,
+        profile,
+        model,
+        effort,
+        legacy_agent,
+        want_mini,
+        want_harness,
+        want_discard,
+    ) in [
+        (
+            "same-kind variant",
+            "opencode",
+            "oc_worker",
+            "anthropic/claude-sonnet-4-5",
+            "high",
+            "opencode-mini",
+            true,
+            Some("opencode-mini"),
+            None,
+        ),
+        (
+            "same-kind full clears natural mini",
+            "opencode",
+            "mini_worker",
+            "anthropic/claude-sonnet-4-5",
+            "high",
+            "opencode",
+            false,
+            Some("opencode"),
+            None,
+        ),
+        (
+            "other kind discarded",
+            "claude",
+            "worker",
+            "opus",
+            "medium",
+            "codex",
+            false,
+            None,
+            Some("codex"),
+        ),
+        (
+            "profile name discarded",
+            "codex",
+            "worker",
+            "sol",
+            "high",
+            "astra",
+            false,
+            None,
+            Some("astra"),
+        ),
+        (
+            "unknown word discarded",
+            "claude",
+            "worker",
+            "sonnet",
+            "low",
+            "nosuch",
+            false,
+            None,
+            Some("nosuch"),
+        ),
+    ] {
+        let mut saved = agent(kind, "sess-d6", "/repo", 0);
+        saved.profile = Some(profile.into());
+        saved.mode = Some(PermissionMode::Auto);
+        saved.record = Some(Box::new(crate::agents::LaunchRecord {
+            model: Some(model.into()),
+            effort: Some(effort.into()),
+            agent: Some(legacy_agent.into()),
+            ..Default::default()
+        }));
+
+        // Single-session resume path (`plan_recorded_resume` -> `resume_command`).
+        let (plan, _) = plan_recorded_resume(
+            &saved,
+            resume_ctx,
+            &SingleResumeOptions::default(),
+            |_| true,
+            |_| true,
+        );
+        assert!(plan.warnings.is_empty(), "{label}: {:?}", plan.warnings);
+        assert!(plan.skipped.is_empty(), "{label}: {:?}", plan.skipped);
+        let req = decode_exec_request(&plan.tabs[0].layout.columns[0].panes[0].argv);
+        assert_eq!(req.kind.as_str(), kind, "single {label}");
+        assert_eq!(
+            req.action.extra_args().starts_with(&mini_args),
+            want_mini,
+            "single mini {label}: {:?}",
+            req.action.extra_args()
+        );
+        let rec = req.identity.params.record.as_ref().expect("record");
+        assert_eq!(rec.agent, None, "single cleared agent {label}");
+        assert_eq!(
+            rec.harness.as_deref(),
+            want_harness,
+            "single harness {label}"
+        );
+        assert_eq!(rec.model.as_deref(), Some(model), "single model {label}");
+        assert_eq!(rec.effort.as_deref(), Some(effort), "single effort {label}");
+        assert_eq!(
+            req.discarded_legacy_agent.as_deref(),
+            want_discard,
+            "single discard {label}"
+        );
+
+        // Cohort/team resume path (`restore_routed_cells` -> `compile_layout_panes`).
+        let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
+            crate::harness::spec::profile_cell(profile, &machine.agents.profiles).unwrap(),
+        ));
+        let seeds = [CohortSeed::Resume(Box::new(saved.clone()))];
+        restore_routed_cells(
+            &mut layout,
+            &seeds,
+            &machine.agents.profiles,
+            Some(&machine.subagents.profiles),
+            &ResumeOverrides::default(),
+        )
+        .unwrap_or_else(|err| panic!("cohort {label}: {err:?}"));
+        let panes = compile_layout_panes(
+            &layout,
+            LayoutPaneParams {
+                pick_session: false,
+                runtime: &runtime,
+                cwd: root.path(),
+                cleanup_worktree: false,
+                in_place: false,
+                resume_seeds: Some(&seeds),
+                launch_identities: &[],
+                agents: &[],
+                reminder_section: None,
+                leader_run: None,
+            },
+        )
+        .unwrap();
+        let cohort_req = decode_exec_request(&panes.columns[0].panes[0].argv);
+        assert_eq!(
+            cohort_req.action.extra_args().starts_with(&mini_args),
+            want_mini,
+            "cohort mini {label}: {:?}",
+            cohort_req.action.extra_args()
+        );
+        let cohort_rec = cohort_req.identity.params.record.as_ref().expect("record");
+        assert_eq!(cohort_rec.agent, None, "cohort cleared agent {label}");
+        assert_eq!(
+            cohort_rec.harness.as_deref(),
+            want_harness,
+            "cohort harness {label}"
+        );
+        assert_eq!(
+            cohort_rec.model.as_deref(),
+            Some(model),
+            "cohort model {label}"
+        );
+        assert_eq!(
+            cohort_rec.effort.as_deref(),
+            Some(effort),
+            "cohort effort {label}"
+        );
+        assert_eq!(
+            cohort_req.discarded_legacy_agent.as_deref(),
+            want_discard,
+            "cohort discard {label}"
+        );
+
+        // Replaying the converted record emits no discard notice and keeps `harness`.
+        let mut converted = saved;
+        converted.record = Some(rec.clone());
+        let (again, _) = plan_recorded_resume(
+            &converted,
+            resume_ctx,
+            &SingleResumeOptions::default(),
+            |_| true,
+            |_| true,
+        );
+        let again_req = decode_exec_request(&again.tabs[0].layout.columns[0].panes[0].argv);
+        assert_eq!(
+            again_req.discarded_legacy_agent, None,
+            "second replay discard {label}"
+        );
+        assert_eq!(
+            again_req.action.extra_args().starts_with(&mini_args),
+            want_mini,
+            "second replay mini {label}"
+        );
+        assert_eq!(
+            again_req
+                .identity
+                .params
+                .record
+                .as_ref()
+                .and_then(|record| record.harness.as_deref()),
+            want_harness,
+            "second replay harness {label}"
+        );
+    }
+}
+
+#[test]
+fn selection_harness_pin_switches_opencode_interface_on_replay_including_naturally_mini_profile() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    for (name, body) in [
+        (
+            "opencode",
+            "---\ndescription: OpenCode base\n---\nOpenCode.\n",
+        ),
+        (
+            "oc_worker",
+            "---\ndescription: OC Worker\nagent: opencode\n---\nOC work.\n",
+        ),
+        (
+            "mini_worker",
+            "---\ndescription: Mini Worker\nagent: opencode-mini\n---\nMini work.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let opencode = crate::agents::find_runtime("opencode").unwrap();
+    let opencode_mini = crate::agents::find_runtime("opencode-mini").unwrap();
+    let mini_args: Vec<String> = opencode_mini
+        .variant
+        .unwrap()
+        .args
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect();
+    let runtime =
+        RuntimePaths::for_state(&crate::StatePaths::for_project_root(root.path()).unwrap())
+            .unwrap();
+    let resume_ctx = ResumeContext {
+        in_place: false,
+        project_root: Some(root.path()),
+        workspace_id: &runtime.workspace_id,
+        rimz_bin: Path::new("rimz"),
+        runtime: &runtime,
+        profiles: &machine.agents.profiles,
+        subagent_profiles: &machine.subagents.profiles,
+        selection: &crate::config::Selection::default(),
+        max: 10,
+        accounts: &machine.accounts,
+    };
+
+    // Pinning `opencode` on a naturally-mini Markdown profile clears `mini`, keeps saved model,
+    // stamps `harness = "opencode"`, and leaves `resume_model_override` false.
+    let mut mini_saved = agent("opencode", "sess-mini", "/repo", 0);
+    mini_saved.profile = Some("mini_worker".into());
+    mini_saved.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("anthropic/claude-sonnet-4-5".into()),
+        effort: Some("high".into()),
+        harness: Some("opencode-mini".into()),
+        ..Default::default()
+    }));
+    let (to_full, _) = plan_recorded_resume(
+        &mini_saved,
+        resume_ctx,
+        &SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(opencode)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        |_| true,
+        |_| true,
+    );
+    assert!(to_full.skipped.is_empty(), "{:?}", to_full.skipped);
+    let full_req = decode_exec_request(&to_full.tabs[0].layout.columns[0].panes[0].argv);
+    assert!(
+        !full_req.action.extra_args().starts_with(&mini_args),
+        "explicit opencode must clear mini: {:?}",
+        full_req.action.extra_args()
+    );
+    assert!(!full_req.identity.resume_model_override);
+    let full_rec = full_req.identity.params.record.as_ref().unwrap();
+    assert_eq!(full_rec.harness.as_deref(), Some("opencode"));
+    assert_eq!(full_rec.agent, None);
+    assert_eq!(
+        full_rec.model.as_deref(),
+        Some("anthropic/claude-sonnet-4-5")
+    );
+    assert_eq!(full_rec.effort.as_deref(), Some("high"));
+
+    // Pinning `opencode-mini` on a regular opencode profile prepends `mini` and stamps `opencode-mini`.
+    let mut full_saved = agent("opencode", "sess-full", "/repo", 0);
+    full_saved.profile = Some("oc_worker".into());
+    full_saved.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("anthropic/claude-sonnet-4-5".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    }));
+    let (to_mini, _) = plan_recorded_resume(
+        &full_saved,
+        resume_ctx,
+        &SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(opencode_mini)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        |_| true,
+        |_| true,
+    );
+    assert!(to_mini.skipped.is_empty(), "{:?}", to_mini.skipped);
+    let mini_req = decode_exec_request(&to_mini.tabs[0].layout.columns[0].panes[0].argv);
+    assert!(
+        mini_req.action.extra_args().starts_with(&mini_args),
+        "explicit opencode-mini must prepend mini: {:?}",
+        mini_req.action.extra_args()
+    );
+    assert!(!mini_req.identity.resume_model_override);
+    assert_eq!(
+        mini_req
+            .identity
+            .params
+            .record
+            .as_ref()
+            .and_then(|record| record.harness.as_deref()),
+        Some("opencode-mini")
+    );
+
+    // Cross-kind pin on single resume refuses rather than degrading.
+    let pi = crate::agents::find_runtime("pi").unwrap();
+    let (rejected, _) = plan_recorded_resume(
+        &full_saved,
+        resume_ctx,
+        &SingleResumeOptions {
+            overrides: ResumeOverrides {
+                selection: crate::config::Selection::default().harness(Some(pi)),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        |_| true,
+        |_| true,
+    );
+    assert!(rejected.tabs.is_empty());
+    assert!(
+        matches!(
+            rejected.skipped.first().map(|skip| &skip.reason),
+            Some(ResumeSkipReason::OverrideRejected(msg)) if msg.contains("opencode") && msg.contains("pi")
+        ),
+        "{:?}",
+        rejected.skipped
+    );
 }

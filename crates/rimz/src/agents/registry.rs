@@ -122,6 +122,23 @@ impl Runtime {
     }
 }
 
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime")
+            .field("kind", &self.kind())
+            .field("variant", &self.variant.map(|variant| variant.name))
+            .finish()
+    }
+}
+
+impl PartialEq for Runtime {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind() == other.kind() && self.variant == other.variant
+    }
+}
+
+impl Eq for Runtime {}
+
 /// Resolve a kind, alias, or named launch variant without widening kind lookups.
 pub fn find_runtime(name: &str) -> Option<Runtime> {
     all_definitions().find_map(|definition| {

@@ -1251,8 +1251,15 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                         "opus[1m]"
                     }))
                 );
-                assert_eq!(record.agent.as_deref(), Some("reviewer"));
-                assert!(cell.args.iter().any(|arg| arg == "--strict-mcp-config"));
+                assert_eq!(record.agent.as_deref(), base);
+                assert_eq!(
+                    cell.args.iter().any(|arg| arg == "--strict-mcp-config"),
+                    base.is_some()
+                );
+                assert_eq!(
+                    cell.discarded_legacy_agent.as_deref(),
+                    base.is_none().then_some("reviewer")
+                );
                 if let Some(stamp) = &cell.launch.tier {
                     assert_eq!(record.model.as_deref(), Some(stamp.model.as_str()));
                 }
@@ -1272,9 +1279,10 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
                     None,
                 );
                 assert!(reopened.degraded.is_none());
-                assert_eq!(reopened.launch.record.as_ref().unwrap().agent, record.agent);
+                assert_eq!(reopened.launch.record.as_ref().unwrap().agent, None);
+                assert_eq!(reopened.launch.discarded_legacy_agent.as_deref(), base);
                 assert!(
-                    reopened
+                    !reopened
                         .launch
                         .args
                         .iter()

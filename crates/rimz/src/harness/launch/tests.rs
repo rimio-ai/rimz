@@ -487,6 +487,7 @@ fn request(kind: &str, action: ExecAction) -> ExecRequest {
     ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,
@@ -3602,6 +3603,7 @@ fn exec_wire_round_trips_maximal_launch_identity() {
     let invocation = ExecRequest {
         result_file: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
         isolation_default: None,
         kind: AgentKind::new_unchecked("claude"),
         action: ExecAction::Launch {

@@ -430,7 +430,7 @@ fn restart_of_antigravity_whose_profile_is_gone_degrades_to_bare() {
     assert!(output.status.success(), "{output:?}");
     assert!(
         stderr.contains(
-            "rimz: profile `antigravity` no longer resolves (profile `seat` references unknown \
+            "rimz: profile `seat` no longer resolves (profile `seat` references unknown \
              base `seat`); launching as bare antigravity"
         ),
         "{stderr}"

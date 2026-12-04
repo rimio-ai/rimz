@@ -71,6 +71,7 @@ fn worktree_exec_request(worktree: &Path) -> ExecRequest {
         identity: ExecIdentity::default(),
         rimz_capabilities: None,
         unload_wake: None,
+        discarded_legacy_agent: None,
     }
 }
 

@@ -131,6 +131,8 @@ pub struct AgentCell {
     /// The definition's tools list as canonical base names, for a kind that writes it into a
     /// provider file rather than argv.
     pub tools: Option<Vec<String>>,
+    /// Legacy `LaunchRecord::agent` override discarded on replay; emitted once after spawn.
+    pub discarded_legacy_agent: Option<String>,
     /// Canonical shared launch identity selected by profiles, roles, and CLI overlays.
     pub launch: crate::agents::LaunchParams,
 }
@@ -169,6 +171,7 @@ impl Cell {
             allowed_tools: None,
             tools: None,
             isolation_default: None,
+            discarded_legacy_agent: None,
             launch: crate::agents::LaunchParams::default(),
         })
     }
@@ -1799,9 +1802,8 @@ pub(crate) fn check_agent_model_family(
     ))
 }
 
-/// The resolved target of an `--agent` flag or recorded `LaunchRecord.agent`, looked up in the
-/// active table, then the fallback table (`[agents.profiles]` on a subagent-scope launch), then
-/// registered runtimes.
+/// The resolved target of an `--agent` flag, looked up in the active table, then the fallback
+/// table (`[agents.profiles]` on a subagent-scope launch), then registered runtimes.
 pub(crate) struct AgentOverride<'a> {
     pub name: String,
     pub table: Option<&'a ProfilesConfig>,
@@ -2259,16 +2261,30 @@ fn build_launched<'a>(
     l: &LaunchedName<'a>,
     req: &ChainRequest<'a>,
     kind: &str,
+    variant: Option<&'static crate::agents::Variant>,
     model: Option<&str>,
 ) -> std::result::Result<Built<'a>, crate::config::definitions::DefinitionErr> {
     let x = req.base_override;
+    let harness = req.selection.harness_flag();
     if let (Some(key), Some(root), Some(def)) = (l.key, l.root, l.def) {
-        let built = if x.is_none() && model.is_none() && kind == root.agent && !root.inherit_model {
+        let build_base = x
+            .map(AgentOverride::build_base)
+            .or_else(|| harness.map(crate::config::definitions::BuildBase::Runtime));
+        let built = if build_base.is_none()
+            && model.is_none()
+            && kind == root.agent
+            && variant == root.variant
+            && !root.inherit_model
+        {
             Cow::Borrowed(root)
         } else {
-            Cow::Owned(def.build(x.map(AgentOverride::build_base), kind, model)?)
+            let mut built = def.build(build_base, kind, model)?;
+            if harness.is_some() {
+                built.variant = variant;
+            }
+            Cow::Owned(built)
         };
-        let names = if x.is_some() || req.target_kind.is_some() {
+        let names = if x.is_some() || harness.is_some() || req.target_kind.is_some() {
             built
                 .definition
                 .as_ref()
@@ -2436,11 +2452,18 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             Some(x) => {
                 crate::config::engine::variant(kind, x.resolved.kind.as_str(), x.resolved.variant)
             }
-            None => target_rt
-                .and_then(|rt| rt.variant)
-                .or_else(|| crate::config::engine::variant(kind, &l.kind, l.variant)),
+            None => req
+                .selection
+                .harness_flag()
+                .filter(|rt| rt.kind() == kind)
+                .map(|rt| rt.variant)
+                .unwrap_or_else(|| {
+                    target_rt
+                        .and_then(|rt| rt.variant)
+                        .or_else(|| crate::config::engine::variant(kind, &l.kind, l.variant))
+                }),
         };
-        let built = build_launched(&l, &req, kind, None).map_err(|error| {
+        let built = build_launched(&l, &req, kind, variant, None).map_err(|error| {
             engine_refusal(
                 crate::config::engine::EngineErr::Unbuildable(error),
                 label,
@@ -2454,11 +2477,12 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         req.base_override.map(x_side),
         req.role.and_then(|binding| binding.model.as_deref()),
     ) {
-        let mut build = |kind: &str, _variant, model: Option<&str>| {
+        let mut build = |kind: &str, variant, model: Option<&str>| {
             // A row with no definition runs on its own kind alone: it no longer builds where
             // the session ran, which reads as the profile having moved.
             if let Some(root) = l.root.filter(|root| l.def.is_none() && !root.kind_base)
                 && req.base_override.is_none()
+                && req.selection.harness_flag().is_none()
                 && kind != root.agent
                 && !(root.agent.is_empty() && root.inherit_model)
             {
@@ -2468,7 +2492,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
                     cause: crate::config::definitions::DefinitionCause::Invalid,
                 });
             }
-            build_launched(&l, &req, kind, model)
+            build_launched(&l, &req, kind, variant, model)
         };
         let session = resume.session;
         let (engine, built) = crate::config::engine::resume(
@@ -2487,7 +2511,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         (engine.kind, engine.variant, built)
     } else if !rechooses(&req, &l) {
         let natural = root.map_or(l.kind.as_str(), |profile| profile.agent.as_str());
-        let built = build_launched(&l, &req, natural, None).map_err(|error| {
+        let built = build_launched(&l, &req, natural, l.variant, None).map_err(|error| {
             engine_refusal(
                 crate::config::engine::EngineErr::Unbuildable(error),
                 label,
@@ -2513,9 +2537,9 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
             parent: selection.parent_engine(),
         };
         let mut tried = String::new();
-        let mut build = |kind: &str, _variant, model: Option<&str>| {
+        let mut build = |kind: &str, variant, model: Option<&str>| {
             kind.clone_into(&mut tried);
-            build_launched(&l, &req, kind, model)
+            build_launched(&l, &req, kind, variant, model)
         };
         let picked = crate::config::engine::launch(
             &launch,
@@ -2542,9 +2566,13 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         .map(str::to_owned);
     chain.layers = built.layers;
     chain.names = built.names;
-    chain.variant = match chain.layers.first() {
-        Some(first) if def.is_some() => first.profile.variant,
-        _ => variant,
+    chain.variant = if req.selection.harness_flag().is_some() {
+        variant
+    } else {
+        match chain.layers.first() {
+            Some(first) if def.is_some() => first.profile.variant,
+            _ => variant,
+        }
     };
     chain.kind = match chain.layers.first() {
         Some(first) if def.is_some() => first.profile.agent.clone(),
@@ -2590,6 +2618,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
 /// a role's model, a flag, a tier L writes, or `model: inherit`.
 fn rechooses(req: &ChainRequest<'_>, l: &LaunchedName<'_>) -> bool {
     req.base_override.is_some()
+        || req.selection.harness_flag().is_some()
         || req.role.is_some_and(|binding| binding.model.is_some())
         || req.selection.tier_flag().is_some()
         || req.selection.model_flag().is_some()
@@ -3043,6 +3072,7 @@ fn agent_cell_from(
             .map(<[_]>::to_vec),
         allowed_tools: resolved.allowed_tools.clone(),
         tools: resolved.tools.as_ref().map(|tools| tools.bases().to_vec()),
+        discarded_legacy_agent: None,
         launch: crate::agents::LaunchParams {
             profile,
             mode,
