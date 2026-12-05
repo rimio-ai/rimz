@@ -162,11 +162,6 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,
-        compact_command: Some(super::CompactCommand {
-            command: "/compact",
-            instruction: super::CompactInstruction::Unsupported,
-            steer_checked: false,
-        }),
         presets: super::PresetMatchers {
             code_mode: super::CodeModeSwitch::Supported {
                 tools: &["codemode"],
@@ -201,6 +196,12 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
             interrupt: Some(&[crate::pane::keys::KeyStep::now(
                 crate::pane::keys::NamedKey::Escape,
             )]),
+        }),
+        compact: Some(super::CompactRecipe {
+            token: "/compact",
+            guidance: super::CompactGuidance::Bare,
+            continuation: super::CompactContinuation::SeparatePrompt,
+            mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
     },
 };

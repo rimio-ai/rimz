@@ -598,7 +598,10 @@ upward-dependencies = [
 # detection single-sourced across reducer, replay recovery, and hook ingestion (+2).
 # ActionPlan, DeliverRequest, AgentDefinition::plan_deliver, registry::plan_deliver, and
 # agents::plan_deliver replace the four prior message-key exports across the agents seam (+1).
-surface-budget = 1496
+# CompactRequest, CompactRecipe, CompactGuidance, CompactContinuation, CompactMidTurn,
+# AgentDefinition::plan_compact, registry::plan_compact, and agents::plan_compact replace
+# CompactCommand, CompactInstruction, and LaunchSpec::compact_command across the agents seam (+5).
+surface-budget = 1501
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -5121,7 +5124,7 @@ path = "crates/rimz/src/store"
 # message::RetiredEnter keeps the retired "enter": true key that binaries through 0.4.3
 # require on queue rows and message events (+1).
 # message::opens_slash_command is the one slash-led test batching and the submit keys share (+1).
-# message::next_prompt_compact_kind shares the NextPrompt compaction-command check between batching and send decisions, and Store::claim_steer_batch replaces claim_message_spending_force (+1).
+# message::next_prompt_compact_kind shares the CompactContinuation::InlineNextPrompt compaction-command check between batching and send decisions, and Store::claim_steer_batch replaces claim_message_spending_force (+1).
 # SidebarRow::delegated_wait exposes the ladder's waiting-subagent mark to sidebar and CLI readers (+1).
 # MessageRecord::awaits_resumed_provider shares the resumed-provider hold between pre-claim and write checks (+1).
 # event::{SoftCompactClaim, SOFT_COMPACT_CLAIMED_METHOD} and EventEnvelope::agent_soft_compact_claimed

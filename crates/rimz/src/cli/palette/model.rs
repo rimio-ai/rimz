@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
-use rimz::agents::{AgentState, single_line_description, spec_by_kind};
+use rimz::agents::{AgentState, CompactRequest, find_definition, single_line_description};
 use rimz::ids::PaneId;
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
@@ -158,9 +158,11 @@ impl<'a> Roster<'a> {
             label: agent_handle(agent, &self.peers, true),
             name: agent.name.clone().unwrap_or_default(),
             agent: true,
-            compact: spec_by_kind(agent.kind.as_str()).is_some_and(|spec| {
-                spec.launch.compact_command.is_some()
-                    && spec.lifecycle_hooks.turn_started.is_native()
+            compact: find_definition(agent.kind.as_str()).is_some_and(|definition| {
+                definition
+                    .plan_compact(CompactRequest::Plain)
+                    .is_available()
+                    && definition.spec().lifecycle_hooks.turn_started.is_native()
             }),
         }
     }

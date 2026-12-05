@@ -4753,27 +4753,26 @@ fn hook_session_start_maps_origin_for_fresh_resume_and_forked() {
 
 #[test]
 fn deepseek_compact_command_is_bare_unsteered_and_not_rimz_auto_compacted() {
-    use crate::agents::definition::CompactInstruction;
     use crate::agents::{
+        ActionPlan, CompactContinuation, CompactGuidance, CompactMidTurn, CompactRequest,
         SoftCompactSkip, auto_compact_enforcer, find_definition, reminder_skip, soft_compact_skip,
     };
 
-    let compact = DEEPSEEK_SPEC
-        .launch
-        .compact_command
+    let def = find_definition("deepseek").expect("deepseek builtin");
+    let compact = def
+        .plan_compact(CompactRequest::Plain)
+        .recipe()
         .expect("deepseek declares /compact");
-    assert_eq!(compact.command, "/compact");
-    assert_eq!(compact.instruction, CompactInstruction::Unsupported);
-    assert!(!compact.steer_checked);
+    assert_eq!(compact.token, "/compact");
+    assert_eq!(compact.guidance, CompactGuidance::Bare);
+    assert_eq!(compact.continuation, CompactContinuation::SeparatePrompt);
+    assert_eq!(compact.mid_turn, CompactMidTurn::InterruptThenCommand);
+    assert_eq!(compact.render("preserve context"), "/compact");
     assert_eq!(
-        DEEPSEEK_SPEC
-            .launch
-            .compact_command("preserve context")
-            .as_deref(),
-        Some("/compact")
+        def.plan_compact(CompactRequest::Guided),
+        ActionPlan::Unsupported
     );
 
-    let def = find_definition("deepseek").expect("deepseek builtin");
     assert_eq!(auto_compact_enforcer(def), None);
     assert_eq!(soft_compact_skip(def), None);
     assert_eq!(reminder_skip(def), Some(SoftCompactSkip::NoHookContext));

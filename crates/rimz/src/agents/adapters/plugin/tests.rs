@@ -110,12 +110,38 @@ fn soft_compact_participation_follows_the_plugin_manifest() {
             None,
             "a plugin's message keys were never checked against its agent"
         );
-        if let Some(compact) = def.spec().launch.compact_command {
-            assert_eq!(
-                compact.instruction,
-                crate::agents::CompactInstruction::Unsupported
-            );
-            assert!(!compact.steer_checked);
+        match command {
+            Some(token) => {
+                let recipe = match def.plan_compact(crate::agents::CompactRequest::Plain) {
+                    crate::agents::ActionPlan::Available(recipe) => recipe,
+                    other => panic!("expected plugin Plain Available, got {other:?}"),
+                };
+                assert_eq!(recipe.token, token);
+                assert_eq!(recipe.guidance, crate::agents::CompactGuidance::Bare);
+                assert_eq!(
+                    recipe.continuation,
+                    crate::agents::CompactContinuation::SeparatePrompt
+                );
+                assert_eq!(
+                    recipe.mid_turn,
+                    crate::agents::CompactMidTurn::InterruptThenCommand
+                );
+                assert_eq!(recipe.render("ignored guidance"), token);
+                assert_eq!(
+                    def.plan_compact(crate::agents::CompactRequest::Guided),
+                    crate::agents::ActionPlan::Unsupported
+                );
+            }
+            None => {
+                assert_eq!(
+                    def.plan_compact(crate::agents::CompactRequest::Plain),
+                    crate::agents::ActionPlan::Unsupported
+                );
+                assert_eq!(
+                    def.plan_compact(crate::agents::CompactRequest::Guided),
+                    crate::agents::ActionPlan::Unsupported
+                );
+            }
         }
     }
 }

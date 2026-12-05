@@ -512,11 +512,12 @@ fn launch_uses_direct_cli_separate_prompt_args_and_native_resume_forms() {
         spec.launch.picker,
         Some(["qodercli", "--resume"].as_slice())
     );
-    assert_eq!(spec.launch.compact_command.unwrap().command, "/compact");
-    assert_eq!(
-        spec.launch.compact_command.unwrap().instruction,
-        crate::agents::CompactInstruction::Trailing
-    );
+    let compact = crate::agents::AgentDefinition::new(&QoderAdapter)
+        .plan_compact(crate::agents::CompactRequest::Plain)
+        .recipe()
+        .unwrap();
+    assert_eq!(compact.token, "/compact");
+    assert_eq!(compact.guidance, crate::agents::CompactGuidance::Trailing);
     assert_eq!(
         QoderAdapter.min_version(),
         Some(crate::agents::version::CliVersion::new(1, 1, 72))

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{CompactCommand, CompactInstruction, LaunchSpec, PromptStyle, program_names_kind};
+use super::{LaunchSpec, PromptStyle, program_names_kind};
 use crate::agents::registry::BUILTINS;
 use crate::agents::{AskKind, ToolEffect};
 
@@ -611,42 +611,6 @@ fn prompt_flag_suffix_is_conditional_on_nonempty_prompt() {
             )
         );
     }
-}
-
-#[test]
-fn compact_command_renders_supported_instructions_on_one_line() {
-    let trailing = LaunchSpec {
-        compact_command: Some(CompactCommand {
-            command: "/compact",
-            instruction: CompactInstruction::Trailing,
-            steer_checked: false,
-        }),
-        ..LaunchSpec::EMPTY
-    };
-    assert_eq!(
-        trailing.compact_command("a\n  b\tc "),
-        Some("/compact a b c".to_owned())
-    );
-    for instruction in ["", " \n\t "] {
-        assert_eq!(
-            trailing.compact_command(instruction),
-            Some("/compact".to_owned())
-        );
-    }
-
-    let unsupported = LaunchSpec {
-        compact_command: Some(CompactCommand {
-            command: "/compact",
-            instruction: CompactInstruction::Unsupported,
-            steer_checked: false,
-        }),
-        ..LaunchSpec::EMPTY
-    };
-    assert_eq!(
-        unsupported.compact_command("keep the plan"),
-        Some("/compact".to_owned())
-    );
-    assert_eq!(LaunchSpec::EMPTY.compact_command("instruction"), None);
 }
 
 #[test]

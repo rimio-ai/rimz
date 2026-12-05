@@ -704,12 +704,11 @@ fn launch_appends_reminders_through_rules_and_compacts_with_guidance() {
         })
     );
     assert_eq!(
-        adapter
-            .spec()
-            .launch
-            .compact_command
-            .map(|command| command.instruction),
-        Some(super::super::CompactInstruction::Trailing)
+        crate::agents::AgentDefinition::new(&GrokAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+            .map(|recipe| recipe.guidance),
+        Some(crate::agents::CompactGuidance::Trailing)
     );
 }
 

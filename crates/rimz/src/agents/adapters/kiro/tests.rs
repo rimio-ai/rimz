@@ -1274,7 +1274,10 @@ fn launch_resume_and_presets_use_v3_surface() {
             .is_none()
     );
     assert_eq!(
-        KiroAdapter.spec().launch.compact_command(""),
+        crate::agents::AgentDefinition::new(&KiroAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+            .map(|recipe| recipe.render("")),
         Some("/compact".to_owned())
     );
 }

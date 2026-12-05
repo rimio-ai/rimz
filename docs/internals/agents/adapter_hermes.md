@@ -25,7 +25,7 @@ The adapter lives in [`crates/rimz/src/agents/adapters/hermes/`](../../../crates
 | profile `effort` | `--reasoning <level>`, refused outside `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` |
 | yolo | `--yolo` |
 | ask, plan | nothing |
-| manual compaction | `/compress`, with any focus text after the command (`CompactInstruction::Trailing`) |
+| manual compaction | `/compress`, with any focus text after the command (`CompactGuidance::Trailing`) |
 
 The prompt is one joined token because argparse can read a separate value that starts with `-` as an option ([reference](../../externals/agent-adapter/hermes-reference.md#launch-prompts-and-resume)). The joined form delivers such a prompt intact.
 

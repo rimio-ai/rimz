@@ -294,11 +294,6 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,
-        compact_command: Some(super::CompactCommand {
-            command: "/compact",
-            instruction: super::CompactInstruction::Unsupported,
-            steer_checked: false,
-        }),
         presets: super::PresetMatchers {
             // On is Code Mode Only: shell and apply_patch nest under `exec`, which
             // stays top-level with `wait` and `request_user_input`. Off sets both
@@ -351,6 +346,12 @@ static CODEX_DESCRIPTOR: AgentSpec = AgentSpec {
             interrupt: Some(&[crate::pane::keys::KeyStep::now(
                 crate::pane::keys::NamedKey::Escape,
             )]),
+        }),
+        compact: Some(super::CompactRecipe {
+            token: "/compact",
+            guidance: super::CompactGuidance::Bare,
+            continuation: super::CompactContinuation::SeparatePrompt,
+            mid_turn: super::CompactMidTurn::InterruptThenCommand,
         }),
     },
 };

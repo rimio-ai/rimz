@@ -1307,9 +1307,9 @@ impl Store {
     }
 
     /// Claims as [`Self::claim_message_for_steer`], pairing a compaction command with its
-    /// queued continue tail on `CompactInstruction::NextPrompt` kinds. When `spend_force` is set,
-    /// clears the stored records' `force` so only this attempt has it while the returned copies
-    /// keep it.
+    /// queued continue tail on [`crate::agents::CompactContinuation::InlineNextPrompt`] kinds.
+    /// When `spend_force` is set, clears the stored records' `force` so only this attempt has it
+    /// while the returned copies keep it.
     #[must_use = "durability barrier; check the result"]
     pub(crate) fn claim_steer_batch(
         &self,

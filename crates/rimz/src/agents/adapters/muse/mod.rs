@@ -91,11 +91,6 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
             plan: &["--permission-profile", ":read-only"],
             ..crate::agents::LaunchPermissionArgs::EMPTY
         },
-        compact_command: Some(crate::agents::CompactCommand {
-            command: "/compact",
-            instruction: crate::agents::CompactInstruction::Unsupported,
-            steer_checked: false,
-        }),
         presets: crate::agents::PresetMatchers {
             code_mode: crate::agents::CodeModeSwitch::Unsupported,
             model: Some(crate::agents::StaticPresetMatcher::Flag(&["--model"])),
@@ -106,7 +101,15 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         ..crate::agents::LaunchSpec::EMPTY
     },
-    actions: crate::agents::ActionRecipes::EMPTY,
+    actions: crate::agents::ActionRecipes {
+        deliver: None,
+        compact: Some(crate::agents::CompactRecipe {
+            token: "/compact",
+            guidance: crate::agents::CompactGuidance::Bare,
+            continuation: crate::agents::CompactContinuation::SeparatePrompt,
+            mid_turn: crate::agents::CompactMidTurn::InterruptThenCommand,
+        }),
+    },
 };
 
 const MUSE_COVERAGE: CoverageAnnotations = CoverageAnnotations {

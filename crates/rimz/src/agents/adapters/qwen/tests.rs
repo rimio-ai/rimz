@@ -110,7 +110,10 @@ fn launch_and_permission_argv_match_qwen_cli() {
         Some(vec!["--max-session-turns".to_owned(), "7".to_owned()])
     );
     assert_eq!(
-        adapter.spec().launch.compact_command(""),
+        crate::agents::AgentDefinition::new(&QwenAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+            .map(|recipe| recipe.render("")),
         Some("/compress".to_owned())
     );
 }

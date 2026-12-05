@@ -120,11 +120,6 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,
-        compact_command: Some(super::CompactCommand {
-            command: "/compress",
-            instruction: super::CompactInstruction::Trailing,
-            steer_checked: false,
-        }),
         presets: super::PresetMatchers {
             code_mode: super::CodeModeSwitch::Unsupported,
             fast: super::FastSwitch::Unsupported {
@@ -135,7 +130,15 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         ..super::LaunchSpec::EMPTY
     },
-    actions: super::ActionRecipes::EMPTY,
+    actions: super::ActionRecipes {
+        deliver: None,
+        compact: Some(super::CompactRecipe {
+            token: "/compress",
+            guidance: super::CompactGuidance::Trailing,
+            continuation: super::CompactContinuation::SeparatePrompt,
+            mid_turn: super::CompactMidTurn::InterruptThenCommand,
+        }),
+    },
 };
 
 const DROID_COVERAGE: CoverageAnnotations = CoverageAnnotations {

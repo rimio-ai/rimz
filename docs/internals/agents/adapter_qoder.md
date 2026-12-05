@@ -28,7 +28,7 @@ RimZ launches `qodercli`, never the `qoder` dispatcher. `qoder` spawns an inner 
 | model preset | `--model <model>` |
 | effort preset | `--reasoning-effort <effort>` |
 | launch reminders | `--append-system-prompt <text>` (`append_system_text_channel`) |
-| manual compaction | `/compact <instructions>` typed into the pane. The instructions follow the command on one line (`CompactInstruction::Trailing`) |
+| manual compaction | `/compact <instructions>` typed into the pane. The instructions follow the command on one line (`CompactGuidance::Trailing`) |
 
 Plan mode is an upstream compatibility value. `--permission-mode plan` parses in 1.1.72 but is absent from its help, and it means default permissions plus Qoder's Plan work state, so a hook's `permission_mode` field still reads `default`. Upstream also drops any non-default mode back to `default` in an untrusted folder ([permissions](../../externals/agent-adapter/qoder-reference.md#permissions-and-working-modes)). Both behaviours can change upstream without notice.
 

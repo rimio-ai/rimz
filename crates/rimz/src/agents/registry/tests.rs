@@ -174,7 +174,7 @@ fn auto_compact_enforcer_requires_verified_interrupt_plan() {
     impl RuntimeControlCapability for Stub {}
     impl InstallationCapability for Stub {}
 
-    let with_actions = |actions: ActionRecipes| {
+    let with_deliver = |deliver: Option<DeliverRecipes>| {
         let base = find_definition("pi").expect("pi is a built-in").spec();
         let spec = AgentSpec {
             kind: base.kind,
@@ -207,7 +207,10 @@ fn auto_compact_enforcer_requires_verified_interrupt_plan() {
             extra_bin_dirs: base.extra_bin_dirs,
             thread_key: base.thread_key,
             launch: base.launch,
-            actions,
+            actions: ActionRecipes {
+                deliver,
+                compact: base.actions.compact,
+            },
             host_skills: crate::agents::skills::HostSkills::Unsupported,
             tool_rules: crate::agents::skills::ToolRules::Unsupported,
         };
@@ -220,16 +223,12 @@ fn auto_compact_enforcer_requires_verified_interrupt_plan() {
         slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
         interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
     };
-    let verified = with_actions(ActionRecipes {
-        deliver: Some(VERIFIED_RECIPES),
-    });
-    let fallback = with_actions(ActionRecipes::EMPTY);
-    let no_interrupt = with_actions(ActionRecipes {
-        deliver: Some(DeliverRecipes {
-            interrupt: None,
-            ..VERIFIED_RECIPES
-        }),
-    });
+    let verified = with_deliver(Some(VERIFIED_RECIPES));
+    let fallback = with_deliver(None);
+    let no_interrupt = with_deliver(Some(DeliverRecipes {
+        interrupt: None,
+        ..VERIFIED_RECIPES
+    }));
 
     for def in [&verified, &fallback, &no_interrupt] {
         assert_eq!(soft_compact_skip(def), None);
@@ -573,8 +572,11 @@ fn adapters_without_a_manual_compaction_command_declare_compaction_unsupported()
     // a new adapter that forgets to opt in fails
     // here rather than silently never compacting.
     for adapter in BUILTINS {
-        if let Some(command) = adapter.spec().launch.compact_command {
-            assert!(!command.command.is_empty() && command.command.starts_with('/'));
+        if let Some(recipe) = adapter
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+        {
+            assert!(!recipe.token.is_empty() && recipe.token.starts_with('/'));
             continue;
         }
         assert!(

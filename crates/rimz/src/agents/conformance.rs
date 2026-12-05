@@ -489,49 +489,98 @@ fn every_other_agent_takes_the_default_message_keys() {
 
 #[test]
 fn builtin_compact_command_instruction_and_steer_checked_facts_are_pinned() {
-    use super::CompactInstruction;
+    use super::{
+        ActionPlan, CompactContinuation, CompactGuidance, CompactMidTurn, CompactRecipe,
+        CompactRequest,
+    };
+    use CompactContinuation::{InlineNextPrompt, SeparatePrompt};
+    use CompactGuidance::{Bare, Trailing};
 
-    let actual: Vec<_> = BUILTINS
-        .iter()
-        .map(|adapter| {
-            let spec = adapter.spec();
-            let compact = spec
-                .launch
-                .compact_command
-                .map(|c| (c.instruction, c.steer_checked));
-            (spec.kind, compact)
+    let interrupting = |token, guidance| {
+        Some(CompactRecipe {
+            token,
+            guidance,
+            continuation: SeparatePrompt,
+            mid_turn: CompactMidTurn::InterruptThenCommand,
         })
-        .collect();
-    let expected = vec![
-        ("claude", Some((CompactInstruction::Trailing, true))),
-        ("codex", Some((CompactInstruction::Unsupported, false))),
+    };
+    let steering = |guidance, continuation| {
+        Some(CompactRecipe {
+            token: "/compact",
+            guidance,
+            continuation,
+            mid_turn: CompactMidTurn::Steer,
+        })
+    };
+    let expected = [
+        ("claude", steering(Trailing, SeparatePrompt)),
+        ("codex", interrupting("/compact", Bare)),
         ("amp", None),
-        ("copilot", Some((CompactInstruction::Unsupported, false))),
-        ("kimi", Some((CompactInstruction::Unsupported, false))),
-        ("pi", Some((CompactInstruction::Unsupported, false))),
-        ("opencode", Some((CompactInstruction::Unsupported, false))),
-        ("antigravity", Some((CompactInstruction::NextPrompt, true))),
-        ("droid", Some((CompactInstruction::Trailing, false))),
-        ("kiro", Some((CompactInstruction::Unsupported, false))),
-        ("qwen", Some((CompactInstruction::Unsupported, false))),
-        ("grok", Some((CompactInstruction::Trailing, false))),
-        ("hermes", Some((CompactInstruction::Trailing, false))),
-        ("qoder", Some((CompactInstruction::Trailing, false))),
-        ("omp", Some((CompactInstruction::Trailing, false))),
-        ("muse", Some((CompactInstruction::Unsupported, false))),
-        ("minimax", Some((CompactInstruction::Trailing, false))),
-        ("deepseek", Some((CompactInstruction::Unsupported, false))),
+        ("copilot", interrupting("/compact", Bare)),
+        ("kimi", interrupting("/compact", Bare)),
+        ("pi", interrupting("/compact", Bare)),
+        ("opencode", interrupting("/compact", Bare)),
+        ("antigravity", steering(Bare, InlineNextPrompt)),
+        ("droid", interrupting("/compress", Trailing)),
+        ("kiro", interrupting("/compact", Bare)),
+        ("qwen", interrupting("/compress", Bare)),
+        ("grok", interrupting("/compact", Trailing)),
+        ("hermes", interrupting("/compress", Trailing)),
+        ("qoder", interrupting("/compact", Trailing)),
+        ("omp", interrupting("/compact", Trailing)),
+        ("muse", interrupting("/compact", Bare)),
+        ("minimax", interrupting("/compact", Trailing)),
+        ("deepseek", interrupting("/compact", Bare)),
     ];
-    assert_eq!(actual, expected);
-    // NextPrompt keeps compaction guidance unsupported: compact_command renders bare.
-    let agy = super::find_definition("antigravity").expect("antigravity builtin");
+    let kinds: Vec<_> = BUILTINS.iter().map(|adapter| adapter.spec().kind).collect();
+    assert_eq!(kinds, expected.map(|(name, _)| name));
+    for (name, recipe) in expected {
+        let kind = crate::ids::AgentKind::new_unchecked(name);
+        // Guidance a bare command cannot carry is refused, never dropped.
+        let guided = recipe.filter(|recipe| recipe.guidance == Trailing);
+        for (request, recipe) in [
+            (CompactRequest::Plain, recipe),
+            (CompactRequest::Guided, guided),
+        ] {
+            assert_eq!(
+                super::plan_compact(&kind, request),
+                recipe.map_or(ActionPlan::Unsupported, ActionPlan::Available),
+                "{name} {request:?}"
+            );
+        }
+    }
+
+    // Trailing guidance folds onto one line; a bare command drops an automatic brief.
+    let rendered = |name, guidance| {
+        super::plan_compact(
+            &crate::ids::AgentKind::new_unchecked(name),
+            CompactRequest::Plain,
+        )
+        .recipe()
+        .map(|recipe| recipe.render(guidance))
+    };
     assert_eq!(
-        agy.spec()
-            .launch
-            .compact_command("focus on tests")
-            .as_deref(),
+        rendered("claude", "focus\n  on\ttests ").as_deref(),
+        Some("/compact focus on tests")
+    );
+    for blank in ["", " \n\t "] {
+        assert_eq!(rendered("claude", blank).as_deref(), Some("/compact"));
+    }
+    assert_eq!(
+        rendered("codex", "focus on tests").as_deref(),
         Some("/compact")
     );
+    assert_eq!(
+        rendered("antigravity", "focus on tests").as_deref(),
+        Some("/compact")
+    );
+    let unknown = crate::ids::AgentKind::new_unchecked("uninstalled-plugin");
+    for request in [CompactRequest::Plain, CompactRequest::Guided] {
+        assert_eq!(
+            super::plan_compact(&unknown, request),
+            ActionPlan::Unsupported
+        );
+    }
 }
 
 #[test]

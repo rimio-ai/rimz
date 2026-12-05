@@ -217,33 +217,38 @@ pub fn compact_agent(
         .context("agent has no bound pane; nothing to compact")?
         .pane_id
         .clone();
-    let spec = crate::agents::spec_by_kind(agent.kind.as_str())
+    let definition = crate::agents::find_definition(agent.kind.as_str())
         .with_context(|| format!("{} has no native compaction command", agent.kind))?;
-    let compact = spec
-        .launch
-        .compact_command
+    let plain = definition
+        .plan_compact(crate::agents::CompactRequest::Plain)
+        .recipe()
         .with_context(|| format!("{} has no native compaction command", agent.kind))?;
-    if !spec.lifecycle_hooks.turn_started.is_native() {
+    if !definition.spec().lifecycle_hooks.turn_started.is_native() {
         bail!(
             "{} reports no durable turn starts, so RimZ cannot guarantee a compaction never follows a compaction; compact it in its own pane",
             agent.kind
         );
     }
-    if instruction.is_some()
-        && compact.instruction != crate::agents::definition::CompactInstruction::Trailing
-    {
-        bail!(
-            "{} does not accept a compaction instruction; it receives `{}` bare — rerun without the instruction",
-            agent.kind,
-            compact.command,
-        );
-    }
+    let guided = instruction
+        .map(|text| {
+            definition
+                .plan_compact(crate::agents::CompactRequest::Guided)
+                .recipe()
+                .map(|recipe| recipe.render(text))
+                .with_context(|| {
+                    format!(
+                        "{} does not accept a compaction instruction; it receives `{}` bare — rerun without the instruction",
+                        agent.kind, plain.token,
+                    )
+                })
+        })
+        .transpose()?;
     let config = crate::config::MachineConfig::load_lenient();
-    let command = match instruction {
-        Some(instruction) => spec.launch.compact_command(instruction),
-        None => crate::agents::compact_command(agent, &config.harness),
-    }
-    .context("adapter has no native compaction command")?;
+    let command = match guided {
+        Some(command) => command,
+        None => crate::agents::compact_command(agent, &config.harness)
+            .context("adapter has no native compaction command")?,
+    };
     let configured_continue = config.resume.auto_continue_text.trim();
     let pending = refuse_repeat(store, agent, Timestamp::now());
     let joins_premised = match &pending {
@@ -606,10 +611,10 @@ fn untyped_fate(
 }
 
 /// Attempt the queued compaction `command_id` now: at the boundary, or, when `hard`, into
-/// `agent`'s open turn, ending it, as a steer where the kind's command steers
-/// (`CompactCommand::steer_checked`), carrying its continue on the same line where the command
-/// takes it as its next prompt (`steer_batch_indices`), and an interrupt elsewhere. A miss leaves
-/// it queued.
+/// `agent`'s open turn, ending it, as a steer where the kind's compact recipe plans
+/// [`crate::agents::CompactMidTurn::Steer`], carrying its continue on the same line where the
+/// recipe plans [`crate::agents::CompactContinuation::InlineNextPrompt`] (`steer_batch_indices`),
+/// and an interrupt elsewhere. A miss leaves it queued.
 fn attempt(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -618,9 +623,9 @@ fn attempt(
     pane_id: &PaneId,
     hard: bool,
 ) -> Result<Attempted> {
-    let steers = crate::agents::spec_by_kind(agent.kind.as_str())
-        .and_then(|spec| spec.launch.compact_command)
-        .is_some_and(|compact| compact.steer_checked);
+    let steers = crate::agents::plan_compact(&agent.kind, crate::agents::CompactRequest::Plain)
+        .recipe()
+        .is_some_and(|recipe| recipe.mid_turn == crate::agents::CompactMidTurn::Steer);
     let policy = match (hard, steers) {
         (false, _) => DeliveryPolicy::Boundary,
         (true, true) => DeliveryPolicy::Steer { force: false },

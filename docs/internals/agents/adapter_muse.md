@@ -111,7 +111,7 @@ The spec's `LaunchSpec` renders this argv:
 | model preset | `--model <model>` |
 | effort preset | `--reasoning-effort <effort>` |
 | scoped isolation | adds `--disable-sandbox`, Yolo included (`MuseAdapter::configure_launch_args`) |
-| manual compaction | `/compact` typed into the pane, with no instructions (`CompactInstruction::Unsupported`) |
+| manual compaction | `/compact` typed into the pane, with no instructions (`CompactGuidance::Bare`) |
 
 A prompt exactly equal to a Muse subcommand still runs that subcommand: `muse -- resume` opens the resume picker. A prompt of more than one word avoids the collision.
 
