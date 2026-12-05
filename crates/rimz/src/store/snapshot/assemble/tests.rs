@@ -597,8 +597,23 @@ fn pre_129_report_to_snapshot_is_not_a_fresh_view() {
 }
 
 #[test]
-fn snapshot_launch_record_harness_contract_is_version_138() {
-    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 138);
+fn snapshot_superseded_turn_report_contract_is_version_139() {
+    assert_eq!(crate::store::snapshot::SNAPSHOT_VERSION, 139);
+}
+
+#[test]
+fn pre_139_superseded_turn_report_snapshot_is_not_a_fresh_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let mut legacy = serde_json::to_value(rebuild(&paths).unwrap()).unwrap();
+    legacy["snapshot_version"] = serde_json::json!(138);
+    atomic::write_temp_then_rename_cache(&paths.latest_snapshot().unwrap(), &legacy).unwrap();
+    assert!(
+        read_fresh_latest_cold(&paths).is_none(),
+        "views published before superseded turn reports preserved the prior row must refold"
+    );
 }
 
 #[test]

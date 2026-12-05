@@ -498,9 +498,9 @@ fn superseded_turn_clean_stop_with_armed_ask_does_not_park_run_while_ask_stays_a
     rimz::harness::run::create(store.paths(), &run).unwrap();
 
     let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
-    // Schema call keeps the run open across the pre-existing superseded-turn Stop fold so this
-    // test exercises the `at >= raised_at` gate on Turn A's late Stop and Turn B's ask park on
-    // the same run.
+    // Schema call confirms the superseded Turn A Stop leaves the run unparked
+    // and queues no owed-answer notice, while Turn B's live Stop opens the ask
+    // and parks the run on it.
     CallSpec {
         stay: Stay::TurnEnd,
         schema: Some(rimz::harness::block::Schema::parse("{ ok: any }").unwrap()),
@@ -628,9 +628,9 @@ fn superseded_turn_clean_stop_with_armed_ask_does_not_park_run_while_ask_stays_a
     )
     .unwrap();
 
-    // Late clean Stop for superseded Turn A ingressed at t0 + 2s (after Turn B started at
-    // t0 + 1s and before `raised_at` at t0 + 3s): the `at` gate skips the Armed ask, so the
-    // Stop takes no ask park and `store::raised::observe` leaves the ask Armed.
+    // Late clean Stop for superseded Turn A ingressed at t0 + 2s: dropped by the
+    // tracker as superseded, so the run stays unparked with no message or queued
+    // answer notice, and the ask stays Armed.
     apply(
         "Stop",
         t0 + std::time::Duration::from_secs(2),
@@ -641,14 +641,20 @@ fn superseded_turn_clean_stop_with_armed_ask_does_not_park_run_while_ask_stays_a
         }),
     );
     let after_stale = rimz::harness::run::load(store.paths(), &run.run_id).unwrap();
-    assert!(
-        !after_stale.parked_on_ask,
-        "superseded turn Stop before raised_at must not take an ask park: {after_stale:?}"
-    );
     assert_eq!(
-        (after_stale.status, after_stale.parked_on),
-        (RunStatus::Running, Some(ParkCause::Wait)),
-        "schema call keeps the run parked on Answer rather than Ask: {after_stale:?}"
+        (
+            after_stale.status,
+            after_stale.parked_at,
+            after_stale.parked_on,
+            after_stale.parked_on_ask,
+            after_stale.last_message.as_deref(),
+        ),
+        (RunStatus::Running, None, None, false, None),
+        "superseded turn Stop must leave the running run untouched: {after_stale:?}"
+    );
+    assert!(
+        store.list_messages().unwrap().is_empty(),
+        "superseded turn Stop must not queue an owed-answer notice"
     );
     let raised_after_stale = rimz::store::raised::read(store.paths());
     assert_eq!(raised_after_stale.asks.len(), 1);
@@ -683,6 +689,666 @@ fn superseded_turn_clean_stop_with_armed_ask_does_not_park_run_while_ask_stays_a
     assert_eq!(
         raised_after_live.asks[0].value.text.as_deref(),
         Some("Should we keep the legacy flag?")
+    );
+}
+
+struct HookFrameFixture {
+    dir: tempfile::TempDir,
+    workspace: rimz::workspace::ResolvedWorkspace,
+    store: rimz::Store,
+    agent: &'static rimz::agents::AgentDefinition,
+    kind: rimz::ids::AgentKind,
+    launch_id: AgentSessionId,
+    session_id: AgentSessionId,
+    run_id: Option<rimz::ids::RunId>,
+}
+
+impl HookFrameFixture {
+    fn new(kind_name: &str, label: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = rimz::workspace::WorkspaceResolver::resolve(dir.path(), None).unwrap();
+        let paths =
+            rimz::StatePaths::under(workspace.workspace_id.clone(), &dir.path().join("state"))
+                .unwrap();
+        let runtime =
+            rimz::RuntimePaths::under(workspace.workspace_id.clone(), &dir.path().join("runtime"))
+                .unwrap();
+        let store = rimz::Store::open(paths, runtime).unwrap();
+        store.record_workspace(&workspace).unwrap();
+        let agent = rimz::agents::definition_by_kind(kind_name).unwrap();
+        let kind = agent.spec().kind_id();
+        Self {
+            dir,
+            workspace,
+            store,
+            agent,
+            kind,
+            launch_id: AgentSessionId::from(format!("launch-{label}")),
+            session_id: AgentSessionId::from(format!("session-{label}")),
+            run_id: None,
+        }
+    }
+
+    fn bind_run(
+        &mut self,
+        configure: impl FnOnce(&mut rimz::store::run::RunRecord, &std::path::Path),
+    ) -> rimz::store::run::RunRecord {
+        use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+        use rimz::store::run::{RunRecord, RunStatus};
+
+        let mut run = RunRecord::new(
+            self.workspace.workspace_id.clone(),
+            self.kind.clone(),
+            rimz::agents::PermissionMode::Auto,
+            "fix the bug".to_owned(),
+            self.workspace.project_root.clone(),
+        );
+        run.status = RunStatus::Running;
+        run.agent_id = Some(self.session_id.clone());
+        run.launch_id = Some(self.launch_id.clone());
+        run.agent_name = Some("fixer".to_owned());
+        configure(&mut run, self.dir.path());
+        rimz::harness::run::create(self.store.paths(), &run).unwrap();
+        self.store
+            .append_event(&EventEnvelope::agent_launched(
+                self.workspace.workspace_id.clone(),
+                &self.workspace.session_name,
+                &self.kind,
+                AgentLaunchPayload {
+                    agent_id: self.session_id.clone(),
+                    launch_id: Some(self.launch_id.clone()),
+                    system_prompt_digest: None,
+                    agent_name: "fixer".to_owned(),
+                    agent_name_explicit: false,
+                    launch: rimz::agents::LaunchParams::default(),
+                    state: AgentLaunchState::Bound,
+                    run_id: Some(run.run_id.clone()),
+                    pane_id: Some(PaneId::parse("tmux:%1").unwrap()),
+                    runtime_owner: None,
+                    worktree_path: Some(self.workspace.project_root.display().to_string()),
+                    worktree_branch: None,
+                    prompt: Some("fix the bug".to_owned()),
+                    description: None,
+                },
+            ))
+            .unwrap();
+        self.run_id = Some(run.run_id.clone());
+        run
+    }
+
+    fn apply(&self, event: &str, at: jiff::Timestamp, payload: serde_json::Value, replay: bool) {
+        use rimz::harness::hook_drain::{FrameAttempt, with_frame_env};
+
+        let mut env = std::collections::BTreeMap::new();
+        if let Some(run_id) = &self.run_id {
+            env.insert("RIMZ_AGENT_KIND".into(), self.kind.as_str().to_owned());
+            env.insert("RIMZ_AGENT_ID".into(), self.launch_id.to_string());
+            env.insert("RIMZ_AGENT_NAME".into(), "fixer".into());
+            env.insert(rimz::harness::launch::ENV_RUN_ID.into(), run_id.to_string());
+        }
+        let mut decoded = decode_hook(self.agent, event, &payload);
+        let frame = rimz::store::ingress::HookIngress {
+            soft_compact_claim: None,
+            boot_id: None,
+            schema_version: "1".into(),
+            event_id: rimz::EventId::new(),
+            ts: at,
+            source: self.kind.clone(),
+            event: Some(event.into()),
+            payload: payload.to_string(),
+            cwd: self.workspace.project_root.clone(),
+            hook_pid: std::process::id(),
+            env,
+        };
+        let scoped = self
+            .store
+            .for_hook_ingress(frame.event_id.clone(), frame.ts);
+        if replay {
+            scoped
+                .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+                    session_name: &self.workspace.session_name,
+                    agent_kind: self.kind.clone(),
+                    event_name: event,
+                    observation: decoded.lifecycle().unwrap(),
+                    spawned_subagents: &[],
+                })
+                .unwrap();
+        }
+        let recovered = self.store.read_events().unwrap();
+        let attempt = if replay {
+            FrameAttempt::Replay
+        } else {
+            FrameAttempt::First
+        };
+        with_frame_env(&frame, attempt, || {
+            super::lifecycle::handle_lifecycle_frame(
+                &self.workspace,
+                &frame.cwd,
+                &scoped,
+                self.agent,
+                &mut decoded,
+                &payload,
+                rimz::agents::HookIngressOwner::agent(Some(std::process::id())),
+                &crate::cli::GlobalFlags {
+                    root: None,
+                    mux: None,
+                    zellij: false,
+                    tmux: false,
+                    color: crate::cli::ColorWhen::Never,
+                },
+                &recovered,
+            )
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn idless_delayed_clean_stop_before_armed_ask_does_not_park_run_on_ask() {
+    use rimz::agents::state::{RaisedAsk, RaisedAskState};
+    use rimz::harness::block::Stay;
+    use rimz::harness::call::CallSpec;
+    use rimz::store::call::Seat;
+    use rimz::store::run::{ParkCause, RunStatus};
+
+    let mut fx = HookFrameFixture::new("claude", "idless-ask");
+    let run = fx.bind_run(|_, _| {});
+    let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
+    CallSpec {
+        stay: Stay::TurnEnd,
+        schema: Some(rimz::harness::block::Schema::parse("{ ok: any }").unwrap()),
+        timeout: None,
+    }
+    .publish(
+        fx.store.paths(),
+        vec![Seat {
+            kind: fx.kind.clone(),
+            launch_id: fx.launch_id.clone(),
+        }],
+        t0,
+    )
+    .unwrap();
+
+    fx.apply(
+        "UserPromptSubmit",
+        t0,
+        serde_json::json!({ "session_id": fx.session_id.as_str(), "prompt": "first" }),
+        false,
+    );
+    rimz::store::raised::raise(
+        fx.store.paths(),
+        rimz::store::raised::Entry {
+            kind: fx.kind.clone(),
+            agent_id: fx.session_id.clone(),
+            value: RaisedAsk {
+                ask_id: rimz::ids::AskId::new(),
+                state: RaisedAskState::Armed,
+                raised_at: t0 + std::time::Duration::from_secs(3),
+                basis_at: t0 + std::time::Duration::from_secs(3),
+                opened_at: None,
+                text: None,
+                brief: Some("Keep legacy flag?".to_owned()),
+                raised_by: None,
+            },
+        },
+    )
+    .unwrap();
+
+    // Delayed Stop ingressed before `raised_at` on a provider with no turn id: `awaiting_ask`'s
+    // `at >= raised_at` gate keeps it off the ask park while `observe` leaves the ask Armed.
+    fx.apply(
+        "Stop",
+        t0 + std::time::Duration::from_secs(2),
+        serde_json::json!({
+            "session_id": fx.session_id.as_str(),
+            "last_assistant_message": "earlier turn"
+        }),
+        false,
+    );
+    let after_delayed = rimz::harness::run::load(fx.store.paths(), &run.run_id).unwrap();
+    assert_eq!(
+        (
+            after_delayed.status,
+            after_delayed.parked_on,
+            after_delayed.parked_on_ask,
+        ),
+        (RunStatus::Running, Some(ParkCause::Wait), false),
+        "delayed id-less Stop before raised_at must not take an ask park: {after_delayed:?}"
+    );
+    assert_eq!(
+        rimz::store::raised::read(fx.store.paths()).asks[0]
+            .value
+            .state,
+        RaisedAskState::Armed
+    );
+
+    fx.apply(
+        "Stop",
+        t0 + std::time::Duration::from_secs(5),
+        serde_json::json!({
+            "session_id": fx.session_id.as_str(),
+            "last_assistant_message": "Should we keep the legacy flag?"
+        }),
+        false,
+    );
+    let after_live = rimz::harness::run::load(fx.store.paths(), &run.run_id).unwrap();
+    assert_eq!(
+        (
+            after_live.status,
+            after_live.parked_at.is_some(),
+            after_live.parked_on,
+            after_live.parked_on_ask,
+        ),
+        (RunStatus::Running, true, Some(ParkCause::Message), true)
+    );
+    assert_eq!(
+        rimz::store::raised::read(fx.store.paths()).asks[0]
+            .value
+            .state,
+        RaisedAskState::Open
+    );
+}
+
+#[test]
+fn late_superseded_turn_report_leaves_turn_run_and_side_effects_untouched() {
+    use rimz::harness::block::Stay;
+    use rimz::harness::call::CallSpec;
+    use rimz::store::call::Seat;
+    use rimz::store::run::RunStatus;
+    use rimz::transcript::TranscriptKind;
+
+    #[derive(Clone, Copy)]
+    enum FixtureKind {
+        Plain,
+        Subagent,
+        ResultFileSubagent,
+        RestStay,
+    }
+
+    let cases = [
+        ("plain_stop", FixtureKind::Plain, "Stop", false),
+        (
+            "plain_stop_failure",
+            FixtureKind::Plain,
+            "StopFailure",
+            false,
+        ),
+        ("plain_interrupt", FixtureKind::Plain, "Interrupt", false),
+        (
+            "subagent_interrupt",
+            FixtureKind::Subagent,
+            "Interrupt",
+            false,
+        ),
+        (
+            "result_file_stop",
+            FixtureKind::ResultFileSubagent,
+            "Stop",
+            false,
+        ),
+        ("rest_stay_stop", FixtureKind::RestStay, "Stop", false),
+        ("replay_stop", FixtureKind::Plain, "Stop", true),
+        ("replay_interrupt", FixtureKind::Plain, "Interrupt", true),
+    ];
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Outcome {
+        label: &'static str,
+        status_after_late: RunStatus,
+        parked_after_late: bool,
+        interrupted_after_late: bool,
+        reminder_after_late: bool,
+        message_after_late: Option<String>,
+        assistant_entries_after_late: usize,
+        active_after_late: bool,
+        messages_after_late: usize,
+        rest_booked_after_late: bool,
+        idle_stops_after_late: usize,
+        status_after_live: RunStatus,
+        message_after_live: Option<String>,
+        rest_booked_after_live: bool,
+        idle_stops_after_live: usize,
+    }
+
+    let mut actual = Vec::new();
+    for (label, fixture_kind, late_event, replay) in cases {
+        let mut fx = HookFrameFixture::new("muse", label);
+        let run = fx.bind_run(|run, dir| match fixture_kind {
+            FixtureKind::Plain | FixtureKind::RestStay => {}
+            FixtureKind::Subagent => {
+                run.subagent = true;
+            }
+            FixtureKind::ResultFileSubagent => {
+                run.subagent = true;
+                run.result_file = Some(dir.join("fixer.output"));
+            }
+        });
+
+        let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
+        if matches!(fixture_kind, FixtureKind::RestStay) {
+            CallSpec {
+                stay: Stay::Rest(std::time::Duration::from_secs(300)),
+                schema: None,
+                timeout: None,
+            }
+            .publish(
+                fx.store.paths(),
+                vec![Seat {
+                    kind: fx.kind.clone(),
+                    launch_id: fx.launch_id.clone(),
+                }],
+                t0,
+            )
+            .unwrap();
+        }
+
+        fx.apply(
+            "UserPromptSubmit",
+            t0,
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-a",
+                "prompt": "first"
+            }),
+            false,
+        );
+        fx.apply(
+            "UserPromptSubmit",
+            t0 + std::time::Duration::from_secs(1),
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-b",
+                "prompt": "second"
+            }),
+            false,
+        );
+
+        let late_payload = match late_event {
+            "Stop" => serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-a",
+                "last_assistant_message": "partial from turn a"
+            }),
+            "StopFailure" => serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-a",
+                "error": "model failure",
+                "last_assistant_message": "partial failure from turn a"
+            }),
+            "Interrupt" => serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-a"
+            }),
+            other => unreachable!("unexpected late event {other}"),
+        };
+        fx.apply(
+            late_event,
+            t0 + std::time::Duration::from_secs(2),
+            late_payload,
+            replay,
+        );
+
+        let after_late = rimz::harness::run::load(fx.store.paths(), &run.run_id).unwrap();
+        let assistant_entries_after_late = rimz::transcript::read_all(fx.store.paths())
+            .unwrap()
+            .into_iter()
+            .filter(|entry| entry.entry == TranscriptKind::Assistant)
+            .count();
+        let active_after_late = rimz::store::active_time::read_for_keys(
+            fx.store.runtime_paths(),
+            [("muse", fx.session_id.as_str())],
+        )
+        .into_iter()
+        .next()
+        .is_some_and(|record| record.active);
+        let messages_after_late = fx.store.list_messages().unwrap().len();
+        let rest_booked_after_late = rimz::store::call::load(fx.store.paths(), &fx.launch_id)
+            .unwrap()
+            .and_then(|call| call.rest_booked_at)
+            .is_some();
+        let idle_stops_after_late = rimz::store::idle_stop::read(fx.store.paths()).len();
+
+        // Live Turn B Stop settles the run cleanly afterward.
+        if let Some(result_file) = &run.result_file {
+            std::fs::write(result_file, "result from turn b").unwrap();
+        }
+        fx.apply(
+            "Stop",
+            t0 + std::time::Duration::from_secs(5),
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-b",
+                "last_assistant_message": "final from turn b"
+            }),
+            false,
+        );
+        let after_live = rimz::harness::run::load(fx.store.paths(), &run.run_id).unwrap();
+        let rest_booked_after_live = rimz::store::call::load(fx.store.paths(), &fx.launch_id)
+            .unwrap()
+            .and_then(|call| call.rest_booked_at)
+            .is_some();
+        let idle_stops_after_live = rimz::store::idle_stop::read(fx.store.paths()).len();
+
+        actual.push(Outcome {
+            label,
+            status_after_late: after_late.status,
+            parked_after_late: after_late.parked_at.is_some(),
+            interrupted_after_late: after_late.interrupted_at.is_some(),
+            reminder_after_late: after_late.result_reminder.is_some(),
+            message_after_late: after_late.last_message,
+            assistant_entries_after_late,
+            active_after_late,
+            messages_after_late,
+            rest_booked_after_late,
+            idle_stops_after_late,
+            status_after_live: after_live.status,
+            message_after_live: after_live.last_message,
+            rest_booked_after_live,
+            idle_stops_after_live,
+        });
+    }
+
+    let expected: Vec<_> = cases
+        .into_iter()
+        .map(|(label, fixture_kind, _, _)| {
+            let is_rest = matches!(fixture_kind, FixtureKind::RestStay);
+            let live_message = if matches!(fixture_kind, FixtureKind::ResultFileSubagent) {
+                "result from turn b"
+            } else {
+                "final from turn b"
+            };
+            Outcome {
+                label,
+                status_after_late: RunStatus::Running,
+                parked_after_late: false,
+                interrupted_after_late: false,
+                reminder_after_late: false,
+                message_after_late: None,
+                assistant_entries_after_late: 0,
+                active_after_late: true,
+                messages_after_late: 0,
+                rest_booked_after_late: false,
+                idle_stops_after_late: 0,
+                status_after_live: RunStatus::Completed,
+                message_after_live: Some(live_message.to_owned()),
+                rest_booked_after_live: is_rest,
+                idle_stops_after_live: usize::from(is_rest),
+            }
+        })
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn late_superseded_turn_report_leaves_live_wait_and_error_sidecar_untouched() {
+    use rimz::agents::AgentStatus;
+    use rimz::store::run::RunStatus;
+    use rimz::transcript::TranscriptKind;
+
+    // 1. Keyless Waiting ask opened on Turn B stays awaiting input across late Turn A Stop and
+    //    Interrupt (heartbeat and row clock must not advance past `waiting_since`).
+    let mut wait_results = Vec::new();
+    for late_event in ["Stop", "Interrupt"] {
+        let fx = HookFrameFixture::new("muse", &format!("wait-{late_event}"));
+        let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
+        fx.apply(
+            "UserPromptSubmit",
+            t0,
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-a",
+                "prompt": "first"
+            }),
+            false,
+        );
+        let turn_b_at = t0 + std::time::Duration::from_secs(1);
+        fx.apply(
+            "UserPromptSubmit",
+            turn_b_at,
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-b",
+                "prompt": "second"
+            }),
+            false,
+        );
+        let wait_at = t0 + std::time::Duration::from_secs(2);
+        fx.apply(
+            "PermissionRequest",
+            wait_at,
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-b",
+                "tool_name": "shell"
+            }),
+            false,
+        );
+        fx.apply(
+            late_event,
+            t0 + std::time::Duration::from_secs(3),
+            serde_json::json!({
+                "session_id": fx.session_id.as_str(),
+                "turn_id": "turn-a",
+                "last_assistant_message": "partial from turn a"
+            }),
+            false,
+        );
+
+        let snapshot = fx.store.snapshot().unwrap();
+        let row = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.agent_id == fx.session_id)
+            .expect("agent row present");
+        let heartbeat = rimz::agent_activity::read_for_keys(
+            fx.store.runtime_paths(),
+            [("muse", fx.session_id.as_str())],
+        )
+        .into_iter()
+        .next()
+        .map(|activity| activity.at);
+        wait_results.push((
+            late_event,
+            row.status,
+            row.effective_status(jiff::Timestamp::now()),
+            row.is_awaiting_input(),
+            row.last_activity == wait_at,
+            heartbeat == Some(turn_b_at),
+        ));
+    }
+    assert_eq!(
+        wait_results,
+        vec![
+            (
+                "Stop",
+                AgentStatus::Waiting,
+                AgentStatus::Waiting,
+                true,
+                true,
+                true,
+            ),
+            (
+                "Interrupt",
+                AgentStatus::Waiting,
+                AgentStatus::Waiting,
+                true,
+                true,
+                true,
+            ),
+        ]
+    );
+
+    // 2. Grok StopFailure for superseded Turn A must not write a turn_error sidecar marker,
+    //    append an Error transcript entry, or paint live Turn B as Paused/Failed.
+    let mut fx = HookFrameFixture::new("grok", "grok-superseded");
+    let run = fx.bind_run(|_, _| {});
+    let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
+    fx.apply(
+        "UserPromptSubmit",
+        t0,
+        serde_json::json!({
+            "sessionId": fx.session_id.as_str(),
+            "promptId": "p1",
+            "prompt": "first"
+        }),
+        false,
+    );
+    fx.apply(
+        "UserPromptSubmit",
+        t0 + std::time::Duration::from_secs(1),
+        serde_json::json!({
+            "sessionId": fx.session_id.as_str(),
+            "promptId": "p2",
+            "prompt": "second"
+        }),
+        false,
+    );
+    fx.apply(
+        "StopFailure",
+        t0 + std::time::Duration::from_secs(2),
+        serde_json::json!({
+            "sessionId": fx.session_id.as_str(),
+            "promptId": "p1",
+            "error": "rate_limit",
+            "errorDetails": "HTTP 429",
+            "lastAssistantMessage": "partial from p1"
+        }),
+        false,
+    );
+
+    let after_run = rimz::harness::run::load(fx.store.paths(), &run.run_id).unwrap();
+    let sidecar_error = rimz::store::agent_context::read_one(
+        fx.store.runtime_paths(),
+        "grok",
+        fx.session_id.as_str(),
+    )
+    .and_then(|record| record.context.turn_error);
+    let bad_entries = rimz::transcript::read_all(fx.store.paths())
+        .unwrap()
+        .into_iter()
+        .filter(|entry| {
+            matches!(
+                entry.entry,
+                TranscriptKind::Error | TranscriptKind::Assistant
+            )
+        })
+        .count();
+    let snapshot = fx.store.snapshot().unwrap();
+    let row = snapshot
+        .agents
+        .iter()
+        .find(|agent| agent.agent_id == fx.session_id)
+        .expect("grok row present");
+    assert_eq!(
+        (
+            after_run.status,
+            after_run.last_message.clone(),
+            sidecar_error.is_some(),
+            bad_entries,
+            row.effective_status(jiff::Timestamp::now()),
+        ),
+        (RunStatus::Running, None, false, 0, AgentStatus::Running),
+        "superseded Grok StopFailure must leave run, sidecar, transcript, and card untouched"
     );
 }
 

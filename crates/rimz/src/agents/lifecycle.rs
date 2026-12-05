@@ -390,8 +390,18 @@ pub struct LifecycleState {
     pub compacting: bool,
 }
 
-/// How `step` classifies a transition, for observability. The reducer ignores
-/// this tag (it wants `next` and the transition facts); the ingestion path logs
+/// `TransitionKind::Ignored` reason emitted by [`stale_turn_report`] when a
+/// turn report arrives for the turn a later `TurnStarted` superseded.
+///
+/// Persisted verbatim inside [`LifecycleTransition::Ignored`] in the event
+/// log's replay record and matched by [`TransitionKind::from_replay`]. Never
+/// reword this string: changing it breaks superseded-turn classification for
+/// older logged receipts on crash-recovery replay.
+const SUPERSEDED_TURN_REPORT_REASON: &str = "turn report for a turn a later start superseded";
+
+/// How `step` classifies a transition. The reducer checks
+/// [`Transition::is_superseded_turn_report`] to keep superseded turn reports
+/// inert and otherwise ignores this tag; the ingestion path also logs
 /// `Reconciled`/`Ignored` once per fresh event under the
 /// `rimz::agent::lifecycle` target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -406,6 +416,27 @@ pub enum TransitionKind {
     },
     /// A no-op signal for this state — recorded so a flood of them is visible.
     Ignored { reason: &'static str },
+}
+
+impl TransitionKind {
+    /// Rebuild a transition kind from a persisted replay record, preserving the
+    /// superseded-turn reason so crash-recovery replay keeps those frames inert.
+    pub(crate) fn from_replay(transition: &LifecycleTransition) -> Self {
+        match transition {
+            LifecycleTransition::Normal => Self::Normal,
+            LifecycleTransition::Reconciled { from, .. } => Self::Reconciled {
+                from: *from,
+                reason: "recovered hook transition",
+            },
+            LifecycleTransition::Ignored { reason } => Self::Ignored {
+                reason: if reason == SUPERSEDED_TURN_REPORT_REASON {
+                    SUPERSEDED_TURN_REPORT_REASON
+                } else {
+                    "recovered hook transition"
+                },
+            },
+        }
+    }
 }
 
 /// The outcome of one step: the next reduced state and how it was reached.
@@ -432,6 +463,19 @@ pub struct Transition {
     /// `next` equal to the prior state): the fold stamps only the cache clock,
     /// and hook side effects that read as the agent's activity skip it.
     pub ping: Option<PingEdge>,
+}
+
+impl Transition {
+    /// Whether `step` dropped a late turn report (`TurnEnded` or
+    /// `TurnInterrupted`) whose provider turn id was superseded by a later turn
+    /// start. The reducer and hook consumers leave the live turn and run
+    /// untouched on these events while keeping the event in the log.
+    pub fn is_superseded_turn_report(self) -> bool {
+        matches!(
+            self.kind,
+            TransitionKind::Ignored { reason } if reason == SUPERSEDED_TURN_REPORT_REASON
+        )
+    }
 }
 
 /// How a signal touches a ping-only turn, which is no work of the agent's.
@@ -515,6 +559,15 @@ pub(crate) fn step(
         && open_ask_key != native_key.as_deref()
     {
         Some("sibling tool completed while a keyed ask is open")
+    } else if let LifecycleSignal::ToolUsed {
+        turn_id: Some(turn_id),
+        ..
+    } = signal
+        && turn_ids.closed == Some(turn_id.as_str())
+    {
+        Some("tool reported after its turn closed")
+    } else if let Some(reason) = stale_turn_report(signal, prior_status, turn_ids) {
+        Some(reason)
     } else if let LifecycleSignal::TurnEnded {
         errored: false,
         parked_on_background: true,
@@ -524,15 +577,8 @@ pub(crate) fn step(
         && open_ask_key.is_some()
     {
         Some("turn parked on background work while a keyed ask is open")
-    } else if let LifecycleSignal::ToolUsed {
-        turn_id: Some(turn_id),
-        ..
-    } = signal
-        && turn_ids.closed == Some(turn_id.as_str())
-    {
-        Some("tool reported after its turn closed")
     } else {
-        stale_turn_report(signal, prior_status, turn_ids)
+        None
     };
     if let Some(reason) = ignored {
         let status = prior_status.unwrap_or(AgentStatus::Idle);
@@ -614,7 +660,7 @@ fn stale_turn_report(
     };
     if turn_ids.started != Some(report.as_str()) {
         return (turn_ids.superseded == Some(report.as_str()))
-            .then_some("turn report for a turn a later start superseded");
+            .then_some(SUPERSEDED_TURN_REPORT_REASON);
     }
     (matches!(signal, LifecycleSignal::TurnInterrupted { .. })
         && matches!(

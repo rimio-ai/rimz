@@ -469,9 +469,23 @@ fn turn_reports_correlate_with_the_started_turn_id() {
         turn_id: turn_id.map(ToOwned::to_owned),
     };
 
-    for late in [ended(false, Some("prompt-1")), canceled(Some("prompt-1"))] {
-        let dropped = step(Some(&running), None, started, &late);
-        assert_eq!(dropped.next, running, "{late:?}");
+    let waiting = state(AgentStatus::Waiting, TurnPhase::Idle, false);
+    for (prior, ask_key, late) in [
+        (running, None, ended(false, Some("prompt-1"))),
+        (running, None, ended(true, Some("prompt-1"))),
+        (running, None, canceled(Some("prompt-1"))),
+        (
+            waiting,
+            Some("call-b"),
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: true,
+                turn_id: Some("prompt-1".to_owned()),
+            },
+        ),
+    ] {
+        let dropped = step(Some(&prior), ask_key, started, &late);
+        assert_eq!(dropped.next, prior, "{late:?}");
         assert_eq!(
             dropped.kind,
             TransitionKind::Ignored {
@@ -479,7 +493,23 @@ fn turn_reports_correlate_with_the_started_turn_id() {
             },
             "{late:?}"
         );
+        assert!(dropped.is_superseded_turn_report(), "{late:?}");
+        let replayed = Transition {
+            kind: TransitionKind::from_replay(&LifecycleTransition::from(dropped.kind)),
+            ..dropped
+        };
+        assert!(replayed.is_superseded_turn_report(), "{late:?}");
     }
+    // Pin the persisted wire string directly so rewording the constant cannot
+    // silently break crash-recovery replay of older event-log receipts.
+    assert_eq!(
+        TransitionKind::from_replay(&LifecycleTransition::Ignored {
+            reason: "turn report for a turn a later start superseded".to_owned(),
+        }),
+        TransitionKind::Ignored {
+            reason: "turn report for a turn a later start superseded",
+        },
+    );
     let repeated_cancel = step(Some(&success), None, started, &canceled(Some("prompt-2")));
     assert_eq!(repeated_cancel.next, success);
     assert_eq!(
@@ -488,6 +518,18 @@ fn turn_reports_correlate_with_the_started_turn_id() {
             reason: "turn cancel after its turn already reported",
         }
     );
+    assert!(!repeated_cancel.is_superseded_turn_report());
+    let replayed_cancel = Transition {
+        kind: TransitionKind::from_replay(&LifecycleTransition::from(repeated_cancel.kind)),
+        ..repeated_cancel
+    };
+    assert_eq!(
+        replayed_cancel.kind,
+        TransitionKind::Ignored {
+            reason: "recovered hook transition",
+        }
+    );
+    assert!(!replayed_cancel.is_superseded_turn_report());
 
     for (prior, ids, report, expected) in [
         (
@@ -532,6 +574,7 @@ fn turn_reports_correlate_with_the_started_turn_id() {
             !matches!(applied.kind, TransitionKind::Ignored { .. }),
             "{report:?}"
         );
+        assert!(!applied.is_superseded_turn_report(), "{report:?}");
     }
 }
 

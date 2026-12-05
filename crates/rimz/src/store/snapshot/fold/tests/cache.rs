@@ -113,6 +113,28 @@ fn pre_harness_rollup_cache_is_refolded() {
 }
 
 #[test]
+fn pre_superseded_turn_report_rollup_cache_is_refolded() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = WorkspaceId::from_project_root(dir.path());
+    let paths = checkpoint_paths(workspace, dir.path()).unwrap();
+    paths.ensure_dirs().unwrap();
+    let cache = RollupCache {
+        version: 94,
+        extent: event_log::LogExtent {
+            generation: 0,
+            offset: 0,
+        },
+        file_id: None,
+        raw_agents: Vec::new(),
+        resume_outcomes: Vec::new(),
+        agent_identity: AgentIdentityState::default(),
+        saw_session_rebirth: false,
+    };
+    write_rollup_cache(&paths, &cache).unwrap();
+    assert!(read_rollup_cache(&paths.rollup_cache().unwrap()).is_none());
+}
+
+#[test]
 fn legacy_launch_record_agent_survives_warm_cache_rotation_and_cold_fold() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceId::from_project_root(dir.path());
