@@ -78,8 +78,13 @@ pub const MATERIALIZED_ROOM_PANES: &str = r#"[{"id":1,"is_plugin":false,"tab_id"
 /// [`ShimRoom::watch_tmux`] names in the heartbeat it publishes.
 pub const TMUX_SHIM_SIDEBAR_PANE: &str = "%2";
 
-/// Publish the renderer's first heartbeat after birth (not before the rebirth
-/// purge), and answer topology requests as the presence plugin would.
+/// Background watcher for a shim room's trace log.
+///
+/// Publishes durable state normally written by the renderer, presence plugin,
+/// or child hooks; stops and joins its thread on drop, asserting at least one
+/// match unless the current thread is already unwinding or exempted with
+/// [`Self::allow_no_trigger`].
+#[must_use = "bind the watcher to a named variable (`let _room = ...`) so it stays live"]
 pub struct ShimRoom {
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
     writer: Option<std::thread::JoinHandle<usize>>,
@@ -164,15 +169,11 @@ impl ShimRoom {
         expected: String,
         mut publish: impl FnMut(&str) -> bool + Send + 'static,
     ) -> Self {
-        let trace = trace.to_owned();
-        let mut consumed = std::fs::read_to_string(&trace)
+        let mut consumed = std::fs::read_to_string(trace)
             .unwrap_or_default()
             .lines()
             .count();
-        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop = stopped.clone();
-        let trace_path = trace.clone();
-        let writer = std::thread::spawn(move || {
+        Self::spawn_watcher(trace, expected, move |stop, trace| {
             let mut matched = 0;
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 let log = std::fs::read_to_string(&trace).unwrap_or_default();
@@ -184,7 +185,21 @@ impl ShimRoom {
                 std::thread::sleep(Duration::from_millis(10));
             }
             matched
-        });
+        })
+    }
+
+    fn spawn_watcher(
+        trace: &std::path::Path,
+        expected: String,
+        run: impl FnOnce(std::sync::Arc<std::sync::atomic::AtomicBool>, std::path::PathBuf) -> usize
+        + Send
+        + 'static,
+    ) -> Self {
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = stopped.clone();
+        let trace_path = trace.to_owned();
+        let thread_trace = trace_path.clone();
+        let writer = std::thread::spawn(move || run(stop, thread_trace));
         Self {
             stopped,
             writer: Some(writer),
@@ -219,74 +234,311 @@ impl Drop for ShimRoom {
     }
 }
 
+fn opened_child_handles(trace: &str) -> Vec<String> {
+    let trace = &trace[..trace.rfind('\n').map_or(0, |end| end + 1)];
+    let mut handles = Vec::new();
+    for line in trace.lines().filter(|line| line.contains("\tnew-pane\t")) {
+        let args = line.split('\t').collect::<Vec<_>>();
+        let Some(title) = args
+            .windows(2)
+            .find(|args| args[0] == "--name")
+            .map(|args| args[1])
+        else {
+            continue;
+        };
+        let Some((_, handle)) = title
+            .strip_suffix(')')
+            .and_then(|title| title.rsplit_once("(@"))
+        else {
+            continue;
+        };
+        if !handles.iter().any(|seen| seen == handle) {
+            handles.push(handle.to_owned());
+        }
+    }
+    handles
+}
+
 /// The trace shim opens child panes that run nothing, so no child hook binds a
 /// launch and every child would sit out the whole subagent pane-bind wait.
-/// Stand in for each child's session-start hook: bind the launch once the trace
-/// shows its pane opening, the order a live pane produces.
+/// Stand in for each child's session-start hook: bind each launch opened after
+/// this call once the trace shows its pane opening, the order a live pane
+/// produces. Hold the returned [`ShimRoom`] across the launch and its success
+/// assertion so drop stops the watcher on any error or panic without masking
+/// the launch's own failure.
 pub fn bind_child_panes(
     store: &rimz::Store,
     trace_path: &std::path::Path,
     session_name: &str,
-    launched: &std::sync::atomic::AtomicBool,
-) {
-    let mut bound = Vec::new();
-    while !launched.load(std::sync::atomic::Ordering::Relaxed) {
-        let trace = std::fs::read_to_string(trace_path).unwrap_or_default();
-        let opened = trace
-            .lines()
-            .filter(|line| line.contains("\tnew-pane\t"))
-            .filter_map(|line| {
-                let args = line.split('\t').collect::<Vec<_>>();
-                let title = args.windows(2).find(|args| args[0] == "--name")?[1];
-                let (_, handle) = title.strip_suffix(')')?.rsplit_once("(@")?;
-                Some(handle.to_owned())
-            })
-            .filter(|name| !bound.contains(name))
-            .collect::<Vec<_>>();
-        for name in opened {
-            let records = rimz::harness::run::list(store.paths()).expect("list child runs");
-            let Some(record) = records
-                .iter()
-                .find(|record| record.agent_name.as_deref() == Some(name.as_str()))
-            else {
-                continue;
-            };
-            let agents = store
-                .runtime_projection(rimz::RuntimeScope::Audit)
-                .expect("child launch history")
-                .agents;
-            let child = agents
-                .iter()
-                .find(|agent| agent.name.as_deref() == Some(name.as_str()))
-                .expect("opened pane has a launch");
-            store
-                .bind_agent_launch(
-                    &rimz::store::writer::AgentLaunchIdentity {
-                        launch_id: None,
-                        kind: child.kind.clone(),
-                        agent_id: child.agent_id.clone(),
-                        name: name.clone(),
-                        name_explicit: false,
-                        launch: LaunchParams {
-                            mode: child.mode,
-                            ..Default::default()
+) -> ShimRoom {
+    let store = store.clone();
+    let session_name = session_name.to_owned();
+    let expected = "\\tnew-pane\\t with --name matching a child run".to_owned();
+    let mut bound = opened_child_handles(&std::fs::read_to_string(trace_path).unwrap_or_default());
+    let prior = bound.len();
+    ShimRoom::spawn_watcher(trace_path, expected, move |stop, trace| {
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let log = std::fs::read_to_string(&trace).unwrap_or_default();
+            let opened = opened_child_handles(&log)
+                .into_iter()
+                .filter(|name| !bound.contains(name))
+                .collect::<Vec<_>>();
+            for name in opened {
+                let records = rimz::harness::run::list(store.paths()).expect("list child runs");
+                let Some(record) = records
+                    .iter()
+                    .find(|record| record.agent_name.as_deref() == Some(name.as_str()))
+                else {
+                    continue;
+                };
+                let agents = store
+                    .runtime_projection(rimz::RuntimeScope::Audit)
+                    .expect("child launch history")
+                    .agents;
+                let child = agents
+                    .iter()
+                    .find(|agent| agent.name.as_deref() == Some(name.as_str()))
+                    .expect("opened pane has a launch");
+                store
+                    .bind_agent_launch(
+                        &rimz::store::writer::AgentLaunchIdentity {
+                            launch_id: None,
+                            kind: child.kind.clone(),
+                            agent_id: child.agent_id.clone(),
+                            name: name.clone(),
+                            name_explicit: false,
+                            launch: LaunchParams {
+                                mode: child.mode,
+                                ..Default::default()
+                            },
+                            run_id: Some(record.run_id.clone()),
+                            prompt: None,
                         },
-                        run_id: Some(record.run_id.clone()),
-                        prompt: None,
-                    },
-                    session_name,
-                    &record.worktree_path,
-                    &PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", bound.len() + 3)),
-                    None,
-                )
-                .expect("bind child pane");
-            bound.push(name);
+                        &session_name,
+                        &record.worktree_path,
+                        &PaneId::from_parts(
+                            MuxName::Zellij,
+                            format!("terminal_{}", bound.len() + 3),
+                        ),
+                        None,
+                    )
+                    .expect("bind child pane");
+                bound.push(name);
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        bound.len() - prior
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bind_child_panes, opened_child_handles};
+    use crate::common::Harness;
+    use rimz::agents::{LaunchParams, PermissionMode};
+    use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use rimz::store::run::RunRecord;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    fn seed_child(
+        harness: &Harness,
+        session_name: &str,
+        name: &str,
+        state: AgentLaunchState,
+        pane_id: Option<PaneId>,
+    ) {
+        let worktree = harness.store.paths().root.clone();
+        let mut run = RunRecord::new(
+            harness.workspace_id.clone(),
+            AgentKind::new_unchecked("codex"),
+            PermissionMode::Auto,
+            "task".into(),
+            worktree.clone(),
+        );
+        run.subagent = true;
+        run.agent_name = Some(name.to_owned());
+        rimz::harness::run::create(harness.store.paths(), &run).expect("create child run");
+        harness
+            .store
+            .append_event(&EventEnvelope::agent_launched(
+                harness.workspace_id.clone(),
+                session_name,
+                &AgentKind::new_unchecked("codex"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: AgentSessionId::from(format!("launch-{name}")),
+                    launch_id: Some(AgentSessionId::from(format!("launch-{name}"))),
+                    agent_name: name.to_owned(),
+                    agent_name_explicit: false,
+                    launch: LaunchParams::default(),
+                    state,
+                    run_id: Some(run.run_id),
+                    pane_id,
+                    runtime_owner: None,
+                    worktree_path: Some(worktree.display().to_string()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .expect("append child launch");
     }
-    assert!(
-        !bound.is_empty(),
-        "child pane trace {} bound no panes; expected \\tnew-pane\\t with --name matching a child run",
-        trace_path.display(),
-    );
+
+    fn new_pane_line(handle: &str) -> String {
+        format!("zellij\taction\tnew-pane\t--name\tworker (@{handle})\n")
+    }
+
+    fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(message) = payload.downcast_ref::<String>() {
+            message.clone()
+        } else if let Some(message) = payload.downcast_ref::<&str>() {
+            (*message).to_owned()
+        } else {
+            "<non-string panic>".to_owned()
+        }
+    }
+
+    fn wait_for_bound_pane(harness: &Harness, name: &str) -> Option<PaneId> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let agents = harness
+                .store
+                .runtime_projection(rimz::RuntimeScope::Audit)
+                .expect("audit projection")
+                .agents;
+            if let Some(pane) = agents
+                .iter()
+                .find(|agent| agent.name.as_deref() == Some(name))
+                .and_then(|agent| agent.pane.as_ref().map(|pane| pane.pane_id.clone()))
+            {
+                return Some(pane);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
+    fn append_trace(path: &Path, text: &str) {
+        use std::io::Write;
+
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .expect("open trace for append");
+        file.write_all(text.as_bytes()).expect("append trace");
+    }
+
+    #[test]
+    fn opened_child_handles_ignores_unterminated_trailing_line_and_deduplicates() {
+        let trace = concat!(
+            "zellij\taction\tlist-panes\n",
+            "zellij\taction\tnew-pane\t--name\tscout (@alpha-one)\n",
+            "zellij\taction\tnew-pane\t--name\tscout (@alpha-one)\n",
+            "zellij\taction\tnew-pane\t--name\tplain-title\n",
+            "zellij\taction\tnew-pane\t--name\tscout (@beta-two)",
+        );
+        assert_eq!(opened_child_handles(trace), vec!["alpha-one"]);
+    }
+
+    #[test]
+    fn bind_child_panes_stops_on_launch_panic_and_preserves_its_error() {
+        let harness = Harness::new();
+        let dir = tempfile::tempdir().expect("trace dir");
+        let trace = dir.path().join("launch.log");
+        let store = harness.store.clone();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _binder = bind_child_panes(&store, &trace, "test-session");
+                panic!("launch timed out after 30s");
+            }));
+            let _ = tx.send(result.err().map(panic_message));
+        });
+
+        let panic = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("binder hung instead of stopping on launch panic")
+            .expect("launch panic must propagate");
+        worker.join().expect("worker thread");
+        assert_eq!(panic, "launch timed out after 30s");
+    }
+
+    #[test]
+    fn bind_child_panes_fails_on_drop_when_no_new_pane_was_bound() {
+        let harness = Harness::new();
+        let dir = tempfile::tempdir().expect("trace dir");
+        let trace = dir.path().join("launch.log");
+        seed_child(
+            &harness,
+            "test-session",
+            "prior-child",
+            AgentLaunchState::Bound,
+            Some(PaneId::from_parts(MuxName::Zellij, "terminal_3")),
+        );
+        append_trace(&trace, &new_pane_line("prior-child"));
+
+        let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let binder = bind_child_panes(&harness.store, &trace, "test-session");
+            drop(binder);
+        }))
+        .expect_err("dropping without binding a new pane must fail");
+        let message = panic_message(err);
+        assert!(
+            message.contains("matched no trigger")
+                && message.contains("\\tnew-pane\\t with --name matching a child run"),
+            "unexpected drop panic: {message}"
+        );
+    }
+
+    #[test]
+    fn bind_child_panes_binds_new_child_and_skips_prior_trace_entries() {
+        let harness = Harness::new();
+        let dir = tempfile::tempdir().expect("trace dir");
+        let trace = dir.path().join("launch.log");
+        seed_child(
+            &harness,
+            "test-session",
+            "prior-child",
+            AgentLaunchState::Bound,
+            Some(PaneId::from_parts(MuxName::Zellij, "terminal_3")),
+        );
+        seed_child(
+            &harness,
+            "test-session",
+            "fresh-child",
+            AgentLaunchState::Starting,
+            None,
+        );
+        append_trace(&trace, &new_pane_line("prior-child"));
+
+        let binder = bind_child_panes(&harness.store, &trace, "test-session");
+        append_trace(&trace, &new_pane_line("fresh-child"));
+        let bound_pane = wait_for_bound_pane(&harness, "fresh-child")
+            .expect("binder must bind the newly opened child pane");
+        drop(binder);
+
+        assert_eq!(
+            bound_pane,
+            PaneId::from_parts(MuxName::Zellij, "terminal_4"),
+            "new child must receive the next pane slot after prior trace entries"
+        );
+        let agents = harness
+            .store
+            .runtime_projection(rimz::RuntimeScope::Audit)
+            .expect("audit projection")
+            .agents;
+        let prior_agent = agents
+            .iter()
+            .find(|agent| agent.name.as_deref() == Some("prior-child"))
+            .expect("prior child row");
+        assert_eq!(
+            prior_agent.pane.as_ref().map(|pane| &pane.pane_id),
+            Some(&PaneId::from_parts(MuxName::Zellij, "terminal_3")),
+            "prior child binding must stay untouched"
+        );
+    }
 }

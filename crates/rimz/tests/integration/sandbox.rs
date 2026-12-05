@@ -842,14 +842,15 @@ fn child_cap_launch(parent_isolation: Isolation, explicit_host: bool) {
     let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
     let presence = env.project_root.join("presence.wasm");
     std::fs::write(&presence, b"test-presence").unwrap();
+    if cfg!(target_os = "linux") && parent_isolation == Isolation::Scoped && !available() {
+        return;
+    }
     let expect_refusal = parent_isolation == Isolation::Sandbox && explicit_host;
-    let launched = std::sync::atomic::AtomicBool::new(false);
     let trace = env.project_root.join("mux.log");
+    let binder = (!expect_refusal)
+        .then(|| crate::common::room::bind_child_panes(&store, &trace, &workspace.session_name));
     let (succeeded, stderr) = if cfg!(target_os = "linux") && parent_isolation == Isolation::Scoped
     {
-        if !available() {
-            return;
-        }
         enable(&env);
         crate::common::trust_claude_project(&env, &env.project_root);
         let shims = env.home_root.join("scoped-cap-shims");
@@ -898,20 +899,7 @@ printf '%s' "$?" > "$RIMZ_TEST_CODE"
                 "RIMZ_TEST_ZELLIJ_LIST_PANES",
                 crate::common::room::MATERIALIZED_ROOM_PANES,
             );
-        let wrapper_output = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                crate::common::room::bind_child_panes(
-                    &store,
-                    &trace,
-                    &workspace.session_name,
-                    &launched,
-                );
-            });
-            let output = command.bounded_output();
-            launched.store(true, std::sync::atomic::Ordering::Relaxed);
-            output
-        })
-        .unwrap();
+        let wrapper_output = command.bounded_output().unwrap();
         assert!(
             wrapper_output.status.success(),
             "wrapper failed: {}",
@@ -950,23 +938,7 @@ printf '%s' "$?" > "$RIMZ_TEST_CODE"
                 "RIMZ_TEST_ZELLIJ_LIST_PANES",
                 crate::common::room::MATERIALIZED_ROOM_PANES,
             );
-        let output = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                if expect_refusal {
-                    return;
-                }
-                crate::common::room::bind_child_panes(
-                    &store,
-                    &trace,
-                    &workspace.session_name,
-                    &launched,
-                );
-            });
-            let output = command.bounded_output();
-            launched.store(true, std::sync::atomic::Ordering::Relaxed);
-            output
-        })
-        .unwrap();
+        let output = command.bounded_output().unwrap();
         (
             output.status.success(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -986,6 +958,7 @@ printf '%s' "$?" > "$RIMZ_TEST_CODE"
         return;
     }
     assert!(succeeded, "{stderr}");
+    drop(binder);
     assert!(
         stderr.contains(
             "sysadmin runs in auto mode: its definition asks for yolo, and a subagent never runs looser than its parent"

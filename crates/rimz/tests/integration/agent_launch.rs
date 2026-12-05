@@ -10149,27 +10149,17 @@ fn bare_harness_parent_explain_and_supervised_prepare_share_harness_base_subagen
     );
     assert!(!trace.exists(), "refused subagent must not invoke the mux");
 
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let allowed = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            crate::common::room::bind_child_panes(
-                &store,
-                &trace,
-                &workspace.session_name,
-                &launched,
-            );
-        });
-        let output = make_subagent_cmd("scout").bounded_output();
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        output
-    })
-    .expect("launch listed scout");
+    let binder = crate::common::room::bind_child_panes(&store, &trace, &workspace.session_name);
+    let allowed = make_subagent_cmd("scout")
+        .bounded_output()
+        .expect("launch listed scout");
     assert!(
         allowed.status.success(),
         "listed scout must launch cleanly: status={} stderr={}",
         allowed.status,
         String::from_utf8_lossy(&allowed.stderr)
     );
+    drop(binder);
     let petname = String::from_utf8_lossy(&allowed.stdout).trim().to_owned();
     assert!(
         !petname.is_empty(),
