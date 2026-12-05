@@ -66,7 +66,7 @@ fn only_a_test_sandbox_names_a_skip_log_and_its_runs_keep_it() {
     let ambient = [SKIP_LOG_ENV, "RIMZ_RUN_ID"].map(std::ffi::OsString::from);
     assert_eq!(
         test_removed_env(ambient.into_iter(), &sandbox.env, &[]),
-        ["NO_COLOR", "RIMZ_RUN_ID"]
+        ["NO_COLOR", "INVOCATION_ID", "RIMZ_RUN_ID"]
     );
 
     let manual = HostSandbox::for_manual_command().unwrap();
@@ -95,7 +95,7 @@ fn only_a_test_sandbox_exports_missing_host_inputs_and_its_runs_keep_them() {
     let ambient = [CODEX_BIN_ENV, "RIMZ_TEST_PRESSURE_ROOT"].map(std::ffi::OsString::from);
     assert_eq!(
         test_removed_env(ambient.into_iter(), &sandbox.env, &[]),
-        ["NO_COLOR"]
+        ["NO_COLOR", "INVOCATION_ID"]
     );
 
     let manual = HostSandbox::for_manual_command().unwrap();
@@ -121,7 +121,7 @@ fn only_a_test_sandbox_exports_offline_pricing_and_its_runs_keep_it() {
     let ambient = [std::ffi::OsString::from("RIMZ_PRICING_OFFLINE")];
     assert_eq!(
         test_removed_env(ambient.into_iter(), &sandbox.env, &[]),
-        ["NO_COLOR"]
+        ["NO_COLOR", "INVOCATION_ID"]
     );
 
     let manual = HostSandbox::for_manual_command().unwrap();
@@ -156,7 +156,7 @@ fn only_a_test_sandbox_exports_unit_test_roots_and_its_runs_keep_them() {
     let ambient = roots.map(|key| std::ffi::OsString::from(format!("RIMZ_UNIT_TEST_{key}")));
     assert_eq!(
         test_removed_env(ambient.into_iter(), &sandbox.env, &[]),
-        ["NO_COLOR"]
+        ["NO_COLOR", "INVOCATION_ID"]
     );
 
     let manual = HostSandbox::for_manual_command().unwrap();
@@ -328,9 +328,37 @@ fn session_key_covers_identity_and_mux_routing() {
     for key in ["RIMZ_WORKSPACE_ID", "TMUX", "TMUX_TMPDIR", "ZELLIJ_PANE_ID"] {
         assert!(session_key(OsStr::new(key)), "{key}");
     }
-    for key in ["PATH", "SHELL", "ENV", "BASH_ENV", "ZDOTDIR"] {
+    for key in [
+        "PATH",
+        "SHELL",
+        "ENV",
+        "BASH_ENV",
+        "ZDOTDIR",
+        "INVOCATION_ID",
+    ] {
         assert!(!session_key(OsStr::new(key)), "{key}");
     }
+}
+
+#[test]
+fn apply_env_scrubs_invocation_id_when_replacing_xdg_runtime_dir() {
+    let root = Path::new("/tmp/rimz-sandbox-aB123z");
+    let mut command = Command::new("true");
+    apply_env(&mut command, &sandbox_env(root), false);
+    let env: BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(env.get(OsStr::new("INVOCATION_ID")), Some(&None));
+    assert_eq!(
+        env.get(OsStr::new("XDG_RUNTIME_DIR")),
+        Some(&Some(root.join("runtime").as_os_str()))
+    );
+
+    let mut without_runtime = Command::new("true");
+    apply_env(&mut without_runtime, &BTreeMap::new(), false);
+    assert!(
+        !without_runtime
+            .get_envs()
+            .any(|(key, _)| key == OsStr::new("INVOCATION_ID"))
+    );
 }
 
 #[test]
@@ -361,6 +389,7 @@ fn test_env_drops_room_session_keys_but_keeps_sandbox_and_build_inputs() {
         test_removed_env(ambient.into_iter(), &sandbox, &[]),
         [
             "NO_COLOR",
+            "INVOCATION_ID",
             "RIMZ_RUN_ID",
             "RIMZ_WORKSPACE_ID",
             "TMUX_PANE",
@@ -397,6 +426,7 @@ fn test_env_drops_git_local_variables_but_keeps_nonlocal_git_settings() {
         test_removed_env(ambient.into_iter(), &BTreeMap::new(), &local),
         [
             "NO_COLOR",
+            "INVOCATION_ID",
             "RIMZ_RUN_ID",
             "TMUX_PANE",
             "CODEX_HOME",

@@ -155,7 +155,7 @@ Each xtask invocation builds a sandbox for the suite before it starts a test pro
 - It points `RIMZ_CODEX_BIN` at a path it never creates, so a test process and every session it births in-process read codex as not installed.
 - It exports `RIMZ_PRICING_OFFLINE=1`, which keeps in-process spending walks off live pricing lists. A test that needs prices seeds its own fixture cache.
 - It points `RIMZ_TEST_PRESSURE_ROOT` at a missing directory, so no test reads the host's PSI. A pressure test supplies its own fixture root.
-- It drops `NO_COLOR`, the shell startup keys (`ENV`, `BASH_ENV`, and `ZDOTDIR`), and the ambient room session keys (`RIMZ_*` except build and test inputs, `TMUX*`, `ZELLIJ*`, and provider homes), keeping the keys the sandbox sets and leaving `SHELL` untouched.
+- It drops `NO_COLOR`, `INVOCATION_ID`, the shell startup keys (`ENV`, `BASH_ENV`, and `ZDOTDIR`), and the ambient room session keys (`RIMZ_*` except build and test inputs, `TMUX*`, `ZELLIJ*`, and provider homes), keeping the keys the sandbox sets and leaving `SHELL` untouched.
 - It removes git's repository-local variables (those `git rev-parse --local-env-vars` lists) from test processes and loop tests. This keeps fixture git inside its fixtures under `git rebase --exec` in a linked worktree.
 - It pins `CARGO_HOME` and `RUSTUP_HOME` to their host values before it replaces HOME, or to the host HOME's `.cargo` and `.rustup` when they are unset, so cargo and rustup keep the host toolchain.
 
