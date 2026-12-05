@@ -121,12 +121,23 @@ impl Runtime {
             .map_or_else(|| self.kind(), |variant| variant.name)
     }
 
-    /// Whether this harness can run `model`: `model` names no provider, names this harness's
-    /// kind, or this harness's kind keeps foreign-prefix / multi-provider models.
+    /// Whether this harness can run an explicit `model` (D7: `--model`, profile/role `model:`, or
+    /// `model: inherit`): `model` names no provider, names this harness's kind, or this harness's
+    /// kind keeps foreign-prefix / multi-provider models. Tier entries under a `--harness` pin use
+    /// [`Runtime::runs_tier_model`] instead so single-provider harnesses skip unowned names.
     pub(crate) fn runs_model(self, model: &str) -> bool {
         let kind = self.kind();
         super::definition_model_kind(model)
             .is_none_or(|implied| implied == kind || super::keeps_model(kind, model))
+    }
+
+    /// Whether a tier entry `model` qualifies under a `--harness` pin (D1): `model` belongs to
+    /// this harness's kind or this harness keeps it via [`super::keeps_model`] (multi-provider
+    /// harnesses keep unowned entries; single-provider harnesses skip them). Explicit `--model`
+    /// validation uses [`Runtime::runs_model`] instead.
+    pub(crate) fn runs_tier_model(self, model: &str) -> bool {
+        let kind = self.kind();
+        super::definition_model_kind(model) == Some(kind) || super::keeps_model(kind, model)
     }
 
     /// Replace any leading variant argv prefix for this kind with this runtime's own variant

@@ -205,8 +205,8 @@ impl TierConfig {
     }
 
     /// Pick the first buildable, available model at `tier` or above. When `pinned` is `Some`,
-    /// only entries `pinned` can run (`Runtime::runs_model`) qualify and they are keyed to
-    /// `pinned`'s kind. A failed walk names why each kind it tried could not build.
+    /// only entries `pinned` owns or keeps ([`agents::Runtime::runs_tier_model`]) qualify and they
+    /// are keyed to `pinned`'s kind. A failed walk names why each kind it tried could not build.
     pub(super) fn walk<'a, R>(
         &self,
         tier: ModelTier,
@@ -241,7 +241,7 @@ impl TierConfig {
             });
             for model in entries {
                 let Some(kind) = (match pinned {
-                    Some(harness) => harness.runs_model(model).then(|| harness.kind()),
+                    Some(harness) => harness.runs_tier_model(model).then(|| harness.kind()),
                     None => engine.or_else(|| agents::definition_model_kind(model)),
                 }) else {
                     continue;

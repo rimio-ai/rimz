@@ -601,7 +601,9 @@ upward-dependencies = [
 # CompactRequest, CompactRecipe, CompactGuidance, CompactContinuation, CompactMidTurn,
 # AgentDefinition::plan_compact, registry::plan_compact, and agents::plan_compact replace
 # CompactCommand, CompactInstruction, and LaunchSpec::compact_command across the agents seam (+5).
-surface-budget = 1501
+# Runtime::runs_tier_model shares the D1 pinned-tier eligibility predicate across TierConfig::walk
+# and config::engine::tier_builds (+1).
+surface-budget = 1502
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

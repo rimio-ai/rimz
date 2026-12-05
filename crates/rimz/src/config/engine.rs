@@ -545,9 +545,10 @@ pub(crate) fn check_flags(
     Ok(())
 }
 
-/// A fresh launch's engine, flags first: with an explicit `--harness` H, the model is chosen as
-/// without it (flag, `model: inherit`, role, tier, profile chain, else H's base) and refused if H
-/// cannot run it (`runs(H, M)`); without H, a model moves the seat unless its chain keeps it.
+/// A fresh launch's engine, flags first: with an explicit `--harness` H, a tier walks entries H
+/// owns or keeps ([`agents::Runtime::runs_tier_model`]), and any other model (flag,
+/// `model: inherit`, role, profile chain, else H's base) is refused if H cannot run it
+/// ([`agents::Runtime::runs_model`]); without H, a model moves the seat unless its chain keeps it.
 /// The chosen engine is built through `probe`.
 pub(crate) fn launch<T>(
     req: &Launch<'_>,
@@ -837,9 +838,10 @@ fn client(preference: &TierPreference) -> Option<&str> {
 }
 
 /// Builds each kind a walk of `tier` under `preference` (or a pinned `--harness`) tries, once:
-/// the pinned harness under its first eligible entry, else the one engine when the family runs
-/// every provider's models, else each kind the tier table names from `tier` up under its first
-/// entry's model. Returns the builds and the refusals, by kind.
+/// the pinned harness under its first eligible entry ([`agents::Runtime::runs_tier_model`]), else
+/// the one engine when the family runs every provider's models, else each kind the tier table
+/// names from `tier` up under its first entry's model. Returns the builds and the refusals, by
+/// kind.
 fn tier_builds<T>(
     tiers: &TierConfig,
     tier: ModelTier,
@@ -851,7 +853,7 @@ fn tier_builds<T>(
     let candidates: Vec<(&str, Option<&str>)> = if let Some(harness) = pinned {
         tiers
             .entries(tier)
-            .find(|(_, _, model)| harness.runs_model(model))
+            .find(|(_, _, model)| harness.runs_tier_model(model))
             .map(|(_, _, model)| vec![(harness.kind(), Some(model))])
             .unwrap_or_default()
     } else if let Some(client) = client(preference) {
