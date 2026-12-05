@@ -9974,6 +9974,217 @@ fn subagents_prepare_checks_only_the_launched_spec_and_follows_caller_kind_base(
 
 #[cfg(unix)]
 #[test]
+fn bare_harness_parent_explain_and_supervised_prepare_share_harness_base_subagent_allowlist() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    env.record(&env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    for (namespace, name, front, body) in [
+        (
+            "agents",
+            "claude",
+            "description: Claude base\ntools: [Read]\nsubagents: [scout]",
+            "Claude base.",
+        ),
+        (
+            "subagents",
+            "scout",
+            "description: Scout\nharness: claude\ntools: [Read]",
+            "Scout.",
+        ),
+        (
+            "subagents",
+            "other",
+            "description: Other\nharness: claude\ntools: [Read]",
+            "Other.",
+        ),
+    ] {
+        crate::common::write_definition(&env, namespace, name, front, body);
+    }
+
+    let workspace = env.resolve_workspace(&env.project_root);
+    let store = env.store();
+    let parent_launch_id = AgentSessionId::from("launch_bare_parent");
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from("bare-parent-session"),
+                launch_id: Some(parent_launch_id.clone()),
+                agent_name: "parent".to_owned(),
+                agent_name_explicit: true,
+                launch: LaunchParams::default(),
+                state: AgentLaunchState::Bound,
+                run_id: None,
+                pane_id: Some(rimz::ids::PaneId::from_parts(
+                    rimz::ids::MuxName::Zellij,
+                    "terminal_2",
+                )),
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+
+    // Explain preview for the recorded bare-harness parent (`profile: None`) reads the
+    // harness base's `subagents: [scout]` allowlist in both JSON and text output.
+    let json_out = env
+        .rimz()
+        .args(["agents", "explain", "@parent", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let report: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+    assert!(
+        report["profile"].is_null(),
+        "bare harness parent must have null profile: {report}"
+    );
+    assert_eq!(report["kind"], "claude");
+    assert_eq!(report["grant"]["subagents"], serde_json::json!(["scout"]));
+
+    let human_out = env
+        .rimz()
+        .args(["agents", "explain", "@parent"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let human = String::from_utf8(human_out).unwrap();
+    assert!(
+        human
+            .lines()
+            .any(|line| line.trim_start().starts_with("harness:") && line.contains("claude")),
+        "expected harness row in bare parent explain:\n{human}"
+    );
+    assert!(
+        !human
+            .lines()
+            .any(|line| line.trim_start().starts_with("profile:")),
+        "bare parent explain must omit profile row:\n{human}"
+    );
+    let grant_rows: Vec<String> = human
+        .lines()
+        .skip_while(|line| *line != "Grant")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert!(
+        grant_rows.iter().any(|row| row == "subagents: scout"),
+        "expected Grant subagents row naming scout: {grant_rows:?}\n{human}"
+    );
+
+    // Real `supervised::prepare` for the same bare-harness parent refuses unlisted `other`
+    // before writing runs or invoking the mux, and admits and launches listed `scout`.
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 1);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let trace = env.home_root.join("bare-parent-subagent.log");
+    let presence = env.home_root.join("presence.wasm");
+    std::fs::write(&presence, b"test-presence").unwrap();
+    crate::common::room::seed_live_zellij_room(
+        store.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(crate::common::room::MATERIALIZED_ROOM_PANES).unwrap(),
+    );
+    let make_subagent_cmd = |spec: &str| {
+        let mut cmd = env.rimz();
+        cmd.args(["--mux", "zellij", "subagents", spec, "Check."])
+            .envs(rimz::workspace::pin_env(
+                &env.workspace_id,
+                &env.project_root,
+            ))
+            .env(rimz::harness::launch::ENV_AGENT_KIND, "claude")
+            .env(
+                rimz::harness::launch::ENV_AGENT_ID,
+                parent_launch_id.as_str(),
+            )
+            .env("SHELL", &shell)
+            .env("PATH", path_with_front(&agent_bin))
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+            .env("RIMZ_PRESENCE_PLUGIN", &presence)
+            .env("ZELLIJ_PANE_ID", "2")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_PANES",
+                crate::common::room::MATERIALIZED_ROOM_PANES,
+            );
+        cmd
+    };
+
+    let refused = make_subagent_cmd("other").bounded_output().unwrap();
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success()
+            && refused_stderr.contains(
+                "launch refused: profile `claude` may only launch subagent profiles [scout]; \
+                 `other` is not one of them. Pick an allowed profile or ask the user to widen \
+                 the `subagents` list of profile `claude`."
+            ),
+        "unlisted spec must be refused by allowlist: status={} stderr={refused_stderr}",
+        refused.status
+    );
+    assert!(
+        rimz::harness::run::list(store.paths()).unwrap().is_empty(),
+        "refused subagent must not write a run record"
+    );
+    assert!(!trace.exists(), "refused subagent must not invoke the mux");
+
+    let launched = std::sync::atomic::AtomicBool::new(false);
+    let allowed = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            crate::common::room::bind_child_panes(
+                &store,
+                &trace,
+                &workspace.session_name,
+                &launched,
+            );
+        });
+        let output = make_subagent_cmd("scout").bounded_output();
+        launched.store(true, std::sync::atomic::Ordering::Relaxed);
+        output
+    })
+    .expect("launch listed scout");
+    assert!(
+        allowed.status.success(),
+        "listed scout must launch cleanly: status={} stderr={}",
+        allowed.status,
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let petname = String::from_utf8_lossy(&allowed.stdout).trim().to_owned();
+    assert!(
+        !petname.is_empty(),
+        "expected launched child petname on stdout"
+    );
+    assert_eq!(rimz::harness::run::list(store.paths()).unwrap().len(), 1);
+    let trace_text = std::fs::read_to_string(&trace).unwrap();
+    assert!(
+        trace_text.contains("\tnew-pane\t"),
+        "expected child pane launch in mux trace:\n{trace_text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn explain_from_a_subagent_reports_the_refusal_and_prints_the_plan() {
     let env = Env::new();
     env.record(&env.project_root);
