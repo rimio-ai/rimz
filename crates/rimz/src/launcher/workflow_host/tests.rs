@@ -360,19 +360,19 @@ fn load_embedded_workflow_fixture(
     };
     write(
         "agents/triager.md",
-        "---\ndescription: Shared triager\nagent: claude\n---\nShared triager.\n",
+        "---\ndescription: Shared triager\nharness: claude\n---\nShared triager.\n",
     );
     write(
         "agents/shared_only.md",
-        "---\ndescription: Shared only\nagent: claude\n---\nShared only.\n",
+        "---\ndescription: Shared only\nharness: claude\n---\nShared only.\n",
     );
     write(
         "agents/broken.md",
-        "---\ndescription: Healthy shared\nagent: claude\n---\nHealthy shared broken namesake.\n",
+        "---\ndescription: Healthy shared\nharness: claude\n---\nHealthy shared broken namesake.\n",
     );
     write(
         "teams/forge.md",
-        "---\ndescription: Forge team\nleader: triager\nstages: [Plan]\nroles:\n  - role: triager\n    agent: triager\n    owns: [Plan]\n---\nForge pipeline.\n",
+        "---\ndescription: Forge team\nleader: triager\nstages: [Plan]\nroles:\n  - role: triager\n    profile: triager\n    owns: [Plan]\n---\nForge pipeline.\n",
     );
     write(
         "workflows/land/workflow.js",
@@ -380,15 +380,15 @@ fn load_embedded_workflow_fixture(
     );
     write(
         "workflows/land/agents/triager.md",
-        "---\ndescription: Embedded triager\nagent: codex\nheadroom: 5h.left>=40\n---\nEmbedded triager.\n",
+        "---\ndescription: Embedded triager\nharness: codex\nheadroom: 5h.left>=40\n---\nEmbedded triager.\n",
     );
     write(
         "workflows/land/agents/land_only.md",
-        "---\ndescription: Land only\nagent: codex\n---\nLand only.\n",
+        "---\ndescription: Land only\nharness: codex\n---\nLand only.\n",
     );
     write(
         "workflows/land/agents/broken.md",
-        "---\ndescription: Broken embedded\nagent: nonexistent_parent\n---\nBroken embedded.\n",
+        "---\ndescription: Broken embedded\nextends: nonexistent_parent\n---\nBroken embedded.\n",
     );
     write(
         "workflows/child/workflow.js",
@@ -396,11 +396,11 @@ fn load_embedded_workflow_fixture(
     );
     write(
         "workflows/child/agents/triager.md",
-        "---\ndescription: Child triager\nagent: pi\nheadroom: 5h.left>=20\n---\nChild triager.\n",
+        "---\ndescription: Child triager\nharness: pi\nheadroom: 5h.left>=20\n---\nChild triager.\n",
     );
     write(
         "workflows/child/agents/child_only.md",
-        "---\ndescription: Child only\nagent: codex\n---\nChild only.\n",
+        "---\ndescription: Child only\nharness: codex\n---\nChild only.\n",
     );
     let mut machine = crate::config::MachineConfig::default();
     let loaded = crate::config::definitions::load(
@@ -2053,7 +2053,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
     .unwrap();
     std::fs::write(
         home.join("agents/reviewer.md"),
-        "---\ndescription: Reviewer\nagent: claude\ntools: [Read]\n---\nReview.\n",
+        "---\ndescription: Reviewer\nharness: claude\ntools: [Read]\n---\nReview.\n",
     )
     .unwrap();
     let machine =
@@ -2128,7 +2128,7 @@ fn seats_and_layout_launch_route_model_effort_and_harness_and_refuse_retired_age
     .unwrap();
     std::fs::write(
         home.join("agents/reviewer.md"),
-        "---\ndescription: reviewer\nagent: claude\ntools: [Read]\n---\nreview\n",
+        "---\ndescription: reviewer\nharness: claude\ntools: [Read]\n---\nreview\n",
     )
     .unwrap();
     let machine =

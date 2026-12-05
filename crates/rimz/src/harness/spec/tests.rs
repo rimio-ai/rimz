@@ -192,10 +192,10 @@ fn unknown_spec_catalog_keeps_kinds_and_only_resolvable_names() {
             "claude",
             "---\ndescription: Claude base\ntools: [Read]\neffort: low\nfast: on\n---\nClaude.\n",
         ),
-        ("perf", "---\ndescription: Perf\nagent: claude\n---\n"),
+        ("perf", "---\ndescription: Perf\nharness: claude\n---\n"),
         (
             "assistant",
-            "---\ndescription: Assistant\nagent: perf\n---\n",
+            "---\ndescription: Assistant\nextends: perf\n---\n",
         ),
     ]);
     profiles.0.insert("forge.coder".into(), profile("codex"));
@@ -265,12 +265,12 @@ fn unknown_spec_catalog_keeps_kinds_and_only_resolvable_names() {
 #[test]
 fn team_summaries_follow_layout_or_distinct_role_kinds() {
     let profiles = md_defs(&[
-        ("worker", "---\ndescription: Worker\nagent: claude\n---\n"),
+        ("worker", "---\ndescription: Worker\nharness: claude\n---\n"),
         (
             "reviewer",
-            "---\ndescription: Reviewer\nagent: codex\n---\n",
+            "---\ndescription: Reviewer\nharness: codex\n---\n",
         ),
-        ("alias", "---\ndescription: Alias\nagent: worker\n---\n"),
+        ("alias", "---\ndescription: Alias\nextends: worker\n---\n"),
     ]);
     let mut configured = team(vec![
         role("plan", "alias"),
@@ -562,8 +562,8 @@ fn tools_determine_skill_callability_after_layering_and_rebase() {
         let base_file = format!("---\ndescription: {kind} base\n---\n{kind} house.\n");
         let target_base =
             target.map(|t| (t, format!("---\ndescription: {t} base\n---\n{t} house.\n")));
-        let parent_file = format!("---\ndescription: Parent\nagent: {kind}\n{tools_line}---\n");
-        let child_file = "---\ndescription: Child\nagent: parent\n---\n";
+        let parent_file = format!("---\ndescription: Parent\nharness: {kind}\n{tools_line}---\n");
+        let child_file = "---\ndescription: Child\nextends: parent\n---\n";
         let mut files: Vec<(&str, String)> = vec![
             (kind, base_file),
             ("parent", parent_file),
@@ -603,7 +603,7 @@ fn pi_native_tools_render_portably_after_an_engine_switch() {
         ("pi", "---\ndescription: Pi base\n---\nPi.\n"),
         (
             "worker",
-            "---\ndescription: Worker\nagent: pi\ntools: [read, bash]\n---\n",
+            "---\ndescription: Worker\nharness: pi\ntools: [read, bash]\n---\n",
         ),
     ]);
     let layout = resolve_spec_with_selection(
@@ -632,14 +632,14 @@ fn tools_follow_nearest_role_value_with_explicit_empty_and_base_fallback() {
         ("pi", "---\ndescription: Pi base\ntools: [Bash]\n---\nPi.\n"),
         (
             "parent",
-            "---\ndescription: Parent\nagent: claude\ntools: [Read]\n---\n",
+            "---\ndescription: Parent\nharness: claude\ntools: [Read]\n---\n",
         ),
-        ("child", "---\ndescription: Child\nagent: parent\n---\n"),
+        ("child", "---\ndescription: Child\nextends: parent\n---\n"),
         (
             "empty",
-            "---\ndescription: Empty\nagent: parent\ntools: []\n---\n",
+            "---\ndescription: Empty\nextends: parent\ntools: []\n---\n",
         ),
-        ("bare", "---\ndescription: Bare\nagent: pi\n---\n"),
+        ("bare", "---\ndescription: Bare\nharness: pi\n---\n"),
     ]);
     for (spec, expected) in [
         (
@@ -673,7 +673,7 @@ fn tools_follow_nearest_role_value_with_explicit_empty_and_base_fallback() {
     }
     let plain_pi = md_defs_raw(&[
         ("pi", "---\ndescription: Pi base\n---\nPi.\n"),
-        ("bare", "---\ndescription: Bare\nagent: pi\n---\n"),
+        ("bare", "---\ndescription: Bare\nharness: pi\n---\n"),
     ]);
     let layout = resolve_spec_with_selection(
         Some("bare"),
@@ -702,11 +702,11 @@ fn allowed_tools_survive_profile_cells_and_fresh_requests() {
         ),
     ] {
         let expected = child_rules.clone().or_else(|| Some(parent_rules.clone()));
-        let child_md = format!("---\ndescription: Child\nagent: parent\n{child_yaml}---\n");
+        let child_md = format!("---\ndescription: Child\nextends: parent\n{child_yaml}---\n");
         let profiles = md_defs(&[
             (
                 "parent",
-                "---\ndescription: Parent\nagent: claude\nallowed-tools: ['Bash(git *)']\n---\n",
+                "---\ndescription: Parent\nharness: claude\nallowed-tools: ['Bash(git *)']\n---\n",
             ),
             ("child", &child_md),
         ]);
@@ -771,7 +771,7 @@ fn allowed_tools_override_preserves_explicit_empty() {
             Some(vec!["Write".parse().unwrap()]),
         ),
     ] {
-        let worker_md = format!("---\ndescription: Worker\nagent: claude\n{yaml}---\n");
+        let worker_md = format!("---\ndescription: Worker\nharness: claude\n{yaml}---\n");
         let profiles = md_defs(&[
             (
                 "codex",
@@ -806,11 +806,11 @@ fn profile_skills_inherit_replace_and_clear() {
         ("skills: [rebase]\n", Some(vec!["rebase".parse().unwrap()])),
     ] {
         let expected = child_skills.clone().or_else(|| parent_skills.clone());
-        let child_md = format!("---\ndescription: Child\nagent: parent\n{yaml}---\n");
+        let child_md = format!("---\ndescription: Child\nextends: parent\n{yaml}---\n");
         let profiles = md_defs(&[
             (
                 "parent",
-                "---\ndescription: Parent\nagent: claude\nskills: [merge]\n---\n",
+                "---\ndescription: Parent\nharness: claude\nskills: [merge]\n---\n",
             ),
             ("child", &child_md),
         ]);
@@ -826,11 +826,11 @@ fn profile_skills_inherit_replace_and_clear() {
 #[test]
 fn profile_isolation_inherits_without_becoming_a_launch_override() {
     for (child, expected) in [("", "host"), ("isolation: scoped\n", "scoped")] {
-        let child_md = format!("---\ndescription: Child\nagent: parent\n{child}---\n");
+        let child_md = format!("---\ndescription: Child\nextends: parent\n{child}---\n");
         let profiles = md_defs(&[
             (
                 "parent",
-                "---\ndescription: Parent\nagent: claude\nisolation: host\n---\n",
+                "---\ndescription: Parent\nharness: claude\nisolation: host\n---\n",
             ),
             ("child", &child_md),
         ]);
@@ -852,10 +852,10 @@ fn overridden_profile_skills_preserve_explicit_empty() {
             "codex",
             "---\ndescription: Codex base\ntools: [Read, Skill]\nskills: [merge]\n---\nCodex.\n",
         ),
-        ("worker", "---\ndescription: Worker\nagent: claude\n---\n"),
+        ("worker", "---\ndescription: Worker\nharness: claude\n---\n"),
         (
             "cleared",
-            "---\ndescription: Cleared\nagent: claude\nskills: []\n---\n",
+            "---\ndescription: Cleared\nharness: claude\nskills: []\n---\n",
         ),
     ]);
     assert_eq!(
@@ -882,12 +882,12 @@ fn profile_mcps_inherit_replace_clear_and_survive_override() {
         ("mcps: [github]\n", Some(vec!["github".parse().unwrap()])),
     ] {
         let expected = child_mcps.clone().or_else(|| parent_mcps.clone());
-        let child_md = format!("---\ndescription: Child\nagent: parent\n{yaml}---\n");
-        let leaf_md = format!("---\ndescription: Leaf\nagent: claude\n{yaml}---\n");
+        let child_md = format!("---\ndescription: Child\nextends: parent\n{yaml}---\n");
+        let leaf_md = format!("---\ndescription: Leaf\nharness: claude\n{yaml}---\n");
         let profiles = md_defs(&[
             (
                 "parent",
-                "---\ndescription: Parent\nagent: claude\nmcps: [rimz-lsp]\n---\n",
+                "---\ndescription: Parent\nharness: claude\nmcps: [rimz-lsp]\n---\n",
             ),
             ("child", &child_md),
             (
@@ -919,10 +919,10 @@ fn overridden_profile_isolation_keeps_the_job_default() {
             "codex",
             "---\ndescription: Codex base\ntools: [Read, Skill]\nisolation: scoped\n---\nCodex.\n",
         ),
-        ("unset", "---\ndescription: Unset\nagent: claude\n---\n"),
+        ("unset", "---\ndescription: Unset\nharness: claude\n---\n"),
         (
             "host_job",
-            "---\ndescription: Host job\nagent: claude\nisolation: host\n---\n",
+            "---\ndescription: Host job\nharness: claude\nisolation: host\n---\n",
         ),
     ]);
     assert_eq!(
@@ -1879,7 +1879,8 @@ fn same_kind_and_cross_kind_harness_pins_resolve_chains_cleanly() {
     assert_eq!(rebased.kind, "claude");
     assert_eq!(rebased.into_chain(), ["codex", "claude"]);
 
-    let writer_profiles = md_defs(&[("writer", "---\ndescription: Writer\nagent: claude\n---\n")]);
+    let writer_profiles =
+        md_defs(&[("writer", "---\ndescription: Writer\nharness: claude\n---\n")]);
     for (name, harness, kind, chain) in [
         ("writer", Some(claude), "claude", vec!["writer", "claude"]),
         ("writer", Some(codex), "codex", vec!["writer", "codex"]),
@@ -1928,17 +1929,17 @@ fn kind_defaults_follow_the_final_kind_and_model() {
     let profiles = md_defs(&[
         (
             "markdown",
-            "---\ndescription: Markdown\nagent: claude\n---\n",
+            "---\ndescription: Markdown\nharness: claude\n---\n",
         ),
         (
             "inherited",
-            "---\ndescription: Inherited\nagent: markdown\n---\n",
+            "---\ndescription: Inherited\nextends: markdown\n---\n",
         ),
-        ("qwen-job", "---\ndescription: Qwen\nagent: qwen\n---\n"),
-        ("toml", "---\ndescription: Toml\nagent: claude\n---\n"),
+        ("qwen-job", "---\ndescription: Qwen\nharness: qwen\n---\n"),
+        ("toml", "---\ndescription: Toml\nharness: claude\n---\n"),
         (
             "written",
-            "---\ndescription: Written\nagent: claude\nmode: plan\neffort: high\n---\n",
+            "---\ndescription: Written\nharness: claude\nmode: plan\neffort: high\n---\n",
         ),
     ]);
     let mut actual = Vec::new();
@@ -2022,7 +2023,7 @@ fn role_values_survive_defaults_in_both_rebase_orders() {
     use crate::agents::Toggle;
     use PermissionMode::{Auto, Plan};
 
-    let profiles = md_defs(&[("worker", "---\ndescription: Worker\nagent: claude\n---\n")]);
+    let profiles = md_defs(&[("worker", "---\ndescription: Worker\nharness: claude\n---\n")]);
     let mut actual = Vec::new();
     let mut expected = Vec::new();
     // A role's own fast, off and auto included, survives `--harness` onto another kind.
@@ -3339,7 +3340,7 @@ fn team_prompt_base_checks_wait_for_resolution_after_agent_rebase() {
         ),
         (
             "planner",
-            "---\ndescription: Planner\nagent: claude\n---\nPlanner craft.\n",
+            "---\ndescription: Planner\nharness: claude\n---\nPlanner craft.\n",
         ),
     ]);
     let mut actual = Vec::new();
@@ -3447,7 +3448,7 @@ fn staged_team_roles_with_a_base_prompt_carry_the_team_layer() {
         ),
         (
             "planner",
-            "---\ndescription: Planner\nagent: claude\n---\nPlanner craft.\n",
+            "---\ndescription: Planner\nharness: claude\n---\nPlanner craft.\n",
         ),
     ]);
     let resolve = |team: &Team, spec: &str, harness: Option<&str>| {
@@ -4228,7 +4229,7 @@ fn a_grant_follows_tools_through_a_chain_and_an_agent_switch_and_refuses_rimz_us
         ),
         (
             "switched",
-            "---\ndescription: Switched\nagent: codex\ncapabilities: [bash, rimz-watch]\n---\n",
+            "---\ndescription: Switched\nharness: codex\ncapabilities: [bash, rimz-watch]\n---\n",
         ),
     ] {
         std::fs::write(home.path().join(format!("agents/{name}.md")), body).unwrap();
@@ -4377,19 +4378,19 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
         ),
         (
             "agents/parent.md",
-            "---\ndescription: Parent\nagent: claude\nmodel: opus\neffort: medium\n\
+            "---\ndescription: Parent\nharness: claude\nmodel: opus\neffort: medium\n\
              tools: [Bash, Read]\n---\nParent craft.",
         ),
         (
             "agents/child.md",
-            "---\ndescription: Child\nagent: parent\neffort: low\n---\nChild craft.",
+            "---\ndescription: Child\nextends: parent\neffort: low\n---\nChild craft.",
         ),
         (
             "teams/forge.md",
             "---\ndescription: Forge\nleader: lead\nstages: [Plan, Implement, Review]\nroles:\n\
-             - agent: parent\n  role: lead\n  owns: [Plan]\n  model: sonnet\n  effort: low\n\
-             - agent: parent\n  role: builder\n  owns: [Implement]\n\
-             - agent: parent\n  role: judge\n  owns: [Review]\n---\nPipeline.",
+             - profile: parent\n  role: lead\n  owns: [Plan]\n  model: sonnet\n  effort: low\n\
+             - profile: parent\n  role: builder\n  owns: [Implement]\n\
+             - profile: parent\n  role: judge\n  owns: [Review]\n---\nPipeline.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -4603,15 +4604,15 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
         ("agents/pi.md", "---\ndescription: Pi base\n---\nPi."),
         (
             "agents/md_claude.md",
-            "---\ndescription: Claude worker\nagent: claude\ntools: [Bash]\n---\nWork.",
+            "---\ndescription: Claude worker\nharness: claude\ntools: [Bash]\n---\nWork.",
         ),
         (
             "agents/md_agy.md",
-            "---\ndescription: Agy worker\nagent: antigravity\ntools: [Bash]\n---\nWork.",
+            "---\ndescription: Agy worker\nharness: antigravity\ntools: [Bash]\n---\nWork.",
         ),
         (
             "agents/md_pi.md",
-            "---\ndescription: Pi worker\nagent: pi\ntools: [Bash]\n---\nWork.",
+            "---\ndescription: Pi worker\nharness: pi\ntools: [Bash]\n---\nWork.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -4859,7 +4860,7 @@ fn explain_chain_of_fileless_variant_under_harness_ends_in_target_kind() {
 fn explain_names_the_built_in_kind_base_at_the_chain_root_and_marks_its_tuning() {
     let worker = (
         "worker",
-        "---\ndescription: Worker\nagent: claude\n---\nCraft.\n",
+        "---\ndescription: Worker\nharness: claude\n---\nCraft.\n",
     );
     let built_in = md_defs_raw(&[worker]);
     let home = md_defs_raw(&[
@@ -4950,7 +4951,7 @@ fn pinned_tier_walk_climbs_to_eligible_row_and_refuses_when_none_qualify() {
 
     let profiles = md_defs(&[(
         "worker",
-        "---\ndescription: Worker\nagent: claude\n---\nWork.\n",
+        "---\ndescription: Worker\nharness: claude\n---\nWork.\n",
     )]);
     let tiers: TierConfig = toml::from_str(
         "routing = 'fallback'\n\

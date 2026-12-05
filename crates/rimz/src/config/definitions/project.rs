@@ -48,7 +48,15 @@ pub(in crate::config) struct ProjectProfilesOutput {
 /// its three TOML-only [`TomlExtras`] values.
 fn profile_to_definition(profile: Profile) -> (AgentFrontmatter, TomlExtras) {
     let mut fm = AgentFrontmatter::default();
-    fm.agent = (!profile.agent.trim().is_empty()).then_some(profile.agent);
+    // Temporary bridge while project TOML still reads `agent =`; removed by the TOML key migration.
+    let trimmed = profile.agent.trim();
+    if !trimmed.is_empty() {
+        if crate::agents::find_runtime(trimmed).is_some() {
+            fm.harness = Some(profile.agent);
+        } else {
+            fm.extends = Some(profile.agent);
+        }
+    }
     fm.isolation = profile.isolation;
     fm.empty_dir = profile.empty_dir;
     fm.description = profile.description;

@@ -388,7 +388,7 @@ fn sidebar_supervisor_loads_no_machine_config_through_record_update_and_reexec()
         &env,
         "agents",
         "explorer",
-        "agent: codex\ndescription: Maps the workspace",
+        "harness: codex\ndescription: Maps the workspace",
         "Read the workspace before making changes.",
     );
     let loads = env.home_root.join("machine-config-loads");

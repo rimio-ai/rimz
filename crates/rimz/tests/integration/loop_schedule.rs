@@ -1624,7 +1624,7 @@ fn team_signal_slug_collisions_preserve_distinct_subscriptions() {
 stages: [Build]
 roles:
   - role: coder
-    agent: worker
+    profile: worker
     owns: [Build]
     signals:
       - deploy.foo-bar
@@ -1918,14 +1918,14 @@ fn write_team_signal_config(env: &Env) {
         env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         env,
         "teams",
         "forge",
-        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: worker, owns: [Build], signals: [ci.failed]}\n  - {role: reviewer, agent: worker, signals: [deploy.done]}",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build], signals: [ci.failed]}\n  - {role: reviewer, profile: worker, signals: [deploy.done]}",
         "Complete the work.",
     );
 }

@@ -15,7 +15,8 @@ use super::DefinitionErr;
 pub(super) struct AgentFrontmatter {
     #[serde(rename = "name")]
     _name: Option<String>,
-    pub agent: Option<String>,
+    pub harness: Option<String>,
+    pub extends: Option<String>,
     pub isolation: Option<crate::config::Isolation>,
     pub empty_dir: Option<bool>,
     pub description: Option<String>,
@@ -54,6 +55,8 @@ pub(super) struct AgentFrontmatter {
     pub skills: Option<Vec<String>>,
     #[serde(default, deserialize_with = "list")]
     pub mcps: Option<Vec<String>>,
+    #[serde(rename = "agent", default, deserialize_with = "retired_profile_agent")]
+    _agent: (),
 }
 
 /// Whether a list entry adds to the inherited list rather than replacing it.
@@ -366,7 +369,7 @@ pub(super) struct TeamFrontmatter {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub(super) struct RoleFrontmatter {
-    pub agent: String,
+    pub profile: String,
     pub role: Option<String>,
     #[serde(default, deserialize_with = "list")]
     pub owns: Option<Vec<String>>,
@@ -405,6 +408,8 @@ pub(super) struct RoleFrontmatter {
     pub signals: Option<Vec<SignalFrontmatter>>,
     #[serde(rename = "meka", default, deserialize_with = "retired_role_meka")]
     _meka: (),
+    #[serde(rename = "agent", default, deserialize_with = "retired_role_agent")]
+    _agent: (),
 }
 
 impl RoleFrontmatter {
@@ -429,6 +434,51 @@ impl RoleFrontmatter {
             ..AgentFrontmatter::default()
         }
     }
+}
+
+/// Which replacement profile key a retired `agent` value maps to: `"harness"` when `value` names
+/// a registered runtime, else `"extends"`. Shared by Markdown and project TOML refusals.
+pub(super) fn retired_profile_agent_key(value: &str) -> &'static str {
+    if crate::agents::find_runtime(value.trim()).is_some() {
+        "harness"
+    } else {
+        "extends"
+    }
+}
+
+/// Consumes any YAML value for a retired key without raising a serde type mismatch, returning
+/// `Some(trimmed)` only for a non-empty string.
+fn retired_optional_string<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned))
+}
+
+fn retired_profile_agent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    let message = match retired_optional_string(deserializer)? {
+        Some(value) => {
+            let key = retired_profile_agent_key(&value);
+            format!("`agent:` was replaced; write `{key}: {value}`")
+        }
+        None => {
+            "`agent:` was replaced by `harness:` (provider runtime) and `extends:` (parent profile)"
+                .to_owned()
+        }
+    };
+    Err(serde::de::Error::custom(message))
+}
+
+fn retired_role_agent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    let message = match retired_optional_string(deserializer)? {
+        Some(value) => format!("role key `agent:` was replaced; write `profile: {value}`"),
+        None => "role key `agent:` was replaced by `profile:`".to_owned(),
+    };
+    Err(serde::de::Error::custom(message))
 }
 
 fn retired_role_meka<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
@@ -596,7 +646,7 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(
         ),
         (
             "meka",
-            "still sets `meka:`; name the runtime base in `agent:`",
+            "still sets `meka:`; name the runtime base in `harness:`",
         ),
         (
             "signals",
@@ -611,8 +661,43 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(
             return Err(DefinitionErr::new(path, message));
         }
     }
-    serde_saphyr::from_str(yaml)
-        .map_err(|error| DefinitionErr::new(path, format!("malformed frontmatter: {error}")))
+    serde_saphyr::from_str(yaml).map_err(|error| {
+        DefinitionErr::new(
+            path,
+            format!(
+                "malformed frontmatter: {}",
+                strip_hidden_expected_fields(&error.to_string(), &["agent", "meka"])
+            ),
+        )
+    })
+}
+
+/// Removes hidden tombstone fields from every `expected one of ...` line in a serde-saphyr error
+/// (which omits backticks and repeats the list in its snippet caret line).
+fn strip_hidden_expected_fields(detail: &str, hidden: &[&str]) -> String {
+    const MARKER: &str = "expected one of ";
+    detail
+        .lines()
+        .map(|line| {
+            let Some((head, tail)) = line.split_once(MARKER) else {
+                return line.to_owned();
+            };
+            let (list, rest) = match tail.split_once(" --> ") {
+                Some((list, rest)) => (list, Some(rest)),
+                None => (tail, None),
+            };
+            let kept: Vec<&str> = list
+                .split(", ")
+                .filter(|entry| !hidden.contains(&entry.trim_matches('`')))
+                .collect();
+            let joined = kept.join(", ");
+            match rest {
+                Some(rest) => format!("{head}{MARKER}{joined} --> {rest}"),
+                None => format!("{head}{MARKER}{joined}"),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub(super) fn description(path: &Path, text: Option<&str>) -> Result<String, DefinitionErr> {

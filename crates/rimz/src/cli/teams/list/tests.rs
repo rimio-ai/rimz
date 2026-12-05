@@ -204,7 +204,7 @@ fn team_source_survives_an_unrelated_broken_definition() {
         ),
         (
             "agents/worker.md",
-            "---\ndescription: Worker\nagent: claude\ntools: [Bash, AskUserQuestion]\n---",
+            "---\ndescription: Worker\nharness: claude\ntools: [Bash, AskUserQuestion]\n---",
         ),
         (
             "agents/broken.md",
@@ -212,7 +212,7 @@ fn team_source_survives_an_unrelated_broken_definition() {
         ),
         (
             "teams/probe.md",
-            "---\nleader: lead\nstages: [Plan]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]\n---\nPipeline.",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]\n---\nPipeline.",
         ),
     ] {
         std::fs::write(root.path().join(path), text).unwrap();

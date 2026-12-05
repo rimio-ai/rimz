@@ -322,7 +322,7 @@ pub fn runs_other_providers_models(kind: &str) -> bool {
     definitions(kind).runs_other_providers_models
 }
 
-/// Whether `kind`, named in `agent:`, keeps `model` though the model's id routes to another
+/// Whether `kind`, named in `harness:`, keeps `model` though the model's id routes to another
 /// kind: the kind runs every provider's models, or the id carries one of its foreign prefixes.
 pub(crate) fn keeps_model(kind: &str, model: &str) -> bool {
     let definition = definitions(kind);

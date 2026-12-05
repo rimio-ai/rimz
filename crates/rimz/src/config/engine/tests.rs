@@ -232,7 +232,7 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
         (
             "file: a model no provider owns with no family refuses",
             world().run(|t, p| file(&lines("", Some("local-model")), None, &prefer(None), t, p)),
-            "Conflict: model names no runtime and the chain has no family; set `agent:`",
+            "Conflict: model names no runtime and the chain has no family; set `harness`",
         ),
         (
             "file: a tier walks its family first",

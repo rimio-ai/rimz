@@ -1906,7 +1906,7 @@ fn lane_restore_routes_recordless_session_on_its_own_account_availability() {
     .unwrap();
     std::fs::write(
         dir.path().join("agents/routed.md"),
-        "---\ndescription: Routed.\nagent: claude\ntier: senior\ntools: [Read]\n---\nRoute.",
+        "---\ndescription: Routed.\nharness: claude\ntier: senior\ntools: [Read]\n---\nRoute.",
     )
     .unwrap();
     let loaded = crate::config::definitions::load(

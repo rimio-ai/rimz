@@ -27,7 +27,7 @@ fn add_cross_source_requirement(fixture: &Fixture) -> (String, String) {
     );
     write(
         skills.join("agents/helper.md"),
-        "---\ndescription: Helper\nagent: claude\nmode: yolo\ntools: [Read]\n---\nHelp.",
+        "---\ndescription: Helper\nharness: claude\nmode: yolo\ntools: [Read]\n---\nHelp.",
     );
     let skills_commit = publish(&skills);
     let path = fixture.crew.join("rimz-packs.toml");
@@ -125,7 +125,7 @@ fn provider_switches_with_unchanged_grants_apply_without_asking_and_print_the_ne
     install(&fixture, "crew");
     let path = fixture.crew.join("agents/worker.md");
     let text = fs::read_to_string(&path).unwrap();
-    write(path, &text.replace("agent: claude", "agent: codex"));
+    write(path, &text.replace("harness: claude", "harness: codex"));
     let commit = publish(&fixture.crew);
     let output = fixture.run(&["packs", "update", "crew"]);
     assert!(output.status.success(), "{output:?}");

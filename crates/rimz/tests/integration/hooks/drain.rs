@@ -2179,14 +2179,14 @@ fn crash_redo_arms_the_registered_teams_subscription() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "forge",
-        "leader: coder\nstages: [Build]\nroles:\n  - role: coder\n    agent: worker\n    owns: [Build]\n    signals: [{signal: probe.done, prompt: Continue.}]",
+        "leader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Build]\n    signals: [{signal: probe.done, prompt: Continue.}]",
         "Complete the work.",
     );
     rimz::harness::team_notes::register(
@@ -2529,14 +2529,14 @@ fn redo_after_crash_applies_each_frame_once() {
         &stage,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &stage,
         "teams",
         "forge",
-        "leader: coder\nstages: [Build]\nroles:\n  - role: coder\n    agent: worker\n    owns: [Build]",
+        "leader: coder\nstages: [Build]\nroles:\n  - role: coder\n    profile: worker\n    owns: [Build]",
         "Complete the work.",
     );
     rimz::harness::team_notes::register(

@@ -592,7 +592,7 @@ impl ProfilesConfig {
             .filter(|(name, _)| split_embedded_profile(name).is_none())
     }
 
-    /// The row a launch word or an `agent:` value names: the word itself, or for an alias with
+    /// The row a launch word or a `harness` value names: the word itself, or for an alias with
     /// no row of its own (`agy`, `mcode`), its kind, which keys the kind's base.
     pub(crate) fn key<'a>(&self, word: &'a str) -> &'a str {
         if self.0.contains_key(word) || self.1.contains_key(word) {
@@ -669,7 +669,7 @@ impl ProfilesConfig {
     }
 
     /// The nearest declared value; explicit off values stop the walk. Loaded definition chains
-    /// arrive resolved; rows whose `agent` names another row still follow it within this table.
+    /// arrive resolved; rows whose `agent` kind names a base row still follow it within this table.
     pub(crate) fn setting<T>(&self, name: &str, pick: impl Fn(&Profile) -> Option<T>) -> Option<T> {
         let mut profile = self.0.get(name)?;
         for _ in 0..self.0.len() {
@@ -907,8 +907,8 @@ impl std::str::FromStr for Isolation {
     }
 }
 
-/// A named agent profile. `agent` is a base reference: either a built-in agent
-/// kind or another profile that resolves to one.
+/// A named agent profile. `agent` holds the resolved canonical provider kind (or empty for a
+/// kindless `model: inherit` subagent); profile files write `harness` and `extends` instead.
 /// Also deserialized from trusted repository TOML: a new deserializable field must enter
 /// `crate::trust::ExecutableProfile` with a hash test, be `#[serde(skip)]`, or shape no command
 /// at all (`budget` and `keep_warm` gate RimZ's own notices, `idle_compact` and `smart_compact`
@@ -1017,12 +1017,12 @@ pub struct Profile {
     pub code_mode: Option<crate::agents::Toggle>,
     #[serde(default)]
     pub budget: Option<String>,
-    /// A subagent definition's run timeout, inherited up the `agent` chain; a launch's
+    /// A subagent definition's run timeout, inherited up the `extends` chain; a launch's
     /// `--timeout` wins over it and it wins over `[agents.subagents] timeout`. Markdown only.
     #[serde(skip)]
     pub timeout: Option<std::time::Duration>,
     /// A solo agent's keep-warm maximum (shorthand or max-only block); unset inherits through
-    /// the `agent` base chain, then falls back to the machine default.
+    /// the `extends` chain, then falls back to the machine default.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
     /// The window a workflow run's launch of this profile waits for, in the window grammar
@@ -1030,14 +1030,14 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headroom: Option<String>,
     /// The context size at which this seat is compacted while idle; unset
-    /// inherits up the `agent` chain, then `harness.idle_compact`.
+    /// inherits up the `extends` chain, then `harness.idle_compact`.
     #[serde(
         default,
         rename = "idle-compact",
         skip_serializing_if = "Option::is_none"
     )]
     pub idle_compact: Option<super::IdleCompact>,
-    /// RimZ's compaction threshold; unset inherits up the `agent` chain, then the harness.
+    /// RimZ's compaction threshold; unset inherits up the `extends` chain, then the harness.
     #[serde(
         default,
         rename = "smart-compact",

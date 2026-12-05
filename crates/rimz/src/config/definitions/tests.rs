@@ -13,13 +13,13 @@ fn mini_definitions_and_seats_keep_the_variant_and_canonical_base() {
     for (path, fields) in [
         (
             "agents/worker.md",
-            "agent: opencode-mini\nmodel: deepseek-v4.1-flash",
+            "harness: opencode-mini\nmodel: deepseek-v4.1-flash",
         ),
-        ("agents/child.md", "agent: worker"),
-        ("agents/plain.md", "agent: opencode"),
+        ("agents/child.md", "extends: worker"),
+        ("agents/plain.md", "harness: opencode"),
         (
             "subagents/reader.md",
-            "agent: opencode-mini\nmodel: deepseek-v4.1-flash",
+            "harness: opencode-mini\nmodel: deepseek-v4.1-flash",
         ),
     ] {
         definition(root.path(), path, fields, "Craft.");
@@ -83,7 +83,7 @@ fn mini_runtime_name_is_reserved_for_markdown_definitions() {
     definition(
         root.path(),
         "agents/opencode-mini.md",
-        "agent: pi",
+        "harness: pi",
         "Craft.",
     );
     let loaded = load_checked(root.path());
@@ -123,9 +123,9 @@ fn example_bundles_load_without_external_definitions() {
         assert_eq!(loaded.teams.0[&name].roles.len(), team.roles.len());
         for role in team.roles {
             assert!(
-                loaded.agent_profiles.0.contains_key(&role.agent),
+                loaded.agent_profiles.0.contains_key(&role.profile),
                 "{name}: missing {}",
-                role.agent
+                role.profile
             );
         }
     }
@@ -148,14 +148,14 @@ fn shared_skill_and_trait_text_is_read_once_per_load() {
         definition(
             root.path(),
             &format!("agents/{name}.md"),
-            &format!("agent: {kind}\ntools: [Skill]\nskills: [one]\ntraits: [shared]"),
+            &format!("harness: {kind}\ntools: [Skill]\nskills: [one]\ntraits: [shared]"),
             "${traits}",
         );
     }
     team_definition(
         root.path(),
         &format!("{TEAM_STAGES}\nconsensus: [shared]"),
-        "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - agent: reviewer\n    role: judge\n    owns: [Review]",
+        "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: reviewer\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
     for text in ["Shared first.", "Shared changed."] {
@@ -252,7 +252,7 @@ fn unknown_model_cannot_invent_a_family_from_a_tier_only_parent() {
     definition(
         root.path(),
         "agents/child.md",
-        "agent: parent\nmodel: unknown-model",
+        "extends: parent\nmodel: unknown-model",
         "Child.",
     );
     let loaded = load(
@@ -263,13 +263,19 @@ fn unknown_model_cannot_invent_a_family_from_a_tier_only_parent() {
         &crate::config::tiers::TierConfig::default(),
         Some(crate::config::AutoCompactDefault::BuiltIn),
     );
-    assert!(loaded.errors.iter().any(|error| error.path.ends_with("child.md") && error.message.contains("set `agent:`")), "{:?}", loaded.errors);
+    assert!(
+        loaded.errors.iter().any(
+            |error| error.path.ends_with("child.md") && error.message.contains("set `harness`")
+        ),
+        "{:?}",
+        loaded.errors
+    );
 }
 
 #[test]
 fn tier_frontmatter_refusals_explain_the_fix() {
     for (fields, fragments) in [
-        ("agent: claude\nmodel: senior", vec!["use `tier: senior`"]),
+        ("harness: claude\nmodel: senior", vec!["use `tier: senior`"]),
         (
             "tier: principle",
             vec!["principal", "intern", "junior", "senior"],
@@ -277,7 +283,7 @@ fn tier_frontmatter_refusals_explain_the_fix() {
         ("tier: senior\nmodel: opus", vec!["keep one"]),
         ("tier: senior\neffort: +1", vec!["absolute effort", "omit"]),
         (
-            "agent: codex\nmodel: opus",
+            "harness: codex\nmodel: opus",
             vec!["runs on 'codex'", "runs on 'claude'"],
         ),
     ] {
@@ -319,7 +325,7 @@ fn tiers_skip_unrenderable_families_before_choosing_a_profile() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: codex\ntier: senior\ntools: [Bash]",
+        "harness: codex\ntier: senior\ntools: [Bash]",
         "Craft.",
     );
     let loaded = load(
@@ -401,26 +407,26 @@ fn listed_concrete_model_refuses_its_unbuildable_family_with_a_tier_hint() {
 fn tier_key_and_concrete_model_choose_the_nearest_runtime() {
     for (parent, child, kind, model) in [
         (
-            "agent: codex\nmodel: astra",
-            "agent: parent\ntier: principal",
+            "harness: codex\nmodel: astra",
+            "extends: parent\ntier: principal",
             "claude",
             "fable",
         ),
         (
-            "agent: codex\ntier: senior",
-            "agent: parent\nmodel: opus",
+            "harness: codex\ntier: senior",
+            "extends: parent\nmodel: opus",
             "claude",
             "opus",
         ),
         (
-            "agent: codex\nmodel: astra",
+            "harness: codex\nmodel: astra",
             "tier: senior",
             "claude",
             "opus",
         ),
         (
-            "agent: claude\nmodel: opus",
-            "agent: codex\ntier: senior",
+            "harness: claude\nmodel: opus",
+            "harness: codex\ntier: senior",
             "codex",
             "astra",
         ),
@@ -466,20 +472,20 @@ fn allowed_tools_inherit_clear_and_replace_on_seats() {
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: claude\ntools: [Bash, AskUserQuestion]\nallowed-tools: [' Bash(git *) ', Read, Read, 'mcp__my-server__*']",
+        "harness: claude\ntools: [Bash, AskUserQuestion]\nallowed-tools: [' Bash(git *) ', Read, Read, 'mcp__my-server__*']",
         "",
     );
-    definition(root.path(), "agents/child.md", "agent: worker", "");
+    definition(root.path(), "agents/child.md", "extends: worker", "");
     definition(
         root.path(),
         "agents/clear.md",
-        "agent: worker\nallowed-tools: []",
+        "extends: worker\nallowed-tools: []",
         "",
     );
     definition(
         root.path(),
         "subagents/helper.md",
-        "agent: claude\ntools: [Bash]\nallowed-tools: [Read]",
+        "harness: claude\ntools: [Bash]\nallowed-tools: [Read]",
         "",
     );
     team_definition(
@@ -531,7 +537,7 @@ fn allowed_tools_refuse_malformed_rules_with_shape_and_rule() {
             root.path(),
             "agents/worker.md",
             &format!(
-                "agent: claude\ntools: [Bash]\nallowed-tools: [{}]",
+                "harness: claude\ntools: [Bash]\nallowed-tools: [{}]",
                 serde_json::to_string(rule).unwrap()
             ),
             "",
@@ -565,25 +571,25 @@ fn model_tiers_choose_the_nearest_preference_and_absolute_effort() {
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: codex\ntier: principal\ntools: [Bash]",
+        "harness: codex\ntier: principal\ntools: [Bash]",
         "Parent.",
     );
     definition(
         root.path(),
         "agents/child.md",
-        "agent: parent\ntier: senior\neffort: high",
+        "extends: parent\ntier: senior\neffort: high",
         "Child.",
     );
     definition(
         root.path(),
         "agents/claude-tier.md",
-        "agent: claude\ntier: junior\neffort: max\ntools: [Bash]",
+        "harness: claude\ntier: junior\neffort: max\ntools: [Bash]",
         "Claude.",
     );
     definition(
         root.path(),
         "agents/claude-integer.md",
-        "agent: claude\ntier: principal\neffort: xhigh\ntools: [Bash]",
+        "harness: claude\ntier: principal\neffort: xhigh\ntools: [Bash]",
         "Integer.",
     );
     let loaded = clean(root.path());
@@ -640,7 +646,7 @@ fn model_tiers_are_identity_migrations() {
         definition(
             root.path(),
             "agents/tiered.md",
-            &format!("agent: {family}\ntier: {tier}\ntools: [Bash]"),
+            &format!("harness: {family}\ntier: {tier}\ntools: [Bash]"),
             "Craft.",
         );
         let loaded = clean(root.path());
@@ -662,13 +668,13 @@ fn model_tiers_are_identity_migrations() {
 fn model_tiers_refuse_the_old_key_relative_effort_and_unrenderable_tools() {
     for (fields, message) in [
         ("model: senior", "use `tier: senior`"),
-        ("agent: grok\nmodel: senior", "use `tier: senior`"),
+        ("harness: grok\nmodel: senior", "use `tier: senior`"),
         (
             "model: opus\neffort: '+1'\ntools: [Bash]",
             "effort +1 is relative",
         ),
         (
-            "agent: codex\ntier: principal\ntools: ['Agent(Unknown)']",
+            "harness: codex\ntier: principal\ntools: ['Agent(Unknown)']",
             "no eligible model at tier principal or above",
         ),
     ] {
@@ -680,14 +686,14 @@ fn model_tiers_refuse_the_old_key_relative_effort_and_unrenderable_tools() {
     definition(
         root.path(),
         "agents/tiered.md",
-        "agent: codex\ntier: senior\neffort: -1\ntools: [Bash]",
+        "harness: codex\ntier: senior\neffort: -1\ntools: [Bash]",
         "Craft.",
     );
-    definition(root.path(), "agents/middle.md", "agent: tiered", "Craft.");
+    definition(root.path(), "agents/middle.md", "extends: tiered", "Craft.");
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: middle\nmodel: gpt-6-sol",
+        "extends: middle\nmodel: gpt-6-sol",
         "Craft.",
     );
     error(root.path(), "effort -1 is relative");
@@ -703,7 +709,7 @@ fn model_tiers_keep_model_clients_and_team_seats_on_their_engine() {
         definition(
             root.path(),
             "agents/worker.md",
-            &format!("agent: {kind}\ntier: senior\ntools: [Bash]"),
+            &format!("harness: {kind}\ntier: senior\ntools: [Bash]"),
             "Craft.",
         );
         team_definition(
@@ -736,7 +742,7 @@ fn model_tiers_seats_use_the_role_tier_over_the_root_family() {
         definition(
             root.path(),
             "agents/worker.md",
-            &format!("agent: {family}\ntier: principal\ntools: [Bash]"),
+            &format!("harness: {family}\ntier: principal\ntools: [Bash]"),
             "Craft.",
         );
         team_definition(
@@ -760,19 +766,19 @@ fn empty_dir_inherits_on_agents_and_subagents_but_not_team_seats() {
         definition(
             root.path(),
             &format!("{scope}/searcher.md"),
-            "agent: claude\nempty-dir: true\ntools: [Read]",
+            "harness: claude\nempty-dir: true\ntools: [Read]",
             "Search.",
         );
         definition(
             root.path(),
             &format!("{scope}/child.md"),
-            "agent: searcher",
+            "extends: searcher",
             "Child.",
         );
         definition(
             root.path(),
             &format!("{scope}/local.md"),
-            "agent: searcher\nempty-dir: false",
+            "extends: searcher\nempty-dir: false",
             "Local.",
         );
         let loaded = load_checked(root.path());
@@ -799,7 +805,7 @@ fn empty_dir_inherits_on_agents_and_subagents_but_not_team_seats() {
         }
         assert!(
             serde_saphyr::from_str::<frontmatter::RoleFrontmatter>(
-                "agent: searcher\nempty-dir: true"
+                "profile: searcher\nempty-dir: true"
             )
             .is_err()
         );
@@ -808,7 +814,7 @@ fn empty_dir_inherits_on_agents_and_subagents_but_not_team_seats() {
                 root.path(),
                 TEAM_STAGES,
                 &format!(
-                    "  - agent: {selected}\n    role: lead\n    owns: [Plan, Implement]\n  - agent: local\n    role: judge\n    owns: [Review]"
+                    "  - profile: {selected}\n    role: lead\n    owns: [Plan, Implement]\n  - profile: local\n    role: judge\n    owns: [Review]"
                 ),
                 "Pipeline.",
             );
@@ -827,7 +833,7 @@ fn empty_dir_inherits_on_agents_and_subagents_but_not_team_seats() {
         team_definition(
             root.path(),
             TEAM_STAGES,
-            "  - agent: local\n    role: lead\n    owns: [Plan, Implement]\n  - agent: local\n    role: judge\n    owns: [Review]",
+            "  - profile: local\n    role: lead\n    owns: [Plan, Implement]\n  - profile: local\n    role: judge\n    owns: [Review]",
             "Pipeline.",
         );
         let loaded = load_checked(root.path());
@@ -855,13 +861,13 @@ fn team_seats_take_empty_dir_only_from_the_base_of_the_kind_they_run_on() {
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Work.",
     );
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n    model: astra\n    tools: [Bash]\n  - agent: worker\n    role: judge\n    owns: [Review]\n    model: astra\n    tools: [Bash]",
+        "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n    model: astra\n    tools: [Bash]\n  - profile: worker\n    role: judge\n    owns: [Review]\n    model: astra\n    tools: [Bash]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -881,14 +887,14 @@ fn isolation_defaults_inherit_but_roles_cannot_set_them() {
     definition(
         root.path(),
         "agents/admin.md",
-        "agent: claude\nisolation: host\ntools: [Bash]",
+        "harness: claude\nisolation: host\ntools: [Bash]",
         "Admin.",
     );
-    definition(root.path(), "agents/child.md", "agent: admin", "Child.");
+    definition(root.path(), "agents/child.md", "extends: admin", "Child.");
     definition(
         root.path(),
         "agents/boxed.md",
-        "agent: admin\nisolation: scoped",
+        "extends: admin\nisolation: scoped",
         "Boxed.",
     );
     let loaded = clean(root.path());
@@ -897,14 +903,14 @@ fn isolation_defaults_inherit_but_roles_cannot_set_them() {
         assert_eq!(value["isolation"], expected);
     }
     assert!(
-        serde_saphyr::from_str::<frontmatter::RoleFrontmatter>("agent: admin\nisolation: host")
+        serde_saphyr::from_str::<frontmatter::RoleFrontmatter>("profile: admin\nisolation: host")
             .is_err()
     );
 }
 
 fn team_fixture() -> tempfile::TempDir {
     let root = fixture();
-    definition(root.path(), "subagents/general.md", "agent: pi", "");
+    definition(root.path(), "subagents/general.md", "harness: pi", "");
     definition(
         root.path(),
         "agents/worker.md",
@@ -922,7 +928,7 @@ fn team_definition(root: &Path, fields: &str, roles: &str, body: &str) {
     );
 }
 
-const TEAM_ROLES: &str = "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - agent: worker\n    role: judge\n    owns: [Review]";
+const TEAM_ROLES: &str = "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]";
 const TEAM_STAGES: &str = "leader: lead\nstages: [Plan, Implement, Review]";
 
 #[test]
@@ -949,7 +955,7 @@ fn idle_compact_rides_definitions_and_role_overlays_with_inheritance() {
         definition(
             root.path(),
             "agents/derived.md",
-            "agent: worker",
+            "extends: worker",
             "Derived.",
         );
         team_definition(
@@ -982,22 +988,22 @@ fn smart_compact_rides_definitions_roles_and_subagents_with_inheritance() {
         definition(
             root.path(),
             "agents/worker.md",
-            &format!("agent: pi\nsmart-compact: {raw}"),
+            &format!("harness: pi\nsmart-compact: {raw}"),
             "Craft.",
         );
         definition(
             root.path(),
             "agents/derived.md",
-            "agent: worker",
+            "extends: worker",
             "Derived.",
         );
         definition(
             root.path(),
             "subagents/base.md",
-            &format!("agent: pi\nsmart-compact: {raw}"),
+            &format!("harness: pi\nsmart-compact: {raw}"),
             "Base.",
         );
-        definition(root.path(), "subagents/child.md", "agent: base", "Child.");
+        definition(root.path(), "subagents/child.md", "extends: base", "Child.");
         team_definition(
             root.path(),
             TEAM_STAGES,
@@ -1047,7 +1053,7 @@ fn smart_compact_invalid_definitions_name_the_setting_and_grammar() {
             definition(
                 root.path(),
                 "agents/bad.md",
-                &format!("agent: pi\nsmart-compact: {raw}"),
+                &format!("harness: pi\nsmart-compact: {raw}"),
                 "Bad.",
             );
             let loaded = load_checked(root.path());
@@ -1079,7 +1085,7 @@ fn idle_compact_refuses_modes_durations_and_subagents() {
     definition(
         root.path(),
         "subagents/child.md",
-        "agent: pi\nidle-compact: 100k",
+        "harness: pi\nidle-compact: 100k",
         "",
     );
     error(
@@ -1094,17 +1100,17 @@ fn timeout_rides_subagent_definitions_with_inheritance() {
     definition(
         root.path(),
         "subagents/base.md",
-        "agent: pi\ntimeout: 90m",
+        "harness: pi\ntimeout: 90m",
         "Base.",
     );
-    definition(root.path(), "subagents/child.md", "agent: base", "Child.");
+    definition(root.path(), "subagents/child.md", "extends: base", "Child.");
     definition(
         root.path(),
         "subagents/longer.md",
-        "agent: base\ntimeout: 2h",
+        "extends: base\ntimeout: 2h",
         "Longer.",
     );
-    definition(root.path(), "subagents/plain.md", "agent: pi", "Plain.");
+    definition(root.path(), "subagents/plain.md", "harness: pi", "Plain.");
     let loaded = clean(root.path());
     let minutes = |name: &str| {
         loaded.subagent_profiles.0[name]
@@ -1124,7 +1130,7 @@ fn timeout_refuses_other_grammars_and_direct_profiles() {
         definition(
             root.path(),
             "subagents/bad.md",
-            &format!("agent: pi\ntimeout: {value}"),
+            &format!("harness: pi\ntimeout: {value}"),
             "Bad.",
         );
         error(
@@ -1139,7 +1145,7 @@ fn timeout_refuses_other_grammars_and_direct_profiles() {
     definition(
         root.path(),
         "agents/direct.md",
-        "agent: pi\ntimeout: 90m",
+        "harness: pi\ntimeout: 90m",
         "Direct.",
     );
     error(
@@ -1155,14 +1161,14 @@ fn keep_warm_lands_on_solo_profiles_with_inheritance_and_on_role_bindings() {
     definition(
         root.path(),
         "agents/warm.md",
-        "agent: claude\ntools: [Bash]\nkeep-warm: 2h",
+        "harness: claude\ntools: [Bash]\nkeep-warm: 2h",
         "Warm.",
     );
-    definition(root.path(), "agents/heir.md", "agent: warm", "Heir.");
+    definition(root.path(), "agents/heir.md", "extends: warm", "Heir.");
     definition(
         root.path(),
         "agents/cold.md",
-        "agent: warm\nkeep-warm: off",
+        "extends: warm\nkeep-warm: off",
         "Cold.",
     );
     team_definition(
@@ -1226,7 +1232,7 @@ fn keep_warm_blocks_resolve_team_fields_and_yaml_off() {
         definition(
             root.path(),
             "agents/cold.md",
-            &format!("agent: claude\ntools: [Bash]\nkeep-warm: {value}"),
+            &format!("harness: claude\ntools: [Bash]\nkeep-warm: {value}"),
             "Cold.",
         );
         let loaded = load(
@@ -1252,7 +1258,7 @@ fn keep_warm_refuses_flags_numbers_and_unitless_text() {
         definition(
             root.path(),
             "agents/warm.md",
-            &format!("agent: claude\ntools: [Bash]\nkeep-warm: {value}"),
+            &format!("harness: claude\ntools: [Bash]\nkeep-warm: {value}"),
             "Warm.",
         );
         error(root.path(), "keep-warm takes off or a duration such as 2h");
@@ -1275,7 +1281,7 @@ fn keep_warm_while_is_refused_on_standalone_definitions_in_both_namespaces() {
             definition(
                 root.path(),
                 &format!("{namespace}/solo.md"),
-                &format!("agent: claude\ntools: [Bash]\nkeep-warm: {{while: '{clause}'}}"),
+                &format!("harness: claude\ntools: [Bash]\nkeep-warm: {{while: '{clause}'}}"),
                 "Solo.",
             );
             let loaded = load(
@@ -1307,7 +1313,7 @@ fn team_seats_route_pi_question_tool_spellings_only_to_the_leader() {
         definition(
             root.path(),
             "agents/worker.md",
-            &format!("agent: pi\ntools: [{question}, read]"),
+            &format!("harness: pi\ntools: [{question}, read]"),
             "Work.",
         );
         team_definition(root.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
@@ -1416,7 +1422,7 @@ fn team_overlays_keep_ancestor_crafts_and_move_the_base() {
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: parent\ntraits: [own]\nbudget: 2\nmodel-reminder: false",
+        "extends: parent\ntraits: [own]\nbudget: 2\nmodel-reminder: false",
         "Child. ${traits}",
     );
     for name in ["parent", "own", "role", "team"] {
@@ -1501,7 +1507,7 @@ fn a_profile_naming_rimz_wait_is_refused_with_its_two_replacements() {
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("agent: claude\ncapabilities: [read, {entry}]"),
+            &format!("harness: claude\ncapabilities: [read, {entry}]"),
             "",
         );
         let loaded = load(
@@ -1555,7 +1561,7 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("agent: claude\ncapabilities: [read, '{entry}']"),
+            &format!("harness: claude\ncapabilities: [read, '{entry}']"),
             "",
         );
         assert_eq!(
@@ -1567,7 +1573,7 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
             definition(
                 root.path(),
                 "agents/probe.md",
-                &format!("agent: claude\ntools: [Bash]\nmcps: [{mcps}]"),
+                &format!("harness: claude\ntools: [Bash]\nmcps: [{mcps}]"),
                 "",
             );
             assert_eq!(
@@ -1582,7 +1588,7 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
             definition(
                 root.path(),
                 "agents/probe.md",
-                &format!("agent: claude\ncapabilities: [read]\n{key}: ['{plus}{entry}']"),
+                &format!("harness: claude\ncapabilities: [read]\n{key}: ['{plus}{entry}']"),
                 "",
             );
             assert_eq!(
@@ -1600,7 +1606,7 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("agent: claude\ncapabilities: [read, '{entry}']"),
+            &format!("harness: claude\ncapabilities: [read, '{entry}']"),
             "",
         );
         assert_eq!(
@@ -1613,7 +1619,7 @@ fn a_definition_naming_rimz_blackboard_is_refused_since_seats_are_served_the_boa
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("agent: claude\ncapabilities: [read]\nmcps: ['{entry}']"),
+            &format!("harness: claude\ncapabilities: [read]\nmcps: ['{entry}']"),
             "",
         );
         assert_eq!(
@@ -1648,11 +1654,11 @@ fn mcps_inherit_clear_override_on_roles_and_refuse_reserved_names() {
         "model: astra\ntools: [Bash]\nmcps: [' rimz-lsp ', github, rimz-lsp]",
         "",
     );
-    definition(root.path(), "agents/child.md", "agent: parent", "");
+    definition(root.path(), "agents/child.md", "extends: parent", "");
     definition(
         root.path(),
         "agents/cleared.md",
-        "agent: parent\nmcps: null",
+        "extends: parent\nmcps: null",
         "",
     );
     let loaded = clean(root.path());
@@ -1678,7 +1684,7 @@ fn mcps_inherit_clear_override_on_roles_and_refuse_reserved_names() {
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("agent: claude\ntools: [Bash]\nmcps: [{entry}]"),
+            &format!("harness: claude\ntools: [Bash]\nmcps: [{entry}]"),
             "",
         );
         let loaded = load(
@@ -1708,7 +1714,7 @@ fn mcps_inherit_clear_override_on_roles_and_refuse_reserved_names() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ntools: [Bash]\nmcps: [github:always, github]",
+        "harness: claude\ntools: [Bash]\nmcps: [github:always, github]",
         "",
     );
     let loaded = load(
@@ -1821,13 +1827,13 @@ fn team_seats_keep_an_unplaceable_models_inherited_runtime() {
     definition(
         root.path(),
         "agents/base.md",
-        "agent: claude\ntools: [Bash]",
+        "harness: claude\ntools: [Bash]",
         "Base.",
     );
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: base\nmodel: my-custom-id",
+        "extends: base\nmodel: my-custom-id",
         "Custom.",
     );
     team_definition(root.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
@@ -1923,9 +1929,21 @@ fn invalid_teams_publish_neither_roster_nor_seats() {
         (TEAM_STAGES, String::new(), "Pipeline.", "lists no roles"),
         (
             TEAM_STAGES,
-            TEAM_ROLES.replace("agent: worker", "agent: general"),
+            TEAM_ROLES.replace("profile: worker", "profile: general"),
             "Pipeline.",
             "agents only",
+        ),
+        (
+            TEAM_STAGES,
+            TEAM_ROLES.replace("profile: worker", "agent: worker"),
+            "Pipeline.",
+            "write `profile: worker`",
+        ),
+        (
+            TEAM_STAGES,
+            format!("{TEAM_ROLES}\n    agent: worker"),
+            "Pipeline.",
+            "write `profile: worker`",
         ),
         (
             TEAM_STAGES,
@@ -2093,10 +2111,10 @@ fn unsupported_preset_fields_fail_at_the_definition() {
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: droid\nmodel: custom",
+        "harness: droid\nmodel: custom",
         "",
     );
-    definition(root.path(), "agents/child.md", "agent: parent", "");
+    definition(root.path(), "agents/child.md", "extends: parent", "");
     let loaded = load(
         root.path(),
         SkillCheck::Skip,
@@ -2121,7 +2139,7 @@ fn unsupported_preset_fields_fail_at_the_definition() {
     definition(
         root.path(),
         "agents/ds.md",
-        "agent: deepseek\nmodel: deepseek-v4-pro",
+        "harness: deepseek\nmodel: deepseek-v4-pro",
         "",
     );
     let ds_loaded = load(
@@ -2152,7 +2170,7 @@ fn unsupported_tool_lists_load_for_launch_notices() {
         definition(
             root.path(),
             &format!("agents/{kind}-reader.md"),
-            &format!("agent: {kind}\ntools: [Read]"),
+            &format!("harness: {kind}\ntools: [Read]"),
             "",
         );
     }
@@ -2177,40 +2195,50 @@ fn unsupported_tuning_fields_load_for_launch_time_normalization() {
     definition(
         root.path(),
         "agents/quick.md",
-        "agent: kimi\nfast: true",
+        "harness: kimi\nfast: true",
         "",
     );
-    definition(root.path(), "agents/off.md", "agent: kimi\nfast: false", "");
-    definition(root.path(), "agents/swift.md", "agent: amp\nfast: true", "");
+    definition(
+        root.path(),
+        "agents/off.md",
+        "harness: kimi\nfast: false",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/swift.md",
+        "harness: amp\nfast: true",
+        "",
+    );
     definition(
         root.path(),
         "agents/compact.md",
-        "agent: pi\nauto-compact: 200k",
+        "harness: pi\nauto-compact: 200k",
         "",
     );
     definition(
         root.path(),
         "agents/steady.md",
-        "agent: swift\nfast: false",
+        "extends: swift\nfast: false",
         "",
     );
     definition(
         root.path(),
         "agents/cleared.md",
-        "agent: swift\nfast: auto",
+        "extends: swift\nfast: auto",
         "",
     );
     for kind in ["amp", "opencode"] {
         definition(
             root.path(),
             &format!("agents/{kind}-parent.md"),
-            &format!("agent: {kind}\neffort: high"),
+            &format!("harness: {kind}\neffort: high"),
             "",
         );
         definition(
             root.path(),
             &format!("agents/{kind}-child.md"),
-            &format!("agent: {kind}-parent"),
+            &format!("extends: {kind}-parent"),
             "",
         );
     }
@@ -2272,14 +2300,14 @@ fn unsupported_tuning_fields_load_for_launch_time_normalization() {
 fn code_mode_reads_auto_on_and_off_and_follows_the_parent_chain() {
     let root = fixture();
     for (name, frontmatter) in [
-        ("coder", "agent: pi\ncode-mode: on"),
-        ("calm", "agent: pi\ncode-mode: off"),
-        ("heir", "agent: coder"),
-        ("steady", "agent: coder\ncode-mode: off"),
-        ("cleared", "agent: coder\ncode-mode: auto"),
-        ("legacy", "agent: coder\ncode-mode: unset"),
-        ("agreeable", "agent: pi\ncode-mode: yes"),
-        ("odd", "agent: pi\ncode-mode: sometimes"),
+        ("coder", "harness: pi\ncode-mode: on"),
+        ("calm", "harness: pi\ncode-mode: off"),
+        ("heir", "extends: coder"),
+        ("steady", "extends: coder\ncode-mode: off"),
+        ("cleared", "extends: coder\ncode-mode: auto"),
+        ("legacy", "extends: coder\ncode-mode: unset"),
+        ("agreeable", "harness: pi\ncode-mode: yes"),
+        ("odd", "harness: pi\ncode-mode: sometimes"),
     ] {
         definition(root.path(), &format!("agents/{name}.md"), frontmatter, "");
     }
@@ -2359,7 +2387,7 @@ fn failed_teams_record_names_and_roles_and_name_each_bad_seat() {
     team_definition(
         root.path(),
         "name: renamed\nleader: lead\nstages: [Plan, Implement, Review]",
-        &TEAM_ROLES.replace("agent: worker", "agent: missing"),
+        &TEAM_ROLES.replace("profile: worker", "profile: missing"),
         "Pipeline.",
     );
     let loaded = load(
@@ -2375,7 +2403,7 @@ fn failed_teams_record_names_and_roles_and_name_each_bad_seat() {
         assert_eq!(loaded.failed[name], BTreeSet::from([path.clone()]));
     }
     for handle in ["lead", "judge"] {
-        assert!(loaded.errors.iter().any(|error| error.path == path && error.cause == DefinitionCause::Invalid && error.message == format!("team 'renamed' role '{handle}' selects unknown agent 'missing'; team roles can select definitions from agents only")));
+        assert!(loaded.errors.iter().any(|error| error.path == path && error.cause == DefinitionCause::Invalid && error.message == format!("team 'renamed' role '{handle}' selects unknown profile 'missing'; team roles can select definitions from agents only")));
     }
     write(
         root.path(),
@@ -2396,7 +2424,12 @@ fn failed_teams_record_names_and_roles_and_name_each_bad_seat() {
 #[test]
 fn team_roles_distinguish_failed_agents_from_unknown_agents() {
     let root = team_fixture();
-    definition(root.path(), "agents/worker.md", "agent: missing", "Worker.");
+    definition(
+        root.path(),
+        "agents/worker.md",
+        "extends: missing",
+        "Worker.",
+    );
     team_definition(root.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
     let loaded = load(
         root.path(),
@@ -2420,7 +2453,7 @@ fn team_roles_distinguish_failed_agents_from_unknown_agents() {
                 subagent: false,
             }
         );
-        assert!(error.message.contains("selects failed agent 'worker'"));
+        assert!(error.message.contains("selects failed profile 'worker'"));
     }
 }
 
@@ -2431,7 +2464,7 @@ fn duplicate_agent_names_record_both_sources_in_one_namespace() {
         definition(
             root.path(),
             &format!("agents/{file}.md"),
-            "name: duplicate\nagent: pi",
+            "name: duplicate\nharness: pi",
             "",
         );
     }
@@ -2503,7 +2536,7 @@ fn team_skills_check_rimz_reflect_and_the_overridden_runtime() {
     assert!(loaded.teams.0.is_empty());
 }
 
-const REFLECT_ROLES: &str = "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - agent: plain\n    role: aide\n  - agent: worker\n    role: judge\n    owns: [Review, Reflect]";
+const REFLECT_ROLES: &str = "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: plain\n    role: aide\n  - profile: worker\n    role: judge\n    owns: [Review, Reflect]";
 const REFLECT_STAGES: &str = "leader: lead\nstages: [Plan, Implement, Review, Reflect]";
 
 fn seat_skills(loaded: &LoadedDefinitions, seat: &str) -> Option<Vec<String>> {
@@ -2685,7 +2718,7 @@ fn a_conflicting_consensus_piece_claim_refuses_the_team() {
     team_definition(
         home.path(),
         &format!("{REFLECT_STAGES}\nconsensus: [reflect]"),
-        "  - agent: worker\n    role: lead\n    owns: [Plan, Implement, Reflect]\n  - agent: worker\n    role: judge\n    owns: [Review]",
+        "  - profile: worker\n    role: lead\n    owns: [Plan, Implement, Reflect]\n  - profile: worker\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
     let loaded = load(
@@ -2947,7 +2980,7 @@ fn runtime_resolution_aliases_and_defaults() {
         ),
         (
             "custom",
-            "agent: claude\nmodel: custom\ntools: [Bash]",
+            "harness: claude\nmodel: custom\ntools: [Bash]",
             "claude",
             "custom",
             "xhigh",
@@ -2961,14 +2994,14 @@ fn runtime_resolution_aliases_and_defaults() {
         ),
         (
             "pi-seat",
-            "agent: pi\nmodel: custom",
+            "harness: pi\nmodel: custom",
             "pi",
             "custom",
             "xhigh",
         ),
         (
             "written",
-            "agent: claude\neffort: low\nmode: plan\ntools: [Bash]",
+            "harness: claude\neffort: low\nmode: plan\ntools: [Bash]",
             "claude",
             "",
             "low",
@@ -3047,13 +3080,13 @@ fn multi_provider_models_do_not_change_the_definition_engine() {
         definition(
             root.path(),
             "agents/pi-sonnet.md",
-            &format!("agent: {kind}\nmodel: sonnet"),
+            &format!("harness: {kind}\nmodel: sonnet"),
             "",
         );
         definition(
             root.path(),
             "agents/pi-child.md",
-            "agent: pi-sonnet\nmodel: haiku",
+            "extends: pi-sonnet\nmodel: haiku",
             "",
         );
         let loaded = clean(root.path());
@@ -3074,13 +3107,13 @@ fn teams_keep_inherited_and_explicit_multi_provider_models_on_their_engine() {
     definition(
         root.path(),
         "agents/pi-sonnet.md",
-        "agent: pi\nmodel: sonnet",
+        "harness: pi\nmodel: sonnet",
         "",
     );
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: pi-sonnet\n    role: lead\n    owns: [Plan]\n  - agent: pi-sonnet\n    role: code\n    model: sonnet\n    tools: []\n    owns: [Implement]\n  - agent: pi-sonnet\n    role: review\n    owns: [Review]",
+        "  - profile: pi-sonnet\n    role: lead\n    owns: [Plan]\n  - profile: pi-sonnet\n    role: code\n    model: sonnet\n    tools: []\n    owns: [Implement]\n  - profile: pi-sonnet\n    role: review\n    owns: [Review]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -3097,7 +3130,7 @@ fn teams_keep_inherited_and_explicit_multi_provider_models_on_their_engine() {
 #[test]
 fn chains_inherit_launch_fields_but_render_each_own_craft() {
     let root = fixture();
-    definition(root.path(), "subagents/general.md", "agent: pi", "");
+    definition(root.path(), "subagents/general.md", "harness: pi", "");
     write(root.path(), "traits/asking.md", "Ask well.");
     write(root.path(), "traits/writing.md", "Write well.");
     definition(
@@ -3109,7 +3142,7 @@ fn chains_inherit_launch_fields_but_render_each_own_craft() {
     definition(
         root.path(),
         "agents/child.md",
-        "agent: parent\neffort: low\nauto-compact: 200000\ntraits: [writing]\nskills: null\nsubagents: null",
+        "extends: parent\neffort: low\nauto-compact: 200000\ntraits: [writing]\nskills: null\nsubagents: null",
         "Child\n\n${traits}\n\n${shell}",
     );
     let loaded = clean(root.path());
@@ -3138,8 +3171,8 @@ fn failed_parents_exclude_dependents_and_keep_independent_profiles() {
         "model: astra\ntools: [Bash]\ntraits: [missing]",
         "${traits}",
     );
-    definition(root.path(), "agents/child.md", "agent: parent", "Child.");
-    definition(root.path(), "agents/independent.md", "agent: pi", "");
+    definition(root.path(), "agents/child.md", "extends: parent", "Child.");
+    definition(root.path(), "agents/independent.md", "harness: pi", "");
     let loaded = load(
         root.path(),
         SkillCheck::Skip,
@@ -3171,18 +3204,18 @@ fn failed_parents_exclude_dependents_and_keep_independent_profiles() {
 #[test]
 fn invalid_chain_targets_and_cycles_are_diagnosed() {
     let root = fixture();
-    definition(root.path(), "subagents/foreign.md", "agent: pi", "");
+    definition(root.path(), "subagents/foreign.md", "harness: pi", "");
     for (fields, expected) in [
         ("model: custom", "model 'custom' names no runtime"),
         ("", "it sets no model"),
-        ("agent: missing", "follows unknown profile 'missing'"),
-        ("agent: foreign", "rimz resolves `agent:` within agents"),
+        ("extends: missing", "follows unknown profile 'missing'"),
+        ("extends: foreign", "rimz resolves `extends` within agents"),
         (
-            "agent: probe",
-            "follows itself through `agent:` (probe -> probe)",
+            "extends: probe",
+            "follows itself through `extends` (probe -> probe)",
         ),
         (
-            "agent: claude\nmodel: astra\ntools: []",
+            "harness: claude\nmodel: astra\ntools: []",
             "runs on 'claude' but model 'astra' runs on 'codex'",
         ),
         (
@@ -3193,8 +3226,8 @@ fn invalid_chain_targets_and_cycles_are_diagnosed() {
         definition(root.path(), "agents/probe.md", fields, "");
         error(root.path(), expected);
     }
-    definition(root.path(), "agents/probe.md", "agent: other", "");
-    definition(root.path(), "agents/other.md", "agent: probe", "");
+    definition(root.path(), "agents/probe.md", "extends: other", "");
+    definition(root.path(), "agents/other.md", "extends: probe", "");
     error(root.path(), "other -> probe -> other");
 }
 
@@ -3218,6 +3251,20 @@ fn frontmatter_rejects_bad_shapes_unknown_and_retired_keys() {
         (
             "---\ndescription: |\n  first\n  second\n---",
             "multi-line `description:`",
+        ),
+        (
+            "---\ndescription: Probe\nagent: claude\n---",
+            "`harness: claude`",
+        ),
+        (
+            "---\ndescription: Probe\nagent: parent\n---",
+            "`extends: parent`",
+        ),
+        ("---\ndescription: Probe\nagent: null\n---", "`harness:`"),
+        ("---\ndescription: Probe\nagent: 7\n---", "`extends:`"),
+        (
+            "---\ndescription: Probe\nharness: pi\nagent: claude\n---",
+            "`harness: claude`",
         ),
         (
             "---\ndescription: Probe\nmodel-reminder: wrong\n---",
@@ -3244,7 +3291,7 @@ fn names_and_kind_bases_are_validated() {
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("name: '{name}'\nagent: pi"),
+            &format!("name: '{name}'\nharness: pi"),
             "",
         );
         assert!(
@@ -3263,13 +3310,13 @@ fn names_and_kind_bases_are_validated() {
     definition(
         root.path(),
         "agents/probe.md",
-        "name: duplicate\nagent: pi",
+        "name: duplicate\nharness: pi",
         "",
     );
     definition(
         root.path(),
         "subagents/probe.md",
-        "name: duplicate\nagent: pi",
+        "name: duplicate\nharness: pi",
         "",
     );
     let loaded = load(
@@ -3381,7 +3428,7 @@ fn failed_kind_bases_refuse_dependents_in_both_namespaces() {
                         root.path(),
                         &format!("{namespace}/worker.md"),
                         &format!(
-                            "agent: {kind}{}",
+                            "harness: {kind}{}",
                             if kind == "claude" { "\ntools: []" } else { "" }
                         ),
                         body,
@@ -3417,7 +3464,7 @@ fn failed_kind_bases_refuse_dependents_in_both_namespaces() {
     definition(
         root.path(),
         "agents/spender.md",
-        "agent: claude\ntools: [Read]\nbudget: oops",
+        "harness: claude\ntools: [Read]\nbudget: oops",
         "",
     );
     assert_eq!(
@@ -3440,7 +3487,7 @@ fn failed_non_base_kind_names_do_not_poison_bodyless_definitions() {
     for failed in ["agents/pretender.md", "subagents/amp.md"] {
         let root = tempfile::tempdir().unwrap();
         definition(root.path(), failed, "name: amp", "");
-        definition(root.path(), "agents/worker.md", "agent: amp", "");
+        definition(root.path(), "agents/worker.md", "harness: amp", "");
         let loaded = load_checked(root.path());
         actual.push((
             loaded.failed.contains_key("amp"),
@@ -3466,7 +3513,7 @@ fn tier_families_name_a_failed_base_rather_than_asking_to_create_it() {
     write(
         root.path(),
         "agents/worker.md",
-        "---\ndescription: Worker\nagent: codex\ntier: senior\ntools: [Bash]\n---\nWork.",
+        "---\ndescription: Worker\nharness: codex\ntier: senior\ntools: [Bash]\n---\nWork.",
     );
     let loaded = load_checked(root.path());
     let exclusions = loaded.agent_profiles.0["worker"]
@@ -3492,7 +3539,7 @@ fn antigravity_definitions_take_a_base_a_craft_body_tools_and_team_seats() {
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: antigravity\ntools: [Bash]",
+        "harness: antigravity\ntools: [Bash]",
         "Craft.",
     );
     assert!(clean(root.path()).agent_profiles.0.contains_key("worker"));
@@ -3505,7 +3552,7 @@ fn antigravity_definitions_take_a_base_a_craft_body_tools_and_team_seats() {
     let loaded = clean(root.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     assert!(loaded.agent_profiles.0.contains_key("worker"));
-    definition(root.path(), "agents/worker.md", "agent: antigravity", "");
+    definition(root.path(), "agents/worker.md", "harness: antigravity", "");
     error(
         root.path(),
         "lists neither `capabilities` nor `tools`, which antigravity needs; write one",
@@ -3530,11 +3577,11 @@ fn alias_named_kind_bases_are_claimed_and_read_under_the_canonical_kind() {
     definition(
         home.path(),
         "agents/agy.md",
-        "agent: agy\ntools: [Read]",
+        "harness: agy\ntools: [Read]",
         "Agy base.",
     );
-    definition(home.path(), "agents/one.md", "agent: agy", "");
-    definition(home.path(), "agents/two.md", "agent: antigravity", "");
+    definition(home.path(), "agents/one.md", "harness: agy", "");
+    definition(home.path(), "agents/two.md", "harness: antigravity", "");
     let loaded = clean(home.path());
     for profiles in [&loaded.agent_profiles, &loaded.subagent_profiles] {
         assert!(profiles.0["antigravity"].kind_base);
@@ -3611,10 +3658,10 @@ fn gemini_models_route_to_antigravity_and_claude_ids_follow_an_explicit_agent() 
         ("id", "model: gemini-3.8-flash"),
         ("suffixed", "model: gemini-4-hydrogen-high"),
         ("other", "model: gemini-x"),
-        ("claude-on-agy", "agent: agy\nmodel: claude-opus-4-6"),
+        ("claude-on-agy", "harness: agy\nmodel: claude-opus-4-6"),
         (
             "claude-on-antigravity",
-            "agent: antigravity\nmodel: claude-opus-4-6",
+            "harness: antigravity\nmodel: claude-opus-4-6",
         ),
         ("routed", "model: claude-opus-4-6\ntools: [Bash]"),
     ] {
@@ -3646,17 +3693,17 @@ fn gemini_models_route_to_antigravity_and_claude_ids_follow_an_explicit_agent() 
     );
     // Only a model the chain writes under its own `agent:` stays: a child's or a role's
     // `claude-` model over an Antigravity parent routes by its id.
-    definition(root.path(), "agents/gp.md", "agent: agy", "");
+    definition(root.path(), "agents/gp.md", "harness: agy", "");
     definition(
         root.path(),
         "agents/child.md",
-        "agent: gp\nmodel: claude-opus-4-6\ntools: [Bash]",
+        "extends: gp\nmodel: claude-opus-4-6\ntools: [Bash]",
         "",
     );
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: short\n    role: lead\n    model: claude-opus-4-6\n    tools: [Bash]\n    owns: [Plan, Implement]\n  - agent: claude-on-agy\n    role: judge\n    owns: [Review]",
+        "  - profile: short\n    role: lead\n    model: claude-opus-4-6\n    tools: [Bash]\n    owns: [Plan, Implement]\n  - profile: claude-on-agy\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -3672,7 +3719,7 @@ fn gemini_models_route_to_antigravity_and_claude_ids_follow_an_explicit_agent() 
     definition(
         root.path(),
         "agents/mismatch.md",
-        "agent: codex\nmodel: claude-opus-4-6\ntools: [Bash]",
+        "harness: codex\nmodel: claude-opus-4-6\ntools: [Bash]",
         "",
     );
     error(
@@ -3691,13 +3738,13 @@ fn crafts_on_non_prompt_kinds_refuse_the_body_not_a_missing_base() {
         definition(
             root.path(),
             &format!("{namespace}/worker.md"),
-            "agent: amp",
+            "harness: amp",
             "Craft.",
         );
         definition(
             root.path(),
             &format!("{namespace}/child.md"),
-            "agent: worker",
+            "extends: worker",
             "",
         );
         let loaded = load_checked(root.path());
@@ -3715,7 +3762,7 @@ fn crafts_on_non_prompt_kinds_refuse_the_body_not_a_missing_base() {
 #[test]
 fn non_prompt_team_seats_refuse_the_pipeline_but_keep_the_definition() {
     let root = fixture();
-    definition(root.path(), "agents/worker.md", "agent: amp", "");
+    definition(root.path(), "agents/worker.md", "harness: amp", "");
     team_definition(root.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
     let loaded = load_checked(root.path());
     assert!(loaded.agent_profiles.0.contains_key("worker"));
@@ -3734,11 +3781,11 @@ fn non_prompt_team_seats_refuse_the_pipeline_but_keep_the_definition() {
 #[test]
 fn team_tier_overlay_can_move_a_bodyless_non_prompt_definition_to_a_prompt_kind() {
     let root = fixture();
-    definition(root.path(), "agents/worker.md", "agent: amp", "");
+    definition(root.path(), "agents/worker.md", "harness: amp", "");
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n    tier: senior\n    tools: [Bash]\n  - agent: worker\n    role: judge\n    owns: [Review]\n    tier: senior\n    tools: [Bash]",
+        "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n    tier: senior\n    tools: [Bash]\n  - profile: worker\n    role: judge\n    owns: [Review]\n    tier: senior\n    tools: [Bash]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -3756,14 +3803,14 @@ fn kind_bases_take_alias_files_and_refuse_a_body_that_renders_empty() {
     let root = tempfile::tempdir().unwrap();
     assert!(clean(root.path()).errors.is_empty());
     // amp takes no system prompt, so a bodyless definition needs no base.
-    definition(root.path(), "agents/runner.md", "agent: amp", "");
+    definition(root.path(), "agents/runner.md", "harness: amp", "");
     assert!(clean(root.path()).agent_profiles.0.contains_key("runner"));
-    definition(root.path(), "agents/runner.md", "agent: opencode", "");
+    definition(root.path(), "agents/runner.md", "harness: opencode", "");
     definition(root.path(), "agents/opencode.md", "", "OpenCode base.");
     let loaded = clean(root.path());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     assert!(loaded.agent_profiles.0.contains_key("runner"));
-    definition(root.path(), "agents/mm.md", "agent: minimax", "");
+    definition(root.path(), "agents/mm.md", "harness: minimax", "");
     // A base file named by an alias is its kind's base: it satisfies and fills one.
     definition(root.path(), "agents/mcode.md", "budget: 5", "MiniMax base.");
     let loaded = clean(root.path());
@@ -3858,11 +3905,11 @@ fn agents_and_kind_bases_allow_loaded_subagents_and_reject_commands() {
 #[test]
 fn an_agent_allowing_a_failed_subagent_fails_on_its_own_file() {
     let root = fixture();
-    definition(root.path(), "subagents/helper.md", "agent: claude", "");
+    definition(root.path(), "subagents/helper.md", "harness: claude", "");
     definition(
         root.path(),
         "agents/planner.md",
-        "agent: claude\ntools: [Bash]\nsubagents: [helper]",
+        "harness: claude\ntools: [Bash]\nsubagents: [helper]",
         "",
     );
     let loaded = load(
@@ -3951,17 +3998,17 @@ fn native_compaction_default_is_configurable_and_preserves_inheritance() {
         definition(
             root.path(),
             &format!("agents/{kind}-worker.md"),
-            &format!("agent: {kind}{tools}"),
+            &format!("harness: {kind}{tools}"),
             "",
         );
     }
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: claude\ntools: []\nauto-compact: 200k",
+        "harness: claude\ntools: []\nauto-compact: 200k",
         "",
     );
-    definition(root.path(), "agents/child.md", "agent: parent", "");
+    definition(root.path(), "agents/child.md", "extends: parent", "");
     for default in [
         Some(AutoCompactDefault::BuiltIn),
         Some(AutoCompactDefault::Tokens(300_000)),
@@ -4068,7 +4115,7 @@ fn auto_compact_bounds_and_spelling() {
 #[test]
 fn subagent_allowlists_replace_native_delegation() {
     let root = fixture();
-    definition(root.path(), "subagents/child.md", "agent: pi", "");
+    definition(root.path(), "subagents/child.md", "harness: pi", "");
     definition(
         root.path(),
         "agents/probe.md",
@@ -4083,7 +4130,7 @@ fn subagent_allowlists_replace_native_delegation() {
             root.path().join("subagents/general.md").display()
         ),
     );
-    definition(root.path(), "subagents/general.md", "agent: pi", "");
+    definition(root.path(), "subagents/general.md", "harness: pi", "");
     assert_eq!(
         clean(root.path()).agent_profiles.0["probe"]
             .subagents
@@ -4124,7 +4171,7 @@ fn subagent_allowlists_replace_native_delegation() {
     definition(
         root.path(),
         "subagents/child.md",
-        "agent: pi\nsubagents: []",
+        "harness: pi\nsubagents: []",
         "",
     );
     error(root.path(), "a child cannot launch again");
@@ -4164,14 +4211,14 @@ fn skills_are_structural_without_a_library_and_deduplicated() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: pi\ntools: [Read]\nskills: []",
+        "harness: pi\ntools: [Read]\nskills: []",
         "",
     );
     error(root.path(), "lists no Skill tool");
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: pi\nskills: null",
+        "harness: pi\nskills: null",
         "",
     );
     assert_eq!(
@@ -4191,7 +4238,7 @@ fn skill_library_checks_existence_and_runtime_specific_markers() {
         definition(
             root.path(),
             &format!("agents/{kind}-seat.md"),
-            &format!("agent: {kind}\n{fields}\nskills: [one]"),
+            &format!("harness: {kind}\n{fields}\nskills: [one]"),
             "",
         );
     }
@@ -4394,7 +4441,7 @@ fn skill_checks_resolve_pack_skills_and_report_conflicts_not_missing() {
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: claude\ntools: [Skill]\nskills: [packed]",
+        "harness: claude\ntools: [Skill]\nskills: [packed]",
         "",
     );
     let sources = tempfile::tempdir().unwrap();
@@ -4479,22 +4526,27 @@ fn packs_bind_seats_parents_traits_bases_and_children_through_the_merged_chain()
     definition(
         pack.path(),
         "subagents/helper.md",
-        "agent: claude\ntools: []",
+        "harness: claude\ntools: []",
         "Helper.",
     );
     definition(
         pack.path(),
         "agents/parent.md",
-        "agent: claude\ntools: [Bash]\ntraits: [shared]",
+        "harness: claude\ntools: [Bash]\ntraits: [shared]",
         "Parent ${traits}",
     );
     definition(
         pack.path(),
         "agents/worker.md",
-        "agent: parent\nsubagents: [helper]",
+        "extends: parent\nsubagents: [helper]",
         "Worker.",
     );
-    definition(pack.path(), "agents/follower.md", "agent: crew:parent", "");
+    definition(
+        pack.path(),
+        "agents/follower.md",
+        "extends: crew:parent",
+        "",
+    );
     team_definition(pack.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
     let packed = load_checked(home.path());
     for row in &packed.rows {
@@ -4538,7 +4590,7 @@ fn packs_bind_seats_parents_traits_bases_and_children_through_the_merged_chain()
     definition(
         home.path(),
         "agents/parent.md",
-        "agent: claude\ntools: [Read]\ntraits: [shared]",
+        "harness: claude\ntools: [Read]\ntraits: [shared]",
         "Home ${traits}",
     );
     let merged = clean(home.path());
@@ -4553,7 +4605,7 @@ fn packs_bind_seats_parents_traits_bases_and_children_through_the_merged_chain()
     definition(
         home.path(),
         "agents/worker.md",
-        "agent: claude\ntools: []",
+        "harness: claude\ntools: []",
         "Home worker.",
     );
     let overridden = clean(home.path());
@@ -4599,7 +4651,7 @@ fn packs_claim_each_namespace_even_when_the_home_file_is_broken() {
             write(
                 pack.path(),
                 &file,
-                "---\ndescription: Pack\nagent: claude\ntools: []\n---\nPack.",
+                "---\ndescription: Pack\nharness: claude\ntools: []\n---\nPack.",
             );
             // Cross-tree claims share the agent/subagent namespace.
             let home_tree = if *tree == "subagents" { "agents" } else { tree };
@@ -4626,33 +4678,33 @@ fn packs_claim_each_namespace_even_when_the_home_file_is_broken() {
 fn packs_conflicts_name_every_source_and_resolve_by_exclusion_or_home_claim() {
     use crate::packs::{ExclusionTarget, ItemKey, ItemType};
     let cases = [
-        ("agents", "worker", ItemType::Agents, "agent: worker", ""),
+        ("agents", "worker", ItemType::Agents, "extends: worker", ""),
         (
             "subagents",
             "helper",
             ItemType::Subagents,
-            "agent: claude\ntools: []\nsubagents: [helper]",
+            "harness: claude\ntools: []\nsubagents: [helper]",
             "",
         ),
         (
             "teams",
             "probe",
             ItemType::Teams,
-            "agent: claude\ntools: []",
+            "harness: claude\ntools: []",
             "",
         ),
         (
             "traits",
             "shared",
             ItemType::Traits,
-            "agent: claude\ntools: []\ntraits: [shared]",
+            "harness: claude\ntools: []\ntraits: [shared]",
             "${traits}",
         ),
         (
             "agents",
             "claude",
             ItemType::Agents,
-            "agent: claude\ntools: []",
+            "harness: claude\ntools: []",
             "",
         ),
     ];
@@ -4680,7 +4732,7 @@ fn packs_conflicts_name_every_source_and_resolve_by_exclusion_or_home_claim() {
                 } else if *name == "claude" {
                     write(source.path(), &file, "---\ndescription: Base\n---\nBase.");
                 } else {
-                    definition(source.path(), &file, "agent: claude\ntools: []", "");
+                    definition(source.path(), &file, "harness: claude\ntools: []", "");
                 }
             }
             let loaded = load_checked(home.path());
@@ -4744,41 +4796,46 @@ fn packs_conflicts_name_every_source_and_resolve_by_exclusion_or_home_claim() {
 #[test]
 fn packs_qualified_parents_inherit_shadowed_and_conflicted_definitions_without_profiles() {
     let home = fixture();
-    definition(home.path(), "subagents/general.md", "agent: pi", "");
+    definition(home.path(), "subagents/general.md", "harness: pi", "");
     let one = linked_pack(home.path(), "one");
     let two = linked_pack(home.path(), "two");
     definition(
         one.path(),
         "subagents/helper.md",
-        "agent: claude\nmodel: opus\ntools: [Read]",
+        "harness: claude\nmodel: opus\ntools: [Read]",
         "Shipped helper.",
     );
-    definition(home.path(), "subagents/helper.md", "agent: one:helper", "");
+    definition(
+        home.path(),
+        "subagents/helper.md",
+        "extends: one:helper",
+        "",
+    );
     write(home.path(), "traits/shared.md", "Home trait.");
     definition(
         home.path(),
         "agents/ancestor.md",
-        "agent: claude\ntools: [Read]\nmodel: opus",
+        "harness: claude\ntools: [Read]\nmodel: opus",
         "Ancestor.",
     );
     for source in [&one, &two] {
         definition(
             source.path(),
             "agents/worker.md",
-            "agent: ancestor\ntools: [Bash, Skill]\ntraits: [shared]\nskills: []\nsubagents: [general]",
+            "extends: ancestor\ntools: [Bash, Skill]\ntraits: [shared]\nskills: []\nsubagents: [general]",
             "Pack ${traits}",
         );
     }
     definition(
         home.path(),
         "agents/worker.md",
-        "agent: one:worker\ntools: [Skill]\nsubagents: null",
+        "extends: one:worker\ntools: [Skill]\nsubagents: null",
         "Home worker.",
     );
     definition(
         home.path(),
         "agents/conflicted.md",
-        "agent: two:worker",
+        "extends: two:worker",
         "Conflicted.",
     );
     team_definition(home.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
@@ -4847,10 +4904,15 @@ fn packs_qualified_refusals_distinguish_unknown_missing_excluded_failed_and_cycl
     use crate::packs::{ExclusionTarget, ItemKey, ItemType};
     let home = fixture();
     let pack = linked_pack(home.path(), "crew");
-    definition(pack.path(), "agents/excluded.md", "agent: pi", "");
-    definition(pack.path(), "agents/failed.md", "agent: missing", "");
-    definition(pack.path(), "agents/cycle.md", "agent: probe", "");
-    definition(pack.path(), "agents/effort.md", "agent: pi\neffort: +1", "");
+    definition(pack.path(), "agents/excluded.md", "harness: pi", "");
+    definition(pack.path(), "agents/failed.md", "extends: missing", "");
+    definition(pack.path(), "agents/cycle.md", "extends: probe", "");
+    definition(
+        pack.path(),
+        "agents/effort.md",
+        "harness: pi\neffort: +1",
+        "",
+    );
     crate::packs::exclude(
         home.path(),
         &"crew".parse().unwrap(),
@@ -4880,7 +4942,7 @@ fn packs_qualified_refusals_distinguish_unknown_missing_excluded_failed_and_cycl
             definition(
                 home.path(),
                 "agents/probe.md",
-                &format!("agent: {parent}"),
+                &format!("extends: {parent}"),
                 "",
             );
             let loaded = load_checked(home.path());
@@ -4907,7 +4969,12 @@ fn packs_qualified_refusals_distinguish_unknown_missing_excluded_failed_and_cycl
 fn dangling_home_definition_claims_its_name_before_pack_fallback() {
     let home = fixture();
     let pack = linked_pack(home.path(), "crew");
-    definition(pack.path(), "agents/worker.md", "agent: pi", "Pack worker.");
+    definition(
+        pack.path(),
+        "agents/worker.md",
+        "harness: pi",
+        "Pack worker.",
+    );
     let path = home.path().join("agents/worker.md");
     std::os::unix::fs::symlink("missing.md", &path).unwrap();
     let loaded = load_checked(home.path());
@@ -4928,7 +4995,7 @@ fn traits_keep_contributor_note_names_only_in_home() {
     definition(
         home.path(),
         "agents/worker.md",
-        "agent: pi\ntraits: [README, AGENTS, CLAUDE]",
+        "harness: pi\ntraits: [README, AGENTS, CLAUDE]",
         "${traits}",
     );
     let loaded = load_checked(home.path());
@@ -4952,11 +5019,11 @@ fn packs_failed_bases_name_the_supplied_file_and_item_fates_are_complete() {
     definition(
         pack.path(),
         "agents/worker.md",
-        "agent: claude\ntools: []",
+        "harness: claude\ntools: []",
         "",
     );
     write(pack.path(), "traits/shared.md", "Trait.");
-    definition(pack.path(), "subagents/helper.md", "agent: pi", "");
+    definition(pack.path(), "subagents/helper.md", "harness: pi", "");
     crate::packs::exclude(
         home.path(),
         &"crew".parse().unwrap(),
@@ -5010,7 +5077,7 @@ fn packs_unreadable_traits_have_failed_fates() {
     definition(
         home.path(),
         "agents/worker.md",
-        "agent: claude\ntools: []\ntraits: [broken]",
+        "harness: claude\ntools: []\ntraits: [broken]",
         "${traits}",
     );
     let loaded = load_checked(home.path());
@@ -5032,7 +5099,7 @@ fn packs_load_problems_keep_the_faulty_path_and_do_not_hide_healthy_definitions(
     let home = fixture();
     let broken = linked_pack(home.path(), "broken");
     let healthy = linked_pack(home.path(), "healthy");
-    definition(healthy.path(), "agents/worker.md", "agent: pi", "");
+    definition(healthy.path(), "agents/worker.md", "harness: pi", "");
     let broken_root = crate::packs::resolve(home.path()).packs[0].root.clone();
     let manifest = "[[pack]]\nname = 'broken'\ndescription = 'Broken'\npath = '.'\n";
     let cases = [
@@ -5080,16 +5147,21 @@ fn packs_resolver_errors_name_the_exclusion_fix() {
         (
             "agents",
             "warm",
-            "agent: pi\nkeep-warm:\n  max: 2h\n  while: team.stage!=Done",
+            "harness: pi\nkeep-warm:\n  max: 2h\n  while: team.stage!=Done",
             "a solo definition has no board",
         ),
         (
             "subagents",
             "kid",
-            "agent: pi\nsubagents: [other]",
+            "harness: pi\nsubagents: [other]",
             "which only a direct profile takes",
         ),
-        ("agents", "boss", "agent: pi\nsubagents: [nobody]", "nobody"),
+        (
+            "agents",
+            "boss",
+            "harness: pi\nsubagents: [nobody]",
+            "nobody",
+        ),
     ];
     for (namespace, name, fields, _) in cases {
         definition(
@@ -5181,12 +5253,12 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
     write(
         root.path(),
         "agents/claude.md",
-        "---\ndescription: Base\nagent: claude\nfast: on\ncode-mode: auto\neffort: low\nauto-compact: 300k\nmodel: opus\ntools: [Bash, Skill]\n---\nBase.",
+        "---\ndescription: Base\nharness: claude\nfast: on\ncode-mode: auto\neffort: low\nauto-compact: 300k\nmodel: opus\ntools: [Bash, Skill]\n---\nBase.",
     );
     write(
         root.path(),
         "agents/minimax.md",
-        "---\ndescription: Base\nagent: mcode\n---\nBase.",
+        "---\ndescription: Base\nharness: mcode\n---\nBase.",
     );
     let loaded = clean(root.path());
     for profiles in [&loaded.agent_profiles, &loaded.subagent_profiles] {
@@ -5217,7 +5289,7 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
     definition(
         root.path(),
         "subagents/broken.md",
-        "agent: pi\neffort: +1",
+        "harness: pi\neffort: +1",
         "",
     );
     let base = root.path().join("agents/claude.md");
@@ -5241,8 +5313,8 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
                 .to_owned(),
         ),
         (
-            "agent: codex",
-            "names `agent: codex`, but a kind base runs on its own kind; `agent:` may name only \
+            "harness: codex",
+            "names `harness: codex`, but a kind base runs on its own kind; `harness:` may name only \
              claude"
                 .to_owned(),
         ),
@@ -5333,7 +5405,7 @@ fn clean_but(root: &Path, expected: &Path) -> LoadedDefinitions {
 #[test]
 fn kind_base_fields_fill_what_each_chain_leaves_unset_per_namespace_and_kind() {
     let root = fixture();
-    definition(root.path(), "subagents/general.md", "agent: pi", "");
+    definition(root.path(), "subagents/general.md", "harness: pi", "");
     write(root.path(), "traits/voice.md", "Voice.");
     write(
         root.path(),
@@ -5348,36 +5420,36 @@ fn kind_base_fields_fill_what_each_chain_leaves_unset_per_namespace_and_kind() {
         "agents/codex.md",
         "---\ndescription: Codex base\nbudget: 7\ntools: [Bash]\n---\nBase.",
     );
-    definition(root.path(), "agents/plain.md", "agent: claude", "Plain.");
+    definition(root.path(), "agents/plain.md", "harness: claude", "Plain.");
     definition(
         root.path(),
         "agents/own.md",
-        "agent: claude\nmodel: sonnet\ntools: [Read, Skill]\nbudget: 9\nsubagents: []",
+        "harness: claude\nmodel: sonnet\ntools: [Read, Skill]\nbudget: 9\nsubagents: []",
         "",
     );
     definition(
         root.path(),
         "agents/heir.md",
-        "agent: plain\nmodel: astra",
+        "extends: plain\nmodel: astra",
         "",
     );
     definition(
         root.path(),
         "agents/delegator.md",
-        "agent: claude\ntools: [Agent, Skill]",
+        "harness: claude\ntools: [Agent, Skill]",
         "",
     );
     definition(
         root.path(),
         "agents/ranked.md",
-        "agent: claude\ntier: principal",
+        "harness: claude\ntier: principal",
         "",
     );
-    definition(root.path(), "subagents/child.md", "agent: claude", "");
+    definition(root.path(), "subagents/child.md", "harness: claude", "");
     team_definition(
         root.path(),
         &format!("{REFLECT_STAGES}\nconsensus: [reflect]"),
-        "  - agent: plain\n    role: lead\n    owns: [Plan, Implement]\n  - agent: plain\n    role: judge\n    owns: [Review, Reflect]",
+        "  - profile: plain\n    role: lead\n    owns: [Plan, Implement]\n  - profile: plain\n    role: judge\n    owns: [Review, Reflect]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -5554,7 +5626,7 @@ fn kind_base_fields_fill_what_each_chain_leaves_unset_per_namespace_and_kind() {
     definition(
         root.path(),
         "agents/writer.md",
-        "agent: claude\nsubagents: [general]",
+        "harness: claude\nsubagents: [general]",
         "",
     );
     let loaded = load(
@@ -5587,7 +5659,7 @@ fn kind_base_fields_fill_what_each_chain_leaves_unset_per_namespace_and_kind() {
 #[test]
 fn plus_lists_add_to_the_chain_and_the_kind_base_in_place_and_in_order() {
     let root = fixture();
-    definition(root.path(), "subagents/general.md", "agent: pi", "");
+    definition(root.path(), "subagents/general.md", "harness: pi", "");
     write(
         root.path(),
         "agents/claude.md",
@@ -5602,29 +5674,29 @@ fn plus_lists_add_to_the_chain_and_the_kind_base_in_place_and_in_order() {
     for (path, fields) in [
         (
             "agents/parent.md",
-            "agent: claude\ntools: [Bash, read, Skill]",
+            "harness: claude\ntools: [Bash, read, Skill]",
         ),
         (
             "agents/child.md",
-            "agent: parent\ntools: [+Write, '+Read', '+Bash(git *)']",
+            "extends: parent\ntools: [+Write, '+Read', '+Bash(git *)']",
         ),
-        ("agents/mid.md", "agent: claude"),
+        ("agents/mid.md", "harness: claude"),
         (
             "agents/heir.md",
-            "agent: mid\nallowed-tools: [+Write]\nskills: [+review, +work]\n\
+            "extends: mid\nallowed-tools: [+Write]\nskills: [+review, +work]\n\
              mcps: [+github, +rimz-lsp:deferred, +linear]",
         ),
         (
             "agents/edit.md",
-            "agent: claude\ntools: [+Edit]\nmcps: [+rimz-lsp:always]",
+            "harness: claude\ntools: [+Edit]\nmcps: [+rimz-lsp:always]",
         ),
         (
             "agents/stacked.md",
-            "agent: edit\ntools: [+Write, +Edit]\nmcps: [+rimz-lsp]",
+            "extends: edit\ntools: [+Write, +Edit]\nmcps: [+rimz-lsp]",
         ),
         (
             "agents/ranked.md",
-            "agent: claude\ntier: principal\ntools: [+Write]",
+            "harness: claude\ntier: principal\ntools: [+Write]",
         ),
     ] {
         definition(root.path(), path, fields, "");
@@ -5632,7 +5704,7 @@ fn plus_lists_add_to_the_chain_and_the_kind_base_in_place_and_in_order() {
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: mid\n    role: lead\n    owns: [Plan, Implement]\n    tools: [+AskUserQuestion]\n  - agent: child\n    role: judge\n    owns: [Review]\n    tools: [+Edit]",
+        "  - profile: mid\n    role: lead\n    owns: [Plan, Implement]\n    tools: [+AskUserQuestion]\n  - profile: child\n    role: judge\n    owns: [Review]\n    tools: [+Edit]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -5690,28 +5762,28 @@ fn plus_lists_add_to_the_chain_and_the_kind_base_in_place_and_in_order() {
 fn plus_lists_refuse_a_mix_a_bare_plus_a_bad_name_and_nothing_below_a_required_list() {
     for (fields, needle) in [
         (
-            "agent: claude\ntools: [Bash, +Read]",
+            "harness: claude\ntools: [Bash, +Read]",
             "sets `tools:` mixing `+` entries with plain ones",
         ),
         (
-            "agent: claude\nskills: ['+']",
+            "harness: claude\nskills: ['+']",
             "sets `skills:` with a bare `+`",
         ),
         (
-            "agent: claude\ntools: [+Bash]",
+            "harness: claude\ntools: [+Bash]",
             "sets `tools:` with `+` entries, but neither its chain nor the claude kind base \
              lists `tools`; write the full list",
         ),
         (
-            "agent: claude\ntools: [Bash]\nmcps: [+github, +rimz-nosuch]",
+            "harness: claude\ntools: [Bash]\nmcps: [+github, +rimz-nosuch]",
             "sets `mcps:` with an invalid mcps entry `rimz-nosuch`: list `*`, `rimz`",
         ),
         (
-            "agent: claude\ntools: [Bash, Skill]\nskills: [+work, '+work:always']",
+            "harness: claude\ntools: [Bash, Skill]\nskills: [+work, '+work:always']",
             "lists skill \"work:always\"; rimz reads one bare directory name",
         ),
         (
-            "agent: claude\ntools: [Bash]\nallowed-tools: [+Read]",
+            "harness: claude\ntools: [Bash]\nallowed-tools: [+Read]",
             "sets `allowed-tools:` with `+` entries, but neither its chain nor the claude \
              kind base lists `allowed-tools`",
         ),
@@ -5724,14 +5796,14 @@ fn plus_lists_refuse_a_mix_a_bare_plus_a_bad_name_and_nothing_below_a_required_l
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ntools: [Bash, Skill]\nskills: [+work]\nmcps: [+github]\n\
+        "harness: claude\ntools: [Bash, Skill]\nskills: [+work]\nmcps: [+github]\n\
          subagents: [+general]",
         "",
     );
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: probe\n    role: lead\n    owns: [Plan, Implement]\n    mcps: [github, +linear]\n  - agent: probe\n    role: judge\n    owns: [Review]",
+        "  - profile: probe\n    role: lead\n    owns: [Plan, Implement]\n    mcps: [github, +linear]\n  - profile: probe\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
     let loaded = load(
@@ -5762,12 +5834,12 @@ fn plus_lists_match_only_inherited_entries_and_refuse_conflicts_inside_one_list(
     for (path, fields) in [
         (
             "agents/parent.md",
-            "agent: claude\ntools: [Bash, 'Agent(Explore)', 'Agent(Plan)']\n\
+            "harness: claude\ntools: [Bash, 'Agent(Explore)', 'Agent(Plan)']\n\
              allowed-tools: [Read]\nmcps: [github]",
         ),
         (
             "agents/child.md",
-            "agent: parent\ntools: ['+Agent(general-purpose)']\n\
+            "extends: parent\ntools: ['+Agent(general-purpose)']\n\
              allowed-tools: [+Write, +Write]\nmcps: [+linear, +linear]",
         ),
     ] {
@@ -5797,17 +5869,17 @@ fn plus_lists_match_only_inherited_entries_and_refuse_conflicts_inside_one_list(
         ["github", "linear"]
     );
     let root = fixture();
-    definition(root.path(), "subagents/general.md", "agent: pi", "");
+    definition(root.path(), "subagents/general.md", "harness: pi", "");
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: claude\ntools: [Bash]\nsubagents: []",
+        "harness: claude\ntools: [Bash]\nsubagents: []",
         "",
     );
     definition(
         root.path(),
         "agents/child.md",
-        "agent: parent\nsubagents: [+general, +general]",
+        "extends: parent\nsubagents: [+general, +general]",
         "",
     );
     let loaded = clean(root.path());
@@ -5817,27 +5889,27 @@ fn plus_lists_match_only_inherited_entries_and_refuse_conflicts_inside_one_list(
     );
     for (fields, needle) in [
         (
-            "agent: parent\ncapabilities: [+rimz-lsp:always, +rimz-lsp:deferred]",
+            "extends: parent\ncapabilities: [+rimz-lsp:always, +rimz-lsp:deferred]",
             "lists `rimz-lsp` in `capabilities:` with two different marks; keep one",
         ),
         (
-            "agent: parent\nmcps: [+github, +github:deferred]",
+            "extends: parent\nmcps: [+github, +github:deferred]",
             "lists `github` in `mcps:` with two different marks; keep one",
         ),
         (
-            "agent: parent\nmcps: ['+ +github']",
+            "extends: parent\nmcps: ['+ +github']",
             "sets `mcps:` with `+ +github`, which starts with `+` after its own; write one `+`",
         ),
         (
-            "agent: parent\nmcps: ['++github']",
+            "extends: parent\nmcps: ['++github']",
             "sets `mcps:` with `++github`, which starts with `+` after its own; write one `+`",
         ),
         (
-            "agent: parent\ncapabilities: ['++read']",
+            "extends: parent\ncapabilities: ['++read']",
             "sets `capabilities:` with `++read`, which starts with `+` after its own",
         ),
         (
-            "agent: parent\ntools: ['++Edit']",
+            "extends: parent\ntools: ['++Edit']",
             "sets `tools:` with `++Edit`, which starts with `+` after its own",
         ),
     ] {
@@ -5845,7 +5917,7 @@ fn plus_lists_match_only_inherited_entries_and_refuse_conflicts_inside_one_list(
         definition(
             root.path(),
             "agents/parent.md",
-            "agent: claude\ncapabilities: [read]\nmcps: []",
+            "harness: claude\ncapabilities: [read]\nmcps: []",
             "",
         );
         definition(root.path(), "agents/probe.md", fields, "");
@@ -5867,19 +5939,19 @@ fn a_seat_with_no_role_list_resolves_its_lists_as_its_definition_does_alone() {
         "---\ndescription: Codex base\ncapabilities: [bash]\n---\nBase.",
     );
     for (path, fields) in [
-        ("agents/grand.md", "agent: claude\ntools: [Write]"),
-        ("agents/parent.md", "agent: grand\ncapabilities: [read]"),
-        ("agents/leaf.md", "agent: parent\ntools: [+Edit]"),
-        ("agents/root.md", "agent: codex\ncapabilities: [read]"),
-        ("agents/middle.md", "agent: root\ntools: [Bash]"),
-        ("agents/twig.md", "agent: middle\ncapabilities: [+write]"),
+        ("agents/grand.md", "harness: claude\ntools: [Write]"),
+        ("agents/parent.md", "extends: grand\ncapabilities: [read]"),
+        ("agents/leaf.md", "extends: parent\ntools: [+Edit]"),
+        ("agents/root.md", "harness: codex\ncapabilities: [read]"),
+        ("agents/middle.md", "extends: root\ntools: [Bash]"),
+        ("agents/twig.md", "extends: middle\ncapabilities: [+write]"),
     ] {
         definition(root.path(), path, fields, "");
     }
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: leaf\n    role: lead\n    owns: [Plan, Implement]\n  - agent: twig\n    role: judge\n    owns: [Review]",
+        "  - profile: leaf\n    role: lead\n    owns: [Plan, Implement]\n  - profile: twig\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -5904,41 +5976,41 @@ fn capabilities_lower_to_tool_bases_and_the_nearest_writer_decides_the_form() {
     for (path, fields) in [
         (
             "agents/all.md",
-            "agent: claude\ncapabilities: [bash, read, write, ask, web, rimz-lsp:deferred, \
+            "harness: claude\ncapabilities: [bash, read, write, ask, web, rimz-lsp:deferred, \
              rimz-message, read]",
         ),
         (
             "agents/quiet.md",
-            "agent: claude\ncapabilities: [read]\nskills: []",
+            "harness: claude\ncapabilities: [read]\nskills: []",
         ),
         (
             "agents/granted.md",
-            "agent: claude\ncapabilities: [read, rimz-watch]\nskills: []",
+            "harness: claude\ncapabilities: [read, rimz-watch]\nskills: []",
         ),
         (
             "agents/own.md",
-            "agent: claude\ncapabilities: [read]\nskills: [review]\nmcps: [github]",
+            "harness: claude\ncapabilities: [read]\nskills: [review]\nmcps: [github]",
         ),
-        ("agents/added.md", "agent: claude\nskills: [+review]"),
-        ("agents/heir.md", "agent: all"),
-        ("agents/back.md", "agent: all\ntools: [Bash, Skill]"),
+        ("agents/added.md", "harness: claude\nskills: [+review]"),
+        ("agents/heir.md", "extends: all"),
+        ("agents/back.md", "extends: all\ntools: [Bash, Skill]"),
         (
             "agents/more.md",
-            "agent: all\ncapabilities: [+rimz-lsp, +rimz-watch:always]",
+            "extends: all\ncapabilities: [+rimz-lsp, +rimz-watch:always]",
         ),
-        ("agents/old.md", "agent: codex\ntools: [Bash]"),
-        ("agents/new.md", "agent: old\ncapabilities: [bash]"),
+        ("agents/old.md", "harness: codex\ntools: [Bash]"),
+        ("agents/new.md", "extends: old\ncapabilities: [bash]"),
         (
             "agents/pi-seat.md",
-            "agent: pi\ncapabilities: [read, write, rimz-lsp]",
+            "harness: pi\ncapabilities: [read, write, rimz-lsp]",
         ),
         (
             "agents/codex-seat.md",
-            "agent: codex\ncapabilities: [read, write, rimz-lsp]",
+            "harness: codex\ncapabilities: [read, write, rimz-lsp]",
         ),
         (
             "agents/agy-seat.md",
-            "agent: antigravity\ncapabilities: [read, write, rimz-lsp]",
+            "harness: antigravity\ncapabilities: [read, write, rimz-lsp]",
         ),
     ] {
         definition(root.path(), path, fields, "");
@@ -6021,77 +6093,77 @@ fn capabilities_refuse_both_keys_unknown_entries_marks_and_rimz_names_in_the_use
                  rimz-ask, rimz-control, rimz-notes), or `rimz` for all of them;";
     for (fields, needle) in [
         (
-            "agent: claude\ncapabilities: [bash]\ntools: [Bash]",
+            "harness: claude\ncapabilities: [bash]\ntools: [Bash]",
             "sets both `capabilities:` and `tools:`; keep one".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [Bash]",
+            "harness: claude\ncapabilities: [Bash]",
             "lists `Bash` in `capabilities:`, which is neither one of the words bash, read, \
              write, ask, and web, nor `rimz` or a RimZ capability (rimz-lsp"
                 .to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: ['rimz-*']",
+            "harness: claude\ncapabilities: ['rimz-*']",
             "lists `rimz-*` in `capabilities:`, which is neither one of the words".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [rimz-lsp:eager]",
+            "harness: claude\ncapabilities: [rimz-lsp:eager]",
             "lists `rimz-lsp:eager` in `capabilities:`, which is neither one of the words"
                 .to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [bash, rimz-reflect]",
+            "harness: claude\ncapabilities: [bash, rimz-reflect]",
             format!(
                 "lists `rimz-reflect` in `capabilities:`, {skill} `rimz-reflect` is a skill, so \
                  list it in `skills:` instead"
             ),
         ),
         (
-            "agent: claude\ncapabilities: [read:always]",
+            "harness: claude\ncapabilities: [read:always]",
             format!("lists `read:always` in `capabilities:`, {mark}"),
         ),
         (
-            "agent: claude\ncapabilities: [rimz-reflect:deferred]",
+            "harness: claude\ncapabilities: [rimz-reflect:deferred]",
             format!("lists `rimz-reflect:deferred` in `capabilities:`, {skill}"),
         ),
         (
-            "agent: claude\ncapabilities: [rimz-lsp:always, rimz-lsp:deferred]",
+            "harness: claude\ncapabilities: [rimz-lsp:always, rimz-lsp:deferred]",
             "lists `rimz-lsp` in `capabilities:` with two different marks; keep one".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: ['rimz:always', 'rimz:deferred']",
+            "harness: claude\ncapabilities: ['rimz:always', 'rimz:deferred']",
             "lists `rimz` in `capabilities:` with two different marks; keep one".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [bash]\nskills: [work, rimz-lsp]",
+            "harness: claude\ncapabilities: [bash]\nskills: [work, rimz-lsp]",
             "sets `capabilities:`, and its `skills:` lists `rimz-lsp`; beside `capabilities:` \
              RimZ's MCP capabilities go only in `capabilities:`, so list them there instead"
                 .to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [bash, rimz-lsp]\nskills: [rimz-lsp]",
+            "harness: claude\ncapabilities: [bash, rimz-lsp]\nskills: [rimz-lsp]",
             "sets `capabilities:`, and its `skills:` lists `rimz-lsp`".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [bash]\nmcps: [rimz-watch]",
+            "harness: claude\ncapabilities: [bash]\nmcps: [rimz-watch]",
             "sets `capabilities:`, and its `mcps:` lists `rimz-watch`".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [bash]\nmcps: [github, 'rimz:always']",
+            "harness: claude\ncapabilities: [bash]\nmcps: [github, 'rimz:always']",
             "sets `capabilities:`, and its `mcps:` lists `rimz:always`".to_owned(),
         ),
         (
-            "agent: legacy\ncapabilities: [bash]",
+            "extends: legacy\ncapabilities: [bash]",
             "sets `capabilities:`, and its `skills:` lists `rimz-watch`".to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [+bash]",
+            "harness: claude\ncapabilities: [+bash]",
             "sets `capabilities:` with `+` entries, but neither its chain nor the claude kind \
              base lists `capabilities`; write the full list"
                 .to_owned(),
         ),
         (
-            "agent: claude\ncapabilities: [bash, +read]",
+            "harness: claude\ncapabilities: [bash, +read]",
             "sets `capabilities:` mixing `+` entries with plain ones".to_owned(),
         ),
     ] {
@@ -6099,7 +6171,7 @@ fn capabilities_refuse_both_keys_unknown_entries_marks_and_rimz_names_in_the_use
         definition(
             root.path(),
             "agents/legacy.md",
-            "agent: claude\ntools: [Bash, Skill]\nskills: [rimz-watch]",
+            "harness: claude\ntools: [Bash, Skill]\nskills: [rimz-watch]",
             "",
         );
         definition(root.path(), "agents/probe.md", fields, "");
@@ -6115,7 +6187,7 @@ fn capabilities_refuse_both_keys_unknown_entries_marks_and_rimz_names_in_the_use
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ncapabilities: [rimz-lsp]\nskills: [rimz-present, rimz-nope]",
+        "harness: claude\ncapabilities: [rimz-lsp]\nskills: [rimz-present, rimz-nope]",
         "",
     );
     let loaded = load_checked(root.path());
@@ -6128,7 +6200,7 @@ fn capabilities_refuse_both_keys_unknown_entries_marks_and_rimz_names_in_the_use
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ncapabilities: [rimz-lsp]\nskills: [rimz-present]",
+        "harness: claude\ncapabilities: [rimz-lsp]\nskills: [rimz-present]",
         "",
     );
     let loaded = load_checked(root.path());
@@ -6147,28 +6219,28 @@ fn rimz_grants_every_capability_and_merges_marks_as_mcps_does() {
     for (path, fields) in [
         (
             "agents/wild.md",
-            "agent: claude\ncapabilities: [read, rimz:deferred]",
+            "harness: claude\ncapabilities: [read, rimz:deferred]",
         ),
         (
             "agents/lsp.md",
-            "agent: claude\ncapabilities: [read, rimz-lsp:always]",
+            "harness: claude\ncapabilities: [read, rimz-lsp:always]",
         ),
         (
             "agents/wild-lsp.md",
-            "agent: wild\ncapabilities: [+rimz-lsp:always]",
+            "extends: wild\ncapabilities: [+rimz-lsp:always]",
         ),
         (
             "agents/lsp-wild.md",
-            "agent: lsp\ncapabilities: [+rimz:deferred]",
+            "extends: lsp\ncapabilities: [+rimz:deferred]",
         ),
         (
             "agents/rewild.md",
-            "agent: wild\ncapabilities: [+rimz:always]",
+            "extends: wild\ncapabilities: [+rimz:always]",
         ),
-        ("agents/bare.md", "agent: wild\ncapabilities: [+rimz-lsp]"),
+        ("agents/bare.md", "extends: wild\ncapabilities: [+rimz-lsp]"),
         (
             "agents/quiet.md",
-            "agent: claude\ncapabilities: [read, rimz]\nskills: []",
+            "harness: claude\ncapabilities: [read, rimz]\nskills: []",
         ),
     ] {
         definition(root.path(), path, fields, "");
@@ -6205,7 +6277,7 @@ fn rimz_grants_every_capability_and_merges_marks_as_mcps_does() {
     definition(
         root.path(),
         "agents/clash.md",
-        "agent: wild\ncapabilities: [+rimz:always, +rimz:deferred]",
+        "extends: wild\ncapabilities: [+rimz:always, +rimz:deferred]",
         "",
     );
     error(
@@ -6223,19 +6295,19 @@ fn plus_subagents_meet_the_plain_refusals_and_a_bare_rimz_skill_is_the_users() {
     definition(
         root.path(),
         "subagents/broken.md",
-        "agent: pi\neffort: +1",
+        "harness: pi\neffort: +1",
         "",
     );
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ntools: [Bash]\nsubagents: [+broken]",
+        "harness: claude\ntools: [Bash]\nsubagents: [+broken]",
         "",
     );
     definition(
         root.path(),
         "agents/typo.md",
-        "agent: claude\ntools: [Bash]\nsubagents: [+typo]",
+        "harness: claude\ntools: [Bash]\nsubagents: [+typo]",
         "",
     );
     definition(
@@ -6270,12 +6342,12 @@ fn plus_subagents_meet_the_plain_refusals_and_a_bare_rimz_skill_is_the_users() {
     for (path, fields, needle) in [
         (
             "subagents/probe.md",
-            "agent: claude\ntools: [Bash]\nsubagents: [+general]",
+            "harness: claude\ntools: [Bash]\nsubagents: [+general]",
             "sets `subagents:`, which only a direct profile takes; a child cannot launch again",
         ),
         (
             "agents/probe.md",
-            "agent: claude\ntools: [Bash, Agent]\nsubagents: [+general]",
+            "harness: claude\ntools: [Bash, Agent]\nsubagents: [+general]",
             "lists `Agent` in `tools:` and sets `subagents:`; each says how this seat delegates",
         ),
     ] {
@@ -6287,7 +6359,7 @@ fn plus_subagents_meet_the_plain_refusals_and_a_bare_rimz_skill_is_the_users() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ncapabilities: [bash]\nskills: [rimz]",
+        "harness: claude\ncapabilities: [bash]\nskills: [rimz]",
         "",
     );
     let loaded = clean(root.path());
@@ -6295,7 +6367,7 @@ fn plus_subagents_meet_the_plain_refusals_and_a_bare_rimz_skill_is_the_users() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ncapabilities: [bash]\nmcps: [rimz]",
+        "harness: claude\ncapabilities: [bash]\nmcps: [rimz]",
         "",
     );
     error(
@@ -6315,7 +6387,7 @@ fn a_grant_of_catalog_capabilities_loads_beside_an_unreadable_skill_root() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ncapabilities: [bash, rimz-lsp]",
+        "harness: claude\ncapabilities: [bash, rimz-lsp]",
         "",
     );
     let loaded = load_checked(root.path());
@@ -6330,7 +6402,7 @@ fn an_empty_skills_list_fails_load_beside_an_unreadable_skill_root() {
     definition(
         root.path(),
         "agents/empty.md",
-        "agent: claude\ntools: [Bash, Skill]\nskills: []",
+        "harness: claude\ntools: [Bash, Skill]\nskills: []",
         "",
     );
     let loaded = load_checked(root.path());
@@ -6349,31 +6421,31 @@ fn a_capabilities_seat_loses_ask_off_the_lead_and_gains_rimz_message_and_rimz_re
     definition(
         root.path(),
         "agents/seat.md",
-        "agent: claude\ncapabilities: [bash, ask]",
+        "harness: claude\ncapabilities: [bash, ask]",
         "",
     );
     definition(
         root.path(),
         "agents/mute.md",
-        "agent: claude\ncapabilities: [bash, ask]\nskills: []",
+        "harness: claude\ncapabilities: [bash, ask]\nskills: []",
         "",
     );
     definition(
         root.path(),
         "agents/listed.md",
-        "agent: claude\ncapabilities: [bash]\nskills: [work]",
+        "harness: claude\ncapabilities: [bash]\nskills: [work]",
         "",
     );
     definition(
         root.path(),
         "agents/wild.md",
-        "agent: claude\ncapabilities: [bash, 'rimz:deferred']\nskills: []",
+        "harness: claude\ncapabilities: [bash, 'rimz:deferred']\nskills: []",
         "",
     );
     team_definition(
         root.path(),
         &format!("{REFLECT_STAGES}\nconsensus: [reflect]"),
-        "  - agent: seat\n    role: lead\n    owns: [Plan, Implement]\n  - agent: mute\n    role: aide\n  - agent: seat\n    role: judge\n    owns: [Review, Reflect]\n  - agent: listed\n    role: scribe\n  - agent: wild\n    role: scout",
+        "  - profile: seat\n    role: lead\n    owns: [Plan, Implement]\n  - profile: mute\n    role: aide\n  - profile: seat\n    role: judge\n    owns: [Review, Reflect]\n  - profile: listed\n    role: scribe\n  - profile: wild\n    role: scout",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -6426,7 +6498,7 @@ fn a_capabilities_seat_loses_ask_off_the_lead_and_gains_rimz_message_and_rimz_re
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: seat\n    role: lead\n    owns: [Plan, Implement]\n  - agent: seat\n    role: judge\n    owns: [Review]",
+        "  - profile: seat\n    role: lead\n    owns: [Plan, Implement]\n  - profile: seat\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
     let loaded = clean(root.path());
@@ -6508,75 +6580,75 @@ fn a_capabilities_seat_is_granted_every_skill_the_built_in_team_text_names() {
     definition(
         root.path(),
         "agents/cap-both.md",
-        "agent: claude\ncapabilities: [bash]\nskills: [work]",
+        "harness: claude\ncapabilities: [bash]\nskills: [work]",
         "",
     );
     definition(
         root.path(),
         "agents/cap-only.md",
-        "agent: claude\ncapabilities: [bash]",
+        "harness: claude\ncapabilities: [bash]",
         "",
     );
     definition(
         root.path(),
         "agents/skills-only.md",
-        "agent: claude\ntools: [Bash, Skill]\nskills: [work]",
+        "harness: claude\ntools: [Bash, Skill]\nskills: [work]",
         "",
     );
     definition(
         root.path(),
         "agents/skills-empty.md",
-        "agent: claude\ntools: [Bash, Skill]\nskills: []",
+        "harness: claude\ntools: [Bash, Skill]\nskills: []",
         "",
     );
     definition(
         root.path(),
         "agents/neither.md",
-        "agent: claude\ntools: [Bash, Skill]",
+        "harness: claude\ntools: [Bash, Skill]",
         "",
     );
     definition(
         root.path(),
         "agents/mcps-only.md",
-        "agent: claude\ntools: [Bash]\nmcps: [github]",
+        "harness: claude\ntools: [Bash]\nmcps: [github]",
         "",
     );
     definition(
         root.path(),
         "agents/mcps-empty.md",
-        "agent: claude\ntools: [Bash]\nmcps: []",
+        "harness: claude\ntools: [Bash]\nmcps: []",
         "",
     );
     definition(
         root.path(),
         "agents/mcps-marked.md",
-        "agent: claude\ntools: [Bash]\nmcps: ['rimz:deferred']",
+        "harness: claude\ntools: [Bash]\nmcps: ['rimz:deferred']",
         "",
     );
     definition(
         root.path(),
         "agents/mcps-wild.md",
-        "agent: claude\ntools: [Bash]\nmcps: ['*']",
+        "harness: claude\ntools: [Bash]\nmcps: ['*']",
         "",
     );
     definition(
         root.path(),
         "agents/cap-mcps.md",
-        "agent: claude\ncapabilities: [bash]\nmcps: [github]",
+        "harness: claude\ncapabilities: [bash]\nmcps: [github]",
         "",
     );
     let seats = |judged: &str| {
         format!(
-            "  - agent: cap-both\n    role: lead\n    owns: [Plan, Implement]\n\
-             \x20 - agent: cap-only\n    role: cap\n\
-             \x20 - agent: skills-only\n    role: listed\n    owns: [{judged}]\n\
-             \x20 - agent: skills-empty\n    role: empty\n\
-             \x20 - agent: neither\n    role: open\n\
-             \x20 - agent: mcps-only\n    role: mcp\n\
-             \x20 - agent: mcps-empty\n    role: mcp-empty\n\
-             \x20 - agent: mcps-marked\n    role: mcp-marked\n\
-             \x20 - agent: mcps-wild\n    role: mcp-wild\n\
-             \x20 - agent: cap-mcps\n    role: cap-mcp"
+            "  - profile: cap-both\n    role: lead\n    owns: [Plan, Implement]\n\
+             \x20 - profile: cap-only\n    role: cap\n\
+             \x20 - profile: skills-only\n    role: listed\n    owns: [{judged}]\n\
+             \x20 - profile: skills-empty\n    role: empty\n\
+             \x20 - profile: neither\n    role: open\n\
+             \x20 - profile: mcps-only\n    role: mcp\n\
+             \x20 - profile: mcps-empty\n    role: mcp-empty\n\
+             \x20 - profile: mcps-marked\n    role: mcp-marked\n\
+             \x20 - profile: mcps-wild\n    role: mcp-wild\n\
+             \x20 - profile: cap-mcps\n    role: cap-mcp"
         )
     };
     let mut actual = Vec::new();
@@ -6686,41 +6758,41 @@ fn a_seat_gained_rimz_message_loads_without_the_skill_on_disk() {
     definition(
         root.path(),
         "agents/cap.md",
-        "agent: claude\ncapabilities: [bash, read]",
+        "harness: claude\ncapabilities: [bash, read]",
         "",
     );
     definition(
         root.path(),
         "agents/cap-empty.md",
-        "agent: claude\ncapabilities: [bash]\nskills: []",
+        "harness: claude\ncapabilities: [bash]\nskills: []",
         "",
     );
     definition(
         root.path(),
         "agents/listed.md",
-        "agent: claude\ntools: [Bash, Skill]\nskills: [work]",
+        "harness: claude\ntools: [Bash, Skill]\nskills: [work]",
         "",
     );
     definition(
         root.path(),
         "agents/empty.md",
-        "agent: claude\ntools: [Bash, Skill]\nskills: []",
+        "harness: claude\ntools: [Bash, Skill]\nskills: []",
         "",
     );
     definition(
         root.path(),
         "agents/codex-listed.md",
-        "agent: codex\ntools: [Bash, Skill]\nskills: [work]",
+        "harness: codex\ntools: [Bash, Skill]\nskills: [work]",
         "",
     );
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: cap\n    role: lead\n    owns: [Plan, Implement]\n\
-         \x20 - agent: cap-empty\n    role: mute\n\
-         \x20 - agent: listed\n    role: judge\n    owns: [Review]\n\
-         \x20 - agent: empty\n    role: scribe\n\
-         \x20 - agent: codex-listed\n    role: scout",
+        "  - profile: cap\n    role: lead\n    owns: [Plan, Implement]\n\
+         \x20 - profile: cap-empty\n    role: mute\n\
+         \x20 - profile: listed\n    role: judge\n    owns: [Review]\n\
+         \x20 - profile: empty\n    role: scribe\n\
+         \x20 - profile: codex-listed\n    role: scout",
         "Pipeline.",
     );
     let assert_loaded_seats = |loaded: &LoadedDefinitions| {
@@ -6804,8 +6876,8 @@ fn a_seat_gained_rimz_message_loads_without_the_skill_on_disk() {
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: cap\n    role: lead\n    owns: [Plan, Implement]\n\
-         \x20 - agent: listed\n    role: judge\n    owns: [Review]\n    skills: [rimz-message]",
+        "  - profile: cap\n    role: lead\n    owns: [Plan, Implement]\n\
+         \x20 - profile: listed\n    role: judge\n    owns: [Review]\n    skills: [rimz-message]",
         "Pipeline.",
     );
     let callable = load_checked(root.path());
@@ -6899,7 +6971,7 @@ fn build_under_runtime_uses_kind_base_and_variant() {
     definition(
         base_root.path(),
         "agents/worker.md",
-        "agent: claude\nmodel: opus\ntools: [Read, AskUserQuestion, Skill]\nskills: [one]",
+        "harness: claude\nmodel: opus\ntools: [Read, AskUserQuestion, Skill]\nskills: [one]",
         "Worker craft.",
     );
     definition(
@@ -6911,13 +6983,13 @@ fn build_under_runtime_uses_kind_base_and_variant() {
     definition(
         base_root.path(),
         "agents/leaf.md",
-        "agent: claude\nmodel: opus\neffort: high\ntools: [Read, Bash, Skill]\ntraits: [craft_a]",
+        "harness: claude\nmodel: opus\neffort: high\ntools: [Read, Bash, Skill]\ntraits: [craft_a]",
         "Leaf ${traits}",
     );
     team_definition(
         base_root.path(),
         &format!("{REFLECT_STAGES}\nconsensus: [reflect]"),
-        "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n    model: sonnet\n    effort: high\n    mode: auto\n  - agent: worker\n    role: judge\n    owns: [Review, Reflect]\n    tier: senior\n    effort: low",
+        "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n    model: sonnet\n    effort: high\n    mode: auto\n  - profile: worker\n    role: judge\n    owns: [Review, Reflect]\n    tier: senior\n    effort: low",
         "Pipeline.",
     );
 
@@ -6981,31 +7053,31 @@ fn build_engine_rules_model_keep_across_runtimes() {
     definition(
         root.path(),
         "subagents/advisor.md",
-        "agent: antigravity\nmodel: neon\neffort: high\ntools: [Read]",
+        "harness: antigravity\nmodel: neon\neffort: high\ntools: [Read]",
         "Advisor.",
     );
     definition(
         root.path(),
         "subagents/explorer.md",
-        "agent: claude\nmodel: sonnet\ntools: [Read]",
+        "harness: claude\nmodel: sonnet\ntools: [Read]",
         "Explorer.",
     );
     definition(
         root.path(),
         "subagents/finder.md",
-        "agent: codex\nmodel: sol\neffort: low\ntools: [Read]",
+        "harness: codex\nmodel: sol\neffort: low\ntools: [Read]",
         "Finder.",
     );
     definition(
         root.path(),
         "agents/custom.md",
-        "agent: codex\nmodel: custom-codex-model\ntools: [Read]",
+        "harness: codex\nmodel: custom-codex-model\ntools: [Read]",
         "Custom.",
     );
     definition(
         root.path(),
         "agents/opencode_opus.md",
-        "agent: opencode\nmodel: opus\ntools: [Read]",
+        "harness: opencode\nmodel: opus\ntools: [Read]",
         "Opencode.",
     );
     let loaded = load_checked(root.path());
@@ -7098,32 +7170,37 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: claude\nmodel: sonnet\neffort: low\ntools: [Read]",
+        "harness: claude\nmodel: sonnet\neffort: low\ntools: [Read]",
         "Parent craft.",
     );
     definition(
         root.path(),
         "agents/child.md",
-        "agent: parent\nmodel: opus\neffort: high",
+        "extends: parent\nmodel: opus\neffort: high",
         "Child craft.",
     );
     definition(
         root.path(),
         "agents/astra.md",
-        "agent: codex\nmodel: astra\ntools: [Read]",
+        "harness: codex\nmodel: astra\ntools: [Read]",
         "Astra craft.",
     );
-    definition(root.path(), "agents/no_tools.md", "agent: pi", "Pi craft.");
+    definition(
+        root.path(),
+        "agents/no_tools.md",
+        "harness: pi",
+        "Pi craft.",
+    );
     definition(
         root.path(),
         "agents/with_manual_skill.md",
-        "agent: claude\ntools: [Skill, Read]\nskills: [manual_codex]",
+        "harness: claude\ntools: [Skill, Read]\nskills: [manual_codex]",
         "Skill craft.",
     );
     team_definition(
         root.path(),
         TEAM_STAGES,
-        "  - agent: parent\n    role: lead\n    owns: [Plan, Implement]\n  - agent: parent\n    role: judge\n    owns: [Review]",
+        "  - profile: parent\n    role: lead\n    owns: [Plan, Implement]\n  - profile: parent\n    role: judge\n    owns: [Review]",
         "Pipeline.",
     );
 
@@ -7259,7 +7336,7 @@ fn build_idempotence_ancestors_no_disk_read_equality_and_errors() {
 #[test]
 fn subagent_files_follow_agents_parents_and_drop_direct_only_fields() {
     let home = fixture();
-    definition(home.path(), "subagents/general.md", "agent: pi", "");
+    definition(home.path(), "subagents/general.md", "harness: pi", "");
     let pack = linked_pack(home.path(), "crew");
     write(
         home.path(),
@@ -7274,63 +7351,63 @@ fn subagent_files_follow_agents_parents_and_drop_direct_only_fields() {
     definition(
         pack.path(),
         "agents/senior.md",
-        "agent: claude\nmodel: opus\neffort: high\nfast: on\nsmart-compact: 50%\n\
+        "harness: claude\nmodel: opus\neffort: high\nfast: on\nsmart-compact: 50%\n\
          idle-compact: 150k\nkeep-warm: 2h\nsubagents: [general]\ntools: [Bash, Read]",
         "Pack senior craft.",
     );
     definition(
         home.path(),
         "agents/senior.md",
-        "agent: claude\nmodel: sonnet\neffort: medium\nfast: on\nsmart-compact: 60%\n\
+        "harness: claude\nmodel: sonnet\neffort: medium\nfast: on\nsmart-compact: 60%\n\
          idle-compact: 200k\nkeep-warm: 3h\nsubagents: [general]\ntools: [Read, Grep]",
         "Home senior craft.",
     );
     definition(
         home.path(),
         "subagents/shared.md",
-        "agent: claude\nmodel: sonnet\neffort: low\ntools: [Read]",
+        "harness: claude\nmodel: sonnet\neffort: low\ntools: [Read]",
         "Subagent shared craft.",
     );
     definition(
         pack.path(),
         "agents/shared.md",
-        "agent: claude\nmodel: opus\neffort: high\ntools: [Bash]",
+        "harness: claude\nmodel: opus\neffort: high\ntools: [Bash]",
         "Pack agent shared craft.",
     );
     definition(
         home.path(),
         "subagents/child_bare.md",
-        "agent: senior\ntimeout: 30m",
+        "extends: senior\ntimeout: 30m",
         "Bare child craft.",
     );
     definition(
         home.path(),
         "subagents/child_pack.md",
-        "agent: crew:senior",
+        "extends: crew:senior",
         "Pack child craft.",
     );
     definition(
         home.path(),
         "subagents/child_retarget.md",
-        "agent: senior\nmodel: astra",
+        "extends: senior\nmodel: astra",
         "Retarget craft.",
     );
     definition(
         home.path(),
         "subagents/child_own_first.md",
-        "agent: shared",
+        "extends: shared",
         "",
     );
     definition(
         home.path(),
         "subagents/child_pack_shared.md",
-        "agent: crew:shared",
+        "extends: crew:shared",
         "",
     );
     definition(
         home.path(),
         "subagents/child_grand.md",
-        "agent: child_bare",
+        "extends: child_bare",
         "Grandchild craft.",
     );
 
@@ -7436,77 +7513,77 @@ fn subagent_following_failed_agent_parent_reports_once_and_ignores_parent_subage
     definition(
         home.path(),
         "agents/bad_subagents.md",
-        "agent: claude\nmodel: opus\neffort: high\ntools: [Bash]\nsubagents: [nonexistent]",
+        "harness: claude\nmodel: opus\neffort: high\ntools: [Bash]\nsubagents: [nonexistent]",
         "Bad subagents parent.",
     );
     definition(
         home.path(),
         "agents/agent_conflict.md",
-        "agent: claude\ntools: [Agent, Bash]\nsubagents: [general]",
+        "harness: claude\ntools: [Agent, Bash]\nsubagents: [general]",
         "Agent conflict parent.",
     );
     // Parent and child referencing each other via `subagents:` and `agent:`.
     definition(
         home.path(),
         "agents/delegator.md",
-        "agent: claude\ntools: [Bash]\nsubagents: [child_of_delegator]",
+        "harness: claude\ntools: [Bash]\nsubagents: [child_of_delegator]",
         "Delegator parent.",
     );
     definition(
         home.path(),
         "subagents/child_of_bad_subagents.md",
-        "agent: bad_subagents",
+        "extends: bad_subagents",
         "",
     );
     definition(
         home.path(),
         "subagents/child_of_conflict.md",
-        "agent: agent_conflict",
+        "extends: agent_conflict",
         "",
     );
     definition(
         home.path(),
         "subagents/child_of_delegator.md",
-        "agent: delegator",
+        "extends: delegator",
         "",
     );
     // Parents failing for non-`subagents:` reasons.
     definition(
         home.path(),
         "agents/broken_bare.md",
-        "agent: claude\ntools: [Bash]\nbudget: not-a-number",
+        "harness: claude\ntools: [Bash]\nbudget: not-a-number",
         "",
     );
     definition(
         home.path(),
         "subagents/child_of_broken_bare.md",
-        "agent: broken_bare",
+        "extends: broken_bare",
         "",
     );
     // Overridden pack agent parent that fails on a non-`subagents:` reason.
     definition(
         pack.path(),
         "agents/pack_broken.md",
-        "agent: claude\ntools: [Bash]\nbudget: not-a-number",
+        "harness: claude\ntools: [Bash]\nbudget: not-a-number",
         "",
     );
     definition(
         home.path(),
         "agents/pack_broken.md",
-        "agent: claude\ntools: [Bash]",
+        "harness: claude\ntools: [Bash]",
         "",
     );
     definition(
         home.path(),
         "subagents/child_of_pack_broken.md",
-        "agent: crew:pack_broken",
+        "extends: crew:pack_broken",
         "",
     );
     // Agents file still cannot follow a subagent.
     definition(
         home.path(),
         "agents/cannot_follow_child.md",
-        "agent: child_of_delegator",
+        "extends: child_of_delegator",
         "",
     );
 
@@ -7587,7 +7664,7 @@ fn subagent_following_failed_agent_parent_reports_once_and_ignores_parent_subage
     assert!(
         agent_follows_sub[0]
             .message
-            .contains("rimz resolves `agent:` within agents"),
+            .contains("rimz resolves `extends` within agents"),
         "{}",
         agent_follows_sub[0].message
     );
@@ -7619,31 +7696,31 @@ fn precomputed_renders_preserve_models_for_multi_provider_and_native_kinds() {
     definition(
         root.path(),
         "agents/tiered.md",
-        "agent: claude\ntier: junior\ntools: [Read]",
+        "harness: claude\ntier: junior\ntools: [Read]",
         "Tiered.",
     );
     definition(
         root.path(),
         "agents/modeled.md",
-        "agent: claude\nmodel: opus\ntools: [Read]",
+        "harness: claude\nmodel: opus\ntools: [Read]",
         "Modeled.",
     );
     definition(
         root.path(),
         "agents/inherited.md",
-        "agent: modeled\ntools: [Read]",
+        "extends: modeled\ntools: [Read]",
         "Inherited.",
     );
     definition(
         root.path(),
         "agents/base_model.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Base model.",
     );
     definition(
         root.path(),
         "agents/multi.md",
-        "agent: opencode\nmodel: opus\ntools: [Read]",
+        "harness: opencode\nmodel: opus\ntools: [Read]",
         "Multi.",
     );
     let loaded = load(
@@ -7689,7 +7766,7 @@ fn shadowed_qualified_foreign_parent_failure_is_reported_once() {
     definition(
         pack.path(),
         "agents/parent.md",
-        "agent: claude\ntools: [Skill]\nskills: [absent]",
+        "harness: claude\ntools: [Skill]\nskills: [absent]",
         "Broken pack parent.",
     );
     crate::packs::install(root.path(), pack.path()).unwrap();
@@ -7697,19 +7774,19 @@ fn shadowed_qualified_foreign_parent_failure_is_reported_once() {
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Working home parent.",
     );
     definition(
         root.path(),
         "agents/direct_child.md",
-        "agent: one:parent",
+        "extends: one:parent",
         "Direct child.",
     );
     definition(
         root.path(),
         "subagents/sub_child.md",
-        "agent: one:parent",
+        "extends: one:parent",
         "Subagent child.",
     );
 
@@ -7838,9 +7915,13 @@ fn a_parent_row_of_the_same_toml_file_holds_its_own_list() {
     );
 }
 
-fn synthetic_fm(agent: &str, model: Option<&str>) -> AgentFrontmatter {
+fn synthetic_fm(edge: &str, model: Option<&str>) -> AgentFrontmatter {
     let mut fm = AgentFrontmatter::default();
-    fm.agent = Some(agent.to_owned());
+    if crate::agents::find_runtime(edge).is_some() {
+        fm.harness = Some(edge.to_owned());
+    } else {
+        fm.extends = Some(edge.to_owned());
+    }
     fm.description = Some("Synthetic row.".to_owned());
     fm.model = model.map(str::to_owned);
     fm
@@ -8179,7 +8260,7 @@ fn definitions_with_no_home_or_pack_base_run_on_the_built_in_one() {
         definition(
             root.path(),
             "agents/worker.md",
-            &format!("agent: {kind}"),
+            &format!("harness: {kind}"),
             "Craft.",
         );
         let loaded = load(
@@ -8254,7 +8335,7 @@ fn every_built_in_kind_base_loads_as_a_home_base_would() {
 #[test]
 fn a_bodyless_antigravity_definition_on_the_built_in_base_sends_its_body_and_native_tools() {
     let root = tempfile::tempdir().unwrap();
-    definition(root.path(), "agents/worker.md", "agent: antigravity", "");
+    definition(root.path(), "agents/worker.md", "harness: antigravity", "");
     let loaded = clean(root.path());
     assert_eq!(
         launch_prompt(&loaded, "worker"),
@@ -8270,7 +8351,7 @@ fn a_bodyless_antigravity_definition_on_the_built_in_base_sends_its_body_and_nat
 #[test]
 fn a_bodyless_definition_on_the_built_in_base_keeps_the_native_prompt_outside_a_team() {
     let root = tempfile::tempdir().unwrap();
-    definition(root.path(), "agents/worker.md", "agent: claude", "");
+    definition(root.path(), "agents/worker.md", "harness: claude", "");
     team_definition(root.path(), TEAM_STAGES, TEAM_ROLES, "Pipeline.");
     let loaded = clean(root.path());
     assert_eq!(launch_prompt(&loaded, "worker"), (None, Vec::new()));
@@ -8312,7 +8393,7 @@ fn a_home_or_pack_base_replaces_the_built_in_one_for_its_kind_only() {
         definition(
             home.path(),
             &format!("agents/on_{kind}.md"),
-            &format!("agent: {kind}"),
+            &format!("harness: {kind}"),
             "Craft.",
         );
     }
@@ -8352,7 +8433,7 @@ fn a_home_or_pack_base_replaces_the_built_in_one_for_its_kind_only() {
 #[test]
 fn the_built_in_base_adds_no_row_and_leaves_bare_kind_launches_native() {
     let root = tempfile::tempdir().unwrap();
-    definition(root.path(), "agents/worker.md", "agent: claude", "Craft.");
+    definition(root.path(), "agents/worker.md", "harness: claude", "Craft.");
     let loaded = clean(root.path());
     for kind in crate::agents::known_kinds() {
         assert!(
@@ -8396,7 +8477,7 @@ fn the_built_in_base_adds_no_row_and_leaves_bare_kind_launches_native() {
 #[test]
 fn overrides_and_tiers_onto_a_kind_with_only_the_built_in_base_resolve() {
     let root = tempfile::tempdir().unwrap();
-    definition(root.path(), "agents/worker.md", "agent: claude", "Craft.");
+    definition(root.path(), "agents/worker.md", "harness: claude", "Craft.");
     definition(root.path(), "agents/tiered.md", "tier: senior", "Craft.");
     let loaded = clean(root.path());
     let routed = launch_cell(&loaded, "worker", Some("codex"));
@@ -8425,7 +8506,12 @@ fn a_home_base_whose_subagents_name_a_child_on_another_kinds_built_in_base_loads
         "tools: [Read]\nsubagents: [helper]",
         "Home claude.",
     );
-    definition(root.path(), "subagents/helper.md", "agent: codex", "Help.");
+    definition(
+        root.path(),
+        "subagents/helper.md",
+        "harness: codex",
+        "Help.",
+    );
     let loaded = clean(root.path());
     assert_eq!(
         loaded.agent_profiles.0["claude"].subagents.as_deref(),
@@ -8437,7 +8523,7 @@ fn a_home_base_whose_subagents_name_a_child_on_another_kinds_built_in_base_loads
 #[test]
 fn a_broken_recorded_pack_keeps_every_kind_off_the_built_in_base() {
     let home = tempfile::tempdir().unwrap();
-    definition(home.path(), "agents/worker.md", "agent: claude", "Craft.");
+    definition(home.path(), "agents/worker.md", "harness: claude", "Craft.");
     let pack = linked_pack(home.path(), "crew");
     write(pack.path(), "rimz-packs.toml", "[[pack]\n");
     let problem = crate::packs::resolve(home.path()).problems.remove(0);
@@ -8460,7 +8546,7 @@ fn a_broken_recorded_pack_keeps_every_kind_off_the_built_in_base() {
 #[test]
 fn a_broken_recorded_pack_leaves_no_kind_listed_as_on_the_built_in_base() {
     let home = tempfile::tempdir().unwrap();
-    definition(home.path(), "agents/worker.md", "agent: claude", "Craft.");
+    definition(home.path(), "agents/worker.md", "harness: claude", "Craft.");
     let pack = linked_pack(home.path(), "crew");
     write(pack.path(), "rimz-packs.toml", "[[pack]\n");
     let loaded = load(
@@ -8599,7 +8685,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
             "lists `Agent` in `tools:` and names `rimz-subagents` in `skills:`".to_owned(),
         ),
         (
-            "agent: claude\ntools: [Bash, Agent(Explore), Agent(Plan)]\nmcps: []\nsubagents: []",
+            "harness: claude\ntools: [Bash, Agent(Explore), Agent(Plan)]\nmcps: []\nsubagents: []",
             format!(
                 "lists `Agent(Explore)` and `Agent(Plan)` in `tools:` and sets `subagents:`; each \
                  says how this seat delegates, so keep the one it uses: remove `Agent(Explore)` \
@@ -8618,7 +8704,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
         definition(
             root.path(),
             "agents/probe.md",
-            &(if fields.starts_with("agent:") {
+            &(if fields.starts_with("harness:") {
                 fields.to_owned()
             } else {
                 format!("model: astra\n{fields}")
@@ -8637,7 +8723,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\ntools: [+Bash]",
+        "extends: parent\ntools: [+Bash]",
         "",
     );
     assert_eq!(
@@ -8660,7 +8746,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\nmcps: [+rimz-subagents]",
+        "extends: parent\nmcps: [+rimz-subagents]",
         "",
     );
     error(
@@ -8716,15 +8802,15 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     // applies no tools list, so neither warns nor refuses there.
     for (fields, claimed) in [
         (
-            "agent: pi\ntools: [Read, AskUserQuestion, Agent]",
+            "harness: pi\ntools: [Read, AskUserQuestion, Agent]",
             Vec::new(),
         ),
         (
-            "agent: pi\ntools: [Read, Agent]\nmcps: []\nsubagents: []",
+            "harness: pi\ntools: [Read, Agent]\nmcps: []\nsubagents: []",
             Vec::new(),
         ),
         (
-            "agent: amp\ntools: [Bash, AskUserQuestion, Agent]",
+            "harness: amp\ntools: [Bash, AskUserQuestion, Agent]",
             Vec::new(),
         ),
     ] {
@@ -8738,7 +8824,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ntools: [Bash, Agent(Explore), Agent(Plan)]",
+        "harness: claude\ntools: [Bash, Agent(Explore), Agent(Plan)]",
         "",
     );
     assert_eq!(
@@ -8757,7 +8843,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ntools: [Agent]",
+        "harness: claude\ntools: [Agent]",
         "",
     );
     assert_eq!(
@@ -8780,7 +8866,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\ntools: [+Agent]",
+        "extends: parent\ntools: [+Agent]",
         "",
     );
     assert_eq!(
@@ -8805,7 +8891,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
         definition(
             root.path(),
             "agents/probe.md",
-            &format!("agent: claude\n{fields}"),
+            &format!("harness: claude\n{fields}"),
             "",
         );
         let loaded = clean(root.path());
@@ -8825,7 +8911,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: claude\ntools: [Bash]",
+        "harness: claude\ntools: [Bash]",
         "",
     );
     assert_eq!(
@@ -8852,13 +8938,13 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: gp\ncapabilities: [read]",
+        "extends: gp\ncapabilities: [read]",
         "",
     );
     definition(
         root.path(),
         "agents/probe.md",
-        "agent: parent\ntools: [+Bash]",
+        "extends: parent\ntools: [+Bash]",
         "",
     );
     assert_eq!(
@@ -8924,20 +9010,20 @@ fn claude_default_tool_preset_refuses_written_or_inherited() {
     definition(
         root.path(),
         "agents/own.md",
-        "agent: claude\ntools: [Read, Default]",
+        "harness: claude\ntools: [Read, Default]",
         "",
     );
     definition(
         root.path(),
         "agents/parent.md",
-        "agent: claude\ntools: [default]",
+        "harness: claude\ntools: [default]",
         "",
     );
-    definition(root.path(), "agents/heir.md", "agent: parent", "");
+    definition(root.path(), "agents/heir.md", "extends: parent", "");
     definition(
         root.path(),
         "agents/named.md",
-        "agent: codex\ntools: [default]",
+        "harness: codex\ntools: [default]",
         "",
     );
     assert_eq!(
@@ -8957,7 +9043,7 @@ fn claude_default_tool_preset_refuses_written_or_inherited() {
         "agents/claude.md",
         "---\ndescription: Foundation.\ntools: [DEFAULT]\n---\nBase.",
     );
-    definition(root.path(), "agents/probe.md", "agent: claude", "");
+    definition(root.path(), "agents/probe.md", "harness: claude", "");
     assert_eq!(
         errors(root.path()),
         [
@@ -8991,20 +9077,20 @@ fn model_inherit_loads_in_subagents_only_and_flows_along_chains() {
     definition(
         root.path(),
         "subagents/pinned.md",
-        "agent: claude\nmodel: inherit",
+        "harness: claude\nmodel: inherit",
         "Claude worker.",
     );
     // Definition chain: child inherits model: inherit from parent; override replaces it.
     definition(
         root.path(),
         "subagents/heir.md",
-        "agent: general",
+        "extends: general",
         "Follows general.",
     );
     definition(
         root.path(),
         "subagents/override.md",
-        "agent: general\nmodel: sonnet",
+        "extends: general\nmodel: sonnet",
         "Overrides general with sonnet.",
     );
     // Kind-independent checks still refuse broken kindless inheriting subagents at load.
@@ -9048,25 +9134,25 @@ fn model_inherit_loads_in_subagents_only_and_flows_along_chains() {
     definition(
         root.path(),
         "agents/worker.md",
-        "agent: claude",
+        "harness: claude",
         "Worker agent.",
     );
     definition(
         root.path(),
         "agents/direct.md",
-        "agent: claude\nmodel: inherit",
+        "harness: claude\nmodel: inherit",
         "Direct agent.",
     );
     definition(
         root.path(),
         "agents/direct_child.md",
-        "agent: direct",
+        "extends: direct",
         "Follows failed direct agent.",
     );
     write(
         root.path(),
         "teams/crew.md",
-        "---\ndescription: Crew.\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    agent: worker\n    model: inherit\n    owns: [Work]\n---\nLead the work.\n",
+        "---\ndescription: Crew.\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: worker\n    model: inherit\n    owns: [Work]\n---\nLead the work.\n",
     );
     let loaded = load_checked(root.path());
 
@@ -9160,31 +9246,31 @@ fn embedded_definitions_inherit_shared_own_name_and_sibling_and_qualify_own_suba
     definition(
         root.path(),
         "subagents/shared_child.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Shared child.",
     );
     definition(
         root.path(),
         "subagents/only_shared.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Only shared.",
     );
     definition(
         root.path(),
         "agents/shared_parent.md",
-        "agent: claude\ntools: [Read]\nsubagents: [shared_child]",
+        "harness: claude\ntools: [Read]\nsubagents: [shared_child]",
         "Shared parent.",
     );
     definition(
         root.path(),
         "agents/reviewer.md",
-        "agent: claude\ntools: [Read]\neffort: low",
+        "harness: claude\ntools: [Read]\neffort: low",
         "Shared reviewer.",
     );
     definition(
         root.path(),
         "agents/helper.md",
-        "agent: claude\ntools: [Read]\neffort: low",
+        "harness: claude\ntools: [Read]\neffort: low",
         "Shared helper.",
     );
 
@@ -9192,47 +9278,47 @@ fn embedded_definitions_inherit_shared_own_name_and_sibling_and_qualify_own_suba
     definition(
         root.path(),
         "workflows/land/subagents/child.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Embedded child.",
     );
     definition(
         root.path(),
         "workflows/land/subagents/shared_child.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Embedded namesake child.",
     );
     definition(
         root.path(),
         "workflows/land/agents/helper.md",
-        "agent: claude\ntools: [Read]\neffort: high",
+        "harness: claude\ntools: [Read]\neffort: high",
         "Embedded helper.",
     );
     // Own-name parent inherits shared `reviewer` (effort: low).
     definition(
         root.path(),
         "workflows/land/agents/reviewer.md",
-        "agent: reviewer",
+        "extends: reviewer",
         "Embedded reviewer.",
     );
     // Sibling embedded parent `helper` wins over shared `helper` (effort: high).
     definition(
         root.path(),
         "workflows/land/agents/worker.md",
-        "agent: helper\nsubagents: [child, only_shared]",
+        "extends: helper\nsubagents: [child, only_shared]",
         "Embedded worker.",
     );
     // Inherited `subagents:` from shared parent stays shared even though workflow embeds `shared_child`.
     definition(
         root.path(),
         "workflows/land/agents/heir.md",
-        "agent: shared_parent",
+        "extends: shared_parent",
         "Embedded heir.",
     );
     // `+child` qualifies the added entry while keeping inherited `shared_child` shared.
     definition(
         root.path(),
         "workflows/land/agents/plus_heir.md",
-        "agent: shared_parent\nsubagents: [+child]",
+        "extends: shared_parent\nsubagents: [+child]",
         "Embedded plus heir.",
     );
 
@@ -9285,13 +9371,13 @@ fn embedded_definition_failure_is_isolated_and_rejects_bad_names_and_duplicates(
     definition(
         root.path(),
         "agents/broken.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Healthy shared namesake.",
     );
     definition(
         root.path(),
         "agents/dup.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Healthy shared dup.",
     );
     write(root.path(), "workflows/land/workflow.js", "");
@@ -9299,20 +9385,20 @@ fn embedded_definition_failure_is_isolated_and_rejects_bad_names_and_duplicates(
     definition(
         root.path(),
         "workflows/land/agents/broken.md",
-        "agent: nosuch",
+        "extends: nosuch",
         "Broken embedded.",
     );
     // Cross-tree duplicate inside one workflow.
     definition(
         root.path(),
         "workflows/land/agents/dup.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Agent dup.",
     );
     definition(
         root.path(),
         "workflows/land/subagents/dup.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Subagent dup.",
     );
     // Kind, alias, variant, and reserved names refused like pack definitions.
@@ -9320,7 +9406,7 @@ fn embedded_definition_failure_is_isolated_and_rejects_bad_names_and_duplicates(
         definition(
             root.path(),
             &format!("workflows/land/agents/{bad}.md"),
-            "agent: claude\ntools: [Read]",
+            "harness: claude\ntools: [Read]",
             "Bad name.",
         );
     }
@@ -9329,7 +9415,7 @@ fn embedded_definition_failure_is_isolated_and_rejects_bad_names_and_duplicates(
     definition(
         root.path(),
         "workflows/bad.name/agents/worker.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Odd folder.",
     );
 
@@ -9385,7 +9471,7 @@ fn build_clears_stale_inherit_model() {
     definition(
         root.path(),
         "subagents/pinned.md",
-        "agent: claude\nmodel: inherit",
+        "harness: claude\nmodel: inherit",
         "Pinned worker.",
     );
     let loaded = load_checked(root.path());
@@ -9419,58 +9505,58 @@ fn written_tilde_reference_is_refused_in_definitions_and_teams() {
     definition(
         root.path(),
         "agents/lead.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Lead.",
     );
     write(root.path(), "workflows/land/workflow.js", "");
     definition(
         root.path(),
         "workflows/land/agents/triager.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Triager.",
     );
     definition(
         root.path(),
         "workflows/land/subagents/helper.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Helper.",
     );
     // 1. Definition `agent:` (shared and embedded).
     definition(
         root.path(),
         "agents/bad_parent.md",
-        "agent: land~triager\ntools: [Read]",
+        "extends: land~triager\ntools: [Read]",
         "Bad parent.",
     );
     definition(
         root.path(),
         "workflows/land/agents/bad_self_parent.md",
-        "agent: land~triager\ntools: [Read]",
+        "extends: land~triager\ntools: [Read]",
         "Bad self parent.",
     );
     // 2. Definition `subagents:` (plain and `+`).
     definition(
         root.path(),
         "agents/bad_sub.md",
-        "agent: claude\ntools: [Read]\nsubagents: [land~helper]",
+        "harness: claude\ntools: [Read]\nsubagents: [land~helper]",
         "Bad sub.",
     );
     definition(
         root.path(),
         "agents/bad_plus_sub.md",
-        "agent: claude\ntools: [Read]\nsubagents: [+land~helper]",
+        "harness: claude\ntools: [Read]\nsubagents: [+land~helper]",
         "Bad plus sub.",
     );
     // 3. Team `roles:` and `layout:`.
     write(
         root.path(),
         "teams/bad_role.md",
-        "---\nleader: lead\nstages: [Work]\nroles:\n  - agent: land~triager\n    role: lead\n    owns: [Work]\n---\nBody.",
+        "---\nleader: lead\nstages: [Work]\nroles:\n  - profile: land~triager\n    role: lead\n    owns: [Work]\n---\nBody.",
     );
     write(
         root.path(),
         "teams/bad_layout.md",
-        "---\nleader: lead\nstages: [Work]\nlayout: lead, land~triager\nroles:\n  - agent: lead\n    role: lead\n    owns: [Work]\n---\nBody.",
+        "---\nleader: lead\nstages: [Work]\nlayout: lead, land~triager\nroles:\n  - profile: lead\n    role: lead\n    owns: [Work]\n---\nBody.",
     );
 
     let loaded = load(
@@ -9534,7 +9620,7 @@ fn embedded_pack_workflow_exclusions_overrides_and_conflicts_contribute_no_row()
         definition(
             source.path(),
             rel,
-            "agent: claude\ntools: [Read]",
+            "harness: claude\ntools: [Read]",
             "Pack embedded.",
         );
     }
@@ -9543,7 +9629,7 @@ fn embedded_pack_workflow_exclusions_overrides_and_conflicts_contribute_no_row()
     definition(
         root.path(),
         "workflows/mine/agents/home_only.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Home embedded.",
     );
 
@@ -9589,7 +9675,7 @@ fn embedded_workflow_definition_changes_source_paths_and_config_stamp() {
     definition(
         root.path(),
         "workflows/land/agents/triager.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Triager.",
     );
     let after_paths = source_paths(root.path());
@@ -9607,20 +9693,20 @@ fn embedded_written_subagents_list_claims_workflow_agent_tree_names_over_shared_
     definition(
         root.path(),
         "subagents/reviewer.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Shared reviewer subagent.",
     );
     write(root.path(), "workflows/land/workflow.js", "");
     definition(
         root.path(),
         "workflows/land/agents/reviewer.md",
-        "agent: claude\ntools: [Read]",
+        "harness: claude\ntools: [Read]",
         "Embedded agent reviewer.",
     );
     definition(
         root.path(),
         "workflows/land/agents/triager.md",
-        "agent: claude\ntools: [Read]\nsubagents: [reviewer]",
+        "harness: claude\ntools: [Read]\nsubagents: [reviewer]",
         "Triager listing an agent-tree name as a subagent.",
     );
 
@@ -9652,5 +9738,781 @@ fn embedded_written_subagents_list_claims_workflow_agent_tree_names_over_shared_
         err.message.contains("land~reviewer"),
         "expected error naming `land~reviewer`: {}",
         err.message
+    );
+}
+
+#[test]
+fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
+    let run_load = |root: &Path| {
+        load(
+            root,
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(crate::config::AutoCompactDefault::BuiltIn),
+        )
+    };
+
+    // Home profile: runtime, profile, null, blank, non-string, and old beside new keys.
+    for (label, fields, expected) in [
+        (
+            "runtime",
+            "agent: claude",
+            vec!["`agent:`", "`harness: claude`"],
+        ),
+        (
+            "variant",
+            "agent: opencode-mini",
+            vec!["`agent:`", "`harness: opencode-mini`"],
+        ),
+        (
+            "profile",
+            "agent: parent",
+            vec!["`agent:`", "`extends: parent`"],
+        ),
+        (
+            "null",
+            "agent: null",
+            vec!["`agent:`", "`harness:", "`extends:"],
+        ),
+        (
+            "blank",
+            "agent:",
+            vec!["`agent:`", "`harness:", "`extends:"],
+        ),
+        (
+            "integer",
+            "agent: 7",
+            vec!["`agent:`", "`harness:", "`extends:"],
+        ),
+        (
+            "sequence",
+            "agent: [claude]",
+            vec!["`agent:`", "`harness:", "`extends:"],
+        ),
+        (
+            "old_before_harness",
+            "agent: claude\nharness: codex",
+            vec!["`agent:`", "`harness: claude`"],
+        ),
+        (
+            "harness_before_old",
+            "harness: codex\nagent: claude",
+            vec!["`agent:`", "`harness: claude`"],
+        ),
+        (
+            "old_beside_extends",
+            "extends: parent\nagent: parent",
+            vec!["`agent:`", "`extends: parent`"],
+        ),
+    ] {
+        let root = fixture();
+        definition(root.path(), "agents/parent.md", "harness: pi", "");
+        definition(root.path(), "agents/probe.md", fields, "");
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/probe.md");
+        assert!(
+            !loaded.agent_profiles.0.contains_key("probe"),
+            "{label}: retired `agent:` must refuse"
+        );
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}: expected error at {path:?}, got {:?}",
+                    loaded.errors
+                )
+            });
+        for needle in expected {
+            assert!(
+                err.message.contains(needle),
+                "{label}: expected {needle:?} in {:?}",
+                err.message
+            );
+        }
+        assert!(
+            !err.message.contains("unknown field"),
+            "{label}: retired key must not report as unknown field: {:?}",
+            err.message
+        );
+    }
+
+    // Unknown-field error never advertises `agent`.
+    {
+        let root = fixture();
+        write(
+            root.path(),
+            "agents/probe.md",
+            "---\ndescription: Probe\nmodle: astra\n---",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/probe.md");
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected unknown field error: {:?}", loaded.errors));
+        assert!(err.message.contains("unknown field"), "{err}");
+        assert!(err.message.contains("expected one of"), "{err}");
+        for rest in err.message.split("expected one of ").skip(1) {
+            let list = rest.split(" --> ").next().unwrap_or(rest);
+            let fields: Vec<&str> = list
+                .split(", ")
+                .map(|entry| entry.trim().trim_matches('`'))
+                .collect();
+            assert!(
+                fields.contains(&"harness") && fields.contains(&"extends"),
+                "expected harness/extends in {fields:?}"
+            );
+            assert!(
+                !fields.contains(&"agent") && !fields.contains(&"meka"),
+                "unknown-field list must exclude retired keys: {err}"
+            );
+        }
+    }
+
+    // Subagent profile.
+    {
+        let root = fixture();
+        definition(root.path(), "subagents/helper.md", "agent: claude", "");
+        let loaded = run_load(root.path());
+        let path = root.path().join("subagents/helper.md");
+        assert!(!loaded.subagent_profiles.0.contains_key("helper"));
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected subagent error: {:?}", loaded.errors));
+        assert!(err.message.contains("`harness: claude`"), "{err}");
+    }
+
+    // Pack profile.
+    {
+        let root = fixture();
+        let pack = linked_pack(root.path(), "crew");
+        definition(pack.path(), "agents/shipped.md", "agent: pi", "");
+        let loaded = run_load(root.path());
+        assert!(!loaded.agent_profiles.0.contains_key("shipped"));
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path.ends_with("agents/shipped.md"))
+            .unwrap_or_else(|| panic!("expected pack error: {:?}", loaded.errors));
+        assert!(err.message.contains("`harness: pi`"), "{err}");
+    }
+
+    // Embedded workflow profile stays failed under its own name and never falls back to shared.
+    {
+        let root = fixture();
+        definition(root.path(), "agents/shared.md", "harness: pi", "Shared.");
+        write(root.path(), "workflows/triage/workflow.js", "");
+        definition(
+            root.path(),
+            "workflows/triage/agents/shared.md",
+            "agent: claude",
+            "Embedded.",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("workflows/triage/agents/shared.md");
+        assert!(loaded.agent_profiles.0.contains_key("shared"));
+        assert!(!loaded.agent_profiles.0.contains_key("triage~shared"));
+        assert!(loaded.failed.contains_key("triage~shared"));
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected embedded error: {:?}", loaded.errors));
+        assert!(err.message.contains("`harness: claude`"), "{err}");
+    }
+
+    // Kind base: `agent:` refuses naming `harness:`; `extends:` refuses.
+    {
+        let root = fixture();
+        write(
+            root.path(),
+            "agents/claude.md",
+            "---\ndescription: Claude base\nagent: claude\n---\nBase.",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/claude.md");
+        assert!(!loaded.agent_profiles.0.contains_key("claude"));
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected kind-base agent error: {:?}", loaded.errors));
+        assert!(err.message.contains("`harness: claude`"), "{err}");
+
+        write(
+            root.path(),
+            "agents/claude.md",
+            "---\ndescription: Claude base\nextends: parent\n---\nBase.",
+        );
+        let loaded = run_load(root.path());
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected kind-base extends error: {:?}", loaded.errors));
+        assert!(err.message.contains("`extends:`"), "{err}");
+    }
+}
+
+#[test]
+fn profile_key_cross_use_refuses_naming_the_other_key() {
+    let root = fixture();
+    definition(root.path(), "agents/parent.md", "harness: pi", "Parent.");
+    let cases = [
+        (
+            "harness_names_profile",
+            "harness: parent",
+            vec!["extends: parent", "claude", "opencode-mini"],
+        ),
+        (
+            "harness_unknown",
+            "harness: nosuch",
+            vec!["nosuch", "claude", "codex", "opencode-mini"],
+        ),
+        (
+            "extends_names_kind",
+            "extends: claude",
+            vec!["harness: claude"],
+        ),
+        (
+            "extends_names_variant",
+            "extends: opencode-mini",
+            vec!["harness: opencode-mini"],
+        ),
+    ];
+    for (label, fields, expected) in cases {
+        definition(root.path(), "agents/probe.md", fields, "");
+        let loaded = load_checked(root.path());
+        let path = root.path().join("agents/probe.md");
+        assert!(
+            !loaded.agent_profiles.0.contains_key("probe"),
+            "{label}: must refuse"
+        );
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}: expected error at {path:?}, got {:?}",
+                    loaded.errors
+                )
+            });
+        for needle in expected {
+            assert!(
+                err.message.contains(needle),
+                "{label}: expected {needle:?} in {:?}",
+                err.message
+            );
+        }
+    }
+}
+
+#[test]
+fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
+    let root = fixture();
+    definition(root.path(), "agents/worker.md", "harness: pi", "Worker.");
+    for (label, roles, expected) in [
+        (
+            "agent_only",
+            "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            vec!["`agent:`", "`profile: worker`"],
+        ),
+        (
+            "agent_beside_profile",
+            "  - profile: worker\n    agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            vec!["`agent:`", "`profile: worker`"],
+        ),
+        (
+            "agent_non_string",
+            "  - agent: 7\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            vec!["`agent:`", "`profile:"],
+        ),
+        (
+            "agent_null",
+            "  - agent: null\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            vec!["`agent:`", "`profile:"],
+        ),
+    ] {
+        team_definition(root.path(), TEAM_STAGES, roles, "Pipeline.");
+        let loaded = load_checked(root.path());
+        assert!(!loaded.teams.0.contains_key("probe"), "{label}");
+        assert!(
+            !loaded.agent_profiles.0.contains_key("probe.lead"),
+            "{label}"
+        );
+        assert!(
+            !loaded.agent_profiles.0.contains_key("probe.judge"),
+            "{label}"
+        );
+        let path = root.path().join("teams/probe.md");
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("{label}: expected team error, got {:?}", loaded.errors));
+        for needle in expected {
+            assert!(
+                err.message.contains(needle),
+                "{label}: expected {needle:?} in {:?}",
+                err.message
+            );
+        }
+    }
+
+    // Unknown field on a role never lists `agent` or `meka`.
+    team_definition(
+        root.path(),
+        TEAM_STAGES,
+        "  - profile: worker\n    role: lead\n    owns: [Plan, Implement]\n    mystery: true\n  - profile: worker\n    role: judge\n    owns: [Review]",
+        "Pipeline.",
+    );
+    let loaded = load_checked(root.path());
+    let path = root.path().join("teams/probe.md");
+    let err = loaded
+        .errors
+        .iter()
+        .find(|e| e.path == path)
+        .unwrap_or_else(|| panic!("expected unknown role key error, got {:?}", loaded.errors));
+    assert!(err.message.contains("unknown field"), "{err}");
+    assert!(err.message.contains("expected one of"), "{err}");
+    for rest in err.message.split("expected one of ").skip(1) {
+        let list = rest.split(" --> ").next().unwrap_or(rest);
+        let fields: Vec<&str> = list
+            .split(", ")
+            .map(|entry| entry.trim().trim_matches('`'))
+            .collect();
+        assert!(
+            fields.contains(&"profile"),
+            "expected profile in {fields:?}"
+        );
+        assert!(
+            !fields.contains(&"agent") && !fields.contains(&"meka"),
+            "unknown role key must not advertise retired keys: {err}"
+        );
+    }
+}
+
+#[test]
+fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "agents/claude.md",
+        "model: sonnet\ntools: [Read]",
+        "Claude base.",
+    );
+    definition(
+        root.path(),
+        "agents/codex.md",
+        "model: astra\ntools: [Read]",
+        "Codex base.",
+    );
+    definition(
+        root.path(),
+        "agents/opencode.md",
+        "model: opus\ntools: [Read]",
+        "OpenCode base.",
+    );
+    definition(
+        root.path(),
+        "agents/pi.md",
+        "model: sonnet\ntools: [Read]",
+        "Pi base.",
+    );
+
+    // Parents for rows 1-9.
+    definition(
+        root.path(),
+        "agents/mini_parent.md",
+        "harness: opencode-mini\neffort: high\ntools: [Read]",
+        "Mini parent prompt.",
+    );
+    definition(
+        root.path(),
+        "agents/plain_oc.md",
+        "harness: opencode\neffort: low\ntools: [Read]",
+        "Plain OC prompt.",
+    );
+    definition(
+        root.path(),
+        "agents/claude_opus.md",
+        "harness: claude\nmodel: opus\neffort: high\ntools: [Read]",
+        "Claude opus prompt.",
+    );
+    definition(
+        root.path(),
+        "agents/claude_unowned.md",
+        "harness: claude\nmodel: custom-local\neffort: medium\ntools: [Read]",
+        "Unowned model prompt.",
+    );
+    definition(
+        root.path(),
+        "agents/claude_only.md",
+        "harness: claude\neffort: low\ntools: [Read]",
+        "Claude only prompt.",
+    );
+    definition(
+        root.path(),
+        "agents/tiered_parent.md",
+        "tier: junior\neffort: high\ntools: [Read]",
+        "Tiered parent prompt.",
+    );
+    definition(
+        root.path(),
+        "subagents/inherit_parent.md",
+        "model: inherit\neffort: medium\ntools: [Read]",
+        "Inherit parent prompt.",
+    );
+
+    // Row 1: plain over mini + grandchild.
+    definition(
+        root.path(),
+        "agents/plain_over_mini.md",
+        "harness: opencode\nextends: mini_parent",
+        "Plain child prompt.",
+    );
+    definition(
+        root.path(),
+        "agents/plain_grandchild.md",
+        "extends: plain_over_mini",
+        "Grandchild prompt.",
+    );
+    // Row 2: mini over plain.
+    definition(
+        root.path(),
+        "agents/mini_over_plain.md",
+        "harness: opencode-mini\nextends: plain_oc",
+        "Mini child prompt.",
+    );
+    // Row 3: codex over claude+opus (clears opus, takes codex base model astra).
+    definition(
+        root.path(),
+        "agents/codex_over_claude.md",
+        "harness: codex\nextends: claude_opus",
+        "Codex child prompt.",
+    );
+    // Row 4: codex over claude+unowned (keeps custom-local per D7).
+    definition(
+        root.path(),
+        "agents/codex_over_unowned.md",
+        "harness: codex\nextends: claude_unowned",
+        "",
+    );
+    // Row 5: pi over claude+opus (Pi keeps opus).
+    definition(
+        root.path(),
+        "agents/pi_over_claude.md",
+        "harness: pi\nextends: claude_opus",
+        "",
+    );
+    // Row 7: extends claude_only + model astra -> codex.
+    definition(
+        root.path(),
+        "agents/moved_by_model.md",
+        "extends: claude_only\nmodel: astra",
+        "",
+    );
+    // Row 8: codex over tiered parent (family preference, not pin).
+    definition(
+        root.path(),
+        "agents/codex_over_tier.md",
+        "harness: codex\nextends: tiered_parent",
+        "",
+    );
+    // Row 9: subagent codex over model: inherit.
+    definition(
+        root.path(),
+        "subagents/codex_inherit.md",
+        "harness: codex\nextends: inherit_parent",
+        "",
+    );
+    // Team seat over Row 3 (Codex-over-Claude child).
+    team_definition(
+        root.path(),
+        TEAM_STAGES,
+        "  - profile: codex_over_claude\n    role: lead\n    owns: [Plan, Implement]\n  - profile: pi_over_claude\n    role: judge\n    owns: [Review]",
+        "Pipeline.",
+    );
+
+    let claude_only_tiers: crate::config::tiers::TierConfig =
+        toml::from_str("intern = []\njunior = ['opus']\nsenior = []\nprincipal = []").unwrap();
+    let loaded = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &claude_only_tiers,
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    assert!(
+        loaded.errors.is_empty(),
+        "expected clean load: {:?}",
+        loaded.errors
+    );
+
+    // Row 1 + grandchild.
+    let plain_child = &loaded.agent_profiles.0["plain_over_mini"];
+    assert_eq!(plain_child.agent, "opencode");
+    assert_eq!(plain_child.variant, None);
+    assert_eq!(plain_child.effort.as_deref(), Some("high"));
+    assert_eq!(
+        plain_child
+            .definition
+            .as_ref()
+            .unwrap()
+            .writers()
+            .effort
+            .as_deref(),
+        Some("mini_parent")
+    );
+    assert_eq!(plain_child.append_system_prompt_files.len(), 2);
+
+    let grandchild = &loaded.agent_profiles.0["plain_grandchild"];
+    assert_eq!(grandchild.agent, "opencode");
+    assert_eq!(grandchild.variant, None);
+    assert_eq!(grandchild.effort.as_deref(), Some("high"));
+    assert_eq!(
+        grandchild
+            .definition
+            .as_ref()
+            .unwrap()
+            .writers()
+            .effort
+            .as_deref(),
+        Some("mini_parent")
+    );
+    assert_eq!(grandchild.append_system_prompt_files.len(), 3);
+
+    // Row 2.
+    let mini_child = &loaded.agent_profiles.0["mini_over_plain"];
+    assert_eq!(mini_child.agent, "opencode");
+    assert_eq!(mini_child.variant.map(|v| v.name), Some("opencode-mini"));
+    assert_eq!(mini_child.effort.as_deref(), Some("low"));
+    assert_eq!(
+        mini_child
+            .definition
+            .as_ref()
+            .unwrap()
+            .writers()
+            .effort
+            .as_deref(),
+        Some("plain_oc")
+    );
+
+    // Row 3 + tier preference + team seat.
+    let codex_child = &loaded.agent_profiles.0["codex_over_claude"];
+    assert_eq!(codex_child.agent, "codex");
+    assert_eq!(codex_child.model.as_deref(), Some("astra"));
+    assert_eq!(codex_child.effort.as_deref(), Some("high"));
+    let codex_def = codex_child.definition.as_ref().unwrap();
+    assert_eq!(codex_def.writers().effort.as_deref(), Some("claude_opus"));
+    assert_eq!(codex_def.preference().model, None);
+    assert_eq!(codex_def.preference().family.as_deref(), Some("codex"));
+
+    let seat = &loaded.agent_profiles.0["probe.lead"];
+    assert_eq!(seat.agent, "codex");
+    assert_eq!(seat.model.as_deref(), Some("astra"));
+    assert_eq!(seat.effort.as_deref(), Some("high"));
+
+    // Row 4.
+    let unowned = &loaded.agent_profiles.0["codex_over_unowned"];
+    assert_eq!(unowned.agent, "codex");
+    assert_eq!(unowned.model.as_deref(), Some("custom-local"));
+    assert_eq!(unowned.effort.as_deref(), Some("medium"));
+
+    // Row 5.
+    let pi_child = &loaded.agent_profiles.0["pi_over_claude"];
+    assert_eq!(pi_child.agent, "pi");
+    assert_eq!(pi_child.model.as_deref(), Some("opus"));
+    assert_eq!(pi_child.effort.as_deref(), Some("high"));
+
+    // Row 7.
+    let moved = &loaded.agent_profiles.0["moved_by_model"];
+    assert_eq!(moved.agent, "codex");
+    assert_eq!(moved.model.as_deref(), Some("astra"));
+    assert_eq!(moved.effort.as_deref(), Some("low"));
+
+    // Row 8: only Claude entry in junior -> runs on Claude despite codex family preference.
+    let tiered = &loaded.agent_profiles.0["codex_over_tier"];
+    assert_eq!(tiered.agent, "claude");
+    assert_eq!(tiered.model.as_deref(), Some("opus"));
+    assert_eq!(tiered.effort.as_deref(), Some("high"));
+
+    // Row 8 with both Claude and Codex in junior -> codex preference picks astra on codex.
+    let both_tiers: crate::config::tiers::TierConfig =
+        toml::from_str("intern = []\njunior = ['opus', 'astra']\nsenior = []\nprincipal = []")
+            .unwrap();
+    let loaded_both = load(
+        root.path(),
+        SkillCheck::Skip,
+        &CommandsConfig::default(),
+        &root.path().join("config.toml"),
+        &both_tiers,
+        Some(crate::config::AutoCompactDefault::BuiltIn),
+    );
+    assert!(loaded_both.errors.is_empty(), "{:?}", loaded_both.errors);
+    let tiered_both = &loaded_both.agent_profiles.0["codex_over_tier"];
+    assert_eq!(tiered_both.agent, "codex");
+    assert_eq!(tiered_both.model.as_deref(), Some("astra"));
+
+    // Row 9: subagent bound to codex with model: inherit refuses Claude caller unless model passed.
+    let codex_inherit = &loaded.subagent_profiles.0["codex_inherit"];
+    assert_eq!(codex_inherit.agent, "codex");
+    assert!(codex_inherit.inherit_model);
+    let claude_parent = crate::config::engine::ParentEngine::Resolved {
+        kind: "claude".to_owned(),
+        model: Some("opus".to_owned()),
+        identity: Some("opus".to_owned()),
+    };
+    let refused = crate::harness::spec::resolve_spec_with_selection(
+        Some("codex_inherit"),
+        &loaded.subagent_profiles,
+        &loaded.agent_profiles,
+        &CommandsConfig::default(),
+        &TeamsConfig::default(),
+        crate::config::engine::Selection::new(&claude_only_tiers)
+            .parent(Some(claude_parent.clone())),
+    );
+    assert!(
+        refused.is_err(),
+        "codex-bound inherit subagent must refuse Claude caller without --model"
+    );
+    let overridden = crate::harness::spec::resolve_spec_with_selection(
+        Some("codex_inherit"),
+        &loaded.subagent_profiles,
+        &loaded.agent_profiles,
+        &CommandsConfig::default(),
+        &TeamsConfig::default(),
+        crate::config::engine::Selection::new(&claude_only_tiers)
+            .parent(Some(claude_parent))
+            .model(Some("astra")),
+    )
+    .expect("explicit --model astra overrides inherit");
+    let cell = overridden.agent_cells().next().unwrap();
+    assert_eq!(cell.kind.as_str(), "codex");
+    assert_eq!(cell.launch.model.as_deref(), Some("astra"));
+
+    // Launch-time rebuilds through resolve_spec_with_selection (which forces DefinitionSource::build)
+    // keep the child's harness, variant (or lack thereof), and cleared model in cell args.
+    let plain_launch = crate::harness::spec::resolve_spec_with_selection(
+        Some("plain_over_mini"),
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        &CommandsConfig::default(),
+        &TeamsConfig::default(),
+        crate::config::engine::Selection::new(&claude_only_tiers).model(Some("sonnet")),
+    )
+    .expect("launch-time rebuild of plain_over_mini");
+    let plain_cell = plain_launch.agent_cells().next().unwrap();
+    assert_eq!(plain_cell.kind.as_str(), "opencode");
+    assert!(
+        !plain_cell.args.iter().any(|arg| arg == "mini"),
+        "plain_over_mini rebuild must not put back mini prefix: {:?}",
+        plain_cell.args
+    );
+
+    let mini_launch = crate::harness::spec::resolve_spec_with_selection(
+        Some("mini_over_plain"),
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        &CommandsConfig::default(),
+        &TeamsConfig::default(),
+        crate::config::engine::Selection::new(&claude_only_tiers).model(Some("sonnet")),
+    )
+    .expect("launch-time rebuild of mini_over_plain");
+    let mini_cell = mini_launch.agent_cells().next().unwrap();
+    assert_eq!(mini_cell.kind.as_str(), "opencode");
+    assert_eq!(
+        mini_cell.args.first().map(String::as_str),
+        Some("mini"),
+        "mini_over_plain rebuild must keep mini prefix: {:?}",
+        mini_cell.args
+    );
+
+    let rebuilt_codex = codex_def
+        .build(None, "codex", None)
+        .expect("rebuild codex_over_claude");
+    assert_eq!(rebuilt_codex.agent, "codex");
+    assert_eq!(rebuilt_codex.model.as_deref(), Some("astra"));
+
+    // Rows 1 & 3 with TOML-only `args` on the parent:
+    // Row 1 keeps OpenCode `args`; Row 3 drops Claude `args` when child switches to Codex.
+    let mut plain_over_mini_fm = synthetic_fm("mini_toml", None);
+    plain_over_mini_fm.harness = Some("opencode".to_owned());
+    let mut codex_over_claude_fm = synthetic_fm("claude_toml", None);
+    codex_over_claude_fm.harness = Some("codex".to_owned());
+    let toml_loaded = resolve_synthetic_agents(
+        root.path(),
+        vec![
+            (
+                "mini_toml",
+                synthetic_fm("opencode-mini", None),
+                TomlExtras {
+                    args: Some("--keep-oc".to_owned()),
+                    ..TomlExtras::default()
+                },
+            ),
+            (
+                "claude_toml",
+                synthetic_fm("claude", Some("opus")),
+                TomlExtras {
+                    args: Some("--claude-only".to_owned()),
+                    ..TomlExtras::default()
+                },
+            ),
+            ("plain_toml", plain_over_mini_fm, TomlExtras::default()),
+            ("codex_toml", codex_over_claude_fm, TomlExtras::default()),
+        ],
+    );
+    assert!(toml_loaded.errors.is_empty(), "{:?}", toml_loaded.errors);
+    assert_eq!(toml_loaded.agent_profiles.0["plain_toml"].agent, "opencode");
+    assert_eq!(toml_loaded.agent_profiles.0["plain_toml"].variant, None);
+    assert_eq!(
+        toml_loaded.agent_profiles.0["plain_toml"].args.as_deref(),
+        Some("--keep-oc"),
+        "Row 1 must keep OpenCode args"
+    );
+    assert_eq!(toml_loaded.agent_profiles.0["codex_toml"].agent, "codex");
+    assert_eq!(
+        toml_loaded.agent_profiles.0["codex_toml"].model.as_deref(),
+        Some("astra"),
+        "Row 3 must clear Claude opus and apply Codex base model"
+    );
+    assert_eq!(
+        toml_loaded.agent_profiles.0["codex_toml"].args, None,
+        "Row 3 must drop Claude args when child switches to Codex"
+    );
+
+    // Row 6: own harness + incompatible own model refuses.
+    definition(
+        root.path(),
+        "agents/bad_own.md",
+        "harness: codex\nextends: claude_opus\nmodel: opus",
+        "",
+    );
+    let loaded_bad = load_checked(root.path());
+    let bad_path = root.path().join("agents/bad_own.md");
+    let err = loaded_bad
+        .errors
+        .iter()
+        .find(|e| e.path == bad_path)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected own harness/model conflict: {:?}",
+                loaded_bad.errors
+            )
+        });
+    assert!(
+        err.message
+            .contains("runs on 'codex' but model 'opus' runs on 'claude'"),
+        "{err}"
     );
 }

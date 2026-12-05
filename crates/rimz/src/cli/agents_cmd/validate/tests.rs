@@ -6,10 +6,10 @@ fn keep_warm_lifetime_warnings_name_sign_in_and_static_scope() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     for (name, fields) in [
         ("codex", ""),
-        ("warm", "agent: codex\nkeep-warm: 2h\ntools: []\n"),
-        ("unknown", "agent: amp\nkeep-warm: 2h\n"),
+        ("warm", "harness: codex\nkeep-warm: 2h\ntools: []\n"),
+        ("unknown", "harness: amp\nkeep-warm: 2h\n"),
         ("pi", ""),
-        ("pi_warm", "agent: pi\nkeep-warm: 2h\n"),
+        ("pi_warm", "harness: pi\nkeep-warm: 2h\n"),
     ] {
         let body = if matches!(name, "unknown" | "pi_warm") {
             ""
@@ -118,10 +118,10 @@ fn keep_warm_warnings_resolve_global_defaults_without_changing_declared_rows() {
     }
     for (name, fields) in [
         ("claude", ""),
-        ("warm", "agent: claude\ntools: []\n"),
-        ("cold", "agent: warm\nkeep-warm: off\n"),
-        ("heir", "agent: cold\n"),
-        ("explicit", "agent: warm\nkeep-warm: 1h\n"),
+        ("warm", "harness: claude\ntools: []\n"),
+        ("cold", "extends: warm\nkeep-warm: off\n"),
+        ("heir", "extends: cold\n"),
+        ("explicit", "extends: warm\nkeep-warm: 1h\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -131,10 +131,10 @@ fn keep_warm_warnings_resolve_global_defaults_without_changing_declared_rows() {
     }
     std::fs::write(
         root.path().join("subagents/child.md"),
-        "---\ndescription: Child\nagent: claude\ntools: []\n---\nChild.",
+        "---\ndescription: Child\nharness: claude\ntools: []\n---\nChild.",
     )
     .unwrap();
-    std::fs::write(root.path().join("teams/probe.md"), "---\nleader: lead\nstages: [Plan]\nroles:\n  - agent: cold\n    role: lead\n    owns: [Plan]\n  - agent: warm\n    role: cold\n    keep-warm: off\n  - agent: cold\n    role: short\n    keep-warm: 1h\n---\nPipeline.").unwrap();
+    std::fs::write(root.path().join("teams/probe.md"), "---\nleader: lead\nstages: [Plan]\nroles:\n  - profile: cold\n    role: lead\n    owns: [Plan]\n  - profile: warm\n    role: cold\n    keep-warm: off\n  - profile: cold\n    role: short\n    keep-warm: 1h\n---\nPipeline.").unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let harness = toml::from_str("keep_warm = '2h'\ncache_keepalive_max = '30m'").unwrap();
@@ -181,7 +181,7 @@ fn model_and_keep_warm_cells_stay_on_one_line() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     for (name, fields) in [
         ("claude", ""),
-        ("worker", "agent: claude\ntools: []\nkeep-warm: 2h\n"),
+        ("worker", "harness: claude\ntools: []\nkeep-warm: 2h\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -216,7 +216,7 @@ fn keep_warm_rows_report_resolved_fields_and_warn_on_an_unbounded_while() {
     std::fs::create_dir(root.path().join("teams")).unwrap();
     for (name, fields) in [
         ("claude", ""),
-        ("worker", "agent: claude\ntools: []\nkeep-warm: 2h\n"),
+        ("worker", "harness: claude\ntools: []\nkeep-warm: 2h\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -224,7 +224,7 @@ fn keep_warm_rows_report_resolved_fields_and_warn_on_an_unbounded_while() {
         )
         .unwrap();
     }
-    std::fs::write(root.path().join("teams/probe.md"), "---\nleader: lead\nstages: [Plan]\nkeep-warm: { while: 'team.stage!=Done' }\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]\n  - agent: worker\n    role: helper\n    keep-warm: 1h\n---\nPipeline.").unwrap();
+    std::fs::write(root.path().join("teams/probe.md"), "---\nleader: lead\nstages: [Plan]\nkeep-warm: { while: 'team.stage!=Done' }\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]\n  - profile: worker\n    role: helper\n    keep-warm: 1h\n---\nPipeline.").unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let rows_json = serde_json::to_value(&loaded.rows).unwrap();
@@ -323,9 +323,9 @@ fn keep_warm_warns_at_the_definition_for_an_unknown_or_short_cache_lifetime() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     for (name, fields) in [
         ("claude", ""),
-        ("warm", "agent: claude\nkeep-warm: 2h\ntools: []\n"),
-        ("unknown", "agent: amp\nkeep-warm: 2h\n"),
-        ("cold", "agent: claude\nkeep-warm: off\ntools: []\n"),
+        ("warm", "harness: claude\nkeep-warm: 2h\ntools: []\n"),
+        ("unknown", "harness: amp\nkeep-warm: 2h\n"),
+        ("cold", "harness: claude\nkeep-warm: off\ntools: []\n"),
     ] {
         let body = if name == "unknown" { "" } else { "Base." };
         std::fs::write(
@@ -401,17 +401,17 @@ fn keep_warm_warns_at_the_definition_for_an_unknown_or_short_cache_lifetime() {
     .unwrap();
     std::fs::write(
         root.path().join("subagents/child.md"),
-        "---\ndescription: Test\nagent: claude\nkeep-warm: 2h\ntools: []\n---\nBase.",
+        "---\ndescription: Test\nharness: claude\nkeep-warm: 2h\ntools: []\n---\nBase.",
     )
     .unwrap();
     std::fs::write(
         root.path().join("subagents/inherited_base.md"),
-        "---\ndescription: Test\nagent: claude\ntools: []\n---\nBase.",
+        "---\ndescription: Test\nharness: claude\ntools: []\n---\nBase.",
     )
     .unwrap();
     std::fs::write(
         root.path().join("subagents/inherited_parent.md"),
-        "---\ndescription: Test\nagent: warm\n---\nBase.",
+        "---\ndescription: Test\nextends: warm\n---\nBase.",
     )
     .unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
@@ -451,7 +451,10 @@ fn tier_exclusions_warn_once_per_definition_and_family() {
         ("claude", ""),
         ("codex", "tier: senior\n"),
         ("routed", "tier: junior\ntools: []\n"),
-        ("exact", "agent: claude\nmodel: claude-custom\ntools: []\n"),
+        (
+            "exact",
+            "harness: claude\nmodel: claude-custom\ntools: []\n",
+        ),
         ("blocked", "model: astra\ntools: []\n"),
     ] {
         std::fs::write(
@@ -490,7 +493,7 @@ fn allowed_tools_warnings_follow_resolved_kind_and_nonempty_rules() {
         )
         .unwrap();
         for (suffix, rules) in [("rules", "[Read]"), ("empty", "[]")] {
-            std::fs::write(root.path().join(format!("agents/{kind}-{suffix}.md")), format!("---\ndescription: Worker\nagent: {kind}\ntools: [Read]\nallowed-tools: {rules}\n---\n")).unwrap();
+            std::fs::write(root.path().join(format!("agents/{kind}-{suffix}.md")), format!("---\ndescription: Worker\nharness: {kind}\ntools: [Read]\nallowed-tools: {rules}\n---\n")).unwrap();
         }
     }
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
@@ -527,7 +530,7 @@ fn antigravity_warnings_name_untranslated_rules_and_the_sandbox_override() {
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
-            format!("---\ndescription: Worker\nagent: antigravity\ntools: [Read]\n{fields}---\n"),
+            format!("---\ndescription: Worker\nharness: antigravity\ntools: [Read]\n{fields}---\n"),
         )
         .unwrap();
     }
@@ -579,7 +582,7 @@ fn host_skill_warnings_follow_definition_isolation_and_keep_success() {
         std::fs::write(
                 root.path().join(format!("agents/{name}.md")),
                 format!(
-                    "---\ndescription: Worker\nagent: pi\nisolation: {isolation}\nskills: {skills}\n---\n"
+                    "---\ndescription: Worker\nharness: pi\nisolation: {isolation}\nskills: {skills}\n---\n"
                 ),
             )
             .unwrap();
@@ -637,16 +640,16 @@ fn shared_lsp_warning_requires_machine_servers_and_named_tool() {
         });
         std::fs::write(
             root.path().join(format!("{namespace}/{name}.md")),
-            format!("---\ndescription: Test\nagent: claude\ntools: [{tools}]\n{skills}---\n"),
+            format!("---\ndescription: Test\nharness: claude\ntools: [{tools}]\n{skills}---\n"),
         )
         .unwrap();
     }
     std::fs::write(
         root.path().join("agents/listed.md"),
-        "---\ndescription: Test\nagent: claude\ntools: [Bash, LSP]\nmcps: [github]\n---\n",
+        "---\ndescription: Test\nharness: claude\ntools: [Bash, LSP]\nmcps: [github]\n---\n",
     )
     .unwrap();
-    std::fs::write(root.path().join("teams/probe.md"), "---\nleader: lead\nstages: [Plan]\nroles:\n  - agent: native\n    role: lead\n    owns: [Plan]\n---\nPipeline.").unwrap();
+    std::fs::write(root.path().join("teams/probe.md"), "---\nleader: lead\nstages: [Plan]\nroles:\n  - profile: native\n    role: lead\n    owns: [Plan]\n---\nPipeline.").unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     assert!(lsp_warnings(&loaded, &rimz::config::MachineConfig::default()).is_empty());
@@ -684,7 +687,7 @@ fn shared_lsp_warning_requires_machine_servers_and_named_tool() {
     .unwrap();
     std::fs::write(
         root.path().join("agents/heir.md"),
-        "---\ndescription: Test\nagent: claude\n---\n",
+        "---\ndescription: Test\nharness: claude\n---\n",
     )
     .unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
@@ -835,14 +838,14 @@ fn validation_resolves_listed_skills_against_the_current_checkout() {
         std::fs::write(
             root.path().join(format!("agents/{kind}-worker.md")),
             format!(
-                "---\ndescription: Worker\nagent: {kind}\ntools: [Skill]\nskills: [proj]\n---\n"
+                "---\ndescription: Worker\nharness: {kind}\ntools: [Skill]\nskills: [proj]\n---\n"
             ),
         )
         .unwrap();
     }
     std::fs::write(
         root.path().join("agents/codex-reference.md"),
-        "---\ndescription: Reference\nagent: codex\ntools: [Skill]\nskills: [proj]\n---\nUse skill(proj).",
+        "---\ndescription: Reference\nharness: codex\ntools: [Skill]\nskills: [proj]\n---\nUse skill(proj).",
     )
     .unwrap();
     let checkout = tempfile::tempdir().unwrap();
@@ -950,7 +953,7 @@ fn load_leaves_a_name_behind_a_skipped_provider_root_link_to_the_launch() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::write(
         root.path().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\ntools: [Skill]\nskills: [deploy, gone]\n---\n",
+        "---\ndescription: Worker\nharness: claude\ntools: [Skill]\nskills: [deploy, gone]\n---\n",
     )
     .unwrap();
     let provider = root.path().join(".claude/skills");
@@ -979,7 +982,7 @@ fn validation_of_a_scoped_profile_reads_the_kinds_own_project_folder() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::write(
         root.path().join("agents/scoped.md"),
-        "---\ndescription: Scoped\nagent: claude\nisolation: scoped\ntools: [Skill]\nskills: [own, absent]\n---\n",
+        "---\ndescription: Scoped\nharness: claude\nisolation: scoped\ntools: [Skill]\nskills: [own, absent]\n---\n",
     )
     .unwrap();
     let checkout = tempfile::tempdir().unwrap();
@@ -1072,7 +1075,7 @@ fn capability_references_error_when_unknown_or_unreachable_and_never_on_skill_te
     ] {
         std::fs::write(
             root.path().join(format!("{namespace}/{name}.md")),
-            format!("---\ndescription: Test\nagent: claude\n{fields}---\n{body}"),
+            format!("---\ndescription: Test\nharness: claude\n{fields}---\n{body}"),
         )
         .unwrap();
     }
@@ -1160,7 +1163,7 @@ fn a_grant_decides_which_rimz_capabilities_a_profile_reaches() {
     .unwrap();
     std::fs::write(
         root.path().join("agents/granted.md"),
-        "---\ndescription: Test\nagent: claude\ntools: [Bash, Skill]\nmcps: []\nskills: []\n---\nBody.",
+        "---\ndescription: Test\nharness: claude\ntools: [Bash, Skill]\nmcps: []\nskills: []\n---\nBody.",
     )
     .unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
@@ -1266,13 +1269,13 @@ fn skill_references_check_lists_disk_and_capability_shorthand() {
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
-            format!("---\ndescription: Test\nagent: claude\n{fields}---\n{body}"),
+            format!("---\ndescription: Test\nharness: claude\n{fields}---\n{body}"),
         )
         .unwrap();
     }
     std::fs::write(
         root.path().join("teams/probe.md"),
-        "---\nleader: lead\nstages: [Plan]\nroles:\n  - agent: open\n    role: lead\n    owns: [Plan]\n---\nTeam body mentions skill(team-missing) and subagent(team-missing).",
+        "---\nleader: lead\nstages: [Plan]\nroles:\n  - profile: open\n    role: lead\n    owns: [Plan]\n---\nTeam body mentions skill(team-missing) and subagent(team-missing).",
     )
     .unwrap();
     let loaded = load(root.path(), SkillCheck::Skip, &Default::default());
@@ -1350,13 +1353,13 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
     for name in ["explorer", "reviewer"] {
         std::fs::write(
             root.path().join(format!("subagents/{name}.md")),
-            "---\ndescription: Child\nagent: claude\ntools: [Read]\n---\nChild.",
+            "---\ndescription: Child\nharness: claude\ntools: [Read]\n---\nChild.",
         )
         .unwrap();
     }
     std::fs::write(
         root.path().join("subagents/child.md"),
-        "---\ndescription: Child\nagent: claude\ntools: [Read]\n---\nUse subagent(explorer).",
+        "---\ndescription: Child\nharness: claude\ntools: [Read]\n---\nUse subagent(explorer).",
     )
     .unwrap();
     for (name, fields, body) in [
@@ -1378,7 +1381,7 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
-            format!("---\ndescription: Test\nagent: claude\n{fields}---\n{body}"),
+            format!("---\ndescription: Test\nharness: claude\n{fields}---\n{body}"),
         )
         .unwrap();
     }
@@ -1427,17 +1430,17 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
     .unwrap();
     std::fs::write(
         cmd_root.path().join("agents/open.md"),
-        "---\ndescription: Test\nagent: claude\ntools: [Bash, Skill]\n---\nUse subagent(agy).",
+        "---\ndescription: Test\nharness: claude\ntools: [Bash, Skill]\n---\nUse subagent(agy).",
     )
     .unwrap();
     std::fs::write(
         cmd_root.path().join("agents/narrow.md"),
-        "---\ndescription: Test\nagent: claude\ntools: [Bash, Skill]\nsubagents: [claude]\n---\nUse subagent(agy).",
+        "---\ndescription: Test\nharness: claude\ntools: [Bash, Skill]\nsubagents: [claude]\n---\nUse subagent(agy).",
     )
     .unwrap();
     std::fs::write(
         cmd_root.path().join("agents/allow-agy.md"),
-        "---\ndescription: Test\nagent: claude\ntools: [Bash, Skill]\nsubagents: [agy]\n---\nUse subagent(agy).",
+        "---\ndescription: Test\nharness: claude\ntools: [Bash, Skill]\nsubagents: [agy]\n---\nUse subagent(agy).",
     )
     .unwrap();
     let cmd_machine: rimz::config::MachineConfig =
@@ -1471,10 +1474,10 @@ fn notes_name_each_kind_whose_definitions_run_on_the_built_in_base() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     for (name, fields) in [
         ("claude", "tools: [Read]\n"),
-        ("on_claude", "agent: claude\n"),
-        ("on_codex", "agent: codex\n"),
-        ("also_codex", "agent: codex\n"),
-        ("on_amp", "agent: amp\n"),
+        ("on_claude", "harness: claude\n"),
+        ("on_codex", "harness: codex\n"),
+        ("also_codex", "harness: codex\n"),
+        ("on_amp", "harness: amp\n"),
     ] {
         let body = if name == "on_amp" { "" } else { "Craft." };
         std::fs::write(
@@ -1505,9 +1508,9 @@ fn a_named_native_tool_beside_a_blanket_grant_warns_at_its_definition() {
     for (name, fields) in [
         ("claude", ""),
         ("codex", "capabilities: [read, ask, rimz]\n"),
-        ("asks", "agent: claude\ntools: [Bash, AskUserQuestion]\n"),
-        ("delegates", "agent: claude\ntools: [Bash, Agent]\n"),
-        ("plain", "agent: claude\ntools: [Bash]\n"),
+        ("asks", "harness: claude\ntools: [Bash, AskUserQuestion]\n"),
+        ("delegates", "harness: claude\ntools: [Bash, Agent]\n"),
+        ("plain", "harness: claude\ntools: [Bash]\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -1620,11 +1623,11 @@ fn embedded_agent_body_accepts_own_workflow_bare_subagent_reference() {
     };
     write(
         "subagents/scout.md",
-        "---\ndescription: Shared scout\nagent: claude\ntools: [Read]\n---\nScout.",
+        "---\ndescription: Shared scout\nharness: claude\ntools: [Read]\n---\nScout.",
     );
     write(
         "agents/outsider.md",
-        "---\ndescription: Outsider\nagent: claude\ntools: [Bash, Skill]\n---\nUse subagent(helper).",
+        "---\ndescription: Outsider\nharness: claude\ntools: [Bash, Skill]\n---\nUse subagent(helper).",
     );
     write(
         "workflows/land/workflow.js",
@@ -1632,15 +1635,15 @@ fn embedded_agent_body_accepts_own_workflow_bare_subagent_reference() {
     );
     write(
         "workflows/land/subagents/helper.md",
-        "---\ndescription: Land helper\nagent: claude\ntools: [Read]\n---\nHelper.",
+        "---\ndescription: Land helper\nharness: claude\ntools: [Read]\n---\nHelper.",
     );
     write(
         "workflows/land/agents/triager.md",
-        "---\ndescription: Triager\nagent: claude\ntools: [Bash, Skill]\nsubagents: [helper]\n---\nUse subagent(helper).",
+        "---\ndescription: Triager\nharness: claude\ntools: [Bash, Skill]\nsubagents: [helper]\n---\nUse subagent(helper).",
     );
     write(
         "workflows/land/agents/narrow.md",
-        "---\ndescription: Narrow\nagent: claude\ntools: [Bash, Skill]\nsubagents: [scout]\n---\nUse subagent(helper).",
+        "---\ndescription: Narrow\nharness: claude\ntools: [Bash, Skill]\nsubagents: [scout]\n---\nUse subagent(helper).",
     );
     write(
         "workflows/other/workflow.js",
@@ -1648,7 +1651,7 @@ fn embedded_agent_body_accepts_own_workflow_bare_subagent_reference() {
     );
     write(
         "workflows/other/agents/worker.md",
-        "---\ndescription: Worker\nagent: claude\ntools: [Bash, Skill]\n---\nUse subagent(helper).",
+        "---\ndescription: Worker\nharness: claude\ntools: [Bash, Skill]\n---\nUse subagent(helper).",
     );
     let machine = rimz::config::MachineConfig::default();
     let loaded = load(root.path(), SkillCheck::Skip, &machine);

@@ -165,12 +165,12 @@ fn child_resume_resolves_recorded_agent_override_from_agents_table() {
     .unwrap();
     std::fs::write(
         root.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
+        "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("subagents/advisor.md"),
-        "---\ndescription: Advisor\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise carefully.\n",
+        "---\ndescription: Advisor\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise carefully.\n",
     )
     .unwrap();
     let machine =
@@ -247,7 +247,7 @@ fn child_resume_replays_recorded_code_mode_over_differing_profile() {
         std::fs::create_dir(root.path().join("subagents")).unwrap();
         std::fs::write(
             root.path().join("subagents/advisor.md"),
-            format!("---\ndescription: Advisor\nagent: codex\ncode-mode: {profile_cm}\n---\n"),
+            format!("---\ndescription: Advisor\nharness: codex\ncode-mode: {profile_cm}\n---\n"),
         )
         .unwrap();
         let machine = crate::config::MachineConfig::parse_text(

@@ -27,14 +27,14 @@ fn flip_and_registration_rewake_reach_receiver_after_done() {
         &env,
         "agents",
         "worker",
-        "description: Team worker\nagent: claude\ntools: []",
+        "description: Team worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "forge",
-        "leader: coder\nstages: [Build, Review]\nroles:\n  - {role: coder, agent: worker, owns: [Build]}\n  - {role: reviewer, agent: worker, owns: [Review]}",
+        "leader: coder\nstages: [Build, Review]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}\n  - {role: reviewer, profile: worker, owns: [Review]}",
         "Complete the work.",
     );
     let received = env.home_root.join("received");

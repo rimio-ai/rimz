@@ -473,7 +473,7 @@ fn in_place_profile_launch_names_the_tab_instead_of_the_wrapper() {
             &env,
             "agents",
             "opus",
-            "description: Opus\nagent: claude\ntools: []",
+            "description: Opus\nharness: claude\ntools: []",
             "",
         );
         let agent_bin = write_sleeping_agent_shim(&env, "claude");
@@ -610,7 +610,7 @@ fn tab_naming_env() -> (Env, PathBuf, PathBuf) {
         &env,
         "agents",
         "opus",
-        "description: Opus\nagent: claude\ntools: []",
+        "description: Opus\nharness: claude\ntools: []",
         "",
     );
     let agent_bin = write_sleeping_agent_shim(&env, "claude");
@@ -664,7 +664,7 @@ impl TabNamingRoom {
             &env,
             "agents",
             "brainstormer",
-            "description: Brainstormer\nagent: claude\ntools: []",
+            "description: Brainstormer\nharness: claude\ntools: []",
             "",
         );
         let session = env.resolve_workspace(&env.project_root).session_name;
@@ -1873,7 +1873,7 @@ fn restart_unsupported_profile_skills_retains_old_pane_and_state() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: amp\nskills: []",
+        "description: Worker\nharness: amp\nskills: []",
         "",
     );
     let panes_before = server.stdout(&["list-panes", "-a", "-F", "#{pane_id}"]);
@@ -2246,7 +2246,7 @@ fn cohort_resume_selects_closed_profile_parent_over_live_child_and_dead_placehol
         &env,
         "agents",
         "astra",
-        "description: Astra\nagent: codex\ntools: []",
+        "description: Astra\nharness: codex\ntools: []",
         "",
     );
     let agent_bin = write_sleeping_agent_shim(&env, "codex");
@@ -3200,14 +3200,14 @@ fn existing_unmanaged_worktree_launch(doorway: &str, spec: &str) {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "duo",
-        "layout: lead+helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}\n  - {role: helper, agent: worker}",
+        "layout: lead+helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}\n  - {role: helper, profile: worker}",
         "Complete the work.",
     );
     let workspace = env.resolve_workspace(&env.project_root);

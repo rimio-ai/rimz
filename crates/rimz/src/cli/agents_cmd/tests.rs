@@ -2302,7 +2302,7 @@ mod launch_options {
         }
         std::fs::write(
             root.path().join("agents/worker.md"),
-            "---\ndescription: Worker\nagent: codex\ntier: senior\ntools: [Bash]\n---\nCraft.",
+            "---\ndescription: Worker\nharness: codex\ntier: senior\ntools: [Bash]\n---\nCraft.",
         )
         .unwrap();
         let mut machine = MachineConfig::default();

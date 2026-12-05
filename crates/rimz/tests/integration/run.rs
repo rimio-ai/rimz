@@ -802,7 +802,7 @@ fn assert_tier_launch(routing: &str, surface: &str) {
     )
     .unwrap();
     std::fs::create_dir_all(env.rimz_home().join("teams")).unwrap();
-    std::fs::write(env.rimz_home().join("teams/duo.md"), "---\ndescription: Duo\nleader: writer\nstages: [Work]\nroles:\n  - role: writer\n    agent: preview\n    owns: [Work]\n  - role: coder\n    agent: preview\n---\nWork together.").unwrap();
+    std::fs::write(env.rimz_home().join("teams/duo.md"), "---\ndescription: Duo\nleader: writer\nstages: [Work]\nroles:\n  - role: writer\n    profile: preview\n    owns: [Work]\n  - role: coder\n    profile: preview\n---\nWork together.").unwrap();
     trust_codex_project(&env, &env.project_root);
     trust_codex_hooks(&env);
     crate::common::trust_claude_project(&env, &env.project_root);
@@ -1885,10 +1885,10 @@ fn assert_subagent_checkout_case(
             "subagents",
             "researcher",
             &if empty == Some("unsupported") {
-                format!("description: Research\nagent: {kind}")
+                format!("description: Research\nharness: {kind}")
             } else {
                 format!(
-                    "description: Research\nagent: {profile_kind}\ntools: [Read]\n\
+                    "description: Research\nharness: {profile_kind}\ntools: [Read]\n\
                      allowed-tools: [Read]\ntimeout: 10m\nempty-dir: {}",
                     !fallback
                         && !matches!(
@@ -6547,7 +6547,7 @@ fn bare_word_naming_a_live_agent_launches_without_reading_the_room() {
             &env,
             "agents",
             name,
-            &format!("description: {name}\nagent: claude\ntools: []"),
+            &format!("description: {name}\nharness: claude\ntools: []"),
             "",
         )
     };
@@ -6557,7 +6557,7 @@ fn bare_word_naming_a_live_agent_launches_without_reading_the_room() {
         &env,
         "teams",
         "forge",
-        "leader: planner\nstages: [Build]\nroles:\n  - {role: planner, agent: worker, owns: [Build]}",
+        "leader: planner\nstages: [Build]\nroles:\n  - {role: planner, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     // A run home another RimZ version wrote: a launch that read it would
@@ -6636,7 +6636,7 @@ fn bare_word_naming_a_live_agent_launches_without_reading_the_room() {
         &env,
         "teams",
         "planner",
-        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     launches(&["teams", "planner"], None, "launched planner in ");

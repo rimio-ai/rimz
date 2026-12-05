@@ -81,19 +81,19 @@ fn caller_actual_kind_base_governs_allowlist_and_catalog() {
         ),
         (
             "agents/mute.md",
-            "---\ndescription: Mute\nagent: codex\nsubagents: []\n---\nMute.",
+            "---\ndescription: Mute\nharness: codex\nsubagents: []\n---\nMute.",
         ),
         (
             "agents/reviewer.md",
-            "---\ndescription: Reviewer\nagent: antigravity\n---\nReviewer.",
+            "---\ndescription: Reviewer\nharness: antigravity\n---\nReviewer.",
         ),
         (
             "subagents/advisor.md",
-            "---\ndescription: Advisor\nagent: antigravity\n---\nAdvisor.",
+            "---\ndescription: Advisor\nharness: antigravity\n---\nAdvisor.",
         ),
         (
             "subagents/other.md",
-            "---\ndescription: Other\nagent: codex\n---\nOther.",
+            "---\ndescription: Other\nharness: codex\n---\nOther.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -442,11 +442,11 @@ fn profile_without_own_subagents_falls_back_to_kind_base_unless_native_agent_too
         std::fs::write(path, format!("---\ndescription: d\n{yaml}\n---\nB.\n")).unwrap();
     };
     def("agents/claude.md", "tools: [Read]\nsubagents: [other]");
-    def("subagents/advisor.md", "agent: claude");
-    def("subagents/other.md", "agent: claude");
-    def("agents/parent.md", "agent: claude\nsubagents: [advisor]");
-    def("agents/child.md", "agent: parent");
-    def("agents/native.md", "agent: claude\ntools: [Agent]");
+    def("subagents/advisor.md", "harness: claude");
+    def("subagents/other.md", "harness: claude");
+    def("agents/parent.md", "harness: claude\nsubagents: [advisor]");
+    def("agents/child.md", "extends: parent");
+    def("agents/native.md", "harness: claude\ntools: [Agent]");
     let loaded = crate::config::definitions::load(
         home.path(),
         crate::config::definitions::SkillCheck::Skip,
@@ -490,15 +490,15 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
     };
     write(
         "subagents/helper.md",
-        "---\ndescription: Shared helper\nagent: claude\neffort: low\ntools: [Read]\n---\nShared.",
+        "---\ndescription: Shared helper\nharness: claude\neffort: low\ntools: [Read]\n---\nShared.",
     );
     write(
         "subagents/scout.md",
-        "---\ndescription: Shared scout\nagent: claude\ntools: [Read]\n---\nScout.",
+        "---\ndescription: Shared scout\nharness: claude\ntools: [Read]\n---\nScout.",
     );
     write(
         "agents/parent_with_helper.md",
-        "---\ndescription: Shared parent\nagent: claude\nsubagents: [helper, scout]\n---\nParent.",
+        "---\ndescription: Shared parent\nharness: claude\nsubagents: [helper, scout]\n---\nParent.",
     );
     write(
         "workflows/land/workflow.js",
@@ -506,19 +506,19 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
     );
     write(
         "workflows/land/subagents/helper.md",
-        "---\ndescription: Land helper\nagent: codex\neffort: high\nfast: true\ntools: [Read]\n---\nLand helper.",
+        "---\ndescription: Land helper\nharness: codex\neffort: high\nfast: true\ntools: [Read]\n---\nLand helper.",
     );
     write(
         "workflows/land/agents/triager.md",
-        "---\ndescription: Land triager\nagent: claude\nsubagents: [helper, scout]\n---\nTriager.",
+        "---\ndescription: Land triager\nharness: claude\nsubagents: [helper, scout]\n---\nTriager.",
     );
     write(
         "workflows/land/agents/open_triager.md",
-        "---\ndescription: Open triager\nagent: claude\n---\nOpen.",
+        "---\ndescription: Open triager\nharness: claude\n---\nOpen.",
     );
     write(
         "workflows/land/agents/inherited_triager.md",
-        "---\ndescription: Inherited triager\nagent: parent_with_helper\n---\nInherited.",
+        "---\ndescription: Inherited triager\nextends: parent_with_helper\n---\nInherited.",
     );
     write(
         "workflows/other/workflow.js",
@@ -526,11 +526,11 @@ fn embedded_caller_catalog_shows_own_subagents_bare_and_hides_embedded_from_othe
     );
     write(
         "workflows/other/subagents/secret.md",
-        "---\ndescription: Other secret\nagent: claude\ntools: [Read]\n---\nSecret.",
+        "---\ndescription: Other secret\nharness: claude\ntools: [Read]\n---\nSecret.",
     );
     write(
         "workflows/other/agents/worker.md",
-        "---\ndescription: Other worker\nagent: claude\n---\nWorker.",
+        "---\ndescription: Other worker\nharness: claude\n---\nWorker.",
     );
     let loaded = crate::config::definitions::load(
         home.path(),
@@ -613,15 +613,15 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
     };
     write(
         "subagents/reviewer.md",
-        "---\ndescription: Shared reviewer\nagent: claude\ntools: [Read]\n---\nShared reviewer.",
+        "---\ndescription: Shared reviewer\nharness: claude\ntools: [Read]\n---\nShared reviewer.",
     );
     write(
         "subagents/helper.md",
-        "---\ndescription: Shared helper\nagent: claude\ntools: [Read]\n---\nShared helper.",
+        "---\ndescription: Shared helper\nharness: claude\ntools: [Read]\n---\nShared helper.",
     );
     write(
         "subagents/scout.md",
-        "---\ndescription: Shared scout\nagent: claude\ntools: [Read]\n---\nShared scout.",
+        "---\ndescription: Shared scout\nharness: claude\ntools: [Read]\n---\nShared scout.",
     );
     write(
         "workflows/land/workflow.js",
@@ -629,15 +629,15 @@ fn embedded_catalog_hides_shared_subagents_claimed_by_workflow_agent_tree_or_bro
     );
     write(
         "workflows/land/agents/open_triager.md",
-        "---\ndescription: Open triager\nagent: claude\n---\nOpen.",
+        "---\ndescription: Open triager\nharness: claude\n---\nOpen.",
     );
     write(
         "workflows/land/agents/reviewer.md",
-        "---\ndescription: Land agent reviewer\nagent: claude\n---\nAgent reviewer.",
+        "---\ndescription: Land agent reviewer\nharness: claude\n---\nAgent reviewer.",
     );
     write(
         "workflows/land/subagents/helper.md",
-        "---\ndescription: Broken land helper\nagent: nonexistent_parent\n---\nBroken.",
+        "---\ndescription: Broken land helper\nextends: nonexistent_parent\n---\nBroken.",
     );
     let loaded = crate::config::definitions::load(
         home.path(),
@@ -691,11 +691,11 @@ fn bare_harness_seat_reads_actual_kind_base_allowlist_and_catalog() {
         ),
         (
             "subagents/scout.md",
-            "---\ndescription: Scout\nagent: codex\ntools: [Read]\n---\nScout.\n",
+            "---\ndescription: Scout\nharness: codex\ntools: [Read]\n---\nScout.\n",
         ),
         (
             "subagents/other.md",
-            "---\ndescription: Other\nagent: codex\ntools: [Read]\n---\nOther.\n",
+            "---\ndescription: Other\nharness: codex\ntools: [Read]\n---\nOther.\n",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();

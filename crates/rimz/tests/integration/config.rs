@@ -513,7 +513,7 @@ fn agents_validate_refuses_what_launch_refuses() {
         &env,
         "teams",
         "probe",
-        "leader: lead\nstages: [Plan]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]",
+        "leader: lead\nstages: [Plan]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]",
         "Pipeline.",
     );
     env.rimz()
@@ -539,14 +539,14 @@ fn agents_explain_refuses_only_a_machine_team_whose_layout_cell_does_not_resolve
         &env,
         "agents",
         "lead",
-        "description: Lead\nagent: claude\ntools: []",
+        "description: Lead\nharness: claude\ntools: []",
         "",
     );
     let crew = crate::common::write_definition(
         &env,
         "teams",
         "crew",
-        "leader: lead\nstages: [Build]\nlayout: \"lead,proj\"\nroles:\n  - {role: lead, agent: lead, owns: [Build]}",
+        "leader: lead\nstages: [Build]\nlayout: \"lead,proj\"\nroles:\n  - {role: lead, profile: lead, owns: [Build]}",
         "Build.",
     );
     let broken: Vec<_> = ["peer", "sh"]
@@ -557,7 +557,7 @@ fn agents_explain_refuses_only_a_machine_team_whose_layout_cell_does_not_resolve
                 "teams",
                 name,
                 "leader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\n\
-                 roles:\n  - {role: lead, agent: lead, owns: [Build]}",
+                 roles:\n  - {role: lead, profile: lead, owns: [Build]}",
                 "Build.",
             );
             (name, path)
@@ -626,7 +626,7 @@ fn agents_validate_loads_live_pack_definitions_and_warns_for_unknown_manifest_ke
     let definition = source.path().join("agents/packed.md");
     std::fs::write(
         &definition,
-        "---\ndescription: Pack worker\nagent: pi\n---\n",
+        "---\ndescription: Pack worker\nharness: pi\n---\n",
     )
     .unwrap();
     rimz::packs::install(&env.rimz_home(), source.path()).unwrap();
@@ -666,7 +666,7 @@ fn agents_validate_loads_live_pack_definitions_and_warns_for_unknown_manifest_ke
     );
     std::fs::write(
         &definition,
-        "---\ndescription: Edited pack worker\nagent: pi\n---\n",
+        "---\ndescription: Edited pack worker\nharness: pi\n---\n",
     )
     .unwrap();
     env.rimz()
@@ -701,7 +701,7 @@ fn agents_validate_and_explain_refuse_a_non_prompt_kind_base_until_deleted() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: amp",
+        "description: Worker\nharness: amp",
         "",
     );
     write_machine_file(&base, "---\ndescription: Base\n---\nBase.");
@@ -901,7 +901,7 @@ fn agents_validate_refuses_a_non_prompt_craft_without_create_advice() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: amp",
+        "description: Worker\nharness: amp",
         "Craft.",
     );
     env.rimz()
@@ -924,7 +924,7 @@ fn agents_explain_names_definition_prompt_on_kind_override() {
         &env,
         "agents",
         "reviewer",
-        "description: Reviewer\nagent: claude\ntools: [Read]",
+        "description: Reviewer\nharness: claude\ntools: [Read]",
         "Craft.",
     );
     env.rimz()
@@ -951,7 +951,7 @@ fn agents_validate_accepts_opencode_models_in_both_namespaces() {
             &env,
             namespace,
             &format!("{namespace}-worker"),
-            "description: Worker\nagent: opencode\nmodel: gpt-5\nfast: true\nauto-compact: 200k",
+            "description: Worker\nharness: opencode\nmodel: gpt-5\nfast: true\nauto-compact: 200k",
             "",
         );
     }
@@ -983,7 +983,7 @@ fn agents_validate_warns_only_for_explicit_sandbox_without_a_switch() {
             &env,
             "agents",
             name,
-            &format!("agent: {kind}\ndescription: Worker\n{isolation}{tools}"),
+            &format!("harness: {kind}\ndescription: Worker\n{isolation}{tools}"),
             "",
         );
     }
@@ -1033,7 +1033,7 @@ fn keep_warm_while_refusals_follow_definition_loading_boundaries() {
                     "teams",
                     "mill",
                     &format!(
-                        "leader: lead\nstages: [Plan]\nkeep-warm: {{ while: '{clause}' }}\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]"
+                        "leader: lead\nstages: [Plan]\nkeep-warm: {{ while: '{clause}' }}\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]"
                     ),
                     "Pipeline.",
                 );
@@ -1082,11 +1082,11 @@ fn agents_home_definitions_feed_both_profile_catalogues_without_kind_rows() {
     crate::common::write_kind_base(&env, "codex");
     write_machine_file(
         &env.agents_home().join("agents/explorer.md"),
-        "---\nagent: claude\ntools: []\ndescription: Maps the main workspace\n---\n",
+        "---\nharness: claude\ntools: []\ndescription: Maps the main workspace\n---\n",
     );
     write_machine_file(
         &env.agents_home().join("subagents/explorer-child.md"),
-        "---\nagent: codex\ntools: []\ndescription: Maps a delegated workspace\n---\n",
+        "---\nharness: codex\ntools: []\ndescription: Maps a delegated workspace\n---\n",
     );
 
     for (doorway, expected_name, expected_agent, expected_description) in [
@@ -2709,14 +2709,14 @@ dsn = "https://k@o0.ingest.sentry.io/0"
 fn setup_yes_keeps_markdown_team_and_launch_preferences() {
     let env = Env::new();
     let team_path = env.agents_home().join("teams/duo.md");
-    let source = "---\nleader: lead\nstages: [Plan]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]\n---\nPipeline.";
+    let source = "---\nleader: lead\nstages: [Plan]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]\n---\nPipeline.";
     write_machine_file(
         &env.agents_home().join("agents/codex.md"),
         "---\ndescription: Base\n---\nBase.",
     );
     write_machine_file(
         &env.agents_home().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: codex\ntools: []\n---\n",
+        "---\ndescription: Worker\nharness: codex\ntools: []\n---\n",
     );
     write_machine_file(&team_path, source);
     write_machine_file(&machine_config_path(&env), "[agents]\nplacement = 'tab'\n");

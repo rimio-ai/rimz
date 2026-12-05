@@ -1147,7 +1147,7 @@ fn set_is_not_locked_out_by_a_broken_definition_set() {
         ),
         (
             "teams/probe.md",
-            "---\nleader: lead\nstages: [Plan]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]\n---\nPipeline.",
+            "---\nleader: lead\nstages: [Plan]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]\n---\nPipeline.",
         ),
     ] {
         let path = dir.path().join(file);

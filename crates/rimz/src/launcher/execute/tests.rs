@@ -432,7 +432,7 @@ fn a_session_leader_on_a_team_of_tiered_seats_is_resident() {
     for (name, fields) in [
         ("claude", ""),
         ("codex", ""),
-        ("tiered", "agent: codex\ntier: principal\ntools: [Read]\n"),
+        ("tiered", "harness: codex\ntier: principal\ntools: [Read]\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),

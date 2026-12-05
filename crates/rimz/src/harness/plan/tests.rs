@@ -886,7 +886,7 @@ fn role_tools_render_once_for_every_profile_cell_path() {
         ),
         (
             "worker",
-            format!("---\ndescription: Worker\nagent: claude\ntools: {tools}\n---\n"),
+            format!("---\ndescription: Worker\nharness: claude\ntools: {tools}\n---\n"),
         ),
     ] {
         std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();
@@ -1007,7 +1007,7 @@ fn carried_tools_warn_for_loss_and_skip_only_where_unsupported() {
             .join(", ");
         std::fs::write(
             root.path().join("agents/worker.md"),
-            format!("---\ndescription: Worker\nagent: claude\ntools: [{tools_yaml}]\n---\n"),
+            format!("---\ndescription: Worker\nharness: claude\ntools: [{tools_yaml}]\n---\n"),
         )
         .unwrap();
         let loaded = crate::config::definitions::load(
@@ -1068,7 +1068,7 @@ fn carried_tools_warn_for_loss_and_skip_only_where_unsupported() {
         ),
         (
             "worker",
-            "---\ndescription: Worker\nagent: claude\ntools: [Bash]\n---\n",
+            "---\ndescription: Worker\nharness: claude\ntools: [Bash]\n---\n",
         ),
     ] {
         std::fs::write(codex_root.path().join(format!("agents/{name}.md")), body).unwrap();
@@ -1157,7 +1157,7 @@ fn cross_kind_harness_refuses_incompatible_model_unless_launch_replaces_it() {
         }
         std::fs::write(
             root.path().join("agents/worker.md"),
-            format!("---\ndescription: Worker\nagent: {source}\nmodel: {model}\n---\n"),
+            format!("---\ndescription: Worker\nharness: {source}\nmodel: {model}\n---\n"),
         )
         .unwrap();
         let loaded = crate::config::definitions::load(
@@ -1224,7 +1224,7 @@ fn compaction_default_follows_the_engine_but_declared_values_warn() {
     for (name, extra) in [("inherited", ""), ("declared", "\nauto-compact: 272k")] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
-            format!("---\ndescription: Probe.\nagent: claude\ntools: []{extra}\n---\n"),
+            format!("---\ndescription: Probe.\nharness: claude\ntools: []{extra}\n---\n"),
         )
         .unwrap();
     }
@@ -2741,27 +2741,27 @@ fn finalized_smart_compact_warns_only_for_explicit_skipping_seats() {
         (
             root.path(),
             "agents/base.md",
-            "---\ndescription: Base\nagent: amp\nsmart-compact: 200k\n---\n",
+            "---\ndescription: Base\nharness: amp\nsmart-compact: 200k\n---\n",
         ),
         (
             root.path(),
             "agents/coder.md",
-            "---\ndescription: Coder\nagent: base\n---\n",
+            "---\ndescription: Coder\nextends: base\n---\n",
         ),
         (
             root.path(),
             "agents/muted.md",
-            "---\ndescription: Muted\nagent: base\nsmart-compact: off\n---\n",
+            "---\ndescription: Muted\nextends: base\nsmart-compact: off\n---\n",
         ),
         (
             root.path(),
             "agents/enabled.md",
-            "---\ndescription: Enabled\nagent: codex\nsmart-compact: 200k\n---\n",
+            "---\ndescription: Enabled\nharness: codex\nsmart-compact: 200k\n---\n",
         ),
         (
             sub_root.path(),
             "subagents/coder.md",
-            "---\ndescription: Sub coder\nagent: kiro\nsmart-compact: 60%\n---\n",
+            "---\ndescription: Sub coder\nharness: kiro\nsmart-compact: 60%\n---\n",
         ),
     ] {
         std::fs::write(dir.join(rel), body).unwrap();
@@ -2952,7 +2952,7 @@ fn failed_definitions_refuse_only_the_requested_launch() {
     }
     std::fs::write(
         root.path().join("agents/good.md"),
-        "---\ndescription: Good\nagent: codex\ntools: []\n---\n",
+        "---\ndescription: Good\nharness: codex\ntools: []\n---\n",
     )
     .unwrap();
     let machine =
@@ -3858,7 +3858,7 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
     std::fs::create_dir(root.path().join("agents")).unwrap();
     std::fs::write(
         root.path().join("agents/readseat.md"),
-        "---\ndescription: Reader.\nagent: amp\ntools: [Read]\n---\n",
+        "---\ndescription: Reader.\nharness: amp\ntools: [Read]\n---\n",
     )
     .unwrap();
     for (name, mcps) in [
@@ -3869,7 +3869,7 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
-            format!("---\ndescription: Seat.\nagent: amp\n{mcps}---\n"),
+            format!("---\ndescription: Seat.\nharness: amp\n{mcps}---\n"),
         )
         .unwrap();
     }
@@ -6643,7 +6643,7 @@ fn mini_overrides_keep_the_tier_model_and_record_the_runtime() {
     .unwrap();
     std::fs::write(
         root.path().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: opencode\nmodel: deepseek-v4.1-flash\n---\nCraft.",
+        "---\ndescription: Worker\nharness: opencode\nmodel: deepseek-v4.1-flash\n---\nCraft.",
     )
     .unwrap();
     let mut machine = MachineConfig::default();
@@ -6720,7 +6720,7 @@ fn tier_override_changes_the_supervised_launch_runtime_unless_pinned() {
     }
     std::fs::write(
         root.path().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: codex\ntier: senior\ntools: [Bash]\n---\nCraft.",
+        "---\ndescription: Worker\nharness: codex\ntier: senior\ntools: [Bash]\n---\nCraft.",
     )
     .unwrap();
     let mut machine = MachineConfig::default();
@@ -6774,7 +6774,7 @@ fn definition_timeout_survives_harness_tier_and_model_overrides() {
     }
     std::fs::write(
         root.path().join("subagents/worker.md"),
-        "---\ndescription: Worker\nagent: codex\ntier: senior\ntools: [Bash]\ntimeout: 90m\n---\nCraft.",
+        "---\ndescription: Worker\nharness: codex\ntier: senior\ntools: [Bash]\ntimeout: 90m\n---\nCraft.",
     )
     .unwrap();
     let mut machine = MachineConfig::default();
@@ -6823,7 +6823,7 @@ fn supervised_account_pin_keeps_the_provider_while_unpinned_falls_back() {
     for (name, fields) in [
         ("claude", ""),
         ("codex", ""),
-        ("sonnet", "agent: claude\ntier: junior\ntools: [Read]\n"),
+        ("sonnet", "harness: claude\ntier: junior\ntools: [Read]\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -7704,22 +7704,22 @@ fn harness_pin_and_model_routing_through_supervised_entry() {
         ),
         (
             "agents/tiered_worker.md",
-            "---\ndescription: Tiered worker\nagent: claude\ntier: senior\neffort: medium\n\
+            "---\ndescription: Tiered worker\nharness: claude\ntier: senior\neffort: medium\n\
              tools: [Bash]\n---\nWorker craft.",
         ),
         (
             "subagents/advisor.md",
-            "---\ndescription: Advisor\nagent: antigravity\nmodel: neon\neffort: high\n\
+            "---\ndescription: Advisor\nharness: antigravity\nmodel: neon\neffort: high\n\
              fast: on\nisolation: sandbox\ntools: [Read, Grep]\n---\nAdvisor craft.",
         ),
         (
             "subagents/explorer.md",
-            "---\ndescription: Explorer\nagent: claude\nmodel: sonnet\neffort: medium\n\
+            "---\ndescription: Explorer\nharness: claude\nmodel: sonnet\neffort: medium\n\
              tools: [Read, Grep]\n---\nExplorer craft.",
         ),
         (
             "subagents/finder.md",
-            "---\ndescription: Finder\nagent: codex\nmodel: astra\neffort: low\n\
+            "---\ndescription: Finder\nharness: codex\nmodel: astra\neffort: low\n\
              tools: [Read, Grep]\n---\nFinder craft.",
         ),
     ] {
@@ -7919,13 +7919,13 @@ fn a_minimax_definition_and_seat_on_the_built_in_base_send_only_their_own_prompt
     std::fs::create_dir_all(root.path().join("teams")).unwrap();
     std::fs::write(
         root.path().join("agents/mm.md"),
-        "---\ndescription: Probe.\nagent: minimax\n---\nCraft.",
+        "---\ndescription: Probe.\nharness: minimax\n---\nCraft.",
     )
     .unwrap();
     std::fs::write(
         root.path().join("teams/probe.md"),
-        "---\ndescription: Probe.\nleader: lead\nstages: [Plan, Review]\nroles:\n  - agent: mm\n    \
-         role: lead\n    owns: [Plan]\n  - agent: mm\n    role: judge\n    owns: [Review]\n---\n\
+        "---\ndescription: Probe.\nleader: lead\nstages: [Plan, Review]\nroles:\n  - profile: mm\n    \
+         role: lead\n    owns: [Plan]\n  - profile: mm\n    role: judge\n    owns: [Review]\n---\n\
          Pipeline.",
     )
     .unwrap();
@@ -7949,7 +7949,7 @@ fn a_launch_prompt_file_composes_onto_the_built_in_body_of_a_bodyless_definition
     std::fs::create_dir_all(root.path().join("agents")).unwrap();
     std::fs::write(
         root.path().join("agents/worker.md"),
-        "---\ndescription: Probe.\nagent: claude\n---\n",
+        "---\ndescription: Probe.\nharness: claude\n---\n",
     )
     .unwrap();
     let extra = root.path().join("extra.md");
@@ -7998,12 +7998,12 @@ fn model_inherit_supervised_launch_rules() {
     .unwrap();
     std::fs::write(
         root.path().join("subagents/pinned_claude.md"),
-        "---\ndescription: Pinned claude.\nagent: claude\nmodel: inherit\n---\nPinned worker.",
+        "---\ndescription: Pinned claude.\nharness: claude\nmodel: inherit\n---\nPinned worker.",
     )
     .unwrap();
     std::fs::write(
         root.path().join("subagents/pinned_codex.md"),
-        "---\ndescription: Pinned codex.\nagent: codex\nmodel: inherit\ncapabilities: [read]\n---\nPinned codex.",
+        "---\ndescription: Pinned codex.\nharness: codex\nmodel: inherit\ncapabilities: [read]\n---\nPinned codex.",
     )
     .unwrap();
     let machine =
@@ -8231,20 +8231,20 @@ fn resolve_launch_embedded_admission_controls_spec() {
         ("workflows/land/workflow.js", ""),
         (
             "workflows/land/agents/x.md",
-            "---\ndescription: Land X\nagent: claude\ntools: [Read]\n---\nLand.",
+            "---\ndescription: Land X\nharness: claude\ntools: [Read]\n---\nLand.",
         ),
         (
             "workflows/land/subagents/helper.md",
-            "---\ndescription: Land helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+            "---\ndescription: Land helper\nharness: claude\ntools: [Read]\n---\nHelp.",
         ),
         ("workflows/other/workflow.js", ""),
         (
             "workflows/other/agents/x.md",
-            "---\ndescription: Other X\nagent: claude\ntools: [Read]\n---\nOther.",
+            "---\ndescription: Other X\nharness: claude\ntools: [Read]\n---\nOther.",
         ),
         (
             "workflows/other/subagents/helper.md",
-            "---\ndescription: Other helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+            "---\ndescription: Other helper\nharness: claude\ntools: [Read]\n---\nHelp.",
         ),
     ] {
         let path = root.path().join(rel);
@@ -8377,7 +8377,7 @@ fn stray_file_or_unreadable_workflow_tree_never_blocks_shared_launches() {
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
     std::fs::write(
         home.path().join("agents/planner.md"),
-        "---\ndescription: Shared planner\nagent: claude\n---\nPlan.\n",
+        "---\ndescription: Shared planner\nharness: claude\n---\nPlan.\n",
     )
     .unwrap();
     std::fs::create_dir_all(home.path().join("workflows/foo")).unwrap();
@@ -8475,7 +8475,7 @@ fn harness_pin_refuses_incompatible_model_on_solo_team_role_and_raw_passthrough(
     .unwrap();
     std::fs::write(
         dir.path().join("teams/mix.md"),
-        "---\ndescription: Mix\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    agent: claude_worker\n    owns: [Work]\n  - role: coder\n    agent: codex_worker\n---\nMix.\n",
+        "---\ndescription: Mix\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: claude_worker\n    owns: [Work]\n  - role: coder\n    profile: codex_worker\n---\nMix.\n",
     )
     .unwrap();
     let machine =

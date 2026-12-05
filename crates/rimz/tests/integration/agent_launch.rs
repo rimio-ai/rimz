@@ -529,7 +529,7 @@ fn assert_empty_dir_launch(kind: &str, multi: bool, explicit_cwd: bool, empty_ca
         &env,
         "agents",
         "researcher",
-        &format!("description: Research\nagent: {kind}\ntools: [Read]\nempty-dir: true"),
+        &format!("description: Research\nharness: {kind}\ntools: [Read]\nempty-dir: true"),
         "",
     );
     let shim = crate::common::write_failing_agent_shim(&env, kind, 1);
@@ -674,14 +674,14 @@ fn saved_untrusted_warns_for_agents_and_refuses_teams() {
             &env,
             "agents",
             "worker",
-            "description: Worker\nagent: codex\ntools: []",
+            "description: Worker\nharness: codex\ntools: []",
             "",
         );
         crate::common::write_definition(
             &env,
             "teams",
             "solo",
-            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
             "Complete the work.",
         );
         let shim = crate::common::write_failing_agent_shim(&env, "codex", 1);
@@ -824,14 +824,14 @@ fn assert_agent_folder_launch(shape: &str) {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "duo",
-        "layout: lead,worker\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}\n  - {role: worker, agent: worker}",
+        "layout: lead,worker\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}\n  - {role: worker, profile: worker}",
         "Work together.",
     );
     let before = serde_json::to_value(env.store().snapshot_cached().unwrap().agents).unwrap();
@@ -1413,14 +1413,14 @@ fn assert_launch_focus_version(args: &[&str], agent: bool, action: &str, version
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "duo",
-        "layout: lead,worker\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}\n  - {role: worker, agent: worker}",
+        "layout: lead,worker\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}\n  - {role: worker, profile: worker}",
         "Complete the work.",
     );
     let hold = action.starts_with("hold-");
@@ -1444,7 +1444,7 @@ fn assert_launch_focus_version(args: &[&str], agent: bool, action: &str, version
             &env,
             "teams",
             "solo",
-            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
             "Complete the work.",
         );
     }
@@ -2491,7 +2491,7 @@ fn message_create_from_an_agent_opens_a_no_report_launch_run() {
         &env,
         "agents",
         "worker",
-        "description: Test worker\nagent: claude\ncapabilities: [read]",
+        "description: Test worker\nharness: claude\ncapabilities: [read]",
         "Work the task.",
     );
     std::fs::write(
@@ -2704,14 +2704,14 @@ fn agent_continue_refilled_cell_defaults_to_nobody_unless_own_seeds_agree_on_lau
                     env,
                     "agents",
                     "worker",
-                    "description: Worker\nagent: codex\ncapabilities: [read]",
+                    "description: Worker\nharness: codex\ncapabilities: [read]",
                     "Work.",
                 );
                 crate::common::write_definition(
                     env,
                     "teams",
                     "solo",
-                    "description: Solo\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+                    "description: Solo\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
                     "Work.",
                 );
                 // Seed a closed team member whose conversation file is absent while the board
@@ -2851,14 +2851,14 @@ fn shell_launch_with_report_notes_no_recipient_for_agent_and_team_only() {
         &env,
         "agents",
         "worker",
-        "description: Test worker\nagent: claude\ncapabilities: [read]",
+        "description: Test worker\nharness: claude\ncapabilities: [read]",
         "Work the task.",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "solo",
-        "description: Solo team\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "description: Solo team\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     std::fs::write(
@@ -6624,13 +6624,13 @@ fn user_shell_launches_a_subagent_profile_as_a_top_level_agent() {
         (
             "agents",
             "main-only",
-            "description: Main\nagent: claude\ntools: []",
+            "description: Main\nharness: claude\ntools: []",
             "",
         ),
         (
             "subagents",
             "scout",
-            "description: Scout\nagent: claude\nmodel: sonnet\ntools: []",
+            "description: Scout\nharness: claude\nmodel: sonnet\ntools: []",
             "",
         ),
     ] {
@@ -6752,7 +6752,7 @@ fn user_shell_launches_a_subagent_profile_as_a_top_level_agent() {
         &env,
         "teams",
         "forge",
-        "leader: scout\nstages: [Build]\nroles:\n  - {role: scout, agent: main-only, owns: [Build]}",
+        "leader: scout\nstages: [Build]\nroles:\n  - {role: scout, profile: main-only, owns: [Build]}",
         "Ship it.",
     );
     crate::channel::register_idle_lane_agent(&env, "sess-forge", "forge", Some("forge"));
@@ -7813,7 +7813,7 @@ fn explain_names_where_each_tuning_value_came_from() {
             &env,
             "agents",
             name,
-            &format!("description: Tuned\nagent: claude\ntools: [Read]{extra}"),
+            &format!("description: Tuned\nharness: claude\ntools: [Read]{extra}"),
             "",
         );
     }
@@ -7822,15 +7822,15 @@ fn explain_names_where_each_tuning_value_came_from() {
         "teams",
         "squad",
         "description: Squad\nleader: lead\nstages: [Plan, Review]\nroles:\n  \
-         - agent: plain\n    role: lead\n    owns: [Plan]\n    fast: off\n  \
-         - agent: plain\n    role: judge\n    owns: [Review]",
+         - profile: plain\n    role: lead\n    owns: [Plan]\n    fast: off\n  \
+         - profile: plain\n    role: judge\n    owns: [Review]",
         "Plan, then review.",
     );
     crate::common::write_definition(
         &env,
         "subagents",
         "scout",
-        "description: Scout\nagent: codex\ntools: [Read]",
+        "description: Scout\nharness: codex\ntools: [Read]",
         "",
     );
     let explain = |args: &[&str]| -> serde_json::Value {
@@ -8088,7 +8088,7 @@ fn explain_kind_override_uses_only_the_final_kinds_defaults() {
             &env,
             "agents",
             "reviewer",
-            "description: Reviewer\nagent: claude\ntools: [Read]",
+            "description: Reviewer\nharness: claude\ntools: [Read]",
             "Review the code.",
         );
         let output = env
@@ -8118,7 +8118,7 @@ fn explain_kind_override_uses_only_the_final_kinds_defaults() {
             &env,
             "agents",
             "reviewer",
-            "description: Reviewer\nagent: claude\ntools: [Read]\neffort: high",
+            "description: Reviewer\nharness: claude\ntools: [Read]\neffort: high",
             "Review the code.",
         );
         let warning = if kind == "opencode" {
@@ -8181,7 +8181,7 @@ fn validate_and_explain_refuse_claude_default_tools() {
         // Written by hand: `write_definition` would add a home kind base over the built-in one.
         std::fs::write(
             env.agents_home().join(format!("agents/{name}.md")),
-            format!("---\ndescription: probe\nagent: claude\ntools: {tools}\n---\n"),
+            format!("---\ndescription: probe\nharness: claude\ntools: {tools}\n---\n"),
         )
         .unwrap();
     }
@@ -8226,7 +8226,7 @@ fn explain_skill_callability_follows_the_applied_tools_list() {
             &env,
             "agents",
             name,
-            &format!("description: Reader\nagent: pi{tools}"),
+            &format!("description: Reader\nharness: pi{tools}"),
             "Read the code.",
         );
         let output = env
@@ -8301,9 +8301,9 @@ fn explain_shows_the_grant_of_the_launch() {
     for (name, frontmatter) in [
         (
             "crew",
-            "agent: claude\ncapabilities: [read]\nallowed-tools: [\"Read(src/*)\"]",
+            "harness: claude\ncapabilities: [read]\nallowed-tools: [\"Read(src/*)\"]",
         ),
-        ("pi-crew", "agent: pi\ncapabilities: [read]"),
+        ("pi-crew", "harness: pi\ncapabilities: [read]"),
     ] {
         crate::common::write_definition(
             &env,
@@ -8317,14 +8317,14 @@ fn explain_shows_the_grant_of_the_launch() {
     for (name, frontmatter) in [
         (
             "granted",
-            "agent: crew\ncapabilities: [+bash, +rimz-lsp]\nallowed-tools: [\"+Bash(git *)\"]",
+            "extends: crew\ncapabilities: [+bash, +rimz-lsp]\nallowed-tools: [\"+Bash(git *)\"]",
         ),
-        ("web", "agent: pi-crew\ncapabilities: [+web]"),
+        ("web", "extends: pi-crew\ncapabilities: [+web]"),
         (
             "skill-less",
-            "agent: pi-crew\ncapabilities: [+rimz-lsp]\nskills: []",
+            "extends: pi-crew\ncapabilities: [+rimz-lsp]\nskills: []",
         ),
-        ("native", "agent: pi"),
+        ("native", "harness: pi"),
     ] {
         crate::common::write_definition(
             &env,
@@ -8490,42 +8490,42 @@ fn explain_prints_the_plan_without_side_effects() {
         &env,
         "agents",
         "writer",
-        "description: Writer\nagent: claude\nmodel: fable\neffort: high\nmode: ask\ntools: [Skill]",
+        "description: Writer\nharness: claude\nmodel: fable\neffort: high\nmode: ask\ntools: [Skill]",
         "More instructions.",
     );
     crate::common::write_definition(
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: writer\nskills: []",
+        "description: Worker\nextends: writer\nskills: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "agents",
         "fast",
-        "description: Fast worker\nagent: codex\ntools: []",
+        "description: Fast worker\nharness: codex\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "agents",
         "leader",
-        "description: Team leader\nagent: claude\ntools: [Skill]",
+        "description: Team leader\nharness: claude\ntools: [Skill]",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "duo",
-        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: leader, owns: [Build]}",
+        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: leader, owns: [Build]}",
         "Complete the work.",
     );
     crate::common::write_definition(
         &env,
         "subagents",
         "scout",
-        "description: Inspect the code\nagent: codex\ntools: []",
+        "description: Inspect the code\nharness: codex\ntools: []",
         "",
     );
     assert!(!state.root.exists());
@@ -8956,12 +8956,12 @@ fn explain_plans_minimax_on_home_pack_and_built_in_bases() {
         }
         std::fs::write(
             agents.join("mm.md"),
-            "---\ndescription: Careful\nagent: minimax\n---\nDo careful work.\n",
+            "---\ndescription: Careful\nharness: minimax\n---\nDo careful work.\n",
         )
         .unwrap();
         std::fs::write(
             agents.join("mmbare.md"),
-            "---\ndescription: Bare\nagent: minimax\n---\n",
+            "---\ndescription: Bare\nharness: minimax\n---\n",
         )
         .unwrap();
         for target in ["mm", "mmbare", "minimax"] {
@@ -9082,7 +9082,7 @@ fn explain_seat_replays_current_profile_without_writes_and_refuses_overrides() {
             &env,
             "agents",
             "worker",
-            "description: Worker\nagent: claude\nmodel: opus\ntools: []",
+            "description: Worker\nharness: claude\nmodel: opus\ntools: []",
             "",
         );
         let workspace = env.resolve_workspace(&env.project_root);
@@ -9265,7 +9265,7 @@ fn explain_seat_credits_the_record_only_with_what_it_holds() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     let workspace = env.resolve_workspace(&env.project_root);
@@ -9353,7 +9353,7 @@ fn explain_seat_marks_recorded_code_mode_as_recorded() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     let workspace = env.resolve_workspace(&env.project_root);
@@ -9434,7 +9434,7 @@ fn explain_seat_replays_the_team_prompt_layer() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "Profile instructions.",
     );
     crate::common::write_definition(
@@ -9442,7 +9442,7 @@ fn explain_seat_replays_the_team_prompt_layer() {
         "teams",
         "forge",
         "layout: lead\nleader: lead\nstages: [Build, Reflect]\nconsensus: [reflect]\n\
-         roles:\n  - {role: lead, agent: worker, owns: [Build, Reflect]}",
+         roles:\n  - {role: lead, profile: worker, owns: [Build, Reflect]}",
         "Team instructions.",
     );
     let workspace = env.resolve_workspace(&env.project_root);
@@ -9544,7 +9544,7 @@ fn explain_child_replays_its_subagent_profile_and_child_treatment() {
         &env,
         "subagents",
         "researcher",
-        "description: Research\nagent: claude\nskills: [rimz-watch]\ntools: [Read, Skill]",
+        "description: Research\nharness: claude\nskills: [rimz-watch]\ntools: [Read, Skill]",
         "Research the assigned task.",
     );
     let workspace = env.resolve_workspace(&env.project_root);
@@ -9655,25 +9655,25 @@ fn explain_reports_one_chain_for_subagent_flags_model_routing_and_recorded_handl
         (
             "agents",
             "astra",
-            "description: Astra\nagent: codex\nmodel: astra\nmodel-reminder: false\nsubagents: [advisor]",
+            "description: Astra\nharness: codex\nmodel: astra\nmodel-reminder: false\nsubagents: [advisor]",
             "Astra craft.",
         ),
         (
             "agents",
             "reviewer",
-            "description: Reviewer\nagent: antigravity",
+            "description: Reviewer\nharness: antigravity",
             "Reviewer craft.",
         ),
         (
             "subagents",
             "advisor",
-            "description: Advisor\nagent: antigravity\nmodel: neon\neffort: high",
+            "description: Advisor\nharness: antigravity\nmodel: neon\neffort: high",
             "Advisor craft.",
         ),
         (
             "subagents",
             "finder",
-            "description: Finder\nagent: codex\nmodel: astra\neffort: low",
+            "description: Finder\nharness: codex\nmodel: astra\neffort: low",
             "Finder craft.",
         ),
     ] {
@@ -9844,25 +9844,25 @@ fn subagents_prepare_checks_only_the_launched_spec_and_follows_caller_kind_base(
         (
             "agents",
             "astra",
-            "description: Astra\nagent: codex\nsubagents: [other]",
+            "description: Astra\nharness: codex\nsubagents: [other]",
             "Astra.",
         ),
         (
             "agents",
             "reviewer",
-            "description: Reviewer\nagent: antigravity",
+            "description: Reviewer\nharness: antigravity",
             "Reviewer.",
         ),
         (
             "subagents",
             "advisor",
-            "description: Advisor\nagent: antigravity",
+            "description: Advisor\nharness: antigravity",
             "Advisor.",
         ),
         (
             "subagents",
             "other",
-            "description: Other\nagent: codex",
+            "description: Other\nharness: codex",
             "Other.",
         ),
     ] {
@@ -10376,14 +10376,14 @@ fn fresh_launch_hook_trust_depends_on_the_starter() {
             &env,
             "agents",
             "sol",
-            "description: Worker\nagent: codex\ntools: []",
+            "description: Worker\nharness: codex\ntools: []",
             "",
         );
         crate::common::write_definition(
             &env,
             "teams",
             "solo",
-            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: sol, owns: [Build]}",
+            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: sol, owns: [Build]}",
             "Complete the work.",
         );
         let shim = write_env_dump_shim(&env, "codex");
@@ -12148,14 +12148,14 @@ pub(crate) fn team_worktree_launch_env() -> Env {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "solo",
-        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     env
@@ -12199,7 +12199,7 @@ fn subagent_profile_launch_into_a_closed_worktree_refuses_with_existing_and_no_r
         &env,
         "subagents",
         "scout",
-        "description: Scout\nagent: claude\ntools: []",
+        "description: Scout\nharness: claude\ntools: []",
         "",
     );
     env.rimz()
@@ -12897,14 +12897,14 @@ fn assert_worktree_launch_lane_admission(args: &[&str], lane: &str, reuse: bool)
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "solo",
-        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     if reuse {
@@ -13167,7 +13167,7 @@ fn team_launch_doorways_refuse_a_machine_team_whose_layout_cell_does_not_resolve
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     for name in ["crew", "peer", "sh"] {
@@ -13175,7 +13175,7 @@ fn team_launch_doorways_refuse_a_machine_team_whose_layout_cell_does_not_resolve
             &env,
             "teams",
             name,
-            "leader: coder\nstages: [Build]\nlayout: \"coder,ghost\"\nroles:\n  - {role: coder, agent: worker, owns: [Build]}",
+            "leader: coder\nstages: [Build]\nlayout: \"coder,ghost\"\nroles:\n  - {role: coder, profile: worker, owns: [Build]}",
             "Complete the work.",
         );
         for args in [vec!["teams", "launch", name], vec!["teams", name]] {
@@ -13211,14 +13211,14 @@ fn team_resume_doorways_refuse_in_the_teams_scene_before_mux_probe() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "forge",
-        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: worker, owns: [Build]}",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     for args in [
@@ -13450,7 +13450,7 @@ fn unsupported_profile_skills_refuse_before_launch_and_run_records() {
             &env,
             "agents",
             "worker",
-            "description: Worker\nagent: amp\nskills: []",
+            "description: Worker\nharness: amp\nskills: []",
             "",
         );
         let mut command = env.rimz();
@@ -13682,7 +13682,7 @@ async fn exec_failed_definition_persists_detail_before_releasing_run_waiter() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: codex\ntools: [Skill]\nskills: [missing]",
+        "description: Worker\nharness: codex\ntools: [Skill]\nskills: [missing]",
         "Worker prompt.",
     );
     // A broken library entry fails the definition at load; a name no root holds would pass it.
@@ -15081,7 +15081,7 @@ fn scoped_skill_errors_refuse_before_launch_without_writes() {
     );
     std::fs::write(
         env.rimz_home().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\nisolation: scoped\ntools: [Read, Skill]\nskills: [typo]\n---\n",
+        "---\ndescription: Worker\nharness: claude\nisolation: scoped\ntools: [Read, Skill]\nskills: [typo]\n---\n",
     )
     .unwrap();
     let before = env.store().read_events().unwrap();
@@ -15132,7 +15132,7 @@ fn a_scoped_restart_refuses_a_listed_skill_gone_since_launch_before_the_respawn(
     );
     std::fs::write(
         env.rimz_home().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\nisolation: scoped\ntools: [Read, Skill]\nskills: [gone]\n---\n",
+        "---\ndescription: Worker\nharness: claude\nisolation: scoped\ntools: [Read, Skill]\nskills: [gone]\n---\n",
     )
     .unwrap();
     register_paned_planner(
@@ -15210,7 +15210,7 @@ fn profile_isolation_is_preflighted_before_launch() {
     .unwrap();
     std::fs::write(
         env.rimz_home().join("agents/boxed.md"),
-        "---\ndescription: Boxed.\nagent: codex\nisolation: scoped\ntools: [Bash]\n---\n",
+        "---\ndescription: Boxed.\nharness: codex\nisolation: scoped\ntools: [Bash]\n---\n",
     )
     .unwrap();
     let shim_dir = write_env_dump_shim(&env, "codex");
@@ -15235,7 +15235,7 @@ fn profile_isolation_is_preflighted_before_launch() {
     assert!(env.store().read_events().unwrap().is_empty());
     std::fs::write(
         env.rimz_home().join("agents/boxed.md"),
-        "---\ndescription: Boxed.\nagent: codex\nisolation: host\ntools: [Bash]\n---\n",
+        "---\ndescription: Boxed.\nharness: codex\nisolation: host\ntools: [Bash]\n---\n",
     )
     .unwrap();
     let output = env
@@ -15633,14 +15633,14 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
         (
             "agents",
             "mdp",
-            "description: Mdp\nagent: codex\nmodel: sol\neffort: low\nfast: on\n\
+            "description: Mdp\nharness: codex\nmodel: sol\neffort: low\nfast: on\n\
              budget: 7\ntools: [Bash, Read]",
             "Mdp craft.",
         ),
         (
             "agents",
             "lead",
-            "description: Lead\nagent: claude\nmodel: opus\ntools: [Read]",
+            "description: Lead\nharness: claude\nmodel: opus\ntools: [Read]",
             "Lead craft.",
         ),
     ] {
@@ -15758,7 +15758,7 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
         &env,
         "subagents",
         "pinned",
-        "description: Pinned worker\nagent: claude\nmodel: inherit\neffort: low",
+        "description: Pinned worker\nharness: claude\nmodel: inherit\neffort: low",
         "Pinned worker.",
     );
 
@@ -15917,12 +15917,12 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
         ),
         (
             "worker",
-            "description: Worker\nagent: claude\nmodel: opus\neffort: high",
+            "description: Worker\nharness: claude\nmodel: opus\neffort: high",
             "Work.",
         ),
         (
             "reviewer",
-            "description: Reviewer\nagent: claude\nmodel: sonnet\neffort: low",
+            "description: Reviewer\nharness: claude\nmodel: sonnet\neffort: low",
             "Review.",
         ),
     ] {
@@ -16174,7 +16174,7 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
         (
             "subagents",
             "helper",
-            "description: Helper\nagent: claude\nmodel: opus\ntools: [Read]",
+            "description: Helper\nharness: claude\nmodel: opus\ntools: [Read]",
         ),
     ] {
         crate::common::write_definition(&env, tree, name, fm, &format!("{name} base."));
@@ -16336,7 +16336,7 @@ fn profile_listings_keep_parity_across_key_spellings() {
         (
             "agents",
             "claude",
-            "description: Claude base\nagent: claude\nmodel: sonnet\neffort: medium\ntools: [Read]",
+            "description: Claude base\nharness: claude\nmodel: sonnet\neffort: medium\ntools: [Read]",
         ),
         (
             "agents",
@@ -16351,22 +16351,22 @@ fn profile_listings_keep_parity_across_key_spellings() {
         (
             "agents",
             "coder",
-            "description: Harness-only profile\nagent: claude",
+            "description: Harness-only profile\nharness: claude",
         ),
         (
             "agents",
             "reviewer",
-            "description: Profile with parent\nagent: coder\neffort: high",
+            "description: Profile with parent\nextends: coder\neffort: high",
         ),
         (
             "agents",
             "mini",
-            "description: Variant profile\nagent: opencode-mini",
+            "description: Variant profile\nharness: opencode-mini",
         ),
         (
             "agents",
             "mini-child",
-            "description: Child of variant\nagent: mini\neffort: high",
+            "description: Child of variant\nextends: mini\neffort: high",
         ),
         (
             "agents",
@@ -16376,7 +16376,7 @@ fn profile_listings_keep_parity_across_key_spellings() {
         (
             "subagents",
             "scout",
-            "description: Subagent following agents parent\nagent: reviewer",
+            "description: Subagent following agents parent\nextends: reviewer",
         ),
     ] {
         crate::common::write_definition(&env, tree, name, fm, &format!("{name} prompt."));

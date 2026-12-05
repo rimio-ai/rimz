@@ -367,7 +367,7 @@ pub fn write_definition(
     if matches!(namespace, "agents" | "subagents") {
         let fields: serde_json::Value =
             serde_saphyr::from_str(frontmatter).expect("definition YAML");
-        let kind = fields["agent"]
+        let kind = fields["harness"]
             .as_str()
             .filter(|kind| rimz::agents::find_definition(kind).is_some())
             .or_else(|| {

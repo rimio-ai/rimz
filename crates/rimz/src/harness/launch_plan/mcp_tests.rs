@@ -2831,17 +2831,17 @@ fn seat_added_rimz_message_is_settled_at_launch() {
     }
     std::fs::write(
         agents_home.join("agents/listed.md"),
-        "---\ndescription: Listed.\nagent: claude\ntools: [Bash, Skill]\nskills: [work]\n---\nCraft.",
+        "---\ndescription: Listed.\nharness: claude\ntools: [Bash, Skill]\nskills: [work]\n---\nCraft.",
     )
     .unwrap();
     std::fs::write(
         agents_home.join("agents/empty.md"),
-        "---\ndescription: Empty.\nagent: claude\ntools: [Bash, Skill]\nskills: []\n---\nCraft.",
+        "---\ndescription: Empty.\nharness: claude\ntools: [Bash, Skill]\nskills: []\n---\nCraft.",
     )
     .unwrap();
     std::fs::write(
         agents_home.join("teams/probe.md"),
-        "---\nleader: judge\nstages: [Review]\nroles:\n  - agent: listed\n    role: judge\n    owns: [Review]\n  - agent: empty\n    role: scribe\n---\nPipeline.",
+        "---\nleader: judge\nstages: [Review]\nroles:\n  - profile: listed\n    role: judge\n    owns: [Review]\n  - profile: empty\n    role: scribe\n---\nPipeline.",
     )
     .unwrap();
     let write_skill = |path: PathBuf, body: &str| {
@@ -3251,7 +3251,7 @@ fn seat_added_rimz_message_is_settled_at_launch() {
     }
     std::fs::write(
         agents_home.join("teams/probe.md"),
-        "---\nleader: judge\nstages: [Review]\nroles:\n  - agent: listed\n    role: judge\n    owns: [Review]\n    skills: [work, rimz-message]\n---\nPipeline.",
+        "---\nleader: judge\nstages: [Review]\nroles:\n  - profile: listed\n    role: judge\n    owns: [Review]\n    skills: [work, rimz-message]\n---\nPipeline.",
     )
     .unwrap();
     let authored_skipped = load_defs(false);
@@ -3304,12 +3304,12 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
     .unwrap();
     std::fs::write(
         agents_home.join("agents/listed.md"),
-        "---\ndescription: Listed.\nagent: claude\ntools: [Bash, Skill]\nskills: [work]\n---\nCraft.",
+        "---\ndescription: Listed.\nharness: claude\ntools: [Bash, Skill]\nskills: [work]\n---\nCraft.",
     )
     .unwrap();
     std::fs::write(
         agents_home.join("teams/probe.md"),
-        "---\nleader: judge\nstages: [Review]\nroles:\n  - agent: listed\n    role: judge\n    owns: [Review]\n---\nPipeline.",
+        "---\nleader: judge\nstages: [Review]\nroles:\n  - profile: listed\n    role: judge\n    owns: [Review]\n---\nPipeline.",
     )
     .unwrap();
     let write_skill = |path: &Path, body: &str| {
@@ -3681,19 +3681,19 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
         let room = Room::new();
         let agents_home = Path::new(&room.ambient["HOME"]).join(".rimz");
         let mut files = vec![
-            ("subagents/helper.md", "agent: claude".to_owned()),
-            ("agents/worker-claude.md", "agent: claude".to_owned()),
-            ("agents/worker-codex.md", "agent: codex".to_owned()),
+            ("subagents/helper.md", "harness: claude".to_owned()),
+            ("agents/worker-claude.md", "harness: claude".to_owned()),
+            ("agents/worker-codex.md", "harness: codex".to_owned()),
             (
                 "agents/worker-antigravity.md",
-                "agent: antigravity".to_owned(),
+                "harness: antigravity".to_owned(),
             ),
         ];
         let teams: Vec<_> = ["claude", "codex", "antigravity"]
             .map(|kind| {
                 format!(
-                    "teams/crew-{kind}.md\0---\nleader: lead\nstages: [Build]\nroles:\n  - agent: \
-                     worker-{kind}\n    role: lead\n    owns: [Build]\n  - agent: worker-{kind}\n    \
+                    "teams/crew-{kind}.md\0---\nleader: lead\nstages: [Build]\nroles:\n  - profile: \
+                     worker-{kind}\n    role: lead\n    owns: [Build]\n  - profile: worker-{kind}\n    \
                      role: coder\n---\nCrew."
                 )
             })

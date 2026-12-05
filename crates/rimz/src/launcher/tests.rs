@@ -75,7 +75,7 @@ fn explicit_account_keeps_the_tier_provider_and_stamps_every_agent_cell() {
     for (name, fields) in [
         ("claude", ""),
         ("codex", ""),
-        ("worker", "agent: claude\ntier: junior\ntools: [Read]\n"),
+        ("worker", "harness: claude\ntier: junior\ntools: [Read]\n"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -1352,37 +1352,37 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
         ),
         (
             "agents/sol.md",
-            "---\ndescription: Sol\nagent: codex\nmodel: sol\neffort: low\n\
+            "---\ndescription: Sol\nharness: codex\nmodel: sol\neffort: low\n\
              tools: [Bash, Read]\n---\nSol craft.",
         ),
         (
             "agents/astra.md",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\n\
+            "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\n\
              mode: plan\ntools: [Bash, Read]\n---\nAstra craft.",
         ),
         (
             "agents/reviewer.md",
-            "---\ndescription: Reviewer\nagent: claude\nmodel: opus\neffort: high\n\
+            "---\ndescription: Reviewer\nharness: claude\nmodel: opus\neffort: high\n\
              tools: [Read, Grep]\n---\nReviewer craft.",
         ),
         (
             "agents/reviewer_direct_sol.md",
-            "---\ndescription: Reviewer on sol\nagent: sol\neffort: high\n\
+            "---\ndescription: Reviewer on sol\nextends: sol\neffort: high\n\
              tools: [Read, Grep]\n---\nReviewer craft.",
         ),
         (
             "agents/tiered.md",
-            "---\ndescription: Tiered\nagent: claude\ntier: senior\n\
+            "---\ndescription: Tiered\nharness: claude\ntier: senior\n\
              tools: [Bash, Read]\n---\nTiered craft.",
         ),
         (
             "subagents/advisor.md",
-            "---\ndescription: Advisor\nagent: antigravity\nmodel: neon\neffort: high\n\
+            "---\ndescription: Advisor\nharness: antigravity\nmodel: neon\neffort: high\n\
              tools: [Read, Grep]\n---\nAdvisor craft.",
         ),
         (
             "subagents/finder.md",
-            "---\ndescription: Finder\nagent: codex\nmodel: astra\neffort: low\n\
+            "---\ndescription: Finder\nharness: codex\nmodel: astra\neffort: low\n\
              tools: [Read, Grep]\n---\nFinder craft.",
         ),
     ] {
@@ -1603,11 +1603,11 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         ),
         (
             "agents/lead.md",
-            "---\ndescription: Lead\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nLead craft.",
+            "---\ndescription: Lead\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nLead craft.",
         ),
         (
             "subagents/advisor.md",
-            "---\ndescription: Advisor\nagent: codex\ntools: [Read]\n---\nAdvisor craft.",
+            "---\ndescription: Advisor\nharness: codex\ntools: [Read]\n---\nAdvisor craft.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -1901,35 +1901,35 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         ),
         (
             "agents/psol.md",
-            "---\ndescription: Sol ancestor\nagent: codex\nmodel: sol\neffort: low\ntools: [+Bash]\n---\nPsol craft.\n",
+            "---\ndescription: Sol ancestor\nharness: codex\nmodel: sol\neffort: low\ntools: [+Bash]\n---\nPsol craft.\n",
         ),
         (
             "agents/tiered_anc.md",
-            "---\ndescription: Tiered ancestor\nagent: codex\ntier: senior\ntools: [+Bash]\n---\nTiered anc craft.\n",
+            "---\ndescription: Tiered ancestor\nharness: codex\ntier: senior\ntools: [+Bash]\n---\nTiered anc craft.\n",
         ),
         (
             "agents/oc_base.md",
-            "---\ndescription: OpenCode ancestor\nagent: opencode\ntools: [+Bash]\n---\nOc base craft.\n",
+            "---\ndescription: OpenCode ancestor\nharness: opencode\ntools: [+Bash]\n---\nOc base craft.\n",
         ),
         (
             "agents/reviewer.md",
-            "---\ndescription: Reviewer\nagent: psol\nmodel: opus\neffort: high\n---\nReviewer craft.\n",
+            "---\ndescription: Reviewer\nextends: psol\nmodel: opus\neffort: high\n---\nReviewer craft.\n",
         ),
         (
             "agents/tiered_child.md",
-            "---\ndescription: Tiered child\nagent: psol\ntier: senior\n---\nTiered child craft.\n",
+            "---\ndescription: Tiered child\nextends: psol\ntier: senior\n---\nTiered child craft.\n",
         ),
         (
             "agents/model_child.md",
-            "---\ndescription: Model child\nagent: tiered_anc\nmodel: opus\n---\nModel child craft.\n",
+            "---\ndescription: Model child\nextends: tiered_anc\nmodel: opus\n---\nModel child craft.\n",
         ),
         (
             "agents/oc_reviewer.md",
-            "---\ndescription: Oc reviewer\nagent: oc_base\nmodel: opus\n---\nOc reviewer craft.\n",
+            "---\ndescription: Oc reviewer\nextends: oc_base\nmodel: opus\n---\nOc reviewer craft.\n",
         ),
         (
             "teams/crew.md",
-            "---\ndescription: Crew\nleader: reviewer\nstages: [Review]\nroles:\n  - agent: psol\n    role: reviewer\n    model: opus\n    effort: high\n    owns: [Review]\n---\nTeam.\n",
+            "---\ndescription: Crew\nleader: reviewer\nstages: [Review]\nroles:\n  - profile: psol\n    role: reviewer\n    model: opus\n    effort: high\n    owns: [Review]\n---\nTeam.\n",
         ),
     ] {
         std::fs::write(home.path().join(name), body).unwrap();
@@ -2324,27 +2324,27 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
         ),
         (
             "agents/md_anc.md",
-            "---\ndescription: Markdown ancestor\nagent: codex\nmodel: sol\neffort: low\n---\nAnc craft.\n",
+            "---\ndescription: Markdown ancestor\nharness: codex\nmodel: sol\neffort: low\n---\nAnc craft.\n",
         ),
         (
             "agents/md_l.md",
-            "---\ndescription: Markdown leaf\nagent: md_anc\nmodel: opus\neffort: high\n---\nLeaf craft.\n",
+            "---\ndescription: Markdown leaf\nextends: md_anc\nmodel: opus\neffort: high\n---\nLeaf craft.\n",
         ),
         (
             "agents/x_model.md",
-            "---\ndescription: X model\nagent: codex\nmodel: sol\n---\nX model craft.\n",
+            "---\ndescription: X model\nharness: codex\nmodel: sol\n---\nX model craft.\n",
         ),
         (
             "agents/x_tier.md",
-            "---\ndescription: X tier\nagent: codex\ntier: senior\n---\nX tier craft.\n",
+            "---\ndescription: X tier\nharness: codex\ntier: senior\n---\nX tier craft.\n",
         ),
         (
             "agents/x_plain.md",
-            "---\ndescription: X plain\nagent: codex\n---\nX plain craft.\n",
+            "---\ndescription: X plain\nharness: codex\n---\nX plain craft.\n",
         ),
         (
             "teams/md_team.md",
-            "---\ndescription: Markdown team\nleader: lead\nstages: [Plan]\nroles:\n  - agent: md_anc\n    role: lead\n    model: sonnet\n    owns: [Plan]\n---\nMd team.\n",
+            "---\ndescription: Markdown team\nleader: lead\nstages: [Plan]\nroles:\n  - profile: md_anc\n    role: lead\n    model: sonnet\n    owns: [Plan]\n---\nMd team.\n",
         ),
     ] {
         std::fs::write(home.path().join(name), body).unwrap();

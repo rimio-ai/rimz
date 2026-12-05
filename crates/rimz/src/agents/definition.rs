@@ -785,7 +785,7 @@ pub(super) struct DefinitionSpec {
     pub runs_other_providers_models: bool,
     pub prefixes: &'static [&'static str],
     /// Other providers' model prefixes this kind also runs, only for a definition that names it
-    /// in `agent:`: routing by model leaves them to the kind that owns the prefix. Each carries
+    /// in `harness:`: routing by model leaves them to the kind that owns the prefix. Each carries
     /// the highest effort its models take here, where `max` launches.
     pub foreign_prefixes: &'static [(&'static str, &'static str)],
     /// The model series this adapter's own identity implies. Model names spell

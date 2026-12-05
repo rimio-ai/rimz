@@ -509,7 +509,7 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
         ),
         (
             "planner",
-            "---\ndescription: Planner\nagent: claude\ntier: senior\ntools: [Bash]\n---\nPlan.\n",
+            "---\ndescription: Planner\nharness: claude\ntier: senior\ntools: [Bash]\n---\nPlan.\n",
         ),
     ] {
         std::fs::write(root.path().join(format!("agents/{name}.md")), text).unwrap();
@@ -1220,12 +1220,12 @@ fn single_resume_resolves_agents_override_for_subagent_scope_and_refuses_cross_p
     .unwrap();
     std::fs::write(
         root.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
+        "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("subagents/advisor.md"),
-        "---\ndescription: Advisor\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
+        "---\ndescription: Advisor\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
     )
     .unwrap();
     let machine =
@@ -1366,12 +1366,12 @@ fn single_resume_same_kind_harness_override_on_tiered_profile_keeps_saved_model(
     // Default `principal` tier carries only claude models, so an unpinned walk lands on claude.
     std::fs::write(
         root.path().join("agents/principal_worker.md"),
-        "---\ndescription: Principal worker\nagent: claude\ntier: principal\ntools: [Read]\n---\nPrincipal.\n",
+        "---\ndescription: Principal worker\nharness: claude\ntier: principal\ntools: [Read]\n---\nPrincipal.\n",
     )
     .unwrap();
     for (name, engine) in [
-        ("senior_worker", "agent: claude\ntier: senior"),
-        ("plain_worker", "agent: claude"),
+        ("senior_worker", "harness: claude\ntier: senior"),
+        ("plain_worker", "harness: claude"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -1500,15 +1500,15 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
         ),
         (
             "agents/sub_worker.md",
-            "---\ndescription: Machine sub worker.\nagent: claude\n---\nMachine sub worker.\n",
+            "---\ndescription: Machine sub worker.\nharness: claude\n---\nMachine sub worker.\n",
         ),
         (
             "agents/ov.md",
-            "---\ndescription: Machine ov.\nagent: claude\n---\nMachine ov.\n",
+            "---\ndescription: Machine ov.\nharness: claude\n---\nMachine ov.\n",
         ),
         (
             "subagents/ok_sub.md",
-            "---\ndescription: Healthy subagent.\nagent: claude\n---\nOk sub.\n",
+            "---\ndescription: Healthy subagent.\nharness: claude\n---\nOk sub.\n",
         ),
     ] {
         std::fs::write(home.path().join(rel), body).unwrap();

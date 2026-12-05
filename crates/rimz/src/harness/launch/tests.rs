@@ -3013,7 +3013,7 @@ fn process_compiler_places_mini_before_options_and_translates_auto_approve() {
     .unwrap();
     std::fs::write(
         home.path().join("agents/mini.md"),
-        "---\ndescription: OpenCode mini\nagent: opencode-mini\nmode: yolo\n---\n",
+        "---\ndescription: OpenCode mini\nharness: opencode-mini\nmode: yolo\n---\n",
     )
     .unwrap();
     let machine =

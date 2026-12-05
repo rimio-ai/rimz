@@ -44,14 +44,14 @@ fn live_room(live: Live, ids: &[u64], args: &[&str]) -> (Env, std::process::Comm
                 &env,
                 "agents",
                 "worker",
-                "description: Worker\nagent: claude\ntools: []",
+                "description: Worker\nharness: claude\ntools: []",
                 "",
             );
             crate::common::write_definition(
                 &env,
                 "teams",
                 "duo",
-                "layout: lead,worker\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}\n  - {role: worker, agent: worker}",
+                "layout: lead,worker\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}\n  - {role: worker, profile: worker}",
                 "Complete the work.",
             );
             assert!(init_launch_repo(&env.project_root));

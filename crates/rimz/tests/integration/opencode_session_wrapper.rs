@@ -181,14 +181,14 @@ fn explain_shows_the_model_step_without_changing_the_provider_command() {
         &env,
         "agents",
         "model-worker",
-        "description: Worker\nagent: opencode\nmodel: deepseek-v4.1-flash\neffort: high",
+        "description: Worker\nharness: opencode\nmodel: deepseek-v4.1-flash\neffort: high",
         "",
     );
     crate::common::write_definition(
         &env,
         "agents",
         "claude-worker",
-        "description: Original\nagent: claude\nmodel: opus\neffort: medium\ntools: [Read]",
+        "description: Original\nharness: claude\nmodel: opus\neffort: medium\ntools: [Read]",
         "",
     );
     let dir = fake_opencode(&env);
@@ -252,7 +252,7 @@ fn explain_opencode_keeps_effort_for_carried_and_cli_models() {
         &env,
         "agents",
         "model-worker",
-        "description: Worker\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]",
+        "description: Worker\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]",
         "",
     );
     let dir = fake_opencode(&env);

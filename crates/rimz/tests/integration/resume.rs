@@ -730,7 +730,9 @@ mod agent_ref {
                 &env,
                 "agents",
                 "worker",
-                &format!("description: Worker\nagent: {kind}\nmode: ask\nmodel: sonnet\ntools: []"),
+                &format!(
+                    "description: Worker\nharness: {kind}\nmode: ask\nmodel: sonnet\ntools: []"
+                ),
                 "Work.",
             );
             let shim = write_env_dump_shim(&env, kind);
@@ -1995,7 +1997,7 @@ mod agent_ref {
             &fixture.env,
             "teams",
             "pair",
-            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: routed\n    owns: [Plan]\n  - role: coder\n    agent: routed\n    owns: [Build]",
+            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: routed\n    owns: [Plan]\n  - role: coder\n    profile: routed\n    owns: [Build]",
             "Pair.",
         );
 
@@ -2932,7 +2934,7 @@ mod agent_ref {
             &fixture.env,
             "agents",
             "worker",
-            "description: Worker\nagent: pi\nmodel: sonnet\ntools: [WebSearch]",
+            "description: Worker\nharness: pi\nmodel: sonnet\ntools: [WebSearch]",
             "Work.",
         );
         let output = fixture
@@ -2964,7 +2966,7 @@ mod agent_ref {
             &fixture.env,
             "agents",
             "worker",
-            "description: Worker\nagent: pi\nmodel: sonnet\ntools: [WebSearch]",
+            "description: Worker\nharness: pi\nmodel: sonnet\ntools: [WebSearch]",
             "Work.",
         );
         let output = fixture
@@ -3287,21 +3289,21 @@ mod agent_ref {
             &fixture.env,
             "agents",
             "codex-worker",
-            "description: Codex worker\nagent: codex\nmode: ask\ntools: []",
+            "description: Codex worker\nharness: codex\nmode: ask\ntools: []",
             "Code.",
         );
         write_definition(
             &fixture.env,
             "teams",
             "pair",
-            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: worker\n    owns: [Build]",
+            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: worker\n    owns: [Plan]\n  - role: coder\n    profile: worker\n    owns: [Build]",
             "Pair.",
         );
         write_definition(
             &fixture.env,
             "teams",
             "forge",
-            "description: Multi-provider forge\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: codex-worker\n    owns: [Build]",
+            "description: Multi-provider forge\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: worker\n    owns: [Plan]\n  - role: coder\n    profile: codex-worker\n    owns: [Build]",
             "Forge.",
         );
 
@@ -3616,21 +3618,21 @@ mod agent_ref {
             &team_fixture.env,
             "agents",
             "codex-worker",
-            "description: Codex worker\nagent: codex\nmode: ask\ntools: []",
+            "description: Codex worker\nharness: codex\nmode: ask\ntools: []",
             "Code.",
         );
         write_definition(
             &team_fixture.env,
             "teams",
             "pair",
-            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: worker\n    owns: [Build]",
+            "description: Single-provider pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: worker\n    owns: [Plan]\n  - role: coder\n    profile: worker\n    owns: [Build]",
             "Pair.",
         );
         write_definition(
             &team_fixture.env,
             "teams",
             "forge",
-            "description: Multi-provider forge\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: codex-worker\n    owns: [Build]",
+            "description: Multi-provider forge\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: worker\n    owns: [Plan]\n  - role: coder\n    profile: codex-worker\n    owns: [Build]",
             "Forge.",
         );
 
@@ -4144,7 +4146,7 @@ mod agent_ref {
             &fixture.env,
             "teams",
             "forge",
-            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    agent: worker\n    owns: [Plan]\n  - role: coder\n    agent: worker\n    owns: [Build]",
+            "description: Pair\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: worker\n    owns: [Plan]\n  - role: coder\n    profile: worker\n    owns: [Build]",
             "Forge.",
         );
         let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);

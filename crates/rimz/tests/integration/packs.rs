@@ -35,16 +35,16 @@ fn source(env: &Env) -> PathBuf {
     );
     write(
         source.join("crew/agents/coder.md"),
-        "---\ndescription: Pack coder\nagent: pi\n---\nCode.",
+        "---\ndescription: Pack coder\nharness: pi\n---\nCode.",
     );
     write(
         source.join("crew/subagents/helper.md"),
-        "---\ndescription: Pack helper\nagent: pi\n---\nHelp.",
+        "---\ndescription: Pack helper\nharness: pi\n---\nHelp.",
     );
     write(source.join("crew/traits/craft.md"), "Craft.");
     write(
         source.join("crew/teams/pair.md"),
-        "---\nleader: lead\nstages: [Work]\nroles:\n  - agent: coder\n    role: lead\n    owns: [Work]\n---\nPair.",
+        "---\nleader: lead\nstages: [Work]\nroles:\n  - profile: coder\n    role: lead\n    owns: [Work]\n---\nPair.",
     );
     write(source.join("crew/skills/coder/SKILL.md"), "# Coder");
     write(source.join("crew/workflows/ship/workflow.js"), SHIP);
@@ -65,7 +65,7 @@ fn installed_with_home_profile(env: &Env) -> PathBuf {
     let source = installed(env);
     write(
         env.agents_home().join("agents/other.md"),
-        "---\ndescription: Other\nagent: pi\n---\nOther.",
+        "---\ndescription: Other\nharness: pi\n---\nOther.",
     );
     source
 }
@@ -97,7 +97,7 @@ fn pack_diagnostics_still_fail_validation_without_blocking_healthy_explanations(
         let source = installed(&env);
         write(
             env.agents_home().join("agents/good.md"),
-            "---\ndescription: Good\nagent: pi\n---\nGood.",
+            "---\ndescription: Good\nharness: pi\n---\nGood.",
         );
         write(
             env.agents_home().join("agents/pi.md"),
@@ -109,11 +109,11 @@ fn pack_diagnostics_still_fail_validation_without_blocking_healthy_explanations(
             "qualified-parent" => {
                 write(
                     source.join("crew/agents/good.md"),
-                    "---\ndescription: Bad parent\nagent: missing\n---\n",
+                    "---\ndescription: Bad parent\nextends: missing\n---\n",
                 );
                 write(
                     env.agents_home().join("agents/dependent.md"),
-                    "---\ndescription: Dependent\nagent: crew:good\n---\n",
+                    "---\ndescription: Dependent\nextends: crew:good\n---\n",
                 );
             }
             "trait-conflict" => {
@@ -148,7 +148,7 @@ fn home_launch_names_override_pack_teams_even_when_broken() {
             } else {
                 write(
                     env.agents_home().join(namespace).join("good.md"),
-                    "---\ndescription: Home\nagent: pi\n---\nHome.",
+                    "---\ndescription: Home\nharness: pi\n---\nHome.",
                 );
             }
             let team = fs::read_to_string(source.join("crew/teams/pair.md")).unwrap();
@@ -196,7 +196,7 @@ fn home_teams_override_pack_profiles_and_their_conflicts() {
         for pack in ["crew", "tools"] {
             write(
                 source.join(pack).join(namespace).join("review.md"),
-                "---\ndescription: Review\nagent: pi\n---\nReview.",
+                "---\ndescription: Review\nharness: pi\n---\nReview.",
             );
         }
         env.rimz()
@@ -223,7 +223,7 @@ fn pack_launch_name_conflicts_cross_profile_and_team_trees() {
             let source = installed_with_home_profile(&env);
             write(
                 source.join("crew").join(namespace).join("review.md"),
-                "---\ndescription: Review\nagent: pi\n---\nReview.",
+                "---\ndescription: Review\nharness: pi\n---\nReview.",
             );
             let team = fs::read_to_string(source.join("crew/teams/pair.md")).unwrap();
             write(source.join(team_pack).join("teams/review.md"), &team);
@@ -355,7 +355,7 @@ fn pack_profiles_named_like_kinds_do_not_block_kind_launches() {
                 .join("crew")
                 .join(namespace)
                 .join(format!("{stem}.md")),
-            "---\nname: claude\ndescription: Invalid\nagent: pi\n---\nInvalid.",
+            "---\nname: claude\ndescription: Invalid\nharness: pi\n---\nInvalid.",
         );
         let crew = json(&env, &["packs", "show", "crew", "--json"]);
         assert_eq!(item(&crew, namespace, "claude")["fate"]["state"], "failed");
@@ -398,7 +398,7 @@ fn kind_named_pack_profiles_report_the_kind_name_error() {
         }
         write(
             source.join("crew").join(namespace).join("invalid.md"),
-            &format!("---\nname: {name}\ndescription: Invalid\nagent: pi\n---\nInvalid."),
+            &format!("---\nname: {name}\ndescription: Invalid\nharness: pi\n---\nInvalid."),
         );
         let crew = json(&env, &["packs", "show", "crew", "--json"]);
         assert_eq!(
@@ -428,7 +428,7 @@ fn pack_kind_base_conflicts_and_home_kind_names_keep_the_launch_failure() {
         if home {
             write(
                 env.agents_home().join("subagents/claude.md"),
-                "---\ndescription: Home\nagent: pi\n---\nHome.",
+                "---\ndescription: Home\nharness: pi\n---\nHome.",
             );
         } else {
             for pack in ["crew", "tools"] {
@@ -462,7 +462,7 @@ fn reserved_pack_profile_names_are_item_failures_not_set_failures() {
             let source = installed_with_home_profile(&env);
             write(
                 source.join("crew").join(namespace).join("invalid.md"),
-                &format!("---\nname: '{name}'\ndescription: Invalid\nagent: pi\n---\nInvalid."),
+                &format!("---\nname: '{name}'\ndescription: Invalid\nharness: pi\n---\nInvalid."),
             );
             env.rimz()
                 .args(["agents", "explain", "other"])
@@ -502,7 +502,7 @@ fn pack_profile_exclusion_fix_preserves_an_unsafe_name_as_one_argument() {
     let name = "bad (name)";
     write(
         source.join("crew/agents/invalid.md"),
-        &format!("---\nname: '{name}'\ndescription: Invalid\nagent: pi\n---\nInvalid."),
+        &format!("---\nname: '{name}'\ndescription: Invalid\nharness: pi\n---\nInvalid."),
     );
     let crew = json(&env, &["packs", "show", "crew", "--json"]);
     let message = item(&crew, "agents", name)["fate"]["message"]
@@ -545,7 +545,7 @@ fn pack_team_names_and_preparation_errors_stay_at_the_item() {
         write(
             source.join("crew/teams/invalid.md"),
             &format!(
-                "---\nname: '{name}'\nleader: {role}\nstages: [Work]\nroles:\n  - agent: coder\n    role: {role}\n    owns: [Work]\n---\nTeam."
+                "---\nname: '{name}'\nleader: {role}\nstages: [Work]\nroles:\n  - profile: coder\n    role: {role}\n    owns: [Work]\n---\nTeam."
             ),
         );
         env.rimz()
@@ -572,7 +572,7 @@ fn pack_team_layout_errors_stay_at_the_item() {
     let source = installed_with_home_profile(&env);
     write(
         source.join("crew/teams/invalid.md"),
-        "---\nleader: lead\nstages: [Work]\nlayout: missing\nroles:\n  - agent: coder\n    role: lead\n    owns: [Work]\n---\nTeam.",
+        "---\nleader: lead\nstages: [Work]\nlayout: missing\nroles:\n  - profile: coder\n    role: lead\n    owns: [Work]\n---\nTeam.",
     );
     env.rimz()
         .args(["agents", "explain", "other"])
@@ -603,7 +603,7 @@ fn home_team_profile_collisions_keep_the_set_failure() {
         );
         write(
             env.agents_home().join("agents/coder.md"),
-            "---\ndescription: Home\nagent: pi\n---\nHome.",
+            "---\ndescription: Home\nharness: pi\n---\nHome.",
         );
         env.rimz()
             .args(["agents", "explain", "pi"])
@@ -630,7 +630,7 @@ fn pack_contributor_traits_are_documentation_but_home_names_remain_valid() {
     }
     write(
         env.agents_home().join("agents/good.md"),
-        "---\ndescription: Good\nagent: pi\ntraits: [README, AGENTS, CLAUDE]\n---\n${traits}",
+        "---\ndescription: Good\nharness: pi\ntraits: [README, AGENTS, CLAUDE]\n---\n${traits}",
     );
     let crew = json(&env, &["packs", "show", "crew", "--json"]);
     assert!(
@@ -694,7 +694,7 @@ fn listed_dangling_library_skill_names_the_home_path() {
     );
     write(
         env.agents_home().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\nisolation: host\ntools: [Skill]\nskills: [review]\n---\n",
+        "---\ndescription: Worker\nharness: claude\nisolation: host\ntools: [Skill]\nskills: [review]\n---\n",
     );
     fs::create_dir_all(env.agents_home().join("skills")).unwrap();
     let missing = env.agents_home().join("skills/review");
@@ -902,7 +902,7 @@ fn assert_listed_library_marker_error(directory: bool) {
     let env = Env::new();
     write(
         env.agents_home().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\nisolation: host\ntools: [Skill]\nskills: [broken]\n---\nWork.",
+        "---\ndescription: Worker\nharness: claude\nisolation: host\ntools: [Skill]\nskills: [broken]\n---\nWork.",
     );
     let marker = env.agents_home().join("skills/broken/SKILL.md");
     fs::create_dir_all(marker.parent().unwrap()).unwrap();
@@ -1236,11 +1236,11 @@ fn show_reports_definition_and_skill_fates_and_broken_recorded_packs() {
     let source = installed(&env);
     write(
         env.agents_home().join("agents/coder.md"),
-        "---\ndescription: Home\nagent: pi\n---\n",
+        "---\ndescription: Home\nharness: pi\n---\n",
     );
     write(
         source.join("crew/agents/broken.md"),
-        "---\nagent: unknown\n---\n",
+        "---\nextends: unknown\n---\n",
     );
     write(source.join("tools/traits/craft.md"), "Conflicting craft.");
     write(
@@ -1465,7 +1465,7 @@ fn problems_belong_to_the_pack_that_supplies_the_failed_item() {
     );
     write(
         source.join("tools/agents/broken.md"),
-        "---\nagent: unknown\n---\n",
+        "---\nextends: unknown\n---\n",
     );
     packs::install(&env.agents_home(), &source).unwrap();
     let listing = json(&env, &["packs", "--json"]);
@@ -1491,7 +1491,7 @@ fn conflicts_belong_once_to_each_pack_with_matching_validation_messages() {
     let source = installed(&env);
     write(
         source.join("tools/agents/coder.md"),
-        "---\ndescription: Tools coder\nagent: pi\n---\nCode.",
+        "---\ndescription: Tools coder\nharness: pi\n---\nCode.",
     );
     write(source.join("tools/skills/coder/SKILL.md"), "# Coder");
     let listing = json(&env, &["packs", "--json"]);
@@ -1566,7 +1566,7 @@ fn every_advertised_conflict_exclusion_runs_with_same_named_item_types() {
         };
         write(
             source.join(other).join("coder.md"),
-            "---\ndescription: Other coder\nagent: pi\n---\nCode.",
+            "---\ndescription: Other coder\nharness: pi\n---\nCode.",
         );
         write(source.join("tools/skills/coder/SKILL.md"), "# Coder");
         let show = json(&env, &["packs", "show", "crew", "--json"]);

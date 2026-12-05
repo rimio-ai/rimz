@@ -36,7 +36,7 @@ A parent can launch a bare agent kind (`rimz subagents codex "..."`) with no pro
 ```markdown
 ---
 description: Maps the code a change will touch and reports paths, invariants, and test commands. Read-only. For wide searches the caller wants out of its window.
-agent: codex
+harness: codex
 model: luna
 effort: medium
 tools: [Bash, Read, Grep, Glob]
@@ -50,7 +50,7 @@ rimz agents validate          # check every definition, subagents included
 rimz subagents profiles       # what a child can be launched from
 ```
 
-The format is the one direct profiles use ([profiles](./fleet.md#profiles-shape-an-agent-for-one-job)), with three differences. A child profile's `agent:` line accepts another child profile, a kind, or a profile from `agents/` (checking `subagents/` first, and dropping `subagents`, `idle-compact`, and `keep-warm` when following a direct profile). A child profile may also set `model: inherit` (with or without `agent:`) so the child runs on its parent's provider and current model (supported for Claude, Codex, and Pi parents when a model is held; a parent holding no model runs on its kind base on any kind; unsupported parent kinds holding a model refuse with the fix to pass `model` at launch, and effort stays the profile's own). And the kind base still lives in `agents/`: a Codex child takes `~/.rimz/agents/codex.md`, or the built-in base without one, exactly as a direct Codex profile does. Every key is in the [definition reference](../reference/definitions.md).
+The format is the one direct profiles use ([profiles](./fleet.md#profiles-shape-an-agent-for-one-job)), with three differences. A child profile selects its runtime with `harness:` and a parent with `extends:`, where `extends:` accepts another child profile or a profile from `agents/` (checking `subagents/` first, and dropping `subagents`, `idle-compact`, and `keep-warm` when following a direct profile). A child profile may also set `model: inherit` (with or without `harness:`) so the child runs on its parent's provider and current model (supported for Claude, Codex, and Pi parents when a model is held; a parent holding no model runs on its kind base on any kind; unsupported parent kinds holding a model refuse with the fix to pass `model` at launch, and effort stays the profile's own). And the kind base still lives in `agents/`: a Codex child takes `~/.rimz/agents/codex.md`, or the built-in base without one, exactly as a direct Codex profile does. Every key and inheritance rule is in the [definition reference](../reference/definitions.md#chains-and-defaults).
 
 Write the `description` for the parent, because it is how the parent chooses. The list RimZ gives the parent carries each profile's name and description and nothing else, since a model codename and an effort level do not tell it which child is cheaper or stronger. Say what the child does, what it will not do, and when to pick it.
 
@@ -63,7 +63,7 @@ By default every agent may launch every child. A `subagents:` list on a direct p
 ```markdown
 ---
 description: Read code and propose a plan
-agent: claude
+harness: claude
 model: fable
 tools: [Bash, Read, Grep, Glob, AskUserQuestion]
 subagents: [explorer]

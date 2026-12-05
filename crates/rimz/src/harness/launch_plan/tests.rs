@@ -67,12 +67,12 @@ fn long_cache_follows_the_declared_seat_horizon() {
     .unwrap();
     std::fs::write(
         home.path().join("agents/warm.md"),
-        "---\ndescription: Warm pi\nagent: pi\nkeep-warm: 2h\n---\n",
+        "---\ndescription: Warm pi\nharness: pi\nkeep-warm: 2h\n---\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/cold.md"),
-        "---\ndescription: Cold pi\nagent: warm\nkeep-warm: off\n---\n",
+        "---\ndescription: Cold pi\nextends: warm\nkeep-warm: off\n---\n",
     )
     .unwrap();
     let mut machine =
@@ -6034,19 +6034,19 @@ fn actual_kind_base_governs_model_reminder_subagent_catalog_and_withholding() {
         ),
         (
             "agents/mute.md",
-            "---\ndescription: Mute\nagent: codex\nsubagents: []\n---\nMute.",
+            "---\ndescription: Mute\nharness: codex\nsubagents: []\n---\nMute.",
         ),
         (
             "agents/reviewer.md",
-            "---\ndescription: Reviewer\nagent: antigravity\n---\nReviewer.",
+            "---\ndescription: Reviewer\nharness: antigravity\n---\nReviewer.",
         ),
         (
             "subagents/advisor.md",
-            "---\ndescription: Advisor\nagent: antigravity\n---\nAdvisor.",
+            "---\ndescription: Advisor\nharness: antigravity\n---\nAdvisor.",
         ),
         (
             "subagents/other.md",
-            "---\ndescription: Other\nagent: codex\n---\nOther.",
+            "---\ndescription: Other\nharness: codex\n---\nOther.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -6198,7 +6198,7 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
         ),
         (
             "agents/reviewer.md",
-            "---\ndescription: Reviewer\nagent: claude\ntools: [Read]\n---\nReviewer.",
+            "---\ndescription: Reviewer\nharness: claude\ntools: [Read]\n---\nReviewer.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();
@@ -6276,12 +6276,12 @@ fn agent_tool_definition_ignores_lower_subagents_lists_across_all_readers() {
     .unwrap();
     std::fs::write(
         root.path().join("subagents/helper.md"),
-        "---\ndescription: Helper\nagent: claude\ntools: [Read]\n---\nHelp.\n",
+        "---\ndescription: Helper\nharness: claude\ntools: [Read]\n---\nHelp.\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("agents/native.md"),
-        "---\ndescription: Native agent\nagent: claude\ntools: [Read, Agent]\n---\nNative.\n",
+        "---\ndescription: Native agent\nharness: claude\ntools: [Read, Agent]\n---\nNative.\n",
     )
     .unwrap();
     let machine =

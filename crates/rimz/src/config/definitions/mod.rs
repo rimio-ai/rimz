@@ -82,8 +82,8 @@ fn standalone_profile(profile: &str) -> Option<String> {
     let team: frontmatter::TeamFrontmatter = frontmatter::parse(path, yaml).ok()?;
     team.roles
         .into_iter()
-        .find(|binding| binding.role.as_deref().unwrap_or(&binding.agent) == role)
-        .map(|binding| binding.agent)
+        .find(|binding| binding.role.as_deref().unwrap_or(&binding.profile) == role)
+        .map(|binding| binding.profile)
 }
 
 /// Whether enforced skill lists resolve against the provider root under `env`, then the
@@ -711,8 +711,14 @@ impl BaseLoad<'_> {
                  `model:`, or set the tier on a profile",
             ));
         }
-        if let Some(agent) = fm.agent.as_deref()
-            && crate::agents::find_definition(agent).is_none_or(|named| named.spec().kind != kind)
+        if fm.extends.is_some() {
+            return Err(DefinitionErr::new(
+                path,
+                "sets `extends:`, but a kind base cannot extend another profile",
+            ));
+        }
+        if let Some(harness) = fm.harness.as_deref()
+            && crate::agents::find_definition(harness).is_none_or(|named| named.spec().kind != kind)
         {
             let own = std::iter::once(kind)
                 .chain(definition.spec().aliases.iter().copied())
@@ -721,8 +727,8 @@ impl BaseLoad<'_> {
             return Err(DefinitionErr::new(
                 path,
                 format!(
-                    "names `agent: {agent}`, but a kind base runs on its own kind; \
-                     `agent:` may name only {own}"
+                    "names `harness: {harness}`, but a kind base runs on its own kind; \
+                     `harness:` may name only {own}"
                 ),
             ));
         }
@@ -913,8 +919,8 @@ pub(super) fn refuse_embedded_reference(path: &Path, name: &str) -> Result<(), D
 }
 
 fn refuse_embedded_frontmatter(path: &Path, fm: &AgentFrontmatter) -> Result<(), DefinitionErr> {
-    if let Some(agent) = fm.agent.as_deref() {
-        refuse_embedded_reference(path, agent)?;
+    if let Some(extends) = fm.extends.as_deref() {
+        refuse_embedded_reference(path, extends)?;
     }
     if let Some(subagents) = fm.subagents.as_deref() {
         for entry in subagents {

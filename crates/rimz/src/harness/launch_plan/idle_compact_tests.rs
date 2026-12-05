@@ -66,15 +66,15 @@ fn native_idle_compaction_follows_the_resolved_seat_floor() {
         ),
         (
             "warm",
-            "---\ndescription: Warm\nagent: claude\nidle-compact: 80k\n---\n",
+            "---\ndescription: Warm\nharness: claude\nidle-compact: 80k\n---\n",
         ),
         (
             "inherited",
-            "---\ndescription: Inherited\nagent: warm\n---\n",
+            "---\ndescription: Inherited\nextends: warm\n---\n",
         ),
         (
             "cold",
-            "---\ndescription: Cold\nagent: inherited\nidle-compact: off\n---\n",
+            "---\ndescription: Cold\nextends: inherited\nidle-compact: off\n---\n",
         ),
     ] {
         std::fs::write(config.path().join(format!("agents/{name}.md")), content).unwrap();

@@ -23,11 +23,11 @@ const CONFIG: &str = r#"leader: coder
 stages: [Build, Review]
 roles:
   - role: coder
-    agent: worker
+    profile: worker
     owns: [Build]
     flip-compact: 100k
   - role: reviewer
-    agent: worker
+    profile: worker
     owns: [Review]
 "#;
 
@@ -1553,7 +1553,7 @@ impl Fixture {
             &env,
             "agents",
             "worker",
-            "description: Worker\nagent: claude\ntools: []",
+            "description: Worker\nharness: claude\ntools: []",
             "",
         );
         crate::common::write_definition(&env, "teams", "forge", CONFIG, "Complete the work.");

@@ -177,6 +177,12 @@ fn lists_agent_tool(fm: &AgentFrontmatter) -> bool {
 }
 
 impl DefinitionSource {
+    /// Pre-base merged frontmatter captured before lowering, used by Markdown team seats to
+    /// overlay role fields onto the selected profile's already-resolved chain.
+    pub(super) fn frontmatter(&self) -> &AgentFrontmatter {
+        &self.inner.frontmatter
+    }
+
     pub(crate) fn chain(&self) -> &[String] {
         &self.inner.chain
     }
@@ -580,7 +586,7 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
                 if dependency.contains(':') {
                     paths.insert(definition.path.clone());
                 }
-                let Some(raw_parent) = definition.frontmatter.agent.as_deref() else {
+                let Some(raw_parent) = definition.frontmatter.extends.as_deref() else {
                     break;
                 };
                 let parent = if in_foreign {
@@ -644,11 +650,11 @@ pub(super) fn resolve_namespace(mut resolver: Resolver<'_>, loaded: &mut LoadedD
             let origin = match definition.workflow.as_deref() {
                 Some(workflow) => super::DefinitionOrigin::for_workflow(
                     workflow,
-                    definition.frontmatter.agent.as_deref(),
+                    definition.frontmatter.extends.as_deref(),
                 ),
                 None => super::DefinitionOrigin::new(
                     definition.pack.as_ref(),
-                    definition.frontmatter.agent.as_deref(),
+                    definition.frontmatter.extends.as_deref(),
                 ),
             };
             loaded.insert(
@@ -882,7 +888,7 @@ impl Resolver<'_> {
             trail.push(name.to_owned());
             let error = DefinitionErr::new(
                 &self.tree.definitions[name].path,
-                format!("follows itself through `agent:` ({})", trail.join(" -> ")),
+                format!("follows itself through `extends` ({})", trail.join(" -> ")),
             );
             if self.is_project {
                 self.row_errors
@@ -929,29 +935,33 @@ impl Resolver<'_> {
             .resolve(name)
     }
 
+    /// Whether `name` is claimed (loaded, failed, or with a pack problem) in this resolver's own
+    /// tree and, for subagents, in the foreign `agents` tree.
+    fn parent_trees(&self, name: &str) -> (bool, bool) {
+        let in_tree = |ns: &Namespace| {
+            ns.problems.contains_key(name)
+                || ns.definitions.contains_key(name)
+                || ns.failed.contains(name)
+        };
+        (
+            in_tree(self.tree),
+            self.namespace == "subagents" && in_tree(self.foreign),
+        )
+    }
+
     /// The key a definition named `name` resolves `raw_parent` to. An embedded definition
     /// `<workflow>~<bare>` checks `<workflow>~<raw_parent>` first in the searchable trees
-    /// (unless `raw_parent == bare`, which inherits the shared namesake, or `raw_parent` is a
-    /// provider runtime or pack-qualified `pack:name`), falling back to shared `raw_parent`.
+    /// (unless `raw_parent == bare`, which inherits the shared namesake, or `raw_parent` is
+    /// pack-qualified `pack:name`), falling back to shared `raw_parent`.
     fn resolve_parent_key(&self, name: &str, raw_parent: &str) -> String {
         let Some((workflow, bare)) = crate::config::split_embedded_profile(name) else {
             return raw_parent.to_owned();
         };
-        if raw_parent.is_empty()
-            || raw_parent == bare
-            || raw_parent.contains(':')
-            || agents::find_runtime(raw_parent).is_some()
-        {
+        if raw_parent.is_empty() || raw_parent == bare || raw_parent.contains(':') {
             return raw_parent.to_owned();
         }
         let candidate = format!("{workflow}~{raw_parent}");
-        let in_own = self.tree.problems.contains_key(&candidate)
-            || self.tree.definitions.contains_key(&candidate)
-            || self.tree.failed.contains(&candidate);
-        let in_foreign = self.namespace == "subagents"
-            && (self.foreign.problems.contains_key(&candidate)
-                || self.foreign.definitions.contains_key(&candidate)
-                || self.foreign.failed.contains(&candidate));
+        let (in_own, in_foreign) = self.parent_trees(&candidate);
         if in_own || in_foreign {
             candidate
         } else {
@@ -1028,11 +1038,57 @@ impl Resolver<'_> {
                 format!("model is a tier; use `tier: {tier}`"),
             ));
         }
-        let own_kind = fm
-            .agent
-            .as_deref()
-            .and_then(agents::find_runtime)
-            .map(agents::Runtime::kind);
+        let own_harness = match fm.harness.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                match agents::find_runtime(trimmed) {
+                    Some(runtime) => Some(runtime),
+                    None => {
+                        let valid = agents::runtime_names().collect::<Vec<_>>().join(", ");
+                        let mut message =
+                            format!("unknown `harness` '{trimmed}'; valid harnesses: {valid}");
+                        if !trimmed.is_empty() && !trimmed.contains('~') {
+                            let candidate = self.resolve_parent_key(name, trimmed);
+                            let (in_own, in_foreign) = self.parent_trees(&candidate);
+                            if in_own || in_foreign {
+                                let fix = if self.is_project {
+                                    format!("extends = \"{trimmed}\"")
+                                } else {
+                                    format!("extends: {trimmed}")
+                                };
+                                message.push_str(&format!(
+                                    "; '{trimmed}' is a profile — write `{fix}` to inherit it"
+                                ));
+                            }
+                        }
+                        return Err(DefinitionErr::new(path, message));
+                    }
+                }
+            }
+            None => None,
+        };
+        let parent_name = match fm.extends.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if agents::find_runtime(trimmed).is_some() {
+                    let fix = if self.is_project {
+                        format!("harness = \"{trimmed}\"")
+                    } else {
+                        format!("harness: {trimmed}")
+                    };
+                    return Err(DefinitionErr::new(
+                        path,
+                        format!(
+                            "`extends` names provider runtime '{trimmed}', not a profile; write `{fix}`"
+                        ),
+                    ));
+                }
+                Some(self.resolve_parent_key(name, trimmed))
+            }
+            None => None,
+        };
+        let own_kind = own_harness.map(agents::Runtime::kind);
+        let own_model = fm.model.is_some();
         let model_kind = fm.model.as_deref().and_then(|model| {
             agents::definition_model_kind(model)
                 .filter(|_| !own_kind.is_some_and(|kind| agents::keeps_model(kind, model)))
@@ -1055,30 +1111,6 @@ impl Resolver<'_> {
             model: fm.model.clone(),
             family: model_kind.or(own_kind).map(str::to_owned),
         };
-        let raw_parent = fm
-            .agent
-            .clone()
-            .or_else(|| {
-                fm.model
-                    .as_deref()
-                    .and_then(agents::definition_model_kind)
-                    .map(str::to_owned)
-            })
-            .or_else(|| fm.tier.as_ref().map(|_| String::new()))
-            .or_else(|| fm.inherit_model.then(String::new))
-            .ok_or_else(|| {
-                DefinitionErr::new(
-                    path,
-                    format!(
-                        "has no `agent:` and {}; set `agent:`",
-                        fm.model.as_ref().map_or_else(
-                            || "it sets no model".to_owned(),
-                            |model| format!("model '{model}' names no runtime")
-                        )
-                    ),
-                )
-            })?;
-        let parent_name = self.resolve_parent_key(name, &raw_parent);
         let mut writers = if self.seat.is_some() {
             self.seat_writers.clone()
         } else {
@@ -1097,30 +1129,15 @@ impl Resolver<'_> {
             None => vec![name.to_owned()],
         };
         let mut crafts: Vec<PromptSource>;
-        let mut profile = if parent_name.is_empty() {
-            let profile = empty_profile("");
-            crafts = self.seat_crafts.to_vec();
-            profile
-        } else if let Some(runtime) = agents::find_runtime(&parent_name) {
-            let mut profile = empty_profile(runtime.kind());
-            profile.variant = runtime.variant;
-            crafts = self.seat_crafts.to_vec();
-            profile
-        } else {
-            let in_own = self.tree.problems.contains_key(&parent_name)
-                || self.tree.definitions.contains_key(&parent_name)
-                || self.tree.failed.contains(&parent_name);
-            let in_foreign = self.namespace == "subagents"
-                && (self.foreign.problems.contains_key(&parent_name)
-                    || self.foreign.definitions.contains_key(&parent_name)
-                    || self.foreign.failed.contains(&parent_name));
+        let mut profile = if let Some(parent_name) = parent_name.as_deref() {
+            let (in_own, in_foreign) = self.parent_trees(parent_name);
             if in_own || in_foreign {
                 let parent = if in_own {
-                    self.tree.lookup(&parent_name, path)?;
-                    self.resolve(&parent_name)
+                    self.tree.lookup(parent_name, path)?;
+                    self.resolve(parent_name)
                 } else {
-                    self.foreign.lookup(&parent_name, path)?;
-                    self.resolve_foreign(&parent_name)
+                    self.foreign.lookup(parent_name, path)?;
+                    self.resolve_foreign(parent_name)
                 }
                 .ok_or_else(|| {
                     DefinitionErr::new(
@@ -1128,7 +1145,7 @@ impl Resolver<'_> {
                         format!("follows `{parent_name}`, which failed to load"),
                     )
                     .with_cause(DefinitionCause::DependsOnFailed {
-                        name: parent_name.clone(),
+                        name: parent_name.to_owned(),
                         subagent: false,
                     })
                 })?;
@@ -1158,25 +1175,39 @@ impl Resolver<'_> {
                 if !own_runtime {
                     preference = parent.preference;
                 }
-                let mut profile = empty_profile(&parent.profile.agent);
-                profile.variant = parent.profile.variant;
                 crafts = parent.crafts;
                 if system_prompt_file.is_none() {
                     system_prompt_file = parent.system_prompt_file;
                 }
                 parent_args = parent.args;
-                profile
+                if let Some(runtime) = own_harness {
+                    // Nearest wins: a child's `harness` clears an inherited model that runtime
+                    // cannot run, while keeping models no provider owns (D7) and models it keeps.
+                    if !own_model
+                        && let Some(inherited) = fm.model.as_deref()
+                        && !runtime.runs_model(inherited)
+                    {
+                        fm.model = None;
+                    }
+                    let mut profile = empty_profile(runtime.kind());
+                    profile.variant = runtime.variant;
+                    profile
+                } else {
+                    let mut profile = empty_profile(&parent.profile.agent);
+                    profile.variant = parent.profile.variant;
+                    profile
+                }
             } else {
-                self.tree.lookup(&parent_name, path)?;
-                let in_wrong_tree = self.foreign.definitions.contains_key(&parent_name)
-                    || self.foreign.failed.contains(&parent_name)
+                self.tree.lookup(parent_name, path)?;
+                let in_wrong_tree = self.foreign.definitions.contains_key(parent_name)
+                    || self.foreign.failed.contains(parent_name)
                     || crate::config::split_embedded_profile(name).is_some_and(|(wf, _)| {
                         let candidate = format!("{wf}~{parent_name}");
                         self.foreign.definitions.contains_key(&candidate)
                             || self.foreign.failed.contains(&candidate)
                     });
                 let hint = if in_wrong_tree {
-                    format!("; rimz resolves `agent:` within {}", self.namespace)
+                    format!("; rimz resolves `extends` within {}", self.namespace)
                 } else {
                     String::new()
                 };
@@ -1185,6 +1216,28 @@ impl Resolver<'_> {
                     format!("follows unknown profile '{parent_name}'{hint}"),
                 ));
             }
+        } else if let Some(runtime) = own_harness {
+            let mut profile = empty_profile(runtime.kind());
+            profile.variant = runtime.variant;
+            crafts = self.seat_crafts.to_vec();
+            profile
+        } else if let Some(kind) = fm.model.as_deref().and_then(agents::definition_model_kind) {
+            crafts = self.seat_crafts.to_vec();
+            empty_profile(kind)
+        } else if fm.tier.is_some() || fm.inherit_model {
+            crafts = self.seat_crafts.to_vec();
+            empty_profile("")
+        } else {
+            return Err(DefinitionErr::new(
+                path,
+                format!(
+                    "has no `harness` and {}; set `harness`",
+                    fm.model.as_ref().map_or_else(
+                        || "it sets no model".to_owned(),
+                        |model| format!("model '{model}' names no runtime")
+                    )
+                ),
+            ));
         };
         let unresolved = fm.clone();
         if let Some(shift) = fm
@@ -1195,7 +1248,9 @@ impl Resolver<'_> {
             let source = if definition.frontmatter.effort.is_some() {
                 String::new()
             } else {
-                format!(" (inherited from '{}')", self.effort_source(&parent_name))
+                parent_name.as_deref().map_or_else(String::new, |parent| {
+                    format!(" (inherited from '{}')", self.effort_source(parent))
+                })
             };
             return Err(DefinitionErr::new(
                 path,
@@ -1209,8 +1264,8 @@ impl Resolver<'_> {
             if definition.extras.args.is_some() || !parent_args.is_empty() {
                 return Err(DefinitionErr::new(
                     path,
-                    "sets `args` without `agent:`; raw `args` are kind-specific — set \
-                     `agent:` or remove `args`",
+                    "sets `args` without `harness`; raw `args` are kind-specific — set \
+                     `harness` or remove `args`",
                 ));
             }
             (String::new(), None, None)
@@ -1345,7 +1400,7 @@ impl Resolver<'_> {
         })
     }
 
-    /// The definition along `name`'s `agent:` chain whose own frontmatter sets `effort:`.
+    /// The definition along `name`'s `extends` chain whose own frontmatter sets `effort:`.
     fn effort_source(&self, name: &str) -> String {
         let mut current = name.to_owned();
         let mut tree = self.tree;
@@ -1362,7 +1417,7 @@ impl Resolver<'_> {
                 None => return current,
             };
             let own = &definition.frontmatter;
-            match own.agent.as_deref() {
+            match own.extends.as_deref() {
                 Some(raw_parent) if own.effort.is_none() => {
                     let parent = self.resolve_parent_key(&current, raw_parent);
                     if tree.definitions.contains_key(&parent)

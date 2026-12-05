@@ -172,7 +172,7 @@ fn candidate_review_sees_staged_skills_inheritance_defaults_and_launch_names_onc
     let source = tempfile::tempdir().unwrap();
     let staged = tempfile::tempdir().unwrap();
     definition(home.path(), "claude", "");
-    definition(home.path(), "home-worker", "agent: crew:worker");
+    definition(home.path(), "home-worker", "extends: crew:worker");
     for root in [source.path(), staged.path()] {
         write(
             root,
@@ -183,17 +183,17 @@ fn candidate_review_sees_staged_skills_inheritance_defaults_and_launch_names_onc
     definition(
         source.path(),
         "worker",
-        "agent: claude\nmode: ask\ntools: [Read]",
+        "harness: claude\nmode: ask\ntools: [Read]",
     );
     definition(
         staged.path(),
         "worker",
-        "agent: claude\nmode: auto\ntools: [Read]",
+        "harness: claude\nmode: auto\ntools: [Read]",
     );
     definition(
         staged.path(),
         "new-worker",
-        "agent: claude\ntools: [Skill]\nskills: [staged]",
+        "harness: claude\ntools: [Skill]\nskills: [staged]",
     );
     write(
         staged.path(),
@@ -203,12 +203,12 @@ fn candidate_review_sees_staged_skills_inheritance_defaults_and_launch_names_onc
     write(
         staged.path(),
         "subagents/helper.md",
-        "---\ndescription: Helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+        "---\ndescription: Helper\nharness: claude\ntools: [Read]\n---\nHelp.",
     );
     write(
         staged.path(),
         "teams/pair.md",
-        "---\nleader: lead\nstages: [Work]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Work]\n---\nPair.",
+        "---\nleader: lead\nstages: [Work]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Work]\n---\nPair.",
     );
     crate::packs::install(home.path(), source.path()).unwrap();
     let before = crate::packs::resolve(home.path());
@@ -289,7 +289,7 @@ fn changing_only_skill_content_does_not_repeat_unchanged_profiles() {
             "rimz-packs.toml",
             "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = '.'\n",
         );
-        definition(root, "worker", "agent: claude\ntools: [Read]");
+        definition(root, "worker", "harness: claude\ntools: [Read]");
     }
     write(
         staged.path(),
@@ -334,7 +334,7 @@ fn a_new_kind_base_is_reported_once_for_both_launch_surfaces() {
         "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = '.'\n",
     );
     definition(source.path(), "claude", "");
-    definition(source.path(), "worker", "agent: claude\ntools: [Read]");
+    definition(source.path(), "worker", "harness: claude\ntools: [Read]");
     crate::packs::install(home.path(), source.path()).unwrap();
     let after = crate::packs::resolve(home.path());
     let review = compare(
@@ -473,12 +473,12 @@ fn review_of_staged_pack_lists_embedded_workflow_profiles() {
     write(
         staged.path(),
         "workflows/ship/agents/triager.md",
-        "---\ndescription: Triager\nagent: claude\nmode: auto\ntools: [Read]\n---\nTriage.",
+        "---\ndescription: Triager\nharness: claude\nmode: auto\ntools: [Read]\n---\nTriage.",
     );
     write(
         staged.path(),
         "workflows/ship/subagents/helper.md",
-        "---\ndescription: Helper\nagent: claude\ntools: [Read]\n---\nHelp.",
+        "---\ndescription: Helper\nharness: claude\ntools: [Read]\n---\nHelp.",
     );
     crate::packs::install(home.path(), source.path()).unwrap();
     let before = crate::packs::resolve(home.path());
@@ -509,7 +509,7 @@ fn review_of_staged_pack_lists_embedded_workflow_profiles() {
     write(
         staged.path(),
         "workflows/ship/agents/broken.md",
-        "---\ndescription: Broken\nagent: nonexistent_parent\n---\nBroken.",
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.",
     );
     let review = compare(
         home.path(),

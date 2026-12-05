@@ -759,14 +759,14 @@ fn a_booked_agent_and_team_launch_with_no_report_flag_reports_to_its_booker() {
                 &env,
                 "agents",
                 "worker",
-                "description: Test worker\nagent: codex\ncapabilities: [read]",
+                "description: Test worker\nharness: codex\ncapabilities: [read]",
                 "Complete the work.",
             );
             crate::common::write_definition(
                 &env,
                 "teams",
                 "solo",
-                "description: Solo team\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+                "description: Solo team\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
                 "Complete the work.",
             );
             crate::common::trust_codex_project(

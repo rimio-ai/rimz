@@ -36,7 +36,7 @@ impl Fixture {
         );
         write(
             crew.join("agents/worker.md"),
-            "---\ndescription: Worker\nagent: claude\nmode: auto\ntools: [Read, Write]\nallowed-tools: [Bash(git *)]\n---\nWork.",
+            "---\ndescription: Worker\nharness: claude\nmode: auto\ntools: [Read, Write]\nallowed-tools: [Bash(git *)]\n---\nWork.",
         );
         write(crew.join("traits/craft.md"), "Craft.");
         write(crew.join("workflows/ship/workflow.js"), SHIP);
@@ -504,19 +504,19 @@ fn the_review_names_exclusions_overrides_conflicts_and_failed_items() {
     .unwrap();
     write(
         fixture.env.agents_home().join("agents/worker.md"),
-        "---\ndescription: Home\nagent: claude\n---\nHome.",
+        "---\ndescription: Home\nharness: claude\n---\nHome.",
     );
     write(
         fixture.crew.join("agents/broken.md"),
-        "---\ndescription: Broken\nagent: absent\n---\nBroken.",
+        "---\ndescription: Broken\nextends: absent\n---\nBroken.",
     );
     write(
         fixture.crew.join("agents/clash.md"),
-        "---\ndescription: Clash\nagent: claude\n---\nClash.",
+        "---\ndescription: Clash\nharness: claude\n---\nClash.",
     );
     write(
         fixture.crew.join("extra/agents/clash.md"),
-        "---\ndescription: Clash\nagent: claude\n---\nClash.",
+        "---\ndescription: Clash\nharness: claude\n---\nClash.",
     );
     let mut manifest = fs::read_to_string(fixture.crew.join("rimz-packs.toml")).unwrap();
     manifest.push_str("[[pack]]\nname = 'extra'\ndescription = 'Extra'\npath = 'extra'\n");
@@ -614,24 +614,24 @@ fn hostile_item_names_stay_on_one_line_on_every_pack_surface() {
     write(crew.join("skills").join(skill).join("SKILL.md"), "# Forged");
     write(
         crew.join("agents/ag\nforged.md"),
-        "---\ndescription: Forged\nagent: claude\n---\nForged.",
+        "---\ndescription: Forged\nharness: claude\n---\nForged.",
     );
     write(
         crew.join("agents/wk\nforged.md"),
-        "---\nname: hostile-agent\ndescription: Loads\nagent: claude\ntools: [Read]\n---\nLoads.",
+        "---\nname: hostile-agent\ndescription: Loads\nharness: claude\ntools: [Read]\n---\nLoads.",
     );
     write(
         crew.join("subagents/sb\rforged.md"),
-        "---\nname: hostile-sub\ndescription: Loads\nagent: claude\ntools: [Read]\n---\nLoads.",
+        "---\nname: hostile-sub\ndescription: Loads\nharness: claude\ntools: [Read]\n---\nLoads.",
     );
     write(
         crew.join("teams/squad.md"),
-        "---\nleader: lead\nstages: [Work]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Work]\n  - agent: worker\n    role: \"x\\e[1A\\e[2K\"\n---\nTeam.",
+        "---\nleader: lead\nstages: [Work]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Work]\n  - profile: worker\n    role: \"x\\e[1A\\e[2K\"\n---\nTeam.",
     );
     write(crew.join("traits/tr\rforged.md"), "Forged.");
     write(
         crew.join("teams/te\u{1b}forged.md"),
-        "---\nleader: worker\nstages: [Work]\nroles:\n  - agent: worker\n    role: worker\n    owns: [Work]\n---\nTeam.",
+        "---\nleader: worker\nstages: [Work]\nroles:\n  - profile: worker\n    role: worker\n    owns: [Work]\n---\nTeam.",
     );
     git(crew, &["add", "."]);
     git(crew, &["commit", "-m", "hostile names"]);
@@ -723,7 +723,7 @@ fn reset_identical_keeps_a_changed_override_whose_name_holds_nul() {
     let crew = &fixture.crew;
     write(
         crew.join("agents/nul.md"),
-        "---\nname: \"a\\0b\"\ndescription: Pack\nagent: claude\ntools: [Read]\n---\nPack.",
+        "---\nname: \"a\\0b\"\ndescription: Pack\nharness: claude\ntools: [Read]\n---\nPack.",
     );
     git(crew, &["add", "."]);
     git(crew, &["commit", "-m", "nul name"]);
@@ -731,7 +731,7 @@ fn reset_identical_keeps_a_changed_override_whose_name_holds_nul() {
     assert!(installed.status.success(), "{installed:?}");
     write(
         fixture.env.agents_home().join("agents/nul.md"),
-        "---\nname: \"a\\0b\"\ndescription: Home\nagent: claude\ntools: [Read]\n---\nHome.",
+        "---\nname: \"a\\0b\"\ndescription: Home\nharness: claude\ntools: [Read]\n---\nHome.",
     );
     let shown = json(&fixture.env, &["packs", "show", "crew", "--json"]);
     assert_eq!(
@@ -793,7 +793,7 @@ fn a_root_pack_and_provider_packs_beneath_it_install_by_selector() {
     );
     write(
         fixture.crew.join("providers/codex/agents/coder.md"),
-        "---\ndescription: Coder\nagent: codex\nmode: ask\n---\nCode.",
+        "---\ndescription: Coder\nharness: codex\nmode: ask\n---\nCode.",
     );
     git(&fixture.crew, &["add", "."]);
     git(&fixture.crew, &["commit", "-m", "providers"]);

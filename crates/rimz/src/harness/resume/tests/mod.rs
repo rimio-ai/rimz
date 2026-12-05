@@ -438,7 +438,7 @@ fn tiered_claude(name: &str, effort: Option<&str>) -> (tempfile::TempDir, Profil
         (
             name,
             format!(
-                "---\ndescription: Planner.\nagent: claude\ntier: senior\ntools: [Read]\n{effort}---\nPlan."
+                "---\ndescription: Planner.\nharness: claude\ntier: senior\ntools: [Read]\n{effort}---\nPlan."
             ),
         ),
     ] {

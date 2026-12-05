@@ -1863,7 +1863,7 @@ fn team_restore_routes_fresh_seats_before_planning() {
         ("codex", ""),
         (
             "claude-plan",
-            "agent: claude\ntier: senior\ntools: [Read]\n",
+            "harness: claude\ntier: senior\ntools: [Read]\n",
         ),
     ] {
         std::fs::write(
@@ -4182,12 +4182,12 @@ fn cohort_continue_resolves_subagent_override_and_refuses_cross_provider_model()
     .unwrap();
     std::fs::write(
         root.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
+        "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("subagents/advisor.md"),
-        "---\ndescription: Advisor\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
+        "---\ndescription: Advisor\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
     )
     .unwrap();
     let machine =
@@ -4282,7 +4282,7 @@ fn cohort_resume_same_kind_harness_override_on_tiered_profile_and_kind_base_fall
     .unwrap();
     std::fs::write(
         root.path().join("agents/principal_worker.md"),
-        "---\ndescription: Principal worker\nagent: claude\ntier: principal\ntools: [Read]\n---\nPrincipal.\n",
+        "---\ndescription: Principal worker\nharness: claude\ntier: principal\ntools: [Read]\n---\nPrincipal.\n",
     )
     .unwrap();
     let machine =
@@ -4374,11 +4374,11 @@ fn a_relaunch_on_the_built_in_kind_base_keeps_the_prompt_rule_of_its_launch() {
     for (path, text) in [
         (
             "agents/worker.md",
-            "---\ndescription: Worker\nagent: claude\n---\n",
+            "---\ndescription: Worker\nharness: claude\n---\n",
         ),
         (
             "teams/probe.md",
-            "---\nleader: lead\nstages: [Plan, Review]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]\n  - agent: worker\n    role: judge\n    owns: [Review]\n---\nPipeline.",
+            "---\nleader: lead\nstages: [Plan, Review]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]\n  - profile: worker\n    role: judge\n    owns: [Review]\n---\nPipeline.",
         ),
     ] {
         let path = home.path().join(path);
@@ -4745,12 +4745,12 @@ fn unstamped_cohort_member_under_harness_keeps_role_model_and_applies_variant() 
     .unwrap();
     std::fs::write(
         root.path().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: opencode\nmodel: anthropic/claude-sonnet-4-5\n---\nWorker.\n",
+        "---\ndescription: Worker\nharness: opencode\nmodel: anthropic/claude-sonnet-4-5\n---\nWorker.\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("teams/squad.md"),
-        "---\ndescription: Squad\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    agent: worker\n    model: anthropic/claude-opus-4-6\n    owns: [Work]\n---\nSquad.\n",
+        "---\ndescription: Squad\nleader: lead\nstages: [Work]\nroles:\n  - role: lead\n    profile: worker\n    model: anthropic/claude-opus-4-6\n    owns: [Work]\n---\nSquad.\n",
     )
     .unwrap();
     let machine =

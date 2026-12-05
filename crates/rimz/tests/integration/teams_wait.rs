@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::common::Env;
 
 const CONFIG: &str =
-    "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: worker, owns: [Build]}";
+    "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}";
 const DONE_BOARD: &str = "# Blackboard\nStage: Done\n\n## Progress\n- flipped\n\n## Result\nPR: https://example.test/pr/1\n- gate green\n";
 
 struct Fixture {
@@ -54,7 +54,7 @@ fn teams_show_refuses_a_failed_team_with_its_failure_detail() {
         &fixture.env,
         "teams",
         "broken",
-        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: ghost, owns: [Build]}",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: ghost, owns: [Build]}",
         "Complete the work.",
     );
     fixture.env.write_config(
@@ -76,7 +76,7 @@ fn teams_show_refuses_a_failed_team_with_its_failure_detail() {
             .map(str::to_owned)
     };
     for (team, cause) in [
-        ("broken", "selects unknown agent 'ghost'"),
+        ("broken", "selects unknown profile 'ghost'"),
         ("crew", "team `crew` must declare a `leader`"),
     ] {
         let stop = fixture
@@ -143,7 +143,7 @@ impl Fixture {
             &env,
             "agents",
             "worker",
-            "description: Team worker\nagent: claude\ntools: []",
+            "description: Team worker\nharness: claude\ntools: []",
             "",
         );
         crate::common::write_definition(&env, "teams", "forge", CONFIG, "Complete the work.");
