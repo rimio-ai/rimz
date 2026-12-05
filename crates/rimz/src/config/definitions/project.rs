@@ -96,15 +96,22 @@ fn profile_to_definition(
 }
 
 fn retired_toml_agent_error(path: &Path, value: &toml::Value) -> DefinitionErr {
+    let syntax = frontmatter::KeySyntax::Toml;
     let message = match value.as_str().map(str::trim).filter(|raw| !raw.is_empty()) {
         Some(raw) => {
             let key = frontmatter::retired_profile_agent_key(raw);
-            format!("`agent =` was replaced; write `{key} = {raw:?}`")
+            format!(
+                "`{}` was replaced; write `{}`",
+                syntax.key("agent"),
+                syntax.pair(key, raw)
+            )
         }
-        None => {
-            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)"
-                .to_owned()
-        }
+        None => format!(
+            "`{}` was replaced by `{}` (provider runtime) and `{}` (parent profile)",
+            syntax.key("agent"),
+            syntax.key("harness"),
+            syntax.key("extends"),
+        ),
     };
     DefinitionErr::new(path, message)
 }
@@ -163,7 +170,11 @@ fn check_row_preconditions(
             ));
         }
     }
-    frontmatter::description(path, profile.description.as_deref())?;
+    frontmatter::description(
+        path,
+        profile.description.as_deref(),
+        frontmatter::KeySyntax::Toml,
+    )?;
     Ok(())
 }
 

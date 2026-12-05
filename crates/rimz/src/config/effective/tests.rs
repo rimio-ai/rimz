@@ -1885,24 +1885,34 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
         let md_bad_reason = machine
             .definition_failure_for("md-bad-ac")
             .expect("md-bad-ac must fail");
-        let md_suffix = md_bad_reason
-            .split_once(": ")
-            .map(|(_, rest)| rest)
-            .unwrap();
+        assert!(
+            md_bad_reason.ends_with(
+                "sets `auto-compact: bogus`; rimz takes a token count from 100k through 1M, \
+                 spelled '200k', '200000', or '1m'"
+            ),
+            "{md_bad_reason}"
+        );
         let proj_bad_reason = effective
             .definition_failure_for("bad-ac")
             .expect("bad-ac must fail per row");
-        assert!(
-            proj_bad_reason.contains("[profiles.bad-ac]") && proj_bad_reason.contains(md_suffix),
-            "project auto-compact validation must match Markdown: proj={proj_bad_reason} md={md_bad_reason}"
+        assert_eq!(
+            proj_bad_reason,
+            format!(
+                "{}: [profiles.bad-ac]: sets `auto-compact = \"bogus\"`; rimz takes a token \
+                 count from 100k through 1M, spelled '200k', '200000', or '1m'",
+                project.path().join(".rimz/config.toml").display()
+            )
         );
         let proj_off_reason = effective
             .definition_failure_for("bad-off")
             .expect("bad-off must fail per row");
-        assert!(
-            proj_off_reason.contains("[profiles.bad-off]")
-                && proj_off_reason.contains("auto-compact: off"),
-            "{proj_off_reason}"
+        assert_eq!(
+            proj_off_reason,
+            format!(
+                "{}: [profiles.bad-off]: sets `auto-compact = \"off\"`; rimz takes a token \
+                 count from 100k through 1M, spelled '200k', '200000', or '1m'",
+                project.path().join(".rimz/config.toml").display()
+            )
         );
         for name in ["parent", "child", "claude-row", "planner"] {
             assert_eq!(
@@ -3172,6 +3182,16 @@ description = "Idle compact on subagent."
 harness = "claude"
 idle-compact = "100k"
 
+[subagents.profiles.r11_sub]
+description = "Subagents on subagent."
+harness = "claude"
+subagents = ["codex"]
+
+[profiles.empty_sub]
+description = "Empty subagent name."
+harness = "claude"
+subagents = [""]
+
 [profiles.r12_yolo]
 description = "Cell word yolo."
 harness = "claude"
@@ -3298,13 +3318,13 @@ subagents = ["+codex"]
             ProfileScope::Agents,
             "profiles",
             "r1_missing",
-            "description",
+            "has no non-empty `description =`",
         ),
         (
             ProfileScope::Agents,
             "profiles",
             "r1_multiline",
-            "multi-line",
+            "has a multi-line `description =`; keep it to one line",
         ),
         (
             ProfileScope::Agents,
@@ -3313,12 +3333,29 @@ subagents = ["+codex"]
             "runs on 'codex'",
         ),
         (ProfileScope::Agents, "profiles", "r6_rel", "relative"),
-        (ProfileScope::Agents, "profiles", "r10_manual", "user-only"),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "r10_manual",
+            "drop it from `skills =` or remove the marker",
+        ),
         (
             ProfileScope::Subagents,
             "subagents.profiles",
             "r11_idle",
-            "idle-compact",
+            "sets `idle-compact =`, which a subagent never needs; remove it",
+        ),
+        (
+            ProfileScope::Subagents,
+            "subagents.profiles",
+            "r11_sub",
+            "sets `subagents =`, which only a direct profile takes; a child cannot launch again",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "empty_sub",
+            "sets `subagents =` to something other than a list of names",
         ),
         (ProfileScope::Agents, "profiles", "r12_yolo", "codex-yolo"),
         (ProfileScope::Agents, "profiles", "r12_fast", "codex-fast"),
@@ -3334,7 +3371,7 @@ subagents = ["+codex"]
             ProfileScope::Agents,
             "profiles",
             "r14_skill",
-            "not-installed",
+            "remove it from the `skills =` that lists it",
         ),
         (
             ProfileScope::Agents,
@@ -3377,7 +3414,7 @@ subagents = ["+codex"]
             ProfileScope::Agents,
             "profiles",
             "bad_compact",
-            "auto-compact",
+            "sets `auto-compact = \"10k\"`; rimz takes a token count from 100k through 1M, spelled '200k', '200000', or '1m'",
         ),
         (
             ProfileScope::Agents,
@@ -3402,6 +3439,56 @@ subagents = ["+codex"]
             name,
             fragment,
         );
+    }
+    let cfg = project.path().join(".rimz/config.toml");
+    for (name, expected) in [
+        (
+            "r1_missing",
+            format!(
+                "{}: [profiles.r1_missing]: has no non-empty `description =`",
+                cfg.display()
+            ),
+        ),
+        (
+            "r1_multiline",
+            format!(
+                "{}: [profiles.r1_multiline]: has a multi-line `description =`; keep it to one line",
+                cfg.display()
+            ),
+        ),
+        (
+            "r11_idle",
+            format!(
+                "{}: [subagents.profiles.r11_idle]: sets `idle-compact =`, which a subagent never needs; remove it",
+                cfg.display()
+            ),
+        ),
+        (
+            "r11_sub",
+            format!(
+                "{}: [subagents.profiles.r11_sub]: sets `subagents =`, which only a direct profile takes; a child cannot launch again",
+                cfg.display()
+            ),
+        ),
+        (
+            "bad_compact",
+            format!(
+                "{}: [profiles.bad_compact]: sets `auto-compact = \"10k\"`; rimz takes a token count from 100k through 1M, spelled '200k', '200000', or '1m'",
+                cfg.display()
+            ),
+        ),
+        (
+            "empty_sub",
+            format!(
+                "{}: [profiles.empty_sub]: sets `subagents =` to something other than a list of names",
+                cfg.display()
+            ),
+        ),
+    ] {
+        let detail = launch
+            .definition_failure_for(name)
+            .unwrap_or_else(|| panic!("{name} must record failure"));
+        assert_eq!(detail, expected, "{name}");
     }
     // Depth 16 itself (`d15`, chain length 16) loads.
     assert!(launch.profiles.0.contains_key("d15"));
@@ -3498,35 +3585,93 @@ subagents = ["+codex"]
         "",
         "[profiles.r8]\ndescription = 'No Skill tool'\nharness = 'claude'\nskills = ['review']\n\
          [profiles.r9]\ndescription = 'Agent tool + subagents'\nharness = 'claude'\nsubagents = ['codex']\n\
-         [profiles.r14_cap]\ndescription = 'Cap in skills'\nharness = 'codex'\nskills = ['rimz-watch']\n",
+         [profiles.r9_mcp]\ndescription = 'Agent tool + mcps'\nharness = 'claude'\nmcps = ['rimz-subagents']\n\
+         [profiles.r14_cap]\ndescription = 'Cap in skills'\nharness = 'codex'\nskills = ['rimz-watch']\n\
+         [profiles.r14_cap_mcp]\ndescription = 'Cap in mcps'\nharness = 'codex'\nmcps = ['rimz-lsp']\n",
     );
-    assert_row_refused(
-        &m4,
-        &l4,
-        ProfileScope::Agents,
-        project4.path(),
-        "profiles",
-        "r8",
-        "no Skill tool",
+    let cfg4 = project4.path().join(".rimz/config.toml");
+    let claude_base = home4.path().join("agents/claude.md");
+    assert_eq!(
+        l4.definition_failure_for("r8").as_deref(),
+        Some(
+            format!(
+                "{}: [profiles.r8]: sets `skills =` and lists no Skill tool; the list governs \
+                 which skills that tool reaches on its own",
+                cfg4.display()
+            )
+            .as_str()
+        )
     );
-    assert_row_refused(
-        &m4,
-        &l4,
-        ProfileScope::Agents,
-        project4.path(),
-        "profiles",
-        "r9",
-        "lists `Agent` in `tools:`",
+    assert_eq!(
+        l4.definition_failure_for("r9").as_deref(),
+        Some(
+            format!(
+                "{}: [profiles.r9]: lists `Agent` in `tools:` of {} and sets `subagents =`; each \
+                 says how this seat delegates, so keep the one it uses: remove `Agent` from \
+                 `tools:` in {}, or drop `subagents =` from {}",
+                cfg4.display(),
+                claude_base.display(),
+                claude_base.display(),
+                cfg4.display(),
+            )
+            .as_str()
+        )
     );
-    assert_row_refused(
-        &m4,
-        &l4,
-        ProfileScope::Agents,
-        project4.path(),
-        "profiles",
-        "r14_cap",
-        "capabilities",
+    assert_eq!(
+        l4.definition_failure_for("r9_mcp").as_deref(),
+        Some(
+            format!(
+                "{}: [profiles.r9_mcp]: lists `Agent` in `tools:` of {} and names \
+                 `rimz-subagents` in `mcps =`; each says how this seat delegates, so keep the one \
+                 it uses: remove `Agent` from `tools:` in {}, or remove `rimz-subagents` from \
+                 `mcps =` in {}",
+                cfg4.display(),
+                claude_base.display(),
+                claude_base.display(),
+                cfg4.display(),
+            )
+            .as_str()
+        )
     );
+    assert_eq!(
+        l4.definition_failure_for("r14_cap").as_deref(),
+        Some(
+            format!(
+                "{}: [profiles.r14_cap]: sets `capabilities:`, and its `skills =` lists \
+                 `rimz-watch`; beside `capabilities:` RimZ's MCP capabilities go only in \
+                 `capabilities:`, so list them there instead",
+                cfg4.display()
+            )
+            .as_str()
+        )
+    );
+    assert_eq!(
+        l4.definition_failure_for("r14_cap_mcp").as_deref(),
+        Some(
+            format!(
+                "{}: [profiles.r14_cap_mcp]: sets `capabilities:`, and its `mcps =` lists \
+                 `rimz-lsp`; beside `capabilities:` RimZ's MCP capabilities go only in \
+                 `capabilities:`, so list them there instead",
+                cfg4.display()
+            )
+            .as_str()
+        )
+    );
+    for (name, fragment) in [
+        ("r8", "sets `skills =` and lists no Skill tool"),
+        ("r9", "sets `subagents =`"),
+        ("r14_cap", "and its `skills =` lists `rimz-watch`"),
+    ] {
+        assert_row_refused(
+            &m4,
+            &l4,
+            ProfileScope::Agents,
+            project4.path(),
+            "profiles",
+            name,
+            fragment,
+        );
+    }
 }
 
 #[test]
@@ -5102,7 +5247,7 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         .map_err(|err| err.to_string())
     };
     let cause = format!(
-        "\ncaused by: {}: [subagents.profiles.shd]: has no non-empty `description:`",
+        "\ncaused by: {}: [subagents.profiles.shd]: has no non-empty `description =`",
         project.path().join(".rimz/config.toml").display()
     );
     let refusal = |file: &str| {
@@ -5398,7 +5543,7 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     let config = project.path().join(".rimz/config.toml");
     let row = |name: &str| {
         Err(format!(
-            "{}: [subagents.profiles.{name}]: has no non-empty `description:`",
+            "{}: [subagents.profiles.{name}]: has no non-empty `description =`",
             config.display()
         ))
     };
@@ -6068,6 +6213,14 @@ agent = "machine-base"
 description = "Retired value is not read as embedded edge."
 agent = "wf~helper"
 
+[profiles.old_newline]
+description = "Newline value stays a single-line TOML basic string."
+agent = "old\nprofile"
+
+[profiles.old_controls]
+description = "Control and quote bytes stay escaped in a basic string."
+agent = "a\"b\\c\td\u007f"
+
 [profiles.dep_on_old]
 description = "Extends failed old row."
 extends = "old_runtime"
@@ -6197,6 +6350,18 @@ roles = [{ role = "lead", profile = "old_runtime" }]
             "profiles",
             "old_tilde_not_embedded",
             "`agent =` was replaced; write `extends = \"wf~helper\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_newline",
+            "`agent =` was replaced; write `extends = \"old\\nprofile\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_controls",
+            "`agent =` was replaced; write `extends = \"a\\\"b\\\\c\\td\\u007F\"`",
         ),
         (
             ProfileScope::Agents,

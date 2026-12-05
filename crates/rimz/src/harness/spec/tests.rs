@@ -4306,7 +4306,7 @@ fn a_grant_follows_tools_through_a_chain_and_an_agent_switch_and_refuses_rimz_us
         .expect("board refuses at build time");
     assert!(
         board_err.contains(
-            "[profiles.board]: sets `capabilities:`, and its `skills:` lists `rimz-blackboard`, \
+            "[profiles.board]: sets `capabilities:`, and its `skills =` lists `rimz-blackboard`, \
              but RimZ serves the board tools to every role seat of a staged team and to no \
              other launch, so drop the entry"
         ) && !board_err.contains("list them there instead"),
