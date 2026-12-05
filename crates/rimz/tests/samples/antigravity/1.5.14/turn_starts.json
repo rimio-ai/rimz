@@ -1,0 +1,35 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.14",
+  "scenario": "turn_starts",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #interrupt-and-queued-messages, #models); Antigravity CLI 1.5.14 baseline (tag 1.5.14, commit b9f5bf40b9e9e66f417f7bc6e8c0b22a079bc51a, released 2026-11-21, 1.5.14 embedded hook doc, and 1.5.14 capture dated 2026-11-22).",
+  "clock_epoch": "2026-11-21T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "conversationId": "00000000-0000-4000-8000-000000000011",
+          "workspacePaths": [
+            "/workspace/sample"
+          ],
+          "modelName": "gemini-4-neon-high",
+          "lastUserInput": "Summarize the module layout.",
+          "hookEventName": "PreInvocation",
+          "cwd": "/workspace/sample",
+          "invocationNum": 0,
+          "initialNumSteps": 1
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    }
+  ]
+}

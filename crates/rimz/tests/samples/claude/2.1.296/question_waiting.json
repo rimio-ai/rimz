@@ -1,0 +1,69 @@
+{
+  "adapter": "claude",
+  "version": "2.1.296",
+  "scenario": "question_waiting",
+  "provenance": "source-derived",
+  "citation": "PreToolUse envelope (session_id, cwd, permission_mode, hook_event_name, tool_name, tool_input, tool_use_id) and AskUserQuestion tool name from docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires; tag v2.1.296, commit 2301018b1f61073c501a8e7a4813ef48c239163b, checked 2026-10-12). Inner tool_input verified statically on 2026-12-05 in embedded JS of @anthropic-ai/claude-code-linux-x64@2.1.296 (https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.296.tgz, package/claude): executePreToolHooks forwards hook_event_name \"PreToolUse\", tool_name, tool_input, and tool_use_id, and the AskUserQuestion tool inputSchema defines questions (1-4 unique items) with question, header (max 12 chars), options (2-4 unique label items with description), and multiSelect (boolean, default false).",
+  "clock_epoch": "2026-10-09T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000000004",
+          "cwd": "/workspace/sample",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Pick the target option."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000000004",
+          "cwd": "/workspace/sample",
+          "permission_mode": "default",
+          "hook_event_name": "PreToolUse",
+          "tool_name": "AskUserQuestion",
+          "tool_use_id": "toolu_sample_000004",
+          "tool_input": {
+            "questions": [
+              {
+                "question": "Which option should be used?",
+                "header": "Option",
+                "options": [
+                  {
+                    "label": "Alpha",
+                    "description": "Keep current layout."
+                  },
+                  {
+                    "label": "Beta",
+                    "description": "Use flat layout."
+                  }
+                ],
+                "multiSelect": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "adapter": "codex",
+  "version": "0.163.0",
+  "scenario": "permission_waiting",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #tool-names); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::PermissionRequestCommandInput, codex-rs/core/src/tools/sandboxing.rs::PermissionRequestPayload::bash, and codex-rs/core/src/tools/hook_names.rs::HookToolName::bash.",
+  "clock_epoch": "2026-10-15T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000003",
+          "turn_id": "turn-0003",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "prompt": "Run the smoke check."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000003",
+          "turn_id": "turn-0003",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PermissionRequest",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "echo ok"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting"
+    }
+  ]
+}

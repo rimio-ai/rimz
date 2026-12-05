@@ -1,0 +1,56 @@
+{
+  "adapter": "codex",
+  "version": "0.163.0",
+  "scenario": "turn_ends",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput and StopCommandInput.",
+  "clock_epoch": "2026-10-15T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000002",
+          "turn_id": "turn-0002",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "prompt": "Summarize the module layout."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000002",
+          "turn_id": "turn-0002",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "Stop",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "stop_hook_active": false,
+          "last_assistant_message": "Summary complete."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    }
+  ]
+}

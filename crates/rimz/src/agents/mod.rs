@@ -54,6 +54,8 @@ mod provider_file;
 pub(crate) mod question;
 pub mod registry;
 pub mod runtime_control;
+#[cfg(test)]
+pub(crate) mod samples;
 pub mod session;
 pub(crate) mod settings_json;
 pub mod skill_links;
