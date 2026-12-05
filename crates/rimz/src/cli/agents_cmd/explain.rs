@@ -1467,7 +1467,7 @@ fn render_explain(report: &ExplainReport<'_>) -> Result<()> {
         render::cell(report.target).fg(render::palette::identity(report.kind.as_str())),
     );
     plan.push(
-        "provider",
+        "harness",
         render::cell(report.kind.to_string()).fg(render::palette::identity(report.kind.as_str())),
     );
     plan.push(

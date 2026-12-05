@@ -8704,6 +8704,24 @@ fn explain_prints_the_plan_without_side_effects() {
     assert!(
         human
             .lines()
+            .any(|line| line.trim_start().starts_with("harness:") && line.contains("claude")),
+        "expected Plan harness row in human explain output:\n{human}"
+    );
+    assert!(
+        !human
+            .lines()
+            .any(|line| line.trim_start().starts_with("provider:")),
+        "human explain Plan must not print legacy provider: row:\n{human}"
+    );
+    assert!(
+        human
+            .lines()
+            .any(|line| line.trim_start().starts_with("provider argv:")),
+        "human explain Command must keep provider argv: row:\n{human}"
+    );
+    assert!(
+        human
+            .lines()
             .any(|line| line.trim_start().starts_with("tier:")
                 && line.contains("senior")
                 && line.contains("opus"))
