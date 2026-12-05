@@ -692,28 +692,39 @@ mod tests {
         std::fs::create_dir_all(home.join("agents")).unwrap();
         std::fs::write(
             home.join("agents/codex.md"),
-            "---\ndescription: Codex base\nkeep-warm: 3h\ntools: [Read]\n---\nCodex house.\n",
-        )
-        .unwrap();
-        std::fs::write(
-            home.join("agents/astra.md"),
-            "---\ndescription: Astra\nagent: codex\nkeep-warm: 5h\n---\n",
+            "---\ndescription: Codex base\nsmart-compact: 60k\ntools: [Read]\n---\nCodex house.\n",
         )
         .unwrap();
         let mut config = MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
-        config.harness.cache_keepalive = true;
-        config.harness.keep_warm = crate::config::KeepWarm::Off;
+        config.harness.smart_compact = None;
         let now = Timestamp::now();
         let mut bare = crate::testkit::agent_state("codex", "codex-bare", now);
-        bare.status = AgentStatus::Idle;
+        bare.status = AgentStatus::Running;
+        bare.turn_started_at = Some(now);
+        bare.usage.total_tokens = Some(62_000);
         bare.profile = None;
         bare.team = None;
-        // Even a bare seat with no profile and a legacy `record.agent` reads its actual kind base.
-        bare.record = Some(Box::new(crate::agents::LaunchRecord {
-            agent: Some("astra".to_owned()),
-            ..Default::default()
-        }));
-        let snapshot = SidebarSnapshot::build_with_agents(workspace, vec![bare.clone()], now);
+        bare.record = None;
+        let mut snapshot = SidebarSnapshot::build_with_agents(workspace, vec![bare.clone()], now);
+        std::sync::Arc::make_mut(&mut snapshot.agent_panes).push(
+            crate::store::snapshot::PaneAgent {
+                checkout: None,
+                root_lane: false,
+                lane: None,
+                kind: bare.kind.clone(),
+                kind_ordinal: None,
+                name: None,
+                name_explicit: false,
+                profile: None,
+                role: None,
+                channel: None,
+                agent_id: Some(bare.agent_id.clone()),
+                pane_id: crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%1"),
+                pane_pid: None,
+                worktree_path: None,
+                worktree_branch: None,
+            },
+        );
         let mut refresh_state = ProducerRefreshState::default();
         refresh_heavy_lanes(
             &snapshot,
@@ -726,11 +737,18 @@ mod tests {
             &crate::diag::DiagSink::disabled(),
             &mut refresh_state,
         );
-        let cache = keep_warm::read_keep_warm_cache(&runtime.keep_warm_path());
+        let claim = crate::harness::soft_compact::claim_pending(
+            &runtime,
+            &bare.kind,
+            None,
+            Some(bare.agent_id.as_str()),
+        )
+        .expect("bare harness seat must arm smart-compaction reminder from its kind base");
+        assert_eq!(claim.agent_id, bare.agent_id);
+        assert_eq!(claim.rung, 1);
         assert_eq!(
-            cache.horizons.get(&keep_warm::horizon_key(&bare)),
-            Some(&10_800),
-            "bare harness seat must load its actual kind base policy in refresh_heavy_lanes: {cache:?}"
+            claim.threshold,
+            crate::store::message::AutoCompact::Tokens(60_000)
         );
     }
 }

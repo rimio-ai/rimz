@@ -1477,8 +1477,24 @@ fn recorded_base_replays_and_missing_base_degrades() {
     assert!(matches!(request.reminder_section,
         Some(crate::harness::launch::ReminderSection::Loop(body))
         if Some(body.as_str()) == record.loop_section.as_deref()));
-    assert!(bare.launch.model.is_none());
-    assert!(bare.launch.effort.is_none());
+    assert_eq!(bare.launch.model, record.model);
+    assert_eq!(bare.launch.effort, record.effort);
+    assert!(
+        bare.launch
+            .args
+            .windows(2)
+            .any(|args| args == ["--model", "opus[1m]"]),
+        "degraded legacy posture must render saved model: {:?}",
+        bare.launch.args
+    );
+    assert!(
+        bare.launch
+            .args
+            .windows(2)
+            .any(|args| args == ["--effort", "medium"]),
+        "degraded legacy posture must render saved effort: {:?}",
+        bare.launch.args
+    );
     assert_eq!(bare.launch.fast, None);
     assert!(bare.degraded.unwrap().to_string().contains("planner"));
 }
@@ -1520,8 +1536,62 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
     assert_eq!(converted.agent, None, "{converted:?}");
     assert_eq!(converted.model.as_deref(), Some("opus"), "{converted:?}");
     assert_eq!(converted.effort.as_deref(), Some("high"), "{converted:?}");
+    assert_eq!(
+        (
+            first.launch.model.as_deref(),
+            first.launch.effort.as_deref(),
+            first.launch.tuning.effort,
+            first
+                .launch
+                .args
+                .windows(2)
+                .any(|args| args == ["--model", "opus"]),
+            first
+                .launch
+                .args
+                .windows(2)
+                .any(|args| args == ["--effort", "high"]),
+        ),
+        (
+            Some("opus"),
+            Some("high"),
+            Some(TuningSource::Recorded),
+            true,
+            true,
+        ),
+        "degraded legacy resume must replay saved model and effort: {:?}",
+        first.launch.args
+    );
 
-    // Second degraded resume against the converted record emits no discard diagnostic.
+    // Resume pane argv while still degraded carries the saved model and effort to the provider.
+    let plan = plan_profiled(
+        AgentState {
+            profile: Some("planner".into()),
+            record: Some(Box::new(legacy.clone())),
+            ..agent("claude", "a1", "/code/qe", 1)
+        },
+        &empty,
+    );
+    assert_eq!(plan.warnings.len(), 1, "{:?}", plan.warnings);
+    let request = decode_exec_request(&single_pane_argv(&plan));
+    let extra_args = request.action.extra_args();
+    assert_eq!(
+        (
+            request.discarded_legacy_agent.as_deref(),
+            request.identity.params.model.as_deref(),
+            request.identity.params.effort.as_deref(),
+            extra_args
+                .windows(2)
+                .any(|args| args == ["--model", "opus"]),
+            extra_args
+                .windows(2)
+                .any(|args| args == ["--effort", "high"]),
+        ),
+        (Some("reviewer"), Some("opus"), Some("high"), true, true),
+        "degraded legacy resume pane argv must carry saved model and effort: {extra_args:?}"
+    );
+
+    // Second degraded resume against the converted record emits no discard diagnostic and stays bare.
     let second = resolve_posture(
         PostureRequest {
             record: Some(converted),
@@ -1535,6 +1605,8 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
     );
     assert!(second.degraded.is_some(), "{second:?}");
     assert_eq!(second.launch.discarded_legacy_agent, None);
+    assert_eq!(second.launch.model, None);
+    assert_eq!(second.launch.effort, None);
 
     // Restoring the profile later replays the saved model and effort from the converted record.
     let restored_profiles =
@@ -1554,6 +1626,153 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
     assert_eq!(restored.launch.discarded_legacy_agent, None);
     assert_eq!(restored.launch.model.as_deref(), Some("opus"));
     assert_eq!(restored.launch.effort.as_deref(), Some("high"));
+}
+
+#[test]
+fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
+    let empty = ProfilesConfig::default();
+
+    // Invalid saved effort on a legacy record leaves the posture bare while still converting the row.
+    let invalid_effort = crate::agents::LaunchRecord {
+        model: Some("hermes-3".into()),
+        effort: Some("bogus".into()),
+        agent: Some("runner".into()),
+        ..Default::default()
+    };
+    let hermes_posture = resolve_posture(
+        PostureRequest {
+            record: Some(&invalid_effort),
+            profile: Some("planner"),
+            kind: &AgentKind::new_unchecked("hermes"),
+            stamped_mode: Some(PermissionMode::Yolo),
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    assert!(hermes_posture.degraded.is_some(), "{hermes_posture:?}");
+    assert_eq!(
+        hermes_posture.launch.discarded_legacy_agent.as_deref(),
+        Some("runner")
+    );
+    assert_eq!(hermes_posture.launch.model, None);
+    assert_eq!(hermes_posture.launch.effort, None);
+    assert_eq!(hermes_posture.launch.tuning.effort, None);
+    assert_eq!(hermes_posture.launch.args, yolo_argv("hermes"));
+    let hermes_rec = hermes_posture
+        .launch
+        .record
+        .as_deref()
+        .expect("converted record");
+    assert_eq!(hermes_rec.agent, None);
+    assert_eq!(hermes_rec.model.as_deref(), Some("hermes-3"));
+    assert_eq!(hermes_rec.effort.as_deref(), Some("bogus"));
+
+    // Kind without an effort flag keeps saved model and drops live effort while leaving the converted record intact.
+    let qwen_legacy = crate::agents::LaunchRecord {
+        model: Some("qwen3-coder".into()),
+        effort: Some("high".into()),
+        agent: Some("runner".into()),
+        ..Default::default()
+    };
+    let qwen_posture = resolve_posture(
+        PostureRequest {
+            record: Some(&qwen_legacy),
+            profile: Some("planner"),
+            kind: &AgentKind::new_unchecked("qwen"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    assert!(qwen_posture.degraded.is_some(), "{qwen_posture:?}");
+
+    // Session-step adapter (OpenCode) keeps effort with a model, drops effort without one, and emits no preset flags.
+    let opencode_with_model = crate::agents::LaunchRecord {
+        model: Some("anthropic/claude-opus-4-6".into()),
+        effort: Some("high".into()),
+        agent: Some("runner".into()),
+        ..Default::default()
+    };
+    let oc_with_model = resolve_posture(
+        PostureRequest {
+            record: Some(&opencode_with_model),
+            profile: Some("planner"),
+            kind: &AgentKind::new_unchecked("opencode"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    let opencode_no_model = crate::agents::LaunchRecord {
+        model: None,
+        effort: Some("high".into()),
+        agent: Some("runner".into()),
+        ..Default::default()
+    };
+    let oc_no_model = resolve_posture(
+        PostureRequest {
+            record: Some(&opencode_no_model),
+            profile: Some("planner"),
+            kind: &AgentKind::new_unchecked("opencode"),
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+
+    assert_eq!(
+        (
+            (
+                qwen_posture.launch.model.as_deref(),
+                qwen_posture.launch.effort.as_deref(),
+                qwen_posture.launch.tuning.effort,
+                qwen_posture
+                    .launch
+                    .args
+                    .windows(2)
+                    .any(|w| w == ["--model", "qwen3-coder"]),
+                qwen_posture
+                    .launch
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.effort.as_deref()),
+            ),
+            (
+                oc_with_model.launch.model.as_deref(),
+                oc_with_model.launch.effort.as_deref(),
+                oc_with_model.launch.tuning.effort,
+                oc_with_model.launch.args.is_empty(),
+            ),
+            (
+                oc_no_model.launch.model.as_deref(),
+                oc_no_model.launch.effort.as_deref(),
+                oc_no_model.launch.tuning.effort,
+                oc_no_model
+                    .launch
+                    .record
+                    .as_deref()
+                    .and_then(|r| r.effort.as_deref()),
+            ),
+        ),
+        (
+            (Some("qwen3-coder"), None, None, true, Some("high")),
+            (
+                Some("anthropic/claude-opus-4-6"),
+                Some("high"),
+                Some(TuningSource::Recorded),
+                true,
+            ),
+            (None, None, None, Some("high")),
+        ),
+        "qwen={:?} oc_with_model={:?} oc_no_model={:?}",
+        qwen_posture.launch.args,
+        oc_with_model.launch.args,
+        oc_no_model.launch.args
+    );
 }
 
 #[test]
