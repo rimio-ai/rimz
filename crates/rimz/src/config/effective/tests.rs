@@ -6199,13 +6199,13 @@ roles = [{ role = "lead", profile = "old_runtime" }]
             ProfileScope::Agents,
             "profiles",
             "cross_harness",
-            "extends = \"good\"",
+            "; 'good' is a profile — write `extends = \"good\"` to inherit it",
         ),
         (
             ProfileScope::Agents,
             "profiles",
             "cross_extends",
-            "harness = \"claude\"",
+            "`extends` names provider runtime 'claude', not a profile; write `harness = \"claude\"`",
         ),
         (
             ProfileScope::Subagents,
@@ -6240,12 +6240,18 @@ roles = [{ role = "lead", profile = "old_runtime" }]
             Ok(_) => format!("UNEXPECTED OK for [{table}.{name}]"),
         };
         let section = format!("[{table}.{name}]");
+        let missing_cross_prefix = name == "cross_harness"
+            && !actual.contains("unknown `harness` 'good'; valid harnesses:");
+        let wrong_retired_wording =
+            matches!(name, "cross_harness" | "cross_extends") && actual.contains("`agent =`");
         if !actual.contains(&section)
             || !actual.contains(expected)
             || actual.contains("unknown key(s)")
+            || missing_cross_prefix
+            || wrong_retired_wording
         {
             mismatches.push(format!(
-                "[{table}.{name}]: expected `{expected}` (no unknown key(s)), got: {actual}"
+                "[{table}.{name}]: expected `{expected}` (no wrong-cause wording), got: {actual}"
             ));
         }
     }

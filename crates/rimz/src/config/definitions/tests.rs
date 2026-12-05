@@ -9755,71 +9755,57 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
     };
 
     // Home profile: runtime, profile, null, blank, non-string, and old beside new keys.
+    const GENERIC_PROFILE_REFUSAL: &str =
+        "`agent:` was replaced by `harness:` (provider runtime) and `extends:` (parent profile)";
     for (label, fields, expected) in [
         (
             "runtime",
             "agent: claude",
-            vec!["`agent:`", "`harness: claude`"],
+            "`agent:` was replaced; write `harness: claude`",
         ),
         (
             "variant",
             "agent: opencode-mini",
-            vec!["`agent:`", "`harness: opencode-mini`"],
+            "`agent:` was replaced; write `harness: opencode-mini`",
         ),
         (
             "profile",
             "agent: parent",
-            vec!["`agent:`", "`extends: parent`"],
+            "`agent:` was replaced; write `extends: parent`",
         ),
         (
             "yaml_null_string",
             "agent: 'null'",
-            vec!["`agent:`", "`extends: 'null'`"],
+            "`agent:` was replaced; write `extends: 'null'`",
         ),
         (
             "yaml_bool_string",
             "agent: 'true'",
-            vec!["`agent:`", "`extends: 'true'`"],
+            "`agent:` was replaced; write `extends: 'true'`",
         ),
         (
             "yaml_digits_string",
             "agent: '123'",
-            vec!["`agent:`", "`extends: '123'`"],
+            "`agent:` was replaced; write `extends: '123'`",
         ),
-        (
-            "null",
-            "agent: null",
-            vec!["`agent:`", "`harness:", "`extends:"],
-        ),
-        (
-            "blank",
-            "agent:",
-            vec!["`agent:`", "`harness:", "`extends:"],
-        ),
-        (
-            "integer",
-            "agent: 7",
-            vec!["`agent:`", "`harness:", "`extends:"],
-        ),
-        (
-            "sequence",
-            "agent: [claude]",
-            vec!["`agent:`", "`harness:", "`extends:"],
-        ),
+        ("null", "agent: null", GENERIC_PROFILE_REFUSAL),
+        ("blank", "agent:", GENERIC_PROFILE_REFUSAL),
+        ("integer", "agent: 7", GENERIC_PROFILE_REFUSAL),
+        ("sequence", "agent: [claude]", GENERIC_PROFILE_REFUSAL),
         (
             "old_before_harness",
             "agent: claude\nharness: codex",
-            vec!["`agent:`", "`harness: claude`"],
+            "`agent:` was replaced; write `harness: claude`",
         ),
         (
             "harness_before_old",
             "harness: codex\nagent: claude",
-            vec!["`agent:`", "`harness: claude`"],
+            "`agent:` was replaced; write `harness: claude`",
         ),
         (
             "old_beside_extends",
             "extends: parent\nagent: parent",
-            vec!["`agent:`", "`extends: parent`"],
+            "`agent:` was replaced; write `extends: parent`",
         ),
     ] {
         let root = fixture();
@@ -9841,16 +9827,14 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
                     loaded.errors
                 )
             });
-        for needle in expected {
-            assert!(
-                err.message.contains(needle),
-                "{label}: expected {needle:?} in {:?}",
-                err.message
-            );
-        }
         assert!(
-            !err.message.contains("unknown field"),
-            "{label}: retired key must not report as unknown field: {:?}",
+            err.message.contains(expected),
+            "{label}: expected {expected:?} in {:?}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("unknown field") && !err.message.contains("missing field"),
+            "{label}: retired key must not report as unknown/missing field: {:?}",
             err.message
         );
     }
@@ -9901,7 +9885,12 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected subagent error: {:?}", loaded.errors));
-        assert!(err.message.contains("`harness: claude`"), "{err}");
+        assert!(
+            err.message
+                .contains("`agent:` was replaced; write `harness: claude`")
+                && !err.message.contains("unknown field"),
+            "{err}"
+        );
     }
 
     // Pack profile.
@@ -9916,7 +9905,12 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path.ends_with("agents/shipped.md"))
             .unwrap_or_else(|| panic!("expected pack error: {:?}", loaded.errors));
-        assert!(err.message.contains("`harness: pi`"), "{err}");
+        assert!(
+            err.message
+                .contains("`agent:` was replaced; write `harness: pi`")
+                && !err.message.contains("unknown field"),
+            "{err}"
+        );
     }
 
     // Embedded workflow profile stays failed under its own name and never falls back to shared.
@@ -9940,7 +9934,12 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected embedded error: {:?}", loaded.errors));
-        assert!(err.message.contains("`harness: claude`"), "{err}");
+        assert!(
+            err.message
+                .contains("`agent:` was replaced; write `harness: claude`")
+                && !err.message.contains("unknown field"),
+            "{err}"
+        );
     }
 
     // Kind base: `agent:` refuses naming `harness:`; `extends:` refuses.
@@ -9959,7 +9958,12 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected kind-base agent error: {:?}", loaded.errors));
-        assert!(err.message.contains("`harness: claude`"), "{err}");
+        assert!(
+            err.message
+                .contains("`agent:` was replaced; write `harness: claude`")
+                && !err.message.contains("unknown field"),
+            "{err}"
+        );
 
         write(
             root.path(),
@@ -9972,7 +9976,10 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected kind-base extends error: {:?}", loaded.errors));
-        assert!(err.message.contains("`extends:`"), "{err}");
+        assert_eq!(
+            err.message,
+            "sets `extends:`, but a kind base cannot extend another profile"
+        );
     }
 }
 
@@ -10038,27 +10045,27 @@ fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
         (
             "agent_only",
             "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
-            vec!["`agent:`", "`profile: worker`"],
+            "role key `agent:` was replaced; write `profile: worker`",
         ),
         (
             "agent_yaml_null_string",
             "  - agent: 'null'\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
-            vec!["`agent:`", "`profile: 'null'`"],
+            "role key `agent:` was replaced; write `profile: 'null'`",
         ),
         (
             "agent_beside_profile",
             "  - profile: worker\n    agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
-            vec!["`agent:`", "`profile: worker`"],
+            "role key `agent:` was replaced; write `profile: worker`",
         ),
         (
             "agent_non_string",
             "  - agent: 7\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
-            vec!["`agent:`", "`profile:"],
+            "role key `agent:` was replaced by `profile:`",
         ),
         (
             "agent_null",
             "  - agent: null\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
-            vec!["`agent:`", "`profile:"],
+            "role key `agent:` was replaced by `profile:`",
         ),
     ] {
         team_definition(root.path(), TEAM_STAGES, roles, "Pipeline.");
@@ -10078,13 +10085,16 @@ fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("{label}: expected team error, got {:?}", loaded.errors));
-        for needle in expected {
-            assert!(
-                err.message.contains(needle),
-                "{label}: expected {needle:?} in {:?}",
-                err.message
-            );
-        }
+        assert!(
+            err.message.contains(expected),
+            "{label}: expected {expected:?} in {:?}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("unknown field") && !err.message.contains("missing field"),
+            "{label}: retired role key must not report as unknown/missing field: {:?}",
+            err.message
+        );
     }
 
     // Unknown field on a role never lists `agent` or `meka`.
@@ -10400,10 +10410,19 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         &TeamsConfig::default(),
         crate::config::engine::Selection::new(&claude_only_tiers)
             .parent(Some(claude_parent.clone())),
+    )
+    .expect_err("codex-bound inherit subagent must refuse Claude caller without --model")
+    .to_string();
+    assert!(
+        refused.contains(
+            "profile `codex_inherit` pins harness `codex` with `model: inherit`, which cannot \
+             inherit from a claude parent; pass `--model` or remove `harness`"
+        ),
+        "unexpected row 9 refusal: {refused}"
     );
     assert!(
-        refused.is_err(),
-        "codex-bound inherit subagent must refuse Claude caller without --model"
+        !refused.contains("unknown") && !refused.contains("failed to load"),
+        "wrong-cause wording in row 9 refusal: {refused}"
     );
     let overridden = crate::harness::spec::resolve_spec_with_selection(
         Some("codex_inherit"),
@@ -10462,6 +10481,47 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         .expect("rebuild codex_over_claude");
     assert_eq!(rebuilt_codex.agent, "codex");
     assert_eq!(rebuilt_codex.model.as_deref(), Some("astra"));
+
+    let effort_preset = crate::agents::LaunchPreset {
+        effort: Some("low".to_owned()),
+        ..Default::default()
+    };
+    let finalize_opts = crate::harness::plan::LaunchFinalizeOptions {
+        smart_compact: None,
+        harness: None,
+        permission_mode: None,
+        isolation: None,
+        preset: &effort_preset,
+        passthrough: &[],
+        budget: None,
+        max_turns: None,
+        machine_config: None,
+    };
+    for (profile_name, expected_kind, expected_model) in [
+        ("codex_over_claude", "codex", "astra"),
+        ("codex_over_unowned", "codex", "custom-local"),
+        ("pi_over_claude", "pi", "opus"),
+    ] {
+        let mut launch = crate::harness::spec::resolve_spec_with_selection(
+            Some(profile_name),
+            &loaded.agent_profiles,
+            &loaded.agent_profiles,
+            &CommandsConfig::default(),
+            &TeamsConfig::default(),
+            crate::config::engine::Selection::new(&claude_only_tiers),
+        )
+        .unwrap_or_else(|err| panic!("launch {profile_name}: {err}"));
+        crate::harness::plan::finalize_launch_layout(&mut launch, finalize_opts)
+            .unwrap_or_else(|err| panic!("finalize {profile_name} with --effort: {err}"));
+        let cell = launch.agent_cells().next().unwrap();
+        assert_eq!(cell.kind.as_str(), expected_kind, "{profile_name}");
+        assert_eq!(
+            cell.launch.model.as_deref(),
+            Some(expected_model),
+            "{profile_name}"
+        );
+        assert_eq!(cell.launch.effort.as_deref(), Some("low"), "{profile_name}");
+    }
 
     // Rows 1 & 3 with TOML-only `args` on the parent:
     // Row 1 keeps OpenCode `args`; Row 3 drops Claude `args` when child switches to Codex.
