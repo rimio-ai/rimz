@@ -3282,6 +3282,124 @@ fn frontmatter_rejects_bad_shapes_unknown_and_retired_keys() {
         write(root.path(), "agents/probe.md", text);
         error(root.path(), expected);
     }
+
+    // Full-equality checks for serde-saphyr syntax, non-mapping, type, and Markdown description
+    // refusals: one line, message once, file-offset location once.
+    for (text, expected) in [
+        ("---\nmodel: astra\n---", "has no non-empty `description:`"),
+        (
+            "---\ndescription: |\n  first\n  second\n---",
+            "has a multi-line `description:`; keep it to one line",
+        ),
+        (
+            "---\n[one, two]\n---",
+            "frontmatter is not a mapping or is malformed at line 2, column 1: expected mapping start",
+        ),
+        (
+            "---\ndescription: [unclosed\n---",
+            "frontmatter is not a mapping or is malformed at line 2, column 14: unclosed bracket '['",
+        ),
+        (
+            "---\ndescription: Probe\nmode: wrong\n---",
+            "malformed frontmatter at line 3, column 7: unknown variant `wrong`, expected one of auto, ask, yolo, plan",
+        ),
+        (
+            "---\ndescription: Probe\nidle-compact: bogus\n---",
+            "malformed frontmatter at line 3, column 15: idle_compact takes off or a positive token floor in digits or k, such as 100k or 1000k",
+        ),
+        (
+            "---\ndescription: Probe\nsmart-compact: bogus\n---",
+            "malformed frontmatter at line 3, column 16: smart-compact takes a token count such as '200k', a percentage such as '70%', or 'off'",
+        ),
+    ] {
+        write(root.path(), "agents/probe.md", text);
+        let loaded = load(
+            root.path(),
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.path().join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(crate::config::AutoCompactDefault::BuiltIn),
+        );
+        let path = root.path().join("agents/probe.md");
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected error for {text:?}, got {:?}", loaded.errors));
+        assert_eq!(err.message, expected, "for {text:?}");
+    }
+
+    // Key pre-pass errors never run tombstone stripping, and typed-parse unknown-field stripping
+    // splits at the last `expected one of ` so a quoted key containing the marker stays intact.
+    {
+        write(
+            root.path(),
+            "agents/probe.md",
+            "---\n\"expected one of agent, foo\": 1\n\"expected one of agent, foo\": 2\n---",
+        );
+        let loaded = load(
+            root.path(),
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.path().join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(crate::config::AutoCompactDefault::BuiltIn),
+        );
+        let path = root.path().join("agents/probe.md");
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected duplicate-key error, got {:?}", loaded.errors));
+        assert!(
+            err.message
+                .starts_with("frontmatter is not a mapping or is malformed at line 3, column 1:")
+                && err.message.contains("expected one of agent, foo"),
+            "pre-pass error must not strip text inside a duplicate key: {}",
+            err.message
+        );
+    }
+    {
+        write(
+            root.path(),
+            "agents/probe.md",
+            "---\ndescription: Probe\n\"expected one of agent, foo\": 1\n---",
+        );
+        let loaded = load(
+            root.path(),
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.path().join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(crate::config::AutoCompactDefault::BuiltIn),
+        );
+        let path = root.path().join("agents/probe.md");
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("expected unknown-field error, got {:?}", loaded.errors));
+        let list = err
+            .message
+            .strip_prefix(
+                "malformed frontmatter at line 3, column 1: unknown field `expected one of agent, foo`, expected one of ",
+            )
+            .unwrap_or_else(|| panic!("unexpected unknown-field message: {:?}", err.message));
+        let fields: Vec<&str> = list
+            .split(", ")
+            .map(|entry| entry.trim().trim_matches('`'))
+            .collect();
+        assert!(
+            fields.contains(&"harness") && fields.contains(&"extends"),
+            "expected harness/extends in {fields:?}"
+        );
+        assert!(
+            !fields.contains(&"agent") && !fields.contains(&"meka"),
+            "unknown-field list must exclude retired keys: {}",
+            err.message
+        );
+    }
 }
 
 #[test]
@@ -9757,54 +9875,72 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
     // Home profile: runtime, profile, null, blank, non-string, and old beside new keys.
     const GENERIC_PROFILE_REFUSAL: &str =
         "`agent:` was replaced by `harness:` (provider runtime) and `extends:` (parent profile)";
-    for (label, fields, expected) in [
+    for (label, fields, line, column, expected) in [
         (
             "runtime",
             "agent: claude",
+            3,
+            8,
             "`agent:` was replaced; write `harness: claude`",
         ),
         (
             "variant",
             "agent: opencode-mini",
+            3,
+            8,
             "`agent:` was replaced; write `harness: opencode-mini`",
         ),
         (
             "profile",
             "agent: parent",
+            3,
+            8,
             "`agent:` was replaced; write `extends: parent`",
         ),
         (
             "yaml_null_string",
             "agent: 'null'",
+            3,
+            8,
             "`agent:` was replaced; write `extends: 'null'`",
         ),
         (
             "yaml_bool_string",
             "agent: 'true'",
+            3,
+            8,
             "`agent:` was replaced; write `extends: 'true'`",
         ),
         (
             "yaml_digits_string",
             "agent: '123'",
+            3,
+            8,
             "`agent:` was replaced; write `extends: '123'`",
         ),
-        ("null", "agent: null", GENERIC_PROFILE_REFUSAL),
-        ("blank", "agent:", GENERIC_PROFILE_REFUSAL),
-        ("integer", "agent: 7", GENERIC_PROFILE_REFUSAL),
-        ("sequence", "agent: [claude]", GENERIC_PROFILE_REFUSAL),
+        ("null", "agent: null", 3, 8, GENERIC_PROFILE_REFUSAL),
+        ("blank", "agent:", 3, 6, GENERIC_PROFILE_REFUSAL),
+        ("integer", "agent: 7", 3, 8, GENERIC_PROFILE_REFUSAL),
+        ("sequence", "agent: [claude]", 3, 8, GENERIC_PROFILE_REFUSAL),
         (
             "old_before_harness",
             "agent: claude\nharness: codex",
+            3,
+            8,
             "`agent:` was replaced; write `harness: claude`",
         ),
         (
             "harness_before_old",
             "harness: codex\nagent: claude",
+            4,
+            8,
             "`agent:` was replaced; write `harness: claude`",
         ),
         (
             "old_beside_extends",
             "extends: parent\nagent: parent",
+            4,
+            8,
             "`agent:` was replaced; write `extends: parent`",
         ),
     ] {
@@ -9827,19 +9963,14 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
                     loaded.errors
                 )
             });
-        assert!(
-            err.message.contains(expected),
-            "{label}: expected {expected:?} in {:?}",
-            err.message
-        );
-        assert!(
-            !err.message.contains("unknown field") && !err.message.contains("missing field"),
-            "{label}: retired key must not report as unknown/missing field: {:?}",
-            err.message
+        assert_eq!(
+            err.message,
+            format!("malformed frontmatter at line {line}, column {column}: {expected}"),
+            "{label}"
         );
     }
 
-    // Unknown-field error never advertises `agent`.
+    // Unknown-field error is single-line with file offset and never advertises `agent` or `meka`.
     {
         let root = fixture();
         write(
@@ -9854,23 +9985,28 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected unknown field error: {:?}", loaded.errors));
-        assert!(err.message.contains("unknown field"), "{err}");
-        assert!(err.message.contains("expected one of"), "{err}");
-        for rest in err.message.split("expected one of ").skip(1) {
-            let list = rest.split(" --> ").next().unwrap_or(rest);
-            let fields: Vec<&str> = list
-                .split(", ")
-                .map(|entry| entry.trim().trim_matches('`'))
-                .collect();
-            assert!(
-                fields.contains(&"harness") && fields.contains(&"extends"),
-                "expected harness/extends in {fields:?}"
-            );
-            assert!(
-                !fields.contains(&"agent") && !fields.contains(&"meka"),
-                "unknown-field list must exclude retired keys: {err}"
-            );
-        }
+        let list = err
+            .message
+            .strip_prefix(
+                "malformed frontmatter at line 3, column 1: unknown field `modle`, expected one of ",
+            )
+            .unwrap_or_else(|| panic!("unexpected unknown-field message: {:?}", err.message));
+        assert!(
+            !list.contains(" --> ") && !list.contains("expected one of "),
+            "unknown-field error must not include snippet or duplicate list: {err}"
+        );
+        let fields: Vec<&str> = list
+            .split(", ")
+            .map(|entry| entry.trim().trim_matches('`'))
+            .collect();
+        assert!(
+            fields.contains(&"harness") && fields.contains(&"extends"),
+            "expected harness/extends in {fields:?}"
+        );
+        assert!(
+            !fields.contains(&"agent") && !fields.contains(&"meka"),
+            "unknown-field list must exclude retired keys: {err}"
+        );
     }
 
     // Subagent profile.
@@ -9885,11 +10021,9 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected subagent error: {:?}", loaded.errors));
-        assert!(
-            err.message
-                .contains("`agent:` was replaced; write `harness: claude`")
-                && !err.message.contains("unknown field"),
-            "{err}"
+        assert_eq!(
+            err.message,
+            "malformed frontmatter at line 3, column 8: `agent:` was replaced; write `harness: claude`"
         );
     }
 
@@ -9905,11 +10039,9 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path.ends_with("agents/shipped.md"))
             .unwrap_or_else(|| panic!("expected pack error: {:?}", loaded.errors));
-        assert!(
-            err.message
-                .contains("`agent:` was replaced; write `harness: pi`")
-                && !err.message.contains("unknown field"),
-            "{err}"
+        assert_eq!(
+            err.message,
+            "malformed frontmatter at line 3, column 8: `agent:` was replaced; write `harness: pi`; run `rimz packs exclude crew:shipped --type agents`"
         );
     }
 
@@ -9934,11 +10066,9 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected embedded error: {:?}", loaded.errors));
-        assert!(
-            err.message
-                .contains("`agent:` was replaced; write `harness: claude`")
-                && !err.message.contains("unknown field"),
-            "{err}"
+        assert_eq!(
+            err.message,
+            "malformed frontmatter at line 3, column 8: `agent:` was replaced; write `harness: claude`"
         );
     }
 
@@ -9958,11 +10088,9 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("expected harness-base agent error: {:?}", loaded.errors));
-        assert!(
-            err.message
-                .contains("`agent:` was replaced; write `harness: claude`")
-                && !err.message.contains("unknown field"),
-            "{err}"
+        assert_eq!(
+            err.message,
+            "malformed frontmatter at line 3, column 8: `agent:` was replaced; write `harness: claude`"
         );
 
         write(
@@ -10157,31 +10285,48 @@ fn profile_key_cross_use_refuses_naming_the_other_key() {
 fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
     let root = fixture();
     definition(root.path(), "agents/worker.md", "harness: pi", "Worker.");
-    for (label, roles, expected) in [
+    for (label, roles, line, column, expected) in [
         (
             "agent_only",
             "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            5,
+            12,
             "role key `agent:` was replaced; write `profile: worker`",
         ),
         (
             "agent_yaml_null_string",
             "  - agent: 'null'\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            5,
+            12,
             "role key `agent:` was replaced; write `profile: 'null'`",
         ),
         (
             "agent_beside_profile",
             "  - profile: worker\n    agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            6,
+            12,
             "role key `agent:` was replaced; write `profile: worker`",
         ),
         (
             "agent_non_string",
             "  - agent: 7\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            5,
+            12,
             "role key `agent:` was replaced by `profile:`",
         ),
         (
             "agent_null",
             "  - agent: null\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            5,
+            12,
             "role key `agent:` was replaced by `profile:`",
+        ),
+        (
+            "meka",
+            "  - profile: worker\n    meka: old\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            6,
+            11,
+            "role still sets `meka:`; its model decides the runtime",
         ),
     ] {
         team_definition(root.path(), TEAM_STAGES, roles, "Pipeline.");
@@ -10201,19 +10346,14 @@ fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| panic!("{label}: expected team error, got {:?}", loaded.errors));
-        assert!(
-            err.message.contains(expected),
-            "{label}: expected {expected:?} in {:?}",
-            err.message
-        );
-        assert!(
-            !err.message.contains("unknown field") && !err.message.contains("missing field"),
-            "{label}: retired role key must not report as unknown/missing field: {:?}",
-            err.message
+        assert_eq!(
+            err.message,
+            format!("malformed frontmatter at line {line}, column {column}: {expected}"),
+            "{label}"
         );
     }
 
-    // Unknown field on a role never lists `agent` or `meka`.
+    // Unknown field on a role is single-line with file offset and never lists `agent` or `meka`.
     team_definition(
         root.path(),
         TEAM_STAGES,
@@ -10227,23 +10367,28 @@ fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
         .iter()
         .find(|e| e.path == path)
         .unwrap_or_else(|| panic!("expected unknown role key error, got {:?}", loaded.errors));
-    assert!(err.message.contains("unknown field"), "{err}");
-    assert!(err.message.contains("expected one of"), "{err}");
-    for rest in err.message.split("expected one of ").skip(1) {
-        let list = rest.split(" --> ").next().unwrap_or(rest);
-        let fields: Vec<&str> = list
-            .split(", ")
-            .map(|entry| entry.trim().trim_matches('`'))
-            .collect();
-        assert!(
-            fields.contains(&"profile"),
-            "expected profile in {fields:?}"
-        );
-        assert!(
-            !fields.contains(&"agent") && !fields.contains(&"meka"),
-            "unknown role key must not advertise retired keys: {err}"
-        );
-    }
+    let list = err
+        .message
+        .strip_prefix(
+            "malformed frontmatter at line 8, column 5: unknown field `mystery`, expected one of ",
+        )
+        .unwrap_or_else(|| panic!("unexpected unknown role key error: {:?}", err.message));
+    assert!(
+        !list.contains(" --> ") && !list.contains("expected one of "),
+        "unknown role key error must not include snippet or duplicate list: {err}"
+    );
+    let fields: Vec<&str> = list
+        .split(", ")
+        .map(|entry| entry.trim().trim_matches('`'))
+        .collect();
+    assert!(
+        fields.contains(&"profile"),
+        "expected profile in {fields:?}"
+    );
+    assert!(
+        !fields.contains(&"agent") && !fields.contains(&"meka"),
+        "unknown role key must not advertise retired keys: {err}"
+    );
 }
 
 #[test]

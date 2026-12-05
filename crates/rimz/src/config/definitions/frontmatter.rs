@@ -660,14 +660,92 @@ pub(super) fn has_key(yaml: &str, key: &str) -> bool {
         .is_ok_and(|keys| keys.contains_key(key))
 }
 
+/// Localizer that suppresses serde-saphyr's trailing location suffixes so [`yaml_error`] can
+/// place the file-offset location once before the message while keeping serde-saphyr's own
+/// control-character sanitization.
+struct BareMessage;
+
+impl serde_saphyr::Localizer for BareMessage {
+    fn attach_location<'a>(
+        &self,
+        base: std::borrow::Cow<'a, str>,
+        _loc: serde_saphyr::Location,
+    ) -> std::borrow::Cow<'a, str> {
+        base
+    }
+
+    fn alias_defined_at(&self, _defined: serde_saphyr::Location) -> String {
+        String::new()
+    }
+
+    fn alias_used_at(&self, _used: serde_saphyr::Location) -> String {
+        String::new()
+    }
+}
+
+/// Renders a serde-saphyr error as one line without its multi-line snippet. When `with_location`
+/// is true, shifts lines by one for the opening `---` line that [`split`] removes; generated YAML
+/// passes `false` so no nonexistent file line is reported. `strip_hidden` filters tombstone keys
+/// from `expected one of` lists on the typed parse alone.
+fn yaml_error(
+    path: &Path,
+    prefix: &str,
+    error: &serde_saphyr::Error,
+    with_location: bool,
+    strip_hidden: bool,
+) -> DefinitionErr {
+    let formatter = serde_saphyr::DefaultMessageFormatter.with_localizer(&BareMessage);
+    let detail = error.render_with_options(serde_saphyr::render_options! {
+        formatter: &formatter,
+        snippets: serde_saphyr::SnippetMode::Off,
+    });
+    let detail = if strip_hidden {
+        strip_hidden_expected_fields(&detail, &["agent", "meka"])
+    } else {
+        detail
+    };
+    let message = match with_location
+        .then(|| error.location().filter(|loc| loc.line() > 0))
+        .flatten()
+    {
+        Some(loc) => format!(
+            "{prefix} at line {}, column {}: {detail}",
+            loc.line().saturating_add(1),
+            loc.column(),
+        ),
+        None => format!("{prefix}: {detail}"),
+    };
+    DefinitionErr::new(path, message)
+}
+
 pub(super) fn parse<T: serde::de::DeserializeOwned>(
     path: &Path,
     yaml: &str,
 ) -> Result<T, DefinitionErr> {
+    parse_inner(path, yaml, true)
+}
+
+/// Parses generated YAML that never came through [`split`], omitting file line and column from
+/// serde-saphyr errors so a refusal never points into a file whose lines differ from `yaml`.
+pub(super) fn parse_generated<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    yaml: &str,
+) -> Result<T, DefinitionErr> {
+    parse_inner(path, yaml, false)
+}
+
+fn parse_inner<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    yaml: &str,
+    with_location: bool,
+) -> Result<T, DefinitionErr> {
     let keys: BTreeMap<String, IgnoredAny> = serde_saphyr::from_str(yaml).map_err(|error| {
-        DefinitionErr::new(
+        yaml_error(
             path,
-            format!("frontmatter is not a mapping or is malformed: {error}"),
+            "frontmatter is not a mapping or is malformed",
+            &error,
+            with_location,
+            false,
         )
     })?;
     for (key, message) in [
@@ -692,43 +770,21 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(
             return Err(DefinitionErr::new(path, message));
         }
     }
-    serde_saphyr::from_str(yaml).map_err(|error| {
-        DefinitionErr::new(
-            path,
-            format!(
-                "malformed frontmatter: {}",
-                strip_hidden_expected_fields(&error.to_string(), &["agent", "meka"])
-            ),
-        )
-    })
+    serde_saphyr::from_str(yaml)
+        .map_err(|error| yaml_error(path, "malformed frontmatter", &error, with_location, true))
 }
 
-/// Removes hidden tombstone fields from every `expected one of ...` line in a serde-saphyr error
-/// (which omits backticks and repeats the list in its snippet caret line).
+/// Removes hidden tombstone fields from an `expected one of ...` list in a serde-saphyr error.
 fn strip_hidden_expected_fields(detail: &str, hidden: &[&str]) -> String {
     const MARKER: &str = "expected one of ";
-    detail
-        .lines()
-        .map(|line| {
-            let Some((head, tail)) = line.split_once(MARKER) else {
-                return line.to_owned();
-            };
-            let (list, rest) = match tail.split_once(" --> ") {
-                Some((list, rest)) => (list, Some(rest)),
-                None => (tail, None),
-            };
-            let kept: Vec<&str> = list
-                .split(", ")
-                .filter(|entry| !hidden.contains(&entry.trim_matches('`')))
-                .collect();
-            let joined = kept.join(", ");
-            match rest {
-                Some(rest) => format!("{head}{MARKER}{joined} --> {rest}"),
-                None => format!("{head}{MARKER}{joined}"),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let Some((head, list)) = detail.rsplit_once(MARKER) else {
+        return detail.to_owned();
+    };
+    let kept: Vec<&str> = list
+        .split(", ")
+        .filter(|entry| !hidden.contains(&entry.trim_matches('`')))
+        .collect();
+    format!("{head}{MARKER}{}", kept.join(", "))
 }
 
 pub(super) fn description(path: &Path, text: Option<&str>) -> Result<String, DefinitionErr> {
