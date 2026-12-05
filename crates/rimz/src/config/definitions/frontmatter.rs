@@ -459,11 +459,32 @@ fn retired_optional_string<'de, D: Deserializer<'de>>(
         .map(str::to_owned))
 }
 
+/// Formats `value` for a suggested `key: <value>` YAML line, single-quoting whenever a bare
+/// scalar would not read back as the same string (such as `null`, `true`, or digits).
+fn yaml_scalar_value(value: &str) -> String {
+    if !value.contains(['\n', '\r'])
+        && serde_saphyr::from_str::<BTreeMap<String, serde_json::Value>>(&format!("k: {value}"))
+            .ok()
+            .and_then(|mut map| map.remove("k"))
+            .and_then(|parsed| parsed.as_str().map(str::to_owned))
+            .as_deref()
+            == Some(value)
+    {
+        return value.to_owned();
+    }
+    if value.contains(['\n', '\r']) {
+        serde_json::to_string(value).unwrap_or_else(|_| format!("'{}'", value.replace('\'', "''")))
+    } else {
+        format!("'{}'", value.replace('\'', "''"))
+    }
+}
+
 fn retired_profile_agent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     let message = match retired_optional_string(deserializer)? {
         Some(value) => {
             let key = retired_profile_agent_key(&value);
-            format!("`agent:` was replaced; write `{key}: {value}`")
+            let formatted = yaml_scalar_value(&value);
+            format!("`agent:` was replaced; write `{key}: {formatted}`")
         }
         None => {
             "`agent:` was replaced by `harness:` (provider runtime) and `extends:` (parent profile)"
@@ -475,7 +496,10 @@ fn retired_profile_agent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(
 
 fn retired_role_agent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     let message = match retired_optional_string(deserializer)? {
-        Some(value) => format!("role key `agent:` was replaced; write `profile: {value}`"),
+        Some(value) => {
+            let formatted = yaml_scalar_value(&value);
+            format!("role key `agent:` was replaced; write `profile: {formatted}`")
+        }
         None => "role key `agent:` was replaced by `profile:`".to_owned(),
     };
     Err(serde::de::Error::custom(message))
