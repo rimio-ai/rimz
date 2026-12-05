@@ -1149,7 +1149,7 @@ impl Resolver<'_> {
                         subagent: false,
                     })
                 })?;
-                if in_foreign {
+                if !in_own {
                     let parent_fm = parent.frontmatter.clone().for_namespace(self.namespace);
                     fm.inherit(&parent_fm);
                 } else {

@@ -10036,6 +10036,67 @@ fn pack_override_diff_trims_padded_extends_value() {
 }
 
 #[test]
+fn subagent_parent_in_both_trees_keeps_own_namespace_lines_while_foreign_only_strips_them() {
+    let root = fixture();
+    let pack = linked_pack(root.path(), "crew");
+    definition(
+        pack.path(),
+        "agents/shared.md",
+        "harness: claude\ntools: [Read]\nkeep-warm: 1h",
+        "Pack direct shared.",
+    );
+    definition(
+        pack.path(),
+        "subagents/shared.md",
+        "harness: claude\ntools: [Read]\nkeep-warm: 2h",
+        "Pack subagent shared.",
+    );
+    crate::packs::exclude(
+        root.path(),
+        &"crew".parse().unwrap(),
+        &crate::packs::ExclusionTarget::Item(crate::packs::ItemKey {
+            kind: crate::packs::ItemType::Agents,
+            name: "shared".into(),
+        }),
+    )
+    .unwrap();
+    definition(
+        root.path(),
+        "subagents/child_from_own.md",
+        "extends: crew:shared",
+        "Child from own tree.",
+    );
+    definition(
+        root.path(),
+        "agents/direct_only.md",
+        "harness: claude\ntools: [Read]\nkeep-warm: 2h",
+        "Direct only.",
+    );
+    definition(
+        root.path(),
+        "subagents/child_from_foreign.md",
+        "extends: direct_only",
+        "Child from foreign tree.",
+    );
+
+    let loaded = load_checked(root.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let own_parent = &loaded.subagent_profiles.0["shared"];
+    assert!(
+        own_parent.keep_warm.is_some(),
+        "subagents/shared.md must keep its declared keep_warm"
+    );
+    assert_eq!(
+        loaded.subagent_profiles.0["child_from_own"].keep_warm, own_parent.keep_warm,
+        "subagent extending own-tree parent must not lose keep_warm when agents/ holds a namesake"
+    );
+    assert_eq!(
+        loaded.subagent_profiles.0["child_from_foreign"].keep_warm, None,
+        "subagent extending foreign-only agents/ parent must still drop keep_warm"
+    );
+}
+
+#[test]
 fn profile_key_cross_use_refuses_naming_the_other_key() {
     let root = fixture();
     definition(root.path(), "agents/parent.md", "harness: pi", "Parent.");
