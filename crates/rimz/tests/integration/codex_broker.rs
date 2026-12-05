@@ -550,9 +550,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let socket = env.runtime_paths().codex_app_server_socket_path();
         let mut stream = connect_broker(&socket, "initial connect", &mut broker, &stderr_path);
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(COMMAND_TIMEOUT)).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let init = rpc(&mut stream, &mut reader, 1, "initialize");
         let old_child = init["rimzFixture"]["pid"].as_u64().unwrap();
@@ -575,9 +573,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
             &mut broker,
             &stderr_path,
         );
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(COMMAND_TIMEOUT)).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         assert_eq!(
             rpc(&mut stream, &mut reader, 2, "initialize")["rimzFixture"]["pid"],
@@ -592,9 +588,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
             "old app-server was not reaped"
         );
         let mut stream = connect_broker(&socket, "post-exec reconnect", &mut broker, &stderr_path);
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        stream.set_read_timeout(Some(COMMAND_TIMEOUT)).unwrap();
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let next = rpc(&mut stream, &mut reader, 3, "initialize");
         assert_ne!(
