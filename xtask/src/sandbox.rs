@@ -223,16 +223,17 @@ impl HostSandbox {
             .collect()
     }
 
-    /// Keys a test run drops from the inherited environment: `NO_COLOR`, every
-    /// ambient room session key (see [`session_key`]), shell startup file keys
-    /// (`ENV`, `BASH_ENV`, `ZDOTDIR`), and git's repository-local variables.
-    /// This keeps fixture git out of the caller's repository under
-    /// `git rebase --exec`, keeps in-process tests off the supervised branch
-    /// selected by an ambient `RIMZ_RUN_ID` or identity pin, and stops
-    /// in-process mux panes from sourcing host shell startup files. Keys the
-    /// sandbox sets itself, build-script inputs, and test overrides survive:
-    /// removals apply after the sandbox env, and dropping a build input would
-    /// change the binary.
+    /// Keys a test run drops from the inherited environment: `NO_COLOR`,
+    /// `INVOCATION_ID` (the sandbox replaces `XDG_RUNTIME_DIR` with a busless
+    /// directory), every ambient room session key (see [`session_key`]), shell
+    /// startup file keys (`ENV`, `BASH_ENV`, `ZDOTDIR`), and git's
+    /// repository-local variables. This keeps fixture git out of the caller's
+    /// repository under `git rebase --exec`, keeps in-process tests off the
+    /// supervised branch selected by an ambient `RIMZ_RUN_ID` or identity pin,
+    /// and stops in-process mux panes from sourcing host shell startup files.
+    /// Keys the sandbox sets itself, build-script inputs, and test overrides
+    /// survive: removals apply after the sandbox env, and dropping a build
+    /// input would change the binary.
     pub(crate) fn removed_test_env(&self) -> Result<Vec<String>> {
         let local = match &self.git_local_env {
             Some(local) => local.clone(),
@@ -547,6 +548,12 @@ fn apply_env(command: &mut Command, env: &BTreeMap<&'static str, PathBuf>, scrub
             }
         }
     }
+    if env.contains_key("XDG_RUNTIME_DIR") {
+        // `XDG_RUNTIME_DIR` points at the sandbox runtime directory (no user D-Bus
+        // socket), so an inherited systemd `INVOCATION_ID` would mislead `rimz loop tick`
+        // into probing `systemd-run --user` against a busless runtime root.
+        command.env_remove("INVOCATION_ID");
+    }
     command.envs(env);
 }
 
@@ -658,7 +665,7 @@ fn test_removed_env(
     sandbox: &BTreeMap<&'static str, PathBuf>,
     git_local_env: &[String],
 ) -> Vec<String> {
-    let mut removed = vec!["NO_COLOR".to_owned()];
+    let mut removed = vec!["NO_COLOR".to_owned(), "INVOCATION_ID".to_owned()];
     removed.extend(
         ambient
             .filter_map(|key| key.into_string().ok())

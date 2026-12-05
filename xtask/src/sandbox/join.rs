@@ -504,7 +504,7 @@ mod tests {
         let root = Path::new("/tmp/rimz-sandbox-test");
         let mut command = Command::new("true");
         apply_env(&mut command, &sandbox_env(root), true);
-        agent_environment(&mut command, root, 42, b"RIMZ_AGENT_KIND=claude\0RIMZ_AGENT_PID=99\0RIMZ_ROOM_ID=room\0TMUX_PANE=%4\0RIMZ_HOME=/wrong\0TMUX_TMPDIR=/wrong\0ZELLIJ_CONFIG_DIR=/wrong\0HOME=/wrong\0PATH=/wrong\0SECRET=private\0RIMZ_AGENT_NAME=nonutf8-\xff\0");
+        agent_environment(&mut command, root, 42, b"RIMZ_AGENT_KIND=claude\0RIMZ_AGENT_PID=99\0RIMZ_ROOM_ID=room\0TMUX_PANE=%4\0INVOCATION_ID=unit\0RIMZ_HOME=/wrong\0TMUX_TMPDIR=/wrong\0ZELLIJ_CONFIG_DIR=/wrong\0HOME=/wrong\0PATH=/wrong\0SECRET=private\0RIMZ_AGENT_NAME=nonutf8-\xff\0");
         let env: BTreeMap<_, _> = command.get_envs().collect();
         for (key, value) in [
             ("RIMZ_AGENT_KIND", "claude"),
@@ -514,6 +514,7 @@ mod tests {
         ] {
             assert_eq!(env[OsStr::new(key)], Some(OsStr::new(value)));
         }
+        assert_eq!(env[OsStr::new("INVOCATION_ID")], None);
         for (key, value) in sandbox_env(root) {
             assert_eq!(env[OsStr::new(key)], Some(value.as_os_str()));
         }
@@ -546,6 +547,7 @@ mod tests {
         .unwrap();
         let mut expected: BTreeMap<_, _> = std::env::vars_os().collect();
         expected.retain(|key, _| !session_key(key));
+        expected.remove(OsStr::new("INVOCATION_ID"));
         expected.extend(
             sandbox_env(root)
                 .into_iter()
