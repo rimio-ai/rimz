@@ -1031,7 +1031,13 @@ fn room_account_reset_refuses_a_missing_home_without_writing() {
 fn room_account_reset_refuses_outside_a_room() {
     let env = Env::new();
     let error = failed(&accounts(&env, &["use", "--reset", "codex"]));
-    assert!(error.contains("`rimz accounts use` changes the running room it is run inside; run it inside one, or pass --global to set the machine default for new rooms"), "{error}");
+    assert!(
+        error.contains(
+            "`rimz accounts use --reset` unpins the running room it is run inside; run it inside one, or run `rimz accounts use --global <kind> default` to clear a machine default"
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("pass --global"), "{error}");
 }
 
 #[test]
@@ -1228,10 +1234,11 @@ fn room_account_reset_all_refuses_outside_a_room_and_on_mismatched_root() {
     let outside = failed(&accounts(&env, &["use", "--reset"]));
     assert!(
         outside.contains(
-            "`rimz accounts use` changes the running room it is run inside; run it inside one, or pass --global to set the machine default for new rooms and rooms following it"
+            "`rimz accounts use --reset` unpins the running room it is run inside; run it inside one, or run `rimz accounts use --global <kind> default` to clear a machine default"
         ),
         "{outside}"
     );
+    assert!(!outside.contains("pass --global"), "{outside}");
 
     env.record(&env.project_root);
     let other = env.home_root.join("other-room");
