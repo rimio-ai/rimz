@@ -185,10 +185,10 @@ Cells carry pending model and tool notices as typed values, and only the launch 
 
 | Case | Provider and variant | Model and tier |
 | --- | --- | --- |
-| `--harness H` with profile or role model `M` | `H` | `M` when `H` can run `M` (`runs(H, M)`: same kind, Pi or OpenCode, Antigravity `claude-` IDs, or an unowned model); otherwise refused naming `H`, `M`, and `--model` or `--tier` |
+| `--harness H` with profile or role model `M` | `H` | `M` when `H` can run `M` (`runs(H, M)` via `crates/rimz/src/agents/registry.rs::Runtime::runs_model`: same kind, Pi or OpenCode, Antigravity `claude-` IDs, or an unowned model); otherwise refused naming `H`, `M`, and `--model` or `--tier` |
 | `--harness H` with model-less profile | `H` | `H`'s harness base model (`Model::FromBase`) |
 | `--harness H` with `--model M` | `H` | `M`; refused when `H` cannot run `M` |
-| `--harness H` with `--tier T` or tiered profile | `H` | shared tier walk (`crates/rimz/src/config/tiers.rs::TierConfig::walk` via `crates/rimz/src/config/engine.rs::walk_tier`) pinned to `H` over entries `H` can run, with the same in-row preference order and higher-tier fallback, never switching off `H` |
+| `--harness H` with `--tier T` or tiered profile | `H` | shared tier walk (`crates/rimz/src/config/tiers.rs::TierConfig::walk` via `crates/rimz/src/config/engine.rs::walk_tier`) pinned to `H` over entries `H` owns or keeps (`crates/rimz/src/agents/registry.rs::Runtime::runs_tier_model`: `H`'s kind or `crates/rimz/src/agents/tools.rs::keeps_model`, so Pi and OpenCode keep unowned entries while single-provider harnesses skip them), with the same in-row preference order and higher-tier fallback, never switching off `H` |
 | `--model M` alone | `M`'s kind, unless the launched profile's kind keeps `M` | `M` |
 
 Every non-engine field follows the same nearest-first order: team role (effort, fast, permission mode, budget, and prompts), launched profile chain, then the final provider's harness base. Appended prompt fragments compose as the final harness base's house prompt, then the launched profile's crafts, then the team layer. Raw `args` from a TOML row or role do not cross a provider change. Unset effort takes the final kind's base `effort`, then the built-in default for the final model. Permission-mode defaulting stays deferred until final argv settlement.

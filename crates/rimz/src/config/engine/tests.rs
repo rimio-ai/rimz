@@ -1293,3 +1293,155 @@ fn pinned_tier_walk_shares_walk_order_single_build_and_d1_fallback() {
         "{err}"
     );
 }
+
+#[test]
+fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
+    use ModelTier::Junior;
+
+    let with_pref = |kind: &'static str| Side {
+        preference: TierPreference {
+            model: None,
+            family: Some(kind.to_owned()),
+        },
+        ..def("worker", kind, None, None)
+    };
+
+    let run_recording = |tiers_toml: &str, pref_kind: &'static str, harness: &str| {
+        let tiers: TierConfig = toml::from_str(tiers_toml).unwrap();
+        let mut built_models = Vec::new();
+        let mut build = |kind: &str, _: Option<&'static Variant>, model: Option<&str>| {
+            built_models.push((kind.to_owned(), model.map(str::to_owned)));
+            Ok(())
+        };
+        let mut unavailable = |_: &str, _: &str| None;
+        let req = Launch {
+            tier: Some(Junior),
+            ..launch_of(with_pref(pref_kind), Some(rt(harness)))
+        };
+        let result = launch(
+            &req,
+            &tiers,
+            &mut Probe {
+                build: &mut build,
+                unavailable: &mut unavailable,
+            },
+        );
+        (result, built_models)
+    };
+
+    let mixed = "junior = ['deepseek-v4.1-flash', 'gpt-5.4-mini', 'sonnet']\n\
+                 senior = ['opus']\n\
+                 principal = []";
+    let (codex, codex_builds) = run_recording(mixed, "claude", "codex");
+    let (codex_engine, ()) = codex.expect("codex picks gpt-5.4-mini");
+    let codex_stamp = codex_engine.tier.as_ref().expect("tier stamp");
+
+    let (pi, pi_builds) = run_recording(mixed, "claude", "pi");
+    let (pi_engine, ()) = pi.expect("pi keeps unowned entry");
+
+    let climb = "junior = ['deepseek-v4.1-flash']\n\
+                 senior = ['opus']\n\
+                 principal = []";
+    let (claude_climb, climb_builds) = run_recording(climb, "claude", "claude");
+    let (climb_engine, ()) = claude_climb.expect("claude climbs past unowned junior to opus");
+    let climb_stamp = climb_engine.tier.as_ref().expect("climb tier stamp");
+
+    let no_claude = "junior = ['deepseek-v4.1-flash']\n\
+                     senior = ['gpt-5']\n\
+                     principal = []";
+    let (claude_refuse, refuse_builds) = run_recording(no_claude, "claude", "claude");
+
+    let agy_tiers = "junior = ['deepseek-v4.1-flash', 'claude-sonnet-4-6']\n\
+                     senior = []\n\
+                     principal = []";
+    let (agy, agy_builds) = run_recording(agy_tiers, "codex", "antigravity");
+    let (agy_engine, ()) = agy.expect("antigravity skips unowned and keeps claude- prefix");
+
+    assert_eq!(
+        (
+            (
+                spell(&codex_engine),
+                codex_builds,
+                codex_stamp.unbuildable.len()
+            ),
+            (spell(&pi_engine), pi_builds),
+            (
+                spell(&climb_engine),
+                climb_builds,
+                climb_stamp.unbuildable.len()
+            ),
+            (claude_refuse.is_err(), refuse_builds),
+            (spell(&agy_engine), agy_builds),
+        ),
+        (
+            (
+                "codex/-/gpt-5.4-mini/junior".to_owned(),
+                vec![("codex".to_owned(), Some("gpt-5.4-mini".to_owned()))],
+                0,
+            ),
+            (
+                "pi/-/deepseek-v4.1-flash/junior".to_owned(),
+                vec![("pi".to_owned(), Some("deepseek-v4.1-flash".to_owned()))],
+            ),
+            (
+                "claude/-/opus/junior^senior".to_owned(),
+                vec![("claude".to_owned(), Some("opus".to_owned()))],
+                0,
+            ),
+            (true, vec![]),
+            (
+                "antigravity/-/claude-sonnet-4-6/junior".to_owned(),
+                vec![(
+                    "antigravity".to_owned(),
+                    Some("claude-sonnet-4-6".to_owned())
+                )],
+            ),
+        ),
+        "claude_refuse={claude_refuse:?}"
+    );
+    assert_eq!(
+        claude_refuse.unwrap_err().to_string(),
+        "--harness claude has no eligible model at tier junior or above; pass a claude `--model` \
+         or `--tier`, or omit `--harness`"
+    );
+
+    // When the pinned harness is unbuildable, Probe::build sees the first eligible model
+    // (`gpt-5.4-mini`) and never the skipped unowned entry (`deepseek-v4.1-flash`).
+    let tiers: TierConfig = toml::from_str(
+        "junior = ['deepseek-v4.1-flash', 'gpt-5.4-mini']\n\
+         senior = []\n\
+         principal = []",
+    )
+    .unwrap();
+    let mut unbuildable_models = Vec::new();
+    let mut fail_build =
+        |_: &str, _: Option<&'static Variant>, model: Option<&str>| -> Result<(), DefinitionErr> {
+            unbuildable_models.push(model.map(str::to_owned));
+            Err(DefinitionErr {
+                path: PathBuf::from("probe.md"),
+                message: "unsupported tool".to_owned(),
+                cause: DefinitionCause::Invalid,
+            })
+        };
+    let mut unavailable = |_: &str, _: &str| None;
+    let req = Launch {
+        tier: Some(Junior),
+        ..launch_of(with_pref("claude"), Some(rt("codex")))
+    };
+    let unbuildable_err = launch(
+        &req,
+        &tiers,
+        &mut Probe {
+            build: &mut fail_build,
+            unavailable: &mut unavailable,
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(unbuildable_models, vec![Some("gpt-5.4-mini".to_owned())]);
+    assert_eq!(
+        unbuildable_err,
+        "--harness codex has no eligible model at tier junior or above; codex: unsupported tool; \
+         pass a codex `--model` or `--tier`, or omit `--harness`"
+    );
+}

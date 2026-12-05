@@ -1185,3 +1185,32 @@ fn runtime_runs_model_matches_provider_and_keeps_model_rules() {
     let expected: Vec<_> = cases.iter().map(|&(_, _, want)| want).collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn runtime_runs_tier_model_skips_unowned_on_single_provider_harnesses() {
+    let rt = |name: &str| find_runtime(name).unwrap();
+    let cases = [
+        ("claude", "opus", true),
+        ("claude", "gpt-5", false),
+        ("claude", "deepseek-v4.1-flash", false),
+        ("codex", "gpt-5.4-mini", true),
+        ("codex", "opus", false),
+        ("codex", "deepseek-v4.1-flash", false),
+        ("pi", "opus", true),
+        ("pi", "gpt-5", true),
+        ("pi", "deepseek-v4.1-flash", true),
+        ("opencode", "deepseek-v4.1-flash", true),
+        ("opencode-mini", "deepseek-v4.1-flash", true),
+        ("opencode-mini", "opus", true),
+        ("antigravity", "neon", true),
+        ("antigravity", "claude-sonnet-4-6", true),
+        ("antigravity", "gpt-5", false),
+        ("antigravity", "deepseek-v4.1-flash", false),
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|&(harness, model, _)| (harness, model, rt(harness).runs_tier_model(model)))
+        .collect();
+    let expected: Vec<_> = cases.to_vec();
+    assert_eq!(actual, expected);
+}
