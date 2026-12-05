@@ -4082,9 +4082,10 @@ rimz trust
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz trust grant
-    --agents <AGENTS>  [action=append takes=0..=inf]
+    --agents <AGENTS>  [action=append takes=0..=inf hidden]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --empty-dir  [action=set-true takes=0..=0]
+    --harness <HARNESS>  [action=append takes=0..=inf]
     -h, --help  [action=help takes=0..=0]
     --json  [action=set-true takes=0..=0 global]
     --mux <MUX>  [action=set takes=1..=1 global]

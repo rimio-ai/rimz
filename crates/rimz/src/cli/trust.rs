@@ -27,6 +27,23 @@ pub struct TrustArgs {
     json: bool,
 }
 
+/// Typed parse failure for the retired `rimz trust grant --agents` flag.
+#[derive(Clone, Copy, Debug)]
+struct RetiredAgentsFlagErr;
+
+impl std::fmt::Display for RetiredAgentsFlagErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("`--agents` was replaced by `--harness`")
+    }
+}
+
+impl std::error::Error for RetiredAgentsFlagErr {}
+
+/// Clap value parser for the hidden retired `--agents` flag on `rimz trust grant`.
+fn parse_retired_agents_flag(_raw: &str) -> std::result::Result<String, RetiredAgentsFlagErr> {
+    Err(RetiredAgentsFlagErr)
+}
+
 #[derive(Debug, Subcommand)]
 enum TrustSubcmd {
     /// Show the trust state for the current workspace.
@@ -36,9 +53,28 @@ enum TrustSubcmd {
         /// Grant only machine-wide empty-directory folder trust, not project trust.
         #[arg(long)]
         empty_dir: bool,
-        /// Also grant folder trust for detected agents (all, or selected kinds).
-        #[arg(long, num_args = 0.., value_delimiter = ',', action = clap::ArgAction::Append)]
+        /// Also grant folder trust for detected harnesses (all, or selected).
+        #[arg(
+            id = "harness",
+            long = "harness",
+            value_name = "HARNESS",
+            num_args = 0..,
+            value_delimiter = ',',
+            action = clap::ArgAction::Append
+        )]
         agents: Option<Vec<String>>,
+        /// Retired; use `--harness`.
+        #[arg(
+            id = "agents",
+            long = "agents",
+            value_name = "AGENTS",
+            hide = true,
+            num_args = 0..,
+            default_missing_value = "",
+            action = clap::ArgAction::Append,
+            value_parser = parse_retired_agents_flag
+        )]
+        _retired_agents: Option<Vec<String>>,
     },
     /// Drop the trust grant; the next read of project config is untrusted.
     Revoke,
@@ -49,6 +85,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
     if let TrustSubcmd::Grant {
         empty_dir: true,
         agents,
+        ..
     } = command
     {
         return grant_empty_dir(agents.as_deref(), args.json);
@@ -132,7 +169,7 @@ pub fn run(args: TrustArgs, globals: &GlobalFlags) -> Result<()> {
                 if matches!(row.trust, FolderTrust::Undecided(_)) {
                     writeln!(
                         render::err(),
-                        "trust: {} undecided; run `rimz trust grant --agents` to write it",
+                        "trust: {} undecided; run `rimz trust grant --harness` to write it",
                         row.kind
                     )?;
                 }
@@ -194,7 +231,7 @@ fn grant_empty_dir(kinds: Option<&[String]>, json: bool) -> Result<()> {
         .collect();
     folder_trust::preview_empty_dir(&selected, "rimz trust grant --empty-dir")?;
     succeeded &= folder_trust::grant_empty_dir(&selected, "trust", "rimz trust grant --empty-dir")?;
-    // The bulk form skips an account it cannot grant; a kind named in `--agents` must be granted.
+    // The bulk form skips an account it cannot grant; a kind named in `--harness` must be granted.
     succeeded &= kinds.is_empty() || !selected.iter().any(|entry| entry.exact_key);
     let rows = collect_empty_dir()?;
     if json {

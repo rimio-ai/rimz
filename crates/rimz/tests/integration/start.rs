@@ -1301,7 +1301,7 @@ fn start_warns_about_saved_untrusted_on_birth_and_reattach() {
         assert!(stderr.contains("saved untrusted"), "{stderr}");
         assert!(stderr.contains("Open restricted"), "{stderr}");
         assert!(
-            !stderr.contains("rimz trust grant --agents codex"),
+            !stderr.contains("rimz trust grant --harness codex"),
             "{stderr}"
         );
         assert_eq!(std::fs::read_to_string(&config).unwrap(), original);

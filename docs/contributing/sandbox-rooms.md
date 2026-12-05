@@ -145,7 +145,7 @@ Closing a stub's pane ends its row, and its handle then matches no agent.
 Each kind of launch has its own preconditions:
 
 - The room installs hooks for `claude` only. Run `rz hooks install <kind>` before launching any other kind, and before a loop task's supervised launch fires.
-- The room's project has no folder-trust decision, so a loop launch, an agent-started launch (`a agents claude ...`), or `a subagents claude ...` refuses with `claude has no trust decision`. Run `rz trust grant --agents claude` first. The same command run as a bare `rimz trust grant --agents claude` from your own shell writes your real provider config.
+- The room's project has no folder-trust decision, so a loop launch, an agent-started launch (`a agents claude ...`), or `a subagents claude ...` refuses with `claude has no trust decision`. Run `rz trust grant --harness claude` first. The same command run as a bare `rimz trust grant --harness claude` from your own shell writes your real provider config.
 - An agent-started launch of a stub `codex` refuses with ``codex account `default` has untrusted RimZ hooks``, and `rz trust grant` does not clear it. For a second agent-started provider, use a stub `opencode`.
 - The team runs with `--isolation host`, and `rimz agents restart` keeps a recorded isolation. For a scoped agent, launch a new one: `rz agents launch claude --isolation scoped -w probe`.
 - `rimz agents restart` of a stub prints `restarted <handle> fresh` and resumes nothing, since the stub writes no conversation. Seed a transcript (below) to exercise RimZ's resume path, and use a [host room](#check-against-a-real-provider) to prove the conversation itself comes back.
@@ -180,7 +180,7 @@ mkdir -p /var/tmp/rimz-livecheck/bin /var/tmp/rimz-livecheck/ws
 cp target/debug/rimz /var/tmp/rimz-livecheck/bin/
 export RIMZ_BIN=/var/tmp/rimz-livecheck/bin/rimz PATH=/var/tmp/rimz-livecheck/bin:$PATH
 cd /var/tmp/rimz-livecheck/ws
-rimz trust grant --agents claude,codex
+rimz trust grant --harness claude,codex
 rimz start --tmux
 ```
 
@@ -196,7 +196,7 @@ opencode auth export | env HOME="$R/home" XDG_DATA_HOME="$R/data" XDG_CONFIG_HOM
 
 Then write a kind base, the provider's default agent definition, with a nonempty body at `$ROOT/home/.rimz/agents/opencode.md`, and run `rz hooks install opencode` before the first `a subagents opencode`. The room root now holds the login: delete it after the check, and confirm the host path is gone too.
 
-An Antigravity turn can run in a held room too. Seed `$ROOT/home/.gemini/antigravity-cli/` with `cache/onboarding.json` and a named account's `antigravity-oauth-token`, as for a [scratch agy home](./probes.md#provider-clis), then run `rz hooks install antigravity` and `rz trust grant --agents antigravity` before `rz agents launch antigravity`. A skill helper that runs through `uv` resolves its Python and cache under `$ROOT/data` and `$ROOT/cache` (the room's `XDG_DATA_HOME` and `XDG_CACHE_HOME`), not under `$ROOT/home`, so the agent's first run of it fails while `uv` tries to download Python: prime both with one `target/debug/xtask sandbox in "$ROOT" -- <helper> --help` first. The room root holds the login: delete it after the check.
+An Antigravity turn can run in a held room too. Seed `$ROOT/home/.gemini/antigravity-cli/` with `cache/onboarding.json` and a named account's `antigravity-oauth-token`, as for a [scratch agy home](./probes.md#provider-clis), then run `rz hooks install antigravity` and `rz trust grant --harness antigravity` before `rz agents launch antigravity`. A skill helper that runs through `uv` resolves its Python and cache under `$ROOT/data` and `$ROOT/cache` (the room's `XDG_DATA_HOME` and `XDG_CACHE_HOME`), not under `$ROOT/home`, so the agent's first run of it fails while `uv` tries to download Python: prime both with one `target/debug/xtask sandbox in "$ROOT" -- <helper> --help` first. The room root holds the login: delete it after the check.
 
 ## Stop the room
 

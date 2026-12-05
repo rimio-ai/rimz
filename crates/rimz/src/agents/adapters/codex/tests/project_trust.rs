@@ -146,7 +146,7 @@ fn missing_project_trust_names_manual_fixes_without_writing_config() {
         assert_eq!(gap.path, config);
         assert!(
             gap.fix("codex", "rimz trust grant")
-                .contains("rimz trust grant --agents codex")
+                .contains("rimz trust grant --harness codex")
         );
         let key = toml::Value::String(
             repo.unwrap_or(&cwd)
@@ -294,7 +294,7 @@ fn codex_config_path_honors_codex_home_and_override() {
         };
         assert_eq!(*kind, "codex");
         assert_eq!(dir, cwd);
-        assert!(fix.contains("rimz trust grant --agents codex"));
+        assert!(fix.contains("rimz trust grant --harness codex"));
         assert_eq!(
             error.to_string(),
             format!(

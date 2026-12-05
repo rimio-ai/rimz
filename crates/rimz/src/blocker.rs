@@ -89,7 +89,7 @@ mod tests {
             )
             .with_fix(
                 "Grant folder trust",
-                Some("rimz trust grant --agents claude".into()),
+                Some("rimz trust grant --harness claude".into()),
                 Surface::Security,
             )
             .with_fix(
@@ -99,7 +99,7 @@ mod tests {
             );
         assert_eq!(
             blocker.to_string(),
-            "Remote control is blocked.\n  - Unset the privacy switch [privacy; RimZ won't change this]: unset DISABLE_GROWTHBOOK\n  - Grant folder trust [security; RimZ won't change this]: rimz trust grant --agents claude\n  - Upgrade Claude: claude update"
+            "Remote control is blocked.\n  - Unset the privacy switch [privacy; RimZ won't change this]: unset DISABLE_GROWTHBOOK\n  - Grant folder trust [security; RimZ won't change this]: rimz trust grant --harness claude\n  - Upgrade Claude: claude update"
         );
     }
 }

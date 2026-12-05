@@ -57,7 +57,7 @@ A shell command can still launch agents itself, from a script: those launches ca
 A `-p` launch of an agent kind refuses in a project until that kind has a folder-trust decision there, so grant it once before the first fire:
 
 ```sh
-rimz trust grant --agents claude
+rimz trust grant --harness claude
 ```
 
 Then add the tasks:

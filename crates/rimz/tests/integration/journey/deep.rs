@@ -3553,7 +3553,7 @@ fn tmux_supervised_run_holds_its_account_history_link_until_it_dies() {
     trust_agent_path(&env, "claude", &agent_path);
     env.rimz()
         .env("PATH", &agent_path)
-        .args(["trust", "grant", "--agents", "claude"])
+        .args(["trust", "grant", "--harness", "claude"])
         .assert_success_within_timeout("trust project for the work account");
     let socket = managed_socket(&env.runtime_root);
     let _server = TmuxServerGuard::new(socket.clone());
@@ -3611,7 +3611,7 @@ fn zellij_supervised_run_holds_its_account_history_link_until_it_dies() {
     trust_agent_path(&env, "claude", &agent_path);
     env.rimz()
         .env("PATH", &agent_path)
-        .args(["trust", "grant", "--agents", "claude"])
+        .args(["trust", "grant", "--harness", "claude"])
         .assert_success_within_timeout("trust project for the work account");
     // The run's pane inherits the server's environment, born here.
     let started = env

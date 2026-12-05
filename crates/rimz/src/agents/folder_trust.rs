@@ -48,8 +48,8 @@ impl FolderTrustPreview {
 
 impl FolderTrustGap {
     /// The fix for a gap on the machine-wide empty root. Its grant reads no
-    /// workspace and, without `--agents`, takes every undecided account, so the
-    /// fix names neither a folder to run it in nor a kind.
+    /// workspace and, without `--harness`, takes every undecided account, so
+    /// the fix names neither a folder to run it in nor a kind.
     pub fn empty_dir_fix(&self, kind: &str) -> String {
         const GRANT: &str = "rimz trust grant --empty-dir";
         match &self.grant {
@@ -61,7 +61,7 @@ impl FolderTrustGap {
     pub fn fix(&self, kind: &str, subject: &str) -> String {
         match &self.grant {
             Ok(_) => format!(
-                "run `{subject} --agents {kind}` in `{}`, or answer {kind}'s folder-trust prompt once there",
+                "run `{subject} --harness {kind}` in `{}`, or answer {kind}'s folder-trust prompt once there",
                 self.key.display()
             ),
             Err(reason) => format!(

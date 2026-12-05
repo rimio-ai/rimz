@@ -755,7 +755,7 @@ fn doctor_reports_folder_trust_without_writing() {
         row["fix"]
             .as_str()
             .unwrap()
-            .contains("rimz trust grant --agents codex")
+            .contains("rimz trust grant --harness codex")
     );
     assert_eq!(std::fs::read_to_string(config).unwrap(), "");
     let output = env.rimz().arg("doctor").env("PATH", &bin).output().unwrap();
