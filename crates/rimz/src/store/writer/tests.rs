@@ -1032,7 +1032,7 @@ fn room_account_switch_preserves_other_defaults_and_returns_the_prior_login() {
 }
 
 #[test]
-fn unpin_room_login_returns_the_pin_and_preserves_other_kinds() {
+fn unpin_room_logins_removes_only_named_kinds_and_skips_absent_rewrites() {
     let dir = tempfile::tempdir().unwrap();
     let workspace = WorkspaceResolver::resolve(dir.path(), None).unwrap();
     let paths = StatePaths::under(workspace.workspace_id.clone(), dir.path()).unwrap();
@@ -1040,19 +1040,75 @@ fn unpin_room_login_returns_the_pin_and_preserves_other_kinds() {
     let store = Store::open(paths.clone(), runtime).unwrap();
     let claude = AgentKind::new_unchecked("claude");
     let codex = AgentKind::new_unchecked("codex");
-    let work = "work".parse().unwrap();
+    let pi = AgentKind::new_unchecked("pi");
+    let grok = AgentKind::new_unchecked("grok");
+    let opencode = AgentKind::new_unchecked("opencode");
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let personal: crate::ids::LoginName = "personal".parse().unwrap();
+    let team: crate::ids::LoginName = "team".parse().unwrap();
+    let default = crate::ids::LoginName::default_login();
+
+    assert!(
+        store
+            .unpin_room_logins(&workspace, [&claude])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !paths.workspace_record.exists(),
+        "absent record is not created"
+    );
+
     store.switch_room_login(&workspace, &claude, &work).unwrap();
-    store.switch_room_login(&workspace, &codex, &work).unwrap();
+    store
+        .switch_room_login(&workspace, &codex, &personal)
+        .unwrap();
+    store.switch_room_login(&workspace, &pi, &team).unwrap();
+    store
+        .switch_room_login(&workspace, &opencode, &default)
+        .unwrap();
+
     assert_eq!(
-        store.unpin_room_login(&workspace, &claude).unwrap(),
-        Some(work.clone())
+        store
+            .unpin_room_logins(&workspace, [&claude, &codex, &grok, &opencode])
+            .unwrap(),
+        crate::ids::RoomLogins::from([
+            (claude.clone(), work.clone()),
+            (codex.clone(), personal),
+            (opencode, default),
+        ])
     );
     let written: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&paths.workspace_record).unwrap()).unwrap();
-    assert_eq!(written["pins"], json!({"codex": "work"}));
+    assert_eq!(
+        written["pins"],
+        json!({"pi": "team"}),
+        "concurrently pinned unnamed kind survives"
+    );
+
     let before = std::fs::read(&paths.workspace_record).unwrap();
-    assert_eq!(store.unpin_room_login(&workspace, &claude).unwrap(), None);
-    assert_eq!(std::fs::read(&paths.workspace_record).unwrap(), before);
+    assert!(
+        store
+            .unpin_room_logins(&workspace, [&claude, &grok])
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        std::fs::read(&paths.workspace_record).unwrap(),
+        before,
+        "unpinning only absent kinds does not rewrite the record"
+    );
+
+    assert_eq!(
+        store.unpin_room_logins(&workspace, [&pi]).unwrap(),
+        crate::ids::RoomLogins::from([(pi, team)])
+    );
+    let written: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&paths.workspace_record).unwrap()).unwrap();
+    assert!(
+        written.get("pins").is_none(),
+        "removing the last pin omits pins: {written}"
+    );
 }
 
 #[test]

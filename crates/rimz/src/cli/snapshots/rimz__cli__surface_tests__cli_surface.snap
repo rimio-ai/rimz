@@ -117,7 +117,7 @@ rimz accounts show
     --zellij  [action=set-true takes=0..=0 global]
 
 rimz accounts use
-    <kind>  [action=set takes=1..=1 required]
+    <kind>  [action=set takes=1..=1]
     <name>  [action=set takes=1..=1]
     --color <COLOR>  [action=set takes=1..=1 global default=auto values=auto|always|never]
     --global  [action=set-true takes=0..=0]
