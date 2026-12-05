@@ -1384,6 +1384,27 @@ fn strip_root_launch_identity(state: &mut AgentState) {
 }
 
 fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
+    let mode = crate::store::message::transition_mode(input.observation);
+    let snapshot = mode == TransitionMode::Snapshot;
+    let transition = AgentState::transition(input.prior, &input.signal, mode);
+    // A late turn report for a turn a later start superseded is not activity of
+    // the live turn: preserve the prior row whole (including `last_activity` so
+    // an open keyless ask stays waiting) and update only the turn ids so
+    // trailing tools from the superseded turn still correlate against
+    // `closed_turn_id`.
+    if !snapshot
+        && transition.ping.is_none()
+        && transition.is_superseded_turn_report()
+        && let Some(prior) = input.prior
+    {
+        let mut state = prior.clone();
+        (
+            state.started_turn_id,
+            state.superseded_turn_id,
+            state.closed_turn_id,
+        ) = lifecycle::turn_ids_after(prior.turn_ids(), &input.signal, false);
+        return state;
+    }
     let mut state = carried_base(
         input.kind,
         input.agent_id,
@@ -1402,8 +1423,6 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         (input.event_name == Some("rimz.agent-resumed")).then_some(input.event.timestamp);
     let ended_at =
         matches!(&input.signal, lifecycle::LifecycleSignal::Ended).then_some(input.event.timestamp);
-    let mode = crate::store::message::transition_mode(input.observation);
-    let snapshot = mode == TransitionMode::Snapshot;
     let ends_session_shells = !snapshot
         && matches!(
             &input.signal,
@@ -1426,6 +1445,7 @@ fn assemble_agent_state(input: AgentStateInput<'_>) -> AgentState {
         input.observation.prompt.as_deref(),
         input.observation.ask_queue.as_ref(),
         mode,
+        transition,
     );
     if linked_continuation {
         state.compacted_at = Some(input.event.timestamp);
@@ -1887,6 +1907,7 @@ pub(in crate::store) fn compaction_retires_usage(
 /// Returns whether this event completes a compaction (retiring prior usage,
 /// incrementing `compaction_count`, and stamping `compacted_at`), decided by
 /// [`compaction_retires_usage`].
+#[allow(clippy::too_many_arguments)]
 fn fold_lifecycle(
     state: &mut AgentState,
     prior: Option<&AgentState>,
@@ -1895,9 +1916,9 @@ fn fold_lifecycle(
     prompt: Option<&str>,
     ask_queue: Option<&crate::agents::AskQueueEdit>,
     mode: TransitionMode,
+    transition: Transition,
 ) -> bool {
     let turn_ids = prior.map(AgentState::turn_ids).unwrap_or_default();
-    let transition = AgentState::transition(prior, &signal, mode);
     let Transition {
         next,
         kind,

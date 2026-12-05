@@ -1005,6 +1005,60 @@ fn turn_ids_carry_supersede_and_clear_through_the_fold() {
 }
 
 #[test]
+fn superseded_turn_report_preserves_prior_row_and_updates_closed_turn_id() {
+    for late_signal in [
+        json!({"signal": "turn_ended", "errored": false, "parked_on_background": false, "turn_id": "a"}),
+        json!({"signal": "turn_ended", "errored": true, "parked_on_background": false, "turn_id": "a"}),
+        json!({"signal": "turn_interrupted", "turn_id": "a"}),
+    ] {
+        let ask_id = crate::ids::AskId::new();
+        let base = vec![
+            raw_lifecycle_at(
+                "muse",
+                1,
+                json!({ "agent_id": "session-a", "signal": {"signal": "turn_started", "turn_id": "a"} }),
+            ),
+            raw_lifecycle_at(
+                "muse",
+                2,
+                json!({ "agent_id": "session-a", "signal": {"signal": "turn_started", "turn_id": "b"} }),
+            ),
+            raw_lifecycle_at(
+                "muse",
+                3,
+                json!({
+                    "agent_id": "session-a",
+                    "signal": {"signal": "awaiting_input", "kind": "permission", "ask_id": ask_id}
+                }),
+            ),
+        ];
+        let before = reduce_agent_states(&base).remove(0);
+        assert_eq!(before.status, AgentStatus::Waiting, "{late_signal}");
+        assert!(before.open_ask.is_some(), "{late_signal}");
+        let mut with_late = base;
+        with_late.push(raw_lifecycle_at(
+            "muse",
+            4,
+            json!({ "agent_id": "session-a", "signal": late_signal }),
+        ));
+        let after = reduce_agent_states(&with_late).remove(0);
+
+        assert_eq!(after.status, AgentStatus::Waiting, "{late_signal}");
+        assert_eq!(after.last_activity, before.last_activity, "{late_signal}");
+        assert_eq!(after.waiting_since, before.waiting_since, "{late_signal}");
+        assert_eq!(after.open_ask, before.open_ask, "{late_signal}");
+        assert_eq!(after.turn_ended_at, before.turn_ended_at, "{late_signal}");
+        assert_eq!(after.started_turn_id.as_deref(), Some("b"), "{late_signal}");
+        assert_eq!(
+            after.superseded_turn_id.as_deref(),
+            Some("a"),
+            "{late_signal}"
+        );
+        assert_eq!(after.closed_turn_id.as_deref(), Some("a"), "{late_signal}");
+    }
+}
+
+#[test]
 fn launch_carries_or_restamps_start_clocks_but_drops_end_clock() {
     let mut prior = crate::testkit::agent_state("codex", "launch-a", epoch());
     prior.turn_started_at = Some(epoch());

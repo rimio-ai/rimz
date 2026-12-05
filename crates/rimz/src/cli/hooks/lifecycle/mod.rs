@@ -9,6 +9,15 @@ fn ends_turn(signal: Option<&LifecycleSignal>) -> bool {
     )
 }
 
+/// Whether the store folded this lifecycle observation as a late turn report
+/// whose provider turn id was already superseded by a later turn start.
+fn is_superseded_turn_report(recorded: &RecordedLifecycle) -> bool {
+    recorded
+        .receipt
+        .transition
+        .is_some_and(rimz::agents::lifecycle::Transition::is_superseded_turn_report)
+}
+
 #[cfg(test)]
 use rimz::agents::AgentState;
 
@@ -129,6 +138,7 @@ pub(super) fn handle_lifecycle_frame(
                 recorded.receipt.side_conversation.is_none()
                     && !recorded.receipt.stale
                     && !recorded.receipt.fenced
+                    && !is_superseded_turn_report(recorded)
                     && !recorded.observation.is_state_snapshot()
                     && recorded.observation.agent_id.is_some()
                     && recorded.observation.parent_agent_id.is_none()
@@ -179,6 +189,20 @@ pub(super) fn handle_lifecycle_frame(
         .as_ref()
         .is_some_and(|recorded| recorded.receipt.stale)
     {
+        return Ok(decoded.reply().clone());
+    }
+    // A late turn report for a turn a later start superseded is kept in the log
+    // and triggers no turn-end, run, activity, context, transcript, or reactor effects.
+    if recorded.as_ref().is_some_and(is_superseded_turn_report) {
+        if recorded
+            .as_ref()
+            .is_some_and(|recorded| recorded.receipt.rotation_due)
+            || released
+                .as_ref()
+                .is_some_and(|released| released.receipt.rotation_due)
+        {
+            spawn_auto_rotation(workspace);
+        }
         return Ok(decoded.reply().clone());
     }
     // A replaced session's event keeps its session-level effects only: none

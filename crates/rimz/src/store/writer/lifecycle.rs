@@ -150,18 +150,7 @@ fn recover_receipt(envelope: &EventEnvelope) -> Option<AgentLifecycleReceipt> {
                 phase: replay.phase,
                 compacting: replay.compacting,
             },
-            kind: match &replay.transition {
-                crate::agents::LifecycleTransition::Normal => TransitionKind::Normal,
-                crate::agents::LifecycleTransition::Reconciled { from, .. } => {
-                    TransitionKind::Reconciled {
-                        from: *from,
-                        reason: "recovered hook transition",
-                    }
-                }
-                crate::agents::LifecycleTransition::Ignored { .. } => TransitionKind::Ignored {
-                    reason: "recovered hook transition",
-                },
-            },
+            kind: TransitionKind::from_replay(&replay.transition),
             compaction_closed: replay.compaction_closed,
             waiting_cleared: replay.waiting_cleared,
             opened_turn: replay.opened_turn,
@@ -384,8 +373,9 @@ impl Store {
                 } else {
                     None
                 };
-                // A stale event keeps its own record and derives nothing.
-                if !stale {
+                // A stale event or superseded turn report keeps its own record and derives
+                // nothing.
+                if !stale && !transition.is_some_and(Transition::is_superseded_turn_report) {
                     derive_lifecycle_events(
                         &self.inner.paths.workspace_id,
                         &intent,

@@ -594,7 +594,9 @@ upward-dependencies = [
 # resolve_harness, UnknownHarnessErr (plus agents re-exports), Runtime::runs_model, and
 # Runtime::apply_variant_args share the --harness resolver, runs(H, M) predicate, and variant argv switch (+6).
 # resolve_optional_harness (plus agents re-export) shares optional JSON/blank-as-none harness resolution (+2, within budget).
-surface-budget = 1493
+# Transition::is_superseded_turn_report and TransitionKind::from_replay keep superseded turn report
+# detection single-sourced across reducer, replay recovery, and hook ingestion (+2).
+surface-budget = 1495
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
