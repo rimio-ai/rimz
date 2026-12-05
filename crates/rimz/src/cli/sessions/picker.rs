@@ -815,7 +815,7 @@ impl PickerTheme {
     }
 
     fn logo(&self) -> Style {
-        self.style(self.palette.identity(Identity::Rimio))
+        self.accent()
     }
 
     fn alarm(&self) -> Style {

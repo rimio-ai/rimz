@@ -9,8 +9,8 @@ const TODAY: i64 = 20_749;
 
 #[test]
 fn wordmark_uses_bold_logo_style() {
-    let logo = render::palette::logo().bold();
-    assert_ne!(logo, render::palette::accent().bold());
+    let logo = render::palette::logo();
+    assert_eq!(logo, render::palette::accent().bold());
     let lines = panel::header_lines(80);
     for (line, wordmark) in lines.iter().skip(1).zip(WORDMARK.lines()) {
         assert_eq!(line.trim_start(), render::paint(logo, wordmark));
