@@ -2814,3 +2814,453 @@ fn inherit_model_mapping_per_kind() {
         assert!(err.contains(kind) && err.contains("model"), "{kind}: {err}");
     }
 }
+
+#[test]
+fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
+    use super::capabilities::AddedDirs;
+    use super::definition::{CodeModeSwitch, DefinitionTools, HookContextReply};
+    use super::skills::{HostSkills, ToolRules};
+    use super::{
+        ActionPlan, ActionSupport, ActionVariant, AnswerErr, AnswerRequest, CompactRequest,
+        DeliverRequest, OptionRef, PermissionDecision, PlanDecision, QuestionAnswer,
+        QuestionAnswers, UnsupportedReason, action_report,
+    };
+    use crate::transcript::{AskOption, AskQuestion};
+
+    let deliver_variant = |request: DeliverRequest| match request {
+        DeliverRequest::SendNow => ActionVariant::DeliverSendNow,
+        DeliverRequest::Queue => ActionVariant::DeliverQueue,
+        DeliverRequest::SlashCommand => ActionVariant::DeliverSlashCommand,
+        DeliverRequest::Interrupt => ActionVariant::DeliverInterrupt,
+    };
+    let compact_variant = |request: CompactRequest| match request {
+        CompactRequest::Plain => ActionVariant::CompactPlain,
+        CompactRequest::Guided => ActionVariant::CompactGuided,
+    };
+    let answer_variant = |kind: AskKind| match kind {
+        AskKind::Permission => ActionVariant::AnswerPermission,
+        AskKind::PlanApproval => ActionVariant::AnswerPlanApproval,
+        AskKind::Question => ActionVariant::AnswerQuestion,
+    };
+    let preset_variant = |field: PresetField| match field {
+        PresetField::Model => ActionVariant::LaunchModel,
+        PresetField::Effort => ActionVariant::LaunchEffort,
+        PresetField::AutoCompact => ActionVariant::LaunchNativeAutoCompactWindow,
+        PresetField::SystemPromptFile => ActionVariant::LaunchSystemPrompt,
+    };
+    let all_permission_modes = [
+        PermissionMode::Auto,
+        PermissionMode::Ask,
+        PermissionMode::Yolo,
+        PermissionMode::Plan,
+    ];
+    for mode in all_permission_modes {
+        match mode {
+            PermissionMode::Auto
+            | PermissionMode::Ask
+            | PermissionMode::Yolo
+            | PermissionMode::Plan => {}
+        }
+    }
+
+    let witness_questions = [AskQuestion {
+        question: "Choose a mode".to_owned(),
+        options: vec![
+            AskOption {
+                label: "Safe".to_owned(),
+                description: None,
+                caution: None,
+            },
+            AskOption {
+                label: "Fast".to_owned(),
+                description: None,
+                caution: None,
+            },
+        ],
+        multi_select: false,
+        has_option_previews: false,
+    }];
+    let pick = OptionRef::from_question(&witness_questions[0], 0).expect("witness option 0");
+    let witness_items = [QuestionAnswer::new(&witness_questions[0], vec![pick], None)
+        .expect("valid single-select witness answer")];
+    let witness_answers =
+        QuestionAnswers::new(&witness_questions, &witness_items).expect("bound witness answers");
+
+    let support_of = |available: bool| {
+        if available {
+            ActionSupport::Available
+        } else {
+            ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported)
+        }
+    };
+
+    let mut actual_all = Vec::new();
+    let mut expected_all = Vec::new();
+
+    for adapter in BUILTINS {
+        let kind = adapter.spec().kind;
+        let spec = adapter.spec();
+        let report = action_report(adapter);
+        let reported_variants: Vec<_> = report.iter().map(|(variant, _)| *variant).collect();
+        assert_eq!(
+            reported_variants,
+            ActionVariant::ALL,
+            "{kind}: action_report must return every ActionVariant::ALL member in order"
+        );
+        let actual: BTreeMap<&'static str, ActionSupport> = report
+            .iter()
+            .map(|(variant, support)| (variant.id(), *support))
+            .collect();
+
+        let mut expected = BTreeMap::<&'static str, ActionSupport>::new();
+        for request in [
+            DeliverRequest::SendNow,
+            DeliverRequest::Queue,
+            DeliverRequest::SlashCommand,
+            DeliverRequest::Interrupt,
+        ] {
+            let support = match adapter.plan_deliver(request) {
+                ActionPlan::Available(_) => ActionSupport::Available,
+                ActionPlan::UnverifiedFallback(_) => {
+                    ActionSupport::Unsupported(UnsupportedReason::UnverifiedFallback)
+                }
+                ActionPlan::Unsupported => {
+                    ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported)
+                }
+            };
+            expected.insert(deliver_variant(request).id(), support);
+        }
+
+        for request in [CompactRequest::Plain, CompactRequest::Guided] {
+            let support = match adapter.plan_compact(request) {
+                ActionPlan::Available(_) => ActionSupport::Available,
+                ActionPlan::Unsupported => {
+                    ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported)
+                }
+                ActionPlan::UnverifiedFallback(_) => {
+                    panic!("{kind}: plan_compact must never plan UnverifiedFallback")
+                }
+            };
+            expected.insert(compact_variant(request).id(), support);
+        }
+
+        expected.insert(
+            ActionVariant::InjectPromptEnvironment.id(),
+            support_of(spec.capabilities.prompt_context),
+        );
+        expected.insert(
+            ActionVariant::InjectMidTurnNotice.id(),
+            support_of(spec.capabilities.hook_context.is_some()),
+        );
+        expected.insert(
+            ActionVariant::InjectDeadlineStop.id(),
+            support_of(
+                spec.capabilities
+                    .hook_context
+                    .is_some_and(HookContextReply::carries_stop),
+            ),
+        );
+
+        for (ask_kind, request) in [
+            (
+                AskKind::Permission,
+                AnswerRequest::Permission(PermissionDecision::Allow),
+            ),
+            (
+                AskKind::PlanApproval,
+                AnswerRequest::PlanApproval(PlanDecision::Approve),
+            ),
+            (AskKind::Question, AnswerRequest::Question(witness_answers)),
+        ] {
+            let planned = match adapter.plan_answer(&request) {
+                Ok(_) => ActionSupport::Available,
+                Err(AnswerErr::Unsupported { .. }) => {
+                    ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported)
+                }
+                Err(AnswerErr::Invalid(reason)) => {
+                    panic!(
+                        "{kind} {ask_kind:?}: answer witness returned Invalid instead of Ok/Unsupported: {reason}"
+                    )
+                }
+            };
+            assert_eq!(
+                planned.is_available(),
+                adapter.answer_actions().supports(ask_kind),
+                "{kind} {ask_kind:?}: plan_answer disagrees with AnswerActions::supports"
+            );
+            expected.insert(answer_variant(ask_kind).id(), planned);
+        }
+
+        for variant in [
+            ActionVariant::NativeChildOpen,
+            ActionVariant::NativeChildSend,
+            ActionVariant::NativeChildStop,
+            ActionVariant::BackgroundTaskCancel,
+            ActionVariant::BackgroundTaskInput,
+        ] {
+            expected.insert(
+                variant.id(),
+                ActionSupport::Unsupported(UnsupportedReason::NoRequestPath),
+            );
+        }
+
+        assert_eq!(
+            spec.launch.takes_system_prompt(),
+            spec.launch.supports_preset(PresetField::SystemPromptFile),
+            "{kind}: takes_system_prompt must agree with supports_preset(SystemPromptFile)"
+        );
+        for field in [
+            PresetField::Model,
+            PresetField::Effort,
+            PresetField::AutoCompact,
+            PresetField::SystemPromptFile,
+        ] {
+            let appended = matches!(field, PresetField::SystemPromptFile)
+                && spec.launch.definitions.prompt_appends;
+            expected.insert(
+                preset_variant(field).id(),
+                support_of(spec.launch.supports_preset(field) && !appended),
+            );
+        }
+        expected.insert(
+            ActionVariant::LaunchSystemText.id(),
+            support_of(adapter.append_system_text_channel().is_some()),
+        );
+        expected.insert(
+            ActionVariant::LaunchFast.id(),
+            support_of(spec.launch.fast_args(true).is_ok()),
+        );
+        expected.insert(
+            ActionVariant::LaunchCodeMode.id(),
+            support_of(spec.launch.presets.code_mode != CodeModeSwitch::Unsupported),
+        );
+        expected.insert(
+            ActionVariant::LaunchMaxTurns.id(),
+            support_of(spec.launch.max_turn_flag.is_some()),
+        );
+        expected.insert(
+            ActionVariant::LaunchLongPromptCache.id(),
+            support_of(spec.launch.long_cache_env.is_some()),
+        );
+        expected.insert(
+            ActionVariant::LaunchPermissionMode.id(),
+            support_of(all_permission_modes.into_iter().any(|mode| {
+                !spec.launch.permission_args(mode).is_empty()
+                    || spec.launch.permission_env(mode).is_some()
+            })),
+        );
+        expected.insert(
+            ActionVariant::LaunchTools.id(),
+            support_of(matches!(
+                spec.launch.definitions.tools,
+                DefinitionTools::Required(_)
+                    | DefinitionTools::Optional(_)
+                    | DefinitionTools::RequiredFile(_)
+            )),
+        );
+        expected.insert(
+            ActionVariant::LaunchToolRules.id(),
+            support_of(!matches!(spec.tool_rules, ToolRules::Unsupported)),
+        );
+        expected.insert(
+            ActionVariant::LaunchHostSkills.id(),
+            support_of(!matches!(spec.host_skills, HostSkills::Unsupported)),
+        );
+        expected.insert(
+            ActionVariant::LaunchRimzMcpServer.id(),
+            support_of(adapter.takes_mcp_servers()),
+        );
+        expected.insert(
+            ActionVariant::LaunchAddedDirs.id(),
+            support_of(adapter.added_dirs() != AddedDirs::Unsupported),
+        );
+        expected.insert(
+            ActionVariant::LaunchNativeSandbox.id(),
+            support_of(adapter.has_native_sandbox()),
+        );
+        expected.insert(
+            ActionVariant::LaunchResume.id(),
+            support_of(adapter.supports_resume()),
+        );
+        expected.insert(
+            ActionVariant::LaunchFork.id(),
+            support_of(spec.launch.fork.is_some()),
+        );
+        expected.insert(
+            ActionVariant::LaunchSessionPicker.id(),
+            support_of(spec.launch.picker.is_some()),
+        );
+        expected.insert(
+            ActionVariant::SetupHooks.id(),
+            support_of(adapter.managed_integration().is_some()),
+        );
+        expected.insert(
+            ActionVariant::RedeemResetCredit.id(),
+            support_of(adapter.reset_credit_redeemer().is_some()),
+        );
+
+        assert_eq!(
+            expected.len(),
+            ActionVariant::ALL.len(),
+            "{kind}: comparison test must cover every ActionVariant"
+        );
+        actual_all.push((kind, actual));
+        expected_all.push((kind, expected));
+    }
+
+    assert_eq!(actual_all, expected_all);
+}
+
+#[test]
+fn action_report_pins_variant_ids_reasons_and_checked_spot_values() {
+    use std::collections::BTreeSet;
+
+    use super::{ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report};
+
+    assert_eq!(
+        ActionFamily::ALL.map(ActionFamily::id),
+        [
+            "deliver",
+            "compact",
+            "inject_context",
+            "answer",
+            "native_child",
+            "background_task",
+            "launch_settings",
+            "integration_setup",
+            "credit_redemption",
+        ]
+    );
+    assert_eq!(
+        [
+            UnsupportedReason::UnverifiedFallback,
+            UnsupportedReason::AdapterUnsupported,
+            UnsupportedReason::NoRequestPath,
+        ]
+        .map(UnsupportedReason::id),
+        [
+            "unverified_fallback",
+            "adapter_unsupported",
+            "no_request_path"
+        ]
+    );
+    assert!(ActionSupport::Available.is_available());
+    assert!(!ActionSupport::Unsupported(UnsupportedReason::UnverifiedFallback).is_available());
+    assert!(!ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported).is_available());
+    assert!(!ActionSupport::Unsupported(UnsupportedReason::NoRequestPath).is_available());
+
+    let expected_ids = [
+        "deliver.send_now",
+        "deliver.queue",
+        "deliver.slash_command",
+        "deliver.interrupt",
+        "compact.plain",
+        "compact.guided",
+        "inject_context.prompt_environment",
+        "inject_context.mid_turn_notice",
+        "inject_context.deadline_stop",
+        "answer.permission",
+        "answer.plan_approval",
+        "answer.question",
+        "native_child.open",
+        "native_child.send",
+        "native_child.stop",
+        "background_task.cancel",
+        "background_task.input",
+        "launch_settings.model",
+        "launch_settings.effort",
+        "launch_settings.native_auto_compact_window",
+        "launch_settings.system_prompt",
+        "launch_settings.system_text",
+        "launch_settings.fast",
+        "launch_settings.code_mode",
+        "launch_settings.max_turns",
+        "launch_settings.long_prompt_cache",
+        "launch_settings.permission_mode",
+        "launch_settings.tools",
+        "launch_settings.tool_rules",
+        "launch_settings.host_skills",
+        "launch_settings.rimz_mcp_server",
+        "launch_settings.added_dirs",
+        "launch_settings.native_sandbox",
+        "launch_settings.resume",
+        "launch_settings.fork",
+        "launch_settings.session_picker",
+        "integration_setup.hooks",
+        "credit_redemption.reset_credit",
+    ];
+    let actual_ids: Vec<_> = ActionVariant::ALL.iter().map(|v| v.id()).collect();
+    assert_eq!(actual_ids, expected_ids);
+    let unique: BTreeSet<_> = actual_ids.iter().copied().collect();
+    assert_eq!(unique.len(), ActionVariant::ALL.len());
+    for variant in ActionVariant::ALL {
+        let prefix = format!("{}.", variant.family().id());
+        assert!(
+            variant.id().starts_with(&prefix),
+            "{:?} id `{}` must start with `{prefix}`",
+            variant,
+            variant.id()
+        );
+    }
+
+    let lookup = |kind: &str, variant: ActionVariant| {
+        action_report(builtin_definition(kind))
+            .into_iter()
+            .find_map(|(entry, support)| (entry == variant).then_some(support))
+    };
+
+    let avail = Some(ActionSupport::Available);
+    let fallback = Some(ActionSupport::Unsupported(
+        UnsupportedReason::UnverifiedFallback,
+    ));
+    let unsupported = Some(ActionSupport::Unsupported(
+        UnsupportedReason::AdapterUnsupported,
+    ));
+
+    let spots = [
+        ("claude", ActionVariant::DeliverInterrupt, avail),
+        ("kimi", ActionVariant::DeliverSendNow, fallback),
+        ("amp", ActionVariant::CompactPlain, unsupported),
+        ("codex", ActionVariant::CompactGuided, unsupported),
+        ("codex", ActionVariant::AnswerPermission, unsupported),
+        ("codex", ActionVariant::AnswerQuestion, avail),
+        ("pi", ActionVariant::AnswerPlanApproval, unsupported),
+        ("antigravity", ActionVariant::InjectMidTurnNotice, avail),
+        (
+            "antigravity",
+            ActionVariant::InjectDeadlineStop,
+            unsupported,
+        ),
+        ("pi", ActionVariant::LaunchTools, avail),
+        ("antigravity", ActionVariant::LaunchTools, avail),
+        ("omp", ActionVariant::LaunchTools, unsupported),
+        ("hermes", ActionVariant::LaunchPermissionMode, avail),
+        ("pi", ActionVariant::LaunchPermissionMode, unsupported),
+        ("pi", ActionVariant::LaunchLongPromptCache, avail),
+        ("claude", ActionVariant::LaunchLongPromptCache, unsupported),
+        ("claude", ActionVariant::LaunchSystemPrompt, avail),
+        ("minimax", ActionVariant::LaunchSystemPrompt, unsupported),
+        ("minimax", ActionVariant::LaunchSystemText, avail),
+        ("claude", ActionVariant::RedeemResetCredit, avail),
+        ("codex", ActionVariant::RedeemResetCredit, avail),
+        ("pi", ActionVariant::RedeemResetCredit, unsupported),
+    ];
+    let actual_spots: Vec<_> = spots
+        .iter()
+        .map(|(kind, variant, _)| (*kind, *variant, lookup(kind, *variant)))
+        .collect();
+    assert_eq!(actual_spots, spots);
+
+    let hooks_per_builtin: Vec<_> = BUILTINS
+        .iter()
+        .map(|adapter| {
+            let kind = adapter.spec().kind;
+            (kind, lookup(kind, ActionVariant::SetupHooks))
+        })
+        .collect();
+    let expected_hooks: Vec<_> = BUILTINS
+        .iter()
+        .map(|adapter| (adapter.spec().kind, avail))
+        .collect();
+    assert_eq!(hooks_per_builtin, expected_hooks);
+}

@@ -8,6 +8,7 @@
 
 pub mod account;
 pub mod account_links;
+mod action_report;
 mod actions;
 mod adapters;
 mod agent_file;
@@ -84,6 +85,9 @@ pub use account::provider_budget_gate;
 pub use account::{
     AccountUsageIdentity, ManagedLaunchState, ProviderAccountBinding, ProviderCapacity,
     RateLimitCacheEntry, RateLimitsCache, WindowSpan,
+};
+pub use action_report::{
+    ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report,
 };
 pub use actions::{
     ActionPlan, CompactContinuation, CompactGuidance, CompactMidTurn, CompactRecipe,
