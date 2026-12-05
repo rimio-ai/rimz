@@ -1147,7 +1147,7 @@ fn an_agent_fire_launches_unfocused_and_stamped_and_records_launched() {
         "{}",
         String::from_utf8_lossy(&fired.stderr)
     );
-    let request = super::row_tests::launched_pane_request(&env, "solo", &trace);
+    let request = super::row_tests::launched_pane_request(&env, "solo", &trace, "codex");
     let records = read_loop_run_records(&env);
     assert_eq!(records.len(), before + 1, "{records:?}");
     let row = records.last().unwrap();
@@ -1180,6 +1180,203 @@ fn an_agent_fire_launches_unfocused_and_stamped_and_records_launched() {
             .split_whitespace()
             .any(|arg| matches!(arg, "go-to-tab" | "focus-pane-id" | "move-focus")),
         "{trace}"
+    );
+}
+
+/// A workflow script booking an agent launch with explicit `harness`, `model`, and `effort`
+/// (each differing from the profile's defaults) keeps all three from `WorkflowRoom::book` /
+/// `book_for_run` through `rimz loop run` into the fired child's `LaunchRecord` and argv.
+#[cfg(unix)]
+#[test]
+fn script_booked_agent_launch_keeps_harness_model_and_effort_to_fire() {
+    use crate::common::CommandTimeoutExt;
+    use rimz::harness::launch::ExecAction;
+
+    let env = live_room();
+    assert!(init_git_repo(&env.project_root));
+    env.install_agent_hooks("pi");
+    let agent_bin = crate::common::write_failing_agent_shim(&env, "pi", 1);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let workspace = env.resolve_workspace(&env.project_root);
+
+    // Without overrides, `worker` launches on claude / opus / low; the script books
+    // pi / sonnet / high so kind, harness pin, model, and effort all differ from the profile
+    // (and `sonnet` alone would route to claude, proving the `--harness=pi` pin survived).
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\nmodel: opus\neffort: low\ntools: []",
+        "Work.",
+    );
+    let wf_dir = env.rimz_home().join("workflows/book-pinned");
+    std::fs::create_dir_all(&wf_dir).unwrap();
+    std::fs::write(
+        wf_dir.join("workflow.js"),
+        "export const meta = { name: 'book-pinned', description: 'books a pinned agent' }\n\
+         export default async function () {\n\
+           const booked = (await schedule({\n\
+             name: 'pinned-worker',\n\
+             trigger: 'cron',\n\
+             value: '0 * * * *',\n\
+             tool: 'agent',\n\
+             arguments: {\n\
+               profile: 'worker',\n\
+               prompt: 'run check',\n\
+               harness: 'pi',\n\
+               model: 'sonnet',\n\
+               effort: 'high',\n\
+             },\n\
+           })).id\n\
+           return { booked }\n\
+         }\n",
+    )
+    .unwrap();
+
+    let started = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", "book-pinned"])
+        .output()
+        .unwrap();
+    assert!(
+        started.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&started.stdout),
+        String::from_utf8_lossy(&started.stderr)
+    );
+    let run_id = String::from_utf8_lossy(&started.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| {
+            panic!(
+                "workflow run receipt must name run id: {}",
+                String::from_utf8_lossy(&started.stdout)
+            )
+        })
+        .to_owned();
+    let waited = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "wait", &run_id, "--timeout", "60s"])
+        .output()
+        .unwrap();
+    assert!(
+        waited.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&waited.stdout),
+        String::from_utf8_lossy(&waited.stderr)
+    );
+    #[cfg(target_os = "linux")]
+    crate::common::wait::wait_for_workflow_run_to_exit(&env, &run_id);
+
+    let shown: serde_json::Value = serde_json::from_slice(
+        &env.rimz()
+            .current_dir(&env.project_root)
+            .args(["workflow", "show", &run_id, "--json"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    assert_eq!(
+        shown["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": { "booked": "schedule:pinned-worker" } }),
+        "{shown:#}"
+    );
+
+    let rows = stored_rows(&env);
+    let booked_args: Vec<&str> = rows["pinned-worker"]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    assert!(
+        booked_args.contains(&"--harness=pi")
+            && booked_args.contains(&"--model=sonnet")
+            && booked_args.contains(&"--effort=high")
+            && !booked_args.iter().any(|arg| arg.starts_with("--agent")),
+        "unexpected stored booking tail: {booked_args:?}"
+    );
+
+    let trace = env.home_root.join("fire-pinned.log");
+    let panes = r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"},{"id":2,"is_plugin":false,"tab_id":1,"title":"sh"}]"#;
+    crate::common::room::seed_live_zellij_room(
+        &env.runtime_paths(),
+        &workspace.session_name,
+        serde_json::from_str(panes).unwrap(),
+    );
+    let before = read_loop_run_records(&env).len();
+    let fired = env
+        .rimz()
+        .args(["--mux", "zellij", "loop", "run", "pinned-worker"])
+        .env("SHELL", shell)
+        .env("PATH", path_with_front(&agent_bin))
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &trace)
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.0")
+        .env("RIMZ_TEST_ZELLIJ_LOG_LAYOUTS", "1")
+        .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes)
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("ZELLIJ", "0")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    assert!(
+        fired.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&fired.stdout),
+        String::from_utf8_lossy(&fired.stderr)
+    );
+
+    let request = super::row_tests::launched_pane_request(&env, "pinned-worker", &trace, "pi");
+    let records = read_loop_run_records(&env);
+    assert_eq!(records.len(), before + 1, "{records:?}");
+    let row = records.last().unwrap();
+    assert_eq!(row.result, LoopRunResult::Launched, "{row:?}");
+    let fire = row.fire.clone().expect("the row names its fire");
+    assert_eq!(request.kind.as_str(), "pi", "{request:?}");
+    assert_eq!(request.identity.params.loop_fire.as_ref(), Some(&fire));
+    assert_eq!(
+        request.identity.params.loop_task.as_deref(),
+        Some("pinned-worker")
+    );
+    assert_eq!(request.identity.params.profile.as_deref(), Some("worker"));
+    assert_eq!(request.identity.params.model.as_deref(), Some("sonnet"));
+    assert_eq!(request.identity.params.effort.as_deref(), Some("high"));
+
+    let record = request
+        .identity
+        .params
+        .record
+        .as_deref()
+        .expect("fired child must carry a LaunchRecord");
+    assert_eq!(
+        (
+            record.harness.as_deref(),
+            record.model.as_deref(),
+            record.effort.as_deref(),
+            record.agent.as_deref(),
+        ),
+        (Some("pi"), Some("sonnet"), Some("high"), None),
+        "{record:?}"
+    );
+    let ExecAction::Launch { prompt, extra_args } = &request.action else {
+        panic!("expected Launch action: {:?}", request.action);
+    };
+    assert_eq!(prompt.as_deref(), Some("run check"));
+    assert!(
+        extra_args
+            .windows(2)
+            .any(|pair| pair == ["--model", "sonnet"])
+            && extra_args
+                .windows(2)
+                .any(|pair| pair == ["--thinking", "high"]),
+        "fired launch argv must carry rendered model and effort: {extra_args:?}"
     );
 }
 
