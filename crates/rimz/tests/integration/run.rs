@@ -1092,23 +1092,14 @@ fn assert_tier_launch(routing: &str, surface: &str) {
     if surface == "lane-unhooked" {
         std::fs::remove_file(env.agent_config_path("claude")).unwrap();
     }
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let output = std::thread::scope(|scope| {
-        if !interactive {
-            scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        }
-        let output = command.bounded_output();
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(
-            same_pane
-                || output.as_ref().unwrap().status.success()
-                    == !(failed_tab || surface == "lane-unhooked"),
-            "{}",
-            String::from_utf8_lossy(&output.as_ref().unwrap().stderr)
-        );
-        output
-    })
-    .unwrap();
+    let binder = (!interactive).then(|| bind_child_panes(&store, &trace, &workspace.session_name));
+    let output = command.bounded_output().unwrap();
+    assert!(
+        same_pane || output.status.success() == !(failed_tab || surface == "lane-unhooked"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(binder);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let moves: Vec<_> = stderr
         .lines()
@@ -2200,44 +2191,41 @@ fn assert_subagent_checkout_case(
             "RIMZ_TEST_ZELLIJ_LIST_PANES",
             crate::common::room::MATERIALIZED_ROOM_PANES,
         );
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (output, second_output, binding) = std::thread::scope(|scope| {
-        let binding = scope.spawn(|| {
-            if cwd == Some("missing")
-                || matches!(
-                    empty,
-                    Some(
-                        "dirty"
-                            | "malformed"
-                            | "refused"
-                            | "restricted-added"
-                            | "restricted-added-worktree"
-                            | "explicit-restricted"
-                            | "restricted-checkout"
-                            | "restricted-cwd"
-                            | "fallback-restricted"
-                            | "fallback-budget"
-                    )
-                )
-            {
-                return; // Each of these refuses before opening a child pane.
-            }
-            bind_child_panes(&store, &trace_path, &workspace.session_name, &launched);
-        });
-        let second = (empty == Some("concurrent")).then(|| {
+    // Each of these refuses before opening a child pane.
+    let refuses_before_pane = cwd == Some("missing")
+        || matches!(
+            empty,
+            Some(
+                "dirty"
+                    | "malformed"
+                    | "refused"
+                    | "restricted-added"
+                    | "restricted-added-worktree"
+                    | "explicit-restricted"
+                    | "restricted-checkout"
+                    | "restricted-cwd"
+                    | "fallback-restricted"
+                    | "fallback-budget"
+            )
+        );
+    let binder = (!refuses_before_pane)
+        .then(|| bind_child_panes(&store, &trace_path, &workspace.session_name));
+    let (output, second_output) = if empty == Some("concurrent") {
+        std::thread::scope(|scope| {
             let mut second = env.rimz();
             second.args(command.get_args()).current_dir(&foreign).envs(
                 command
                     .get_envs()
                     .filter_map(|(key, value)| value.map(|value| (key, value))),
             );
-            scope.spawn(move || second.bounded_output())
-        });
-        let output = command.bounded_output();
-        let second_output = second.map(|second| second.join().unwrap().unwrap());
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        (output.unwrap(), second_output, binding.join())
-    });
+            let second = scope.spawn(move || second.bounded_output());
+            let output = command.bounded_output();
+            let second_output = second.join().unwrap().unwrap();
+            (output.unwrap(), Some(second_output))
+        })
+    } else {
+        (command.bounded_output().unwrap(), None)
+    };
     if let Some((path, bytes)) = &unchanged {
         assert_eq!(std::fs::read(path).unwrap(), *bytes);
     }
@@ -2362,7 +2350,7 @@ fn assert_subagent_checkout_case(
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    binding.unwrap();
+    drop(binder);
     if empty == Some("unsupported") {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -2899,7 +2887,6 @@ fn assert_subagent_checkout_case(
         assert_eq!(stats["rollup"]["untrusted_cwd_fallbacks"], expected_count);
         if !fanout || agent.is_some() {
             let trace = env.project_root.join("replayed-launch.log");
-            let launched = std::sync::atomic::AtomicBool::new(false);
             let mut replay = Command::new("/bin/sh");
             replay
                 .arg("-c")
@@ -2926,19 +2913,14 @@ fn assert_subagent_checkout_case(
                 )
                 .unwrap(),
             );
-            let output = std::thread::scope(|scope| {
-                let binding = scope
-                    .spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-                let output = replay.bounded_output().unwrap();
-                launched.store(true, std::sync::atomic::Ordering::Relaxed);
-                binding.join().unwrap();
-                output
-            });
+            let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+            let output = replay.bounded_output().unwrap();
             assert!(
                 output.status.success(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            drop(binder);
             let agents = store
                 .runtime_projection(rimz::RuntimeScope::Audit)
                 .unwrap()
@@ -8116,14 +8098,16 @@ fn launch_waiting_subagents(fanout: bool) -> (std::process::Output, Env) {
             "RIMZ_TEST_ZELLIJ_LIST_PANES",
             crate::common::room::MATERIALIZED_ROOM_PANES,
         );
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let output = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let output = command.bounded_output();
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        output
-    })
-    .expect("launch with --wait");
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let output = command.bounded_output().expect("launch with --wait");
+    assert_eq!(
+        output.status.code(),
+        Some(75),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(binder);
     (output, env)
 }
 

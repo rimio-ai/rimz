@@ -567,14 +567,10 @@ fn a_subagent_call_launches_a_child_of_the_caller_from_outside_the_room() {
     );
 
     let mut server = serve("parent-launch");
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (answer, is_error) = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let answered = server.answer(1, "subagent", call);
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        answered
-    });
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let (answer, is_error) = server.answer(1, "subagent", call);
     assert!(!is_error, "{answer}");
+    drop(binder);
     let runs = rimz::harness::run::list(store.paths()).expect("list runs");
     let [run] = runs.as_slice() else {
         panic!("one run: {runs:?}")
@@ -614,18 +610,14 @@ fn a_subagent_call_launches_a_child_of_the_caller_from_outside_the_room() {
     assert!(!is_error, "{listed}");
     assert_eq!(task_ids(&listed), [id.as_str()], "{listed}");
 
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (answer, is_error) = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let answered = server.answer(
-            3,
-            "subagent",
-            json!({"profile": "qwen", "prompt": "audit the lexer", "effort": "high"}),
-        );
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        answered
-    });
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let (answer, is_error) = server.answer(
+        3,
+        "subagent",
+        json!({"profile": "qwen", "prompt": "audit the lexer", "effort": "high"}),
+    );
     assert!(!is_error, "{answer}");
+    drop(binder);
     assert_eq!(
         answer["warnings"],
         json!(["warning: `qwen` effort high is unsupported on qwen; launching without it"]),
@@ -788,18 +780,14 @@ fn a_subagent_call_routes_harness_and_refuses_incompatible_model_or_unknown_harn
         "unknown harness refusal starts no run"
     );
 
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (ok, is_error) = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let answered = server.answer(
-            3,
-            "subagent",
-            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "pi"}),
-        );
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        answered
-    });
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let (ok, is_error) = server.answer(
+        3,
+        "subagent",
+        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "pi"}),
+    );
     assert!(!is_error, "{ok}");
+    drop(binder);
     let runs = rimz::harness::run::list(store.paths()).expect("list runs");
     let [run] = runs.as_slice() else {
         panic!("one run: {runs:?}");
@@ -11411,18 +11399,14 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
 
     // 1. Embedded caller's bare request passes its allowlist and launches the stored embedded name.
     let mut embedded = serve("embedded-launch");
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (answer, is_error) = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let answered = embedded.answer(
-            1,
-            "subagent",
-            json!({"profile": "helper", "prompt": "audit land"}),
-        );
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        answered
-    });
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let (answer, is_error) = embedded.answer(
+        1,
+        "subagent",
+        json!({"profile": "helper", "prompt": "audit land"}),
+    );
     assert!(!is_error, "{answer}");
+    drop(binder);
     let embedded_child_name = answer["id"]
         .as_str()
         .unwrap()
@@ -11485,18 +11469,14 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
         err.contains("land~helper") && err.contains("land"),
         "expected embedded refusal for legacy record.agent caller: {err}"
     );
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (answer, is_error) = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let answered = embedded_override.answer(
-            2,
-            "subagent",
-            json!({"profile": "helper", "prompt": "from legacy override caller"}),
-        );
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        answered
-    });
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let (answer, is_error) = embedded_override.answer(
+        2,
+        "subagent",
+        json!({"profile": "helper", "prompt": "from legacy override caller"}),
+    );
     assert!(!is_error, "{answer}");
+    drop(binder);
     let override_child_name = answer["id"]
         .as_str()
         .unwrap()
@@ -11531,18 +11511,14 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
         "expected embedded refusal for outsider: {err}"
     );
 
-    let launched = std::sync::atomic::AtomicBool::new(false);
-    let (answer, is_error) = std::thread::scope(|scope| {
-        scope.spawn(|| bind_child_panes(&store, &trace, &workspace.session_name, &launched));
-        let answered = outsider.answer(
-            2,
-            "subagent",
-            json!({"profile": "helper", "prompt": "shared helper"}),
-        );
-        launched.store(true, std::sync::atomic::Ordering::Relaxed);
-        answered
-    });
+    let binder = bind_child_panes(&store, &trace, &workspace.session_name);
+    let (answer, is_error) = outsider.answer(
+        2,
+        "subagent",
+        json!({"profile": "helper", "prompt": "shared helper"}),
+    );
     assert!(!is_error, "{answer}");
+    drop(binder);
     let shared_child_name = answer["id"]
         .as_str()
         .unwrap()

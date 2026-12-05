@@ -9971,43 +9971,32 @@ fn assert_parent_follow_up_case(
         let launch_trace = env.project_root.join("child-launch.log");
         let presence = env.project_root.join("presence.wasm");
         std::fs::write(&presence, b"test-presence").unwrap();
-        let launched = std::sync::atomic::AtomicBool::new(false);
-        let output = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                crate::common::room::bind_child_panes(
-                    &store,
-                    &launch_trace,
-                    &workspace.session_name,
-                    &launched,
-                );
-            });
-            let output = traced_rimz(&env, &launch_trace)
-                .args([
-                    "--mux",
-                    "zellij",
-                    "subagents",
-                    "claude",
-                    "initial task",
-                    "--cwd",
-                ])
-                .arg(&cwd)
-                .args(["--isolation", "host"])
-                .env("PATH", path_with_front(&shim))
-                .env("SHELL", crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]))
-                .env("RIMZ_TEST_PANE_LIST", &panes)
-                .env("RIMZ_PRESENCE_PLUGIN", &presence)
-                .env("RIMZ_TEST_ZELLIJ_LIST_PANES", r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":2,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"}]"#)
-                .env("RIMZ_AGENT_KIND", "claude")
-                .env("RIMZ_AGENT_ID", "parent")
-                .env("ZELLIJ_PANE_ID", "1")
-                .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
-                .bounded_output();
-            launched.store(true, std::sync::atomic::Ordering::Relaxed);
-            let output = output.unwrap();
-            assert!(output.status.success(), "{output:?}");
-            output
-        });
+        let binder =
+            crate::common::room::bind_child_panes(&store, &launch_trace, &workspace.session_name);
+        let output = traced_rimz(&env, &launch_trace)
+            .args([
+                "--mux",
+                "zellij",
+                "subagents",
+                "claude",
+                "initial task",
+                "--cwd",
+            ])
+            .arg(&cwd)
+            .args(["--isolation", "host"])
+            .env("PATH", path_with_front(&shim))
+            .env("SHELL", crate::common::write_fake_login_shell(&env, "rimz-test-sh", &[]))
+            .env("RIMZ_TEST_PANE_LIST", &panes)
+            .env("RIMZ_PRESENCE_PLUGIN", &presence)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", r#"[{"id":1,"is_plugin":false,"tab_id":1,"title":"sh"},{"id":2,"is_plugin":false,"tab_id":1,"title":"rimz-sidebar"}]"#)
+            .env("RIMZ_AGENT_KIND", "claude")
+            .env("RIMZ_AGENT_ID", "parent")
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("RIMZ_TEST_ZELLIJ_LIST_SESSIONS", &workspace.session_name)
+            .bounded_output()
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
+        drop(binder);
         let runs = rimz::harness::run::list(store.paths()).unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].worktree_path, cwd);
