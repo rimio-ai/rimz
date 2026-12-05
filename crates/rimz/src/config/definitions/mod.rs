@@ -374,6 +374,9 @@ fn failed_kind_base(path: &Path) -> String {
 }
 
 impl DefinitionErr {
+    /// Folds every whitespace run (newlines included) to one space, so a refusal is always one
+    /// line; render a multi-line source (such as a serde-saphyr snippet) as single-line text
+    /// before passing it.
     pub(in crate::config) fn new(path: &Path, message: impl AsRef<str>) -> Self {
         Self {
             path: path.to_owned(),

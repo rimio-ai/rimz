@@ -396,10 +396,13 @@ impl<'a> PackOverride<'a> {
                 Some(entry) => entry.1 = parsed,
                 None => entries.push((field.clone(), parsed)),
             }
-            frontmatter::parse::<AgentFrontmatter>(&self.item.path, &yaml_lines(&entries))
-                .map_err(|error| refuse(error.to_string()))?
-                .check_plus()
-                .map_err(refuse)?;
+            frontmatter::parse_generated::<AgentFrontmatter>(
+                &self.item.path,
+                &yaml_lines(&entries),
+            )
+            .map_err(|error| refuse(error.to_string()))?
+            .check_plus()
+            .map_err(refuse)?;
         }
         Ok(format!("---\n{}---\n", yaml_lines(&entries)))
     }
