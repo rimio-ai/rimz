@@ -659,7 +659,7 @@ fn readiness_from(
             command: gap
                 .grant
                 .is_ok()
-                .then(|| "rimz trust grant --agents claude".to_owned()),
+                .then(|| "rimz trust grant --harness claude".to_owned()),
         });
     }
     match version {

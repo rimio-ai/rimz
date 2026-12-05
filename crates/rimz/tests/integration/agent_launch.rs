@@ -880,7 +880,7 @@ fn assert_agent_folder_launch(shape: &str) {
     };
     for expected in [
         key.to_str().unwrap(),
-        "rimz trust grant --agents claude",
+        "rimz trust grant --harness claude",
         "--cwd",
         "nobody watching",
     ] {

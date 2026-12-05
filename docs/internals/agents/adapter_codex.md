@@ -223,7 +223,7 @@ An undecided launch directory stops Codex at its trust screen before the first p
 - The main repository root is the launch directory's own main checkout root, for `--cwd` too, without replacing the room pin. Before creating a worktree, the interactive launch preflight uses the main root that tree will belong to.
 - Valid TOML with malformed trust values refuses with a repair instruction, even when another key would match. A missing or unreadable file normally fails the hook preflight first, and this check still reports it if the file changes between the two reads.
 
-An Undecided message names both fixes: `rimz trust grant --agents codex`, or answering Codex's folder-trust prompt once at the grant key. A Restricted message says to pick Open restricted in the pane or trust the folder in Codex. What happens next depends on the launcher:
+An Undecided message names both fixes: `rimz trust grant --harness codex`, or answering Codex's folder-trust prompt once at the grant key. A Restricted message says to pick Open restricted in the pane or trust the folder in Codex. What happens next depends on the launcher:
 
 | Launcher | Undecided | Restricted | Check |
 | --- | --- | --- | --- |

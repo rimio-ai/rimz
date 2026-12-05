@@ -1059,7 +1059,7 @@ fn prompt_folder_trust(
         rimz::trust::dismiss_folder_trust_prompt(&workspace.project_root, &declined_kinds)?;
         writeln!(
             crate::cli::render::err(),
-            "rimz: left undecided; run `rimz trust grant --agents` when ready."
+            "rimz: left undecided; run `rimz trust grant --harness` when ready."
         )?;
     }
     Ok(())

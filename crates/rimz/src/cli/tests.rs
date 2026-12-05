@@ -1348,7 +1348,91 @@ fn retired_agent_flag_refuses_on_every_launch_command_family() {
         .is_ok()
     );
     assert!(try_parse_cli_from(["rimz", "stats", "--agents"]).is_ok());
-    assert!(try_parse_cli_from(["rimz", "trust", "grant", "--agents", "claude"]).is_ok());
+
+    // `rimz trust grant` renamed `--agents` to `--harness`; the new flag keeps
+    // bare, comma-delimited, repeated, and `--empty-dir` forms, while every
+    // `--agents` form refuses at parse time without the launch `--model` clause.
+    for argv in [
+        &["rimz", "trust", "grant", "--harness"][..],
+        &["rimz", "trust", "grant", "--harness", "claude"][..],
+        &["rimz", "trust", "grant", "--harness", "claude,codex"][..],
+        &[
+            "rimz",
+            "trust",
+            "grant",
+            "--harness",
+            "claude",
+            "--harness",
+            "codex",
+        ][..],
+        &[
+            "rimz",
+            "trust",
+            "grant",
+            "--empty-dir",
+            "--harness",
+            "claude",
+        ][..],
+    ] {
+        assert!(
+            try_parse_cli_from(argv).is_ok(),
+            "expected trust grant --harness to parse: {argv:?}"
+        );
+    }
+    let mut bad_trust = Vec::new();
+    for (label, argv) in [
+        (
+            "trust grant bare",
+            &["rimz", "trust", "grant", "--agents"][..],
+        ),
+        (
+            "trust grant value",
+            &["rimz", "trust", "grant", "--agents", "claude"][..],
+        ),
+        (
+            "trust grant comma list",
+            &["rimz", "trust", "grant", "--agents", "claude,codex"][..],
+        ),
+        (
+            "trust grant multiple values",
+            &["rimz", "trust", "grant", "--agents", "claude", "codex"][..],
+        ),
+        (
+            "trust grant repeated",
+            &[
+                "rimz", "trust", "grant", "--agents", "claude", "--agents", "codex",
+            ][..],
+        ),
+        (
+            "trust grant empty-dir bare",
+            &["rimz", "trust", "grant", "--empty-dir", "--agents"][..],
+        ),
+        (
+            "trust grant empty-dir value",
+            &[
+                "rimz",
+                "trust",
+                "grant",
+                "--empty-dir",
+                "--agents",
+                "claude",
+            ][..],
+        ),
+    ] {
+        match try_parse_cli_from(argv) {
+            Ok(_) => bad_trust.push(format!("{label}: accepted")),
+            Err(err) => {
+                let text = err.to_string();
+                let ok = err.kind() == clap::error::ErrorKind::ValueValidation
+                    && text.contains("`--agents` was replaced by `--harness`")
+                    && !text.contains("--model");
+                if !ok {
+                    bad_trust.push(format!("{label}: kind={:?} text={text:?}", err.kind()));
+                }
+            }
+        }
+    }
+    assert_eq!(bad_trust, Vec::<String>::new());
 }
 
 #[test]

@@ -54,7 +54,7 @@ pub(super) fn check_agent_step(
         .unwrap(),
     );
     let grant = command()
-        .args(["trust", "grant", "--agents", "claude"])
+        .args(["trust", "grant", "--harness", "claude"])
         .env("PATH", path_with_front(&bin))
         .output()
         .unwrap();

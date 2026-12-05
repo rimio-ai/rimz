@@ -76,7 +76,7 @@ pub(super) fn check_cards(
         cmd
     };
     command()
-        .args(["trust", "grant", "--agents", "claude"])
+        .args(["trust", "grant", "--harness", "claude"])
         .assert_success_within_timeout("trust the stub provider");
     let runtime =
         rimz::RuntimePaths::for_state_under(&env.state_path_for(&env.project_root), runtime_root);

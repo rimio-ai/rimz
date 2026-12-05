@@ -591,7 +591,7 @@ mod tests {
                     text.contains("run `rimz trust grant --empty-dir`"),
                     "{text}"
                 );
-                assert!(!text.contains("--agents"), "{text}");
+                assert!(!text.contains("--harness"), "{text}");
                 assert!(!text.contains(" in `"), "{text}");
             }
         }
@@ -616,7 +616,7 @@ mod tests {
             "claude",
             "/target",
             "nobody watching",
-            "ask the user to run `rimz trust grant --agents claude`",
+            "ask the user to run `rimz trust grant --harness claude`",
             "--cwd <DIR>",
             "dropping `--cwd` uses your own checkout",
         ] {

@@ -92,7 +92,7 @@ fn empty_dir_grant_kind_filter_does_not_write_claude() {
             "trust",
             "grant",
             "--empty-dir",
-            "--agents",
+            "--harness",
             "codex",
             "--json",
         ])
@@ -110,7 +110,7 @@ fn empty_dir_grant_kind_filter_does_not_write_claude() {
     let mut cmd = env.rimz();
     crate::common::hermetic_providers(&env, &mut cmd).env("PATH", bin);
     cmd.current_dir(&env.home_root)
-        .args(["trust", "grant", "--empty-dir", "--agents", "codex"])
+        .args(["trust", "grant", "--empty-dir", "--harness", "codex"])
         .assert()
         .success()
         .stdout(contains("undecided → run `rimz trust grant --empty-dir`\n"));
@@ -137,7 +137,7 @@ fn empty_dir_grant_from_a_named_account_pane_trusts_each_account_file() {
         cmd
     };
     let output = command()
-        .args(["trust", "grant", "--empty-dir", "--agents", "claude"])
+        .args(["trust", "grant", "--empty-dir", "--harness", "claude"])
         .output()
         .unwrap();
     assert!(
@@ -216,10 +216,10 @@ fn empty_dir_grant_skips_exact_key_provider_and_never_writes_empty_root() {
     );
     assert!(!grok_trust.exists(), "must never write Grok's empty root");
 
-    // Explicit `--agents grok` names a kind the command cannot grant: it fails without writing.
+    // Explicit `--harness grok` names a kind the command cannot grant: it fails without writing.
     let output = command()
         .current_dir(&env.home_root)
-        .args(["trust", "grant", "--empty-dir", "--agents", "grok"])
+        .args(["trust", "grant", "--empty-dir", "--harness", "grok"])
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -472,13 +472,13 @@ fn saved_untrusted_folder_is_reported_and_never_granted() {
             .contains("Open restricted")
     );
     command()
-        .args(["trust", "grant", "--agents", "codex"])
+        .args(["trust", "grant", "--harness", "codex"])
         .assert()
         .failure()
         .stderr(contains("saved untrusted"));
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
     command()
-        .args(["trust", "grant", "--agents"])
+        .args(["trust", "grant", "--harness"])
         .assert()
         .success();
     assert_eq!(std::fs::read_to_string(&config).unwrap(), original);
@@ -490,6 +490,12 @@ fn folder_trust_status_grant_and_revoke_scope() {
     let env = Env::new();
     std::fs::create_dir(env.project_root.join(".git")).unwrap();
     std::fs::write(env.project_root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    env.write_config(&env.project_root, CLAUDE_HOOK_CONFIG);
+    let trust_record = env
+        .rimz_home()
+        .join("trust")
+        .join(rimz::WorkspaceId::from_project_root(&env.project_root).as_str())
+        .join("trust.toml");
     let bin = write_env_dump_shim(&env, "codex");
     let config = env.home_root.join("codex.toml");
     std::fs::write(&config, "# preserved\n").unwrap();
@@ -501,18 +507,42 @@ fn folder_trust_status_grant_and_revoke_scope() {
     let output = command().args(["trust", "--json"]).output().unwrap();
     assert!(output.status.success());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "untrusted");
     assert_eq!(report["agents"][0]["kind"], "codex");
+    assert_eq!(report["agents"][0]["state"], "undecided");
+    for retired in [
+        &["trust", "grant", "--agents"][..],
+        &["trust", "grant", "--agents", "codex"][..],
+    ] {
+        let output = command().args(retired).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{retired:?}: {stderr}");
+        assert!(
+            stderr.contains("`--agents` was replaced by `--harness`"),
+            "{retired:?}: {stderr}"
+        );
+        assert!(!stderr.contains("--model"), "{retired:?}: {stderr}");
+        assert!(
+            !trust_record.exists(),
+            "{retired:?} must not write project trust"
+        );
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "# preserved\n");
+    }
+    let output = command().args(["trust", "--json"]).output().unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "untrusted");
     assert_eq!(report["agents"][0]["state"], "undecided");
     command()
         .args(["trust", "grant"])
         .assert()
         .success()
         .stderr(contains(
-            "trust: codex undecided; run `rimz trust grant --agents`",
+            "trust: codex undecided; run `rimz trust grant --harness`",
         ));
     assert_eq!(std::fs::read_to_string(&config).unwrap(), "# preserved\n");
     command()
-        .args(["trust", "grant", "--agents", "codex"])
+        .args(["trust", "grant", "--harness", "codex"])
         .assert()
         .success();
     let granted = std::fs::read_to_string(&config).unwrap();
@@ -524,27 +554,33 @@ fn folder_trust_status_grant_and_revoke_scope() {
     command().args(["trust", "revoke"]).assert().success();
     assert_eq!(std::fs::read_to_string(&config).unwrap(), granted);
     command()
-        .args(["trust", "grant", "--agents", "absent,codex"])
+        .args(["trust", "grant", "--harness", "absent,codex"])
         .assert()
         .failure()
         .stderr(contains("unknown or undetected"))
         .stderr(contains("codex already decided"));
     command()
         .args([
-            "trust", "grant", "--agents", "codex", "--agents", "codex", "--json",
+            "trust",
+            "grant",
+            "--harness",
+            "codex",
+            "--harness",
+            "codex",
+            "--json",
         ])
         .assert()
         .success()
         .stderr(contains("codex already decided"));
     std::fs::write(&config, "# preserved\n").unwrap();
     command()
-        .args(["trust", "grant", "--agents"])
+        .args(["trust", "grant", "--harness"])
         .assert()
         .success();
     assert_eq!(std::fs::read_to_string(&config).unwrap(), granted);
     std::fs::write(&config, "[").unwrap();
     command()
-        .args(["trust", "grant", "--agents", "codex"])
+        .args(["trust", "grant", "--harness", "codex"])
         .assert()
         .failure()
         .stderr(contains("repair or make readable"));
@@ -580,7 +616,7 @@ fn grok_folder_trust_rows_grant_and_flip_revoked_entry() {
     assert_eq!(row["path"], trust_file.display().to_string());
 
     command()
-        .args(["trust", "grant", "--agents", "grok"])
+        .args(["trust", "grant", "--harness", "grok"])
         .assert()
         .success();
     assert_eq!(
@@ -619,7 +655,7 @@ fn grok_folder_trust_rows_grant_and_flip_revoked_entry() {
         .expect("grok folder-trust row after revoke");
     assert_eq!(row["state"], "undecided");
     command()
-        .args(["trust", "grant", "--agents", "grok"])
+        .args(["trust", "grant", "--harness", "grok"])
         .assert()
         .success();
     let updated = std::fs::read_to_string(&trust_file).unwrap();
@@ -660,7 +696,7 @@ fn antigravity_grant_saves_the_project_root_and_a_subfolder_launch_bridges_it() 
     };
     assert_eq!(state(), Some("undecided".into()));
     command()
-        .args(["trust", "grant", "--agents", "antigravity"])
+        .args(["trust", "grant", "--harness", "antigravity"])
         .assert()
         .success();
     let granted = std::fs::read_to_string(&settings).unwrap();
@@ -907,7 +943,7 @@ fn qoder_agent_started_launch_into_an_existing_pr_worktree_refuses_the_untrusted
         stderr.lines().find_map(|line| line.strip_prefix("error: ")),
         Some(
             format!(
-                "agent-started launch refused: qoder has no trust decision for `{0}`; the pane would stop at its folder-trust prompt with nobody watching; ask the user to run `rimz trust grant --agents qoder` in `{0}`, or answer qoder's folder-trust prompt once there; launch from a directory the account already trusts: on `rimz agents`, `--cwd <DIR>` chooses one and dropping `--cwd` uses your own checkout",
+                "agent-started launch refused: qoder has no trust decision for `{0}`; the pane would stop at its folder-trust prompt with nobody watching; ask the user to run `rimz trust grant --harness qoder` in `{0}`, or answer qoder's folder-trust prompt once there; launch from a directory the account already trusts: on `rimz agents`, `--cwd <DIR>` chooses one and dropping `--cwd` uses your own checkout",
                 worktree.display()
             )
             .as_str()

@@ -192,7 +192,7 @@ Folder trust is a provider's own per-directory decision, such as Claude's accept
 
 | Writer | What it grants |
 | --- | --- |
-| `rimz trust grant --agents [<kind>,...]` | the named kinds, or every undecided kind, at this project's grant key |
+| `rimz trust grant --harness [<kind>,...]` | the named kinds, or every undecided kind, at this project's grant key |
 | `rimz trust grant` on a TTY | the undecided kinds the user confirms after the preview |
 | `rimz trust grant --empty-dir` | the machine-wide empty-directory root, and not project trust |
 | fresh eligible `empty-dir` profile, explicit child `--empty-dir`, or undecided-cwd fallback | an undecided, grantable account whose key is exactly the resolved empty root. The profile key or child launch is consent, with no question or diff prompt |

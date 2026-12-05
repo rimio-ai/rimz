@@ -50,9 +50,9 @@ fn issues_carry_user_run_fixes_and_surfaces() {
         (
             Issue::FolderTrust {
                 fix: "Grant folder trust".into(),
-                command: Some("rimz trust grant --agents claude".into()),
+                command: Some("rimz trust grant --harness claude".into()),
             },
-            vec![(Some("rimz trust grant --agents claude"), Security)],
+            vec![(Some("rimz trust grant --harness claude"), Security)],
         ),
         (
             Issue::AuthConflict {
@@ -346,7 +346,7 @@ fn folder_trust_blocks_only_an_undecided_project() {
         .expect_err("an untrusted host would wait on a prompt")
         .to_string();
     assert!(
-        issue.contains("rimz trust grant --agents claude"),
+        issue.contains("rimz trust grant --harness claude"),
         "{issue}"
     );
     assert!(issue.contains(root.to_str().unwrap()), "{issue}");

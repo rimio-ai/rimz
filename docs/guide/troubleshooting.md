@@ -119,7 +119,7 @@ DIAGNOSTICS
   ! HOME: legacy roots ~/.config/rimz, ~/.local/state/rimz are still on disk and not read
       fix: move what you still need from ~/.config/rimz, ~/.local/state/rimz into ~/.rimz by hand, then delete them (docs/guide/configuration.md#moving-from-the-xdg-roots)
   ! FOLDER TRUST: claude@default folder trust is undecided
-      fix: run `rimz trust grant --agents claude` in `/home/me/project`, or answer claude's folder-trust prompt once there
+      fix: run `rimz trust grant --harness claude` in `/home/me/project`, or answer claude's folder-trust prompt once there
 ```
 
 Most symptoms below show up as a named doctor row, with the next action collected in the closing block, so the report doubles as the fix list.

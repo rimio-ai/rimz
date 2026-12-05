@@ -2033,7 +2033,7 @@ fn assert_subagent_checkout_case(
     if empty == Some("revoked") {
         let output = env
             .rimz()
-            .args(["trust", "grant", "--empty-dir", "--agents", "claude"])
+            .args(["trust", "grant", "--empty-dir", "--harness", "claude"])
             .env("PATH", path_with_front(&agent_bin))
             .bounded_output()
             .unwrap();
@@ -2300,7 +2300,7 @@ fn assert_subagent_checkout_case(
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success()
-                && stderr.contains("rimz trust grant --agents codex")
+                && stderr.contains("rimz trust grant --harness codex")
                 && stderr.contains("empty-dir ignored:")
                 && stderr.contains("saved the empty folder as untrusted"),
             "{stderr}"
@@ -2795,7 +2795,7 @@ fn assert_subagent_checkout_case(
                 "{stderr}"
             );
             assert!(
-                !stderr.contains("rimz trust grant --agents claude"),
+                !stderr.contains("rimz trust grant --harness claude"),
                 "{stderr}"
             );
             assert!(!stderr.contains(" in `/"), "{stderr}");
@@ -3167,7 +3167,7 @@ fn supervised_codex_without_project_trust_refuses_before_launch() {
         "trust",
         "prompt",
         "codex",
-        "rimz trust grant --agents codex",
+        "rimz trust grant --harness codex",
         env.project_root.to_str().expect("project path"),
     ] {
         assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
@@ -3479,7 +3479,7 @@ fn supervised_claude_without_folder_trust_refuses_but_headless_passes() {
     assert!(
         error
             .to_string()
-            .contains("rimz trust grant --agents claude")
+            .contains("rimz trust grant --harness claude")
     );
     assert!(!config.exists(), "preflight must not grant folder trust");
 }
@@ -3526,7 +3526,7 @@ fn supervised_claude_refuses_before_records_or_panes_until_the_user_trusts() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(
-        stderr.contains("rimz trust grant --agents claude"),
+        stderr.contains("rimz trust grant --harness claude"),
         "{stderr}"
     );
     assert!(

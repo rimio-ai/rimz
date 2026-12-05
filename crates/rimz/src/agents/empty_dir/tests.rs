@@ -244,7 +244,7 @@ fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
     .to_string();
     assert!(
         !refusal.contains("rimz trust grant --empty-dir")
-            && refusal.contains("rimz trust grant --agents grok"),
+            && refusal.contains("rimz trust grant --harness grok"),
         "preflight_launch_dir must not offer --empty-dir for an exact-key provider: {refusal}"
     );
     let notice = crate::launcher::trust::preflight(
@@ -258,7 +258,7 @@ fn exact_key_provider_falls_back_with_trust_on_and_applies_with_trust_off() {
     .to_string();
     assert!(
         !notice.contains("rimz trust grant --empty-dir")
-            && notice.contains("rimz trust grant --agents grok"),
+            && notice.contains("rimz trust grant --harness grok"),
         "launcher::trust::preflight must not offer --empty-dir for an exact-key provider: {notice}"
     );
 }

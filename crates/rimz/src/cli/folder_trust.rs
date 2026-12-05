@@ -204,7 +204,7 @@ pub(super) fn grant(rows: &[&FolderTrustRow], prefix: &str, subject: &str) -> Re
 fn grant_error(kind: &str, error: &rimz::agents::FolderTrustErr, subject: &str) -> String {
     match error {
         rimz::agents::FolderTrustErr::Changed { path } => format!(
-            "{} changed since the preview; run `{subject} --agents {kind}`",
+            "{} changed since the preview; run `{subject} --harness {kind}`",
             path.display()
         ),
         _ => error.to_string(),
@@ -241,7 +241,7 @@ mod tests {
         let advice = super::grant_error("agent", &error, "rimz trust grant");
         assert_eq!(
             advice,
-            "/config changed since the preview; run `rimz trust grant --agents agent`"
+            "/config changed since the preview; run `rimz trust grant --harness agent`"
         );
     }
 
