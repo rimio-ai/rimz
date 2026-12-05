@@ -263,7 +263,7 @@ Content:
 read plan.md and start
 ```
 
-The `@handle`, with its `#channel` when it has one, that opens the `From:` line is the reply address; a ` (label)` and a closing `, wants a reply` come after it and are not part of it. The parenthesized label identifies the sender's profile, or its agent kind when it has no profile; a label that repeats the handle is omitted. A team profile such as `recon.planner` is also omitted when the handle is `@planner`, including when it has a channel suffix.
+The `@handle`, with its `#channel` when it has one, that opens the `From:` line is the reply address; a ` (label)` and a closing `, wants a reply` come after it and are not part of it. The parenthesized label identifies the sender's profile, or its harness when it has no profile; a label that repeats the handle is omitted. A team profile such as `recon.planner` is also omitted when the handle is `@planner`, including when it has a channel suffix.
 
 A sender that wants a message back says so with `--reply-wanted`, and the header ends the `From:` line with the mark:
 

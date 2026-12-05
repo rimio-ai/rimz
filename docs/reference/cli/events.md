@@ -88,7 +88,7 @@ A lifecycle line is one transition of one agent or provider-native subagent:
 | `event_id` | Identity of the durable log record. |
 | `at` | Record timestamp, RFC 3339. |
 | `workspace_id` | Workspace whose log holds the record. |
-| `kind` | Agent kind, such as `claude` or `codex`. |
+| `kind` | Harness, such as `claude` or `codex`. |
 | `agent_id` | Provider session id of the agent or subagent. |
 | `agent_name` | The agent's handle without `@`, when the record carries one. Omitted otherwise. |
 | `parent_agent_id` | Session id of the root agent, on a subagent's line. Omitted for a root agent. |

@@ -720,8 +720,8 @@ fn inherit_from_parent<T>(
 pub(crate) fn cross_kind_resume(session: &str, harness: agents::Runtime) -> Option<String> {
     (harness.kind() != session).then(|| {
         format!(
-            "this session is {session}, but --harness {} is {}; resume with a same-kind harness \
-             or launch fresh",
+            "this session is {session}, but --harness {} is {}; resume with the same harness \
+             (or a launch variant of it) or launch fresh",
             harness.name(),
             harness.kind()
         )

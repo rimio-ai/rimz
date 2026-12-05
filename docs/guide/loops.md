@@ -54,7 +54,7 @@ What a fire launched stays the task's while it is alive, and an agent idle in it
 
 A shell command can still launch agents itself, from a script: those launches carry the fire's id too, and a script hands one off by removing `RIMZ_LOOP_FIRE` from its environment, after which the loop neither lists nor stops it.
 
-A `-p` launch of an agent kind refuses in a project until that kind has a folder-trust decision there, so grant it once before the first fire:
+A `-p` launch of a harness refuses in a project until that harness has a folder-trust decision there, so grant it once before the first fire:
 
 ```sh
 rimz trust grant --harness claude

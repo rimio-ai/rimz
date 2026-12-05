@@ -182,7 +182,8 @@ struct ResumeArgs {
     /// Save fast mode off for subsequent resumes.
     #[arg(long)]
     no_fast: bool,
-    /// Switch resumed seats to a same-kind provider harness and save it.
+    /// Switch resumed seats to an interface of each session's harness (name, alias, or launch
+    /// variant) and save it.
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]

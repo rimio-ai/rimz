@@ -726,7 +726,7 @@ Idle compaction sends a compact command to a resting seat, solo or team, with no
 An explicit session override replaces the configured floor, including on a launched child. Without one, the floor resolves along one path, and an explicit `off` anywhere on it ends the walk:
 
 1. A TOML team role's `idle-compact`.
-2. The first `idle-compact` in the seat's launch chain (profile chain, then the harness's kind base, including on a seat with no profile name). A Markdown role's value rides its role overlay into the synthetic `<team>.<role>` profile, so `RoleBinding.idle_compact` stays `None` there.
+2. The first `idle-compact` in the seat's launch chain (profile chain, then the harness base, including on a seat with no profile name). A Markdown role's value rides its role overlay into the synthetic `<team>.<role>` profile, so `RoleBinding.idle_compact` stays `None` there.
 3. `[harness] idle_compact`.
 
 A `rimz subagents` child (parent and launch depth both set, `AgentState::is_launched_child`) resolves no configured floor. An agent-launched peer resolves like any other seat.
@@ -789,7 +789,7 @@ No team or context-size gate applies. A window missed entirely is skipped for go
 Keep-warm extends the same reflex to an agent with nothing pending, for a horizon after its turn ends. `SeatPolicy` first uses a session override, which replaces the complete configured rule and drops its `while` clause. Without an override it resolves the horizon from the trusted effective definitions and the machine default:
 
 - A team seat resolves `max` and `while` per field through `Team::keep_warm_with_default`, role over team, then `harness.keep_warm` for an unset `max`; `off` cancels before the fallback can replace it. The profile behind the seat is ignored. `Team::keep_warm` keeps display rows declared-only, without the global default.
-- A solo seat resolves `max` along its launch chain (launched profile chain, then its harness's kind base, including on a seat with no profile name); an explicit `off` stops the walk, and an unset maximum falls back to `harness.keep_warm` (default `off`).
+- A solo seat resolves `max` along its launch chain (launched profile chain, then its harness base, including on a seat with no profile name); an explicit `off` stops the walk, and an unset maximum falls back to `harness.keep_warm` (default `off`).
 - A `rimz subagents` child (parent and launch depth both set, `AgentState::is_launched_child`) has no configured horizon but honours an explicit session override. An agent-launched peer resolves like any other seat.
 
 The horizon is admitted only when `ping_lifetime` admits the agent's lifetime, under the same margin and floor as sleeping pings. `SeatPolicy::horizon` evaluates a resolved `while` with the shared `WhenExpr` evaluator against the seat's `lane_path`. Only `team.stage` is admitted, at load in `prepare_team`. Only a false verdict returns no horizon; an unknown one, where an unread board leaves the terms unsettled, keeps it. A `while` with no resolved maximum takes `harness.cache_keepalive_max` as its horizon, and has none when that cap is off. This includes an explicit `max: off` with an active `while`; an unset `max` first takes the global maximum when enabled.

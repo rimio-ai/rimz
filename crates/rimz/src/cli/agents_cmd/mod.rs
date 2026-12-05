@@ -329,7 +329,8 @@ pub(crate) struct LaunchOverrideArgs {
     /// Capability tier; on resume, picks a same-provider entry and saves the launch record.
     #[arg(long, value_name = "TIER")]
     pub(crate) tier: Option<rimz::config::tiers::ModelTier>,
-    /// Provider harness to run the agents on (kind, alias, or launch variant). On resume, must match the session's kind and becomes the saved launch record.
+    /// Harness to run the agents on (name, alias, or launch variant). On resume, must match the
+    /// session's harness and becomes the saved launch record.
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     pub(crate) harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]
@@ -388,7 +389,8 @@ struct SessionResumeOverrides {
     /// Select a same-provider tier and save it (@handle only).
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
-    /// Switch to a same-kind provider harness and save it (@handle only).
+    /// Switch to an interface of the session's harness (name, alias, or launch variant) and save
+    /// it (@handle only).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]
