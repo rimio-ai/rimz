@@ -289,15 +289,37 @@ fn banner_lines_have_uniform_width() {
 }
 
 #[test]
-fn banner_blocks_use_brand_amber_and_preserve_shading_and_no_color() {
-    for no_color in [false, true] {
-        let theme = PickerTheme::resolve(&ThemeConfig::default(), true, no_color);
+fn banner_blocks_use_accent_and_preserve_shading_and_no_color() {
+    use rimz::config::ThemeColor;
+
+    let default = PickerTheme::resolve(&ThemeConfig::default(), true, false);
+    let afterglow = PickerTheme::resolve(
+        &ThemeConfig {
+            scheme: Some("Afterglow".to_owned()),
+            ..Default::default()
+        },
+        true,
+        false,
+    );
+    let overridden = PickerTheme::resolve(
+        &ThemeConfig {
+            accent: Some(ThemeColor::Rgb(1, 2, 3)),
+            ..Default::default()
+        },
+        true,
+        false,
+    );
+    let no_color = PickerTheme::resolve(&ThemeConfig::default(), true, true);
+
+    assert_ne!(afterglow.logo(), default.logo());
+    assert_eq!(overridden.logo().fg, Some(Color::Rgb(1, 2, 3)));
+    for theme in [&default, &afterglow, &overridden, &no_color] {
         for line in BANNER {
-            for span in banner_line(line, &theme).spans {
-                if no_color {
+            for span in banner_line(line, theme).spans {
+                if theme.no_color {
                     assert_eq!(span.style.fg, None);
                 } else if span.content.chars().all(|character| character == '█') {
-                    assert_eq!(span.style.fg, Some(Color::Rgb(255, 180, 84)));
+                    assert_eq!(span.style, theme.accent());
                 } else {
                     assert_eq!(span.style, theme.rule());
                 }
@@ -310,6 +332,7 @@ fn banner_blocks_use_brand_amber_and_preserve_shading_and_no_color() {
 fn compact_title_wears_bold_logo_style() {
     let mut picker = Picker::new(None);
     let theme = PickerTheme::resolve(&ThemeConfig::default(), true, false);
+    assert_eq!(theme.logo(), theme.accent());
     let mut terminal = Terminal::new(TestBackend::new(40, 12)).expect("test terminal");
     terminal
         .draw(|frame| render(frame, &mut picker, &theme))
@@ -324,7 +347,7 @@ fn compact_title_wears_bold_logo_style() {
     let first = u16::try_from(top[..start].chars().count()).expect("narrow row");
     for x in first..first + 6 {
         let cell = &buffer[(x, 0)];
-        assert_eq!(Some(cell.fg), theme.logo().fg);
+        assert_eq!(Some(cell.fg), theme.accent().fg);
         assert!(cell.modifier.contains(Modifier::BOLD));
     }
     let view = &buffer[(first + 6, 0)];

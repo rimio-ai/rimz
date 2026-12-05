@@ -46,6 +46,10 @@ impl CliTheme {
     fn identity(&self, kind: &str) -> anstyle::Style {
         self.style(resolve_provider_brand(kind, &self.providers).tone(&self.palette))
     }
+
+    fn logo(&self) -> anstyle::Style {
+        self.style(self.palette.accent()).bold()
+    }
 }
 
 static THEME: LazyLock<CliTheme> = LazyLock::new(CliTheme::load);
@@ -117,9 +121,9 @@ pub(crate) fn money() -> anstyle::Style {
     THEME.style(THEME.palette.identity(rimz::theme::Identity::Money))
 }
 
-/// Fixed Rimio amber for RimZ wordmarks only.
+/// Bold theme accent for RimZ wordmarks.
 pub(crate) fn logo() -> anstyle::Style {
-    THEME.style(THEME.palette.identity(rimz::theme::Identity::Rimio))
+    THEME.logo()
 }
 
 /// The sidebar budget bar's tone for a window with `remaining_pct` left.
@@ -211,42 +215,37 @@ mod tests {
     }
 
     #[test]
-    fn logo_tone_ignores_scheme_and_accent_overrides() {
-        for config in [
-            ThemeConfig::default(),
-            ThemeConfig {
+    fn logo_style_follows_scheme_and_accent_overrides() {
+        let default = CliTheme::resolve(&ThemeConfig::default(), true);
+        let afterglow = CliTheme::resolve(
+            &ThemeConfig {
                 scheme: Some("Afterglow".to_owned()),
                 ..Default::default()
             },
-            ThemeConfig {
+            true,
+        );
+        let overridden = CliTheme::resolve(
+            &ThemeConfig {
                 accent: Some(ThemeColor::Rgb(1, 2, 3)),
                 ..Default::default()
             },
-        ] {
-            let theme = CliTheme::resolve(&config, true);
-            assert_eq!(
-                theme
-                    .style(theme.palette.identity(rimz::theme::Identity::Rimio))
-                    .get_fg_color(),
-                Some(anstyle::Color::Rgb(anstyle::RgbColor(255, 180, 84)))
-            );
-        }
-    }
-
-    #[test]
-    fn logo_tone_quantizes_to_index_215() {
-        let theme = CliTheme::resolve(
+            true,
+        );
+        let indexed = CliTheme::resolve(
             &ThemeConfig {
                 mode: ThemeMode::Indexed,
                 ..Default::default()
             },
             true,
         );
+
+        assert_ne!(afterglow.logo(), default.logo());
+        for theme in [&default, &afterglow, &overridden, &indexed] {
+            assert_eq!(theme.logo(), theme.style(theme.palette.accent()).bold());
+        }
         assert_eq!(
-            theme
-                .style(theme.palette.identity(rimz::theme::Identity::Rimio))
-                .get_fg_color(),
-            Some(anstyle::Color::Ansi256(anstyle::Ansi256Color(215)))
+            overridden.logo().get_fg_color(),
+            Some(anstyle::Color::Rgb(anstyle::RgbColor(1, 2, 3)))
         );
     }
 
