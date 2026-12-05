@@ -9,14 +9,34 @@ use super::presence::{presence_wasm_artifact, seed_presence_permissions, sh_quot
 use super::support::*;
 
 /// Gap between key writes: a chord sent right behind another key can be read
-/// as Esc plus the key, and each guarded key is one pipe to the replica.
+/// as Esc plus the key, and each guarded key is one pipe to the replica. A lone
+/// Esc needs longer, so it goes through `exit_to_locked`.
 const KEY_GAP: Duration = Duration::from_millis(400);
 
 fn press(client: &mut AttachedClient, keys: &[&[u8]]) {
     for key in keys {
+        assert_ne!(*key, b"\x1b", "use exit_to_locked for a lone Esc");
         client.send(key);
         std::thread::sleep(KEY_GAP);
     }
+}
+
+fn wait_screen(client: &AttachedClient, needle: &str, context: &str) -> String {
+    poll_until(
+        SPAWN_TIMEOUT,
+        || Ok(client.screen()),
+        |screen| screen.contains(needle),
+        context,
+    )
+}
+
+/// Sends a lone Esc and waits for `LOCKED` on the client screen. Zellij 0.46
+/// holds a lone Esc for up to 1 s while the client's terminal queries are
+/// unanswered, and the test PTY never answers them, so a key written within
+/// that hold merges with the Esc.
+fn exit_to_locked(client: &mut AttachedClient, context: &str) {
+    client.send(b"\x1b");
+    wait_screen(client, "LOCKED", context);
 }
 
 fn pane(id: u64) -> PaneId {
@@ -108,12 +128,7 @@ fn keys_room(name: &str) -> KeysRoom {
     client.press_alt_until('h', &pane(sidebar.id), "sidebar");
     // `open_sidebar` births the room locked, the rimz keymap's home, so even this
     // plain attach starts there.
-    poll_until(
-        SPAWN_TIMEOUT,
-        || Ok(client.screen()),
-        |screen| screen.contains("LOCKED"),
-        "client in locked mode",
-    );
+    wait_screen(&client, "LOCKED", "client in locked mode");
     KeysRoom {
         client,
         log,
@@ -214,10 +229,11 @@ fn guarded_keys_split_close_and_swap_work_panes_and_never_the_sidebar() {
     } = keys_room("sidebar-keys");
     press(
         &mut client,
-        &[
-            b"\x1bp", b"X", b"\x1bp", b"H", b"\x1bp", b"L", b"\x1bm", b"h", b"l", b"\x1b",
-        ],
+        &[b"\x1bp", b"X", b"\x1bp", b"H", b"\x1bp", b"L", b"\x1bm"],
     );
+    wait_screen(&client, "MOVE", "client in move mode on the sidebar");
+    press(&mut client, &[b"h", b"l"]);
+    exit_to_locked(&mut client, "Esc leaves move mode on the sidebar");
     // The plugin handles keys in order, so once the split below lands every
     // press on the sidebar before it has been handled.
     client.press_alt_once_until('l', &pane(first.id), "first work pane");
@@ -254,10 +270,13 @@ fn guarded_keys_split_close_and_swap_work_panes_and_never_the_sidebar() {
     let swapped = |id: u64, x: u64, context: &str| {
         poll_until(SPAWN_TIMEOUT, || Ok(at(id)), |pane| pane.x == x, context)
     };
-    press(&mut client, &[b"\x1bm", b"h", b"l"]);
+    press(&mut client, &[b"\x1bm"]);
+    wait_screen(&client, "MOVE", "client in move mode on a work pane");
+    press(&mut client, &[b"h", b"l"]);
     swapped(below.id, right.x, "right swap from beside the sidebar");
     // From the rightmost pane, a right swap has no partner and no wrap-around.
-    press(&mut client, &[b"l", b"h", b"\x1b"]);
+    press(&mut client, &[b"l", b"h"]);
+    exit_to_locked(&mut client, "Esc leaves move mode on a work pane");
     swapped(below.id, below.x, "left swap back from the rightmost pane");
     assert_eq!(sidebar_geometry(room.path(), room.name()), sidebar);
     assert_eq!(at(right.id).x, right.x, "the right pane swapped back");
@@ -349,14 +368,6 @@ fn global_chords_act_from_scroll_and_sticky_modes_and_return_to_locked() {
         mut client,
         ..
     } = keys_room("scroll-chords");
-    let wait_screen = |client: &AttachedClient, needle: &str, context: &str| {
-        poll_until(
-            SPAWN_TIMEOUT,
-            || Ok(client.screen()),
-            |screen| screen.contains(needle),
-            context,
-        )
-    };
     let count_log = |needle: &str| -> usize {
         std::fs::read_to_string(&log)
             .unwrap_or_default()
@@ -409,8 +420,7 @@ fn global_chords_act_from_scroll_and_sticky_modes_and_return_to_locked() {
         |screen| screen.contains("TMUX") && screen.contains("MARK_END"),
         "prefix chord from scroll enters tmux mode at the bottom of scrollback",
     );
-    press(&mut client, &[b"\x1b"]);
-    wait_screen(&client, "LOCKED", "Esc returns to locked");
+    exit_to_locked(&mut client, "Esc returns to locked");
 
     // Global chord from a sticky mode (`move`) runs and returns to locked.
     press(&mut client, &[b"\x1bm"]);
