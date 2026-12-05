@@ -46,7 +46,7 @@ pub(in crate::config) struct ProjectProfilesOutput {
     /// Unshadowed machine agents rows whose `subagents:` list allows a subagent that failed to
     /// load in this project; their errors stay out of `errors`, which names the root cause.
     pub failed_machine_agents: BTreeMap<String, String>,
-    /// The machine kind bases among `failed_machine_agents`, each with its detail as the error
+    /// The machine harness bases among `failed_machine_agents`, each with its detail as the error
     /// a launch moved onto its kind refuses with.
     pub failed_machine_bases: BTreeMap<String, DefinitionErr>,
     /// The other unshadowed machine agents rows as this project builds them, when a project
@@ -224,8 +224,9 @@ fn format_detail(
         let next = if *subagent {
             subagent_errors.get(dep.as_str())
         } else if crate::agents::find_definition(dep).is_none() {
-            // A non-subagent kind dependency names a provider kind base (project rows cannot take
-            // a kind's name), so resolve it from the machine kind base rather than a rejected row.
+            // A non-subagent kind dependency names a provider harness base (project rows cannot
+            // take a kind's name), so resolve it from the machine harness base rather than a
+            // rejected row.
             agent_errors
                 .get(dep.as_str())
                 .or_else(|| subagent_errors.get(dep.as_str()))
@@ -259,7 +260,7 @@ fn format_detail(
 }
 
 /// The error a machine agents `row` meets when `subagents` checks its `subagents:` list: a
-/// definition through its own list check, a kind base through the check its written list met at
+/// definition through its own list check, a harness base through the check its written list met at
 /// load.
 fn machine_subagents_error(
     row: &Profile,
@@ -274,7 +275,7 @@ fn machine_subagents_error(
         .filter(|_| row.kind_base)?
         .subagents
         .as_deref()?;
-    // A kind base's system prompt is its own rendered body, so its origin is the base's file.
+    // A harness base's system prompt is its own rendered body, so its origin is the base's file.
     let path = row.system_prompt_file.as_ref()?.origin();
     agent::base_subagents(path, listed, subagents).err()
 }

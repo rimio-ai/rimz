@@ -1,4 +1,4 @@
-//! The kind bases RimZ ships, one Markdown file per provider in `builtin/`, compiled in. A
+//! The harness bases RimZ ships, one Markdown file per provider in `builtin/`, compiled in. A
 //! kind that takes a system prompt and has no home or pack base takes its own file, or, without
 //! one, the body of `claude.md`; a kind whose prompt appends to the provider's own takes an
 //! empty body. None lists tools or capabilities, so a launch on one keeps the provider's own
@@ -41,6 +41,6 @@ pub(super) fn text(kind: &str) -> Option<Cow<'static, str>> {
             .map_or("", |(_, body)| body)
     };
     Some(Cow::Owned(format!(
-        "---\ndescription: The built-in kind base for {kind}.\n---\n{body}"
+        "---\ndescription: The built-in harness base for {kind}.\n---\n{body}"
     )))
 }

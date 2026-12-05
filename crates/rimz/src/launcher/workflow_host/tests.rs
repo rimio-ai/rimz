@@ -2092,7 +2092,7 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
         Some(("reviewer".to_owned(), "5h.left>=60".to_owned()))
     );
 
-    // Bare harness seat reads that kind base's headroom.
+    // Bare harness seat reads that harness base's headroom.
     let bare = seats(
         &effective,
         &machine,

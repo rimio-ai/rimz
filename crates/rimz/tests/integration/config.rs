@@ -756,7 +756,7 @@ fn agents_explain_refuses_a_project_profile_on_a_failed_kind_base() {
         "[profiles.myprof]\ndescription = 'My profile'\nharness = 'claude'\n",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
-    let shell = crate::common::write_fake_login_shell(&env, "kind-base-test-sh", &[]);
+    let shell = crate::common::write_fake_login_shell(&env, "harness-base-test-sh", &[]);
     let path = format!(
         "{}:{}",
         agent_bin.display(),
@@ -776,7 +776,7 @@ fn agents_explain_refuses_a_project_profile_on_a_failed_kind_base() {
         .code(1)
         .stderr(
             contains(format!(
-                "{}: kind base has no prompt body — write the system prompt every \
+                "{}: harness base has no prompt body — write the system prompt every \
                  claude definition starts from below the frontmatter",
                 base.display()
             ))
@@ -801,7 +801,7 @@ fn project_team_consensus_composes_the_kind_base() {
     let base = env.rimz_home().join("agents/claude.md");
     write_machine_file(
         &base,
-        "---\ndescription: Base\ntools: [Read]\n---\nKind base.\n",
+        "---\ndescription: Base\ntools: [Read]\n---\nHarness base.\n",
     );
     write_machine_file(&env.rimz_home().join("traits/house.md"), "House rules.\n");
     env.write_config(
@@ -825,7 +825,7 @@ fn project_team_consensus_composes_the_kind_base() {
     // The Board writes fragment follows the replaced consensus, and the seat, a staged team's
     // that no seat edit reaches, is served the blackboard tools it names and loads them up front.
     let composed = format!(
-        "Kind base.\n\nConsensus text.\n\n## Board writes\n\nFlip with `blackboard_flip` and \
+        "Harness base.\n\nConsensus text.\n\n## Board writes\n\nFlip with `blackboard_flip` and \
          record with `blackboard_record`.\n\n{}\n\nHouse rules.\n\nPipeline.",
         rimz::harness::team_prompt::SHIPPED_REFLECT.trim()
     );
@@ -886,7 +886,7 @@ fn project_team_consensus_reports_a_failed_kind_base() {
         .code(1)
         .stderr(
             contains(format!(
-                "{}: kind base has no prompt body — write the system prompt every \
+                "{}: harness base has no prompt body — write the system prompt every \
                  claude definition starts from below the frontmatter",
                 base.display()
             ))

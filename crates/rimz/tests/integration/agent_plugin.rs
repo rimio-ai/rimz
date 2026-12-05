@@ -269,7 +269,7 @@ fn a_plugin_kind_with_a_prompt_flag_runs_on_the_claude_body_of_the_built_in_base
             .iter()
             .map(|source| (source["builtin"].as_str(), source.get("path").is_some()))
             .collect::<Vec<_>>(),
-        [(Some("kind base testbot"), false), (None, true)]
+        [(Some("harness base testbot"), false), (None, true)]
     );
 }
 

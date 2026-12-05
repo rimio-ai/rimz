@@ -930,7 +930,7 @@ fn spec_words(spec: &str) -> impl Iterator<Item = &str> {
     std::iter::once(spec).chain(cells)
 }
 
-/// Refuse a failed kind base or kind-named row for an explicit `--harness` pin, checking
+/// Refuse a failed harness base or kind-named row for an explicit `--harness` pin, checking
 /// `scope`'s table first with the agents fallback on subagent launches.
 fn block_failed_harness(
     launch: &crate::config::effective::LaunchAgents,
@@ -1834,7 +1834,7 @@ pub enum LaunchFinalizeError {
     )]
     MissingSystemPromptBase { agent: &'static str },
     #[error(
-        "{agent} applies a `{field}` list only through the agent file its system prompt rides, and this launch has no system prompt; write the home kind base `agents/{agent}.md` or another prompt source, or remove `{field}`"
+        "{agent} applies a `{field}` list only through the agent file its system prompt rides, and this launch has no system prompt; write the home harness base `agents/{agent}.md` or another prompt source, or remove `{field}`"
     )]
     ListNeedsAgentFile {
         agent: &'static str,
@@ -2353,7 +2353,7 @@ fn reconcile_preset_args(
     Ok(())
 }
 
-/// The one rule for when a built-in kind base's body is sent, decided once the launch's prompt
+/// The one rule for when a built-in harness base's body is sent, decided once the launch's prompt
 /// flags and team layer are known: only beneath a prompt that composes onto it, or on a kind
 /// that applies its tools only inside the file that prompt rides. Alone, it would replace the
 /// provider's own prompt with RimZ's, so the launch sends none.

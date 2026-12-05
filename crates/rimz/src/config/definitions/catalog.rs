@@ -1,4 +1,4 @@
-//! Name claims shared by the definition trees, traits, and kind bases.
+//! Name claims shared by the definition trees, traits, and harness bases.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

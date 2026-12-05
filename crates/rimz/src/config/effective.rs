@@ -399,7 +399,7 @@ pub fn load_with_roots(
     profiles.0.extend(loaded_repo_profiles.0.clone());
     let mut failed_agents = resolved.failed_agents;
     failed_agents.extend(resolved.failed_machine_agents);
-    // A failed kind base keeps its row for the definitions that replace its list, and refuses
+    // A failed harness base keeps its row for the definitions that replace its list, and refuses
     // its own name through the failure record.
     for failed_name in failed_agents.keys() {
         if profiles
@@ -679,8 +679,8 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse failed definitions or kind bases referenced by `name`, checking `own`, the table of
-    /// `scope`, then `fallback`, the agents table, and pinning a kindless `model: inherit` row
+    /// Refuse failed definitions or harness bases referenced by `name`, checking `own`, the table
+    /// of `scope`, then `fallback`, the agents table, and pinning a kindless `model: inherit` row
     /// to `target_kind` when supplied.
     pub(crate) fn block_failed_override(
         &self,
@@ -712,9 +712,9 @@ impl LaunchAgents {
     }
 
     /// Refuse failed definitions consumed by a launch in `scope`, leaving legacy bare rows alone:
-    /// the profile is read from the table `scope` resolves it from, and the session's actual kind
-    /// base is checked when the launch carries a profile or record. Legacy `LaunchRecord.agent`
-    /// values are not looked up here.
+    /// the profile is read from the table `scope` resolves it from, and the session's actual
+    /// harness base is checked when the launch carries a profile or record. Legacy
+    /// `LaunchRecord.agent` values are not looked up here.
     pub fn block_failed_launch(
         &self,
         kind: &crate::ids::AgentKind,

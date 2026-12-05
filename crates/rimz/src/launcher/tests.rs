@@ -1636,8 +1636,8 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         .expect("effective config");
     let codex = crate::agents::resolve_harness("codex").unwrap();
 
-    // Kind-base L under `--harness codex` with `--tier`: takes codex's eligible row and codex kind
-    // base lines, with chain [claude, codex].
+    // Harness-base L under `--harness codex` with `--tier`: takes codex's eligible row and codex
+    // harness base lines, with chain [claude, codex].
     let bare_tier = resolve::resolve_finalized_layout(
         None,
         &machine,
@@ -1799,7 +1799,7 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         None
     );
 
-    // Inline layout holding a kind-base cell and a Markdown cell under `--harness codex` with
+    // Inline layout holding a harness-base cell and a Markdown cell under `--harness codex` with
     // `--tier` or `--model`: both cells land on codex with the routed model and keep lead's craft.
     for (label, overrides, expected_model, expect_tier) in [
         (
@@ -2210,7 +2210,7 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
         );
     }
 
-    // Finding 8: `--harness <variant>` with `--tier` on a kind base keeps the variant on the
+    // Finding 8: `--harness <variant>` with `--tier` on a harness base keeps the variant on the
     // pinned kind, and replays on opencode while D6 discards it on another kind.
     let f8_match = resolve::resolve_finalized_layout(
         None,
@@ -2385,7 +2385,7 @@ roles = [{ role = "lead", profile = "toml_l", model = "sonnet" }]
         crate::config::effective::load_with_roots(&machine, repo.path(), home.path()).unwrap();
 
     // The engine rule itself is pinned in `config::engine::tests`. These rows prove that every
-    // launched form (Markdown, TOML, kind base, bare kind, TOML seat, Markdown seat) and every
+    // launched form (Markdown, TOML, harness base, bare kind, TOML seat, Markdown seat) and every
     // override/flag path (`--harness` kind/variant, `--model`, `--tier`) reaches the engine on
     // fresh launch and round-trips through `LaunchRecord` on replay.
     use crate::config::tiers::ModelTier::Senior;

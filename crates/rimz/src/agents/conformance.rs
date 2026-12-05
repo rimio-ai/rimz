@@ -2805,7 +2805,7 @@ fn inherit_model_mapping_per_kind() {
         assert_eq!(
             adapter.inherit_model(&parent),
             Ok(None),
-            "{kind} parent holding no model runs on its kind base"
+            "{kind} parent holding no model runs on its harness base"
         );
         parent.model = Some("some-model".to_owned());
         let err = adapter

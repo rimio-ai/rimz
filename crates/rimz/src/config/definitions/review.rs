@@ -296,7 +296,7 @@ fn profiles(
                 normalize_prompt_paths(&mut resolved, packs);
                 ResolvedEntry::Single(Box::new(resolved))
             };
-            // Kind bases are the only names shared by the materialized launch namespaces.
+            // Harness bases are the only names shared by the materialized launch namespaces.
             result
                 .entry(name.clone())
                 .and_modify(|(scope, _)| *scope = "agents/subagents")

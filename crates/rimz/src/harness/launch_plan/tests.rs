@@ -5591,7 +5591,7 @@ fn exec_refuses_only_fresh_launches_of_an_unshadowed_failed_profile() {
         .map(|request| definition_failure(request, &machine, Some(&effective)))
         .into();
     // Legacy `record.agent` naming a profile on an unrelated kind is discarded under D6 rather
-    // than blocking on that profile's failed kind base.
+    // than blocking on that profile's failed harness base.
     assert_eq!(
         definition_failure(&overridden, &machine, Some(&effective)),
         None

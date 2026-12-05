@@ -424,7 +424,7 @@ fn routed_profile() -> Profile {
 }
 
 /// `name`, a senior-tier Claude definition writing `effort` when given, loaded beside Claude and
-/// Codex kind bases, so a stamp on Codex replays its Codex build. The directory holds the prompt
+/// Codex harness bases, so a stamp on Codex replays its Codex build. The directory holds the prompt
 /// files the profiles render from.
 fn tiered_claude(name: &str, effort: Option<&str>) -> (tempfile::TempDir, ProfilesConfig) {
     let root = tempfile::tempdir().unwrap();

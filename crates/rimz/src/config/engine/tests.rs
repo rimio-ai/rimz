@@ -29,7 +29,7 @@ impl World {
     }
 
     /// Runs one entry and spells its outcome: `kind/variant/model/tier`, where the model is
-    /// `base` for one the kind base fills and `unset` for none, and the tier carries the row it
+    /// `base` for one the harness base fills and `unset` for none, and the tier carries the row it
     /// climbed to, the models it skipped and the entries that did not build; or the error's
     /// variant and message.
     fn run(

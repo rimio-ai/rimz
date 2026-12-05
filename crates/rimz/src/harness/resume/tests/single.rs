@@ -1772,7 +1772,7 @@ fn adopted_recordless_session_under_harness_replays_bare_without_kind_base_mode(
                 .extra_args()
                 .iter()
                 .any(|arg| arg == "--dangerously-skip-permissions" || arg == "--verbose"),
-            "mode={stamped_mode:?}: must not layer claude kind base: {:?}",
+            "mode={stamped_mode:?}: must not layer claude harness base: {:?}",
             pinned_req.action.extra_args()
         );
         assert_eq!(

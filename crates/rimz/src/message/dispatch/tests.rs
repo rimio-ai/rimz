@@ -1155,8 +1155,8 @@ fn bare_harness_target_loads_kind_base_smart_compact_and_no_agent_skips_machine_
         pane: None,
     };
 
-    // Bare-harness agent targets load seat tables through the machine config and resolve the kind
-    // base.
+    // Bare-harness agent targets load seat tables through the machine config and resolve the
+    // harness base.
     let mut loaded_machine = false;
     let defaults = CompactDefaults::load_with(
         home.path(),

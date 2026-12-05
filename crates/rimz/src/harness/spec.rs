@@ -198,7 +198,7 @@ impl Cell {
     }
 }
 
-/// A kind base's tuning, held apart from the chain's written values: the kind-defaults
+/// A harness base's tuning, held apart from the chain's written values: the kind-defaults
 /// step fills from it what nothing nearer wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct KindBase {
@@ -218,7 +218,7 @@ pub enum TuningSource {
     Role(String),
     /// The final kind's base definition, below every written value.
     KindBase(AgentKind),
-    /// The kind base RimZ ships for the final kind, standing where no home or pack base does.
+    /// The harness base RimZ ships for the final kind, standing where no home or pack base does.
     BuiltInKindBase(AgentKind),
     /// The built-in effort a definition profile takes for its kind and model.
     BuiltIn,
@@ -247,8 +247,8 @@ impl std::fmt::Display for TuningSource {
         match self {
             Self::Profile(name) => write!(f, "profile {name}"),
             Self::Role(role) => write!(f, "role {role}"),
-            Self::KindBase(kind) => write!(f, "kind base {kind}"),
-            Self::BuiltInKindBase(kind) => write!(f, "built-in kind base {kind}"),
+            Self::KindBase(kind) => write!(f, "harness base {kind}"),
+            Self::BuiltInKindBase(kind) => write!(f, "built-in harness base {kind}"),
             Self::BuiltIn => f.write_str("built-in default"),
             Self::MachineDefault => f.write_str("machine default"),
             Self::Flag(flag) => f.write_str(flag),
@@ -411,7 +411,7 @@ impl ResolvedProfile {
         }
     }
 
-    /// Fill what nothing wrote: the kind base's tuning first, then the built-in effort a
+    /// Fill what nothing wrote: the harness base's tuning first, then the built-in effort a
     /// definition profile takes for its final kind and model.
     fn fill_kind_defaults(&mut self) {
         let base = &self.kind_base;
@@ -1676,7 +1676,7 @@ pub fn resolve_profile_on_kind(
     resolve_chain(name, chain, None)
 }
 
-/// A profile whose tools carry a `capabilities:` grant, a TOML profile over a Markdown kind
+/// A profile whose tools carry a `capabilities:` grant, a TOML profile over a Markdown harness
 /// base that writes one included, reaches RimZ's MCP capabilities only through the grant, so a
 /// capability's name in its `skills`, or `rimz` or a capability in its `mcps`, is refused.
 /// `skills` keeps every other skill, a `rimz-*` skill alone included. An unlisted capability
@@ -1718,7 +1718,7 @@ fn refuse_rimz_lists_beside_a_grant_fields(
         Some((name, refusal)) => (vec![name], format!(", but {refusal}")),
         None => (
             rimz,
-            "; beside `capabilities:` RimZ's MCP capabilities go only in the kind base's \
+            "; beside `capabilities:` RimZ's MCP capabilities go only in the harness base's \
              `capabilities:`, so list them there instead"
                 .to_owned(),
         ),
@@ -1730,14 +1730,14 @@ fn refuse_rimz_lists_beside_a_grant_fields(
     Err(LayoutErr::InvalidProfile {
         profile: profile.to_owned(),
         reason: format!(
-            "its kind base sets `capabilities:`, and its `skills` or `mcps` list {}{why}",
+            "its harness base sets `capabilities:`, and its `skills` or `mcps` list {}{why}",
             named.join(", ")
         ),
     })
 }
 
 /// The effort and fast mode a listing shows for profile `name`: what its launch takes through
-/// the kind base and the built-in default, or what the profile writes when it does not resolve.
+/// the harness base and the built-in default, or what the profile writes when it does not resolve.
 pub fn listed_tuning(name: &str, profiles: &ProfilesConfig) -> (Option<String>, bool) {
     let on = |fast| fast == Some(crate::agents::Toggle::On);
     match resolve_profile(name, profiles) {
@@ -1767,7 +1767,7 @@ pub(crate) fn resolve_profile_under(
 }
 
 /// The inheritance chain `rimz agents explain` reports for `name`: L's file chain, then the final
-/// kind base, without any other provider base. Without `--model`, `--harness`, or a kind change
+/// harness base, without any other provider base. Without `--model`, `--harness`, or a kind change
 /// from the row's or runtime's own kind, preserves the stored profile walk.
 pub fn explain_profile_chain(
     name: &str,
@@ -1805,7 +1805,7 @@ pub fn explain_profile_chain(
     if chain.built_in() {
         for name in &mut chain.names {
             if *name == chain.kind {
-                *name = format!("built-in kind base {}", chain.kind);
+                *name = format!("built-in harness base {}", chain.kind);
             }
         }
     }
@@ -1915,7 +1915,7 @@ impl LaunchChain<'_> {
     }
 }
 
-/// Pick the first layer value in launch chain order (L -> actual kind base) for a seat setting,
+/// Pick the first layer value in launch chain order (L -> actual harness base) for a seat setting,
 /// falling back to `L`'s row when the chain cannot build.
 pub(crate) fn pick_in_launch_chain<T>(
     name: Option<&str>,
@@ -1992,9 +1992,9 @@ impl LaunchedName<'_> {
     }
 }
 
-/// Builds L under `kind` with `model` (`None`: what L's lines and the kind base give): a
-/// definition rebuilt under an optional `--harness` pin, or a bare name or kind base with its own
-/// row on its own kind. A kind-base file moved to another kind needs that kind's base.
+/// Builds L under `kind` with `model` (`None`: what L's lines and the harness base give): a
+/// definition rebuilt under an optional `--harness` pin, or a bare name or harness base with its
+/// own row on its own kind. A harness-base file moved to another kind needs that kind's base.
 fn build_launched<'a>(
     l: &LaunchedName<'a>,
     req: &ChainRequest<'a>,
@@ -2036,12 +2036,12 @@ fn build_launched<'a>(
         names: Vec::new(),
     };
     if let (Some(key), Some(root)) = (l.key, l.root) {
-        // Fallback for rows with no `DefinitionSource` (direct-deserialized rows and kind bases;
+        // Fallback for rows with no `DefinitionSource` (direct-deserialized rows and harness bases;
         // trusted project TOML rows carry a `DefinitionSource` and take the rebuild arm above).
         // Without `--harness`, a launch-time move onto another kind drops the row and runs on the
         // new kind's base under its own name; an explicit `--harness` pin (or a seat-chain read
-        // pinned to the seat's actual `target_kind`) keeps a non-kind-base row's portable settings
-        // and drops provider-specific args.
+        // pinned to the seat's actual `target_kind`) keeps a non-harness-base row's portable
+        // settings and drops provider-specific args.
         let keep_pinned_row = (harness.is_some() || req.target_kind.is_some()) && !root.kind_base;
         if kind == l.kind || (l.kind.is_empty() && root.inherit_model) || keep_pinned_row {
             let mut layer_profile = strip_direct_only(Cow::Borrowed(root), req.subagent_scope);
@@ -2052,9 +2052,9 @@ fn build_launched<'a>(
         }
         built.names.push(key.to_owned());
     }
-    // A bare name or a kind base moved onto `kind` runs on the base of `kind` as the tables hold
+    // A bare name or a harness base moved onto `kind` runs on the base of `kind` as the tables hold
     // it, which no definition build checked: a failed one refuses, as it does a definition built
-    // for `kind`, and so does none under a kind base's prompt.
+    // for `kind`, and so does none under a harness base's prompt.
     if kind != l.kind && l.root.is_none_or(|root| root.kind_base) {
         let failed = req
             .own
@@ -2071,7 +2071,7 @@ fn build_launched<'a>(
     Ok(built)
 }
 
-/// The built-in kind base of `kind` in the launch's own table, else in its fallback.
+/// The built-in harness base of `kind` in the launch's own table, else in its fallback.
 fn built_in_base_for<'a>(kind: &str, req: &ChainRequest<'a>) -> Option<&'a Profile> {
     req.own
         .built_in_base(kind)
@@ -2105,7 +2105,7 @@ fn engine_refusal(
     }
 }
 
-/// Produce the ordered launch layers (L -> final kind base) for one profile under an optional
+/// Produce the ordered launch layers (L -> final harness base) for one profile under an optional
 /// `--harness` pin and target kind: the engine module chooses the kind, model and tier from the
 /// flags, the role's model and L's lines, then L is built under that engine.
 fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
@@ -2286,7 +2286,7 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
                 Some(Cow::Owned(def.built_in_base(&chain.kind)?.clone()))
             })
             .or_else(|| {
-                // A kind base moved onto another kind adds no layer of its own, and runs on the
+                // A harness base moved onto another kind adds no layer of its own, and runs on the
                 // built-in base of the kind it moves onto.
                 root.filter(|profile| profile.kind_base)?;
                 built_in_base_for(&chain.kind, &req).map(Cow::Borrowed)
@@ -3206,7 +3206,7 @@ fn team_kind_base_fix(kind: &AgentKind) -> String {
         .join("agents")
         .join(format!("{kind}.md"));
     format!(
-        ", or write {} with a nonempty body as the {kind} kind base \
+        ", or write {} with a nonempty body as the {kind} harness base \
          (run `rimz agents validate` if it did not load)",
         path.display()
     )

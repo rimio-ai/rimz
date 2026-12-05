@@ -1092,7 +1092,7 @@ impl<'a> ExplainReport<'a> {
                 {
                     Ok(PromptSource {
                         path: None,
-                        builtin: Some(format!("kind base {kind}").into()),
+                        builtin: Some(format!("harness base {kind}").into()),
                         bytes: text.len() as u64,
                         copy: None,
                     })
@@ -1339,11 +1339,11 @@ fn write_grant(grant: &GrantReport<'_>, output: &mut impl Write) -> std::io::Res
     rows.render(output)
 }
 
-/// The plan's text row for a tuning value, marked when the kind base, a built-in one included,
+/// The plan's text row for a tuning value, marked when the harness base, a built-in one included,
 /// supplied it.
 fn with_base_mark(value: &str, source: Option<&str>) -> String {
     match source.filter(|source| {
-        source.starts_with("kind base") || source.starts_with("built-in kind base")
+        source.starts_with("harness base") || source.starts_with("built-in harness base")
     }) {
         Some(source) => format!("{value} ({source})"),
         None => value.to_owned(),

@@ -326,21 +326,21 @@ impl EngineErr {
     }
 }
 
-/// Builds a launch under a kind and variant with a model (`None`: the kind base's).
+/// Builds a launch under a kind and variant with a model (`None`: the harness base's).
 pub(crate) type Build<'a, T> =
     dyn FnMut(&str, Option<&'static Variant>, Option<&str>) -> Result<T, DefinitionErr> + 'a;
 
 /// What one choice is told about the world. `T` is what a build yields, handed back with the
 /// engine it was built under.
 pub(crate) struct Probe<'a, T> {
-    /// Builds the launch under a kind and variant with a model (`None`: the kind base's), or
+    /// Builds the launch under a kind and variant with a model (`None`: the harness base's), or
     /// says why it cannot.
     pub build: &'a mut Build<'a, T>,
     /// Why a model on a kind cannot take a launch now, or `None` when it can.
     pub unavailable: &'a mut dyn FnMut(&str, &str) -> Option<TierSkipReason>,
 }
 
-/// The lines a definition's chain writes about its kind, merged leaf first, before the kind
+/// The lines a definition's chain writes about its kind, merged leaf first, before the harness
 /// base.
 pub(super) struct Lines<'a> {
     /// The kind and variant the chain's `harness` lines end on, before a model moves them; empty
@@ -360,13 +360,13 @@ pub(crate) struct Side<'a> {
     /// The kind and variant it runs on with no flag.
     pub kind: &'a str,
     pub variant: Option<&'static Variant>,
-    /// The model or tier its written lines set, merged over its chain before the kind base.
+    /// The model or tier its written lines set, merged over its chain before the harness base.
     pub model: Option<&'a str>,
     pub tier: Option<ModelTier>,
     /// Whether this profile wrote (or inherited along its definition chain) `model: inherit`.
     pub inherit_model: bool,
     pub preference: TierPreference,
-    /// Whether it names a definition file, a kind base included; a bare provider name does not.
+    /// Whether it names a definition file, a harness base included; a bare provider name does not.
     pub file: bool,
 }
 

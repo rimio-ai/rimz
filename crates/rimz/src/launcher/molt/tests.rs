@@ -2,7 +2,7 @@ use super::*;
 use crate::agents::PermissionMode;
 use crate::store::writer::AgentLaunchName;
 
-/// Build a temp home + project with kind bases, optional Markdown definitions, and optional
+/// Build a temp home + project with harness bases, optional Markdown definitions, and optional
 /// trusted `.rimz/config.toml` loaded through the real definition loader.
 fn loaded_molt_fixture(
     defs: &[(&str, &str)],
@@ -486,7 +486,7 @@ fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("rimz-home");
         std::fs::create_dir_all(home.join("agents")).unwrap();
-        // Override the built-in codex kind base (which enables code-mode) so an omitted
+        // Override the built-in codex harness base (which enables code-mode) so an omitted
         // profile field resolves to None.
         std::fs::write(
             home.join("agents/codex.md"),

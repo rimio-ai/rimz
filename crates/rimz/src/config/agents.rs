@@ -30,13 +30,13 @@ impl PromptSource {
         }
     }
 
-    /// What a built-in kind base's text carries for its origin, having no path: wherever a
-    /// base's file is named, it reads `built-in kind base <kind>`.
+    /// What a built-in harness base's text carries for its origin, having no path: wherever a
+    /// base's file is named, it reads `built-in harness base <kind>`.
     pub(crate) fn built_in_origin(kind: &str) -> PathBuf {
         PathBuf::from(format!("{BUILT_IN_ORIGIN}{kind}"))
     }
 
-    /// The kind whose built-in kind base this text is, read back from its origin.
+    /// The kind whose built-in harness base this text is, read back from its origin.
     pub fn built_in_kind(&self) -> Option<&str> {
         match self {
             Self::Text { origin, .. } => origin.to_str()?.strip_prefix(BUILT_IN_ORIGIN),
@@ -45,7 +45,7 @@ impl PromptSource {
     }
 }
 
-const BUILT_IN_ORIGIN: &str = "built-in kind base ";
+const BUILT_IN_ORIGIN: &str = "built-in harness base ";
 
 impl From<PathBuf> for PromptSource {
     fn from(path: PathBuf) -> Self {
@@ -534,13 +534,13 @@ pub enum LaunchPlacement {
 
 /// A row that failed in this project (a project row that failed to load, or a machine row whose
 /// `subagents:` list allows a subagent that did) is absent from the rows and present in
-/// `Self::failed`; a failed kind base keeps its row for the definitions that replace its list. A
+/// `Self::failed`; a failed harness base keeps its row for the definitions that replace its list. A
 /// reader that looks a launch name up in the rows asks `failed` first, or resolves through
-/// `crates/rimz/src/harness/spec.rs`, so a failed name never resolves to a kind base, a variant, a
-/// command, or a namesake in another table. A machine kind base that failed to load is absent
-/// from the rows and present in `Self::failed_base`, so a launch moved onto its kind names why;
-/// one that fails in this project keeps its row and is present there too.
-/// The built-in kind base of a kind with no home or pack base adds no row; a launch moved onto
+/// `crates/rimz/src/harness/spec.rs`, so a failed name never resolves to a harness base, a
+/// variant, a command, or a namesake in another table. A machine harness base that failed to load
+/// is absent from the rows and present in `Self::failed_base`, so a launch moved onto its kind
+/// names why; one that fails in this project keeps its row and is present there too.
+/// The built-in harness base of a kind with no home or pack base adds no row; a launch moved onto
 /// that kind runs on `Self::built_in_base`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(transparent)]
@@ -559,7 +559,7 @@ impl From<BTreeMap<String, Profile>> for ProfilesConfig {
 
 impl Profile {
     /// Each RimZ capability this row leaves to the provider's own tool, with the warning that
-    /// says so: its definition's (`DefinitionSource::native_wins`), or a kind base's own. A win
+    /// says so: its definition's (`DefinitionSource::native_wins`), or a harness base's own. A win
     /// counts only where the blanket grant would reach the capability, served (`rimz_mcp_server`
     /// on, on a kind that takes MCP servers) or as a callable skill (its tools hold `Skill`, and
     /// its `skills` admit it); the launch keeps the native tool either way, so one that reaches
@@ -626,7 +626,7 @@ impl ProfilesConfig {
         &self.1
     }
 
-    /// The load failure of the machine kind base of `kind`, when it failed.
+    /// The load failure of the machine harness base of `kind`, when it failed.
     pub(crate) fn failed_base(&self, kind: &str) -> Option<&super::definitions::DefinitionErr> {
         self.2.get(kind)
     }
@@ -645,7 +645,7 @@ impl ProfilesConfig {
         self.2.extend(failed);
     }
 
-    /// The built-in kind base of `kind` as a row of this table, where no home or pack base
+    /// The built-in harness base of `kind` as a row of this table, where no home or pack base
     /// stands for that kind.
     pub(crate) fn built_in_base(&self, kind: &str) -> Option<&Profile> {
         self.3.get(kind)
@@ -926,16 +926,16 @@ pub struct Profile {
     /// the launch finally runs on.
     #[serde(skip)]
     pub kind_defaults: bool,
-    /// Whether this is a kind base (`agents/<kind>.md`), whose tuning keys fill the
+    /// Whether this is a harness base (`agents/<kind>.md`), whose tuning keys fill the
     /// kind-defaults step below every written value rather than layering as written.
     #[serde(skip)]
     pub kind_base: bool,
-    /// Whether this kind base is the one RimZ ships for its kind, standing where no home or pack
+    /// Whether this harness base is the one RimZ ships for its kind, standing where no home or pack
     /// base does.
     #[serde(skip)]
     pub built_in_base: bool,
-    /// A kind base's own native wins (`Profile::native_wins`), which it keeps since it carries no
-    /// `definition` to recompute them from; empty on every other row.
+    /// A harness base's own native wins (`Profile::native_wins`), which it keeps since it carries
+    /// no `definition` to recompute them from; empty on every other row.
     #[serde(skip)]
     pub base_native_wins: Vec<super::definitions::NativeWin>,
     #[serde(skip)]
@@ -1004,13 +1004,13 @@ pub struct Profile {
     pub effort: Option<String>,
     /// Launch in the provider's fast mode (priority serving). On renders the
     /// fast switch and off the provider's off switch where it has one; absent
-    /// takes the kind base's value, while `auto` stops inheritance and the kind
+    /// takes the harness base's value, while `auto` stops inheritance and the harness
     /// base and leaves the provider's default. On on a provider without a fast
     /// switch warns and launches without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fast: Option<crate::agents::Toggle>,
     /// Launch in the provider's code mode. On and off render the provider's
-    /// switch; absent takes the kind base's value, and `auto`, or absent with
+    /// switch; absent takes the harness base's value, and `auto`, or absent with
     /// none, renders nothing. On on a provider without a code mode warns and
     /// launches without it.
     #[serde(default, rename = "code-mode", skip_serializing_if = "Option::is_none")]

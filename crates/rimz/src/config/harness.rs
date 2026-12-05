@@ -63,7 +63,7 @@ impl<'de> Deserialize<'de> for AutoCompactWindow {
     }
 }
 
-/// Machine-level `auto_compact` default carried onto non-kind-base profiles until the launch's
+/// Machine-level `auto_compact` default carried onto non-harness-base profiles until the launch's
 /// final kind is known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AutoCompactDefault {
@@ -522,7 +522,7 @@ pub struct HarnessConfig {
     /// Default per-turn dollar cap for every agent in the room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_budget: Option<TurnCap>,
-    /// Context ceiling for profiles whose chain and kind base set no `auto-compact`; unset
+    /// Context ceiling for profiles whose chain and harness base set no `auto-compact`; unset
     /// resolves to 272k on every enforced kind, a count pins it, and `off` disables the machine
     /// default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -583,7 +583,7 @@ impl Default for HarnessConfig {
 }
 
 impl HarnessConfig {
-    /// The machine-level `auto_compact` default to carry onto non-kind-base profiles, or `None`
+    /// The machine-level `auto_compact` default to carry onto non-harness-base profiles, or `None`
     /// when `[harness] auto_compact = "off"`.
     pub const fn auto_compact_default(&self) -> Option<AutoCompactDefault> {
         AutoCompactDefault::from_setting(self.auto_compact)

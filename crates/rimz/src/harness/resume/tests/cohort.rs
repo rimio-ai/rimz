@@ -724,7 +724,7 @@ fn member_posture_rejects_undeliverable_team_layers() {
                      append-system-prompt-files but role \
                      `planner` (claude) has no base system prompt to compose them onto; add \
                      system-prompt-file to role planner or its profile, or write {} with a \
-                     nonempty body as the claude kind base \
+                     nonempty body as the claude harness base \
                      (run `rimz agents validate` if it did not load)",
                 crate::disk::paths::agents_home()
                     .join("agents/claude.md")
@@ -4330,8 +4330,8 @@ fn cohort_resume_same_kind_harness_override_on_tiered_profile_and_kind_base_fall
         assert_eq!(cell.launch.model.as_deref(), expected_model, "{label}");
     }
 
-    // Finding 5 via `restore_routed_cells`: kind base `claude` launched `--agent codex --tier senior`
-    // after falling back to `claude`.
+    // Finding 5 via `restore_routed_cells`: harness base `claude` launched `--agent codex --tier
+    // senior` after falling back to `claude`.
     let fallback_stamp = crate::agents::TierStamp {
         tier: crate::config::tiers::ModelTier::Senior,
         model: "opus".into(),
@@ -4361,7 +4361,7 @@ fn cohort_resume_same_kind_harness_override_on_tiered_profile_and_kind_base_fall
         Some(&machine.subagents.profiles),
         &ResumeOverrides::default(),
     )
-    .expect("kind base tier-fallback replay via restore_routed_cells must succeed");
+    .expect("harness base tier-fallback replay via restore_routed_cells must succeed");
     let cell = layout.agent_cells().next().unwrap();
     assert_eq!(cell.kind.as_str(), "claude");
     assert_eq!(cell.launch.model.as_deref(), Some("opus"));
