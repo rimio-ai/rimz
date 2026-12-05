@@ -1,0 +1,105 @@
+{
+  "adapter": "codex",
+  "version": "0.163.0",
+  "scenario": "context_fill",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #rollout-records); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::UserPromptSubmitCommandInput, codex-rs/history/src/lib.rs::RolloutLine, codex-rs/history/src/rollout_payload.rs::RolloutItemWire, codex-rs/protocol/src/protocol.rs::{SessionMeta, EventMsg::TokenCount, TokenCountEvent, TokenUsageInfo, TokenUsage}, codex-rs/protocol/src/models.rs::BaseInstructions, codex-rs/rollout/src/recorder.rs::{RolloutRecorder::new_inner, write_session_meta}, and codex-rs/rollout/src/rollout_file_name.rs::RolloutFileName.",
+  "clock_epoch": "2026-10-15T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000000005.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-10-15T12:00:00.000Z",
+            "ordinal": 0,
+            "type": "session_meta",
+            "payload": {
+              "session_id": "019a0000-0000-7000-8000-000000000005",
+              "id": "019a0000-0000-7000-8000-000000000005",
+              "timestamp": "2026-10-15T12:00:00.000Z",
+              "cwd": "/workspace/sample",
+              "originator": "codex_cli_rs",
+              "cli_version": "0.163.0",
+              "source": "cli",
+              "model_provider": "openai",
+              "base_instructions": {
+                "text": "You are a coding assistant."
+              },
+              "history_mode": "paginated"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000005",
+          "turn_id": "turn-0005",
+          "transcript_path": "{{provider_home}}/sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000000005.jsonl",
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "prompt": "Summarize the module layout."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "session_file",
+        "path": "sessions/2026/10/15/rollout-2026-10-15T12-00-00-019a0000-0000-7000-8000-000000000005.jsonl",
+        "rows": [
+          {
+            "timestamp": "2026-10-15T12:00:02.000Z",
+            "ordinal": 1,
+            "type": "event_msg",
+            "payload": {
+              "type": "token_count",
+              "info": {
+                "total_token_usage": {
+                  "input_tokens": 20000,
+                  "cached_input_tokens": 5000,
+                  "cache_write_input_tokens": 0,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 21000
+                },
+                "last_token_usage": {
+                  "input_tokens": 20000,
+                  "cached_input_tokens": 5000,
+                  "cache_write_input_tokens": 0,
+                  "output_tokens": 1000,
+                  "reasoning_output_tokens": 200,
+                  "total_tokens": 21000
+                },
+                "model_context_window": 200000
+              },
+              "rate_limits": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "context_fill_pct": 10
+    }
+  ]
+}

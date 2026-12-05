@@ -1,0 +1,362 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::{
+    ChannelInput, PROVIDER_HOME_TOKEN, Provenance, Sample, Step, corpus, corpus_from, load_sample,
+    parse_sample, resolve_provider_home,
+};
+use crate::agents::state::AgentStatus;
+
+const CORE_SCENARIOS: [&str; 5] = [
+    "turn_starts",
+    "turn_ends",
+    "permission_waiting",
+    "question_waiting",
+    "context_fill",
+];
+
+fn valid_sample_json() -> Value {
+    json!({
+        "adapter": "claude",
+        "version": "2.1.296",
+        "scenario": "turn_starts",
+        "provenance": "source-derived",
+        "citation": "docs/externals/agent-adapter/claude-reference.md#hooks-rimz-wires (v2.1.296)",
+        "clock_epoch": "2026-10-09T12:00:00Z",
+        "workspace": "/workspace/sample",
+        "steps": [
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000000001",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Summarize layout."
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "status": "running"
+            }
+        ]
+    })
+}
+
+fn parse_value(value: &Value) -> Result<Sample, String> {
+    parse_sample(&value.to_string()).map_err(|err| err.to_string())
+}
+
+#[track_caller]
+fn assert_serde_reason(err: &str, expected: &str) {
+    let reason = err
+        .strip_prefix("invalid sample: ")
+        .unwrap_or_else(|| panic!("expected `invalid sample: ` prefix, got: {err}"));
+    let (head, _) = reason
+        .split_once(" at line ")
+        .unwrap_or_else(|| panic!("expected serde line location suffix, got: {err}"));
+    assert_eq!(head, expected, "full error: {err}");
+}
+
+#[test]
+fn rejects_missing_empty_and_invalid_metadata() {
+    for field in [
+        "adapter",
+        "version",
+        "scenario",
+        "provenance",
+        "citation",
+        "clock_epoch",
+        "workspace",
+        "steps",
+    ] {
+        let mut doc = valid_sample_json();
+        doc.as_object_mut().unwrap().remove(field);
+        let err = parse_value(&doc).expect_err(&format!("missing `{field}` must fail"));
+        assert_serde_reason(&err, &format!("missing field `{field}`"));
+    }
+
+    for field in ["adapter", "version", "scenario", "citation"] {
+        let mut doc = valid_sample_json();
+        doc[field] = json!("   ");
+        let err = parse_value(&doc).expect_err(&format!("empty `{field}` must fail"));
+        assert_eq!(err, format!("invalid sample: `{field}` must not be empty"));
+    }
+
+    let mut alias_adapter = valid_sample_json();
+    alias_adapter["adapter"] = json!("agy");
+    let err = parse_value(&alias_adapter).expect_err("adapter alias `agy` must fail");
+    assert_eq!(err, "invalid sample: unknown built-in adapter kind `agy`");
+
+    let mut bad_adapter = valid_sample_json();
+    bad_adapter["adapter"] = json!("unregistered");
+    let err = parse_value(&bad_adapter).expect_err("unknown adapter must fail");
+    assert_eq!(
+        err,
+        "invalid sample: unknown built-in adapter kind `unregistered`"
+    );
+
+    let mut bad_prov = valid_sample_json();
+    bad_prov["provenance"] = json!("recorded");
+    let err = parse_value(&bad_prov).expect_err("unknown provenance must fail");
+    assert_serde_reason(
+        &err,
+        "unknown variant `recorded`, expected one of `captured`, `source-derived`, `synthetic`",
+    );
+
+    let mut extra_field = valid_sample_json();
+    extra_field["element_id"] = json!("state.running");
+    let err = parse_value(&extra_field).expect_err("unknown field must fail");
+    assert_serde_reason(
+        &err,
+        "unknown field `element_id`, expected one of `adapter`, `version`, `scenario`, `provenance`, `citation`, `clock_epoch`, `workspace`, `steps`",
+    );
+}
+
+#[test]
+fn rejects_invalid_steps_and_dangling_joins() {
+    let mut no_input = valid_sample_json();
+    no_input["steps"] = json!([{ "kind": "checkpoint", "status": "running" }]);
+    let err = parse_value(&no_input).expect_err("steps without input must fail");
+    assert_eq!(
+        err,
+        "invalid sample: `steps` must contain at least one input"
+    );
+
+    let mut no_checkpoint = valid_sample_json();
+    no_checkpoint["steps"].as_array_mut().unwrap().pop();
+    let err = parse_value(&no_checkpoint).expect_err("steps without checkpoint must fail");
+    assert_eq!(
+        err,
+        "invalid sample: `steps` must contain at least one checkpoint"
+    );
+
+    let mut empty_checkpoint = valid_sample_json();
+    empty_checkpoint["steps"][1] = json!({ "kind": "checkpoint" });
+    let err = parse_value(&empty_checkpoint).expect_err("empty checkpoint must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: checkpoint must assert status or context_fill_pct"
+    );
+
+    let mut backwards_clock = valid_sample_json();
+    backwards_clock["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 2000,
+            "channel": { "type": "hook", "event": "UserPromptSubmit", "payload": {} }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 1000,
+            "channel": { "type": "hook", "event": "Stop", "payload": {} }
+        },
+        { "kind": "checkpoint", "status": "success" }
+    ]);
+    let err = parse_value(&backwards_clock).expect_err("backwards offset_ms must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 1: offset_ms (1000) must be >= previous (2000)"
+    );
+
+    let mut dangling_join = valid_sample_json();
+    dangling_join["steps"][0]["channel"]["payload"]["transcript_path"] =
+        json!(format!("{PROVIDER_HOME_TOKEN}/sessions/missing.jsonl"));
+    let err = parse_value(&dangling_join).expect_err("dangling transcript_path join must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 0: `transcript_path` references `sessions/missing.jsonl`, which no file step materializes"
+    );
+}
+
+#[test]
+fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
+    let mut doc = valid_sample_json();
+    doc["steps"] = json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "hook",
+                "event": "UserPromptSubmit",
+                "payload": {
+                    "session_id": "s1",
+                    "transcript_path": format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"),
+                    "nested": [format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"), 42]
+                }
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 2500,
+            "channel": {
+                "type": "session_file",
+                "path": "sessions/s1.jsonl",
+                "rows": [{ "type": "event_msg" }]
+            }
+        },
+        { "kind": "checkpoint", "status": "running", "context_fill_pct": 10 }
+    ]);
+
+    let sample = parse_value(&doc).expect("valid sample parses");
+    assert_eq!(sample.provenance, Provenance::SourceDerived);
+    assert_eq!(sample.workspace, "/workspace/sample");
+    assert_eq!(
+        sample.step_timestamp(2500).to_string(),
+        "2026-10-09T12:00:02.5Z"
+    );
+
+    let Step::Input(first) = &sample.steps[0] else {
+        panic!("expected input step");
+    };
+    let ChannelInput::Hook { event, payload } = &first.channel else {
+        panic!("expected hook step");
+    };
+    assert_eq!(event, "UserPromptSubmit");
+    let resolved = resolve_provider_home(payload, Path::new("/tmp/home-1"));
+    assert_eq!(resolved["transcript_path"], "/tmp/home-1/sessions/s1.jsonl");
+    assert_eq!(resolved["nested"][0], "/tmp/home-1/sessions/s1.jsonl");
+    assert_eq!(resolved["nested"][1], 42);
+
+    let Step::Checkpoint(checkpoint) = &sample.steps[2] else {
+        panic!("expected checkpoint step");
+    };
+    assert_eq!(checkpoint.status, Some(AgentStatus::Running));
+    assert_eq!(checkpoint.context_fill_pct, Some(10));
+}
+
+#[test]
+fn corpus_from_reports_offending_file_path_on_invalid_or_mismatched_sample() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad_path = dir.path().join("claude/2.1.296/turn_starts.json");
+    fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+    fs::write(&bad_path, "{ not json").unwrap();
+
+    let expected_json_err = format!(
+        "{}: invalid sample: key must be a string at line 1 column 3",
+        bad_path.display()
+    );
+    assert_eq!(
+        load_sample(&bad_path).unwrap_err().to_string(),
+        expected_json_err
+    );
+    assert_eq!(
+        corpus_from(dir.path()).unwrap_err().to_string(),
+        expected_json_err
+    );
+
+    let mut wrong_version = valid_sample_json();
+    wrong_version["version"] = json!("2.1.297");
+    fs::write(&bad_path, wrong_version.to_string()).unwrap();
+    assert_eq!(
+        corpus_from(dir.path()).unwrap_err().to_string(),
+        format!(
+            "{}: metadata (claude/2.1.297/turn_starts) does not match path (claude/2.1.296/turn_starts)",
+            bad_path.display()
+        )
+    );
+}
+
+#[test]
+fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
+    let loaded = corpus().expect("checked-in sample corpus loads");
+
+    let mut by_adapter: BTreeMap<String, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
+    for entry in &loaded {
+        by_adapter
+            .entry(entry.sample.adapter.clone())
+            .or_default()
+            .entry(entry.sample.version.clone())
+            .or_default()
+            .insert(entry.sample.scenario.clone());
+    }
+
+    let expected_scenarios: BTreeSet<String> =
+        CORE_SCENARIOS.iter().map(|s| (*s).to_owned()).collect();
+    for (adapter, expected_version) in [
+        ("claude", "2.1.296"),
+        ("codex", "0.163.0"),
+        ("antigravity", "1.5.14"),
+    ] {
+        let versions = by_adapter
+            .get(adapter)
+            .unwrap_or_else(|| panic!("missing samples for adapter `{adapter}`"));
+        assert_eq!(versions.len(), 1, "adapter `{adapter}` version count");
+        let (version, scenarios) = versions.iter().next().unwrap();
+        assert_eq!(version, expected_version, "adapter `{adapter}` version");
+        let missing: Vec<&String> = expected_scenarios.difference(scenarios).collect();
+        assert!(
+            missing.is_empty(),
+            "adapter `{adapter}` {version} missing core scenarios {missing:?}; found {scenarios:?}"
+        );
+    }
+}
+
+fn find_forbidden_marker(text: &str) -> Option<&'static str> {
+    const SUBSTRINGS: [&str; 6] = ["/home/", "/Users/", "C:\\", "@", "Bearer ", "ghp_"];
+    if let Some(marker) = SUBSTRINGS.into_iter().find(|marker| text.contains(marker)) {
+        return Some(marker);
+    }
+    let has_sk_token = text.match_indices("sk-").any(|(idx, _)| {
+        text[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !ch.is_alphanumeric() && ch != '_')
+    });
+    has_sk_token.then_some("sk-")
+}
+
+#[test]
+fn sanitization_scan_matches_sk_only_at_token_start() {
+    assert_eq!(find_forbidden_marker("task-1"), None);
+    assert_eq!(find_forbidden_marker("ask-user"), None);
+    assert_eq!(find_forbidden_marker("my_sk-1"), None);
+    assert_eq!(find_forbidden_marker("sk-test-123"), Some("sk-"));
+    assert_eq!(find_forbidden_marker("api_key=sk-test"), Some("sk-"));
+    assert_eq!(find_forbidden_marker("token sk-1"), Some("sk-"));
+}
+
+#[test]
+fn checked_in_corpus_payloads_contain_no_unsanitized_paths_emails_or_tokens() {
+    fn walk_strings(value: &Value, visit: &mut impl FnMut(&str)) {
+        match value {
+            Value::String(text) => visit(text),
+            Value::Array(items) => items.iter().for_each(|item| walk_strings(item, visit)),
+            Value::Object(map) => map.values().for_each(|item| walk_strings(item, visit)),
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+
+    for entry in corpus().expect("checked-in sample corpus loads") {
+        for step in &entry.sample.steps {
+            let Step::Input(input) = step else {
+                continue;
+            };
+            let values: Vec<&Value> = match &input.channel {
+                ChannelInput::Hook { payload, .. } | ChannelInput::Statusline { payload } => {
+                    vec![payload]
+                }
+                ChannelInput::Transcript { rows, .. } | ChannelInput::SessionFile { rows, .. } => {
+                    rows.iter().collect()
+                }
+            };
+            for value in values {
+                walk_strings(value, &mut |text| {
+                    if let Some(marker) = find_forbidden_marker(text) {
+                        panic!(
+                            "{} payload contains forbidden marker {marker:?}: {text:?}",
+                            entry.path.display()
+                        );
+                    }
+                });
+            }
+        }
+    }
+}

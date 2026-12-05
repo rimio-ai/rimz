@@ -1,0 +1,67 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.14",
+  "scenario": "context_fill",
+  "provenance": "synthetic",
+  "citation": "PreInvocation hook from docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events; 1.5.14 embedded hook doc). context_window.used_percentage verified in google-antigravity/antigravity-cli@1.5.14 (commit b9f5bf40b9e9e66f417f7bc6e8c0b22a079bc51a) examples/statusline/statusline.sh. Unverified at 1.5.14: nonzero context_window_size, remaining_percentage, total_*_tokens, and current_usage keys come from the unversioned living docs example at https://antigravity.google/docs/cli/statusline/ (read 2026-11-22, mirrored in #payload); no 1.5.14 capture recorded nonzero statusline usage. The living-docs example numbers were adjusted so used_percentage (14.0, remaining_percentage 86.0) equals current_usage (120000 + 0 + 26801 = 146801) over context_window_size (1048576, 14.00%).",
+  "clock_epoch": "2026-11-21T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "conversationId": "00000000-0000-4000-8000-000000000015",
+          "workspacePaths": [
+            "/workspace/sample"
+          ],
+          "modelName": "gemini-4-neon-high",
+          "lastUserInput": "Summarize the module layout.",
+          "hookEventName": "PreInvocation",
+          "cwd": "/workspace/sample",
+          "invocationNum": 0,
+          "initialNumSteps": 1
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "session_id": "00000000-0000-4000-8000-000000000015",
+          "conversation_id": "00000000-0000-4000-8000-000000000015",
+          "version": "1.5.14",
+          "product": "antigravity",
+          "context_window": {
+            "total_input_tokens": 146801,
+            "total_output_tokens": 346,
+            "context_window_size": 1048576,
+            "used_percentage": 14.0,
+            "remaining_percentage": 86.0,
+            "current_usage": {
+              "input_tokens": 120000,
+              "output_tokens": 346,
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 26801
+            }
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running",
+      "context_fill_pct": 14
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "adapter": "codex",
+  "version": "0.163.0",
+  "scenario": "question_waiting",
+  "provenance": "source-derived",
+  "citation": "docs/externals/agent-adapter/codex-reference.md (#common-input, #events, #questions-and-plan-approval); verified at openai/codex@rust-v0.163.0 (commit 83086188ae0614bd882818ff1aa23f3194962012, 2026-10-15): codex-rs/hooks/src/schema.rs::PreToolUseCommandInput, codex-rs/core/src/tools/handlers/request_user_input_spec.rs::RequestUserInputToolArgs, and codex-rs/protocol/src/request_user_input.rs::RequestUserInputQuestion.",
+  "clock_epoch": "2026-10-15T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000004",
+          "turn_id": "turn-0004",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "UserPromptSubmit",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "prompt": "Pick the target option."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PreToolUse",
+        "payload": {
+          "session_id": "019a0000-0000-7000-8000-000000000004",
+          "turn_id": "turn-0004",
+          "transcript_path": null,
+          "cwd": "/workspace/sample",
+          "hook_event_name": "PreToolUse",
+          "model": "gpt-5.5-codex",
+          "permission_mode": "default",
+          "tool_name": "request_user_input",
+          "tool_use_id": "call_sample_000004",
+          "tool_input": {
+            "questions": [
+              {
+                "id": "route",
+                "header": "Route",
+                "question": "Pick a path?",
+                "options": [
+                  {
+                    "label": "Blue (Recommended)",
+                    "description": "Safer rollout."
+                  },
+                  {
+                    "label": "Green",
+                    "description": "Faster rollout."
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting"
+    }
+  ]
+}

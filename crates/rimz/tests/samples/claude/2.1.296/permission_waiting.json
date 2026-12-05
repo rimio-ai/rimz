@@ -1,0 +1,52 @@
+{
+  "adapter": "claude",
+  "version": "2.1.296",
+  "scenario": "permission_waiting",
+  "provenance": "source-derived",
+  "citation": "Envelope (session_id, cwd, permission_mode, hook_event_name, tool_name, tool_input, no tool_use_id) and Bash tool name from docs/externals/agent-adapter/claude-reference.md (#common-input, #hooks-rimz-wires; tag v2.1.296, commit 2301018b1f61073c501a8e7a4813ef48c239163b, checked 2026-10-12). Inner tool_input.command verified statically on 2026-12-05 in embedded JS of @anthropic-ai/claude-code-linux-x64@2.1.296 (https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.296.tgz, package/claude): executePermissionRequestHooks forwards hook_event_name \"PermissionRequest\", tool_name, and tool_input, and the shell-execution tool inputSchema requires only string field command (timeout, description, run_in_background, dangerouslyDisableSandbox are optional).",
+  "clock_epoch": "2026-10-09T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "UserPromptSubmit",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000000003",
+          "cwd": "/workspace/sample",
+          "permission_mode": "default",
+          "hook_event_name": "UserPromptSubmit",
+          "prompt": "Run the smoke check."
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "hook",
+        "event": "PermissionRequest",
+        "payload": {
+          "session_id": "00000000-0000-4000-8000-000000000003",
+          "cwd": "/workspace/sample",
+          "permission_mode": "default",
+          "hook_event_name": "PermissionRequest",
+          "tool_name": "Bash",
+          "tool_input": {
+            "command": "echo ok"
+          }
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting"
+    }
+  ]
+}

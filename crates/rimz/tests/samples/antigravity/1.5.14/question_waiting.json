@@ -1,0 +1,93 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.14",
+  "scenario": "question_waiting",
+  "provenance": "synthetic",
+  "citation": "PreInvocation hook from docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events; 1.5.14 embedded hook doc and 2026-11-22 1.5.14 capture confirming transcript_full.jsonl basename). ask_question argument names from #tool-vocabulary (living docs https://antigravity.google/docs/hooks/ read 2026-11-22; 1.5.13 custom-agent capture). Unverified at 1.5.14: the transcript_full.jsonl PLANNER_RESPONSE ask_question row shape (tool_calls[].args.questions JSON array) was last captured on Antigravity 1.1.2 (#transcripts) and was not re-captured on 1.5.14.",
+  "clock_epoch": "2026-11-21T12:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000014/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-11-21T12:00:00Z",
+            "content": "Pick the target option."
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "conversationId": "00000000-0000-4000-8000-000000000014",
+          "workspacePaths": [
+            "/workspace/sample"
+          ],
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000014/.system_generated/logs/transcript_full.jsonl",
+          "modelName": "gemini-4-neon-high",
+          "lastUserInput": "Pick the target option.",
+          "hookEventName": "PreInvocation",
+          "cwd": "/workspace/sample",
+          "invocationNum": 0,
+          "initialNumSteps": 1
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 2000,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000014/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-11-21T12:00:02Z",
+            "content": "",
+            "tool_calls": [
+              {
+                "name": "ask_question",
+                "args": {
+                  "questions": [
+                    {
+                      "question": "Which option should be used?",
+                      "options": [
+                        "Alpha",
+                        "Beta"
+                      ],
+                      "is_multi_select": false
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "waiting"
+    }
+  ]
+}
