@@ -1049,6 +1049,246 @@ fn room_account_reset_refuses_unreadable_core_without_writing() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn room_account_reset_all_unpins_every_kind_with_alphabetical_receipts() {
+    let env = Env::new();
+    succeeded(&accounts(&env, &["add", "codex", "work"]));
+    trust_codex_account(&env, &env.rimz_home().join("accounts/codex/work"));
+    succeeded(&accounts(&env, &["add", "claude", "team"]));
+    succeeded(&accounts(&env, &["use", "--global", "codex", "work"]));
+    let project_config = env.project_root.join(".rimz/config.toml");
+    std::fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+    std::fs::write(&project_config, "[accounts]\nclaude = \"team\"\n").unwrap();
+    succeeded(&env.rimz().args(["trust", "grant"]).output().unwrap());
+    env.record(&env.project_root);
+    succeeded(&room_accounts(&env, &["use", "codex", "default"]));
+    succeeded(&room_accounts(&env, &["use", "claude", "default"]));
+    env.store()
+        .begin_agent_launch_batch(
+            &[rimz::store::writer::AgentLaunchRequest {
+                kind: rimz::ids::AgentKind::new_unchecked("codex"),
+                login: rimz::store::writer::LaunchLogin::RoomDefault,
+                agent_id: rimz::ids::AgentSessionId::from("bulk-reset-runner"),
+                name: rimz::store::writer::AgentLaunchName::Explicit("runner".to_owned()),
+                launch: rimz::agents::LaunchParams::default(),
+                run_id: None,
+                prompt: None,
+            }],
+            rimz::store::writer::AgentLaunchScope {
+                session_name: env.resolve_workspace(&env.project_root).session_name,
+                cwd: env.project_root.clone(),
+                branch: None,
+                description: None,
+            },
+        )
+        .unwrap();
+    let config = env.rimz_home().join("config.toml");
+    let before_config = std::fs::read(&config).unwrap();
+    let reset = succeeded(&room_accounts(&env, &["use", "--reset"]));
+    assert_eq!(
+        reset.trim(),
+        concat!(
+            "this room now follows the project default for claude (`claude@team`); new launches only; 0 running claude agent(s) stay on claude@default\n",
+            "this room now follows the machine default for codex (`codex@work`); new launches only; 1 running codex agent(s) stay on codex@default",
+        ),
+        "{reset}"
+    );
+    let record = rimz::workspace::record::read(&env.store().paths().workspace_record).unwrap();
+    let record_json = serde_json::to_value(record).unwrap();
+    assert!(
+        record_json.get("pins").is_none(),
+        "bulk reset clears every pin: {record_json}"
+    );
+    assert_eq!(std::fs::read(&config).unwrap(), before_config);
+
+    let before_record = std::fs::read(&env.store().paths().workspace_record).unwrap();
+    let repeat = succeeded(&room_accounts(&env, &["use", "--reset"]));
+    assert_eq!(
+        repeat.trim(),
+        "this room already follows defaults (no pinned accounts)",
+        "{repeat}"
+    );
+    assert_eq!(
+        std::fs::read(&env.store().paths().workspace_record).unwrap(),
+        before_record
+    );
+}
+
+#[test]
+fn room_account_reset_all_when_nothing_pinned_is_a_noop_without_provider_checks() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let project_config = env.project_root.join(".rimz/config.toml");
+    std::fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+    std::fs::write(&project_config, "[accounts]\ncodex = \"work\"\n").unwrap();
+    let path = env.store().paths().workspace_record.clone();
+    let before = std::fs::read(&path).unwrap();
+    let output = succeeded(&room_accounts(&env, &["use", "--reset"]));
+    assert_eq!(
+        output.trim(),
+        "this room already follows defaults (no pinned accounts)",
+        "{output}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn room_account_reset_all_refuses_when_any_pinned_kind_fails_without_writing() {
+    // Missing home on one of two pinned kinds leaves both pins intact.
+    {
+        let env = Env::new();
+        let home = env.home_root.join("missing-home");
+        succeeded(&accounts(&env, &["add", "claude", "team"]));
+        succeeded(&accounts(
+            &env,
+            &["add", "codex", "work", "--home", home.to_str().unwrap()],
+        ));
+        trust_codex_account(&env, &home);
+        succeeded(&accounts(&env, &["use", "--global", "claude", "team"]));
+        succeeded(&accounts(&env, &["use", "--global", "codex", "work"]));
+        env.record(&env.project_root);
+        succeeded(&room_accounts(&env, &["use", "claude", "default"]));
+        succeeded(&room_accounts(&env, &["use", "codex", "default"]));
+        std::fs::remove_dir_all(&home).unwrap();
+        let path = env.store().paths().workspace_record.clone();
+        let before = std::fs::read(&path).unwrap();
+        let error = failed(&room_accounts(&env, &["use", "--reset"]));
+        assert!(
+            error.contains("is not a directory; run `rimz accounts add codex work`")
+                && !error.contains("untrusted"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let record = rimz::workspace::record::read(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(record).unwrap()["pins"],
+            json!({"claude": "default", "codex": "default"})
+        );
+    }
+
+    // Untrusted project account selection leaves both pins intact.
+    {
+        let env = Env::new();
+        succeeded(&accounts(&env, &["add", "claude", "team"]));
+        succeeded(&accounts(&env, &["add", "codex", "work"]));
+        trust_codex_account(&env, &env.rimz_home().join("accounts/codex/work"));
+        env.record(&env.project_root);
+        succeeded(&room_accounts(&env, &["use", "claude", "team"]));
+        succeeded(&room_accounts(&env, &["use", "codex", "default"]));
+        let project_config = env.project_root.join(".rimz/config.toml");
+        std::fs::create_dir_all(project_config.parent().unwrap()).unwrap();
+        std::fs::write(&project_config, "[accounts]\ncodex = \"work\"\n").unwrap();
+        let path = env.store().paths().workspace_record.clone();
+        let before = std::fs::read(&path).unwrap();
+        let error = failed(&room_accounts(&env, &["use", "--reset"]));
+        assert!(
+            error.contains("cannot reset this room's account")
+                && error.contains("project account selections in .rimz/config.toml are untrusted")
+                && error.contains("rimz trust grant"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let record = rimz::workspace::record::read(&path).unwrap();
+        assert_eq!(
+            serde_json::to_value(record).unwrap()["pins"],
+            json!({"claude": "team", "codex": "default"})
+        );
+    }
+
+    // Unreadable machine config.toml refuses when a kind is pinned.
+    {
+        let env = Env::new();
+        env.record(&env.project_root);
+        succeeded(&room_accounts(&env, &["use", "claude", "default"]));
+        let path = env.store().paths().workspace_record.clone();
+        let before = std::fs::read(&path).unwrap();
+        let config = env.rimz_home().join("config.toml");
+        std::fs::write(&config, "[accounts.use\n").unwrap();
+        let error = failed(&room_accounts(&env, &["use", "--reset"]));
+        let config = config.display();
+        assert!(
+            error.contains("cannot reset this room's account")
+                && error.contains(&format!(
+                    "cannot resolve this room's account: cannot load {config} — the file has a TOML error"
+                ))
+                && error.contains(&format!(
+                    "; correct {config}, then retry; `rimz config get` shows the strict error"
+                ))
+                && !error.contains("untrusted"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
+fn room_account_reset_all_refuses_outside_a_room_and_on_mismatched_root() {
+    let env = Env::new();
+    let outside = failed(&accounts(&env, &["use", "--reset"]));
+    assert!(
+        outside.contains(
+            "`rimz accounts use` changes the running room it is run inside; run it inside one, or pass --global to set the machine default for new rooms and rooms following it"
+        ),
+        "{outside}"
+    );
+
+    env.record(&env.project_root);
+    let other = env.home_root.join("other-room");
+    std::fs::create_dir_all(&other).unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    let mismatched = failed(
+        &hermetic(&env, &mut env.rimz())
+            .envs(rimz::workspace::pin_env(
+                &workspace.workspace_id,
+                &workspace.project_root,
+            ))
+            .args([
+                "--root",
+                other.to_str().unwrap(),
+                "accounts",
+                "use",
+                "--reset",
+            ])
+            .output()
+            .unwrap(),
+    );
+    assert!(
+        mismatched.contains("names another room; drop --root or run the command inside that room"),
+        "{mismatched}"
+    );
+}
+
+#[test]
+fn room_account_reset_all_clears_default_pin_without_named_accounts_and_ignores_unpinned_errors() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store()
+        .switch_room_login(
+            &workspace,
+            &rimz::ids::AgentKind::new_unchecked("opencode"),
+            &rimz::ids::LoginName::default_login(),
+        )
+        .unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[accounts.use]\ncodex = \"missing\"\n",
+    )
+    .unwrap();
+    let reset = succeeded(&room_accounts(&env, &["use", "--reset"]));
+    assert_eq!(
+        reset.trim(),
+        "this room now follows the provider default for opencode (`opencode@default`); new launches only; 0 running opencode agent(s) stay on opencode@default",
+        "{reset}"
+    );
+    let record = rimz::workspace::record::read(&env.store().paths().workspace_record).unwrap();
+    assert!(
+        serde_json::to_value(record).unwrap().get("pins").is_none(),
+        "orphan default pin is removed"
+    );
+}
+
 #[test]
 fn room_account_switch_changes_only_the_room_default() {
     let env = Env::new();

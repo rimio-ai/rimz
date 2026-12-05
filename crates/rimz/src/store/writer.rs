@@ -554,27 +554,27 @@ impl Store {
         })
     }
 
-    /// Follow live defaults for one provider; an absent pin does not rewrite the record.
+    /// Follow live defaults for the given providers; absent pins do not rewrite the record.
     #[must_use = "durability barrier; check the result"]
-    pub fn unpin_room_login(
+    pub fn unpin_room_logins<'a>(
         &self,
         workspace: &ResolvedWorkspace,
-        kind: &AgentKind,
-    ) -> Result<Option<crate::ids::LoginName>> {
+        kinds: impl IntoIterator<Item = &'a AgentKind>,
+    ) -> Result<crate::ids::RoomLogins> {
         self.commit(|txn| {
             let prior = record::read_optional(&txn.paths.workspace_record)?;
-            let Some(name) = prior
-                .as_ref()
-                .and_then(|record| record.pins.get(kind))
-                .cloned()
-            else {
-                return Ok(None);
-            };
             let mut record =
                 workspace_record_preserving_room_state(prior.as_ref(), workspace, None);
-            record.pins.remove(kind);
-            record::write(txn.paths, &record)?;
-            Ok(Some(name))
+            let mut removed = crate::ids::RoomLogins::new();
+            for kind in kinds {
+                if let Some(name) = record.pins.remove(kind) {
+                    removed.insert(kind.clone(), name);
+                }
+            }
+            if !removed.is_empty() {
+                record::write(txn.paths, &record)?;
+            }
+            Ok(removed)
         })
     }
 

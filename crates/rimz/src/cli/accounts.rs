@@ -98,16 +98,18 @@ enum AccountsSubcmd {
         #[arg(long, value_name = "TS")]
         until: Option<String>,
     },
-    /// Pin this room's launch account, or change the live machine default with --global.
+    /// Pin or unpin this room's launch accounts, or change the live machine default with --global.
     Use {
         /// Set the default for new rooms and rooms following the machine default.
         #[arg(long)]
         global: bool,
-        /// Unpin this kind and follow the project or machine default live.
+        /// Unpin this kind (or every pinned kind when KIND is omitted) and follow the
+        /// project or machine default live.
         #[arg(long, conflicts_with_all = ["name", "global"])]
         reset: bool,
-        /// Provider kind: claude, codex, pi, antigravity, or grok.
-        kind: String,
+        /// Provider kind: claude, codex, pi, antigravity, or grok (optional with --reset).
+        #[arg(required_unless_present = "reset")]
+        kind: Option<String>,
         /// Declared account name, or `default` for the provider's own home.
         #[arg(required_unless_present = "reset")]
         name: Option<LoginName>,
@@ -202,10 +204,31 @@ pub fn run(args: AccountsArgs, globals: &GlobalFlags) -> Result<()> {
             kind, name, global, ..
         } => {
             if global {
-                // Clap requires a name unless --reset, which conflicts with --global.
-                use_account(&kind, &name.expect("a global selection has a name"))
+                // Clap requires kind and name unless --reset, which conflicts with --global.
+                use_account(
+                    &kind.expect("a global selection has a kind"),
+                    &name.expect("a global selection has a name"),
+                )
             } else {
-                use_room_account(globals, &account_kind(&kind)?, name.as_ref())
+                match (kind, name) {
+                    (Some(kind), Some(name)) => {
+                        let kind = account_kind(&kind)?;
+                        use_room_account(
+                            globals,
+                            RoomAccountAction::Pin {
+                                kind: &kind,
+                                name: &name,
+                            },
+                        )
+                    }
+                    (Some(kind), None) => {
+                        let kind = account_kind(&kind)?;
+                        use_room_account(globals, RoomAccountAction::Reset(Some(&kind)))
+                    }
+                    (None, None) => use_room_account(globals, RoomAccountAction::Reset(None)),
+                    // Clap fills positional `kind` before positional `name`.
+                    (None, Some(_)) => unreachable!("positional kind precedes positional name"),
+                }
             }
         }
     }
@@ -754,11 +777,31 @@ fn lexical_home(login: &ProviderLogin) -> Option<PathBuf> {
     login.home().map(normalize_path_lexical)
 }
 
-fn use_room_account(
-    globals: &GlobalFlags,
+enum RoomAccountAction<'a> {
+    Pin {
+        kind: &'a AgentKind,
+        name: &'a LoginName,
+    },
+    Reset(Option<&'a AgentKind>),
+}
+
+fn count_running_agents(
+    agents: &[rimz::agents::AgentState],
     kind: &AgentKind,
-    name: Option<&LoginName>,
-) -> Result<()> {
+    prior: Option<&LoginName>,
+) -> usize {
+    agents
+        .iter()
+        .filter(|agent| {
+            agent.kind == *kind
+                && agent.ended_at.is_none()
+                && !agent.is_provider_subagent()
+                && prior.is_none_or(|prior| agent.login_key().name == *prior)
+        })
+        .count()
+}
+
+fn use_room_account(globals: &GlobalFlags, action: RoomAccountAction<'_>) -> Result<()> {
     let root = super::pinned_room_root().context(
         "`rimz accounts use` changes the running room it is run inside; run it inside one, or pass --global to set the machine default for new rooms and rooms following it",
     )?;
@@ -781,95 +824,113 @@ fn use_room_account(
         Some(&workspace.project_root),
         &machine,
     )?;
-    let mut prior_pin = current.pin(kind).cloned();
-    let prior_account = current
-        .account(kind)
-        .ok()
-        .filter(|account| account.source != rimz::agents::LoginSource::Pinned);
-    let mut pins = current.pinned_names();
-    if let Some(name) = name {
-        pins.insert(kind.clone(), name.clone());
-    } else {
-        pins.remove(kind);
-    }
-    let selected = rimz::agents::resolve_room_accounts(&pins, &workspace.project_root, &machine);
-    let account = selected.account(kind).with_context(|| {
-        if name.is_none() {
-            "cannot reset this room's account"
-        } else {
-            "cannot select this room's account"
-        }
-    })?;
-    let ambient = rimz::agents::ambient_env();
-    if let Some(name) = name {
-        require_mount_view(kind, name, &ambient)?;
-    }
-    selected
-        .login(kind, &machine.accounts)?
-        .preflight(&ambient)?;
-    let snapshot = store.snapshot_cached().context("reading agent snapshot")?;
-    let heading = if name.is_none() {
-        store.unpin_room_login(&workspace, kind)?;
-        let change = if prior_pin.is_some() {
-            "now"
-        } else {
-            "already"
-        };
-        format!(
-            "this room {change} follows the {} for {kind} (`{kind}@{}`)",
-            account.source, account.name
-        )
-    } else {
-        prior_pin = store.switch_room_login(&workspace, kind, &account.name)?;
-        if prior_pin.as_ref() == Some(&account.name) {
-            return render::finish(writeln!(
-                render::out(),
-                "this room already launches {kind} on `{kind}@{}` (pinned)",
-                account.name
-            ));
-        }
-        let suffix = if prior_pin.is_some() {
-            String::new()
-        } else if let Some(prior) = &prior_account {
-            format!(" (pinned, was {})", prior.source)
-        } else {
-            " (pinned)".to_owned()
-        };
-        format!(
-            "this room now launches {kind} on account `{kind}@{}`{suffix}",
-            account.name
-        )
-    };
-    if name.is_none() && prior_pin.is_none() {
-        return render::finish(writeln!(render::out(), "{heading}"));
-    }
-    let prior = prior_pin.or_else(|| prior_account.map(|account| account.name));
-    let count = snapshot
-        .agents
-        .iter()
-        .filter(|agent| {
-            agent.kind == *kind
-                && agent.ended_at.is_none()
-                && !agent.is_provider_subagent()
-                && prior
-                    .as_ref()
-                    .is_none_or(|prior| agent.login_key().name == *prior)
-        })
-        .count();
-    let remaining = match prior {
-        Some(prior) => format!(
-            "{count} running {kind} agent(s) stay on {}",
-            LoginKey {
-                kind: kind.clone(),
-                name: prior
+    match action {
+        RoomAccountAction::Reset(target) => {
+            let mut pins = current.pinned_names();
+            let targets: Vec<AgentKind> = match target {
+                Some(kind) => vec![kind.clone()],
+                None => pins.keys().cloned().collect(),
+            };
+            if targets.is_empty() {
+                return render::finish(writeln!(
+                    render::out(),
+                    "this room already follows defaults (no pinned accounts)"
+                ));
             }
-        ),
-        None => format!("{count} running {kind} agent(s) stay on their accounts"),
-    };
-    render::finish(writeln!(
-        render::out(),
-        "{heading}; new launches only; {remaining}"
-    ))
+            for kind in &targets {
+                pins.remove(kind);
+            }
+            let selected =
+                rimz::agents::resolve_room_accounts(&pins, &workspace.project_root, &machine);
+            let ambient = rimz::agents::ambient_env();
+            let mut validated = BTreeMap::new();
+            for kind in &targets {
+                let account = selected
+                    .account(kind)
+                    .context("cannot reset this room's account")?;
+                selected
+                    .login(kind, &machine.accounts)?
+                    .preflight(&ambient)?;
+                validated.insert(kind.clone(), account);
+            }
+            let snapshot = store.snapshot_cached().context("reading agent snapshot")?;
+            let removed = store.unpin_room_logins(&workspace, &targets)?;
+            let mut out = render::out();
+            for (kind, account) in &validated {
+                let line = match removed.get(kind) {
+                    Some(prior) => {
+                        let count = count_running_agents(&snapshot.agents, kind, Some(prior));
+                        format!(
+                            "this room now follows the {} for {kind} (`{kind}@{}`); new launches only; {count} running {kind} agent(s) stay on {}",
+                            account.source,
+                            account.name,
+                            LoginKey {
+                                kind: kind.clone(),
+                                name: prior.clone(),
+                            },
+                        )
+                    }
+                    None => format!(
+                        "this room already follows the {} for {kind} (`{kind}@{}`)",
+                        account.source, account.name
+                    ),
+                };
+                render::finish(writeln!(out, "{line}"))?;
+            }
+            Ok(())
+        }
+        RoomAccountAction::Pin { kind, name } => {
+            let prior_account = current
+                .account(kind)
+                .ok()
+                .filter(|account| account.source != rimz::agents::LoginSource::Pinned);
+            let mut pins = current.pinned_names();
+            pins.insert(kind.clone(), name.clone());
+            let selected =
+                rimz::agents::resolve_room_accounts(&pins, &workspace.project_root, &machine);
+            let account = selected
+                .account(kind)
+                .context("cannot select this room's account")?;
+            let ambient = rimz::agents::ambient_env();
+            require_mount_view(kind, name, &ambient)?;
+            selected
+                .login(kind, &machine.accounts)?
+                .preflight(&ambient)?;
+            let snapshot = store.snapshot_cached().context("reading agent snapshot")?;
+            let prior_pin = store.switch_room_login(&workspace, kind, &account.name)?;
+            if prior_pin.as_ref() == Some(&account.name) {
+                return render::finish(writeln!(
+                    render::out(),
+                    "this room already launches {kind} on `{kind}@{}` (pinned)",
+                    account.name
+                ));
+            }
+            let suffix = if prior_pin.is_some() {
+                String::new()
+            } else if let Some(prior) = &prior_account {
+                format!(" (pinned, was {})", prior.source)
+            } else {
+                " (pinned)".to_owned()
+            };
+            let prior = prior_pin.or_else(|| prior_account.map(|account| account.name));
+            let count = count_running_agents(&snapshot.agents, kind, prior.as_ref());
+            let remaining = match prior {
+                Some(prior) => format!(
+                    "{count} running {kind} agent(s) stay on {}",
+                    LoginKey {
+                        kind: kind.clone(),
+                        name: prior
+                    }
+                ),
+                None => format!("{count} running {kind} agent(s) stay on their accounts"),
+            };
+            render::finish(writeln!(
+                render::out(),
+                "this room now launches {kind} on account `{kind}@{}`{suffix}; new launches only; {remaining}",
+                account.name,
+            ))
+        }
+    }
 }
 
 fn use_account(raw_kind: &str, name: &LoginName) -> Result<()> {

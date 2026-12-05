@@ -223,16 +223,40 @@ fn overview_never_prints_the_pace_definition() {
     }
 }
 #[test]
-fn use_reset_takes_only_a_kind() {
-    let parsed = AccountsHarness::try_parse_from(["accounts", "use", "--reset", "codex"]);
-    assert!(parsed.is_ok(), "{parsed:?}");
-    for argv in [
-        vec!["accounts", "use", "--reset", "codex", "work"],
-        vec!["accounts", "use", "--reset", "--global", "codex"],
-        vec!["accounts", "use", "codex"],
-        vec!["accounts", "use", "--reset"],
+fn use_reset_takes_an_optional_kind() {
+    let cases: &[(&[&str], bool)] = &[
+        (&["accounts", "use", "--reset"], true),
+        (&["accounts", "use", "--reset", "codex"], true),
+        (&["accounts", "use"], false),
+        (&["accounts", "use", "codex"], false),
+        (&["accounts", "use", "--global"], false),
+        (&["accounts", "use", "--global", "codex"], false),
+        (&["accounts", "use", "--reset", "--global"], false),
+        (&["accounts", "use", "--reset", "--global", "codex"], false),
+        (&["accounts", "use", "--reset", "codex", "work"], false),
+    ];
+    let actual: Vec<(&[&str], bool)> = cases
+        .iter()
+        .map(|(argv, _)| (*argv, AccountsHarness::try_parse_from(*argv).is_ok()))
+        .collect();
+    assert_eq!(actual, cases);
+
+    for (argv, expected_kind) in [
+        (&["accounts", "use", "--reset"][..], None),
+        (&["accounts", "use", "--reset", "codex"][..], Some("codex")),
     ] {
-        assert!(AccountsHarness::try_parse_from(&argv).is_err(), "{argv:?}");
+        let parsed = AccountsHarness::try_parse_from(argv).expect("parse reset");
+        let Some(AccountsSubcmd::Use {
+            global,
+            reset,
+            kind,
+            name,
+        }) = parsed.args.command
+        else {
+            panic!("{argv:?} parsed as another subcommand");
+        };
+        assert!(!global && reset && name.is_none(), "{argv:?}");
+        assert_eq!(kind.as_deref(), expected_kind, "{argv:?}");
     }
 }
 
