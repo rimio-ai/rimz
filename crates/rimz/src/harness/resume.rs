@@ -404,10 +404,16 @@ pub struct ResumeSkip {
 /// `--model`, `--effort`, `--fast` / `--no-fast`, and `--ask` / `--yolo`; the
 /// exec wrapper records the model, effort, and fast mode it launched with, so a
 /// later resume replays them, and `--isolation` is recorded the same way.
+///
+/// When resolution fails, the posture degrades to bare (no kind base), except that a
+/// degradation discarding a legacy `LaunchRecord::agent` value replays the record's saved
+/// model and effort whenever they settle on the session's kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResumePosture {
     pub launch: ResumeLaunchPosture,
-    /// Set when the configured posture cannot apply and the result is bare.
+    /// Set when the configured posture cannot apply and the result degrades to bare (retaining
+    /// saved model and effort only when discarding a legacy `LaunchRecord::agent` value, where
+    /// they settle on the session's kind).
     /// Unattended recovery prints it and continues; restart and fork escalate
     /// [`PostureDegrade::KindChanged`] because switching providers under a
     /// running agent is a decision the user makes, not a fallback.
@@ -437,7 +443,9 @@ pub enum PostureDegrade {
 
 impl ResumePosture {
     /// The resolved posture, or the bare posture carrying why resolution failed, along with any
-    /// recorded `loop_section` and supported `code_mode` (plus its bare switch argv).
+    /// recorded `loop_section`, supported `code_mode` (plus its bare switch argv), and (when
+    /// discarding a legacy `LaunchRecord::agent` value) the record's saved model and effort if
+    /// they settle on the session's kind.
     fn degrade_to_bare(
         request: PostureRequest<'_>,
         resolved: Result<ResumeLaunchPosture, PostureDegrade>,
@@ -481,6 +489,11 @@ impl ResumePosture {
                         launch.args.extend(args);
                     }
                 }
+                if discarded_legacy_agent.is_some()
+                    && let Some(record) = request.record
+                {
+                    apply_degraded_legacy_tuning(&mut launch, request.kind, record);
+                }
                 let loop_section = request
                     .record
                     .and_then(|record| record.loop_section.clone());
@@ -514,6 +527,75 @@ impl ResumePosture {
             }
         }
     }
+}
+
+/// Replay a degraded legacy record's saved model and effort through the same preset path a
+/// resolved replay uses, committing only when the tuning settles on `kind`. Called before
+/// `launch.record` is attached so `normalize_cell_preset` does not rewrite the converted record.
+fn apply_degraded_legacy_tuning(
+    launch: &mut ResumeLaunchPosture,
+    kind: &AgentKind,
+    record: &crate::agents::LaunchRecord,
+) {
+    if record.model.is_none() && record.effort.is_none() {
+        return;
+    }
+    let Some(adapter) = find_definition(kind.as_str()) else {
+        return;
+    };
+    let mut cell = launch.clone().into_cell(kind.clone(), None);
+    cell.launch.model.clone_from(&record.model);
+    cell.launch.effort.clone_from(&record.effort);
+    if apply_record_preset_args(&mut cell.args, adapter, record, None).is_err()
+        || settle_cell_preset(&mut cell, adapter).is_err()
+    {
+        return;
+    }
+    launch.args = cell.args;
+    launch.model = cell.launch.model;
+    launch.effort = cell.launch.effort;
+    if launch.effort.is_some() {
+        launch.tuning.effort = Some(TuningSource::Recorded);
+    }
+}
+
+/// Render a saved record's model, effort, and optional fast toggle onto `args`, replacing any
+/// prior model or effort flags the record overrides.
+fn apply_record_preset_args(
+    args: &mut Vec<String>,
+    adapter: &crate::agents::AgentDefinition,
+    record: &crate::agents::LaunchRecord,
+    fast: Option<bool>,
+) -> Result<(), crate::harness::plan::LaunchFinalizeError> {
+    let preset = crate::agents::LaunchPreset {
+        model: record.model.clone(),
+        effort: record.effort.clone(),
+        fast,
+        ..Default::default()
+    };
+    let mut replaced = Vec::new();
+    if record.model.is_some() {
+        replaced.push(crate::agents::PresetField::Model);
+    }
+    if record.effort.is_some() {
+        replaced.push(crate::agents::PresetField::Effort);
+    }
+    crate::harness::plan::apply_preset_args(args, adapter, &preset, &replaced, None)
+}
+
+/// Normalize a replay cell's preset against `adapter` and re-render any rendered effort arg that
+/// settled for the final model.
+fn settle_cell_preset(
+    cell: &mut crate::harness::spec::AgentCell,
+    adapter: &crate::agents::AgentDefinition,
+) -> Result<(), crate::harness::plan::LaunchFinalizeError> {
+    let model = cell.launch.model.clone();
+    let rendered_effort = cell.launch.effort.is_some();
+    crate::harness::plan::normalize_cell_preset(cell, adapter, model.as_deref());
+    if rendered_effort {
+        crate::harness::plan::settle_effort_arg(cell, adapter)?;
+    }
+    Ok(())
 }
 
 /// Replay a bare row's requested mode, or settle its provider default.
@@ -761,46 +843,22 @@ fn resolve_posture_with_role(
         {
             cell.launch.tier = None;
         }
-        if let Some(adapter) = find_definition(request.kind.as_str()) {
-            let preset = crate::agents::LaunchPreset {
-                model: record.model.clone(),
-                effort: record.effort.clone(),
-                fast,
-                ..Default::default()
-            };
-            let mut replaced = Vec::new();
-            if record.model.is_some() {
-                replaced.push(crate::agents::PresetField::Model);
-            }
-            if record.effort.is_some() {
-                replaced.push(crate::agents::PresetField::Effort);
-            }
-            if let Err(err) = crate::harness::plan::apply_preset_args(
-                &mut cell.args,
-                adapter,
-                &preset,
-                &replaced,
-                None,
-            ) {
-                return Err(PostureDegrade::Unresolved {
-                    profile: name.to_owned(),
-                    reason: err.to_string(),
-                });
-            }
-        }
-    }
-    if let Some(adapter) = find_definition(cell.kind.as_str()) {
-        let model = cell.launch.model.clone();
-        let rendered_effort = cell.launch.effort.is_some();
-        crate::harness::plan::normalize_cell_preset(&mut cell, adapter, model.as_deref());
-        if rendered_effort
-            && let Err(err) = crate::harness::plan::settle_effort_arg(&mut cell, adapter)
+        if let Some(adapter) = find_definition(request.kind.as_str())
+            && let Err(err) = apply_record_preset_args(&mut cell.args, adapter, &record, fast)
         {
             return Err(PostureDegrade::Unresolved {
                 profile: name.to_owned(),
                 reason: err.to_string(),
             });
         }
+    }
+    if let Some(adapter) = find_definition(cell.kind.as_str())
+        && let Err(err) = settle_cell_preset(&mut cell, adapter)
+    {
+        return Err(PostureDegrade::Unresolved {
+            profile: name.to_owned(),
+            reason: err.to_string(),
+        });
     }
     if let Some(((name, team), role)) = team.zip(role) {
         cell.team_prompt = crate::harness::spec::role_team_prompt(

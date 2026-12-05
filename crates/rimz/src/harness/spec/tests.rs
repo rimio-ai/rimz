@@ -4974,6 +4974,12 @@ fn pinned_tier_walk_climbs_to_eligible_row_and_refuses_when_none_qualify() {
     .unwrap();
     let cell = layout.agent_cells().next().unwrap();
     assert_eq!(cell.kind.as_str(), "codex");
+    assert_eq!(
+        cell.args.first().map(String::as_str),
+        Some("--model"),
+        "codex climb carries no variant prefix: {:?}",
+        cell.args
+    );
     assert_eq!(cell.launch.model.as_deref(), Some("gpt-5"));
     let stamp = cell.launch.tier.as_deref().expect("tier stamp");
     assert_eq!(stamp.tier, ModelTier::Junior);

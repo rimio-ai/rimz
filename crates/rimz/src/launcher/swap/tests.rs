@@ -1495,4 +1495,42 @@ fn restart_degrades_legacy_record_when_profile_cannot_build_alone_on_session_kin
     assert_eq!(converted.agent, None);
     assert_eq!(converted.model.as_deref(), Some("opus"));
     assert_eq!(converted.effort.as_deref(), Some("high"));
+
+    let req = relaunch_request(
+        &agent,
+        &posture,
+        ExecAction::Resume {
+            session_id: "sess-legacy".into(),
+            extra_args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    let ExecAction::Resume { extra_args, .. } = &req.action else {
+        panic!("expected resume action");
+    };
+    assert_eq!(
+        (
+            req.identity.params.model.as_deref(),
+            req.identity.params.effort.as_deref(),
+            extra_args.windows(2).any(|w| w == ["--model", "opus"]),
+            extra_args.windows(2).any(|w| w == ["--effort", "high"]),
+        ),
+        (Some("opus"), Some("high"), true, true),
+        "degraded legacy relaunch_request must replay saved model and effort: {extra_args:?}"
+    );
+    let crate::harness::spec::Cell::Agent(cell) = restart_cell(&agent, &posture) else {
+        panic!("expected agent cell");
+    };
+    assert_eq!(
+        (
+            cell.launch.model.as_deref(),
+            cell.launch.effort.as_deref(),
+            cell.args.windows(2).any(|w| w == ["--model", "opus"]),
+            cell.args.windows(2).any(|w| w == ["--effort", "high"]),
+        ),
+        (Some("opus"), Some("high"), true, true),
+        "degraded legacy restart_cell must replay saved model and effort: {:?}",
+        cell.args
+    );
 }

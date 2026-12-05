@@ -1129,15 +1129,12 @@ fn resume_start_follows_what_the_kind_reports_on_resume() {
 }
 
 #[test]
-fn bare_harness_seat_loads_kind_base_smart_compact_and_ignores_legacy_record_agent() {
+fn bare_harness_target_loads_kind_base_smart_compact_and_no_agent_skips_machine_config() {
     let mut bare = agent("codex-bare", AgentStatus::Idle);
     bare.kind = AgentKind::new_unchecked("codex");
     bare.profile = None;
     bare.team = None;
-    bare.record = Some(Box::new(crate::agents::LaunchRecord {
-        agent: Some("astra".to_owned()),
-        ..Default::default()
-    }));
+    bare.record = None;
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
     std::fs::write(
@@ -1145,25 +1142,9 @@ fn bare_harness_seat_loads_kind_base_smart_compact_and_ignores_legacy_record_age
         "---\ndescription: Codex base\ntools: [Read]\nsmart-compact: 60k\n---\nCodex house.\n",
     )
     .unwrap();
-    std::fs::write(
-        home.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nsmart-compact: 80k\n---\n",
-    )
-    .unwrap();
     let machine =
         crate::config::MachineConfig::parse_text(&home.path().join("config.toml"), "", home.path())
             .unwrap();
-    let line = SmartCompactSeat::from(&bare).resolve(
-        &TeamsConfig::default(),
-        &machine.agents.profiles,
-        &ProfilesConfig::default(),
-        &HarnessConfig::default(),
-    );
-    assert_eq!(
-        line,
-        Some(crate::store::message::AutoCompact::Tokens(60_000))
-    );
-    // Dispatch loads seat tables whenever any target resolves to an agent (profile-less included).
     let snapshot = SidebarSnapshot::build_with_agents(
         crate::ids::WorkspaceId::from_project_root(home.path()),
         vec![bare.clone()],
@@ -1173,7 +1154,41 @@ fn bare_harness_seat_loads_kind_base_smart_compact_and_ignores_legacy_record_age
         agent: Some(bare),
         pane: None,
     };
-    let _loaded = CompactDefaults::load(home.path(), &snapshot, &[target]);
+
+    // Bare-harness agent targets load seat tables through the machine config and resolve the kind base.
+    let mut loaded_machine = false;
+    let defaults = CompactDefaults::load_with(
+        home.path(),
+        &snapshot,
+        std::slice::from_ref(&target),
+        || panic!("agent target must not take the no-agent fast path"),
+        || {
+            loaded_machine = true;
+            &machine
+        },
+    );
+    assert!(loaded_machine);
+    assert_eq!(
+        defaults.resolve_for(&target, &snapshot),
+        Some(AutoCompact::Tokens(60_000))
+    );
+
+    // No-agent targets skip the full machine-config read and keep only the smart-compact default.
+    let unbound = ResolvedTarget {
+        agent: None,
+        pane: None,
+    };
+    let fast = CompactDefaults::load_with(
+        home.path(),
+        &snapshot,
+        std::slice::from_ref(&unbound),
+        || Some(AutoCompact::Tokens(258_000)),
+        || -> &MachineConfig { panic!("no-agent fast path must not read machine config") },
+    );
+    assert_eq!(
+        fast.resolve_for(&unbound, &snapshot),
+        Some(AutoCompact::Tokens(258_000))
+    );
 }
 
 #[test]

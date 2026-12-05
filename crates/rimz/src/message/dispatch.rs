@@ -994,23 +994,61 @@ struct CompactDefaults {
 
 impl CompactDefaults {
     fn load(root: &Path, snapshot: &SidebarSnapshot, targets: &[ResolvedTarget]) -> Self {
+        Self::load_with(
+            root,
+            snapshot,
+            targets,
+            HarnessConfig::load_smart_compact_lenient,
+            MachineConfig::load_lenient,
+        )
+    }
+
+    fn load_with<M: std::borrow::Borrow<MachineConfig>>(
+        root: &Path,
+        snapshot: &SidebarSnapshot,
+        targets: &[ResolvedTarget],
+        load_smart_compact: impl FnOnce() -> Option<AutoCompact>,
+        load_machine: impl FnOnce() -> M,
+    ) -> Self {
         let has_agent = targets
             .iter()
             .any(|target| target.agent.is_some() || target.bound(snapshot).is_some());
         if !has_agent {
             let mut defaults = Self::default();
-            defaults.harness.smart_compact = HarnessConfig::load_smart_compact_lenient();
+            defaults.harness.smart_compact = load_smart_compact();
             return defaults;
         }
-        let machine = MachineConfig::load_lenient();
+        let machine = load_machine();
+        let machine = machine.borrow();
         let (teams, profiles, subagent_profiles) =
-            crate::config::effective::load_seat_tables(&machine, Some(root));
+            crate::config::effective::load_seat_tables(machine, Some(root));
         Self {
             harness: machine.harness.clone(),
             teams,
             profiles,
             subagent_profiles,
         }
+    }
+
+    fn resolve_for(
+        &self,
+        target: &ResolvedTarget,
+        snapshot: &SidebarSnapshot,
+    ) -> Option<AutoCompact> {
+        target
+            .agent
+            .as_ref()
+            .or_else(|| target.bound(snapshot))
+            .map_or(self.harness.smart_compact, |agent| {
+                agent.tune.smart_compact().unwrap_or_else(|| {
+                    SmartCompactSeat::from(agent).resolve(
+                        &self.teams,
+                        &self.profiles,
+                        &self.subagent_profiles,
+                        &self.harness,
+                    )
+                })
+            })
     }
 }
 
@@ -1065,20 +1103,7 @@ impl DispatchState<'_> {
             message.force = false;
         }
         if let Some(defaults) = self.compact_defaults {
-            message.auto_compact = target
-                .agent
-                .as_ref()
-                .or_else(|| target.bound(self.snapshot))
-                .map_or(defaults.harness.smart_compact, |agent| {
-                    agent.tune.smart_compact().unwrap_or_else(|| {
-                        SmartCompactSeat::from(agent).resolve(
-                            &defaults.teams,
-                            &defaults.profiles,
-                            &defaults.subagent_profiles,
-                            &defaults.harness,
-                        )
-                    })
-                });
+            message.auto_compact = defaults.resolve_for(target, self.snapshot);
         }
         if mode.resuming {
             message.register_by = Some(

@@ -16169,7 +16169,7 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
         (
             "agents",
             "writer",
-            "description: Writer\nagent: claude\nmodel: opus\ntools: [Read]",
+            "description: Writer\nmodel: opus\ntools: [Read]",
         ),
         (
             "subagents",
@@ -16204,7 +16204,12 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
     assert_eq!(on_pi["kind"], "pi", "{on_pi}");
     assert_eq!(on_pi["model"], "opus", "{on_pi}");
 
-    // A3(3): `--harness codex` refuses naming harness, model, and recovery flags.
+    // A3(3): `--model opus --harness pi` explains Pi + opus.
+    let on_pi_explicit = explain(&["writer", "--model", "opus", "--harness", "pi"]);
+    assert_eq!(on_pi_explicit["kind"], "pi", "{on_pi_explicit}");
+    assert_eq!(on_pi_explicit["model"], "opus", "{on_pi_explicit}");
+
+    // A3(4): `--harness codex` refuses naming harness, model, and recovery flags.
     env.rimz()
         .args(["agents", "explain", "writer", "--harness", "codex"])
         .assert()
@@ -16216,12 +16221,12 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
                 .and(contains("--tier")),
         );
 
-    // A3(4): `--model neon` moves to Antigravity + neon.
+    // A3(5): `--model neon` moves to Antigravity + neon.
     let on_neon = explain(&["writer", "--model", "neon"]);
     assert_eq!(on_neon["kind"], "antigravity", "{on_neon}");
     assert_eq!(on_neon["model"], "neon", "{on_neon}");
 
-    // A3(5): `--harness nosuch` refuses listing registered runtime names.
+    // A3(6): `--harness nosuch` refuses listing registered runtime names.
     env.rimz()
         .args(["agents", "explain", "writer", "--harness", "nosuch"])
         .assert()
