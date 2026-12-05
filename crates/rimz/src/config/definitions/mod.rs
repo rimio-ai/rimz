@@ -713,7 +713,7 @@ impl BaseLoad<'_> {
                  `model:`, or set the tier on a profile",
             ));
         }
-        if fm.extends.is_some() {
+        if fm.extends.is_some() || frontmatter::has_key(yaml, "extends") {
             return Err(DefinitionErr::new(
                 path,
                 "sets `extends:`, but a kind base cannot extend another profile",

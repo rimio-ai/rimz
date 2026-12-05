@@ -9980,6 +9980,58 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             err.message,
             "sets `extends:`, but a kind base cannot extend another profile"
         );
+
+        write(
+            root.path(),
+            "agents/claude.md",
+            "---\ndescription: Claude base\nextends:\n---\nBase.",
+        );
+        let loaded = run_load(root.path());
+        assert!(!loaded.agent_profiles.0.contains_key("claude"));
+        let err = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| {
+                panic!("expected kind-base bare extends error: {:?}", loaded.errors)
+            });
+        assert_eq!(
+            err.message,
+            "sets `extends:`, but a kind base cannot extend another profile"
+        );
+    }
+}
+
+#[test]
+fn pack_override_diff_trims_padded_extends_value() {
+    let root = fixture();
+    let pack = linked_pack(root.path(), "crew");
+    definition(
+        pack.path(),
+        "agents/writer.md",
+        "harness: claude\ntools: [Read]",
+        "Ship.",
+    );
+    let custom_text = "---\ndescription: Custom writer\nextends: ' crew:writer '\n---\nExtra.\n";
+    write(root.path(), "agents/writer.md", custom_text);
+    let loaded = load_checked(root.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let item = loaded
+        .pack_items
+        .iter()
+        .find(|item| item.pack.as_str() == "crew" && item.name == "writer")
+        .expect("crew:writer pack item");
+    match super::customization::PackOverride::new(root.path(), item)
+        .diff()
+        .expect("diff")
+    {
+        super::customization::OverrideDiff::Inherits { text } => {
+            assert_eq!(text, custom_text);
+        }
+        other => panic!(
+            "padded extends must diff as Inherits, got {:?}",
+            std::mem::discriminant(&other)
+        ),
     }
 }
 

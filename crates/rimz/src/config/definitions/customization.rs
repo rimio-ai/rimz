@@ -202,7 +202,8 @@ impl<'a> PackOverride<'a> {
                     .ok()
                     .and_then(|parent| parent.extends)
                     .as_deref()
-                    == Some(&self.key())
+                    .map(str::trim)
+                    == Some(self.key().as_str())
                 {
                     return Ok(OverrideDiff::Inherits {
                         text: text.to_owned(),

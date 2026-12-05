@@ -654,6 +654,12 @@ pub(crate) fn split<'a>(path: &Path, text: &'a str) -> Result<(&'a str, &'a str)
     ))
 }
 
+/// Whether the frontmatter mapping declares `key`, even when its value is YAML null.
+pub(super) fn has_key(yaml: &str, key: &str) -> bool {
+    serde_saphyr::from_str::<BTreeMap<String, IgnoredAny>>(yaml)
+        .is_ok_and(|keys| keys.contains_key(key))
+}
+
 pub(super) fn parse<T: serde::de::DeserializeOwned>(
     path: &Path,
     yaml: &str,
