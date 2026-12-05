@@ -87,7 +87,8 @@
 # Defaults for new rooms and rooms following the machine selection live,
 # below room pins and trusted project choices. `rimz accounts use --global`
 # checks a named account's home and hooks first. `rimz accounts use --reset`
-# inside a room unpins that provider so it follows defaults again.
+# inside a room unpins one provider (`--reset <kind>`) or every pinned
+# provider so future launches follow defaults again.
 ## [accounts.use]
 ## codex = "personal"
 

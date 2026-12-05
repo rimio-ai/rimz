@@ -215,7 +215,7 @@ Three writers change pins, all under the workspace lock, and generic record writ
 
 - Birth writes requested pins only through `crates/rimz/src/store/writer.rs::Store::pin_room_logins`. A differing existing pin refuses the whole write with `RoomLoginsFrozen`, which directs the user to the explicit switch.
 - `Store::switch_room_login` inserts a pin.
-- `Store::unpin_room_login` removes one and returns the prior pin, or `None` for an inheriting kind.
+- `crates/rimz/src/store/writer.rs::Store::unpin_room_logins` removes the given kinds atomically, ignores their current names, returns the removed entries as `RoomLogins`, and skips rewriting the record when none of the kinds is pinned.
 
 `rimz reset` clears pins, and `reset_records_keeping_logins` preserves them. Switching emits no wakeup: the next sidebar heavy pass reads the new account.
 
