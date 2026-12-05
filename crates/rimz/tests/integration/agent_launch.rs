@@ -16321,3 +16321,124 @@ fn agents_explain_fileless_variant_with_harness_reports_target_chain() {
         "fileless variant under --harness codex must report codex chain, not opencode: {report}"
     );
 }
+
+#[test]
+fn profile_listings_keep_parity_across_key_spellings() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    std::fs::create_dir_all(env.rimz_home()).unwrap();
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    for (tree, name, fm) in [
+        (
+            "agents",
+            "claude",
+            "description: Claude base\nagent: claude\nmodel: sonnet\neffort: medium\ntools: [Read]",
+        ),
+        (
+            "agents",
+            "codex",
+            "description: Codex base\nmodel: astra\neffort: high\ntools: [Read]",
+        ),
+        (
+            "agents",
+            "opencode",
+            "description: OpenCode base\nmodel: opus\neffort: low\ntools: [Read]",
+        ),
+        (
+            "agents",
+            "coder",
+            "description: Harness-only profile\nagent: claude",
+        ),
+        (
+            "agents",
+            "reviewer",
+            "description: Profile with parent\nagent: coder\neffort: high",
+        ),
+        (
+            "agents",
+            "mini",
+            "description: Variant profile\nagent: opencode-mini",
+        ),
+        (
+            "agents",
+            "mini-child",
+            "description: Child of variant\nagent: mini\neffort: high",
+        ),
+        (
+            "agents",
+            "routed",
+            "description: Model-routed profile\nmodel: astra\neffort: medium",
+        ),
+        (
+            "subagents",
+            "scout",
+            "description: Subagent following agents parent\nagent: reviewer",
+        ),
+    ] {
+        crate::common::write_definition(&env, tree, name, fm, &format!("{name} prompt."));
+    }
+
+    let list_rows = |args: &[&str]| {
+        let output = env
+            .rimz()
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        let json: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        let mut rows = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                (
+                    entry["name"].as_str().unwrap().to_owned(),
+                    entry["agent"].as_str().map(str::to_owned),
+                    entry["model"].as_str().map(str::to_owned),
+                    entry["effort"].as_str().map(str::to_owned),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
+    };
+
+    let row = |name: &str, agent: &str, model: &str, effort: &str| {
+        (
+            name.to_owned(),
+            Some(agent.to_owned()),
+            Some(model.to_owned()),
+            Some(effort.to_owned()),
+        )
+    };
+    assert_eq!(
+        list_rows(&["agents", "profiles", "--json"]),
+        vec![
+            row("claude", "claude", "sonnet", "medium"),
+            row("coder", "claude", "sonnet", "medium"),
+            row("codex", "codex", "astra", "high"),
+            row("mini", "opencode", "opus", "low"),
+            row("mini-child", "opencode", "opus", "high"),
+            row("opencode", "opencode", "opus", "low"),
+            row("opencode-mini", "opencode", "opus", "low"),
+            row("reviewer", "claude", "sonnet", "high"),
+            row("routed", "codex", "astra", "medium"),
+        ]
+    );
+    assert_eq!(
+        list_rows(&["subagents", "profiles", "--json"]),
+        vec![
+            row("claude", "claude", "sonnet", "medium"),
+            row("codex", "codex", "astra", "high"),
+            row("opencode", "opencode", "opus", "low"),
+            row("opencode-mini", "opencode", "opus", "low"),
+            row("scout", "claude", "sonnet", "high"),
+        ]
+    );
+}
