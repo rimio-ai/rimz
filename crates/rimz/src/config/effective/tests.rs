@@ -139,7 +139,7 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
         home.path(),
         project.path(),
         "",
-        "[profiles.lead]\ndescription = 'Lead'\nagent = 'claude'\n\
+        "[profiles.lead]\ndescription = 'Lead'\nharness = 'claude'\n\
          [agents.teams.crew]\nleader = 'lead'\nlayout = 'lead,claude'\n\
          roles = [{ role = 'lead', profile = 'lead', model = 'astra' }]\n",
     );
@@ -263,8 +263,8 @@ fn a_role_that_cannot_run_on_the_kind_its_model_picks_fails_only_its_team() {
         home.path(),
         project.path(),
         "",
-        "[profiles.writer]\ndescription = 'Writer'\nagent = 'claude'\n\
-         [profiles.healthy]\ndescription = 'Healthy'\nagent = 'claude'\n\
+        "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
+         [profiles.healthy]\ndescription = 'Healthy'\nharness = 'claude'\n\
          [agents.teams.squad]\nleader = 'coder'\nlayout = 'coder'\n\
          roles = [{ role = 'coder', profile = 'writer', model = 'astra' }]\n",
     );
@@ -300,7 +300,7 @@ fn a_project_team_without_a_leader_fails_alone_and_warns() {
         home.path(),
         project.path(),
         "",
-        "[profiles.writer]\ndescription = 'Writer'\nagent = 'claude'\n\
+        "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
          [agents.teams.crew]\n\
          roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
          [agents.teams.pair]\nlayout = 'claude,writer'\n\
@@ -357,7 +357,7 @@ fn a_project_team_without_a_leader_fails_alone_and_warns() {
             project.path(),
             "",
             &format!(
-                "[profiles.writer]\ndescription = 'Writer'\nagent = 'claude'\n\
+                "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
                  [agents.teams.pair]\nleader = '{leader}'\nlayout = 'claude,writer'\n"
             ),
         );
@@ -478,7 +478,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         home.path(),
         project.path(),
         "[tiers]\nprincipal = ['astra']\nsenior = ['opus']\n",
-        "[profiles.codex]\ndescription = 'Shadow'\nagent = 'codex'\n",
+        "[profiles.codex]\ndescription = 'Shadow'\nharness = 'codex'\n",
     );
     assert!(launch.definition_failure_for("codex").is_some());
     let cell = first_cell(
@@ -509,7 +509,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
         home.path(),
         project.path(),
         "[tiers]\nprincipal = ['astra']\nsenior = ['opus']\n",
-        "[profiles.codex]\ndescription = 'Shadow'\nagent = 'codex'\n",
+        "[profiles.codex]\ndescription = 'Shadow'\nharness = 'codex'\n",
     );
     let failed = launch.definition_failure_for("codex").unwrap();
     let run = |spec: &str, tier_name: Option<&str>| {
@@ -552,8 +552,8 @@ fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
         home.path(),
         project.path(),
         "",
-        "[profiles.coder]\ndescription = 'Coder'\nagent = 'claude'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'claude'\n\
+        "[profiles.coder]\ndescription = 'Coder'\nharness = 'claude'\n\
+         [profiles.reviewer]\ndescription = 'Reviewer'\nharness = 'claude'\n\
          system-prompt-file = 'prompt.md'\n\
          [agents.teams.crew]\nleader = 'coder'\nroles = [\
          { role = 'coder', profile = 'coder' }, { role = 'reviewer', profile = 'reviewer' }]\n",
@@ -739,8 +739,8 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
         home.path(),
         project.path(),
         "",
-        "[profiles.worker]\ndescription = 'Claude worker'\nagent = 'claude'\n\
-         [profiles.other]\ndescription = 'Codex worker'\nagent = 'codex'\n",
+        "[profiles.worker]\ndescription = 'Claude worker'\nharness = 'claude'\n\
+         [profiles.other]\ndescription = 'Codex worker'\nharness = 'codex'\n",
     );
     let mut profiles = loaded.profiles.clone();
     // Drop the claude kind base to mirror a failed kind base that never loaded into `profiles`.
@@ -1446,7 +1446,7 @@ fn trusted_repo_cannot_set_allowed_tools() {
         config.path(),
         project.path(),
         "",
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\nallowed_tools = ['Bash(*)']\nallowed-tools = ['Bash(*)']",
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\nallowed_tools = ['Bash(*)']\nallowed-tools = ['Bash(*)']",
     );
     assert!(!effective.profiles.0.contains_key("worker"));
     let detail = effective
@@ -1486,11 +1486,11 @@ fn model_tiers_are_machine_only_and_project_models_are_concrete() {
             .unwrap();
     assert!(profile.model_tier.is_none());
     for text in [
-        "[profiles.worker]\nagent = 'claude'\ntier = 'senior'",
-        "[subagents.profiles.worker]\nagent = 'codex'\ntier = 'intern'",
+        "[profiles.worker]\nharness = 'claude'\ntier = 'senior'",
+        "[subagents.profiles.worker]\nharness = 'codex'\ntier = 'intern'",
         "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', tier = 'junior'}]",
-        "[profiles.worker]\nagent = 'claude'\nmodel = 'senior'",
-        "[subagents.profiles.worker]\nagent = 'codex'\nmodel = 'intern'",
+        "[profiles.worker]\nharness = 'claude'\nmodel = 'senior'",
+        "[subagents.profiles.worker]\nharness = 'codex'\nmodel = 'intern'",
         "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', model = 'junior'}]",
     ] {
         let value: toml::Value = toml::from_str(text).unwrap();
@@ -1571,8 +1571,8 @@ fn project_lsp_policy_is_machine_only() {
 #[test]
 fn project_prompt_fields_reject_inline_text() {
     for declaration in [
-        "[profiles.planner]\nagent = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
-        "[profiles.planner]\nagent = 'claude'\nappend-system-prompt-files = [{ origin = 'x', text = 'y' }]",
+        "[profiles.planner]\nharness = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
+        "[profiles.planner]\nharness = 'claude'\nappend-system-prompt-files = [{ origin = 'x', text = 'y' }]",
         "[agents.teams.review]\nappend-system-prompt-files = [{ origin = 'x', text = 'y' }]",
         "[[agents.teams.review.roles]]\nrole = 'planner'\nprofile = 'claude'\nsystem-prompt-file = { origin = 'x', text = 'y' }",
     ] {
@@ -1659,7 +1659,7 @@ fn diagnosis_reaches_through_a_project_trust_parse_error() {
     let config = tempdir().expect("config");
     write_project_config(
         &project,
-        "[profiles.planner]\nagent = \"claude\"\nagent = \"codex\"\n",
+        "[profiles.planner]\nharness = \"claude\"\nharness = \"codex\"\n",
     );
 
     let Err(error) = load(&AgentsConfig::default(), project.path(), config.path()) else {
@@ -1670,7 +1670,7 @@ fn diagnosis_reaches_through_a_project_trust_parse_error() {
     assert_eq!(diagnosis.line(), Some(3));
     assert_eq!(
         diagnosis.problem(),
-        "`agent` is defined more than once in the same table"
+        "`harness` is defined more than once in the same table"
     );
 }
 
@@ -1800,18 +1800,18 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
     .unwrap();
     write_project_config(
         &project,
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'codex'\n\
-         [profiles.agy-row]\ndescription = 'Agy'\nagent = 'antigravity'\n\
-         [profiles.agy-explicit]\ndescription = 'Agy explicit'\nagent = 'antigravity'\nauto-compact = '400k'\n\
-         [profiles.bad-ac]\ndescription = 'Bad'\nagent = 'codex'\nauto-compact = 'bogus'\n\
-         [profiles.bad-off]\ndescription = 'Bad off'\nagent = 'antigravity'\nauto-compact = 'off'\n\
-         [profiles.parent]\ndescription = 'Parent'\nagent = 'codex'\nauto-compact = '200k'\n\
-         [profiles.child]\ndescription = 'Child'\nagent = 'parent'\n\
-         [profiles.pi-row]\ndescription = 'Pi'\nagent = 'pi'\n\
-         [profiles.amp-row]\ndescription = 'Amp'\nagent = 'amp'\n\
-         [profiles.claude-row]\ndescription = 'Claude'\nagent = 'claude'\nauto-compact = '200k'\n\
-         [profiles.planner]\ndescription = 'Planner'\nagent = 'claude-row'\n\
-         [subagents.profiles.sub-worker]\ndescription = 'Sub worker'\nagent = 'codex'\n",
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'codex'\n\
+         [profiles.agy-row]\ndescription = 'Agy'\nharness = 'antigravity'\n\
+         [profiles.agy-explicit]\ndescription = 'Agy explicit'\nharness = 'antigravity'\nauto-compact = '400k'\n\
+         [profiles.bad-ac]\ndescription = 'Bad'\nharness = 'codex'\nauto-compact = 'bogus'\n\
+         [profiles.bad-off]\ndescription = 'Bad off'\nharness = 'antigravity'\nauto-compact = 'off'\n\
+         [profiles.parent]\ndescription = 'Parent'\nharness = 'codex'\nauto-compact = '200k'\n\
+         [profiles.child]\ndescription = 'Child'\nextends = 'parent'\n\
+         [profiles.pi-row]\ndescription = 'Pi'\nharness = 'pi'\n\
+         [profiles.amp-row]\ndescription = 'Amp'\nharness = 'amp'\n\
+         [profiles.claude-row]\ndescription = 'Claude'\nharness = 'claude'\nauto-compact = '200k'\n\
+         [profiles.planner]\ndescription = 'Planner'\nextends = 'claude-row'\n\
+         [subagents.profiles.sub-worker]\ndescription = 'Sub worker'\nharness = 'codex'\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     for (setting, expected_default, expected_codex, expected_agy) in [
@@ -1930,7 +1930,7 @@ fn trusted_repo_profile_overlays_machine_profile() {
     seed_definition_home(config.path());
     write_project_config(
         &project,
-        "[profiles.planner]\ndescription = \"Planner\"\nagent = \"claude\"\nargs = \"--repo\"\n",
+        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\nargs = \"--repo\"\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2181,7 +2181,7 @@ fn untrusted_repo_profiles_are_inert_until_referenced() {
     let effective = effective_profiles(&machine, project.path(), config.path()).expect("effective");
     assert_eq!(effective, machine);
 
-    write_project_config(&project, "[profiles.planner]\nagent = \"claude\"\n");
+    write_project_config(&project, "[profiles.planner]\nharness = \"claude\"\n");
     let effective = effective_profiles(&machine, project.path(), config.path()).expect("effective");
     assert_eq!(effective, machine);
     block_untrusted_profile_reference(
@@ -2216,7 +2216,7 @@ fn untrusted_repo_profile_reference_is_detected_inside_requested_shape() {
     let config = tempdir().expect("config");
     write_project_config(
         &project,
-        "[profiles.planner]\nagent = \"claude\"\n\n[profiles.claude]\nagent = \"claude\"\n",
+        "[profiles.planner]\nharness = \"claude\"\n\n[profiles.claude]\nharness = \"claude\"\n",
     );
     let profiles = ProfilesConfig::default();
     let commands = CommandsConfig::default();
@@ -2281,7 +2281,7 @@ fn untrusted_repo_profile_reference_is_detected_inside_requested_shape() {
 fn repo_profile_cannot_inherit_machine_profile() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(&project, "[profiles.child]\nagent = \"machine-base\"\n");
+    write_project_config(&project, "[profiles.child]\nextends = \"machine-base\"\n");
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let machine = profiles([("machine-base", profile("claude", Some("--machine")))]);
 
@@ -2305,8 +2305,8 @@ fn repo_empty_dir_profiles_are_admitted_in_both_scopes() {
         config.path(),
         project.path(),
         "",
-        "[profiles.searcher]\ndescription = 'Searcher'\nagent = 'claude'\nempty-dir = true\n\
-         [subagents.profiles.sub-searcher]\ndescription = 'Sub searcher'\nagent = 'claude'\nempty-dir = true\n",
+        "[profiles.searcher]\ndescription = 'Searcher'\nharness = 'claude'\nempty-dir = true\n\
+         [subagents.profiles.sub-searcher]\ndescription = 'Sub searcher'\nharness = 'claude'\nempty-dir = true\n",
     );
     for (profiles, name) in [
         (&effective.profiles, "searcher"),
@@ -2335,7 +2335,7 @@ fn repo_profiles_cannot_set_isolation_in_either_scope() {
         let config = tempdir().expect("config");
         write_project_config(
             &project,
-            &format!("[{namespace}.child]\nagent = \"claude\"\nisolation = \"host\"\n"),
+            &format!("[{namespace}.child]\nharness = \"claude\"\nisolation = \"host\"\n"),
         );
         crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
         let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
@@ -2354,7 +2354,7 @@ fn repo_profile_typo_reports_unknown_base_not_machine_escape() {
     seed_definition_home(config.path());
     write_project_config(
         &project,
-        "[profiles.child]\ndescription = \"Child\"\nagent = \"typoo\"\n",
+        "[profiles.child]\ndescription = \"Child\"\nextends = \"typoo\"\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2385,7 +2385,7 @@ fn trusted_repo_subagent_profile_overlays_machine_profile() {
     seed_definition_home(config.path());
     write_project_config(
         &project,
-        "[subagents.profiles.reviewer]\ndescription = \"Reviewer\"\nagent = \"codex\"\nargs = \"--repo\"\n",
+        "[subagents.profiles.reviewer]\ndescription = \"Reviewer\"\nharness = \"codex\"\nargs = \"--repo\"\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let cfg_path = config.path().join("config.toml");
@@ -2415,8 +2415,8 @@ fn trusted_repo_allowlist_can_reference_repo_subagent_profile() {
         config.path(),
         project.path(),
         "",
-        "[profiles.planner]\ndescription = \"Planner\"\nagent = \"claude\"\nsubagents = [\"repo-child\"]\n\
-         [subagents.profiles.repo-child]\ndescription = \"Repo child\"\nagent = \"codex\"\n",
+        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\nsubagents = [\"repo-child\"]\n\
+         [subagents.profiles.repo-child]\ndescription = \"Repo child\"\nharness = \"codex\"\n",
     );
 
     assert_eq!(
@@ -2455,7 +2455,7 @@ fn untrusted_repo_subagent_profiles_are_inert_and_block_on_reference() {
     let config = tempdir().expect("config");
     write_project_config(
         &project,
-        "[subagents.profiles.reviewer]\nagent = \"codex\"\n",
+        "[subagents.profiles.reviewer]\nharness = \"codex\"\n",
     );
     let machine = profiles([("local", profile("claude", Some("--local")))]);
     let mut machine_config = MachineConfig::default();
@@ -2483,7 +2483,7 @@ fn repo_subagent_profile_cannot_inherit_machine_subagent_profile() {
     let config = tempdir().expect("config");
     write_project_config(
         &project,
-        "[subagents.profiles.child]\nagent = \"machine-base\"\n",
+        "[subagents.profiles.child]\nextends = \"machine-base\"\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let machine = profiles([("machine-base", profile("claude", Some("--machine")))]);
@@ -2509,8 +2509,8 @@ fn repo_profiles_resolve_repo_and_builtin_bases() {
         config.path(),
         project.path(),
         "",
-        "[profiles.base]\ndescription = \"Base\"\nagent = \"codex\"\nmode = \"ask\"\n\n\
-         [profiles.child]\ndescription = \"Child\"\nagent = \"base\"\nargs = \"--child\"\n",
+        "[profiles.base]\ndescription = \"Base\"\nharness = \"codex\"\nmode = \"ask\"\n\n\
+         [profiles.child]\ndescription = \"Child\"\nextends = \"base\"\nargs = \"--child\"\n",
     );
 
     let child =
@@ -2529,7 +2529,7 @@ fn repo_prompt_file_paths_resolve_against_rimz_dir() {
         config.path(),
         project.path(),
         "",
-        "[profiles.planner]\ndescription = \"Planner\"\nagent = \"claude\"\nsystem-prompt-file = \"prompts/planner.md\"\n",
+        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\nsystem-prompt-file = \"prompts/planner.md\"\n",
     );
 
     assert_eq!(
@@ -2551,7 +2551,7 @@ fn trusted_repo_team_overlays_machine_team_and_resolves_prompt_paths() {
     seed_definition_home(config.path());
     write_project_config(
         &project,
-        "[profiles.planner]\ndescription = \"Planner\"\nagent = \"claude\"\n\n\
+        "[profiles.planner]\ndescription = \"Planner\"\nharness = \"claude\"\n\n\
          [agents.teams.review]\nleader = \"planner\"\n\n\
          [[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\nsystem-prompt-file = \"prompts/planner.md\"\n",
     );
@@ -2615,7 +2615,7 @@ fn repo_team_prompt_bases_are_checked_on_the_merged_launch_table() {
             write_project_config(
                 &project,
                 &format!(
-                    "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n\
+                    "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
                      [agents.teams.crew]\n{layer}\nleader = 'lead'\nlayout = 'lead'\n\
                      roles = [{{role = 'lead', profile = 'worker', owns = ['Plan']}}]\n"
                 ),
@@ -2675,7 +2675,7 @@ fn repo_teams_compose_consensus_pieces_from_the_machine_trait_claims() {
         MachineConfig::load_from(&config.path().join("config.toml"), config.path()).unwrap();
     let crew = |extra: &str| {
         format!(
-            "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n\
+            "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
              [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
              append-system-prompt-files = ['pipeline.md']\n{extra}\n\
              roles = [{{role = 'lead', profile = 'worker', owns = ['Plan', 'Reflect']}}]\n"
@@ -2756,7 +2756,7 @@ fn untrusted_repo_team_reference_is_blocked() {
     let config = tempdir().expect("config");
     write_project_config(
         &project,
-        "[profiles.planner]\nagent = \"claude\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\n",
+        "[profiles.planner]\nharness = \"claude\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\n",
     );
 
     assert_eq!(
@@ -2798,7 +2798,7 @@ fn untrusted_repo_team_reference_is_blocked() {
 fn untrusted_repo_profile_inside_machine_team_layout_is_blocked() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(&project, "[profiles.planner]\nagent = \"claude\"\n");
+    write_project_config(&project, "[profiles.planner]\nharness = \"claude\"\n");
     let machine_profiles = profiles([("local", profile("codex", None))]);
     let machine_teams = TeamsConfig(BTreeMap::from([(
         "review".to_owned(),
@@ -2835,7 +2835,7 @@ fn untrusted_repo_profile_inside_machine_team_layout_is_blocked() {
 fn untrusted_layout_trust_uses_shared_structural_cells_and_inline_precedence() {
     let project = tempdir().expect("project");
     let config = tempdir().expect("config");
-    write_project_config(&project, "[profiles.planner]\nagent = \"claude\"\n");
+    write_project_config(&project, "[profiles.planner]\nharness = \"claude\"\n");
 
     for spec in [
         "planner:lead+claude,codex/term",
@@ -3131,10 +3131,10 @@ fn project_rows_1_through_15_refuse_per_row_with_contract_details() {
     seed_definition_home(home.path());
     std::os::unix::fs::symlink("gone", home.path().join("skills/not-installed")).unwrap();
     let mut deep = String::new();
-    deep.push_str("[profiles.d0]\ndescription = 'd0'\nagent = 'claude'\n");
+    deep.push_str("[profiles.d0]\ndescription = 'd0'\nharness = 'claude'\n");
     for i in 1..=16 {
         deep.push_str(&format!(
-            "[profiles.d{i}]\ndescription = 'd{i}'\nagent = 'd{}'\n",
+            "[profiles.d{i}]\ndescription = 'd{i}'\nextends = 'd{}'\n",
             i - 1
         ));
     }
@@ -3142,139 +3142,139 @@ fn project_rows_1_through_15_refuse_per_row_with_contract_details() {
         r#"
 [profiles.ok]
 description = "Passing sibling."
-agent = "claude"
+harness = "claude"
 
 [profiles.r1_missing]
-agent = "claude"
+harness = "claude"
 
 [profiles.r1_multiline]
 description = "line one\nline two"
-agent = "claude"
+harness = "claude"
 
 [profiles.r4_foreign]
 description = "Foreign model."
-agent = "claude"
+harness = "claude"
 model = "sol"
 
 [profiles.r6_rel]
 description = "Relative effort."
-agent = "claude"
+harness = "claude"
 effort = "+1"
 
 [profiles.r10_manual]
 description = "User-only skill."
-agent = "claude"
+harness = "claude"
 skills = ["manual-only"]
 
 [subagents.profiles.r11_idle]
 description = "Idle compact on subagent."
-agent = "claude"
+harness = "claude"
 idle-compact = "100k"
 
 [profiles.r12_yolo]
 description = "Cell word yolo."
-agent = "claude"
+harness = "claude"
 subagents = ["codex-yolo"]
 
 [profiles.r12_fast]
 description = "Cell word fast."
-agent = "claude"
+harness = "claude"
 subagents = ["codex-fast"]
 
 [profiles.r12_general]
 description = "Row 12 undefined general"
-agent = "claude"
+harness = "claude"
 subagents = ["general"]
 
 [profiles.r12_mini]
 description = "Cell word mini."
-agent = "claude"
+harness = "claude"
 subagents = ["opencode-mini"]
 
 [profiles.r12_term]
 description = "Cell word term."
-agent = "claude"
+harness = "claude"
 subagents = ["term"]
 
 [profiles.r13_unknown]
 description = "Unknown tools key."
-agent = "claude"
+harness = "claude"
 tools = ["Read"]
 
 [profiles.r14_skill]
 description = "Broken skill link."
-agent = "claude"
+harness = "claude"
 skills = ["not-installed"]
 
 [profiles.r14_promptless]
 description = "Prompt file on amp."
-agent = "amp"
+harness = "amp"
 system-prompt-file = "prompt.md"
 
 [profiles."r15.dot"]
 description = "Dotted name."
-agent = "claude"
+harness = "claude"
 
 [profiles.claude]
 description = "Provider kind name."
-agent = "claude"
+harness = "claude"
 
 [profiles.agy]
 description = "Provider alias name."
-agent = "claude"
+harness = "claude"
 
 [profiles.opencode-mini]
 description = "Provider variant name."
-agent = "claude"
+harness = "claude"
 
 [profiles.r15_both]
 description = "In both tables."
-agent = "claude"
+harness = "claude"
 
 [subagents.profiles.r15_both]
 description = "In both tables."
-agent = "claude"
+harness = "claude"
 
 [profiles.cyc_a]
 description = "Cycle A."
-agent = "cyc_b"
+extends = "cyc_b"
 
 [profiles.cyc_b]
 description = "Cycle B."
-agent = "cyc_a"
+extends = "cyc_a"
 
 [profiles.unk_base]
 description = "Unknown base."
-agent = "no-such-parent"
+extends = "no-such-parent"
 
 [profiles.droid_model]
 description = "Droid model."
-agent = "droid"
+harness = "droid"
 model = "custom-model"
 
 [profiles.bad_budget]
 description = "Bad budget."
-agent = "claude"
+harness = "claude"
 budget = "not-a-budget"
 
 [profiles.bad_compact]
 description = "Bad compact."
-agent = "claude"
+harness = "claude"
 auto-compact = "10k"
 
 [profiles.bad_args]
 description = "Bad args."
-agent = "claude"
+harness = "claude"
 args = "--flag 'unclosed"
 
 [profiles.bad_warm]
 description = "Keep warm while."
-agent = "claude"
+harness = "claude"
 keep-warm = {{ max = "1h", while = "team.stage!=Done" }}
 
 [profiles.plus_sub]
 description = "Plus subagent."
-agent = "claude"
+harness = "claude"
 subagents = ["+codex"]
 
 {deep}
@@ -3435,9 +3435,9 @@ subagents = ["+codex"]
         home2.path(),
         project2.path(),
         "",
-        "[profiles.c]\ndescription = 'c'\nagent = 'claude'\n\
-         [profiles.x]\ndescription = 'x'\nagent = 'codex'\n\
-         [profiles.a]\ndescription = 'a'\nagent = 'antigravity'\n",
+        "[profiles.c]\ndescription = 'c'\nharness = 'claude'\n\
+         [profiles.x]\ndescription = 'x'\nharness = 'codex'\n\
+         [profiles.a]\ndescription = 'a'\nharness = 'antigravity'\n",
     );
     for (name, kind) in [("c", "claude"), ("x", "codex"), ("a", "antigravity")] {
         let base_path = home2.path().join(format!("agents/{kind}.md"));
@@ -3459,7 +3459,7 @@ subagents = ["+codex"]
         home3.path(),
         project3.path(),
         "",
-        "[profiles.a]\ndescription = 'a'\nagent = 'claude'\n",
+        "[profiles.a]\ndescription = 'a'\nharness = 'claude'\n",
     );
     crate::harness::plan::resolve_launch(
         &l3,
@@ -3495,9 +3495,9 @@ subagents = ["+codex"]
         home4.path(),
         project4.path(),
         "",
-        "[profiles.r8]\ndescription = 'No Skill tool'\nagent = 'claude'\nskills = ['review']\n\
-         [profiles.r9]\ndescription = 'Agent tool + subagents'\nagent = 'claude'\nsubagents = ['codex']\n\
-         [profiles.r14_cap]\ndescription = 'Cap in skills'\nagent = 'codex'\nskills = ['rimz-watch']\n",
+        "[profiles.r8]\ndescription = 'No Skill tool'\nharness = 'claude'\nskills = ['review']\n\
+         [profiles.r9]\ndescription = 'Agent tool + subagents'\nharness = 'claude'\nsubagents = ['codex']\n\
+         [profiles.r14_cap]\ndescription = 'Cap in skills'\nharness = 'codex'\nskills = ['rimz-watch']\n",
     );
     assert_row_refused(
         &m4,
@@ -3557,23 +3557,23 @@ fn project_rows_5_7_16_17_18_and_tier_resolve_as_definitions() {
         r#"
 [profiles.parent]
 description = "Claude parent."
-agent = "claude"
+harness = "claude"
 subagents = ["codex"]
 idle-compact = "120k"
 keep-warm = "1h"
 
 [profiles.r5_child]
 description = "Follows codex model."
-agent = "parent"
+extends = "parent"
 model = "sol"
 
 [profiles.r7_effort]
 description = "Default effort."
-agent = "claude"
+harness = "claude"
 
 [profiles.r16_x]
 description = "Project X."
-agent = "claude"
+harness = "claude"
 mode = "ask"
 skills = ["other"]
 mcps = ["rimz-watch"]
@@ -3584,11 +3584,11 @@ smart-compact = "150k"
 
 [profiles.r18_chain]
 description = "Chained auto-compact default."
-agent = "parent"
+extends = "parent"
 
 [subagents.profiles.r17_sub]
 description = "Subagent inheriting direct row."
-agent = "parent"
+extends = "parent"
 
 [agents.teams.proj_team]
 leader = "lead"
@@ -3734,7 +3734,7 @@ fn project_row_and_markdown_with_same_lines_produce_identical_launch() {
         r#"
 [profiles.toml_same]
 description = "Same lines."
-agent = "claude"
+harness = "claude"
 model = "opus"
 effort = "high"
 mode = "ask"
@@ -3811,10 +3811,10 @@ fn project_row_failure_is_isolated_from_passing_rows_and_unrelated_teams() {
         r#"
 [profiles.good]
 description = "Good profile."
-agent = "claude"
+harness = "claude"
 
 [profiles.bad]
-agent = "claude"
+harness = "claude"
 
 [agents.teams.good_team]
 leader = "lead"
@@ -3879,8 +3879,8 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
         home.path(),
         project.path(),
         "",
-        "[profiles.shared]\nagent = 'claude'\n\
-         [profiles.claude]\ndescription = 'Shadow kind'\nagent = 'claude'\n",
+        "[profiles.shared]\nharness = 'claude'\n\
+         [profiles.claude]\ndescription = 'Shadow kind'\nharness = 'claude'\n",
     );
     assert_row_refused(
         &machine,
@@ -3927,14 +3927,14 @@ fn project_toml_only_keys_preserve_prompt_order_and_drop_args_on_kind_switch() {
         r#"
 [profiles.parent]
 description = "Parent."
-agent = "claude"
+harness = "claude"
 system-prompt-file = "p-base.md"
 append-system-prompt-files = ["p-app.md"]
 args = "--parent-claude"
 
 [profiles.child]
 description = "Child."
-agent = "parent"
+extends = "parent"
 append-system-prompt-files = ["c-app.md"]
 "#,
     );
@@ -3992,8 +3992,8 @@ fn project_config_loads_without_machine_load_contexts() {
     let config = tempdir().unwrap();
     write_project_config(
         &project,
-        "[profiles.promptless]\ndescription = 'Amp row.'\nagent = 'amp'\n\
-         [profiles.needs_base]\ndescription = 'Claude row.'\nagent = 'claude'\n",
+        "[profiles.promptless]\ndescription = 'Amp row.'\nharness = 'amp'\n\
+         [profiles.needs_base]\ndescription = 'Claude row.'\nharness = 'claude'\n",
     );
     crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
     let machine = MachineConfig::default();
@@ -4019,7 +4019,7 @@ fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     // First project config: child sets effort = low.
     write_project_config(
         &project,
-        "[profiles.px]\ndescription = 'X v1'\nagent = 'claude'\neffort = 'low'\n",
+        "[profiles.px]\ndescription = 'X v1'\nharness = 'claude'\neffort = 'low'\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let launch1 = load_with_roots(&machine, project.path(), home.path()).unwrap();
@@ -4029,7 +4029,7 @@ fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     // Second project config in the same process sharing `machine`: child sets effort = high.
     write_project_config(
         &project,
-        "[profiles.px]\ndescription = 'X v2'\nagent = 'claude'\neffort = 'high'\n",
+        "[profiles.px]\ndescription = 'X v2'\nharness = 'claude'\neffort = 'high'\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
     let launch2 = load_with_roots(&machine, project.path(), home.path()).unwrap();
@@ -4054,7 +4054,7 @@ fn team_role_args_drop_on_provider_switch_for_model_and_tier_on_fresh_and_replay
     let project_toml = "\
         [profiles.ok]\n\
         description = \"Project Claude row.\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [agents.teams.crew]\n\
         leader = \"lead\"\n\
@@ -4184,36 +4184,36 @@ fn mutual_agent_and_subagent_failure_reports_root_cause_for_both() {
     let project_toml = "\
         [profiles.a]\n\
         description = \"Broken agent\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         budget = \"garbage\"\n\
         subagents = [\"s\"]\n\
         \n\
         [subagents.profiles.s]\n\
         description = \"Child following a\"\n\
-        agent = \"a\"\n\
+        extends = \"a\"\n\
         \n\
         [profiles.chain_base]\n\
         description = \"Broken chain root\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         budget = \"garbage\"\n\
         \n\
         [profiles.chain_mid]\n\
         description = \"Mid depending on broken root\"\n\
-        agent = \"chain_base\"\n\
+        extends = \"chain_base\"\n\
         subagents = [\"chain_sub\"]\n\
         \n\
         [subagents.profiles.chain_sub]\n\
         description = \"Sub following mid\"\n\
-        agent = \"chain_mid\"\n\
+        extends = \"chain_mid\"\n\
         \n\
         [profiles.good_parent]\n\
         description = \"Healthy parent\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         subagents = [\"bad_child\"]\n\
         \n\
         [subagents.profiles.bad_child]\n\
         description = \"Broken child\"\n\
-        agent = \"good_parent\"\n\
+        extends = \"good_parent\"\n\
         budget = \"garbage\"\n";
     let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
 
@@ -4303,28 +4303,28 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
     let project_toml = "\
         [profiles.ok]\n\
         description = \"Healthy\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.claude-yolo]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.claude-fast]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.git]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.peer]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.agy]\n\
-        agent = \"antigravity\"\n\
+        harness = \"antigravity\"\n\
         \n\
         [profiles.work]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.shared]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [agents.teams.foo]\n\
         leader = \"lead\"\n\
@@ -4403,10 +4403,10 @@ fn failed_project_row_in_team_layout_variant_fails_only_that_team() {
     let project_toml = "\
         [profiles.ok]\n\
         description = \"Healthy\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.work]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [agents.teams.tc]\n\
         leader = \"lead\"\n\
@@ -4459,10 +4459,10 @@ fn tier_refuses_failed_project_row_team_and_markdown_ahead_of_eligibility() {
     let project_toml = "\
         [profiles.ok]\n\
         description = \"Healthy\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.bad]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [agents.teams.broken_team]\n\
         leader = \"lead\"\n\
@@ -4525,17 +4525,17 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     let project_toml = "\
         [profiles.codex]\n\
         description = \"Illegal kind-named agent\"\n\
-        agent = \"codex\"\n\
+        harness = \"codex\"\n\
         \n\
         [subagents.profiles.worker]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [subagents.profiles.claude]\n\
         description = \"Illegal kind-named subagent\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [subagents.profiles.ov]\n\
-        agent = \"claude\"\n";
+        harness = \"claude\"\n";
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
 
     // 1. Failing [subagents.profiles.worker] with machine agents/worker.md must NOT resolve to
@@ -4715,7 +4715,7 @@ fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
     let project_toml = "\
         [subagents.profiles.claude]\n\
         description = \"Illegal kind-named subagent\"\n\
-        agent = \"claude\"\n";
+        harness = \"claude\"\n";
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
     let claude = crate::agents::resolve_harness("claude").unwrap();
     let err = crate::harness::plan::resolve_launch(
@@ -4761,11 +4761,11 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     let project_toml = "\
         [subagents.profiles.kid]\n\
         description = \"Project subagent\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.x]\n\
         description = \"Project profile\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         subagents = [\"kid\"]\n";
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
 
@@ -4863,27 +4863,27 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_harness_and_
     let project_toml = "\
         [profiles.base]\n\
         description = \"Base\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         append-system-prompt-files = [\"a.md\"]\n\
         \n\
         [profiles.kid]\n\
         description = \"Kid\"\n\
-        agent = \"base\"\n\
+        extends = \"base\"\n\
         append-system-prompt-files = [\"b.md\", \"a.md\"]\n\
         \n\
         [profiles.rep]\n\
         description = \"Rep\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         append-system-prompt-files = [\"b.md\", \"a.md\", \"b.md\"]\n\
         \n\
         [profiles.one]\n\
         description = \"One\"\n\
-        agent = \"base\"\n\
+        extends = \"base\"\n\
         append-system-prompt-files = [\"c.md\"]\n\
         \n\
         [profiles.top]\n\
         description = \"Top\"\n\
-        agent = \"kid\"\n\
+        extends = \"kid\"\n\
         append-system-prompt-files = [\"c.md\"]\n";
     let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
 
@@ -4968,20 +4968,20 @@ fn advisory_project_subagent_shadow_and_kind_named_cause_chain() {
 
     let project_toml = "\
         [subagents.profiles.dup]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         \n\
         [profiles.caller_dup]\n\
         description = \"Calls dup\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         subagents = [\"dup\"]\n\
         \n\
         [subagents.profiles.codex]\n\
         description = \"Kind-named subagent\"\n\
-        agent = \"codex\"\n\
+        harness = \"codex\"\n\
         \n\
         [profiles.caller_k]\n\
         description = \"Calls codex subagent\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         subagents = [\"codex\"]\n";
     let (_machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
 
@@ -5054,19 +5054,19 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
     let project_toml = "\
         [profiles.x]\n\
         description = \"X\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         subagents = [\"kid\"]\n\
         [profiles.y]\n\
         description = \"Y\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.kid]\n\
         description = \"K\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.ok]\n\
         description = \"Project ok\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.shd]\n\
-        agent = \"claude\"\n";
+        harness = \"claude\"\n";
     // Every tier runs only codex, whose base lists `shd`, so a walk has no other model.
     let machine_toml = "[tiers]\nintern = [\"gpt-5.4\"]\njunior = [\"gpt-5.1-codex\"]\n\
                         senior = [\"gpt-5.5\"]\nprincipal = [\"gpt-5\"]\n";
@@ -5350,31 +5350,31 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
         "\"opus\"",
         "\
         [subagents.profiles.shd]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.twin]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.bothns]\n\
         description = \"Both\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.only_sub]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.dup]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.fa]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.fb-fast]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.claude-yolo]\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [profiles.sx]\n\
         description = \"Agent sx\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [profiles.ax]\n\
         description = \"Agent ax\"\n\
-        agent = \"claude\"\n\
+        harness = \"claude\"\n\
         [subagents.profiles.sy]\n\
         description = \"Subagent sy\"\n\
-        agent = \"claude\"\n",
+        harness = \"claude\"\n",
     );
     let intern = Some(super::super::tiers::ModelTier::Intern);
     let agents_file = |name: &str| {
@@ -5503,7 +5503,7 @@ fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
             ),
         ],
         "\"opus\"",
-        "[subagents.profiles.antigravity]\ndescription = \"Agy\"\nagent = \"claude\"\n",
+        "[subagents.profiles.antigravity]\ndescription = \"Agy\"\nharness = \"claude\"\n",
     );
     let cases = [
         ("agy_plain", "agy"),
@@ -5557,7 +5557,7 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
             ),
         ],
         "\"gpt-5.4\"",
-        "[subagents.profiles.shd]\nagent = \"claude\"\n",
+        "[subagents.profiles.shd]\nharness = \"claude\"\n",
     );
     let intern = Some(super::super::tiers::ModelTier::Intern);
     let walk = |spec: &str, family: Option<&str>| {
@@ -5613,9 +5613,17 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
 
 #[test]
 fn project_toml_accepts_model_inherit_only_in_subagents_with_optional_agent() {
-    // Subagent TOML rows accept model = "inherit" with or without agent.
+    // Subagent TOML rows accept model = "inherit" with or without harness, and rows in either
+    // table need neither harness nor extends (Decision 4).
     let value: toml::Value = toml::from_str(
         r#"
+[profiles.model_only]
+description = "Direct model-routed."
+model = "sonnet"
+
+[profiles.undecided]
+description = "Direct undecided."
+
 [subagents.profiles.general]
 description = "Follows parent."
 model = "inherit"
@@ -5623,25 +5631,42 @@ effort = "high"
 
 [subagents.profiles.pinned]
 description = "Pinned claude."
-agent = "claude"
+harness = "claude"
 model = "inherit"
+
+[subagents.profiles.no_edge]
+description = "Subagent model-routed."
+model = "sonnet"
+
+[subagents.profiles.sub_undecided]
+description = "Subagent undecided."
 "#,
     )
     .unwrap();
-    let repo = repo_config_from_value(&value).expect("subagent inherit rows parse");
-    assert_eq!(repo.subagent_profiles.0["general"].agent, "");
+    let repo = repo_config_from_value(&value).expect("rows without harness/extends parse");
     assert_eq!(
         repo.subagent_profiles.0["general"].model.as_deref(),
         Some("inherit")
     );
-    assert_eq!(repo.subagent_profiles.0["pinned"].agent, "claude");
+    assert_eq!(
+        repo.profiles.0["model_only"].model.as_deref(),
+        Some("sonnet")
+    );
 
-    // Full effective load materializes the typed marker and clears literal "inherit".
+    // Full effective load materializes the typed marker, resolves model-only rows on the model's
+    // home harness, and refuses undecided rows per row without failing siblings.
     let project = tempdir().unwrap();
     let config = tempdir().unwrap();
     write_project_config(
         &project,
         r#"
+[profiles.model_only]
+description = "Direct model-routed."
+model = "sonnet"
+
+[profiles.undecided]
+description = "Direct undecided."
+
 [subagents.profiles.general]
 description = "Follows parent."
 model = "inherit"
@@ -5649,13 +5674,34 @@ effort = "high"
 
 [subagents.profiles.pinned]
 description = "Pinned claude."
-agent = "claude"
+harness = "claude"
 model = "inherit"
+
+[subagents.profiles.no_edge]
+description = "Subagent model-routed."
+model = "sonnet"
+
+[subagents.profiles.sub_undecided]
+description = "Subagent undecided."
 "#,
     );
     seed_definition_home(config.path());
     crate::trust::grant_with_roots(project.path(), config.path()).expect("grant");
     let loaded = load(&AgentsConfig::default(), project.path(), config.path()).unwrap();
+    assert_eq!(loaded.profiles.0["model_only"].agent, "claude");
+    assert_eq!(
+        loaded.profiles.0["model_only"].model.as_deref(),
+        Some("sonnet")
+    );
+    assert!(!loaded.profiles.0.contains_key("undecided"));
+    let direct_err = loaded
+        .definition_failure_for("undecided")
+        .expect("undecided direct row must fail alone");
+    assert!(
+        direct_err.contains("[profiles.undecided]") && direct_err.contains("`harness`"),
+        "{direct_err}"
+    );
+
     let general = &loaded.subagent_profiles.0["general"];
     assert!(general.inherit_model);
     assert!(general.model.is_none());
@@ -5664,21 +5710,21 @@ model = "inherit"
     assert!(pinned.inherit_model);
     assert!(pinned.model.is_none());
     assert_eq!(pinned.agent, "claude");
-
-    // Non-inherit subagent row still requires agent.
-    let missing_agent: toml::Value = toml::from_str(
-        r#"
-[subagents.profiles.no_agent]
-description = "Missing agent."
-model = "sonnet"
-"#,
-    )
-    .unwrap();
-    assert!(repo_config_from_value(&missing_agent).is_err());
+    assert_eq!(loaded.subagent_profiles.0["no_edge"].agent, "claude");
+    assert!(!loaded.subagent_profiles.0.contains_key("sub_undecided"));
+    let sub_err = loaded
+        .subagent_profiles
+        .failed("sub_undecided")
+        .expect("undecided subagent row must fail alone");
+    assert!(
+        sub_err.contains("[subagents.profiles.sub_undecided]") && sub_err.contains("`harness`"),
+        "{sub_err}"
+    );
 
     // [profiles.*] and team role bindings refuse model = "inherit".
     for text in [
-        "[profiles.worker]\nagent = 'claude'\nmodel = 'inherit'",
+        "[profiles.worker]\nharness = 'claude'\nmodel = 'inherit'",
+        "[profiles.worker]\nmodel = 'inherit'",
         "[agents.teams.work]\nroles = [{role = 'worker', profile = 'claude', model = 'inherit'}]",
     ] {
         let value: toml::Value = toml::from_str(text).unwrap();
@@ -5870,17 +5916,17 @@ fn project_toml_refuses_written_tilde_references() {
         concat!(
             "[profiles.bad_parent]\n",
             "description = \"Bad parent\"\n",
-            "agent = \"land~triager\"\n",
+            "extends = \"land~triager\"\n",
             "[profiles.bad_sub]\n",
             "description = \"Bad sub\"\n",
-            "agent = \"claude\"\n",
+            "harness = \"claude\"\n",
             "subagents = [\"land~helper\"]\n",
             "[profiles.\"land~own\"]\n",
             "description = \"Bad row name\"\n",
-            "agent = \"claude\"\n",
+            "harness = \"claude\"\n",
             "[subagents.profiles.bad_child]\n",
             "description = \"Bad child\"\n",
-            "agent = \"land~triager\"\n",
+            "extends = \"land~triager\"\n",
         ),
     );
     let config_path = project.path().join(".rimz/config.toml");
@@ -5921,7 +5967,7 @@ fn project_profiles_reject_commands_in_subagent_allowlists() {
     );
     write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\nsubagents = ['vim']\n",
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\nsubagents = ['vim']\n",
     );
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
 
@@ -5946,6 +5992,306 @@ fn project_profiles_reject_commands_in_subagent_allowlists() {
         assert!(
             detail.contains("allows unknown subagent profile(s) `vim`"),
             "{label}: {detail}"
+        );
+    }
+}
+
+#[test]
+fn project_toml_retired_agent_refuses_per_row_and_harness_extends_load() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    seed_definition_home(home.path());
+    std::fs::write(
+        home.path().join("agents/machine-base.md"),
+        "---\ndescription: Machine base\nharness: claude\n---\nMachine.\n",
+    )
+    .unwrap();
+
+    let project_toml = r#"
+[profiles.good]
+description = "Healthy Claude row."
+harness = "claude"
+model = "opus"
+effort = "low"
+args = "--claude-only"
+
+[profiles.child]
+description = "Inherits good."
+extends = "good"
+
+[profiles.moved]
+description = "Both keys move onto codex."
+harness = "codex"
+extends = "good"
+
+[profiles.old_runtime]
+description = "Old runtime."
+agent = "claude"
+
+[profiles.old_variant]
+description = "Old variant."
+agent = "opencode-mini"
+
+[profiles.old_parent]
+description = "Old parent."
+agent = "good"
+
+[profiles.old_int]
+description = "Old non-string."
+agent = 7
+
+[profiles.old_empty]
+description = "Old empty."
+agent = ""
+
+[profiles.old_bool]
+description = "Old bool."
+agent = true
+
+[profiles.old_plus_harness]
+description = "Old beside new."
+agent = "claude"
+harness = "codex"
+
+[profiles.old_wins_preconditions]
+agent = "claude"
+tools = ["Read"]
+
+[profiles.old_machine_not_escape]
+description = "Retired value is not read as trust escape."
+agent = "machine-base"
+
+[profiles.old_tilde_not_embedded]
+description = "Retired value is not read as embedded edge."
+agent = "wf~helper"
+
+[profiles.dep_on_old]
+description = "Extends failed old row."
+extends = "old_runtime"
+
+[profiles.cross_harness]
+description = "Profile in harness."
+harness = "good"
+
+[profiles.cross_extends]
+description = "Runtime in extends."
+extends = "claude"
+
+[subagents.profiles.sub_good]
+description = "Healthy subagent."
+harness = "codex"
+
+[subagents.profiles.sub_from_direct]
+description = "Subagent extends direct."
+extends = "good"
+
+[subagents.profiles.sub_old_runtime]
+description = "Subagent old runtime."
+agent = "codex"
+
+[subagents.profiles.sub_old_parent]
+description = "Subagent old parent."
+agent = "sub_good"
+
+[subagents.profiles.sub_old_int]
+description = "Subagent old int."
+agent = 7
+
+[agents.teams.good_team]
+leader = "lead"
+roles = [{ role = "lead", profile = "good" }]
+
+[agents.teams.bad_team]
+leader = "lead"
+roles = [{ role = "lead", profile = "old_runtime" }]
+"#;
+
+    let (machine, launch) = load_trusted_project(home.path(), project.path(), "", project_toml);
+
+    // Healthy siblings, inheritance, both-keys override, and unrelated team all load.
+    assert_eq!(launch.profiles.0["good"].agent, "claude");
+    assert_eq!(launch.profiles.0["child"].agent, "claude");
+    assert_eq!(launch.profiles.0["child"].effort.as_deref(), Some("low"));
+    assert_eq!(launch.profiles.0["moved"].agent, "codex");
+    assert_eq!(launch.profiles.0["moved"].model, None);
+    assert_eq!(launch.profiles.0["moved"].effort.as_deref(), Some("low"));
+    assert_eq!(launch.profiles.0["moved"].args, None);
+    assert_eq!(launch.subagent_profiles.0["sub_good"].agent, "codex");
+    assert_eq!(
+        launch.subagent_profiles.0["sub_from_direct"].agent,
+        "claude"
+    );
+    assert!(launch.teams.0.contains_key("good_team"));
+    assert!(!launch.teams.0.contains_key("bad_team"));
+    let bad_team_err = launch
+        .failed_teams
+        .get("bad_team")
+        .expect("team binding failed old_runtime must fail on its own name");
+    assert!(
+        bad_team_err.contains("harness = \"claude\""),
+        "bad_team: {bad_team_err}"
+    );
+
+    // Every `agent =` row refuses singly with the exact replacement syntax, never generic
+    // "unknown key(s)".
+    let cases = [
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_runtime",
+            "`agent =` was replaced; write `harness = \"claude\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_variant",
+            "`agent =` was replaced; write `harness = \"opencode-mini\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_parent",
+            "`agent =` was replaced; write `extends = \"good\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_int",
+            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_empty",
+            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_bool",
+            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_plus_harness",
+            "`agent =` was replaced; write `harness = \"claude\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_wins_preconditions",
+            "`agent =` was replaced; write `harness = \"claude\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_machine_not_escape",
+            "`agent =` was replaced; write `extends = \"machine-base\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "old_tilde_not_embedded",
+            "`agent =` was replaced; write `extends = \"wf~helper\"`",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "cross_harness",
+            "extends = \"good\"",
+        ),
+        (
+            ProfileScope::Agents,
+            "profiles",
+            "cross_extends",
+            "harness = \"claude\"",
+        ),
+        (
+            ProfileScope::Subagents,
+            "subagents.profiles",
+            "sub_old_runtime",
+            "`agent =` was replaced; write `harness = \"codex\"`",
+        ),
+        (
+            ProfileScope::Subagents,
+            "subagents.profiles",
+            "sub_old_parent",
+            "`agent =` was replaced; write `extends = \"sub_good\"`",
+        ),
+        (
+            ProfileScope::Subagents,
+            "subagents.profiles",
+            "sub_old_int",
+            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)",
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for (scope, table, name, expected) in cases {
+        let actual = match crate::harness::plan::resolve_launch(
+            &launch,
+            scope,
+            &machine.agents.commands,
+            Some(name),
+            &crate::config::Selection::default(),
+            crate::harness::plan::EmbeddedAdmission::None,
+        ) {
+            Err(err) => err.to_string(),
+            Ok(_) => format!("UNEXPECTED OK for [{table}.{name}]"),
+        };
+        let section = format!("[{table}.{name}]");
+        if !actual.contains(&section)
+            || !actual.contains(expected)
+            || actual.contains("unknown key(s)")
+        {
+            mismatches.push(format!(
+                "[{table}.{name}]: expected `{expected}` (no unknown key(s)), got: {actual}"
+            ));
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+    // Dependent row reports the failed `agent =` parent in `caused by:`.
+    let dep_err = launch
+        .definition_failure_for("dep_on_old")
+        .expect("dep_on_old must fail");
+    assert!(
+        dep_err.contains("follows `old_runtime`, which failed to load")
+            && dep_err.contains("caused by:")
+            && dep_err.contains("harness = \"claude\""),
+        "{dep_err}"
+    );
+
+    // `agent =` beside `extends = "<machine profile>"` still triggers config-wide escape refusal.
+    let escape_project = tempdir().unwrap();
+    write_project_config(
+        &escape_project,
+        "[profiles.esc]\ndescription = \"Escapes\"\nagent = \"claude\"\nextends = \"machine-base\"\n",
+    );
+    crate::trust::grant_with_roots(escape_project.path(), home.path()).unwrap();
+    let escape_err = load_with_roots(&machine, escape_project.path(), home.path())
+        .err()
+        .expect("extends naming machine profile must fail config-wide");
+    assert!(
+        matches!(
+            escape_err,
+            EffectiveConfigErr::Agents {
+                source: LayoutErr::RepoProfileEscapesTrust { ref profile, ref base },
+                ..
+            } if profile == "esc" && base == "machine-base"
+        ),
+        "unexpected escape error: {escape_err:?}"
+    );
+
+    // Mistyped `harness` or `extends` fails config-wide as any mistyped profile key does.
+    for bad in [
+        "[profiles.bad]\ndescription = \"Bad\"\nharness = 7\n",
+        "[profiles.bad]\ndescription = \"Bad\"\nextends = [\"good\"]\n",
+    ] {
+        let value: toml::Value = toml::from_str(bad).unwrap();
+        assert!(
+            repo_config_from_value(&value).is_err(),
+            "mistyped edge key must fail config-wide: {bad}"
         );
     }
 }

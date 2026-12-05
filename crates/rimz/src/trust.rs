@@ -871,7 +871,11 @@ pub struct AgentConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectProfile {
-    pub agent: String,
+    /// Retired `agent` key kept raw so a non-string value still hashes and leaves trust status
+    /// readable while the profile loader refuses that row alone.
+    pub agent: Option<toml::Value>,
+    pub harness: Option<String>,
+    pub extends: Option<String>,
     pub skills: Option<Vec<crate::config::SkillName>>,
     pub mcps: Option<Vec<crate::config::McpName>>,
     pub mode: Option<String>,
@@ -958,10 +962,30 @@ struct ExecutableAgent<'a> {
     env: &'a BTreeMap<String, String>,
 }
 
+fn serialize_retired_agent<S: serde::Serializer>(
+    value: &Option<&toml::Value>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    match value {
+        // A written `agent = ""` refuses its row while an absent key launches, so it must not
+        // share the absent key's "". No TOML value serializes to null.
+        Some(toml::Value::String(raw)) if raw.is_empty() => serializer.serialize_unit(),
+        Some(raw) => raw.serialize(serializer),
+        None => serializer.serialize_str(""),
+    }
+}
+
 #[derive(Serialize)]
 struct ExecutableProfile<'a> {
     name: &'a str,
-    agent: &'a str,
+    #[serde(serialize_with = "serialize_retired_agent")]
+    agent: Option<&'a toml::Value>,
+    // `harness` and `extends` replace `agent`; serialized only when set, so
+    // unconverted rows keep their pinned hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    harness: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    extends: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skills: Option<&'a [crate::config::SkillName]>,
     // MCP servers shape provider argv; serialized only when set, so pinned
@@ -1067,6 +1091,28 @@ fn permission_mode_name(mode: PermissionMode) -> &'static str {
     }
 }
 
+impl<'a> ExecutableProfile<'a> {
+    fn from_profile(name: &'a str, p: &'a ProjectProfile) -> Self {
+        Self {
+            name,
+            agent: p.agent.as_ref(),
+            harness: p.harness.as_deref(),
+            extends: p.extends.as_deref(),
+            skills: p.skills.as_deref(),
+            mcps: p.mcps.as_deref(),
+            mode: p.mode.as_deref(),
+            model: p.model.as_deref(),
+            effort: p.effort.as_deref(),
+            auto_compact: p.auto_compact.as_deref(),
+            system_prompt_file: p.system_prompt_file.as_deref(),
+            append_system_prompt_files: p.append_system_prompt_files.as_deref(),
+            args: p.args.as_deref(),
+            fast: p.fast,
+            code_mode: p.code_mode,
+        }
+    }
+}
+
 impl<'a> From<&'a ProjectConfig> for ExecutableSurface<'a> {
     fn from(config: &'a ProjectConfig) -> Self {
         Self {
@@ -1098,41 +1144,13 @@ impl<'a> From<&'a ProjectConfig> for ExecutableSurface<'a> {
             profiles: config
                 .profiles
                 .iter()
-                .map(|(name, p)| ExecutableProfile {
-                    name: name.as_str(),
-                    agent: p.agent.as_str(),
-                    skills: p.skills.as_deref(),
-                    mcps: p.mcps.as_deref(),
-                    mode: p.mode.as_deref(),
-                    model: p.model.as_deref(),
-                    effort: p.effort.as_deref(),
-                    auto_compact: p.auto_compact.as_deref(),
-                    system_prompt_file: p.system_prompt_file.as_deref(),
-                    append_system_prompt_files: p.append_system_prompt_files.as_deref(),
-                    args: p.args.as_deref(),
-                    fast: p.fast,
-                    code_mode: p.code_mode,
-                })
+                .map(|(name, p)| ExecutableProfile::from_profile(name.as_str(), p))
                 .collect(),
             subagent_profiles: config
                 .subagents
                 .profiles
                 .iter()
-                .map(|(name, p)| ExecutableProfile {
-                    name: name.as_str(),
-                    agent: p.agent.as_str(),
-                    skills: p.skills.as_deref(),
-                    mcps: p.mcps.as_deref(),
-                    mode: p.mode.as_deref(),
-                    model: p.model.as_deref(),
-                    effort: p.effort.as_deref(),
-                    auto_compact: p.auto_compact.as_deref(),
-                    system_prompt_file: p.system_prompt_file.as_deref(),
-                    append_system_prompt_files: p.append_system_prompt_files.as_deref(),
-                    args: p.args.as_deref(),
-                    fast: p.fast,
-                    code_mode: p.code_mode,
-                })
+                .map(|(name, p)| ExecutableProfile::from_profile(name.as_str(), p))
                 .collect(),
             teams: config
                 .teams()

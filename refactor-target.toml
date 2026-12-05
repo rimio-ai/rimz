@@ -449,7 +449,7 @@ upward-dependencies = [
 # and apply (+5).
 # LaunchCapability::rimz_server_switched_off: the harness asks the adapter whether a
 # launch's own arguments switch RimZ's MCP server off (+1).
-# keeps_model decides whether an agent: kind keeps a model whose id routes elsewhere (+1).
+# keeps_model decides whether a harness kind keeps a model whose id routes elsewhere (+1).
 # pinned_definition_defaults keeps a cataloged name's effort over a pin to an unlisted id (+1).
 # LaunchCapability::serves_mcp_from_launch_env and mcp_server_name: an adapter whose provider
 # starts RimZ's server from its own config takes the launch's selection from the launch env,

@@ -20,7 +20,9 @@ mod traits;
 pub use agent::DefinitionSource;
 pub use contest::NativeWin;
 pub(crate) use contest::launch_warning;
-pub(in crate::config) use project::{ProjectProfilesInput, resolve_project_profiles};
+pub(in crate::config) use project::{
+    ProjectProfileMeta, ProjectProfilesInput, resolve_project_profiles,
+};
 pub use traits::ConsensusPieces;
 
 #[cfg(test)]

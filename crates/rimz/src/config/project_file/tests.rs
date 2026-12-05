@@ -37,9 +37,9 @@ fn machine_only(key: &str) -> (String, String) {
 #[test]
 fn a_machine_spelled_profile_table_names_the_project_spelling_and_a_typo_is_unknown() {
     let found = notices(
-        "[agents.profiles.proj2]\nagent = \"claude\"\n\n\
-         [profilez.typo]\nagent = \"claude\"\n\n\
-         [profiles.good]\nagent = \"claude\"\n",
+        "[agents.profiles.proj2]\nharness = \"claude\"\n\n\
+         [profilez.typo]\nharness = \"claude\"\n\n\
+         [profiles.good]\nharness = \"claude\"\n",
     );
     assert_eq!(found, vec![pointer(), unknown("profilez")]);
 }
@@ -104,12 +104,12 @@ budget = "5"
 auto-compact = "100000"
 
 [profiles.lead]
-agent = "claude"
+harness = "claude"
 description = "leads"
 any-row-key = "the row check owns it"
 
 [subagents.profiles.helper]
-agent = "claude"
+harness = "claude"
 description = "helps"
 
 [lsp.servers.ra]
@@ -197,7 +197,7 @@ senior = ["claude"]
 best = "claude-opus-4-1"
 
 [profiles.lead]
-agent = "claude"
+harness = "claude"
 descripton = "a row typo the row check owns"
 
 [agents.teams.crew]
@@ -217,11 +217,11 @@ bogus = 1
 reserve-percent = 5
 "#,
     );
-    let refused = notices("[layout]\nfoo = 1\n\n[profilez.typo]\nagent = \"claude\"\n");
+    let refused = notices("[layout]\nfoo = 1\n\n[profilez.typo]\nharness = \"claude\"\n");
     let untyped =
-        notices("[agents]\nenv-reminder = \"yes\"\n\n[profilez.typo]\nagent = \"claude\"\n");
+        notices("[agents]\nenv-reminder = \"yes\"\n\n[profilez.typo]\nharness = \"claude\"\n");
     // `packs::expectation_warnings` reports a `packs` that is not a table itself.
-    let packs = notices("packs = \"crew/core\"\n\n[profilez.typo]\nagent = \"claude\"\n");
+    let packs = notices("packs = \"crew/core\"\n\n[profilez.typo]\nharness = \"claude\"\n");
     assert_eq!(
         [owned, refused, untyped, packs],
         [
@@ -236,7 +236,7 @@ reserve-percent = 5
 #[test]
 fn a_mistyped_known_value_silences_only_the_keys_inside_it() {
     let found = notices(
-        "[agents]\nenv-reminder = \"yes\"\n\n[agents.profiles.demo]\nagent = \"claude\"\n\n\
+        "[agents]\nenv-reminder = \"yes\"\n\n[agents.profiles.demo]\nharness = \"claude\"\n\n\
          [throttle]\nmax-parallel-agents = 1\n",
     );
     assert_eq!(found, vec![pointer(), machine_only("throttle")]);

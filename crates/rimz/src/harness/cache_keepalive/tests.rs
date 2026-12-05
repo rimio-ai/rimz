@@ -741,7 +741,7 @@ fn profile(keep_warm: Option<KeepWarm>) -> Profile {
         None => String::new(),
     };
     loaded_project_profiles(&format!(
-        "[profiles.warm]\ndescription = \"Warm\"\nagent = \"claude\"\n{keep_warm_line}"
+        "[profiles.warm]\ndescription = \"Warm\"\nharness = \"claude\"\n{keep_warm_line}"
     ))
     .0
     .remove("warm")
@@ -776,24 +776,24 @@ fn keep_warm_global_default_yields_to_the_profile_chain_and_excludes_children() 
             r#"
 [profiles.base]
 description = 'Base'
-agent = 'claude'
+harness = 'claude'
 [profiles.warm]
 description = 'Warm'
-agent = 'base'
+extends = 'base'
 keep-warm = '1h'
 [profiles.inherited]
 description = 'Inherited'
-agent = 'warm'
+extends = 'warm'
 [profiles.cold]
 description = 'Cold'
-agent = 'warm'
+extends = 'warm'
 keep-warm = 'off'
 [profiles.inherited-cold]
 description = 'Inherited cold'
-agent = 'cold'
+extends = 'cold'
 [profiles.nearest]
 description = 'Nearest'
-agent = 'cold'
+extends = 'cold'
 keep-warm = '1h'
 "#,
         ),
@@ -1136,17 +1136,17 @@ fn keep_warm_follows_a_project_profile_chain_and_skips_launched_children() {
             r#"
 [profiles.warm]
 description = 'Warm'
-agent = 'claude'
+harness = 'claude'
 keep-warm = '2h'
 [profiles.child]
 description = 'Child'
-agent = 'warm'
+extends = 'warm'
 [profiles.grandchild]
 description = 'Grandchild'
-agent = 'child'
+extends = 'child'
 [profiles.cold]
 description = 'Cold'
-agent = 'warm'
+extends = 'warm'
 keep-warm = 'off'
 "#,
         ),
@@ -1184,14 +1184,14 @@ fn idle_compact_floor_follows_role_then_profile_chain_then_harness() {
         r#"
 [profiles.warm]
 description = 'Warm'
-agent = 'claude'
+harness = 'claude'
 idle-compact = '30k'
 [profiles.child]
 description = 'Child'
-agent = 'warm'
+extends = 'warm'
 [profiles.cold]
 description = 'Cold'
-agent = 'warm'
+extends = 'warm'
 idle-compact = 'off'
 "#,
     );

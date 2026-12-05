@@ -7784,7 +7784,7 @@ fn explain_names_where_each_tuning_value_came_from() {
     .unwrap();
     env.write_config(
         &env.project_root,
-        "[profiles.hand]\ndescription = 'Hand'\nagent = 'claude'\n\
+        "[profiles.hand]\ndescription = 'Hand'\nharness = 'claude'\n\
          [agents.teams.crew]\nleader = 'lead'\nroles = [\
          {role = 'lead', profile = 'hand', fast = 'off', auto-compact = '400k'}, \
          {role = 'mate', profile = 'hand'}]\n",
@@ -15025,7 +15025,7 @@ fn host_skill_errors_refuse_before_launch_without_writes() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "[profiles.worker]\ndescription = \"Worker\"\nagent = \"claude\"\nskills = [\"not-installed\"]\n",
+        "[profiles.worker]\ndescription = \"Worker\"\nharness = \"claude\"\nskills = [\"not-installed\"]\n",
     )
     .unwrap();
     env.rimz().args(["trust", "grant"]).assert().success();
@@ -15648,9 +15648,9 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
     }
     env.write_config(
         &env.project_root,
-        "[profiles.tl]\ndescription = 'Tl'\nagent = 'claude'\neffort = 'high'\n\
-         [profiles.tk]\ndescription = 'Tk'\nagent = 'codex'\neffort = 'low'\nfast = 'off'\n\
-         [subagents.profiles.tsub]\ndescription = 'Tsub'\nagent = 'claude'\neffort = 'high'\n",
+        "[profiles.tl]\ndescription = 'Tl'\nharness = 'claude'\neffort = 'high'\n\
+         [profiles.tk]\ndescription = 'Tk'\nharness = 'codex'\neffort = 'low'\nfast = 'off'\n\
+         [subagents.profiles.tsub]\ndescription = 'Tsub'\nharness = 'claude'\neffort = 'high'\n",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
 

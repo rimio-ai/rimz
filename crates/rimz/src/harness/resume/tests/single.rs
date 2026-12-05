@@ -137,8 +137,8 @@ fn recorded_model_override_refuses_a_tier_name_and_another_provider_model() {
 fn recorded_model_override_takes_the_effort_of_the_build_under_the_recorded_agent() {
     for agent in [None, Some("low")] {
         let mut profiles = project_profiles(
-            "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-             [profiles.low]\ndescription = 'Low'\nagent = 'claude'\neffort = 'low'\n",
+            "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
+             [profiles.low]\ndescription = 'Low'\nharness = 'claude'\neffort = 'low'\n",
         );
         let mut base = profile("claude");
         base.kind_base = true;
@@ -273,8 +273,8 @@ fn recorded_permission_override_replaces_saved_mode_and_provider_args() {
 #[test]
 fn recorded_harness_override_switches_variant_without_touching_model() {
     let profiles = project_profiles(
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'opencode'\n\
-         [profiles.mini_worker]\ndescription = 'Mini worker'\nagent = 'opencode-mini'\n",
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'opencode'\n\
+         [profiles.mini_worker]\ndescription = 'Mini worker'\nharness = 'opencode-mini'\n",
     );
     let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
     let full = crate::agents::resolve_harness("opencode").unwrap();
@@ -518,7 +518,7 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
     std::fs::create_dir(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.claude]\ndescription = \"Shadow\"\nagent = \"claude\"\neffort = \"low\"\n\
+        "[profiles.claude]\ndescription = \"Shadow\"\nharness = \"claude\"\neffort = \"low\"\n\
          system-prompt-file = \"base.md\"\n",
     )
     .unwrap();
@@ -557,8 +557,8 @@ fn recorded_tier_override_keeps_machine_kind_base_effort_despite_kind_named_proj
 #[test]
 fn recorded_tier_override_rebuilds_under_the_recorded_agent() {
     let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-         [profiles.low]\ndescription = 'Low'\nagent = 'claude'\neffort = 'low'\n",
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
+         [profiles.low]\ndescription = 'Low'\nharness = 'claude'\neffort = 'low'\n",
     );
     let mut saved = saved();
     saved.record.as_mut().unwrap().agent = Some("low".into());
@@ -825,7 +825,7 @@ fn opencode_effort_only_resume_warns_and_keeps_the_saved_level() {
 fn opencode_model_and_harness_resume_overrides_follow_model_step_rule() {
     let mini = crate::agents::resolve_harness("opencode-mini").unwrap();
     let profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Worker'\nagent = 'opencode'\n");
+        project_profiles("[profiles.worker]\ndescription = 'Worker'\nharness = 'opencode'\n");
     let make_saved = || {
         let mut saved = agent("opencode", "saved", "/repo", 0);
         saved.profile = Some("worker".into());
@@ -1520,7 +1520,7 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     // Valid project row replays without degradation.
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.worker]\ndescription = 'Worker.'\nagent = 'claude'\neffort = 'high'\n",
+        "[profiles.worker]\ndescription = 'Worker.'\nharness = 'claude'\neffort = 'high'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -1548,10 +1548,10 @@ fn project_row_replay_passes_when_valid_and_degrades_like_failed_markdown_when_b
     // failing subagent override) degrade through `LaneRestoreConfig::load_with_roots`.
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.worker]\nagent = 'claude'\n\
-         [profiles.codex]\ndescription = 'Kind named'\nagent = 'codex'\n\
-         [subagents.profiles.sub_worker]\nagent = 'claude'\n\
-         [subagents.profiles.ov]\nagent = 'claude'\n",
+        "[profiles.worker]\nharness = 'claude'\n\
+         [profiles.codex]\ndescription = 'Kind named'\nharness = 'codex'\n\
+         [subagents.profiles.sub_worker]\nharness = 'claude'\n\
+         [subagents.profiles.ov]\nharness = 'claude'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();

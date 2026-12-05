@@ -125,7 +125,7 @@ fn fresh_config_reports_untrusted() {
 #[test]
 fn birth_prompt_offers_current_hash_and_summary_for_untrusted_config() {
     let dir = project_with(
-        "[tasks.sync]\nargs = [\"git\", \"pull\"]\ntimeout = \"5m\"\nevery = \"1h\"\n\n[profiles.planner]\nagent = \"claude\"\n\n[subagents.profiles.reviewer]\nagent = \"codex\"\n\n[agents.teams.review]\nlayout = \"planner\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "[tasks.sync]\nargs = [\"git\", \"pull\"]\ntimeout = \"5m\"\nevery = \"1h\"\n\n[profiles.planner]\nharness = \"claude\"\n\n[subagents.profiles.reviewer]\nharness = \"codex\"\n\n[agents.teams.review]\nlayout = \"planner\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"planner\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
     );
     let config = tempdir().expect("config root");
     let offer = birth_prompt_with_roots(dir.path(), config.path())
@@ -210,28 +210,68 @@ fn editing_command_field_demotes_to_stale() {
 
 #[test]
 fn editing_profile_field_demotes_to_stale() {
-    let dir = project_with("[profiles.planner]\nagent = \"claude\"\nargs = \"--safe\"\n");
-    let config = tempdir().expect("config root");
-    grant_with_roots(dir.path(), config.path()).expect("grant");
+    for (section, before, after) in [
+        (
+            "profiles",
+            "harness = \"claude\"\nargs = \"--safe\"\n",
+            "harness = \"codex\"\nargs = \"--safe\"\n",
+        ),
+        (
+            "subagents.profiles",
+            "harness = \"claude\"\nargs = \"--safe\"\n",
+            "harness = \"codex\"\nargs = \"--safe\"\n",
+        ),
+        (
+            "profiles",
+            "extends = \"base\"\nargs = \"--safe\"\n",
+            "extends = \"other\"\nargs = \"--safe\"\n",
+        ),
+        (
+            "subagents.profiles",
+            "extends = \"base\"\nargs = \"--safe\"\n",
+            "extends = \"other\"\nargs = \"--safe\"\n",
+        ),
+        (
+            "profiles",
+            "agent = \"claude\"\nargs = \"--safe\"\n",
+            "agent = \"codex\"\nargs = \"--safe\"\n",
+        ),
+        (
+            "subagents.profiles",
+            "agent = \"claude\"\nargs = \"--safe\"\n",
+            "agent = \"codex\"\nargs = \"--safe\"\n",
+        ),
+    ] {
+        let dir = project_with(&format!("[{section}.planner]\n{before}"));
+        let config = tempdir().expect("config root");
+        grant_with_roots(dir.path(), config.path()).expect("grant");
 
-    std::fs::write(
-        dir.path().join(".rimz/config.toml"),
-        "[profiles.planner]\nagent = \"codex\"\nargs = \"--safe\"\n",
-    )
-    .expect("rewrite");
+        std::fs::write(
+            dir.path().join(".rimz/config.toml"),
+            format!("[{section}.planner]\n{after}"),
+        )
+        .expect("rewrite");
 
-    let report = status_with_roots(dir.path(), config.path()).expect("status");
-    assert_eq!(report.state, TrustState::Stale);
-    assert_ne!(report.current_hash, report.granted_hash);
+        let report = status_with_roots(dir.path(), config.path()).expect("status");
+        assert_eq!(
+            report.state,
+            TrustState::Stale,
+            "{section}: {before} -> {after}"
+        );
+        assert_ne!(
+            report.current_hash, report.granted_hash,
+            "{section}: {before} -> {after}"
+        );
+    }
 }
 
 #[test]
 fn unknown_non_command_field_does_not_change_hash() {
     let base = project_with(
-        "display_name = \"Query Engine\"\n\n[profiles.x]\nagent = \"claude\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
+        "display_name = \"Query Engine\"\n\n[profiles.x]\nharness = \"claude\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n",
     );
     let extra = project_with(
-        "display_name = \"Query Engine dev\"\nsidebar = true\n\n[profiles.x]\nagent = \"claude\"\nsubagents = [\"explorer\"]\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n\n[packs]\nexpect = ['crew/crew']\n",
+        "display_name = \"Query Engine dev\"\nsidebar = true\n\n[profiles.x]\nharness = \"claude\"\nsubagents = [\"explorer\"]\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n\n[packs]\nexpect = ['crew/crew']\n",
     );
     let a = read_project_config(&base.path().join(CONFIG_REL))
         .expect("read base")
@@ -358,8 +398,8 @@ fn task_labels_do_not_change_the_executable_hash() {
 
 #[test]
 fn keep_warm_team_role_and_profile_fields_do_not_enter_trust_hash() {
-    let base: ProjectConfig = toml::from_str("[profiles.worker]\nagent = 'claude'\n[agents.teams.mill]\nroles = [{role = 'lead', profile = 'worker'}]").unwrap();
-    let configured: ProjectConfig = toml::from_str("[profiles.worker]\nagent = 'claude'\nkeep-warm = '2h'\n[agents.teams.mill]\nkeep-warm = { max = '6h', while = 'team.stage!=Done' }\nroles = [{role = 'lead', profile = 'worker', keep-warm = '1h'}]").unwrap();
+    let base: ProjectConfig = toml::from_str("[profiles.worker]\nharness = 'claude'\n[agents.teams.mill]\nroles = [{role = 'lead', profile = 'worker'}]").unwrap();
+    let configured: ProjectConfig = toml::from_str("[profiles.worker]\nharness = 'claude'\nkeep-warm = '2h'\n[agents.teams.mill]\nkeep-warm = { max = '6h', while = 'team.stage!=Done' }\nroles = [{role = 'lead', profile = 'worker', keep-warm = '1h'}]").unwrap();
     assert_eq!(base.teams().len(), 1, "base team must be parsed");
     assert_eq!(
         configured.teams().len(),
@@ -381,14 +421,14 @@ fn keep_warm_team_role_and_profile_fields_do_not_enter_trust_hash() {
 #[test]
 fn smart_compact_role_and_profile_fields_do_not_enter_trust_hash() {
     let base: ProjectConfig = toml::from_str(
-        "[profiles.worker]\nagent = 'claude'\n[agents.teams.mill]\n\
+        "[profiles.worker]\nharness = 'claude'\n[agents.teams.mill]\n\
          roles = [{role = 'lead', profile = 'worker'}]",
     )
     .unwrap();
     let actual: Vec<_> = ["200k", "70%", "off"]
         .map(|raw| {
             let configured: ProjectConfig = toml::from_str(&format!(
-                "[profiles.worker]\nagent = 'claude'\nsmart-compact = '{raw}'\n\
+                "[profiles.worker]\nharness = 'claude'\nsmart-compact = '{raw}'\n\
              [agents.teams.mill]\n\
              roles = [{{role = 'lead', profile = 'worker', smart-compact = '{raw}'}}]",
             ))
@@ -689,10 +729,10 @@ fn hash_covers_every_documented_surface_field() {
     // `empty-dir` shapes placement, not executable configuration.
     for section in ["profiles", "subagents.profiles"] {
         let base: ProjectConfig =
-            toml::from_str(&format!("[{section}.x]\nagent = 'claude'\n")).unwrap();
+            toml::from_str(&format!("[{section}.x]\nharness = 'claude'\n")).unwrap();
         for enabled in [true, false] {
             let configured: ProjectConfig = toml::from_str(&format!(
-                "[{section}.x]\nagent = 'claude'\nempty-dir = {enabled}\n"
+                "[{section}.x]\nharness = 'claude'\nempty-dir = {enabled}\n"
             ))
             .unwrap();
             assert_eq!(
@@ -733,35 +773,55 @@ fn hash_covers_every_documented_surface_field() {
         "[[agents]]\nname = \"claude\"\nlaunch_command = \"claude code\"\n",
         "[[agents]]\nname = \"codex\"\nlaunch_command = \"claude code\"\n",
         "[[agents]]\nname = \"claude\"\nenv = { PATH = \"/opt/llms/bin\" }\n",
+        "[profiles.x]\n",
+        "[profiles.x]\nharness = \"claude\"\n",
+        "[profiles.x]\nharness = \"codex\"\n",
+        "[profiles.x]\nextends = \"base\"\n",
+        "[profiles.x]\nextends = \"other\"\n",
+        "[profiles.x]\nharness = \"claude\"\nextends = \"base\"\n",
+        "[profiles.x]\nagent = \"claude\"\nharness = \"claude\"\n",
+        "[profiles.x]\nagent = 7\n",
+        "[profiles.x]\nagent = \"7\"\n",
         "[profiles.x]\nagent = \"claude\"\n",
         "[profiles.x]\nagent = \"codex\"\n",
-        "[profiles.x]\nagent = \"claude\"\nskills = []\n",
-        "[profiles.x]\nagent = \"claude\"\nskills = [\"merge\"]\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nskills = []\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nskills = [\"merge\"]\n",
-        "[profiles.x]\nagent = \"claude\"\nmcps = []\n",
-        "[profiles.x]\nagent = \"claude\"\nmcps = [\"rimz-lsp\"]\n",
-        "[profiles.x]\nagent = \"claude\"\nmcps = [\"rimz-lsp:always\"]\n",
-        "[profiles.x]\nagent = \"claude\"\nmcps = [\"*\"]\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nmcps = []\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nmcps = [\"rimz-lsp\"]\n",
-        "[profiles.x]\nagent = \"claude\"\nmode = \"ask\"\n",
-        "[profiles.x]\nagent = \"claude\"\nmodel = \"opus\"\n",
-        "[profiles.x]\nagent = \"claude\"\neffort = \"low\"\n",
-        "[profiles.x]\nagent = \"claude\"\nauto-compact = \"200k\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nauto-compact = \"200k\"\n",
-        "[profiles.x]\nagent = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",
-        "[profiles.x]\nagent = \"claude\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
-        "[profiles.x]\nagent = \"claude\"\nargs = \"--profile x\"\n",
-        "[profiles.x]\nagent = \"claude\"\nfast = true\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nfast = true\n",
-        "[profiles.x]\nagent = \"claude\"\nfast = false\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nfast = false\n",
-        "[profiles.x]\nagent = \"claude\"\ncode-mode = true\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\ncode-mode = true\n",
-        "[profiles.x]\nagent = \"claude\"\ncode-mode = false\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\ncode-mode = false\n",
-        "[profiles.y]\nagent = \"claude\"\n",
+        "[subagents.profiles.x]\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\n",
+        "[subagents.profiles.x]\nharness = \"codex\"\n",
+        "[subagents.profiles.x]\nextends = \"base\"\n",
+        "[subagents.profiles.x]\nextends = \"other\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nextends = \"base\"\n",
+        "[subagents.profiles.x]\nagent = \"claude\"\nharness = \"claude\"\n",
+        "[subagents.profiles.x]\nagent = 7\n",
+        "[subagents.profiles.x]\nagent = \"7\"\n",
+        "[subagents.profiles.x]\nagent = \"claude\"\n",
+        "[subagents.profiles.x]\nagent = \"codex\"\n",
+        "[profiles.x]\nharness = \"claude\"\nskills = []\n",
+        "[profiles.x]\nharness = \"claude\"\nskills = [\"merge\"]\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nskills = []\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nskills = [\"merge\"]\n",
+        "[profiles.x]\nharness = \"claude\"\nmcps = []\n",
+        "[profiles.x]\nharness = \"claude\"\nmcps = [\"rimz-lsp\"]\n",
+        "[profiles.x]\nharness = \"claude\"\nmcps = [\"rimz-lsp:always\"]\n",
+        "[profiles.x]\nharness = \"claude\"\nmcps = [\"*\"]\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nmcps = []\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nmcps = [\"rimz-lsp\"]\n",
+        "[profiles.x]\nharness = \"claude\"\nmode = \"ask\"\n",
+        "[profiles.x]\nharness = \"claude\"\nmodel = \"opus\"\n",
+        "[profiles.x]\nharness = \"claude\"\neffort = \"low\"\n",
+        "[profiles.x]\nharness = \"claude\"\nauto-compact = \"200k\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nauto-compact = \"200k\"\n",
+        "[profiles.x]\nharness = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",
+        "[profiles.x]\nharness = \"claude\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
+        "[profiles.x]\nharness = \"claude\"\nargs = \"--profile x\"\n",
+        "[profiles.x]\nharness = \"claude\"\nfast = true\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nfast = true\n",
+        "[profiles.x]\nharness = \"claude\"\nfast = false\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nfast = false\n",
+        "[profiles.x]\nharness = \"claude\"\ncode-mode = true\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\ncode-mode = true\n",
+        "[profiles.x]\nharness = \"claude\"\ncode-mode = false\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\ncode-mode = false\n",
+        "[profiles.y]\nharness = \"claude\"\n",
         "[agents.teams.review]\nlayout = \"planner,coder\"\n\n[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"x\"\n",
         "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n[[agents.teams.review.roles]]\nrole = \"coder\"\nprofile = \"x\"\n",
         "[[agents.teams.review.roles]]\nrole = \"planner\"\nprofile = \"x\"\n",
@@ -862,7 +922,7 @@ fn auto_fast_profile_keeps_its_executable_surface_shape() {
     // An explicit `fast = false` is a choice that changes argv on resume and
     // under a provider default, so it hashes apart from auto (the surface
     // list covers that); an absent key adds nothing, so pinned hashes hold.
-    let bare: ProjectConfig = toml::from_str("[profiles.x]\nagent = \"claude\"\n").expect("bare");
+    let bare: ProjectConfig = toml::from_str("[profiles.x]\nharness = \"claude\"\n").expect("bare");
     let surface =
         serde_json::to_value(ExecutableSurface::from(&bare).profiles).expect("profile surface");
     assert!(surface[0].get("fast").is_none(), "{surface}");
@@ -871,7 +931,7 @@ fn auto_fast_profile_keeps_its_executable_surface_shape() {
     // `true` and `false` keep a boolean's bytes; `"auto"` hashes apart from absent.
     let hash = |fields: &str| {
         let config: ProjectConfig =
-            toml::from_str(&format!("[profiles.x]\nagent = \"claude\"\n{fields}"))
+            toml::from_str(&format!("[profiles.x]\nharness = \"claude\"\n{fields}"))
                 .expect("profile");
         let surface = serde_json::to_value(ExecutableSurface::from(&config).profiles).unwrap();
         (surface, executable_surface_hash(&config))
@@ -1005,4 +1065,91 @@ fn surface_diff_reports_changed_leaf() {
 fn surface_diff_noops_on_equal_values() {
     let value = serde_json::json!({"hooks": [{"command": "a"}]});
     assert!(executable_surface_diff(&value, &value).is_empty());
+}
+
+#[test]
+fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
+    let unconverted_toml = "[profiles.planner]\nagent = \"claude\"\nargs = \"--safe\"\n\n\
+         [subagents.profiles.reviewer]\nagent = \"codex\"\n\n\
+         [subagents.profiles.inherit_only]\nmodel = \"inherit\"\n";
+    let unconverted: ProjectConfig = toml::from_str(unconverted_toml).unwrap();
+    let profileless: ProjectConfig =
+        toml::from_str("[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"rimz hooks claude\"\n")
+            .unwrap();
+    // Pinned against the pre-change tree before `harness`/`extends` entered `ExecutableProfile`.
+    assert_eq!(
+        executable_surface_hash(&unconverted),
+        "sha256:c4118adf4af489f7150db7e5afe331b9593e4ef17fb59c2c9cd3fd0c0fed7f8f",
+    );
+    assert_eq!(
+        executable_surface_hash(&profileless),
+        "sha256:30c6655fd7aaa92c4a37a20db523d387bb3197d63bdd818d6a598b1f8e310703",
+    );
+
+    // Converting an unconverted row to `harness` drifts the grant once for re-approval, and
+    // removing a stray `agent` line beside `harness` changes the hash in both profile tables.
+    for section in ["profiles", "subagents.profiles"] {
+        let old = project_with(&format!("[{section}.x]\nagent = \"claude\"\n"));
+        let home = tempdir().unwrap();
+        grant_with_roots(old.path(), home.path()).unwrap();
+        std::fs::write(
+            old.path().join(CONFIG_REL),
+            format!("[{section}.x]\nharness = \"claude\"\n"),
+        )
+        .unwrap();
+        let converted = status_with_roots(old.path(), home.path()).unwrap();
+        assert_eq!(
+            converted.state,
+            TrustState::Stale,
+            "{section}: convert agent->harness"
+        );
+
+        let both: ProjectConfig = toml::from_str(&format!(
+            "[{section}.x]\nharness = \"claude\"\nagent = \"claude\"\n"
+        ))
+        .unwrap();
+        let clean: ProjectConfig =
+            toml::from_str(&format!("[{section}.x]\nharness = \"claude\"\n")).unwrap();
+        assert_ne!(
+            executable_surface_hash(&both),
+            executable_surface_hash(&clean),
+            "{section}: removing stray agent beside harness must change hash",
+        );
+        let empty: ProjectConfig = toml::from_str(&format!(
+            "[{section}.x]\nharness = \"claude\"\nagent = \"\"\n"
+        ))
+        .unwrap();
+        assert_ne!(
+            executable_surface_hash(&empty),
+            executable_surface_hash(&clean),
+            "{section}: removing a refused empty agent beside harness must change hash",
+        );
+
+        // A non-string retired `agent` leaves trust status readable and hashes its raw value.
+        let raw_int = project_with(&format!("[{section}.bad]\nagent = 7\n"));
+        let raw_home = tempdir().unwrap();
+        let report_7 = status_with_roots(raw_int.path(), raw_home.path())
+            .unwrap_or_else(|err| panic!("{section}: agent = 7 must stay readable: {err}"));
+        assert_eq!(report_7.state, TrustState::Untrusted, "{section}");
+        std::fs::write(
+            raw_int.path().join(CONFIG_REL),
+            format!("[{section}.bad]\nagent = 8\n"),
+        )
+        .unwrap();
+        let report_8 = status_with_roots(raw_int.path(), raw_home.path()).unwrap();
+        assert_ne!(
+            report_7.current_hash, report_8.current_hash,
+            "{section}: raw agent = 7 and agent = 8 must hash apart"
+        );
+        std::fs::write(
+            raw_int.path().join(CONFIG_REL),
+            format!("[{section}.bad]\nagent = \"7\"\n"),
+        )
+        .unwrap();
+        let report_str = status_with_roots(raw_int.path(), raw_home.path()).unwrap();
+        assert_ne!(
+            report_7.current_hash, report_str.current_hash,
+            "{section}: raw agent = 7 and agent = \"7\" must hash apart"
+        );
+    }
 }

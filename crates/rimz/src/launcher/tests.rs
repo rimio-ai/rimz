@@ -1620,8 +1620,8 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
     .unwrap();
     std::fs::write(
         project.join(".rimz/config.toml"),
-        "[profiles.tl]\ndescription = 'Tl'\nagent = 'claude'\neffort = 'high'\n\
-         [subagents.profiles.tsub]\ndescription = 'Tsub'\nagent = 'claude'\neffort = 'high'\n",
+        "[profiles.tl]\ndescription = 'Tl'\nharness = 'claude'\neffort = 'high'\n\
+         [subagents.profiles.tsub]\ndescription = 'Tsub'\nharness = 'claude'\neffort = 'high'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(&project, root.path()).unwrap();
@@ -1940,26 +1940,26 @@ fn review_findings_toml_role_ancestor_tiered_model_and_variant() {
         r#"
 [profiles.toml_claude]
 description = "TOML claude"
-agent = "claude"
+harness = "claude"
 model = "opus"
 
 [profiles.toml_codex]
 description = "TOML codex"
-agent = "codex"
+harness = "codex"
 model = "sol"
 
 [profiles.toml_sub]
 description = "TOML sub"
-agent = "toml_codex"
+extends = "toml_codex"
 
 [profiles.toml_sub_opus]
 description = "TOML sub opus"
-agent = "toml_codex"
+extends = "toml_codex"
 model = "opus"
 
 [profiles.toml_other]
 description = "TOML other"
-agent = "toml_codex"
+extends = "toml_codex"
 model = "astra"
 
 [agents.teams.toml_squad]
@@ -2355,17 +2355,17 @@ fn launch_and_replay_engine_matrix_matches_one_chain_rule() {
         r#"
 [profiles.toml_anc]
 description = "TOML ancestor"
-agent = "codex"
+harness = "codex"
 model = "sol"
 
 [profiles.toml_l]
 description = "TOML leaf"
-agent = "toml_anc"
+extends = "toml_anc"
 model = "opus"
 
 [profiles.x_toml]
 description = "TOML X"
-agent = "codex"
+harness = "codex"
 model = "astra"
 
 [agents.teams.toml_team]

@@ -434,7 +434,7 @@ fn loop_add_refuses_a_machine_team_whose_seat_allows_a_failed_project_subagent()
     }
     env.write_config(
         &env.project_root,
-        "[subagents.profiles.kid]\nagent = 'claude'\n",
+        "[subagents.profiles.kid]\nharness = 'claude'\n",
     );
     loop_ok(&env, &["trust", "grant"]);
     let (_, error) = loop_fail(
@@ -474,7 +474,7 @@ fn loop_add_refuses_a_machine_team_whose_layout_cell_does_not_resolve() {
     );
     env.write_config(
         &env.project_root,
-        "[profiles.proj]\ndescription = 'Proj'\nagent = 'codex'\n",
+        "[profiles.proj]\ndescription = 'Proj'\nharness = 'codex'\n",
     );
     loop_ok(&env, &["trust", "grant"]);
     let (_, error) = loop_fail(

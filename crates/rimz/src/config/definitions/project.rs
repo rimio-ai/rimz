@@ -12,6 +12,15 @@ use super::{
     TeamsConfig, TomlExtras, agent, check_definition_name, frontmatter,
 };
 
+/// File keys parsed beside a project TOML [`Profile`] row for the shared definition resolver.
+#[derive(Default)]
+pub(in crate::config) struct ProjectProfileMeta {
+    pub harness: Option<String>,
+    pub extends: Option<String>,
+    pub retired_agent: Option<toml::Value>,
+    pub unknown_keys: Vec<String>,
+}
+
 /// Project TOML rows and machine context handed from `config::effective::load_with_roots`.
 pub(in crate::config) struct ProjectProfilesInput<'a> {
     pub config_path: &'a Path,
@@ -22,8 +31,10 @@ pub(in crate::config) struct ProjectProfilesInput<'a> {
     pub machine_subagent_profiles: &'a ProfilesConfig,
     /// The machine agents table, whose rows a project row of the same name shadows.
     pub machine_agents: &'a ProfilesConfig,
-    pub agents: BTreeMap<String, (Profile, Vec<String>)>,
-    pub subagents: BTreeMap<String, (Profile, Vec<String>)>,
+    pub agents: BTreeMap<String, Profile>,
+    pub agent_meta: BTreeMap<String, ProjectProfileMeta>,
+    pub subagents: BTreeMap<String, Profile>,
+    pub subagent_meta: BTreeMap<String, ProjectProfileMeta>,
 }
 
 /// Resolved project rows, per-name formatted failure details, and ordered diagnostics.
@@ -44,19 +55,16 @@ pub(in crate::config) struct ProjectProfilesOutput {
     pub errors: Vec<DefinitionErr>,
 }
 
-/// Convert one parsed project TOML [`Profile`] row into written [`AgentFrontmatter`] lines plus
-/// its three TOML-only [`TomlExtras`] values.
-fn profile_to_definition(profile: Profile) -> (AgentFrontmatter, TomlExtras) {
+/// Convert one parsed project TOML [`Profile`] row and its file keys into written
+/// [`AgentFrontmatter`] lines plus its three TOML-only [`TomlExtras`] values.
+fn profile_to_definition(
+    profile: Profile,
+    harness: Option<String>,
+    extends: Option<String>,
+) -> (AgentFrontmatter, TomlExtras) {
     let mut fm = AgentFrontmatter::default();
-    // Temporary bridge while project TOML still reads `agent =`; removed by the TOML key migration.
-    let trimmed = profile.agent.trim();
-    if !trimmed.is_empty() {
-        if crate::agents::find_runtime(trimmed).is_some() {
-            fm.harness = Some(profile.agent);
-        } else {
-            fm.extends = Some(profile.agent);
-        }
-    }
+    fm.harness = harness;
+    fm.extends = extends;
     fm.isolation = profile.isolation;
     fm.empty_dir = profile.empty_dir;
     fm.description = profile.description;
@@ -87,13 +95,30 @@ fn profile_to_definition(profile: Profile) -> (AgentFrontmatter, TomlExtras) {
     (fm, extras)
 }
 
+fn retired_toml_agent_error(path: &Path, value: &toml::Value) -> DefinitionErr {
+    let message = match value.as_str().map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => {
+            let key = frontmatter::retired_profile_agent_key(raw);
+            format!("`agent =` was replaced; write `{key} = {raw:?}`")
+        }
+        None => {
+            "`agent =` was replaced by `harness =` (provider runtime) and `extends =` (parent profile)"
+                .to_owned()
+        }
+    };
+    DefinitionErr::new(path, message)
+}
+
 fn check_row_preconditions(
     path: &Path,
     name: &str,
     profile: &Profile,
-    unknown_keys: &[String],
+    meta: &ProjectProfileMeta,
     both_tables: bool,
 ) -> Result<(), DefinitionErr> {
+    if let Some(retired) = &meta.retired_agent {
+        return Err(retired_toml_agent_error(path, retired));
+    }
     if both_tables {
         return Err(DefinitionErr::new(
             path,
@@ -103,12 +128,12 @@ fn check_row_preconditions(
             ),
         ));
     }
-    if !unknown_keys.is_empty() {
+    if !meta.unknown_keys.is_empty() {
         return Err(DefinitionErr::new(
             path,
             format!(
                 "has unknown key(s): {}; remove or rename them",
-                unknown_keys
+                meta.unknown_keys
                     .iter()
                     .map(|key| format!("`{key}`"))
                     .collect::<Vec<_>>()
@@ -118,7 +143,9 @@ fn check_row_preconditions(
     }
     super::refuse_embedded_reference(path, name)?;
     check_definition_name(path, name, Some(&TeamsConfig::default()))?;
-    super::refuse_embedded_reference(path, &profile.agent)?;
+    if let Some(extends) = meta.extends.as_deref() {
+        super::refuse_embedded_reference(path, extends)?;
+    }
     if let Some(subagents) = profile.subagents.as_deref() {
         for entry in subagents {
             super::refuse_embedded_reference(path, frontmatter::added(entry))?;
@@ -142,24 +169,23 @@ fn check_row_preconditions(
 
 fn build_namespace(
     path: &Path,
-    rows: BTreeMap<String, (Profile, Vec<String>)>,
+    rows: BTreeMap<String, Profile>,
+    mut meta: BTreeMap<String, ProjectProfileMeta>,
     duplicates: &BTreeSet<String>,
 ) -> (Namespace, BTreeMap<String, DefinitionErr>) {
     let mut tree = Namespace::default();
     let mut pre_errors = BTreeMap::new();
-    for (name, (profile, unknown_keys)) in rows {
-        if let Err(err) = check_row_preconditions(
-            path,
-            &name,
-            &profile,
-            &unknown_keys,
-            duplicates.contains(&name),
-        ) {
+    for (name, profile) in rows {
+        let row_meta = meta.remove(&name).unwrap_or_default();
+        if let Err(err) =
+            check_row_preconditions(path, &name, &profile, &row_meta, duplicates.contains(&name))
+        {
             tree.failed.insert(name.clone());
             pre_errors.insert(name, err);
             continue;
         }
-        let (frontmatter, extras) = profile_to_definition(profile);
+        let (frontmatter, extras) =
+            profile_to_definition(profile, row_meta.harness, row_meta.extends);
         tree.definitions.insert(
             name,
             Definition {
@@ -335,10 +361,18 @@ pub(in crate::config) fn resolve_project_profiles(
         .filter(|name| input.subagents.contains_key(*name))
         .cloned()
         .collect();
-    let (agents_tree, agent_pre_errors) =
-        build_namespace(input.config_path, input.agents, &duplicates);
-    let (subagents_tree, subagent_pre_errors) =
-        build_namespace(input.config_path, input.subagents, &duplicates);
+    let (agents_tree, agent_pre_errors) = build_namespace(
+        input.config_path,
+        input.agents,
+        input.agent_meta,
+        &duplicates,
+    );
+    let (subagents_tree, subagent_pre_errors) = build_namespace(
+        input.config_path,
+        input.subagents,
+        input.subagent_meta,
+        &duplicates,
+    );
     let traits = BTreeMap::new();
 
     // Resolve subagents first so direct project rows validate `subagents = [...]` against them.
@@ -399,7 +433,7 @@ pub(in crate::config) fn resolve_project_profiles(
             .with_project(),
     );
     // Preserve an agent row's own error found while resolving a subagent child (where `subagents:`
-    // is skipped), so mutual `subagents`/`agent` edges end at the line to fix instead of cycling.
+    // is skipped), so mutual `subagents`/`extends` edges end at the line to fix instead of cycling.
     for (name, err) in foreign_agent_errors {
         agent_resolve_errors.insert(name, err);
     }

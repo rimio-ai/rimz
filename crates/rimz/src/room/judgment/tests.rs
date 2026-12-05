@@ -35,7 +35,7 @@ fn judgment_warns_about_an_unread_project_key_whatever_the_trust_state() {
     std::fs::create_dir(root.path().join(".rimz")).unwrap();
     std::fs::write(
         root.path().join(".rimz/config.toml"),
-        "[profilez.typo]\nagent = \"claude\"\n",
+        "[profilez.typo]\nharness = \"claude\"\n",
     )
     .unwrap();
     let workspace = crate::WorkspaceResolver::resolve(root.path(), None).unwrap();
@@ -777,7 +777,7 @@ fn judgment_warns_on_failed_project_definition_rows() {
     std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.broken]\nagent = \"claude\"\n",
+        "[profiles.broken]\nharness = \"claude\"\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();

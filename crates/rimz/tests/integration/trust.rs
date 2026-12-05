@@ -1046,7 +1046,7 @@ fn trust_rejects_singular_append_prompt_key_with_plural_fix() {
     let env = Env::new();
     env.write_config(
         &env.project_root,
-        "[profiles.x]\nagent = \"claude\"\nappend-system-prompt-file = \"x.md\"\n",
+        "[profiles.x]\nharness = \"claude\"\nappend-system-prompt-file = \"x.md\"\n",
     );
     env.rimz()
         .args(["trust", "status"])
@@ -1085,18 +1085,19 @@ fn config_without_auto_compact_keeps_subagent_and_role_surface_hashes() {
 #[test]
 fn trust_hash_covers_subagent_profile_namespace_and_launch_fields() {
     let cases = [
-        "[subagents.profiles.x]\nagent = \"claude\"\n",
-        "[subagents.profiles.x]\nagent = \"codex\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nmode = \"ask\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nmodel = \"opus\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nmodel = \"inherit\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\n",
+        "[subagents.profiles.x]\nharness = \"codex\"\n",
+        "[subagents.profiles.x]\nextends = \"base\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nmode = \"ask\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nmodel = \"opus\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nmodel = \"inherit\"\n",
         "[subagents.profiles.x]\nmodel = \"inherit\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\neffort = \"low\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nauto-compact = \"200k\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\nargs = \"--profile x\"\n",
-        "[subagents.profiles.y]\nagent = \"claude\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\neffort = \"low\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nauto-compact = \"200k\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nsystem-prompt-file = \"prompts/x.md\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nappend-system-prompt-files = [\"prompts/a.md\"]\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\nargs = \"--profile x\"\n",
+        "[subagents.profiles.y]\nharness = \"claude\"\n",
     ];
     let hashes = cases
         .into_iter()
@@ -1112,8 +1113,8 @@ fn trust_hash_covers_subagent_profile_namespace_and_launch_fields() {
 #[test]
 fn trust_hash_covers_auto_compact_on_profiles_and_team_roles() {
     for base in [
-        "[profiles.x]\nagent = \"claude\"\n",
-        "[subagents.profiles.x]\nagent = \"claude\"\n",
+        "[profiles.x]\nharness = \"claude\"\n",
+        "[subagents.profiles.x]\nharness = \"claude\"\n",
         "[[agents.teams.review.roles]]\nrole = \"lead\"\nprofile = \"claude\"\n",
     ] {
         let hashes = ["", "auto-compact = \"200k\"\n", "auto-compact = \"300k\"\n"]

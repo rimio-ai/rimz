@@ -3150,7 +3150,7 @@ fn doctor_classifies_an_unparseable_project_config() {
     let path = env.project_root.join(".rimz/config.toml");
     env.write_config(
         &env.project_root,
-        "[profiles.planner]\nagent = \"claude\"\nagent = \"codex\"\n",
+        "[profiles.planner]\nharness = \"claude\"\nharness = \"codex\"\n",
     );
 
     let report = doctor_json(
@@ -3163,7 +3163,7 @@ fn doctor_classifies_an_unparseable_project_config() {
     assert_eq!(
         report["trust"]["unavailable"]["error"],
         format!(
-            "line 3: `agent` is defined more than once in the same table; fix: remove the extra `agent` at {}:3, then re-run",
+            "line 3: `harness` is defined more than once in the same table; fix: remove the extra `harness` at {}:3, then re-run",
             path.display()
         )
     );
