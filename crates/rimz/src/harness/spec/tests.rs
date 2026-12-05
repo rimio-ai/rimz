@@ -4512,7 +4512,7 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
 }
 
 #[test]
-fn unpinned_kind_move_of_toml_profile_drops_row_while_harness_pin_keeps_portable_settings() {
+fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_portable_settings() {
     use crate::config::tiers::{ModelTier, TierConfig};
 
     let mut profiles: ProfilesConfig = toml::from_str(
