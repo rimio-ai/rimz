@@ -1221,8 +1221,10 @@ fn prompt_payload(batch: &[MessageRecord], peers: &[&AgentState]) -> String {
 }
 
 /// The receiver's own compaction command for a queued compaction its agent's molt to another kind
-/// left in the old kind's words, carrying the queued instruction; `None` for any other command
-/// or a receiver of the queued kind. A receiver without a compaction command types it as queued.
+/// left in the old kind's words, rendered through the receiver's `CompactRecipe::render` (so the
+/// queued instruction rides only onto `CompactGuidance::Trailing` and `Bare` drops it); `None`
+/// for any other command or a receiver of the queued kind. A receiver without a compaction
+/// command types it as queued.
 fn compaction_for_receiver(head: &MessageRecord, receiver: Option<&AgentState>) -> Option<String> {
     let receiver = receiver.filter(|row| row.kind != head.kind)?;
     let queued = crate::agents::plan_compact(&head.kind, CompactRequest::Plain).recipe()?;
