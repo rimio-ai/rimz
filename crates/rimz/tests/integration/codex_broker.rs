@@ -683,11 +683,19 @@ fn broker_respawns_after_credentials_stamp_changes() {
         let limits = rpc(&mut stream, &mut reader, 2, "account/rateLimits/read");
         assert_eq!(limits["rimzFixture"], init["rimzFixture"]);
 
+        // Drop the first connection before rewriting `auth.json`: the broker drops clients idle
+        // past `CLIENT_IO_TIMEOUT`, and a production client never holds a connection across I/O.
+        drop((reader, stream));
+
         std::fs::write(&auth_path, auth_b).expect("write replacement auth");
         File::open(&auth_path)
             .expect("open replacement auth")
             .set_times(FileTimes::new().set_modified(mtime + Duration::from_secs(1)))
             .expect("set replacement auth stamp");
+
+        let mut stream = connect_with_deadline(&socket, COMMAND_TIMEOUT)
+            .expect("broker socket should accept a reconnect after auth rewrite");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone replacement stream"));
 
         // `initialize` re-resolves the login too, so the changed stamp respawns the child
         // before the handshake is answered from the fresh child's cache.
