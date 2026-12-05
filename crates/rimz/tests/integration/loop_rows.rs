@@ -530,12 +530,14 @@ fn clock_rows_outside_fire_at_every_and_cron_list_as_invalid_beside_a_valid_row(
     );
 }
 
-/// The exec request of the agent pane a launch under a fire opened, from its traced layout.
+/// The exec request of the `kind` agent pane a launch under a fire opened, from its traced
+/// layout.
 #[cfg(unix)]
 pub(super) fn launched_pane_request(
     env: &Env,
     task: &str,
     trace: &Path,
+    kind: &str,
 ) -> rimz::harness::launch::ExecRequest {
     let deadline = Instant::now() + LOOP_RUNNER_DEADLINE;
     let text = loop {
@@ -566,7 +568,7 @@ pub(super) fn launched_pane_request(
         .find(|pair| pair[0] == "--request-file")
         .unwrap();
     let payload = std::fs::read_to_string(&request[1]).unwrap();
-    rimz::harness::launch::decode_exec_request("codex", None, &payload).unwrap()
+    rimz::harness::launch::decode_exec_request(kind, None, &payload).unwrap()
 }
 
 #[cfg(unix)]
@@ -676,7 +678,7 @@ fn a_fired_launch_carries_the_booking_chain(flags: &[&str]) -> rimz::harness::la
         "{}",
         String::from_utf8_lossy(&fired.stderr)
     );
-    let request = launched_pane_request(&env, "rimzd", &trace);
+    let request = launched_pane_request(&env, "rimzd", &trace, "codex");
     let params = serde_json::to_value(&request.identity.params).unwrap();
     assert_eq!(
         params["loop_booked_by"],
