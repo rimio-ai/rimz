@@ -446,8 +446,51 @@ fn read_stderr_tail(path: &Path) -> String {
     }
 }
 
-/// `COMMAND_TIMEOUT` covers a loaded broker start, a freshly written exec image included, plus
-/// its full 6 s `HANDSHAKE_DEADLINE` before it binds the socket.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn panic_if_broker_exited(step: &str, broker: &mut std::process::Child, stderr_path: &Path) {
+    if let Some(status) = broker.try_wait().expect("poll broker exit") {
+        let stderr = read_stderr_tail(stderr_path);
+        panic!(
+            "{step}: broker exited unexpectedly; \
+             broker.try_wait() = Ok(Some({status:?})); stderr tail:\n{stderr}",
+        );
+    }
+}
+
+/// Poll `/proc/<pid>/exe` until the broker execs `expected`, failing immediately if the broker
+/// exits or after `COMMAND_TIMEOUT`.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn wait_for_broker_exec(
+    expected: &Path,
+    step: &str,
+    broker: &mut std::process::Child,
+    stderr_path: &Path,
+) {
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        let observed = std::fs::read_link(format!("/proc/{}/exe", broker.id()));
+        if observed.as_deref().ok() == Some(expected) {
+            return;
+        }
+        panic_if_broker_exited(step, broker, stderr_path);
+        if Instant::now() >= deadline {
+            let status = broker.try_wait();
+            let stderr = read_stderr_tail(stderr_path);
+            panic!(
+                "{step}: broker did not exec {} within {COMMAND_TIMEOUT:?} \
+                 (exe = {observed:?}); broker.try_wait() = {status:?}; stderr tail:\n{stderr}",
+                expected.display(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Poll until the broker accepts on `socket`, failing immediately if the broker exits or after
+/// `COMMAND_TIMEOUT` (which covers a loaded broker start, a freshly written exec image included,
+/// plus its full 6 s `HANDSHAKE_DEADLINE` before it binds the socket).
 #[cfg(target_os = "linux")]
 #[track_caller]
 fn connect_broker(
@@ -456,22 +499,31 @@ fn connect_broker(
     broker: &mut std::process::Child,
     stderr_path: &Path,
 ) -> UnixStream {
-    if let Some(stream) = connect_with_deadline(socket, COMMAND_TIMEOUT) {
-        return stream;
+    let deadline = Instant::now() + COMMAND_TIMEOUT;
+    loop {
+        if socket.exists()
+            && let Ok(stream) = UnixStream::connect(socket)
+        {
+            return stream;
+        }
+        panic_if_broker_exited(step, broker, stderr_path);
+        if Instant::now() >= deadline {
+            let status = broker.try_wait();
+            let stderr = read_stderr_tail(stderr_path);
+            panic!(
+                "{step}: broker socket {} did not accept within {COMMAND_TIMEOUT:?}; \
+                 broker.try_wait() = {status:?}; stderr tail:\n{stderr}",
+                socket.display(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    let status = broker.try_wait();
-    let stderr = read_stderr_tail(stderr_path);
-    panic!(
-        "{step}: broker socket {} did not accept within {COMMAND_TIMEOUT:?}; \
-         broker.try_wait() = {status:?}; stderr tail:\n{stderr}",
-        socket.display(),
-    );
 }
 
 #[test]
 #[cfg(target_os = "linux")]
 fn broker_follows_room_build_and_reaps_the_old_app_server() {
-    use crate::common::builds::{RoomBuilds, executable};
+    use crate::common::builds::RoomBuilds;
 
     let env = Env::new();
     if env.skip_if_sandboxed() {
@@ -510,10 +562,12 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
 
         builds.record(&env, &builds.first);
         std::thread::sleep(Duration::from_millis(300));
+        panic_if_broker_exited("same-build check", &mut broker, &stderr_path);
         assert_eq!(
-            executable(broker.id()),
-            builds.first,
-            "same-build check: broker unexpectedly exec'd"
+            std::fs::read_link(format!("/proc/{}/exe", broker.id())).ok(),
+            Some(builds.first.clone()),
+            "same-build check: broker unexpectedly exec'd; stderr tail:\n{}",
+            read_stderr_tail(&stderr_path),
         );
         let mut stream = connect_broker(
             &socket,
@@ -532,17 +586,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         );
         drop((reader, stream));
         builds.record(&env, &builds.second);
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
-        while executable(broker.id()) != builds.second && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        assert_eq!(
-            executable(broker.id()),
-            builds.second,
-            "broker did not exec the room build; broker.try_wait() = {:?}; stderr tail:\n{}",
-            broker.try_wait(),
-            read_stderr_tail(&stderr_path),
-        );
+        wait_for_broker_exec(&builds.second, "exec wait", &mut broker, &stderr_path);
         assert!(
             !Path::new(&format!("/proc/{old_child}")).exists(),
             "old app-server was not reaped"
