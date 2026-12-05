@@ -229,11 +229,11 @@ fn replacement_rebases_the_same_role_without_replaying_the_old_record() {
         format!(
             "[profiles.worker]\n\
              description = 'Worker'\n\
-             agent = 'claude'\n\
+             harness = 'claude'\n\
              model = 'opus'\n\
              [profiles.codex_worker]\n\
              description = 'Codex worker'\n\
-             agent = 'codex'\n\
+             harness = 'codex'\n\
              model = 'gpt-6.1-sol'\n\
              {extra_args}\
              [agents.teams.forge]\nleader = 'coder'\n\
@@ -797,7 +797,7 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         Some(
             "[profiles.worker]\n\
              description = 'DeepSeek auto worker'\n\
-             agent = 'deepseek'\n\
+             harness = 'deepseek'\n\
              mode = 'auto'\n\
              [agents.teams.forge]\nleader = 'coder'\n\
              roles = [{ role = 'coder', profile = 'worker' }]\n",

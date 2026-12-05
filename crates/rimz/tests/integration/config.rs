@@ -565,7 +565,7 @@ fn agents_explain_refuses_only_a_machine_team_whose_layout_cell_does_not_resolve
         .collect();
     env.write_config(
         &env.project_root,
-        "[profiles.proj]\ndescription = 'Proj'\nagent = 'codex'\n",
+        "[profiles.proj]\ndescription = 'Proj'\nharness = 'codex'\n",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
     let shell = crate::common::write_fake_login_shell(&env, "explain-sh", &[]);
@@ -753,7 +753,7 @@ fn agents_explain_refuses_a_project_profile_on_a_failed_kind_base() {
     write_machine_file(&base, "---\ndescription: Base\ntools: [Read]\n---\n");
     env.write_config(
         &env.project_root,
-        "[profiles.myprof]\ndescription = 'My profile'\nagent = 'claude'\n",
+        "[profiles.myprof]\ndescription = 'My profile'\nharness = 'claude'\n",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
     let shell = crate::common::write_fake_login_shell(&env, "kind-base-test-sh", &[]);
@@ -806,7 +806,7 @@ fn project_team_consensus_composes_the_kind_base() {
     write_machine_file(&env.rimz_home().join("traits/house.md"), "House rules.\n");
     env.write_config(
         &env.project_root,
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n\
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
          [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
          consensus = ['reflect', 'house']\nappend-system-prompt-files = ['pipeline.md']\n\
          roles = [{role = 'lead', profile = 'worker', owns = ['Plan', 'Reflect']}]\n",
@@ -851,7 +851,7 @@ fn project_team_consensus_refuses_reflect_without_its_stage() {
     let env = Env::new();
     env.write_config(
         &env.project_root,
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n\
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
          [agents.teams.crew]\nleader = 'lead'\nconsensus = ['reflect']\n\
          roles = [{role = 'lead', profile = 'worker', owns = ['Plan']}]\n",
     );
@@ -875,7 +875,7 @@ fn project_team_consensus_reports_a_failed_kind_base() {
     write_machine_file(&base, "---\ndescription: Base\ntools: [Read]\n---\n");
     env.write_config(
         &env.project_root,
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n\
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
          [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
          roles = [{role = 'lead', profile = 'worker', owns = ['Plan']}]\n",
     );
@@ -1041,7 +1041,7 @@ fn keep_warm_while_refusals_follow_definition_loading_boundaries() {
                 env.write_config(
                     &env.project_root,
                     &format!(
-                        "[profiles.worker]\nagent = 'claude'\n[agents.teams.mill]\nleader = 'lead'\nstages = ['Plan']\nkeep-warm = {{ while = '{clause}' }}\nroles = [{{role = 'lead', profile = 'worker', owns = ['Plan']}}]"
+                        "[profiles.worker]\nharness = 'claude'\n[agents.teams.mill]\nleader = 'lead'\nstages = ['Plan']\nkeep-warm = {{ while = '{clause}' }}\nroles = [{{role = 'lead', profile = 'worker', owns = ['Plan']}}]"
                     ),
                 );
                 env.rimz().args(["trust", "grant"]).assert().success();

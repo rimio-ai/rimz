@@ -314,7 +314,7 @@ fn write_seat(env: &Env, base: Option<&str>) {
     env.install_agent_hooks("antigravity");
     env.write_config(
         &env.project_root,
-        "[profiles.seat]\ndescription = \"Seat.\"\nagent = \"amp\"\nmcps = []\n",
+        "[profiles.seat]\ndescription = \"Seat.\"\nharness = \"amp\"\nmcps = []\n",
     );
     env.rimz().args(["trust", "grant"]).assert().success();
     if let Some(base) = base {

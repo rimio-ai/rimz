@@ -1278,7 +1278,7 @@ fn resume_overrides_keep_provider_args_and_record_in_sync() {
 #[test]
 fn mini_cohort_restore_replays_and_can_drop_the_variant() {
     let profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Worker'\nagent = 'opencode-mini'\n");
+        project_profiles("[profiles.worker]\ndescription = 'Worker'\nharness = 'opencode-mini'\n");
     let mut saved = team_agent("opencode", "mini", "coder", "/repo", 1);
     saved.profile = Some("worker".into());
     saved.record = Some(Box::default());
@@ -1319,8 +1319,8 @@ fn mini_cohort_restore_replays_and_can_drop_the_variant() {
 #[test]
 fn resume_harness_override_requires_same_kind_and_records_harness() {
     let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-         [profiles.coder]\ndescription = 'Coder'\nagent = 'codex'\n",
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
+         [profiles.coder]\ndescription = 'Coder'\nharness = 'codex'\n",
     );
     let claude = crate::agents::resolve_harness("claude").unwrap();
     let codex = crate::agents::resolve_harness("codex").unwrap();
@@ -2160,9 +2160,9 @@ fn resume_harness_override_keeps_recorded_code_mode_and_falls_back_to_profile_wh
     use crate::harness::spec::TuningSource;
 
     let mut profiles = project_profiles(
-        "[profiles.plain]\ndescription = 'Plain'\nagent = 'codex'\n\
-         [profiles.planner]\ndescription = 'Planner'\nagent = 'codex'\ncode-mode = true\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'codex'\ncode-mode = false\n",
+        "[profiles.plain]\ndescription = 'Plain'\nharness = 'codex'\n\
+         [profiles.planner]\ndescription = 'Planner'\nharness = 'codex'\ncode-mode = true\n\
+         [profiles.reviewer]\ndescription = 'Reviewer'\nharness = 'codex'\ncode-mode = false\n",
     );
     let mut claude_plain: Profile = toml::from_str("agent = 'claude'").unwrap();
     claude_plain.tools = Some(crate::agents::ToolSet::parse(&["Read".to_owned()]).unwrap());
@@ -3745,7 +3745,7 @@ fn explicit_resume_mode_beats_recorded_and_profile_modes() {
 #[test]
 fn harness_override_kind_default_mode_does_not_replace_the_saved_mode() {
     let profiles =
-        project_profiles("[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n");
+        project_profiles("[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n");
     let claude = crate::agents::resolve_harness("claude").unwrap();
     let mut actual = Vec::new();
     for mode in [None, Some(PermissionMode::Ask), Some(PermissionMode::Yolo)] {
@@ -3811,7 +3811,7 @@ fn harness_override_kind_default_mode_does_not_replace_the_saved_mode() {
 #[test]
 fn harness_override_mode_precedence_and_refusals() {
     let profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\nmode = 'plan'\n",
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\nmode = 'plan'\n",
     );
     let claude = crate::agents::resolve_harness("claude").unwrap();
     let codex = crate::agents::resolve_harness("codex").unwrap();

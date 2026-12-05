@@ -1465,11 +1465,11 @@ fn resume_resolved_refuses_ended_child_with_failed_project_profile_detail() {
         project.path().join(".rimz/config.toml"),
         "\
 [subagents.profiles.broken]
-agent = \"claude\"
+harness = \"claude\"
 
 [subagents.profiles.worker]
 description = \"Worker\"
-agent = \"broken\"
+extends = \"broken\"
 ",
     )
     .unwrap();

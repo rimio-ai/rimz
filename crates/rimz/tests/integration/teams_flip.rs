@@ -4627,8 +4627,8 @@ fn a_roleless_teams_named_leader_takes_the_resume_continue() {
         .unwrap();
         fixture.env.write_config(
             &fixture.env.project_root,
-            "[profiles.hand]\ndescription = 'Hand'\nagent = 'claude'\n\
-             [profiles.mate]\ndescription = 'Mate'\nagent = 'claude'\n\
+            "[profiles.hand]\ndescription = 'Hand'\nharness = 'claude'\n\
+             [profiles.mate]\ndescription = 'Mate'\nharness = 'claude'\n\
              [agents.teams.forge]\nlayout = 'hand,mate'\nleader = 'mate'\n",
         );
         success(

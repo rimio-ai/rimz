@@ -3006,7 +3006,7 @@ fn failed_definitions_refuse_only_the_requested_launch() {
     std::fs::create_dir(root.path().join(".rimz")).unwrap();
     std::fs::write(
         root.path().join(".rimz/config.toml"),
-        "[profiles.broken]\ndescription = 'Project broken override'\nagent = 'codex'\n",
+        "[profiles.broken]\ndescription = 'Project broken override'\nharness = 'codex'\n",
     )
     .unwrap();
     let launch = effective_launch(&machine, root.path());
@@ -3150,22 +3150,22 @@ fn failed_kind_bases_refuse_project_profile_chains_in_each_launch_shape() {
     let config = "\
 [profiles.myprof]
 description = 'My prof'
-agent = 'claude'
+harness = 'claude'
 [profiles.inherited]
 description = 'Inherited'
-agent = 'myprof'
+extends = 'myprof'
 [profiles.good-codex]
 description = 'Good codex'
-agent = 'codex'
+harness = 'codex'
 [profiles.other-failure]
 description = 'Other failure'
-agent = 'amp'
+harness = 'amp'
 [subagents.profiles.sub-codex]
 description = 'Sub codex'
-agent = 'codex'
+harness = 'codex'
 [subagents.profiles.child]
 description = 'Child'
-agent = 'claude'
+harness = 'claude'
 [agents.teams.crew]
 leader = 'worker'
 roles = [{role = 'worker', profile = 'myprof'}]
@@ -3248,8 +3248,8 @@ roles = [{role = 'worker', profile = 'good-codex'}]
     std::fs::write(
         root.path().join(".rimz/config.toml"),
         format!(
-            "{config}\n[profiles.claude]\ndescription = 'Shadow'\nagent = 'claude'\n\
-                 [subagents.profiles.claude]\ndescription = 'Sub shadow'\nagent = 'claude'\n"
+            "{config}\n[profiles.claude]\ndescription = 'Shadow'\nharness = 'claude'\n\
+                 [subagents.profiles.claude]\ndescription = 'Sub shadow'\nharness = 'claude'\n"
         ),
     )
     .unwrap();
@@ -3309,10 +3309,10 @@ fn declared_team_layers_report_failed_kind_bases_at_each_launch_doorway() {
     .unwrap();
     std::fs::write(
         root.path().join(".rimz/config.toml"),
-        "[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n\
-         [profiles.inherited]\ndescription = 'Inherited'\nagent = 'worker'\n\
-         [profiles.bare]\ndescription = 'Bare'\nagent = 'codex'\n\
-         [subagents.profiles.child-override]\ndescription = 'Child'\nagent = 'claude'\n\
+        "[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n\
+         [profiles.inherited]\ndescription = 'Inherited'\nextends = 'worker'\n\
+         [profiles.bare]\ndescription = 'Bare'\nharness = 'codex'\n\
+         [subagents.profiles.child-override]\ndescription = 'Child'\nharness = 'claude'\n\
          [agents.teams.crew]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
          roles = [{role = 'lead', profile = 'inherited', owns = ['Plan']}]\n\
          [agents.teams.other]\nleader = 'lead'\nconsensus-file = 'consensus.md'\n\
@@ -4329,7 +4329,7 @@ fn provider_override_replaces_provider_fields_and_carries_portable_fields() {
     std::fs::create_dir(dir.path().join(".rimz")).unwrap();
     std::fs::write(
         dir.path().join(".rimz/config.toml"),
-        "[profiles.coder]\ndescription = 'Coder'\nagent = 'codex'\nmode = 'auto'\n\
+        "[profiles.coder]\ndescription = 'Coder'\nharness = 'codex'\nmode = 'auto'\n\
          model = 'profile-model'\neffort = 'high'\nargs = '--raw profile'\n",
     )
     .unwrap();

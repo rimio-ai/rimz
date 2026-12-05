@@ -109,7 +109,7 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
     std::fs::create_dir(dir.path().join(".rimz")).unwrap();
     std::fs::write(
         dir.path().join(".rimz/config.toml"),
-        "[profiles.broken]\nagent = \"codex\"\n\n[agents.teams.projcrew]\nleader = \"lead\"\nlayout = \"lead\"\n[[agents.teams.projcrew.roles]]\nrole = \"lead\"\nprofile = \"broken\"\n",
+        "[profiles.broken]\nharness = \"codex\"\n\n[agents.teams.projcrew]\nleader = \"lead\"\nlayout = \"lead\"\n[[agents.teams.projcrew.roles]]\nrole = \"lead\"\nprofile = \"broken\"\n",
     )
     .unwrap();
     rimz::trust::grant(dir.path()).unwrap();

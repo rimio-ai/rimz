@@ -96,8 +96,8 @@ struct RepoConfig {
     lsp_servers: BTreeMap<String, super::LspServerConfig>,
     profiles: ProfilesConfig,
     subagent_profiles: ProfilesConfig,
-    profile_unknown_keys: BTreeMap<String, Vec<String>>,
-    subagent_unknown_keys: BTreeMap<String, Vec<String>>,
+    profile_meta: BTreeMap<String, super::definitions::ProjectProfileMeta>,
+    subagent_meta: BTreeMap<String, super::definitions::ProjectProfileMeta>,
     teams: TeamsConfig,
 }
 
@@ -289,8 +289,13 @@ pub fn load_with_roots(
                 },
             });
         }
-        let base = profile.agent.as_str();
-        if !base.contains('~')
+        if let Some(base) = repo
+            .profile_meta
+            .get(name)
+            .and_then(|meta| meta.extends.as_deref())
+            .map(str::trim)
+            .filter(|base| !base.is_empty())
+            && !base.contains('~')
             && crate::agents::find_runtime(base).is_none()
             && !repo.profiles.0.contains_key(base)
             && is_machine_profile(base)
@@ -313,8 +318,12 @@ pub fn load_with_roots(
                 },
             });
         }
-        let base = profile.agent.as_str();
-        if !base.is_empty()
+        if let Some(base) = repo
+            .subagent_meta
+            .get(name)
+            .and_then(|meta| meta.extends.as_deref())
+            .map(str::trim)
+            .filter(|base| !base.is_empty())
             && !base.contains('~')
             && crate::agents::find_runtime(base).is_none()
             && !repo.subagent_profiles.0.contains_key(base)
@@ -347,26 +356,6 @@ pub fn load_with_roots(
         })?;
     }
 
-    let mut profile_unknown_keys = std::mem::take(&mut repo.profile_unknown_keys);
-    let mut subagent_unknown_keys = std::mem::take(&mut repo.subagent_unknown_keys);
-    let agents_input = repo
-        .profiles
-        .0
-        .into_iter()
-        .map(|(name, profile)| {
-            let unknown = profile_unknown_keys.remove(&name).unwrap_or_default();
-            (name, (profile, unknown))
-        })
-        .collect();
-    let subagents_input = repo
-        .subagent_profiles
-        .0
-        .into_iter()
-        .map(|(name, profile)| {
-            let unknown = subagent_unknown_keys.remove(&name).unwrap_or_default();
-            (name, (profile, unknown))
-        })
-        .collect();
     let resolved = super::definitions::resolve_project_profiles(
         super::definitions::ProjectProfilesInput {
             agents_home: config_root,
@@ -376,8 +365,10 @@ pub fn load_with_roots(
             auto_compact_default,
             machine_subagent_profiles,
             machine_agents: &machine.profiles,
-            agents: agents_input,
-            subagents: subagents_input,
+            agents: repo.profiles.0,
+            agent_meta: repo.profile_meta,
+            subagents: repo.subagent_profiles.0,
+            subagent_meta: repo.subagent_meta,
         },
         |name| failed_definitions.get(name).cloned(),
     );
@@ -1290,16 +1281,15 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
         ProjectAgents::Table(agents) => (agents.teams, agents.env_reminder),
         ProjectAgents::Absent | ProjectAgents::Entries => (TeamsConfig::default(), None),
     };
-    let (profiles, profile_unknown_keys) = parse_repo_profiles(file.profiles.as_ref(), false)?;
-    let (subagent_profiles, subagent_unknown_keys) =
-        parse_repo_profiles(subagent_profiles.as_ref(), true)?;
+    let (profiles, profile_meta) = parse_repo_profiles(file.profiles.as_ref())?;
+    let (subagent_profiles, subagent_meta) = parse_repo_profiles(subagent_profiles.as_ref())?;
     let config = RepoConfig {
         env_reminder,
         lsp_servers: file.lsp.map(|lsp| lsp.servers).unwrap_or_default(),
         profiles,
         subagent_profiles,
-        profile_unknown_keys,
-        subagent_unknown_keys,
+        profile_meta,
+        subagent_meta,
         teams,
     };
     for (scope, profiles) in [
@@ -1323,10 +1313,23 @@ fn repo_config_from_value(value: &toml::Value) -> std::result::Result<RepoConfig
     Ok(config)
 }
 
+#[derive(Default, Deserialize)]
+struct RepoProfileEdges {
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    extends: Option<String>,
+}
+
 fn parse_repo_profiles(
     value: Option<&toml::Value>,
-    allow_inherit_without_agent: bool,
-) -> std::result::Result<(ProfilesConfig, BTreeMap<String, Vec<String>>), toml::de::Error> {
+) -> std::result::Result<
+    (
+        ProfilesConfig,
+        BTreeMap<String, super::definitions::ProjectProfileMeta>,
+    ),
+    toml::de::Error,
+> {
     let Some(value) = value else {
         return Ok((ProfilesConfig::default(), BTreeMap::new()));
     };
@@ -1335,17 +1338,22 @@ fn parse_repo_profiles(
         return Ok((profiles, BTreeMap::new()));
     };
     let mut profiles = BTreeMap::new();
-    let mut unknown_keys = BTreeMap::new();
+    let mut meta = BTreeMap::new();
     for (name, row_value) in table {
         let mut row_value = row_value.clone();
-        if allow_inherit_without_agent
-            && let Some(row_table) = row_value.as_table_mut()
-            && !row_table.contains_key("agent")
-            && row_table
-                .get("model")
-                .and_then(toml::Value::as_str)
-                .is_some_and(super::is_inherit_model)
-        {
+        let mut retired_agent = None;
+        let mut edges = RepoProfileEdges::default();
+        if let Some(row_table) = row_value.as_table_mut() {
+            retired_agent = row_table.remove("agent");
+            let mut edge_table = toml::Table::new();
+            for key in ["harness", "extends"] {
+                if let Some(value) = row_table.remove(key) {
+                    edge_table.insert(key.to_owned(), value);
+                }
+            }
+            edges = toml::Value::Table(edge_table).try_into()?;
+            // `Profile` keeps its required `agent` serde field for direct-deserialized rows;
+            // project rows supply `harness` and `extends` beside it for the shared resolver.
             row_table.insert("agent".to_owned(), toml::Value::String(String::new()));
         }
         let mut ignored = Vec::new();
@@ -1355,12 +1363,18 @@ fn parse_repo_profiles(
                 ignored.push(key);
             }
         })?;
-        if !ignored.is_empty() {
-            unknown_keys.insert(name.clone(), ignored);
-        }
+        meta.insert(
+            name.clone(),
+            super::definitions::ProjectProfileMeta {
+                harness: edges.harness,
+                extends: edges.extends,
+                retired_agent,
+                unknown_keys: ignored,
+            },
+        );
         profiles.insert(name.clone(), profile);
     }
-    Ok((ProfilesConfig::from(profiles), unknown_keys))
+    Ok((ProfilesConfig::from(profiles), meta))
 }
 
 fn reject_project_inherit(

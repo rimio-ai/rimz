@@ -33,10 +33,10 @@ fn team_roles_accept_bare_mini_runtime() {
 #[test]
 fn mini_runtime_is_explicit_and_rebases_with_the_engine() {
     let profiles = toml_defs(
-        "[profiles.mini]\ndescription = 'Mini'\nagent = 'opencode-mini'\nmode = 'yolo'\nargs = '--keep'\n\
-         [profiles.child]\ndescription = 'Child'\nagent = 'mini'\n\
-         [profiles.plain]\ndescription = 'Plain'\nagent = 'opencode'\n\
-         [profiles.writer]\ndescription = 'Writer'\nagent = 'claude'\nsystem-prompt-file = '/prompts/writer.md'\n",
+        "[profiles.mini]\ndescription = 'Mini'\nharness = 'opencode-mini'\nmode = 'yolo'\nargs = '--keep'\n\
+         [profiles.child]\ndescription = 'Child'\nextends = 'mini'\n\
+         [profiles.plain]\ndescription = 'Plain'\nharness = 'opencode'\n\
+         [profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\nsystem-prompt-file = '/prompts/writer.md'\n",
     );
     let actual: Vec<_> = [
         ("mini", None),
@@ -121,7 +121,7 @@ fn mini_runtime_is_listed_without_permission_or_fast_suffixes() {
 
 #[test]
 fn mini_uses_the_canonical_base_and_project_cannot_shadow_its_name() {
-    let profiles = toml_defs("[profiles.mini]\ndescription = 'Mini'\nagent = 'opencode-mini'\n");
+    let profiles = toml_defs("[profiles.mini]\ndescription = 'Mini'\nharness = 'opencode-mini'\n");
     for name in ["mini", "opencode-mini"] {
         let resolved = resolve_profile(name, &profiles).unwrap();
         assert_eq!(resolved.kind.as_str(), "opencode");
@@ -145,7 +145,7 @@ fn mini_uses_the_canonical_base_and_project_cannot_shadow_its_name() {
     std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.opencode-mini]\ndescription = 'Shadow'\nagent = 'claude'\n",
+        "[profiles.opencode-mini]\ndescription = 'Shadow'\nharness = 'claude'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -1591,13 +1591,13 @@ fn profile_inheritance_and_builtin_overrides_resolve() {
             "claude",
             "---\ndescription: Claude base\ntools: [Read]\neffort: high\n---\nClaude.\n",
         )],
-        "[profiles.base]\ndescription = 'Base'\nagent = 'codex'\nmodel = 'base-model'\n\
+        "[profiles.base]\ndescription = 'Base'\nharness = 'codex'\nmodel = 'base-model'\n\
          auto-compact = '1m'\neffort = 'medium'\nargs = '--base'\n\
-         [profiles.child]\ndescription = 'Child'\nagent = 'base'\neffort = 'high'\n\
+         [profiles.child]\ndescription = 'Child'\nextends = 'base'\neffort = 'high'\n\
          args = '--child'\nauto-compact = '200k'\n\
-         [profiles.inherits-args]\ndescription = 'Inherits args'\nagent = 'base'\n\
+         [profiles.inherits-args]\ndescription = 'Inherits args'\nextends = 'base'\n\
          model = 'child-model'\n\
-         [profiles.claude-child]\ndescription = 'Claude child'\nagent = 'claude'\n",
+         [profiles.claude-child]\ndescription = 'Claude child'\nharness = 'claude'\n",
     );
 
     let bare = resolve_profile("claude", &no_profiles()).expect("built-in");
@@ -1630,13 +1630,13 @@ fn profile_inheritance_and_builtin_overrides_resolve() {
 #[test]
 fn profile_cells_render_preset_args_and_carry_prompt_sources() {
     let profiles = toml_defs(
-        "[profiles.codex-deep]\ndescription = 'Codex deep'\nagent = 'codex'\nmode = 'auto'\n\
+        "[profiles.codex-deep]\ndescription = 'Codex deep'\nharness = 'codex'\nmode = 'auto'\n\
          model = 'gpt-5-codex'\nauto-compact = '200k'\neffort = 'high'\n\
          args = '--profile reviewer'\n\
-         [profiles.prompt-base]\ndescription = 'Prompt base'\nagent = 'claude'\n\
+         [profiles.prompt-base]\ndescription = 'Prompt base'\nharness = 'claude'\n\
          system-prompt-file = '/prompts/base.md'\nauto-compact = '200000'\n\
          append-system-prompt-files = ['/prompts/base-fragment.md']\n\
-         [profiles.prompt-child]\ndescription = 'Prompt child'\nagent = 'prompt-base'\n\
+         [profiles.prompt-child]\ndescription = 'Prompt child'\nextends = 'prompt-base'\n\
          append-system-prompt-files = ['/prompts/child-fragment.md']\n",
     );
     let spec =
@@ -1704,11 +1704,11 @@ fn profile_cells_render_preset_args_and_carry_prompt_sources() {
 fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_when_compatible() {
     let codex = crate::agents::resolve_harness("codex").unwrap();
     let mut profiles = toml_defs(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\nmode = 'auto'\n\
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\nmode = 'auto'\n\
          model = 'claude-model'\neffort = 'high'\nbudget = '$4'\nauto-compact = '200k'\n\
          system-prompt-file = '/prompts/system.md'\n\
          append-system-prompt-files = ['/prompts/fragment.md']\nargs = '--strict-mcp-config'\n\
-         [profiles.portable]\ndescription = 'Portable'\nagent = 'claude'\nmode = 'auto'\n\
+         [profiles.portable]\ndescription = 'Portable'\nharness = 'claude'\nmode = 'auto'\n\
          effort = 'high'\nbudget = '$4'\nauto-compact = '200k'\n\
          system-prompt-file = '/prompts/system.md'\n\
          append-system-prompt-files = ['/prompts/fragment.md']\nargs = '--strict-mcp-config'\n",
@@ -1892,9 +1892,9 @@ fn same_kind_and_cross_kind_harness_pins_resolve_chains_cleanly() {
     }
 
     let profiles = toml_defs(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
          model = 'claude-model'\nargs = '--profile planner'\n\
-         [profiles.portable]\ndescription = 'Portable'\nagent = 'claude'\n",
+         [profiles.portable]\ndescription = 'Portable'\nharness = 'claude'\n",
     );
     for (name, harness, kind, expected_chain) in [
         ("planner", None, "claude", vec!["planner", "claude"]),
@@ -2155,7 +2155,7 @@ fn virtual_cells_render_only_their_own_permission_posture_with_kind_defaults() {
 #[test]
 fn harness_pin_keeps_compatible_model_and_role_and_refuses_incompatible_model() {
     let profiles = toml_defs(
-        "[profiles.fixer]\ndescription = 'Fixer'\nagent = 'claude'\nmodel = 'fable'\n\
+        "[profiles.fixer]\ndescription = 'Fixer'\nharness = 'claude'\nmodel = 'fable'\n\
          effort = 'medium'\nsystem-prompt-file = '/prompts/fixer.md'\n",
     );
     for (harness, kind, model, effort, chain) in [
@@ -2193,7 +2193,7 @@ fn harness_pin_keeps_compatible_model_and_role_and_refuses_incompatible_model() 
 fn team_roles_and_virtual_cells_rebase_through_the_same_path() {
     let codex = crate::agents::resolve_harness("codex").unwrap();
     let profiles = toml_defs(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
          model = 'profile-model'\nauto-compact = '200k'\n",
     );
     let mut planner = role("planner", "planner");
@@ -2281,19 +2281,19 @@ fn profile_resolution_rejects_invalid_chains_and_fields() {
     )
     .unwrap();
     let mut deep = String::new();
-    deep.push_str("[profiles.d0]\ndescription = 'd0'\nagent = 'claude'\n");
+    deep.push_str("[profiles.d0]\ndescription = 'd0'\nharness = 'claude'\n");
     for i in 1..=16 {
         deep.push_str(&format!(
-            "[profiles.d{i}]\ndescription = 'd{i}'\nagent = 'd{}'\n",
+            "[profiles.d{i}]\ndescription = 'd{i}'\nextends = 'd{}'\n",
             i - 1
         ));
     }
     let toml_text = format!(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'ghost'\n\
-         [profiles.a]\ndescription = 'A'\nagent = 'b'\n\
-         [profiles.b]\ndescription = 'B'\nagent = 'c'\n\
-         [profiles.c]\ndescription = 'C'\nagent = 'a'\n\
-         [profiles.bad-args]\ndescription = 'Bad args'\nagent = 'claude'\nargs = \"'unterminated\"\n\
+        "[profiles.planner]\ndescription = 'Planner'\nextends = 'ghost'\n\
+         [profiles.a]\ndescription = 'A'\nextends = 'b'\n\
+         [profiles.b]\ndescription = 'B'\nextends = 'c'\n\
+         [profiles.c]\ndescription = 'C'\nextends = 'a'\n\
+         [profiles.bad-args]\ndescription = 'Bad args'\nharness = 'claude'\nargs = \"'unterminated\"\n\
          {deep}"
     );
     std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
@@ -2330,7 +2330,7 @@ fn profile_resolution_rejects_invalid_chains_and_fields() {
     );
 
     let unsupported = toml_defs(
-        "[profiles.pi-deep]\ndescription = 'Pi deep'\nagent = 'pi'\n\
+        "[profiles.pi-deep]\ndescription = 'Pi deep'\nharness = 'pi'\n\
          system-prompt-file = '/abs/prompt.md'\n",
     );
     let unsupported =
@@ -2348,13 +2348,13 @@ fn profile_resolution_rejects_invalid_chains_and_fields() {
 fn profile_fast_follows_the_chain_and_skips_where_unsupported() {
     use crate::agents::Toggle;
     let profiles = toml_defs(
-        "[profiles.swift]\ndescription = 'Swift'\nagent = 'codex'\nfast = 'on'\n\
-         [profiles.steady]\ndescription = 'Steady'\nagent = 'swift'\nfast = 'off'\n\
-         [profiles.heir]\ndescription = 'Heir'\nagent = 'swift'\n\
-         [profiles.cleared]\ndescription = 'Cleared'\nagent = 'swift'\nfast = 'auto'\n\
-         [profiles.plain]\ndescription = 'Plain'\nagent = 'codex'\n\
-         [profiles.quick]\ndescription = 'Quick'\nagent = 'kimi'\nfast = 'on'\n\
-         [profiles.calm]\ndescription = 'Calm'\nagent = 'kimi'\nfast = 'off'\n",
+        "[profiles.swift]\ndescription = 'Swift'\nharness = 'codex'\nfast = 'on'\n\
+         [profiles.steady]\ndescription = 'Steady'\nextends = 'swift'\nfast = 'off'\n\
+         [profiles.heir]\ndescription = 'Heir'\nextends = 'swift'\n\
+         [profiles.cleared]\ndescription = 'Cleared'\nextends = 'swift'\nfast = 'auto'\n\
+         [profiles.plain]\ndescription = 'Plain'\nharness = 'codex'\n\
+         [profiles.quick]\ndescription = 'Quick'\nharness = 'kimi'\nfast = 'on'\n\
+         [profiles.calm]\ndescription = 'Calm'\nharness = 'kimi'\nfast = 'off'\n",
     );
     let on = ["-c", "service_tier=fast", "-c", "features.fast_mode=true"];
     let off = ["-c", "service_tier=default"];
@@ -2417,22 +2417,22 @@ fn profile_fast_follows_the_chain_and_skips_where_unsupported() {
 #[test]
 fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
     let profiles = toml_defs(
-        "[profiles.coder]\ndescription = 'Coder'\nagent = 'pi'\ncode-mode = 'on'\nargs = '--raw'\n\
-         [profiles.plain]\ndescription = 'Plain'\nagent = 'coder'\ncode-mode = 'off'\n\
-         [profiles.heir]\ndescription = 'Heir'\nagent = 'coder'\n\
-         [profiles.cleared]\ndescription = 'Cleared'\nagent = 'coder'\ncode-mode = 'auto'\n\
-         [profiles.excluding]\ndescription = 'Excluding'\nagent = 'pi'\ncode-mode = 'off'\n\
+        "[profiles.coder]\ndescription = 'Coder'\nharness = 'pi'\ncode-mode = 'on'\nargs = '--raw'\n\
+         [profiles.plain]\ndescription = 'Plain'\nextends = 'coder'\ncode-mode = 'off'\n\
+         [profiles.heir]\ndescription = 'Heir'\nextends = 'coder'\n\
+         [profiles.cleared]\ndescription = 'Cleared'\nextends = 'coder'\ncode-mode = 'auto'\n\
+         [profiles.excluding]\ndescription = 'Excluding'\nharness = 'pi'\ncode-mode = 'off'\n\
          args = '--exclude-tools read,grep'\n\
-         [profiles.tooled]\ndescription = 'Tooled'\nagent = 'claude'\ncode-mode = 'on'\n\
-         [profiles.muted]\ndescription = 'Muted'\nagent = 'claude'\ncode-mode = 'off'\n\
-         [profiles.pilot]\ndescription = 'Pilot'\nagent = 'copilot'\ncode-mode = 'on'\n\
-         [profiles.base]\ndescription = 'Base'\nagent = 'pi'\n\
-         [profiles.cdx]\ndescription = 'Cdx'\nagent = 'codex'\ncode-mode = 'on'\nargs = '--raw'\n\
-         [profiles.cdx-off]\ndescription = 'Cdx off'\nagent = 'cdx'\ncode-mode = 'off'\n\
-         [profiles.cdx-heir]\ndescription = 'Cdx heir'\nagent = 'cdx'\n\
-         [profiles.cdx-auto]\ndescription = 'Cdx auto'\nagent = 'cdx'\ncode-mode = 'auto'\n\
-         [profiles.cdx-base]\ndescription = 'Cdx base'\nagent = 'codex'\ncode-mode = 'off'\n\
-         [profiles.cdx-bare]\ndescription = 'Cdx bare'\nagent = 'codex'\n",
+         [profiles.tooled]\ndescription = 'Tooled'\nharness = 'claude'\ncode-mode = 'on'\n\
+         [profiles.muted]\ndescription = 'Muted'\nharness = 'claude'\ncode-mode = 'off'\n\
+         [profiles.pilot]\ndescription = 'Pilot'\nharness = 'copilot'\ncode-mode = 'on'\n\
+         [profiles.base]\ndescription = 'Base'\nharness = 'pi'\n\
+         [profiles.cdx]\ndescription = 'Cdx'\nharness = 'codex'\ncode-mode = 'on'\nargs = '--raw'\n\
+         [profiles.cdx-off]\ndescription = 'Cdx off'\nextends = 'cdx'\ncode-mode = 'off'\n\
+         [profiles.cdx-heir]\ndescription = 'Cdx heir'\nextends = 'cdx'\n\
+         [profiles.cdx-auto]\ndescription = 'Cdx auto'\nextends = 'cdx'\ncode-mode = 'auto'\n\
+         [profiles.cdx-base]\ndescription = 'Cdx base'\nharness = 'codex'\ncode-mode = 'off'\n\
+         [profiles.cdx-bare]\ndescription = 'Cdx bare'\nharness = 'codex'\n",
     );
     // Codex renders exactly one of on and off, each `-c` setting before the raw args,
     // wherever the setting came from.
@@ -2643,8 +2643,8 @@ fn alias_words_read_their_kinds_base_as_the_kind_spelling_does() {
             ),
             ("minimax", "---\ndescription: MiniMax base\n---\nMiniMax.\n"),
         ],
-        "[profiles.worker-agy]\ndescription = 'Agy worker'\nagent = 'agy'\n\
-         [profiles.worker-mcode]\ndescription = 'Mcode worker'\nagent = 'mcode'\n",
+        "[profiles.worker-agy]\ndescription = 'Agy worker'\nharness = 'agy'\n\
+         [profiles.worker-mcode]\ndescription = 'Mcode worker'\nharness = 'mcode'\n",
     );
     let cell = |raw: &str| {
         parse_layout_spec(raw, &profiles, &no_commands())
@@ -3612,8 +3612,8 @@ fn team_roles_accept_implicit_builtin_profiles() {
 #[test]
 fn team_roles_allow_clearing_inherited_empty_dir() {
     let profiles = toml_defs(
-        "[profiles.searcher]\ndescription = 'Searcher'\nagent = 'claude'\nempty-dir = true\n\
-         [profiles.local]\ndescription = 'Local'\nagent = 'searcher'\nempty-dir = false\n",
+        "[profiles.searcher]\ndescription = 'Searcher'\nharness = 'claude'\nempty-dir = true\n\
+         [profiles.local]\ndescription = 'Local'\nextends = 'searcher'\nempty-dir = false\n",
     );
     let teams = TeamsConfig(BTreeMap::from([(
         "forge".to_owned(),
@@ -3983,13 +3983,13 @@ fn kind_base_tuning_fills_below_written_values_and_follows_the_final_kind() {
                 "---\ndescription: Codex base\ntools: [Read]\nfast: off\neffort: medium\n---\nCodex.\n",
             ),
         ],
-        "[profiles.markdown]\ndescription = 'Markdown'\nagent = 'claude'\n\
-         [profiles.toml]\ndescription = 'Toml'\nagent = 'claude'\n\
-         [profiles.cleared]\ndescription = 'Cleared'\nagent = 'claude'\nfast = 'auto'\ncode-mode = 'auto'\n\
-         [profiles.heir]\ndescription = 'Heir'\nagent = 'cleared'\n\
-         [profiles.eager]\ndescription = 'Eager'\nagent = 'claude'\nfast = 'on'\n\
-         [profiles.eager-heir]\ndescription = 'Eager heir'\nagent = 'eager'\nfast = 'auto'\n\
-         [profiles.written]\ndescription = 'Written'\nagent = 'claude'\nfast = 'off'\ncode-mode = 'off'\n\
+        "[profiles.markdown]\ndescription = 'Markdown'\nharness = 'claude'\n\
+         [profiles.toml]\ndescription = 'Toml'\nharness = 'claude'\n\
+         [profiles.cleared]\ndescription = 'Cleared'\nharness = 'claude'\nfast = 'auto'\ncode-mode = 'auto'\n\
+         [profiles.heir]\ndescription = 'Heir'\nextends = 'cleared'\n\
+         [profiles.eager]\ndescription = 'Eager'\nharness = 'claude'\nfast = 'on'\n\
+         [profiles.eager-heir]\ndescription = 'Eager heir'\nextends = 'eager'\nfast = 'auto'\n\
+         [profiles.written]\ndescription = 'Written'\nharness = 'claude'\nfast = 'off'\ncode-mode = 'off'\n\
          effort = 'high'\nauto-compact = '200k'\n",
     );
     let tuning = |resolved: ResolvedProfile| {
@@ -4237,12 +4237,12 @@ fn a_grant_follows_tools_through_a_chain_and_an_agent_switch_and_refuses_rimz_us
     std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.child]\ndescription = 'Child'\nagent = 'claude'\n\
-         [profiles.own]\ndescription = 'Own'\nagent = 'claude'\nskills = ['rimz']\n\
-         [profiles.served]\ndescription = 'Served'\nagent = 'claude'\nmcps = ['rimz']\n\
-         [profiles.listed]\ndescription = 'Listed'\nagent = 'claude'\nskills = ['work', 'rimz-watch']\n\
-         [profiles.reflects]\ndescription = 'Reflects'\nagent = 'claude'\nskills = ['work', 'rimz-reflect']\n\
-         [profiles.board]\ndescription = 'Board'\nagent = 'claude'\nskills = ['work', 'rimz-blackboard']\n",
+        "[profiles.child]\ndescription = 'Child'\nharness = 'claude'\n\
+         [profiles.own]\ndescription = 'Own'\nharness = 'claude'\nskills = ['rimz']\n\
+         [profiles.served]\ndescription = 'Served'\nharness = 'claude'\nmcps = ['rimz']\n\
+         [profiles.listed]\ndescription = 'Listed'\nharness = 'claude'\nskills = ['work', 'rimz-watch']\n\
+         [profiles.reflects]\ndescription = 'Reflects'\nharness = 'claude'\nskills = ['work', 'rimz-reflect']\n\
+         [profiles.board]\ndescription = 'Board'\nharness = 'claude'\nskills = ['work', 'rimz-blackboard']\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), home.path()).unwrap();
@@ -4402,7 +4402,7 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     std::fs::create_dir(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.toml_l]\ndescription = 'TOML L'\nagent = 'claude'\nmodel = 'opus'\n\
+        "[profiles.toml_l]\ndescription = 'TOML L'\nharness = 'claude'\nmodel = 'opus'\n\
          effort = 'low'\nargs = '--claude-only'\n",
     )
     .unwrap();
@@ -4619,9 +4619,9 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
     }
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.toml_claude]\ndescription = 'TOML Claude'\nagent = 'claude'\n\
-         [profiles.toml_agy]\ndescription = 'TOML Agy'\nagent = 'antigravity'\n\
-         [profiles.toml_amp]\ndescription = 'TOML Amp'\nagent = 'amp'\n",
+        "[profiles.toml_claude]\ndescription = 'TOML Claude'\nharness = 'claude'\n\
+         [profiles.toml_agy]\ndescription = 'TOML Agy'\nharness = 'antigravity'\n\
+         [profiles.toml_amp]\ndescription = 'TOML Amp'\nharness = 'amp'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();

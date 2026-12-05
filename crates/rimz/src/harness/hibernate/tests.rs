@@ -2539,7 +2539,7 @@ fn automatic_unload_honors_trusted_room_keep_warm_for_linked_worktree_and_refuse
     std::fs::create_dir_all(&linked_worktree).unwrap();
     std::fs::write(
         project.join(".rimz/config.toml"),
-        "[profiles.warm]\ndescription = \"Warm\"\nagent = \"claude\"\nkeep-warm = \"2h\"\n",
+        "[profiles.warm]\ndescription = \"Warm\"\nharness = \"claude\"\nkeep-warm = \"2h\"\n",
     )
     .unwrap();
     assert_eq!(

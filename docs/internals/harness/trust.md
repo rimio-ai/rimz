@@ -28,7 +28,7 @@ Before a grant, `config::effective::load_with_roots` checks only the [refused pr
 | Config table | Hashed keys |
 | --- | --- |
 | `[[agents]]` | `name`, `launch_command`, `env` |
-| `[profiles.<name>]` | `agent`, `skills`, `mcps`, `mode`, `model`, `effort`, `fast`, `code-mode`, `auto-compact`, `system-prompt-file`, `append-system-prompt-files`, `args` |
+| `[profiles.<name>]` | `harness`, `extends`, the retired `agent` key (hashed as written, so a non-string old value still changes the hash and leaves trust status readable while the profile loader refuses that row alone), `skills`, `mcps`, `mode`, `model`, `effort`, `fast`, `code-mode`, `auto-compact`, `system-prompt-file`, `append-system-prompt-files`, `args` |
 | `[subagents.profiles.<name>]` | the same keys as `[profiles.<name>]`, in the child-launch namespace |
 | `[agents.teams.<name>]` | `layout`, `consensus-file`, `consensus` (the piece names), `append-system-prompt-files`. Per role: `role`, `profile`, `signals`, `mode`, `model`, `effort`, `fast`, `auto-compact`, `system-prompt-file`, `append-system-prompt-files`, `args` |
 | `[tasks.<name>]` | `kind`, `target` and `args` (what each fire runs or launches), `worktree` (the RimZ-owned worktree each fire runs or launches in), the old `command` key, `timeout`, `at` and `every` (keys the loop loader refuses, hashed as written like `command`), `cron`, `signal` and `match` (which the loop loader refuses on a row outside a team binding), `repeat`. A shell fire runs the hashed argv as the one `shell` call of a built-in script run ([loops.md](./loops.md#the-commands-run)); a workflow, agent or team fire launches the hashed target with the hashed arguments. `kind`, `target`, `args`, `worktree`, `command`, `timeout` and `repeat` are hashed as written, so a value of the wrong type still changes the hash and leaves the rest of the file loading; the loop loader refuses that row alone |
@@ -44,13 +44,13 @@ A field added to the projection after grants existed is left out of the JSON whi
 | Projection | Left out when |
 | --- | --- |
 | top level | `lsp_servers`, `subagent_profiles`, and `accounts` are empty |
-| profile and subagent profile | `skills`, `mcps`, `auto_compact`, `fast`, and `code_mode` are unset |
+| profile and subagent profile | `harness`, `extends`, `skills`, `mcps`, `auto_compact`, `fast`, and `code_mode` are unset |
 | team | `consensus_file` is unset, or `consensus` or `append_system_prompt_files` is empty |
 | team role | `signals` is empty, or `auto_compact` and `fast` are unset |
 | task | `repeat` is unset |
 | language server | `editor_check_on_save` is unset |
 
-A profile's and a role's `append-system-prompt-files` serialize under the singular key `append_system_prompt_file`. A team's list keeps the plural key. An explicit `fast = false` hashes differently from an absent `fast`, and `fast = "auto"` differently from both, because each shapes provider argv and cost; `code-mode` follows the same rule. Absent, `true`, and `false` hash as the boolean they were before the third state existed. The legacy spelling `"unset"` reads as `auto` and hashes as `"auto"`, so a project trusted while its profile wrote `"unset"` asks for trust again.
+A profile's and a role's `append-system-prompt-files` serialize under the singular key `append_system_prompt_file`. A team's list keeps the plural key. A profile's retired `agent` keeps its JSON key (serializing an absent key as `""`, a written empty string as `null` because that row refuses while a row without the key launches, and any other value raw) while `harness` and `extends` serialize only when set, so an unconverted repository keeps its grant and each old row refuses singly, whereas converting a row or removing a stray `agent` line beside `harness` changes the hash. An explicit `fast = false` hashes differently from an absent `fast`, and `fast = "auto"` differently from both, because each shapes provider argv and cost; `code-mode` follows the same rule. Absent, `true`, and `false` hash as the boolean they were before the third state existed. The legacy spelling `"unset"` reads as `auto` and hashes as `"auto"`, so a project trusted while its profile wrote `"unset"` asks for trust again.
 
 ### What stays outside the hash
 
@@ -89,7 +89,7 @@ Some keys fail the read outright because they describe machine state or a retire
 
 ### How far the hash reaches
 
-The hash covers repository definitions and what they reference by name, never the contents of a machine definition. A repo profile may inherit only repo profiles or built-in kinds (`RepoProfileEscapesTrust` otherwise), and a repo team role binds only repo profiles. A repo profile or team therefore runs only hashed definitions. A repo task runs at the project root, or in the RimZ-owned worktree its hashed `worktree` names, and its `agent` may name a machine profile. The task's reference to it is hashed, and the machine profile's contents follow the machine config.
+The hash covers repository definitions and what they reference by name, never the contents of a machine definition. A repo profile's `extends` may name only another repo profile (`RepoProfileEscapesTrust` otherwise), while `harness` selects a registered runtime (which still uses its kind base), and a repo team role binds only repo profiles. A repo profile or team therefore runs only hashed definitions. A repo task runs at the project root, or in the RimZ-owned worktree its hashed `worktree` names, and its `agent` may name a machine profile. The task's reference to it is hashed, and the machine profile's contents follow the machine config.
 
 ## Launch-time enforcement
 
@@ -210,4 +210,4 @@ A new field that can run a process must be projected into `ExecutableSurface`, w
 
 A case proves its field only when another case is identical but for that field. Add a field as a pair: the bare case for its surface, and one that differs from it only in the new field. Add the pair once per surface that carries the field. The cases are hand-listed, so a projected field that nobody wrote a case for is the one gap this test cannot catch. A field left out of the projection on purpose gets an assertion that it does not move the hash, as the test does for profile `empty-dir`.
 
-If the field must not re-key existing grants, skip it when unset and add it to the [omission table](#the-executable-surface). Two tests pin literal hashes of existing configs, `lsp_default_trust_hash_is_unchanged` and `task_labels_do_not_change_the_executable_hash`, and fail when a projection change moves either config's hash. They cover one language-server config and one task config, not every surface. Nothing checks the docs automatically: add the field to the hashed-keys table above and to the operator list in [security.md](../../guide/security.md#project-trust) in the same change.
+If the field must not re-key existing grants, skip it when unset and add it to the [omission table](#the-executable-surface). Three tests pin literal hashes of existing configs, `lsp_default_trust_hash_is_unchanged`, `task_labels_do_not_change_the_executable_hash`, and `unconverted_profiles_and_profileless_configs_keep_pinned_hashes`, and fail when a projection change moves any of those hashes. They cover a language-server config, a task config, a hooks-only config, and an unconverted profiles config, not every surface. Nothing checks the docs automatically: add the field to the hashed-keys table above and to the operator list in [security.md](../../guide/security.md#project-trust) in the same change.

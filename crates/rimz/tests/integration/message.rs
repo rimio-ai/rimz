@@ -17069,11 +17069,11 @@ fn message_stores_the_recipients_smart_compact_line() {
         );
         env.write_config(
             &env.project_root,
-            "[profiles.base]\ndescription = 'Base'\nagent = 'claude'\nsmart-compact = '200k'\n\
-             [profiles.worker]\ndescription = 'Worker'\nagent = 'base'\n\
-             [profiles.off]\ndescription = 'Off'\nagent = 'worker'\nsmart-compact = 'off'\n\
-             [subagents.profiles.sub-base]\ndescription = 'Sub base'\nagent = 'claude'\nsmart-compact = '50k'\n\
-             [subagents.profiles.sub-worker]\ndescription = 'Sub worker'\nagent = 'sub-base'\n\
+            "[profiles.base]\ndescription = 'Base'\nharness = 'claude'\nsmart-compact = '200k'\n\
+             [profiles.worker]\ndescription = 'Worker'\nextends = 'base'\n\
+             [profiles.off]\ndescription = 'Off'\nextends = 'worker'\nsmart-compact = 'off'\n\
+             [subagents.profiles.sub-base]\ndescription = 'Sub base'\nharness = 'claude'\nsmart-compact = '50k'\n\
+             [subagents.profiles.sub-worker]\ndescription = 'Sub worker'\nextends = 'sub-base'\n\
              [agents.teams.forge]\nleader = 'lead'\nroles = [{role = 'lead', profile = 'worker', \
              smart-compact = '80%'}]",
         );

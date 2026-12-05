@@ -3212,7 +3212,7 @@ fn broken_effective_config_skips_launch_reminder() {
     std::fs::create_dir_all(&project_config).expect("create project config dir");
     std::fs::write(
         project_config.join("config.toml"),
-        "[profiles.child]\nagent = \"claude\"\nisolation = \"host\"\n",
+        "[profiles.child]\nharness = \"claude\"\nisolation = \"host\"\n",
     )
     .expect("write broken project config");
     crate::trust::grant_with_roots(project.path(), config.path()).expect("trust project");
@@ -6205,8 +6205,8 @@ fn unchanged_profile_reads_model_reminder_directly_and_changed_kind_uses_recorde
     }
     std::fs::write(
         project.join(".rimz/config.toml"),
-        "[profiles.parent]\ndescription = 'Parent'\nagent = 'claude'\nmodel-reminder = false\n\
-         [profiles.child]\ndescription = 'Child'\nagent = 'parent'\n",
+        "[profiles.parent]\ndescription = 'Parent'\nharness = 'claude'\nmodel-reminder = false\n\
+         [profiles.child]\ndescription = 'Child'\nextends = 'parent'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(&project, root.path()).unwrap();

@@ -6,8 +6,8 @@ use super::*;
 #[test]
 fn mini_relaunch_replays_each_name_source_and_current_definition() {
     let profiles = project_profiles(
-        "[profiles.worker]\ndescription = 'Mini worker'\nagent = 'opencode-mini'\n\
-         [profiles.plain]\ndescription = 'Plain opencode'\nagent = 'opencode'\n",
+        "[profiles.worker]\ndescription = 'Mini worker'\nharness = 'opencode-mini'\n\
+         [profiles.plain]\ndescription = 'Plain opencode'\nharness = 'opencode'\n",
     );
     let actual = [
         (Some("worker"), None, true),
@@ -47,7 +47,7 @@ fn mini_relaunch_replays_each_name_source_and_current_definition() {
         ]
     );
     let mut profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Plain worker'\nagent = 'opencode'\n");
+        project_profiles("[profiles.worker]\ndescription = 'Plain worker'\nharness = 'opencode'\n");
     let posture = posture_for("opencode", Some("worker"), None, &profiles);
     assert!(posture.degraded.is_none());
     assert!(!posture.launch.args.iter().any(|arg| arg == "mini"));
@@ -1159,8 +1159,8 @@ fn record_without_model_ignores_a_model_a_base_layer_gained() {
     ] {
         let args_line = args.map_or(String::new(), |a| format!("args = '{a}'\n"));
         let table = project_profiles(&format!(
-            "[profiles.base]\ndescription = 'Base'\nagent = 'claude'\nmodel = 'sonnet'\n{args_line}\
-             [profiles.writer]\ndescription = 'Writer'\nagent = 'base'\n"
+            "[profiles.base]\ndescription = 'Base'\nharness = 'claude'\nmodel = 'sonnet'\n{args_line}\
+             [profiles.writer]\ndescription = 'Writer'\nextends = 'base'\n"
         ));
         let launch = modelless_posture_in(&table, None);
         assert_eq!(
@@ -1278,7 +1278,7 @@ fn recorded_mode_beats_the_profile_default() {
 #[test]
 fn absent_record_effort_adopts_kind_default_and_replays_it() {
     let profiles =
-        project_profiles("[profiles.worker]\ndescription = 'Worker'\nagent = 'claude'\n");
+        project_profiles("[profiles.worker]\ndescription = 'Worker'\nharness = 'claude'\n");
     let matcher = find_definition("claude")
         .unwrap()
         .spec()
@@ -1408,8 +1408,8 @@ fn absent_record_effort_preserves_raw_profile_args() {
 #[test]
 fn recorded_base_replays_and_missing_base_degrades() {
     let mut profiles = project_profiles(
-        "[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n\
-         [profiles.reviewer]\ndescription = 'Reviewer'\nagent = 'claude'\n\
+        "[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n\
+         [profiles.reviewer]\ndescription = 'Reviewer'\nharness = 'claude'\n\
          model = 'sonnet'\neffort = 'high'\nargs = '--verbose'\n",
     );
     let record = crate::agents::LaunchRecord {
@@ -1610,7 +1610,7 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
 
     // Restoring the profile later replays the saved model and effort from the converted record.
     let restored_profiles =
-        project_profiles("[profiles.planner]\ndescription = 'Planner'\nagent = 'claude'\n");
+        project_profiles("[profiles.planner]\ndescription = 'Planner'\nharness = 'claude'\n");
     let restored = resolve_posture(
         PostureRequest {
             record: Some(converted),
@@ -2769,7 +2769,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
     std::fs::create_dir(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.toml_l]\ndescription = 'TOML L'\nagent = 'claude'\neffort = 'high'\nmodel = 'opus'\n",
+        "[profiles.toml_l]\ndescription = 'TOML L'\nharness = 'claude'\neffort = 'high'\nmodel = 'opus'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
@@ -2944,7 +2944,7 @@ fn kind_base_under_non_markdown_override_replays_after_tier_fallback() {
     std::fs::create_dir(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.toml_codex]\ndescription = 'TOML codex'\nagent = 'codex'\nmodel = 'sol'\n",
+        "[profiles.toml_codex]\ndescription = 'TOML codex'\nharness = 'codex'\nmodel = 'sol'\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
@@ -3060,8 +3060,8 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
     std::fs::create_dir(project.path().join(".rimz")).unwrap();
     std::fs::write(
         project.path().join(".rimz/config.toml"),
-        "[profiles.codex]\ndescription = 'Shadow codex'\nagent = \"codex\"\neffort = \"low\"\n\
-         [profiles.antigravity]\ndescription = 'Shadow agy'\nagent = \"antigravity\"\neffort = \"low\"\n",
+        "[profiles.codex]\ndescription = 'Shadow codex'\nharness = \"codex\"\neffort = \"low\"\n\
+         [profiles.antigravity]\ndescription = 'Shadow agy'\nharness = \"antigravity\"\neffort = \"low\"\n",
     )
     .unwrap();
     crate::trust::grant_with_roots(project.path(), root.path()).unwrap();

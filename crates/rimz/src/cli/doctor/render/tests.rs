@@ -4618,7 +4618,7 @@ fn trust_section_renders_each_unread_project_key_with_its_own_fix() {
     std::fs::create_dir(dir.path().join(".rimz")).unwrap();
     std::fs::write(
         dir.path().join(".rimz/config.toml"),
-        "nonsense = 1\n\n[throttle]\nmax-parallel-agents = 1\n\n[profilez.typo]\nagent = \"claude\"\n",
+        "nonsense = 1\n\n[throttle]\nmax-parallel-agents = 1\n\n[profilez.typo]\nharness = \"claude\"\n",
     )
     .unwrap();
     let trust = Probe::Ready(Trust {
