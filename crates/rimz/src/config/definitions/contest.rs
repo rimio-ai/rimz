@@ -31,7 +31,7 @@ impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::File(path) => write!(f, "{}", path.display()),
-            Self::BuiltIn(kind) => write!(f, "built-in kind base {kind}"),
+            Self::BuiltIn(kind) => write!(f, "built-in harness base {kind}"),
         }
     }
 }
@@ -100,7 +100,7 @@ impl ListWriters {
         }
     }
 
-    /// These layers above the kind base `base`, from `path` or, with none, built in.
+    /// These layers above the harness base `base`, from `path` or, with none, built in.
     pub(super) fn above_base(
         &self,
         kind: &str,
@@ -151,7 +151,7 @@ impl ListWriters {
     }
 }
 
-/// The lowering inputs one contest reads: the definition's merged lists, after its kind base,
+/// The lowering inputs one contest reads: the definition's merged lists, after its harness base,
 /// `+` settling, and seat edits, and the layers that wrote them.
 pub(super) struct Contested<'a> {
     pub kind: &'a str,
@@ -394,7 +394,7 @@ fn quoted(texts: &[String]) -> String {
 /// The warning for a launch that leaves `capability` to the native tool where no loaded
 /// definition's own lists say so, as when a launch pairs one layer's lists with another's
 /// `mcps`. It points at the profile's own file and chain where a definition stands behind the
-/// launch, and at the kind base, by its `base` file where it has one. `source` names the blanket
+/// launch, and at the harness base, by its `base` file where it has one. `source` names the blanket
 /// grant RimZ reaches the capability through.
 pub(crate) fn launch_warning(
     kind: &str,
@@ -405,7 +405,7 @@ pub(crate) fn launch_warning(
 ) -> String {
     let entry = agents::native_tool(capability).unwrap_or_default();
     let base = base.map_or_else(
-        || format!("the {kind} kind base"),
+        || format!("the {kind} harness base"),
         |path| path.display().to_string(),
     );
     let place = match profile {

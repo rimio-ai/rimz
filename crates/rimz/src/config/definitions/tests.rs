@@ -363,7 +363,7 @@ fn tiers_skip_unrenderable_families_before_choosing_a_profile() {
         .join("; ");
     for base in ["codex", "claude"] {
         let failed = format!(
-            "whose kind base {} failed to load; fix that file",
+            "whose harness base {} failed to load; fix that file",
             root.path().join(format!("agents/{base}.md")).display()
         );
         assert!(message.contains(&failed), "{message}");
@@ -3347,7 +3347,7 @@ fn names_and_kind_bases_are_validated() {
         "agents/claude.md",
         "---\ndescription: Base\ntier: senior\n---\nBase.",
     );
-    error(root.path(), "a kind base runs on its own kind");
+    error(root.path(), "a harness base runs on its own kind");
     write(
         root.path(),
         "agents/claude.md",
@@ -3393,7 +3393,7 @@ fn non_prompt_kind_bases_are_refused_before_their_contents() {
                 vec![DefinitionErr::new(
                     &base,
                     format!(
-                        "{kind} takes no system prompt, so this kind base can never reach a launch; delete {}",
+                        "{kind} takes no system prompt, so this harness base can never reach a launch; delete {}",
                         base.display()
                     ),
                 )],
@@ -3437,12 +3437,12 @@ fn failed_kind_bases_refuse_dependents_in_both_namespaces() {
                     actual.push(loaded.errors.into_iter().find(|error| error.path == path));
                     let reason = if kind == "claude" {
                         format!(
-                            "runs on {kind}, whose kind base {} failed to load; fix that file",
+                            "runs on {kind}, whose harness base {} failed to load; fix that file",
                             base.display()
                         )
                     } else {
                         format!(
-                            "runs on {kind}, which takes no system prompt; its kind base {} failed to load — delete that file",
+                            "runs on {kind}, which takes no system prompt; its harness base {} failed to load — delete that file",
                             base.display()
                         )
                     };
@@ -3527,7 +3527,7 @@ fn tier_families_name_a_failed_base_rather_than_asking_to_create_it() {
     assert_eq!(
         claude.unwrap().reason,
         format!(
-            "runs on claude, whose kind base {} failed to load; fix that file",
+            "runs on claude, whose harness base {} failed to load; fix that file",
             root.path().join("agents/claude.md").display()
         )
     );
@@ -3605,12 +3605,12 @@ fn alias_named_kind_bases_are_claimed_and_read_under_the_canonical_kind() {
     error(
         home.path(),
         &format!(
-            "kind base for antigravity is declared by both {} and {}",
+            "harness base for antigravity is declared by both {} and {}",
             agy.display(),
             home.path().join("agents/antigravity.md").display()
         ),
     );
-    error(home.path(), "runs on antigravity, whose kind base");
+    error(home.path(), "runs on antigravity, whose harness base");
     std::fs::remove_file(home.path().join("agents/antigravity.md")).unwrap();
 
     let crew = linked_pack(home.path(), "crew");
@@ -3638,12 +3638,12 @@ fn alias_named_kind_bases_are_claimed_and_read_under_the_canonical_kind() {
     definition(home.path(), "agents/agy.md", "tools: [Read]", "");
     error(
         home.path(),
-        "kind base has no prompt body — write the system prompt every antigravity definition",
+        "harness base has no prompt body — write the system prompt every antigravity definition",
     );
     error(
         home.path(),
         &format!(
-            "runs on antigravity, whose kind base {} failed to load; fix that file",
+            "runs on antigravity, whose harness base {} failed to load; fix that file",
             agy.display()
         ),
     );
@@ -3822,12 +3822,12 @@ fn kind_bases_take_alias_files_and_refuse_a_body_that_renders_empty() {
     definition(root.path(), "agents/opencode.md", "", "${traits}");
     error(
         root.path(),
-        "kind base has no prompt body — write the system prompt every opencode definition",
+        "harness base has no prompt body — write the system prompt every opencode definition",
     );
     error(
         root.path(),
         &format!(
-            "runs on opencode, whose kind base {} failed to load; fix that file",
+            "runs on opencode, whose harness base {} failed to load; fix that file",
             root.path().join("agents/opencode.md").display()
         ),
     );
@@ -3862,7 +3862,7 @@ fn agents_and_kind_bases_allow_loaded_subagents_and_reject_commands() {
     assert!(loaded.agent_profiles.0.contains_key("worker"));
     assert!(loaded.teams.0.contains_key("probe"));
 
-    // Listing a `[agents.commands]` entry in an agent or kind base `subagents:` allowlist fails.
+    // Listing a `[agents.commands]` entry in an agent or harness base `subagents:` allowlist fails.
     definition(
         root.path(),
         "agents/worker.md",
@@ -5036,7 +5036,7 @@ fn packs_failed_bases_name_the_supplied_file_and_item_fates_are_complete() {
             .errors
             .iter()
             .any(|error| error.path.ends_with("agents/worker.md")
-                && error.message.contains("kind base")
+                && error.message.contains("harness base")
                 && error.message.contains("packs/")
                 && error.message.contains("failed to load")
                 && !error.message.contains("missing")),
@@ -5308,13 +5308,13 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
         ),
         (
             "tier: senior",
-            "sets `tier:`, but a kind base runs on its own kind; name a model in `model:`, or set \
+            "sets `tier:`, but a harness base runs on its own kind; name a model in `model:`, or set \
              the tier on a profile"
                 .to_owned(),
         ),
         (
             "harness: codex",
-            "names `harness: codex`, but a kind base runs on its own kind; `harness:` may name only \
+            "names `harness: codex`, but a harness base runs on its own kind; `harness:` may name only \
              claude"
                 .to_owned(),
         ),
@@ -5771,7 +5771,7 @@ fn plus_lists_refuse_a_mix_a_bare_plus_a_bad_name_and_nothing_below_a_required_l
         ),
         (
             "harness: claude\ntools: [+Bash]",
-            "sets `tools:` with `+` entries, but neither its chain nor the claude kind base \
+            "sets `tools:` with `+` entries, but neither its chain nor the claude harness base \
              lists `tools`; write the full list",
         ),
         (
@@ -5785,7 +5785,7 @@ fn plus_lists_refuse_a_mix_a_bare_plus_a_bad_name_and_nothing_below_a_required_l
         (
             "harness: claude\ntools: [Bash]\nallowed-tools: [+Read]",
             "sets `allowed-tools:` with `+` entries, but neither its chain nor the claude \
-             kind base lists `allowed-tools`",
+             harness base lists `allowed-tools`",
         ),
     ] {
         let root = fixture();
@@ -6158,7 +6158,7 @@ fn capabilities_refuse_both_keys_unknown_entries_marks_and_rimz_names_in_the_use
         ),
         (
             "harness: claude\ncapabilities: [+bash]",
-            "sets `capabilities:` with `+` entries, but neither its chain nor the claude kind \
+            "sets `capabilities:` with `+` entries, but neither its chain nor the claude harness \
              base lists `capabilities`; write the full list"
                 .to_owned(),
         ),
@@ -6915,7 +6915,7 @@ fn a_seat_gained_rimz_message_loads_without_the_skill_on_disk() {
 
 /// `profile` built under each kind a tier walk can try, as the loader used to keep them: each
 /// tier-table kind under its first entry's model and each kind that runs every provider's models
-/// under the definition's own, the kinds that refuse left out. A kind base is its own build.
+/// under the definition's own, the kinds that refuse left out. A harness base is its own build.
 fn renders(profile: &Profile) -> BTreeMap<String, Profile> {
     let Some(source) = &profile.definition else {
         return BTreeMap::from([(profile.agent.clone(), profile.clone())]);
@@ -8423,7 +8423,7 @@ fn a_home_or_pack_base_replaces_the_built_in_one_for_its_kind_only() {
     error(
         home.path(),
         &format!(
-            "runs on claude, whose kind base {} failed to load; fix that file",
+            "runs on claude, whose harness base {} failed to load; fix that file",
             home.path().join("agents/claude.md").display()
         ),
     );
@@ -8530,9 +8530,9 @@ fn a_broken_recorded_pack_keeps_every_kind_off_the_built_in_base() {
     error(
         home.path(),
         &format!(
-            "claude has no home kind base while a recorded pack is broken ({}: {}), so no \
+            "claude has no home harness base while a recorded pack is broken ({}: {}), so no \
              claude definition falls back to the built-in base; repair or remove that pack, or \
-             write {} as the claude kind base",
+             write {} as the claude harness base",
             problem.path.display(),
             problem.message,
             home.path().join("agents/claude.md").display()
@@ -8902,7 +8902,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
             "{fields} {server}"
         );
     }
-    // A kind base's own lists warn on its row, which carries no definition.
+    // A harness base's own lists warn on its row, which carries no definition.
     write(
         root.path(),
         "agents/codex.md",
@@ -8925,7 +8925,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
             )
         )]
     );
-    // A `+` `tools:` list stays pending past a `capabilities:` parent and merges onto the kind
+    // A `+` `tools:` list stays pending past a `capabilities:` parent and merges onto the harness
     // base, so the holder walk stops at `capabilities:` rather than blaming an ancestor's
     // shadowed `tools:` list.
     let gp = path("agents/gp.md");
@@ -8977,7 +8977,7 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant() {
 }
 
 /// Claude's `default` tool preset refuses the definition in any case, written or inherited from
-/// a parent or the kind base, with the fix; on Codex `default` is a tool name.
+/// a parent or the harness base, with the fix; on Codex `default` is a tool name.
 #[test]
 fn claude_default_tool_preset_refuses_written_or_inherited() {
     let refusal = |entry: &str| {
@@ -9051,7 +9051,7 @@ fn claude_default_tool_preset_refuses_written_or_inherited() {
             (
                 "agents/probe.md".to_owned(),
                 format!(
-                    "runs on claude, whose kind base {} failed to load; fix that file",
+                    "runs on claude, whose harness base {} failed to load; fix that file",
                     root.path().join("agents/claude.md").display()
                 )
             ),
@@ -9175,7 +9175,7 @@ fn model_inherit_loads_in_subagents_only_and_flows_along_chains() {
     assert!(pinned.inherit_model);
     assert!(
         pinned.model.is_none(),
-        "must not pre-fill kind base model at load"
+        "must not pre-fill harness base model at load"
     );
     assert_eq!(pinned.agent, "claude");
 
@@ -9223,7 +9223,7 @@ fn model_inherit_loads_in_subagents_only_and_flows_along_chains() {
         loaded.errors
     );
 
-    // Kind base setting model: inherit refuses at load.
+    // Harness base setting model: inherit refuses at load.
     let base_root = fixture();
     write(
         base_root.path(),
@@ -9487,7 +9487,7 @@ fn build_clears_stale_inherit_model() {
     assert_eq!(
         built.model.as_deref(),
         Some("sonnet"),
-        "kind base fills model when build has no explicit model"
+        "harness base fills model when build has no explicit model"
     );
     assert!(
         !built.inherit_model,
@@ -9942,7 +9942,7 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
         );
     }
 
-    // Kind base: `agent:` refuses naming `harness:`; `extends:` refuses.
+    // Harness base: `agent:` refuses naming `harness:`; `extends:` refuses.
     {
         let root = fixture();
         write(
@@ -9957,7 +9957,7 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .errors
             .iter()
             .find(|e| e.path == path)
-            .unwrap_or_else(|| panic!("expected kind-base agent error: {:?}", loaded.errors));
+            .unwrap_or_else(|| panic!("expected harness-base agent error: {:?}", loaded.errors));
         assert!(
             err.message
                 .contains("`agent:` was replaced; write `harness: claude`")
@@ -9975,10 +9975,10 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .errors
             .iter()
             .find(|e| e.path == path)
-            .unwrap_or_else(|| panic!("expected kind-base extends error: {:?}", loaded.errors));
+            .unwrap_or_else(|| panic!("expected harness-base extends error: {:?}", loaded.errors));
         assert_eq!(
             err.message,
-            "sets `extends:`, but a kind base cannot extend another profile"
+            "sets `extends:`, but a harness base cannot extend another profile"
         );
 
         write(
@@ -9993,11 +9993,14 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             .iter()
             .find(|e| e.path == path)
             .unwrap_or_else(|| {
-                panic!("expected kind-base bare extends error: {:?}", loaded.errors)
+                panic!(
+                    "expected harness-base bare extends error: {:?}",
+                    loaded.errors
+                )
             });
         assert_eq!(
             err.message,
-            "sets `extends:`, but a kind base cannot extend another profile"
+            "sets `extends:`, but a harness base cannot extend another profile"
         );
     }
 }

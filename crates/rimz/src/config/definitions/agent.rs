@@ -220,7 +220,7 @@ impl DefinitionSource {
         &self.inner.path
     }
 
-    /// The file of the kind base `kind`, where a home or pack base stands for it.
+    /// The file of the harness base `kind`, where a home or pack base stands for it.
     pub(crate) fn base_path(&self, kind: &str) -> Option<&Path> {
         self.inner
             .context
@@ -263,8 +263,8 @@ impl DefinitionSource {
         .unwrap_or_default()
     }
 
-    /// The verdict `finish_profile` gives this definition's `subagents:` list, over the kind base
-    /// `row` runs on, when `subagents` stands in for the names its load checked against.
+    /// The verdict `finish_profile` gives this definition's `subagents:` list, over the harness
+    /// base `row` runs on, when `subagents` stands in for the names its load checked against.
     pub(super) fn check_subagents(
         &self,
         row: &Profile,
@@ -314,7 +314,7 @@ impl DefinitionSource {
         }
     }
 
-    /// The built-in kind base of `kind` as a row of this definition's namespace, where no home
+    /// The built-in harness base of `kind` as a row of this definition's namespace, where no home
     /// or pack base stands for that kind.
     pub(crate) fn built_in_base(&self, kind: &str) -> Option<&Profile> {
         let rows = self.inner.context.shared.built_in.get(kind)?;
@@ -442,7 +442,7 @@ impl DefinitionSourceInner {
         let mut fm = self.frontmatter.clone();
         if attach_definition {
             // Launch-time builds have already resolved the kind and model (or `Model::FromBase`),
-            // so allow the chosen kind base to fill `model` when `model` is `None`.
+            // so allow the chosen harness base to fill `model` when `model` is `None`.
             fm.inherit_model = false;
         }
         if let Some(explicit_model) = model {
@@ -749,7 +749,7 @@ pub(super) struct SeatInfo {
     pub profile_name: String,
 }
 
-/// What a Markdown team seat changes in its resolved frontmatter, applied below the kind base
+/// What a Markdown team seat changes in its resolved frontmatter, applied below the harness base
 /// so tools and skills the base supplies are changed too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SeatEdits {
@@ -1435,7 +1435,7 @@ impl Resolver<'_> {
         }
     }
 
-    /// The kind base `name` as its row in this resolver's namespace: validated as a profile of
+    /// The harness base `name` as its row in this resolver's namespace: validated as a profile of
     /// its kind, less the fields the namespace refuses, its rendered body the system prompt.
     pub(super) fn kind_base(&self, name: &str, built_in: bool) -> Result<Profile, DefinitionErr> {
         let definition = &self.tree.definitions[name];
@@ -1502,7 +1502,7 @@ impl Resolver<'_> {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "single lowering boundary shared by initial load, kind bases, seats, and on-demand builds"
+    reason = "single lowering boundary shared by initial load, harness bases, seats, and on-demand builds"
 )]
 fn finish_profile(
     context: &LoadContext,
@@ -1541,7 +1541,7 @@ fn finish_profile(
             format!("runs on {kind}, {}", super::failed_kind_base(&error.path))
         } else {
             format!(
-                "runs on {kind}, which takes no system prompt; its kind base {} failed to \
+                "runs on {kind}, which takes no system prompt; its harness base {} failed to \
                  load — delete that file",
                 error.path.display()
             )
@@ -1557,7 +1557,7 @@ fn finish_profile(
         settle_lists(shared, kind, namespace, kind_base, seat, &mut fm)
             .map_err(|message| DefinitionErr::new(path, message))?
     } else {
-        // Kindless `model: inherit` subagents have no kind base until launch, so keep pending
+        // Kindless `model: inherit` subagents have no harness base until launch, so keep pending
         // `+` lists on the definition source and only validate their syntax here.
         let mut added = AddedNames::default();
         if fm
@@ -1692,7 +1692,7 @@ fn finish_profile(
         }
         None => None,
     };
-    // A built-in kind base lists no tools, so a launch on it keeps the provider's own.
+    // A built-in harness base lists no tools, so a launch on it keeps the provider's own.
     let on_built_in_base = has_kind && shared.built_in.contains_key(kind);
     if has_kind
         && lowered.is_none()
@@ -1705,7 +1705,7 @@ fn finish_profile(
         let message = if is_project {
             format!(
                 "runs on {kind}, which requires a tools list; add `capabilities:` or `tools:` to \
-                 the machine kind base {}",
+                 the machine harness base {}",
                 shared
                     .home
                     .join("agents")
@@ -1733,7 +1733,7 @@ fn finish_profile(
             None => None,
         },
     };
-    // A kind base may leave a required list to each definition.
+    // A harness base may leave a required list to each definition.
     if has_kind && (tools.is_some() || !(profile.kind_base || on_built_in_base)) {
         agents::render_tool_args(kind, tools.as_ref())
             .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
@@ -1962,7 +1962,7 @@ fn finish_profile(
     Ok(profile)
 }
 
-/// Settles `fm`'s lists as `finish_profile` lowers them: its kind base filled in below the chain
+/// Settles `fm`'s lists as `finish_profile` lowers them: its harness base filled in below the chain
 /// unless `fm` is that base, each `+` list settled, then its seat's edits, which come back with
 /// the names of each `+` list left absent.
 fn settle_lists(
@@ -1981,7 +1981,7 @@ fn settle_lists(
     Ok((edits, added))
 }
 
-/// The contests of `fm`'s settled lists, which `writers` and the kind base below them wrote
+/// The contests of `fm`'s settled lists, which `writers` and the harness base below them wrote
 /// (`contest::settle`).
 fn settle_contests(
     shared: &super::SharedLoadState,
@@ -2028,7 +2028,7 @@ fn subagent_list(
         }
         return Ok(None);
     }
-    // A kind base's names check once the subagents tree has resolved.
+    // A harness base's names check once the subagents tree has resolved.
     if kind_base {
         return names(path, "subagents", listed).map(Some);
     }
@@ -2038,7 +2038,7 @@ fn subagent_list(
     }
 }
 
-/// A kind base's `subagents:` field once the subagents tree has resolved, from its written
+/// A harness base's `subagents:` field once the subagents tree has resolved, from its written
 /// `listed`: a plain list's checked names, or a `+` list's absent field.
 pub(super) fn base_subagents(
     path: &Path,

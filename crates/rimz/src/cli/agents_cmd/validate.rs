@@ -119,7 +119,7 @@ fn load(
     loaded
 }
 
-/// One line per kind whose definitions run on the built-in kind base, naming the home file that
+/// One line per kind whose definitions run on the built-in harness base, naming the home file that
 /// replaces it.
 fn built_in_base_notes(loaded: &LoadedDefinitions, home: &Path) -> Vec<String> {
     loaded
@@ -127,7 +127,7 @@ fn built_in_base_notes(loaded: &LoadedDefinitions, home: &Path) -> Vec<String> {
         .into_iter()
         .map(|kind| {
             format!(
-                "note: {kind} definitions run on the built-in kind base; write {} to replace it",
+                "note: {kind} definitions run on the built-in harness base; write {} to replace it",
                 home.join("agents").join(format!("{kind}.md")).display()
             )
         })
@@ -253,7 +253,7 @@ fn warnings(loaded: &LoadedDefinitions, machine: Isolation) -> Vec<Warning> {
     warnings
 }
 
-/// One warning per RimZ capability a row, a kind base's included, leaves to the provider's own
+/// One warning per RimZ capability a row, a harness base's included, leaves to the provider's own
 /// tool where its blanket grant would reach it (`Profile::native_wins`).
 fn native_tool_warnings(
     loaded: &LoadedDefinitions,
@@ -484,7 +484,7 @@ fn keep_warm_warnings(
 
 /// The profile behind each definition row `validate` judges on its own: seat rows
 /// are skipped, since their definition's row carries what the definition does,
-/// and a kind base, which has a row in each table, is judged once, on its agents row.
+/// and a harness base, which has a row in each table, is judged once, on its agents row.
 fn own_rows(
     loaded: &LoadedDefinitions,
 ) -> impl Iterator<Item = (&definitions::DefinitionRow, &rimz::config::Profile)> {

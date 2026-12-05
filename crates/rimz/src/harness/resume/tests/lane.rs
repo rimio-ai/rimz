@@ -979,7 +979,7 @@ fn lane_split_rejected_team_prompt_keeps_the_solo_profile() {
             "cannot restore team `forge` in #lane: team `forge` sets consensus-file, consensus, \
          or append-system-prompt-files but role `planner` (claude) has no base system prompt to \
          compose them onto; add system-prompt-file to role planner or its profile, or write {} \
-         with a nonempty body as the claude kind base (run `rimz agents validate` if it did not \
+         with a nonempty body as the claude harness base (run `rimz agents validate` if it did not \
          load); members @planner#lane (@closed) resume as individual sessions \
          without the team's prompt layers",
             crate::disk::paths::agents_home()

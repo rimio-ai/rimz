@@ -376,8 +376,8 @@ fn a_project_team_without_a_leader_fails_alone_and_warns() {
     }
 }
 
-/// A launch whose final kind base comes from the tables rather than from a definition built for
-/// that kind (a bare name or a kind base, under no `--agent` definition) reads that base as a
+/// A launch whose final harness base comes from the tables rather than from a definition built for
+/// that kind (a bare name or a harness base, under no `--agent` definition) reads that base as a
 /// definition does: a failed one is excluded from a tier walk and refuses a launch with no walk,
 /// and a failed project row named after a runtime is not the base a walk lands on. A failed
 /// reference refuses ahead of a tier error, wherever it sits in the layout.
@@ -442,7 +442,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     assert_eq!(
         run("claude", "junior", Some("claude")),
         Ok(("claude".to_owned(), Some("opus".to_owned()))),
-        "a kind-base --agent excludes the failed base, so the walk climbs past it"
+        "a harness-base --agent excludes the failed base, so the walk climbs past it"
     );
     assert_eq!(
         run("droid", "senior", None),
@@ -452,7 +452,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     assert_eq!(
         run("codex", "principal", None),
         Err(format!(
-            "{codex}: kind base has no prompt body — write the system prompt every codex \
+            "{codex}: harness base has no prompt body — write the system prompt every codex \
              definition starts from below the frontmatter"
         )),
         "the failed spec refuses ahead of the tier error"
@@ -607,12 +607,12 @@ fn a_kind_base_sent_by_model_to_a_failed_machine_base_names_its_load_failure() {
     let codex = home.path().join("agents/codex.md");
     assert!(
         error.contains(&format!(
-            "{}: kind base has no prompt body",
+            "{}: harness base has no prompt body",
             codex.display()
         )),
         "{error}"
     );
-    assert!(!error.contains("kind base is missing"), "{error}");
+    assert!(!error.contains("harness base is missing"), "{error}");
 }
 
 #[test]
@@ -743,7 +743,8 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
          [profiles.other]\ndescription = 'Codex worker'\nharness = 'codex'\n",
     );
     let mut profiles = loaded.profiles.clone();
-    // Drop the claude kind base to mirror a failed kind base that never loaded into `profiles`.
+    // Drop the claude harness base to mirror a failed harness base that never loaded into
+    // `profiles`.
     profiles.0.remove("claude");
     let mut launch = super::load_with_roots(
         &MachineConfig::default(),
@@ -2600,7 +2601,7 @@ fn repo_team_prompt_bases_are_checked_on_the_merged_launch_table() {
             std::fs::create_dir_all(config.path().join("agents")).unwrap();
             std::fs::write(
                 &base_path,
-                "---\ndescription: Claude base\ntools: [Read]\n---\nKind base.\n",
+                "---\ndescription: Claude base\ntools: [Read]\n---\nHarness base.\n",
             )
             .unwrap();
         } else {
@@ -2629,7 +2630,7 @@ fn repo_team_prompt_bases_are_checked_on_the_merged_launch_table() {
             let origin = if has_base {
                 base_path.clone()
             } else {
-                std::path::PathBuf::from("built-in kind base claude")
+                std::path::PathBuf::from("built-in harness base claude")
             };
             let layout = crate::harness::spec::resolve_team(
                 "crew",
@@ -3013,7 +3014,7 @@ fn kind_base_model_route_onto_a_kind_with_only_the_built_in_base_takes_it() {
         |_, _| None,
     )
     .map(first_cell)
-    .expect("claude kind base routes onto the built-in antigravity base");
+    .expect("claude harness base routes onto the built-in antigravity base");
     assert_eq!(
         (
             cell.kind.as_str(),
@@ -3420,7 +3421,7 @@ subagents = ["+codex"]
         ),
     );
 
-    // Row 2: machine kind base exists without tools/capabilities (claude, codex, antigravity).
+    // Row 2: machine harness base exists without tools/capabilities (claude, codex, antigravity).
     let home2 = tempdir().unwrap();
     let project2 = tempdir().unwrap();
     std::fs::create_dir_all(home2.path().join("agents")).unwrap();
@@ -3448,11 +3449,11 @@ subagents = ["+codex"]
             project2.path(),
             "profiles",
             name,
-            &format!("machine kind base {}", base_path.display()),
+            &format!("machine harness base {}", base_path.display()),
         );
     }
 
-    // Row 3: with no machine kind base, the row takes its tools from the built-in one.
+    // Row 3: with no machine harness base, the row takes its tools from the built-in one.
     let home3 = tempdir().unwrap();
     let project3 = tempdir().unwrap();
     let (m3, l3) = load_trusted_project(
@@ -4679,7 +4680,7 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
         kw_worker.is_none(),
         "failed [subagents.profiles.worker] must not read machine worker keep-warm: {kw_worker:?}"
     );
-    // Kind-named failing [profiles.codex] must not read retained kind base codex.
+    // Kind-named failing [profiles.codex] must not read retained harness base codex.
     let mut launch_with_base_kw = launch.clone();
     launch_with_base_kw
         .profiles
@@ -4697,7 +4698,7 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     );
     assert!(
         kw_codex.is_none(),
-        "failed [profiles.codex] must not read retained kind base keep-warm: {kw_codex:?}"
+        "failed [profiles.codex] must not read retained harness base keep-warm: {kw_codex:?}"
     );
 }
 
@@ -5222,7 +5223,8 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
     );
 
     // Fork, restart, child resume, and the exec wrapper refuse failed launched profiles and actual
-    // kind bases through `block_failed_launch`; legacy `record.agent` words are ignored under D6.
+    // harness bases through `block_failed_launch`; legacy `record.agent` words are ignored under
+    // D6.
     let claude = crate::ids::AgentKind::new_unchecked("claude");
     let opencode = crate::ids::AgentKind::new_unchecked("opencode");
     for (kind, profile, agent, expect_err) in [
@@ -5269,7 +5271,8 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
 }
 
 /// The machine-definition fixture of the tests below: `files` written into `home` beside the
-/// seeded kind bases, loaded with `project_toml` trusted and `tiers` the intern row, the only one.
+/// seeded harness bases, loaded with `project_toml` trusted and `tiers` the intern row, the only
+/// one.
 fn load_definitions_in_project(
     home: &std::path::Path,
     project: &std::path::Path,
@@ -5549,7 +5552,7 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
             ("agents/codex.md", "tools: [Read, Skill]\nsubagents: [shd]"),
             ("agents/plain.md", "harness: claude"),
             ("subagents/broken.md", "extends: nosuch"),
-            // A broken base, since a missing one falls back to the built-in kind base.
+            // A broken base, since a missing one falls back to the built-in harness base.
             ("agents/opencode.md", "[broken"),
             (
                 "agents/tiered.md",
@@ -5584,7 +5587,7 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
         "{tried}"
     );
     let base = home.path().join("agents/opencode.md");
-    let failed_base = format!("whose kind base {} failed to load", base.display());
+    let failed_base = format!("whose harness base {} failed to load", base.display());
     let engine = walk("plain", Some("opencode")).unwrap_err();
     assert!(
         engine.contains(&format!("; opencode: runs on opencode, {failed_base}")),

@@ -303,12 +303,12 @@ fn restart_of_a_session_whose_launch_another_session_holds_refuses() {
     assert!(!replacement_recorded(&env));
 }
 
-/// Antigravity's kind base `agents/antigravity.md`, and one that fails to load.
+/// Antigravity's harness base `agents/antigravity.md`, and one that fails to load.
 const AGY_BASE: &str = "description: antigravity base\ntools: [Read]";
 const BROKEN_AGY_BASE: &str = "description: antigravity base\ntier: senior";
 
 /// Installs Antigravity's hooks and writes the trusted project TOML profile `seat` with
-/// `mcps = []`, which carries no prompt onto Antigravity, and Antigravity's home kind base from
+/// `mcps = []`, which carries no prompt onto Antigravity, and Antigravity's home harness base from
 /// `base` when given; without one the seat runs on the built-in base.
 fn write_seat(env: &Env, base: Option<&str>) {
     env.install_agent_hooks("antigravity");
@@ -330,8 +330,8 @@ fn seat_launch() -> LaunchParams {
 }
 
 /// A molt of the `seat` agent onto Antigravity whose `agents/antigravity.md` fails to load is
-/// refused before it reserves the swap or opens a pane; on that kind base, or on the built-in one,
-/// it succeeds and records the swap.
+/// refused before it reserves the swap or opens a pane; on that harness base, or on the built-in
+/// one, it succeeds and records the swap.
 #[test]
 fn molt_onto_antigravity_with_a_broken_base_refuses_before_swap() {
     let molt = |base: Option<&str>| {
@@ -349,8 +349,9 @@ fn molt_onto_antigravity_with_a_broken_base_refuses_before_swap() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{output:?}");
     assert!(
-        stderr
-            .contains("agents/antigravity.md: sets `tier:`, but a kind base runs on its own kind"),
+        stderr.contains(
+            "agents/antigravity.md: sets `tier:`, but a harness base runs on its own kind"
+        ),
         "{stderr}"
     );
     let log = mux_log(&env);

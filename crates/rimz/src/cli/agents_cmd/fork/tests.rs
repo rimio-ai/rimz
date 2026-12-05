@@ -132,7 +132,8 @@ fn fork_posture_refuses_profiles_and_recorded_overrides_on_a_failed_kind() {
         ..Default::default()
     }));
     // Legacy `record.agent` naming a profile is discarded under D6 rather than blocked on the
-    // legacy profile's failed kind base; the launched profile and actual kind base still refuse.
+    // legacy profile's failed harness base; the launched profile and actual harness base still
+    // refuse.
     let actual = [&direct, &bare, &overridden].map(|seed| {
         super::fork_posture(seed, &effective)
             .err()
@@ -303,7 +304,7 @@ fn fork_posture_resolves_subagent_recorded_override_from_agents_table() {
         posture.launch.append_system_prompt_files
     );
 
-    // Failed kind base reached through the agents-table override must refuse too.
+    // Failed harness base reached through the agents-table override must refuse too.
     let bad = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(bad.path().join("agents")).unwrap();
     std::fs::write(bad.path().join("agents/codex.md"), "invalid frontmatter").unwrap();
@@ -319,7 +320,7 @@ fn fork_posture_resolves_subagent_recorded_override_from_agents_table() {
     )
     .unwrap();
     let err = super::fork_posture(&child, &bad_effective)
-        .expect_err("failed kind base on agents override must refuse");
+        .expect_err("failed harness base on agents override must refuse");
     assert_eq!(
         Some(err.to_string()),
         bad_machine.definition_failure_for("codex")

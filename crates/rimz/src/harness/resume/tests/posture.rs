@@ -2795,7 +2795,7 @@ fn replay_rebuilds_bare_kind_and_toml_profiles_under_override_without_returning_
         ..Default::default()
     };
 
-    // Bare kind (`profile: None`) and kind base (`profile: Some("claude")`) replayed with legacy
+    // Bare kind (`profile: None`) and harness base (`profile: Some("claude")`) replayed with legacy
     // profile `record.agent = "tiered_x"` discard `tiered_x` under D6, keep the session kind
     // (`codex`) and saved model (`astra`), and run on `agents/codex.md`.
     for launched in [None, Some("claude")] {
@@ -3095,7 +3095,7 @@ fn project_kind_named_rows_never_stand_in_for_machine_kind_bases() {
         })
         .map_err(|error| error.to_string())
     };
-    // Machine `agents/codex.md` stays the codex kind base (`effort: high`), unaffected by the
+    // Machine `agents/codex.md` stays the codex harness base (`effort: high`), unaffected by the
     // failed `[profiles.codex]` row; routing onto antigravity takes its built-in base, never the
     // failed `[profiles.antigravity]` row.
     let (fresh, launch) = route(ProfileScope::Agents, "sol").expect("routes onto machine codex.md");
@@ -3219,7 +3219,7 @@ fn model_inherit_child_replays_recorded_model_without_parent() {
         ["claude-opus-4-8"]
     );
 
-    // Rule 3 no-model record replays as no model even though the kind base has a model.
+    // Rule 3 no-model record replays as no model even though the harness base has a model.
     let empty_record = crate::agents::LaunchRecord {
         model: None,
         effort: Some("low".to_owned()),

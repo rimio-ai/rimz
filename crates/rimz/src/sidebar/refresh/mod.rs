@@ -743,7 +743,7 @@ mod tests {
             None,
             Some(bare.agent_id.as_str()),
         )
-        .expect("bare harness seat must arm smart-compaction reminder from its kind base");
+        .expect("bare harness seat must arm smart-compaction reminder from its harness base");
         assert_eq!(claim.agent_id, bare.agent_id);
         assert_eq!(claim.rung, 1);
         assert_eq!(

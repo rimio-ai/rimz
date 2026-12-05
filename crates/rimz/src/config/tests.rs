@@ -3140,7 +3140,7 @@ fn a_kind_base_failure_is_named_once_from_home_and_packs() {
     let base = write_definition(home, "agents/codex.md", base_fields, "Base.");
     let expected = |base: &Path, fix: &str| {
         format!(
-            "{}: runs on codex, whose kind base {base} failed to load; fix that file\n\
+            "{}: runs on codex, whose harness base {base} failed to load; fix that file\n\
              caused by: {base}: allows subagent 'broken', which failed to load{fix}\n\
              caused by: {}: follows unknown profile 'none'",
             worker.display(),
@@ -3231,7 +3231,7 @@ fn a_kind_base_refused_for_its_subagent_keeps_that_subagents_own_error() {
             lines[..3],
             [
                 format!(
-                    "{}: runs on codex, whose kind base {} failed to load; fix that file",
+                    "{}: runs on codex, whose harness base {} failed to load; fix that file",
                     worker.display(),
                     base.display()
                 ),

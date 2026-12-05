@@ -3619,9 +3619,9 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
     );
 }
 
-/// A launch on a built-in kind base, as a definition with no home or pack base or as a bare kind
+/// A launch on a built-in harness base, as a definition with no home or pack base or as a bare kind
 /// launch, keeps native delegation on every kind, as the official program does; one on a home
-/// kind base loses native delegation where a child is launchable, unless the base's tools list
+/// harness base loses native delegation where a child is launchable, unless the base's tools list
 /// names `Agent`, which then outranks RimZ's serve-everything default and warns once per compile.
 /// Every launch outside a launched subagent or a non-leader team seat keeps the provider's own
 /// question picker beside `rimz-ask` (where its tools list does not omit it), with no warning;
@@ -3958,7 +3958,7 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
     );
     assert_eq!(messages(&granted), Vec::<String>::new());
     assert!(native(&granted, "claude").0);
-    // A bare launch on a kind base whose own `tools:` names `Agent` beside default `mcps` warns
+    // A bare launch on a harness base whose own `tools:` names `Agent` beside default `mcps` warns
     // in its words.
     let kind_base = compile(
         &[("agents/claude.md", "tools: [Bash, Read, Agent, Skill]")],

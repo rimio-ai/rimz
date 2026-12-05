@@ -261,7 +261,7 @@ pub struct LoadedDefinitions {
     pub errors: Vec<DefinitionErr>,
     pub failed: BTreeMap<String, BTreeSet<PathBuf>>,
     /// The scope whose tree alone declares each failed name it holds; a name both trees declare,
-    /// a kind base, a team, or a team seat fails in both tables.
+    /// a harness base, a team, or a team seat fails in both tables.
     pub failed_trees: BTreeMap<String, ProfileScope>,
     /// The failed names that name a team file, each of which shadows a built-in team.
     pub failed_teams: BTreeSet<String>,
@@ -289,7 +289,7 @@ pub enum DefinitionCause {
         skill: super::SkillName,
         roots: Vec<PathBuf>,
     },
-    /// A parent, kind base, allowed subagent, or team role's agent failed to load.
+    /// A parent, harness base, allowed subagent, or team role's agent failed to load.
     DependsOnFailed { name: String, subagent: bool },
     /// A pack-scoped diagnostic that does not refuse unrelated launches.
     PackProblem,
@@ -299,14 +299,14 @@ pub enum DefinitionCause {
     Invalid,
 }
 
-/// Why a definition cannot run on `kind` for want of a kind base, the tail of a `model ...
+/// Why a definition cannot run on `kind` for want of a harness base, the tail of a `model ...
 /// cannot run this definition` refusal: only a kind that takes no system prompt goes without
-/// one, since it refuses a kind base file and every other kind falls back to its built-in base.
+/// one, since it refuses a harness base file and every other kind falls back to its built-in base.
 pub(super) fn no_kind_base(kind: &str) -> String {
-    format!("{kind} takes no system prompt, so it has no kind base for a definition to run on")
+    format!("{kind} takes no system prompt, so it has no harness base for a definition to run on")
 }
 
-/// The refusal of a launch that runs on the kind base of `kind` as the tables hold it, when that
+/// The refusal of a launch that runs on the harness base of `kind` as the tables hold it, when that
 /// base `failed` (a conflict over the kind whole, else the file to fix caused by its load
 /// failure, both typed as depending on that failed base) or the kind has none.
 pub(crate) fn missing_base(kind: &str, failed: Option<&DefinitionErr>) -> DefinitionErr {
@@ -336,10 +336,10 @@ pub(crate) fn missing_base(kind: &str, failed: Option<&DefinitionErr>) -> Defini
     )
 }
 
-/// The refusal for a kind base whose prompt body is empty, raw or rendered.
+/// The refusal for a harness base whose prompt body is empty, raw or rendered.
 fn empty_kind_base(stem: &str) -> String {
     format!(
-        "kind base has no prompt body — write the system prompt every {stem} definition starts \
+        "harness base has no prompt body — write the system prompt every {stem} definition starts \
          from below the frontmatter"
     )
 }
@@ -350,9 +350,9 @@ fn broken_pack_base(kind: &str, problem: &Problem, home: &Path) -> DefinitionErr
     DefinitionErr::new(
         &problem.path,
         format!(
-            "{kind} has no home kind base while a recorded pack is broken ({}: {}), so no {kind} \
+            "{kind} has no home harness base while a recorded pack is broken ({}: {}), so no {kind} \
              definition falls back to the built-in base; repair or remove that pack, or write {} \
-             as the {kind} kind base",
+             as the {kind} harness base",
             problem.path.display(),
             problem.message,
             home.join("agents").join(format!("{kind}.md")).display()
@@ -364,11 +364,11 @@ fn broken_pack_base(kind: &str, problem: &Problem, home: &Path) -> DefinitionErr
     })
 }
 
-/// The tail of every refusal for a definition whose kind base exists but failed to load,
+/// The tail of every refusal for a definition whose harness base exists but failed to load,
 /// so the user fixes that file rather than creating it again.
 fn failed_kind_base(path: &Path) -> String {
     format!(
-        "whose kind base {} failed to load; fix that file",
+        "whose harness base {} failed to load; fix that file",
         path.display()
     )
 }
@@ -391,7 +391,7 @@ impl DefinitionErr {
         self
     }
 
-    /// Whether this kind base failure is packs claiming `kind` at once, or a broken recorded
+    /// Whether this harness base failure is packs claiming `kind` at once, or a broken recorded
     /// pack holding the built-in base back from `kind`, which a dependent repeats whole: no one
     /// file is the one to fix.
     fn is_conflict_over(&self, kind: &str) -> bool {
@@ -546,15 +546,15 @@ pub(super) fn source_paths(agents_home: &Path) -> Vec<PathBuf> {
 }
 
 /// Immutable state from one definitions load, retained by stored definitions so on-demand
-/// builds reuse kind bases, tiers, and the skill catalog without rereading disk.
+/// builds reuse harness bases, tiers, and the skill catalog without rereading disk.
 #[derive(Debug, PartialEq, Eq)]
 struct SharedLoadState {
     home: PathBuf,
-    /// Every kind base's frontmatter, a built-in one included.
+    /// Every harness base's frontmatter, a built-in one included.
     bases: BTreeMap<String, AgentFrontmatter>,
-    /// The file of each home or pack kind base; a built-in one has none.
+    /// The file of each home or pack harness base; a built-in one has none.
     base_paths: BTreeMap<String, PathBuf>,
-    /// The rows of each built-in kind base in the agents and the subagents namespace, which a
+    /// The rows of each built-in harness base in the agents and the subagents namespace, which a
     /// definition's launch takes as its parent and no profile table lists.
     built_in: BTreeMap<String, (Profile, Profile)>,
     failed_bases: BTreeMap<String, DefinitionErr>,
@@ -681,7 +681,7 @@ struct LoadScope<'a> {
     traits: &'a BTreeMap<String, ClaimResolution>,
 }
 
-/// The parts of a load every kind base's rows build against.
+/// The parts of a load every harness base's rows build against.
 struct BaseLoad<'a> {
     home: &'a Path,
     skills: &'a Arc<SkillCatalog>,
@@ -691,8 +691,8 @@ struct BaseLoad<'a> {
 }
 
 impl BaseLoad<'_> {
-    /// The kind base `name` from its split text, checked as every kind base is, with its row in
-    /// each namespace. A built-in base (`builtin`) may leave its body empty.
+    /// The harness base `name` from its split text, checked as every harness base is, with its
+    /// row in each namespace. A built-in base (`builtin`) may leave its body empty.
     fn rows(
         &self,
         path: &Path,
@@ -709,14 +709,14 @@ impl BaseLoad<'_> {
         if fm.tier.is_some() {
             return Err(DefinitionErr::new(
                 path,
-                "sets `tier:`, but a kind base runs on its own kind; name a model in \
+                "sets `tier:`, but a harness base runs on its own kind; name a model in \
                  `model:`, or set the tier on a profile",
             ));
         }
         if fm.extends.is_some() || frontmatter::has_key(yaml, "extends") {
             return Err(DefinitionErr::new(
                 path,
-                "sets `extends:`, but a kind base cannot extend another profile",
+                "sets `extends:`, but a harness base cannot extend another profile",
             ));
         }
         if let Some(harness) = fm.harness.as_deref()
@@ -729,7 +729,7 @@ impl BaseLoad<'_> {
             return Err(DefinitionErr::new(
                 path,
                 format!(
-                    "names `harness: {harness}`, but a kind base runs on its own kind; \
+                    "names `harness: {harness}`, but a harness base runs on its own kind; \
                      `harness:` may name only {own}"
                 ),
             ));
@@ -839,7 +839,7 @@ impl BaseLoad<'_> {
     }
 }
 
-/// A kind base that loaded, held back until its `subagents:` names check.
+/// A harness base that loaded, held back until its `subagents:` names check.
 struct PendingBase<'a> {
     item: &'a catalog::Item,
     /// Its names, the canonical kind first.
@@ -1261,7 +1261,7 @@ fn load_resolved(
                     return Err(DefinitionErr::new(
                         path,
                         format!(
-                            "kind base for {name} is declared by both {} and {}; keep one",
+                            "harness base for {name} is declared by both {} and {}; keep one",
                             previous.display(),
                             path.display()
                         ),
@@ -1273,7 +1273,7 @@ fn load_resolved(
                     return Err(DefinitionErr::new(
                         path,
                         format!(
-                            "{name} takes no system prompt, so this kind base can never reach a \
+                            "{name} takes no system prompt, so this harness base can never reach a \
                              launch; delete {}",
                             path.display()
                         ),
@@ -1367,7 +1367,7 @@ fn load_resolved(
         &mut names,
         &mut loaded,
     );
-    // A recorded pack that failed to resolve, or to list its `agents/`, may ship a kind base.
+    // A recorded pack that failed to resolve, or to list its `agents/`, may ship a harness base.
     let broken_pack = packs.problems.first().cloned().or_else(|| {
         loaded
             .pack_problems
@@ -1461,7 +1461,7 @@ fn load_resolved(
         (&mut loaded.subagent_profiles, true),
     ] {
         profiles.set_failed_bases(failed_bases.clone());
-        // Only the kind base rows inserted above move onto another kind's base; a table with
+        // Only the harness base rows inserted above move onto another kind's base; a table with
         // none keeps no built-in rows, so it compares equal to an empty table.
         if profiles.0.is_empty() {
             continue;
@@ -1530,7 +1530,7 @@ fn load_resolved(
         agent::Resolver::new(agents_scope, "agents", [&agents, &subagents]),
         &mut loaded,
     );
-    // Restore any first error recorded during the kind-base probe across both trees,
+    // Restore any first error recorded during the harness-base probe across both trees,
     // including a `subagents/` child's failed `agents/` parent.
     for error in &mut loaded.errors[resolved_from..] {
         if let Some(first) = first_errors.iter().find(|first| first.path == error.path) {
@@ -1610,7 +1610,7 @@ fn load_resolved(
 }
 
 impl LoadedDefinitions {
-    /// Each kind at least one definition runs on through its built-in kind base.
+    /// Each kind at least one definition runs on through its built-in harness base.
     pub fn built_in_base_kinds(&self) -> BTreeSet<&str> {
         self.agent_profiles
             .0
@@ -1665,7 +1665,7 @@ impl LoadedDefinitions {
             }),
             tier: profile.model_tier.as_ref().map(|tier| tier.tier),
             tier_fallback: profile.model_tier.as_ref().map(|tier| tier.fell_back),
-            // Set by `list_tuning` once every definition, its kind base included, has loaded.
+            // Set by `list_tuning` once every definition, its harness base included, has loaded.
             effort: None,
             fast: false,
             source: source.to_owned(),

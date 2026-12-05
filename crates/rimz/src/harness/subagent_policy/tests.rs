@@ -462,8 +462,8 @@ fn profile_without_own_subagents_falls_back_to_kind_base_unless_native_agent_too
         &["child", "parent"]
     );
     // Clear `child`'s own allowlist: under A11's unified seat rule, a profile without its own
-    // `subagents:` reads the actual kind base; a Markdown profile listing native `Agent` still
-    // blocks the kind base's allowlist.
+    // `subagents:` reads the actual harness base; a Markdown profile listing native `Agent` still
+    // blocks the harness base's allowlist.
     profiles.0.get_mut("child").unwrap().subagents = None;
     let empty = ProfilesConfig::default();
     let check = |name| {
@@ -729,6 +729,6 @@ fn bare_harness_seat_reads_actual_kind_base_allowlist_and_catalog() {
             "other"
         )
         .is_err(),
-        "bare codex seat must inherit subagents allowlist from codex kind base"
+        "bare codex seat must inherit subagents allowlist from codex harness base"
     );
 }

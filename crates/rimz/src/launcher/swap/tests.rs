@@ -917,7 +917,7 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
         );
     }
 
-    // A recorded agents-table override whose kind base failed must refuse before degrading.
+    // A recorded agents-table override whose harness base failed must refuse before degrading.
     let bad_dir = tempfile::tempdir().unwrap();
     let bad_home = bad_dir.path().join("rimz-home");
     std::fs::create_dir_all(bad_home.join("agents")).unwrap();
@@ -936,7 +936,7 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
         .0
         .insert("astra".into(), toml::from_str("agent = 'codex'").unwrap());
     let err = restart_posture(&child, &bad_ws.project_root, &bad_machine)
-        .expect_err("failed kind base on agents override must refuse");
+        .expect_err("failed harness base on agents override must refuse");
     assert_eq!(
         Some(err.to_string()),
         bad_machine.definition_failure_for("codex")
@@ -1153,7 +1153,7 @@ fn restart_posture_refuses_undeliverable_team_prompt_layers() {
                      append-system-prompt-files but role \
                      `reviewer` (claude) has no base system prompt to compose them onto; add \
                      system-prompt-file to role reviewer or its profile, or write {} with a \
-                     nonempty body as the claude kind base \
+                     nonempty body as the claude harness base \
                      (run `rimz agents validate` if it did not load)",
                 crate::disk::paths::agents_home()
                     .join("agents/claude.md")

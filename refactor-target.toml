@@ -505,7 +505,7 @@ upward-dependencies = [
 # reminder_skip and its facade export let the reminder pass, doctor and the launch plan agree on
 # which kinds take no mid-turn reminder, a missing hook-context reply included (+2).
 # system_prompt_appends and tools_ride_prompt read a kind's prompt and tool declarations for the
-# built-in kind base in config::definitions and harness::plan (+2).
+# built-in harness base in config::definitions and harness::plan (+2).
 # registry::session_resumable, AgentState::resumable and LaunchCapability::resumes_session share
 # one probe-free resumability rule with the snapshot fold, harness and CLI (+3).
 # AgentState::ends_turn_for_rimz tells the hook path and the deadline hold that a stop
@@ -1388,14 +1388,14 @@ upward-dependencies = [
 # LoadContexts retains both namespace load contexts on MachineConfig for disk-free project builds (+1).
 # LaunchAgents::{definition_failure_for, project_definition_errors, all_failed_definitions, block_failed_team} and ProfilesConfig::failed carry per-row and per-team project failures across the CLI, room, doctor, harness, resume, and rebirth seams (+4 net with private failed map on ProfilesConfig).
 # MachineConfig::failed_definition_details shares the machine failure map across effective::load_with_roots and rebirth (+1).
-# LoadedDefinitions::built_in_base_kinds names the kinds on the built-in kind base for `agents validate`,
+# LoadedDefinitions::built_in_base_kinds names the kinds on the built-in harness base for `agents validate`,
 # and DefinitionSource::built_in_base hands that base to the launch chain in harness::spec (+2).
 # engine::variant and engine::keeps_inherited_model are the one variant rule and model-survival predicate the definition builder and launch resolution share (+2).
 # engine::{launch, check_flags, Launch, Side, Probe, Build, Engine, Model, EngineErr} open to the
 # crate, since harness::spec builds each agent cell under the engine launch picks; Selection, its
 # builders and readers carry a launch's flags beside the tables; DefinitionSource::{build, tiers}
 # and definitions::missing_base let the cell build L afresh with no memo (+25).
-# ProfilesConfig::built_in_base hands a kind base moved onto a kind with no home or pack base
+# ProfilesConfig::built_in_base hands a harness base moved onto a kind with no home or pack base
 # the built-in base of that kind (+1).
 # engine::resume, Resume, Selection::{resume, resume_of} let resume replay the recorded
 # engine through the same cell build, replacing the resume-side table rewrite (+5).
@@ -1405,7 +1405,7 @@ upward-dependencies = [
 # list read for the server-level exposure, beside served_marks (+1).
 # ProjectKeyNotice and project_key_notices carry the project config's unread keys to room entry
 # and doctor (+2).
-# A row's native wins (Profile::native_wins, a kind base's kept in Profile::base_native_wins)
+# A row's native wins (Profile::native_wins, a harness base's kept in Profile::base_native_wins)
 # and a definition's file path feed `rimz agents validate`, `rimz doctor` and the launch
 # warning (+2).
 # INHERIT_MODEL (and config re-export), engine::ParentEngine, Selection::{parent, parent_engine},
@@ -10413,7 +10413,7 @@ reason = "Shares resolver-owned launch choices and facts with scene-specific CLI
 [[verdict]]
 kind = "item"
 key = "harness::spec::listed_tuning"
-reason = "One reading of a profile's effort and fast through its kind base for every listing: agents and subagents profiles, validate rows, the subagent catalog and spec suggestions."
+reason = "One reading of a profile's effort and fast through its harness base for every listing: agents and subagents profiles, validate rows, the subagent catalog and spec suggestions."
 
 [[verdict]]
 kind = "item"

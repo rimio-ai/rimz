@@ -3244,7 +3244,7 @@ roles = [{role = 'worker', profile = 'good-codex'}]
     );
 
     // Project rows named after a provider kind refuse with rename advice and never replace the
-    // broken kind base.
+    // broken harness base.
     std::fs::write(
         root.path().join(".rimz/config.toml"),
         format!(
@@ -3912,7 +3912,7 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
             crate::config::Selection::default()
                 .harness(Some(crate::agents::resolve_harness("antigravity").unwrap())),
         )
-        .expect("cell renders with kind base");
+        .expect("cell renders with harness base");
         if strip_prompt {
             // Strip the prompt (and inherited base tools on mcps-only cases) to exercise
             // `compile_layout_panes`'s no-prompt agent-file guard directly.
@@ -3951,7 +3951,7 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
             .system_prompt_file
             .as_ref()
             .map(|source| source.origin()),
-        Some(Path::new("built-in kind base antigravity"))
+        Some(Path::new("built-in harness base antigravity"))
     );
     assert!(built_in_cell.tools.is_some());
     let identity = [AgentLaunchIdentity {
@@ -3994,7 +3994,7 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
     assert_eq!(cell.tools.as_deref(), Some(&["Read".to_owned()][..]));
     assert_eq!(
         compile(&bodyless, None),
-        Err("antigravity applies a `tools` list only through the agent file its system prompt rides, and this launch has no system prompt; write the home kind base `agents/antigravity.md` or another prompt source, or remove `tools`".to_owned())
+        Err("antigravity applies a `tools` list only through the agent file its system prompt rides, and this launch has no system prompt; write the home harness base `agents/antigravity.md` or another prompt source, or remove `tools`".to_owned())
     );
     assert_eq!(compile(&bodyless, Some(&resumed)), Ok(()));
 
@@ -4004,7 +4004,7 @@ fn fresh_antigravity_tools_without_a_prompt_refuse_at_layout() {
     let limited = switched("limited", true);
     assert_eq!(
         compile(&limited, None),
-        Err("antigravity applies a `mcps` list only through the agent file its system prompt rides, and this launch has no system prompt; write the home kind base `agents/antigravity.md` or another prompt source, or remove `mcps`".to_owned())
+        Err("antigravity applies a `mcps` list only through the agent file its system prompt rides, and this launch has no system prompt; write the home harness base `agents/antigravity.md` or another prompt source, or remove `mcps`".to_owned())
     );
     assert_eq!(compile(&limited, Some(&resumed)), Ok(()));
     assert_eq!(compile(&switched("everything", true), None), Ok(()));
@@ -7462,7 +7462,7 @@ fn supervised_permission_cap_identifies_profile_and_mode_cell_defaults() {
         "worker".into(),
         configured_profile("codex", Some(PermissionMode::Yolo), None, None, None, None),
     );
-    // A virtual mode cell may itself resolve a configured kind base.
+    // A virtual mode cell may itself resolve a configured harness base.
     machine.subagents.profiles.0.insert(
         "codex".into(),
         configured_profile("codex", None, None, None, None, None),
@@ -7871,11 +7871,11 @@ fn harness_pin_and_model_routing_through_supervised_entry() {
             .system_prompt_file
             .as_ref()
             .map(|source| source.origin()),
-        Some(Path::new("built-in kind base antigravity"))
+        Some(Path::new("built-in harness base antigravity"))
     );
 }
 
-/// The finalized launch of `spec` over definitions under `root`, which ships no kind base of
+/// The finalized launch of `spec` over definitions under `root`, which ships no harness base of
 /// its own, and the system prompt that launch composes.
 fn built_in_base_launch(
     root: &Path,
@@ -8165,7 +8165,7 @@ fn model_inherit_supervised_launch_rules() {
     top_pinned.subagent_profile = true;
     let planned_top = run(&top_pinned, Some(&claude_parent)).expect("rule 6 pinned no parent");
     assert_eq!(planned_cell(&planned_top).kind.as_str(), "claude");
-    // Takes kind base model (sonnet), NOT the peer caller's claude-sonnet-4-6!
+    // Takes harness base model (sonnet), NOT the peer caller's claude-sonnet-4-6!
     assert_eq!(
         planned_cell(&planned_top).launch.model.as_deref(),
         Some("sonnet")
@@ -8195,7 +8195,8 @@ fn model_inherit_supervised_launch_rules() {
         Some("sonnet")
     );
 
-    // Rule 10 (B4): unopted parent holding no model runs on its kind base; holding a model refuses.
+    // Rule 10 (B4): unopted parent holding no model runs on its harness base; holding a model
+    // refuses.
     let mut agy_parent = crate::testkit::agent_state("antigravity", "p-agy", Timestamp::UNIX_EPOCH);
     let planned_agy_empty = run(&req, Some(&agy_parent)).expect("unopted parent with no model");
     assert_eq!(

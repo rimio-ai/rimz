@@ -229,7 +229,7 @@ fn unknown_spec_catalog_keeps_kinds_and_only_resolvable_names() {
             .collect::<Vec<_>>(),
         ["perf", "peer"]
     );
-    // The suggestion lists the tuning the launch takes, here from the kind base.
+    // The suggestion lists the tuning the launch takes, here from the harness base.
     let SpecKind::Profile(perf) = &closest[0].kind else {
         panic!("perf is a profile")
     };
@@ -2501,8 +2501,8 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
         excluding.args
     );
 
-    // Claude project profiles inherit the kind base's tools list, so code-mode appends REPL,Poll
-    // while off renders the kind base's tools alone and carries off on the cell for the env.
+    // Claude project profiles inherit the harness base's tools list, so code-mode appends REPL,Poll
+    // while off renders the harness base's tools alone and carries off on the cell for the env.
     let claude = profile_cell("tooled", &profiles).unwrap();
     assert_eq!(claude.launch.code_mode, Some(true));
     assert!(
@@ -3425,7 +3425,7 @@ fn team_prompt_without_base_names_the_kind_and_supported_fixes() {
                  append-system-prompt-files but role `worker` \
                  (claude) has no base system prompt to compose them onto; add system-prompt-file \
                  to role worker or its profile, or write {} with a nonempty body as the claude \
-                 kind base (run `rimz agents validate` if it did not load)",
+                 harness base (run `rimz agents validate` if it did not load)",
                 crate::disk::paths::agents_home()
                     .join("agents/claude.md")
                     .display()
@@ -4300,7 +4300,7 @@ fn a_grant_follows_tools_through_a_chain_and_an_agent_switch_and_refuses_rimz_us
         "{listed_err}"
     );
     // The board is served to a staged team's role seats alone, so its name is dropped, never
-    // moved into the kind base's grant.
+    // moved into the harness base's grant.
     let board_err = launch
         .definition_failure_for("board")
         .expect("board refuses at build time");
@@ -4339,19 +4339,19 @@ fn a_grant_refuses_rimz_names_in_the_resolved_lists_and_the_board_with_its_own_r
     };
     assert_eq!(
         reason("rimz-watch"),
-        "its kind base sets `capabilities:`, and its `skills` or `mcps` list `rimz-watch`; beside \
-         `capabilities:` RimZ's MCP capabilities go only in the kind base's `capabilities:`, so \
+        "its harness base sets `capabilities:`, and its `skills` or `mcps` list `rimz-watch`; beside \
+         `capabilities:` RimZ's MCP capabilities go only in the harness base's `capabilities:`, so \
          list them there instead"
     );
     assert_eq!(
         reason("rimz-blackboard"),
-        "its kind base sets `capabilities:`, and its `skills` or `mcps` list `rimz-blackboard`, \
+        "its harness base sets `capabilities:`, and its `skills` or `mcps` list `rimz-blackboard`, \
          but RimZ serves the board tools to every role seat of a staged team and to no other \
          launch, so drop the entry"
     );
     assert_eq!(
         reason("rimz-submit"),
-        "its kind base sets `capabilities:`, and its `skills` or `mcps` list `rimz-submit`, \
+        "its harness base sets `capabilities:`, and its `skills` or `mcps` list `rimz-submit`, \
          but RimZ serves `submit` to every launch given an answer schema and to no other launch, \
          so drop the entry"
     );
@@ -4524,7 +4524,7 @@ fn unpinned_kind_move_of_sourceless_profile_drops_row_while_harness_pin_keeps_po
     assert!(profiles.0["toml_l"].definition.is_none());
 
     // Unpinned `--model astra` moves to codex, keeps profile name `toml_l`, and drops the row
-    // layer so codex's kind base supplies `effort = 'high'` and `--claude-only` does not carry.
+    // layer so codex's harness base supplies `effort = 'high'` and `--claude-only` does not carry.
     let unpinned_model = profile_cell_with_selection(
         "toml_l",
         &profiles,
@@ -4709,7 +4709,7 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
         ),
         (None, "md_claude", None, None),
         (None, "md_agy", None, None),
-        // Kind bases and bare launches get no machine default on any kind.
+        // Harness bases and bare launches get no machine default on any kind.
         (Some(AutoCompactDefault::BuiltIn), "claude", None, None),
         (Some(AutoCompactDefault::BuiltIn), "antigravity", None, None),
         (Some(AutoCompactDefault::BuiltIn), "pi", None, None),
@@ -4762,7 +4762,7 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
     }
     assert_eq!(actual, expected);
 
-    // Bare launch gets no machine default; a kind base's own auto-compact still applies.
+    // Bare launch gets no machine default; a harness base's own auto-compact still applies.
     assert_eq!(
         resolve_spec_with_selection(
             Some("antigravity"),
@@ -4811,7 +4811,7 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
     );
 }
 
-/// A kind-base name that runs on another kind ends its explained chain in that kind's base, as
+/// A harness-base name that runs on another kind ends its explained chain in that kind's base, as
 /// its launch layers do.
 #[test]
 fn explain_chain_of_a_kind_base_name_ends_in_the_kind_it_runs_on() {
@@ -4884,7 +4884,10 @@ fn explain_names_the_built_in_kind_base_at_the_chain_root_and_marks_its_tuning()
         [explain(&built_in), explain(&home)],
         [
             (
-                vec!["worker".to_owned(), "built-in kind base claude".to_owned()],
+                vec![
+                    "worker".to_owned(),
+                    "built-in harness base claude".to_owned()
+                ],
                 Some(TuningSource::BuiltInKindBase(claude())),
             ),
             (
@@ -4895,7 +4898,7 @@ fn explain_names_the_built_in_kind_base_at_the_chain_root_and_marks_its_tuning()
     );
     assert_eq!(
         TuningSource::BuiltInKindBase(claude()).to_string(),
-        "built-in kind base claude"
+        "built-in harness base claude"
     );
 }
 

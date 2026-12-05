@@ -435,7 +435,7 @@ fn keep_warm_warns_at_the_definition_for_an_unknown_or_short_cache_lifetime() {
             warning.path.ends_with("subagents/inherited_base.md")
                 || warning.path.ends_with("subagents/inherited_parent.md")
         }),
-        "keep-warm from a kind base or direct parent must be dropped on a child without warning: {:?}",
+        "keep-warm from a harness base or direct parent must be dropped on a child without warning: {:?}",
         inert
             .iter()
             .map(|w| (&w.path, &w.message))
@@ -1420,7 +1420,7 @@ fn subagent_references_check_allowlists_catalog_commands_aliases_and_children() 
     );
 
     // A `[agents.commands]` key equal to a provider alias does not enter the subagent catalog when
-    // that provider has no home kind base.
+    // that provider has no home harness base.
     let cmd_root = tempfile::tempdir().unwrap();
     std::fs::create_dir(cmd_root.path().join("agents")).unwrap();
     std::fs::write(
@@ -1491,15 +1491,15 @@ fn notes_name_each_kind_whose_definitions_run_on_the_built_in_base() {
     assert_eq!(
         built_in_base_notes(&loaded, root.path()),
         [format!(
-            "note: codex definitions run on the built-in kind base; write {} to replace it",
+            "note: codex definitions run on the built-in harness base; write {} to replace it",
             root.path().join("agents/codex.md").display()
         )]
     );
 }
 
-/// A definition or kind base whose named `Agent` tool outranks a blanket RimZ grant warns once at
-/// its own file with the load's attribution, and a `rimz(subagents)` in its prompt reads as
-/// unreachable; `ask` or `AskUserQuestion` beside a blanket grant warns nothing and keeps
+/// A definition or harness base whose named `Agent` tool outranks a blanket RimZ grant warns
+/// once at its own file with the load's attribution, and a `rimz(subagents)` in its prompt reads
+/// as unreachable; `ask` or `AskUserQuestion` beside a blanket grant warns nothing and keeps
 /// `rimz(ask)` reachable.
 #[test]
 fn a_named_native_tool_beside_a_blanket_grant_warns_at_its_definition() {

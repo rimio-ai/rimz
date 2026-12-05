@@ -706,7 +706,7 @@ fn idle() -> AgentState {
 }
 
 /// Load trusted project `[profiles.*]` rows through the real definition loader
-/// against Claude and Codex kind bases.
+/// against Claude and Codex harness bases.
 fn loaded_project_profiles(project_toml: &str) -> crate::config::ProfilesConfig {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
@@ -2088,7 +2088,7 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
             make("codex", Some("reviewer"), None, false, None, Some("forge")),
         ),
         (
-            "bare pi with no kind base falls back to harness defaults",
+            "bare pi with no harness base falls back to harness defaults",
             make("pi", None, None, false, None, None),
         ),
     ];
@@ -2154,7 +2154,7 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
             ),
         ),
         (
-            "bare pi with no kind base falls back to harness defaults",
+            "bare pi with no harness base falls back to harness defaults",
             (Some(1800), Some(40_000), Some(AutoCompact::Tokens(30_000))),
         ),
     ];

@@ -4609,7 +4609,7 @@ fn a_roleless_teams_named_leader_takes_the_resume_continue() {
     for (name, profile, ordinal) in [("lead", "mate", 1), ("other", "hand", 0)] {
         let fixture = Fixture::new();
         // A team definition file always lists roles; only project config declares a roleless one,
-        // whose profiles run on a kind base with a tools list.
+        // whose profiles run on a harness base with a tools list.
         crate::common::write_definition(
             &fixture.env,
             "agents",

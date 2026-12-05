@@ -291,7 +291,7 @@ pub enum LaunchPlanErr {
     Login(#[from] crate::agents::RoomLoginErr),
     #[error(transparent)]
     Preset(#[from] crate::agents::PresetErr),
-    /// A fresh launch whose selected profile or kind base failed to load.
+    /// A fresh launch whose selected profile or harness base failed to load.
     #[error("{0}")]
     DefinitionFailed(String),
     #[error(transparent)]
@@ -562,7 +562,7 @@ fn prepare_exec_in(
     }
 }
 
-/// The refusal for a fresh launch whose selected profile or kind base failed to load. Resume
+/// The refusal for a fresh launch whose selected profile or harness base failed to load. Resume
 /// and fork are left alone: lane resume degrades to a bare resume by design, and restart/fork
 /// refuse at the CLI. A trusted project shadow passes when its chain avoids the failed entry.
 /// A child with a role whose profile `[agents.profiles]` also defines refuses only when that
@@ -1541,7 +1541,7 @@ fn reminders(
             pick,
         )
     };
-    // The launch's kind base decides; a launch with no row in its chain has none.
+    // The launch's harness base decides; a launch with no row in its chain has none.
     let built_in_base =
         first_in_chain(|profile| profile.kind_base.then_some(profile.built_in_base))
             .unwrap_or_else(|| first_in_chain(|_| Some(false)).is_none());
@@ -1586,9 +1586,9 @@ fn reminders(
 /// One warning per RimZ capability the launch leaves to the provider's own tool
 /// (`ExecRequest::yields_to_native`) where its blanket grant would otherwise reach it
 /// (`LaunchReminders::reached_past_native`, with `serves` saying RimZ's server is on for the
-/// kind): in the words of the definition, or the bare launch's kind base, whose own lists settled
-/// it, else in the shape the request carries. A launched subagent keeps no native delegation, so
-/// none warns.
+/// kind): in the words of the definition, or the bare launch's harness base, whose own lists
+/// settled it, else in the shape the request carries. A launched subagent keeps no native
+/// delegation, so none warns.
 fn native_tool_warnings(
     request: &ExecRequest,
     effective: Option<&LaunchAgents>,
@@ -1599,7 +1599,7 @@ fn native_tool_warnings(
         return Vec::new();
     };
     let params = &request.identity.params;
-    // The first row of the chain with a definition, or else its kind base.
+    // The first row of the chain with a definition, or else its harness base.
     let (source, base_wins) = crate::config::effective::resolve_seat_setting(
         params.profile.as_deref(),
         Some(request.kind.as_str()),

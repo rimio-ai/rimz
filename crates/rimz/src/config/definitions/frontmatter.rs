@@ -173,7 +173,7 @@ impl AgentFrontmatter {
         self.merge_lists(parent);
     }
 
-    /// Fills what a definition's chain leaves unset from its kind base, below the whole chain.
+    /// Fills what a definition's chain leaves unset from its harness base, below the whole chain.
     /// The base's description, traits, and launch tuning (effort, fast, code-mode, auto-compact)
     /// stay its own: the tuning fills at launch below written values and follows the final kind.
     /// `delegates` skips the base's `subagents` for a chain that lists the `Agent` tool.
@@ -291,7 +291,7 @@ impl AgentFrontmatter {
         Ok(())
     }
 
-    /// Settles each `+` list nothing below added to, once the whole chain and the kind base are
+    /// Settles each `+` list nothing below added to, once the whole chain and the harness base are
     /// in: `skills` and `mcps` stay absent, which already means everything, their names kept in
     /// the [`AddedNames`] returned, and `tools`, `capabilities`, and `allowed-tools` have no
     /// list to add to. A pending `subagents` list stays for `finish_profile`, which refuses it
@@ -302,7 +302,7 @@ impl AgentFrontmatter {
                 && matches!(key, "tools" | "capabilities" | "allowed-tools")
             {
                 return Err(format!(
-                    "sets `{key}:` with `+` entries, but neither its chain nor the {kind} kind \
+                    "sets `{key}:` with `+` entries, but neither its chain nor the {kind} harness \
                      base lists `{key}`; write the full list"
                 ));
             }
@@ -324,7 +324,7 @@ impl AgentFrontmatter {
         Ok(added_names)
     }
 
-    /// A kind base's or direct parent's fields less those `namespace` drops: a subagent takes no
+    /// A harness base's or direct parent's fields less those `namespace` drops: a subagent takes no
     /// `idle-compact`, `keep-warm`, or `subagents`, and a direct profile no `timeout`.
     pub(super) fn for_namespace(mut self, namespace: &str) -> Self {
         if namespace == "subagents" {

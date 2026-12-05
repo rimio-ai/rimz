@@ -405,7 +405,7 @@ pub struct ResumeSkip {
 /// exec wrapper records the model, effort, and fast mode it launched with, so a
 /// later resume replays them, and `--isolation` is recorded the same way.
 ///
-/// When resolution fails, the posture degrades to bare (no kind base), except that a
+/// When resolution fails, the posture degrades to bare (no harness base), except that a
 /// degradation discarding a legacy `LaunchRecord::agent` value replays the record's saved
 /// model and effort whenever they settle on the session's kind.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -3731,7 +3731,7 @@ fn restore_resume_cell(
     };
     if flags.tier_flag().is_some() || flags.model_flag().is_some() {
         // As a fresh `--tier` or `--model` launch: the build under that model on the session's
-        // kind gives the effort, from the definition, then the kind base, then the built-in
+        // kind gives the effort, from the definition, then the harness base, then the built-in
         // default.
         if let Some(model) = flags.model_flag()
             && let Some(adapter) = find_definition(kind.as_str())

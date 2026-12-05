@@ -62,8 +62,8 @@ pub(super) struct LaunchReminders {
     /// compiles.
     pub rimz_skills: BTreeSet<String>,
     pub subagent_catalog: Option<SubagentCatalog>,
-    /// The launch runs on a built-in kind base, or on no profile row: it keeps native delegation,
-    /// as the provider's official program does.
+    /// The launch runs on a built-in harness base, or on no profile row: it keeps native
+    /// delegation, as the provider's official program does.
     pub built_in_base: bool,
     pub system_prompt_file: Option<PathBuf>,
     pub team: Option<TeamReminder>,

@@ -28,7 +28,7 @@ pub enum SubagentCatalog {
     Available(Vec<SubagentProfile>),
 }
 
-/// Kind bases serve both namespaces. Their variants are listed beside them, or when explicitly
+/// Harness bases serve both namespaces. Their variants are listed beside them, or when explicitly
 /// allowed; a home with no subagent profiles otherwise lists nothing.
 pub fn catalog(
     caller_profile: Option<&str>,
@@ -185,7 +185,7 @@ pub fn allowed_specs(
         subagent_profiles,
         |profile| {
             // A Markdown definition listing the native Agent tool refuses any `subagents:`
-            // list from lower layers (actual kind base).
+            // list from lower layers (actual harness base).
             if profile.definition.is_some()
                 && profile
                     .tools

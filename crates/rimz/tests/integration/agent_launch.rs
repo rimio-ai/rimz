@@ -7850,7 +7850,7 @@ fn explain_names_where_each_tuning_value_came_from() {
         ["effort", "fast", "code_mode", "auto_compact"]
             .map(|key| (report[key].clone(), report[format!("{key}_source")].clone()))
     };
-    let base = serde_json::json!("kind base claude");
+    let base = serde_json::json!("harness base claude");
     let from_base = [
         (serde_json::json!("high"), base.clone()),
         (serde_json::json!(true), base.clone()),
@@ -7902,14 +7902,14 @@ fn explain_names_where_each_tuning_value_came_from() {
         codex[0],
         (
             serde_json::json!("medium"),
-            serde_json::json!("kind base codex")
+            serde_json::json!("harness base codex")
         )
     );
     assert_eq!(
         codex[1],
         (
             serde_json::json!(true),
-            serde_json::json!("kind base codex")
+            serde_json::json!("harness base codex")
         )
     );
 
@@ -7926,7 +7926,7 @@ fn explain_names_where_each_tuning_value_came_from() {
         tuning(&tiered)[0],
         (
             serde_json::json!("medium"),
-            serde_json::json!("kind base codex")
+            serde_json::json!("harness base codex")
         )
     );
     assert_eq!(
@@ -7955,7 +7955,7 @@ fn explain_names_where_each_tuning_value_came_from() {
         tuning(&explain(&["crew.mate", "--harness", "codex"]))[1],
         (
             serde_json::json!(true),
-            serde_json::json!("kind base codex")
+            serde_json::json!("harness base codex")
         )
     );
     // A Markdown role's own fast outlives `--harness` onto another kind as a TOML role's does.
@@ -7967,7 +7967,7 @@ fn explain_names_where_each_tuning_value_came_from() {
         tuning(&explain(&["squad.judge", "--harness", "codex"]))[1],
         (
             serde_json::json!(true),
-            serde_json::json!("kind base codex")
+            serde_json::json!("harness base codex")
         )
     );
 
@@ -7991,10 +7991,10 @@ fn explain_names_where_each_tuning_value_came_from() {
     };
     let plain = human(&["plain"]);
     for (label, value) in [
-        ("effort", "high (kind base claude)"),
-        ("fast", "on (kind base claude)"),
-        ("code-mode", "on (kind base claude)"),
-        ("auto-compact", "300000 (kind base claude)"),
+        ("effort", "high (harness base claude)"),
+        ("fast", "on (harness base claude)"),
+        ("code-mode", "on (harness base claude)"),
+        ("auto-compact", "300000 (harness base claude)"),
     ] {
         assert_eq!(row(&plain, label).as_deref(), Some(value), "{plain}");
     }
@@ -8003,7 +8003,7 @@ fn explain_names_where_each_tuning_value_came_from() {
     let slow = human(&["slow"]);
     assert_eq!(row(&slow, "fast").as_deref(), Some("off"), "{slow}");
 
-    // Listings show what the launch takes: an unwritten effort or fast lists the kind base's,
+    // Listings show what the launch takes: an unwritten effort or fast lists the harness base's,
     // and a written one, `auto` included, still wins.
     let listed = |args: &[&str], rows: &str| -> Vec<(String, Option<String>, bool)> {
         let output = env
@@ -8178,7 +8178,7 @@ fn validate_and_explain_refuse_claude_default_tools() {
         ("mixed", "[Default, Agent]", "Default"),
     ];
     for (name, tools, _) in cases {
-        // Written by hand: `write_definition` would add a home kind base over the built-in one.
+        // Written by hand: `write_definition` would add a home harness base over the built-in one.
         std::fs::write(
             env.agents_home().join(format!("agents/{name}.md")),
             format!("---\ndescription: probe\nharness: claude\ntools: {tools}\n---\n"),
@@ -8842,7 +8842,7 @@ fn explain_prints_the_plan_without_side_effects() {
             " pi ",
             None,
             "pi",
-            serde_json::json!(["worker", "writer", "built-in kind base pi"]),
+            serde_json::json!(["worker", "writer", "built-in harness base pi"]),
         ),
         (
             "worker",
@@ -9323,7 +9323,7 @@ fn explain_seat_credits_the_record_only_with_what_it_holds() {
         source("code_mode"),
         (
             serde_json::json!(true),
-            serde_json::json!("kind base claude")
+            serde_json::json!("harness base claude")
         ),
         "{report}"
     );
@@ -9908,7 +9908,7 @@ fn subagents_prepare_checks_only_the_launched_spec_and_follows_caller_kind_base(
         ),
     ];
 
-    // `rimz subagents profiles --json` follows the caller's `[profile, actual kind base]`
+    // `rimz subagents profiles --json` follows the caller's `[profile, actual harness base]`
     // (`[reviewer, codex]`), ignoring any legacy recorded `agent: astra`.
     let mut profiles_cmd = live_rimz(&env);
     profiles_cmd.args(["subagents", "profiles", "--json"]);
@@ -15668,14 +15668,21 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
         serde_json::from_slice(&output).unwrap()
     };
 
-    // Kind-base L under `--harness codex --tier senior` picks codex's tier row and codex base tuning.
+    // Harness-base L under `--harness codex --tier senior` picks codex's tier row and codex base
+    // tuning.
     let bare_tier = explain(&["claude", "--harness", "codex", "--tier", "senior"]);
     assert_eq!(bare_tier["kind"], "codex", "{bare_tier}");
     assert_eq!(bare_tier["model"], "sol", "{bare_tier}");
     assert_eq!(bare_tier["effort"], "medium", "{bare_tier}");
-    assert_eq!(bare_tier["effort_source"], "kind base codex", "{bare_tier}");
+    assert_eq!(
+        bare_tier["effort_source"], "harness base codex",
+        "{bare_tier}"
+    );
     assert_eq!(bare_tier["fast"], false, "{bare_tier}");
-    assert_eq!(bare_tier["fast_source"], "kind base codex", "{bare_tier}");
+    assert_eq!(
+        bare_tier["fast_source"], "harness base codex",
+        "{bare_tier}"
+    );
     assert_eq!(
         bare_tier["profile"]["chain"],
         serde_json::json!(["claude", "codex"]),
@@ -15706,12 +15713,12 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
         let report = explain(args);
         assert_eq!(report["effort"], "medium", "{args:?}: {report}");
         assert_eq!(
-            report["effort_source"], "kind base codex",
+            report["effort_source"], "harness base codex",
             "{args:?}: {report}"
         );
         assert_eq!(report["fast"], false, "{args:?}: {report}");
         assert_eq!(
-            report["fast_source"], "kind base codex",
+            report["fast_source"], "harness base codex",
             "{args:?}: {report}"
         );
     }
@@ -15722,7 +15729,7 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
     assert_eq!(tl["effort"], "high", "{tl}");
     assert_eq!(tl["effort_source"], "profile tl", "{tl}");
     assert_eq!(tl["fast"], false, "{tl}");
-    assert_eq!(tl["fast_source"], "kind base codex", "{tl}");
+    assert_eq!(tl["fast_source"], "harness base codex", "{tl}");
 
     let tsub = explain(&["tsub", "--subagent-profile", "--harness", "codex"]);
     assert_eq!(tsub["kind"], "codex", "{tsub}");
@@ -15775,7 +15782,8 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
         "{stderr}"
     );
 
-    // Supplying --harness on kindless inherit runs with the kind base's model, never literal "inherit".
+    // Supplying --harness on kindless inherit runs with the harness base's model, never literal
+    // "inherit".
     let with_agent = env
         .rimz()
         .args([
@@ -15806,7 +15814,7 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
         "{report}"
     );
 
-    // Pinned inherit profile runs without a parent using the kind base's model.
+    // Pinned inherit profile runs without a parent using the harness base's model.
     let pinned = env
         .rimz()
         .args([
