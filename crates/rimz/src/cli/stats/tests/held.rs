@@ -160,8 +160,8 @@ fn dashboard_row_bars_scale_to_the_largest_drawn_row_including_other() {
         )
     })
     .collect();
-    let output = strip_ansi(&frame(&stats, &assists, Window::Month, 100, None).text);
-    let section = output
+    let stacked = strip_ansi(&frame(&stats, &assists, Window::Month, 99, None).text);
+    let section = stacked
         .split("\nAgents ")
         .nth(1)
         .unwrap()
@@ -172,8 +172,33 @@ fn dashboard_row_bars_scale_to_the_largest_drawn_row_including_other() {
     let half = section.lines().find(|line| line.contains("half")).unwrap();
     assert_eq!(other.matches('━').count(), 24, "{section}");
     assert_eq!(half.matches('━').count(), 12, "{section}");
-    for row in output
+    let paired = strip_ansi(&frame(&stats, &assists, Window::Month, 100, None).text);
+    let section = paired
+        .split("\nAgents ")
+        .nth(1)
+        .unwrap()
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let other_left: String = section
         .lines()
+        .find(|line| line.contains("Other"))
+        .unwrap()
+        .chars()
+        .take(48)
+        .collect();
+    let half_left: String = section
+        .lines()
+        .find(|line| line.contains("half"))
+        .unwrap()
+        .chars()
+        .take(48)
+        .collect();
+    assert_eq!(other_left.matches('━').count(), 18, "{section}");
+    assert_eq!(half_left.matches('━').count(), 9, "{section}");
+    for row in stacked
+        .lines()
+        .chain(paired.lines())
         .filter(|line| line.contains('●') || line.contains('█') && line.contains('$'))
     {
         assert!(!row.contains('─'), "{row}");
@@ -181,107 +206,83 @@ fn dashboard_row_bars_scale_to_the_largest_drawn_row_including_other() {
 }
 
 #[test]
-fn dashboard_providers_use_session_shares_but_dollar_shares_gate_hit() {
+fn dashboard_providers_use_dollar_bars_hit_column_and_full_names() {
     let (mut stats, assists) = fixture();
+    stats.teams.clear();
     stats.total.day.usd = 236.4;
-    let providers = |opencode_sessions| {
-        [
-            ("claude", 129.0, 144, 96),
-            ("codex", 98.0, 278, 98),
-            ("pi", 9.0, 10, 88),
-            ("opencode", 0.4, opencode_sessions, 90),
-        ]
-        .map(|(kind, usd, sessions, hit)| {
-            (
-                kind.into(),
-                mock_tally(
-                    mock_window(usd, 10_000, hit, 0, sessions),
-                    mock_window(usd, 10_000, hit, 0, sessions),
-                ),
-            )
-        })
-        .into()
-    };
-    stats.by_provider = providers(3);
-    let output = strip_ansi(&frame(&stats, &assists, Window::Today, 100, None).text);
-    for (name, share, has_hit) in [
-        ("Claude", "33%", true),
-        ("Codex", "64%", true),
-        ("Pi", "2%", true),
-        ("Open Co", "1%", false),
-    ] {
-        let row = output
-            .lines()
-            .find(|line| line.contains(name) && line.contains("sessions"))
-            .unwrap();
-        assert!(row.ends_with(&format!("sessions   {share:>3}")), "{row}");
-        assert_eq!(row.contains("hit"), has_hit, "{row}");
-    }
-    stats.by_provider = providers(1);
-    let output = strip_ansi(&frame(&stats, &assists, Window::Today, 100, None).text);
-    let opencode = output
-        .lines()
-        .find(|line| line.contains("Open Co"))
-        .unwrap();
-    assert!(opencode.ends_with(" 1 session"), "{opencode}");
     stats.by_provider = [
-        ("claude", 14_888.0, 6_207),
-        ("codex", 11_381.0, 7_537),
-        ("pi", 23.0, 44),
+        ("claude", 129.0, 144, 96),
+        ("codex", 60.0, 278, 98),
+        ("antigravity", 47.0, 10, 88),
+        ("opencode", 0.4, 3, 90),
     ]
-    .map(|(kind, usd, sessions)| {
+    .map(|(kind, usd, sessions, hit)| {
         (
             kind.into(),
             mock_tally(
-                mock_window(usd, 10_000, 95, 0, sessions),
-                mock_window(usd, 10_000, 95, 0, sessions),
+                mock_window(usd, 10_000, hit, 0, sessions),
+                mock_window(usd, 10_000, hit, 0, sessions),
             ),
         )
     })
     .into();
-    let output = frame(&stats, &assists, Window::Month, 100, None).text;
-    let bar = output
-        .lines()
-        .skip_while(|line| !line.contains("Providers"))
-        .nth(1)
-        .unwrap();
-    assert!(
-        bar.contains(&render::paint(
-            render::palette::identity("claude"),
-            &"█".repeat(24)
-        )),
-        "{bar}"
-    );
-    assert!(
-        bar.contains(&render::paint(
-            render::palette::identity("codex"),
-            &"█".repeat(30)
-        )),
-        "{bar}"
-    );
-    let pi = strip_ansi(&output)
-        .lines()
-        .find(|line| line.contains("Pi") && line.contains("sessions"))
-        .unwrap()
-        .to_owned();
-    assert!(pi.ends_with("44 sessions"), "{pi}");
-    stats.by_provider = [("claude", 50.0, 1), ("codex", 50.0, 2)]
-        .map(|(kind, usd, sessions)| {
-            (
-                kind.into(),
-                mock_tally(
-                    mock_window(usd, 10_000, 95, 0, sessions),
-                    mock_window(usd, 10_000, 95, 0, sessions),
-                ),
-            )
-        })
-        .into();
-    let output = strip_ansi(&frame(&stats, &assists, Window::Month, 100, None).text);
-    let share_ends = ["1 session", "2 sessions"].map(|sessions| {
-        let row = output.lines().find(|line| line.contains(sessions)).unwrap();
-        display_width(row)
-    });
-    assert_eq!(share_ends[0], share_ends[1], "{output}");
+    for cols in [96, 103] {
+        let raw = frame(&stats, &assists, Window::Today, cols, None).text;
+        let output = strip_ansi(&raw);
+        let block = output
+            .split("\n\n")
+            .find(|block| block.trim_start().starts_with("Providers"))
+            .expect(&output);
+        let header = block.lines().next().unwrap();
+        assert!(
+            header.contains("Providers") && header.contains("HIT") && header.contains("SESSIONS"),
+            "{cols}: {header}"
+        );
+        assert!(
+            !block.contains("session") && !block.contains("hit"),
+            "{cols}: {block}"
+        );
+        assert_eq!(block.lines().count(), 5, "header + 4 rows: {cols}\n{block}");
+        for (name, hit_text, sessions_text, has_bar) in [
+            ("Claude", "96%", "144", true),
+            ("Codex", "98%", "278", true),
+            ("Antigravity", "88%", "10", true),
+            ("Open Code", "–", "3", false),
+        ] {
+            let row = block
+                .lines()
+                .find(|line| line.contains(name))
+                .unwrap_or_else(|| panic!("missing {name} at {cols}:\n{block}"));
+            assert!(row.contains(hit_text), "{cols} {name}: {row}");
+            assert!(row.ends_with(sessions_text), "{cols} {name}: {row}");
+            assert_eq!(row.contains('━'), has_bar, "{cols} {name}: {row}");
+        }
+        let claude_raw = raw
+            .lines()
+            .find(|line| line.contains("Claude") && line.contains('$'))
+            .unwrap();
+        let claude_bar_style = render::palette::identity("claude");
+        assert!(
+            claude_raw.contains(&format!("{claude_bar_style}━")),
+            "{cols}: {claude_raw:?}"
+        );
+        let claude_bars = block
+            .lines()
+            .find(|line| line.contains("Claude"))
+            .unwrap()
+            .matches('━')
+            .count();
+        let codex_bars = block
+            .lines()
+            .find(|line| line.contains("Codex"))
+            .unwrap()
+            .matches('━')
+            .count();
+        assert!(
+            claude_bars > codex_bars && codex_bars > 0,
+            "{cols}: claude={claude_bars} codex={codex_bars}\n{block}"
+        );
+    }
 }
 
 #[test]
@@ -299,7 +300,6 @@ fn dashboard_units_are_muted_without_restyling_digits_or_other_rows() {
         team.contains(&format!("18{}10{}", muted("h"), muted("m"))),
         "{team}"
     );
-    assert!(team.contains(&format!("4.5{}", muted("B"))), "{team}");
     for unit in ["h", "GB"] {
         assert!(output.contains(&muted(unit)), "{unit}: {output}");
     }
@@ -356,7 +356,6 @@ fn dashboard_units_are_muted_without_restyling_digits_or_other_rows() {
         recon.contains(&format!("3{}02{}", muted("d"), muted("h"))),
         "{recon}"
     );
-    assert!(recon.contains(&format!("6{}", muted("K"))), "{recon}");
 }
 
 fn mock_window(usd: f64, tokens: u64, hit: u64, rate: u64, sessions: u32) -> SpendWindow {
@@ -738,6 +737,181 @@ pub(super) fn fixture() -> (Stats, TabAssists) {
     (Stats::from_provider(cache), assists)
 }
 
+pub(super) fn capped_fixture() -> (Stats, TabAssists) {
+    let (mut stats, assists) = fixture();
+    stats.by_model = [
+        (
+            "opus-5.5",
+            "claude",
+            9_370.88,
+            430.0,
+            15_400_000_000,
+            1_300_000_000,
+            96,
+            97,
+            85,
+            88,
+        ),
+        (
+            "gpt-6-astra",
+            "codex",
+            5_100.0,
+            210.0,
+            6_100_000_000,
+            500_000_000,
+            98,
+            98,
+            27,
+            30,
+        ),
+        (
+            "neon-4",
+            "antigravity",
+            3_059.0,
+            130.0,
+            8_800_000_000,
+            400_000_000,
+            96,
+            96,
+            90,
+            92,
+        ),
+        (
+            "fable-5.1",
+            "claude",
+            2_700.0,
+            95.0,
+            2_200_000_000,
+            200_000_000,
+            96,
+            95,
+            71,
+            74,
+        ),
+        (
+            "gpt-6.1-sol",
+            "codex",
+            2_300.0,
+            75.0,
+            8_600_000_000,
+            300_000_000,
+            98,
+            98,
+            38,
+            45,
+        ),
+        (
+            "gpt-6.2-sol",
+            "codex",
+            1_200.0,
+            45.0,
+            5_500_000_000,
+            200_000_000,
+            96,
+            96,
+            40,
+            42,
+        ),
+        (
+            "astra-6.2",
+            "claude",
+            620.52,
+            30.0,
+            605_000_000,
+            120_000_000,
+            97,
+            97,
+            33,
+            35,
+        ),
+        (
+            "small-a",
+            "opencode",
+            140.0,
+            5.42,
+            400_000_000,
+            5_000_000,
+            94,
+            92,
+            20,
+            0,
+        ),
+        (
+            "small-b",
+            "pi",
+            81.0,
+            4.0,
+            271_000_000,
+            5_000_000,
+            94,
+            92,
+            10,
+            0,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(id, kind, month_usd, day_usd, month_tokens, day_tokens, hit, day_hit, rate, day_rate)| {
+            (
+                id.into(),
+                ModelTally {
+                    kind: kind.into(),
+                    tally: mock_tally(
+                        mock_window(month_usd, month_tokens, hit, rate, 0),
+                        mock_window(day_usd, day_tokens, day_hit, day_rate, 0),
+                    ),
+                },
+            )
+        },
+    )
+    .collect();
+    stats.by_provider = [
+        ("claude", 12_691.4, 555.0, 3_175, 42, 97, 97),
+        ("codex", 8_600.0, 330.0, 4_237, 348, 97, 97),
+        ("antigravity", 3_059.0, 130.0, 732, 12, 96, 96),
+        ("opencode", 140.0, 5.42, 48, 2, 92, 92),
+        ("pi", 81.0, 4.0, 25, 1, 90, 90),
+    ]
+    .into_iter()
+    .map(
+        |(kind, month, today, sessions, day_sessions, hit, day_hit)| {
+            (
+                kind.into(),
+                mock_tally(
+                    mock_window(month, 1_000_000, hit, 0, sessions),
+                    mock_window(today, 1_000, day_hit, 0, day_sessions),
+                ),
+            )
+        },
+    )
+    .collect();
+    stats.teams = [
+        ("forge", 9_597.0, 420.0, (45 * 86_400 + 16 * 3_600) * 1_000),
+        ("recon", 5_648.0, 150.0, (22 * 86_400 + 13 * 3_600) * 1_000),
+        ("spot", 954.0, 30.0, (6 * 86_400 + 13 * 3_600) * 1_000),
+        ("mill", 284.0, 18.0, (86_400 + 6 * 3_600) * 1_000),
+        ("anvil", 140.0, 8.0, 12 * 3_600 * 1_000),
+        ("quill", 90.0, 5.0, 4 * 3_600 * 1_000),
+    ]
+    .into_iter()
+    .map(|(name, month_usd, day_usd, active_ms)| {
+        let role = effort_role(
+            mock_tally(
+                mock_window(month_usd, 1_000_000, 0, 0, 1),
+                mock_window(day_usd, 100_000, 0, 0, 1),
+            ),
+            EffortWindow {
+                active_ms,
+                from_teammates: 10,
+                ..Default::default()
+            },
+        );
+        (name.into(), BTreeMap::from([("coder".into(), role)]))
+    })
+    .collect();
+    (stats, assists)
+}
+
 pub(super) fn frame(
     stats: &Stats,
     assists: &TabAssists,
@@ -765,7 +939,7 @@ fn dashboard_fits_every_tab_without_wrapping_or_a_final_newline() {
             .text
             .is_empty()
     );
-    for cols in [60, 80, 100, 111, 112, 113, 119, 160] {
+    for cols in [60, 80, 99, 100, 103, 111, 112, 113, 119, 160] {
         for rows in 10..=90 {
             let frames = Window::TABS.map(|tab| frame(&stats, &assists, tab, cols, Some(rows)));
             assert!(frames.iter().all(|frame| frame.step == frames[0].step));
@@ -792,7 +966,9 @@ fn dashboard_fits_every_tab_without_wrapping_or_a_final_newline() {
         .sum::<usize>()
         + 3 * display_width("  ·  ")
         + 4;
-    for cols in [60, 64, 70, 74, 75, 80, 100, 111, 112, 113, 119, 160] {
+    for cols in [
+        60, 64, 70, 74, 75, 80, 99, 100, 103, 111, 112, 113, 119, 160,
+    ] {
         for (tab, active) in Window::TABS.into_iter().zip(&labels) {
             let frame = frame(&stats, &assists, tab, cols, Some(90));
             assert!(
@@ -816,19 +992,16 @@ fn dashboard_fits_every_tab_without_wrapping_or_a_final_newline() {
         }
     }
     let output = frame(&stats, &assists, Window::Month, 119, Some(40));
-    assert_eq!(output.text.lines().count(), 38);
+    assert_eq!(output.text.lines().count(), 39);
     let mut terminal = Vec::new();
     rimz::tui::replace_frame(&mut terminal, output.text.as_bytes()).unwrap();
     let mut parser = vt100::Parser::new(40.try_into().unwrap(), 119.try_into().unwrap(), 0);
     parser.process(&terminal);
     let screen = parser.screen().contents();
+    let first = screen.lines().find(|line| !line.trim().is_empty()).unwrap();
     assert!(
-        screen
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap()
-            .contains("Today $"),
-        "{screen}"
+        first.contains(&format!("RimZ · {TAGLINE}")),
+        "119x40 keeps the one-line wordmark:\n{screen}"
     );
     assert!(
         screen.lines().last().unwrap().contains("r reload · q quit"),
@@ -871,14 +1044,78 @@ fn dashboard_mock_heights_and_snapshots() {
     assert_eq!(
         heights,
         [
-            (76, Window::Today, 0, 66),
-            (76, Window::Week, 0, 69),
-            (76, Window::Month, 0, 74),
-            (76, Window::Year, 0, 74),
-            (40, Window::Today, 4, 35),
-            (40, Window::Week, 4, 38),
-            (40, Window::Month, 4, 38),
-            (40, Window::Year, 4, 38),
+            (76, Window::Today, 0, 63),
+            (76, Window::Week, 0, 66),
+            (76, Window::Month, 0, 71),
+            (76, Window::Year, 0, 71),
+            (40, Window::Today, 10, 37),
+            (40, Window::Week, 10, 39),
+            (40, Window::Month, 10, 39),
+            (40, Window::Year, 10, 39),
+        ]
+    );
+    let (capped, capped_assists) = capped_fixture();
+    for tab in Window::TABS {
+        let model_sum: f64 = capped
+            .by_model
+            .values()
+            .map(|model| tab.select(&model.tally).usd)
+            .sum();
+        let provider_sum: f64 = capped
+            .by_provider
+            .values()
+            .map(|tally| tab.select(tally).usd)
+            .sum();
+        let total = tab.select(&capped.total).usd;
+        assert!(
+            (model_sum - total).abs() < 1e-6,
+            "{tab:?}: model_sum={model_sum} != total={total}"
+        );
+        assert!(
+            (provider_sum - total).abs() < 1e-6,
+            "{tab:?}: provider_sum={provider_sum} != total={total}"
+        );
+    }
+    let mut target_heights = Vec::new();
+    for tab in Window::TABS {
+        let output = Dashboard {
+            stats: &capped,
+            assists: &capped_assists,
+            today: TODAY,
+            dollars: false,
+            glyphs: &panel_glyphs(),
+            hold: true,
+            color: tab != Window::Today,
+        }
+        .frame(tab, 103, Some(56));
+        target_heights.push((tab, output.step, output.text.lines().count()));
+        let text = strip_ansi(&output.text)
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let models = text
+            .split("Models")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap();
+        assert_eq!(
+            models.lines().skip(1).count(),
+            8,
+            "{tab:?} Models must fill cap (7 named + Other):\n{models}"
+        );
+        let key = serde_json::to_value(tab).unwrap();
+        insta::assert_snapshot!(format!("held_{}_103x56", key.as_str().unwrap()), text);
+    }
+    assert_eq!(
+        target_heights,
+        [
+            (Window::Today, 2, 56),
+            (Window::Week, 2, 56),
+            (Window::Month, 2, 56),
+            (Window::Year, 2, 56),
         ]
     );
 }
@@ -896,14 +1133,14 @@ fn dashboard_stacked_snapshots() {
             hold: false,
             color: false,
         }
-        .frame(tab, 100, Some(76));
+        .frame(tab, 96, Some(76));
         let text = strip_ansi(&output.text)
             .lines()
             .map(str::trim_end)
             .collect::<Vec<_>>()
             .join("\n");
         let key = serde_json::to_value(tab).unwrap();
-        insta::assert_snapshot!(format!("held_{}_100", key.as_str().unwrap()), text);
+        insta::assert_snapshot!(format!("held_{}_96", key.as_str().unwrap()), text);
     }
 }
 
@@ -957,7 +1194,7 @@ fn dashboard_folds_dollars_and_keeps_team_effort_and_small_provider_identity() {
         .split("Models")
         .nth(1)
         .unwrap()
-        .split("Providers")
+        .split("\n\n")
         .next()
         .unwrap();
     assert_eq!(models.lines().filter(|line| line.contains('$')).count(), 6);
@@ -966,32 +1203,33 @@ fn dashboard_folds_dollars_and_keeps_team_effort_and_small_provider_identity() {
         "{models}"
     );
     assert!(!models.contains("Other"), "{models}");
+    let pi = output
+        .lines()
+        .find(|line| line.contains("█ Pi"))
+        .expect(&output);
     assert!(
-        output
-            .lines()
-            .map(|line| line.chars().take(57).collect::<String>())
-            .any(|line| line.contains("Pi")
-                && line.trim_end().ends_with("1 session")
-                && !line.contains('%'))
+        pi.contains("<$1") && pi.contains('–') && pi.ends_with(" 1"),
+        "{pi}"
     );
-    assert!(output.contains("5,995 sessions"));
+    assert!(output.contains("5,995"));
     assert!(!output.contains("agent-time and messages"));
-    let short = strip_ansi(&frame(&stats, &assists, Window::Month, 119, Some(34)).text);
+    let short = strip_ansi(&frame(&stats, &assists, Window::Month, 119, Some(40)).text);
     let other = short
         .lines()
-        .find(|line| line.contains("Other") && line.contains("1h40m"))
+        .find(|line| line.contains("● Other") && line.contains("1h40m"))
         .expect(&short);
-    assert!(other.contains("  7  ") && !other.contains('('), "{other}");
-    assert!(short.contains("Assists  17 kinds"));
+    assert!(!other.contains('('), "{other}");
+    assert!(short.contains("Assists  17 kinds · rimz stats --assists"));
+    assert!(!short.contains("for the timeline"), "{short}");
     stats.by_provider.get_mut("pi").unwrap().month.usd = 0.0;
     let unpriced = strip_ansi(&frame(&stats, &assists, Window::Month, 119, None).text);
+    let pi = unpriced
+        .lines()
+        .find(|line| line.contains("█ Pi"))
+        .expect(&unpriced);
     assert!(
-        unpriced
-            .lines()
-            .map(|line| line.chars().take(57).collect::<String>())
-            .any(|line| line.contains("Pi")
-                && line.trim_end().ends_with("1 session")
-                && !line.contains('%'))
+        pi.contains("$0") && pi.contains('–') && pi.ends_with(" 1"),
+        "{pi}"
     );
 }
 
@@ -1039,8 +1277,14 @@ fn dashboard_caps_named_models_roles_and_providers_and_folds_small_providers() {
             )
         })
         .collect();
-    let full = strip_ansi(&frame(&stats, &assists, Window::Month, 100, None).text);
-    for (label, count) in [("Models", 8), ("Agents", 5), ("Subagents", 5), ("Teams", 5)] {
+    let full = strip_ansi(&frame(&stats, &assists, Window::Month, 99, None).text);
+    for (label, count) in [
+        ("Models", 8),
+        ("Agents", 5),
+        ("Subagents", 5),
+        ("Teams", 5),
+        ("Providers", 4),
+    ] {
         let block = full
             .split("\n\n")
             .find(|block| block.trim_start().starts_with(label))
@@ -1048,17 +1292,12 @@ fn dashboard_caps_named_models_roles_and_providers_and_folds_small_providers() {
         assert_eq!(block.lines().skip(1).count(), count, "{block}");
         assert!(block.contains("Other"), "{block}");
     }
-    let providers = full
-        .split("\n\n")
-        .find(|block| block.trim_start().starts_with("Providers"))
-        .unwrap();
-    assert_eq!(providers.lines().skip(2).count(), 4, "{providers}");
     stats.by_provider = BTreeMap::from([
         ("claude".into(), every_window(tally(100, 100.0, 1))),
         ("pi".into(), every_window(tally(1, 0.1, 1))),
         ("grok".into(), every_window(tally(1, 0.1, 1))),
     ]);
-    let output = strip_ansi(&frame(&stats, &assists, Window::Month, 100, None).text);
+    let output = strip_ansi(&frame(&stats, &assists, Window::Month, 99, None).text);
     let providers = output
         .split("\n\n")
         .find(|block| block.trim_start().starts_with("Providers"))
@@ -1227,7 +1466,7 @@ fn dashboard_model_tones_follow_month_rank_and_stay_distinct_on_every_tab() {
             .split("Models")
             .nth(1)
             .unwrap()
-            .split("Providers")
+            .split("\n\n")
             .next()
             .unwrap();
         let opus = models
@@ -1304,7 +1543,7 @@ fn dashboard_overflow_model_colours_stay_distinct_together_and_stable_across_tab
             .split("Models")
             .nth(1)
             .unwrap()
-            .split("Providers")
+            .split("\n\n")
             .next()
             .unwrap();
         let mut styles = Vec::new();
@@ -1349,7 +1588,7 @@ fn dashboard_chart_folds_the_same_models_as_the_table() {
         .split("Models")
         .nth(1)
         .unwrap()
-        .split("Providers")
+        .split("\n\n")
         .next()
         .unwrap();
     assert!(!models.contains("Fable 5.1"), "{models}");
@@ -1526,11 +1765,294 @@ fn dashboard_wide_dollars_keep_complete_shares() {
         assert!(row.contains("$123,456") && row.contains("100%"), "{row}");
         assert!(display_width(row) <= 119, "{row}");
     }
+    stats.total.year.usd = 1_234_567.0;
+    for cols in [103, 119] {
+        let output = strip_ansi(&frame(&stats, &assists, Window::Year, cols, None).text);
+        let agents = output
+            .lines()
+            .find(|line| line.trim_start().starts_with("Agents "))
+            .expect(&output);
+        assert!(
+            agents.contains("Agents $123,456 · no owner $1,111,111"),
+            "{cols}: {agents}"
+        );
+        assert!(display_width(agents) <= cols, "{cols}: {agents}");
+    }
+    stats.total.year.usd = 123_456.0;
     stats.agents.clear();
     let output = strip_ansi(&frame(&stats, &assists, Window::Year, 119, None).text);
-    let row = output
+    let agents = output
         .lines()
-        .find(|line| line.contains("No owner"))
-        .unwrap();
-    assert!(row.contains("$123,456 100%"), "{row}");
+        .find(|line| line.trim_start().starts_with("Agents "))
+        .expect(&output);
+    assert!(
+        agents.contains("Agents $0 · no owner $123,456 · roles since Oct 15"),
+        "{agents}"
+    );
+    assert!(display_width(agents) <= 119, "{agents}");
+}
+
+#[test]
+fn dashboard_roles_since_and_no_owner_clauses() {
+    let (mut stats, assists) = fixture();
+    let raw = frame(&stats, &assists, Window::Month, 103, None).text;
+    let plain = strip_ansi(&raw);
+    let teams_hdr = plain
+        .lines()
+        .find(|line| line.starts_with("Teams $"))
+        .expect(&plain);
+    assert!(teams_hdr.contains("· roles since Oct 15"), "{teams_hdr}");
+    let agents_hdr = plain
+        .lines()
+        .find(|line| line.starts_with("Agents $"))
+        .expect(&plain);
+    assert!(agents_hdr.contains("· no owner $20,520"), "{agents_hdr}");
+    assert!(!agents_hdr.contains("roles since"), "{agents_hdr}");
+    assert!(raw.contains(&render::paint(
+        render::palette::muted(),
+        " · no owner $20,520"
+    )));
+    assert!(raw.contains(&render::paint(
+        render::palette::muted(),
+        " · roles since Oct 15"
+    )));
+
+    stats.teams.clear();
+    let wide = strip_ansi(&frame(&stats, &assists, Window::Month, 119, None).text);
+    let wide_agents = wide
+        .lines()
+        .find(|line| line.trim_start().starts_with("Agents $"))
+        .expect(&wide);
+    assert!(
+        wide_agents.contains("· no owner $23,668 · roles since Oct 15"),
+        "{wide_agents}"
+    );
+    let tight = strip_ansi(&frame(&stats, &assists, Window::Month, 103, None).text);
+    let tight_agents = tight
+        .lines()
+        .find(|line| line.starts_with("Agents $"))
+        .expect(&tight);
+    assert!(
+        tight_agents.contains("· no owner $23,668"),
+        "{tight_agents}"
+    );
+    assert!(!tight_agents.contains("roles since"), "{tight_agents}");
+
+    let agents_total: f64 = stats.agents.values().map(|role| role.tally.month.usd).sum();
+    let gate_cases = [
+        (0.0, false),
+        (0.009, false),
+        (0.02, true),
+        (0.40, true),
+        (0.60, true),
+    ];
+    let observed = gate_cases.map(|(remainder, _)| {
+        stats.total.month.usd = agents_total + remainder;
+        let out = strip_ansi(&frame(&stats, &assists, Window::Month, 103, None).text);
+        let hdr = out
+            .lines()
+            .find(|line| line.starts_with("Agents $"))
+            .expect(&out);
+        assert!(
+            hdr.contains("· roles since Oct 15"),
+            "remainder={remainder}: {hdr}"
+        );
+        hdr.contains("· no owner <$1")
+    });
+    assert_eq!(observed, gate_cases.map(|(_, shown)| shown));
+
+    stats.agents.clear();
+    let boundary = [0.0, 0.009, 0.01, 50.0].map(|usd| {
+        stats.total.month.usd = usd;
+        let out = strip_ansi(&frame(&stats, &assists, Window::Month, 119, None).text);
+        out.lines()
+            .find(|line| line.trim_start().starts_with("Agents $"))
+            .map(str::trim)
+            .map(str::to_owned)
+    });
+    assert_eq!(boundary[0], None);
+    assert_eq!(boundary[1], None);
+    assert!(
+        boundary[2]
+            .as_deref()
+            .is_some_and(|hdr| hdr.contains("Agents $0 · no owner <$1 · roles since Oct 15")),
+        "{boundary:?}"
+    );
+    assert!(
+        boundary[3]
+            .as_deref()
+            .is_some_and(|hdr| hdr.contains("Agents $0 · no owner $50 · roles since Oct 15")),
+        "{boundary:?}"
+    );
+    let empty_agents_with_remainder =
+        strip_ansi(&frame(&stats, &assists, Window::Month, 119, None).text);
+    let subagents_hdr = empty_agents_with_remainder
+        .lines()
+        .find(|line| line.contains("Subagents $"))
+        .expect(&empty_agents_with_remainder);
+    assert!(
+        !subagents_hdr.contains("Subagents $1,681 · roles since"),
+        "header-only Agents claims roles since before Subagents: {subagents_hdr}"
+    );
+
+    stats.total.month.usd = 0.0;
+    let empty_agents_no_remainder =
+        strip_ansi(&frame(&stats, &assists, Window::Month, 119, None).text);
+    assert!(
+        !empty_agents_no_remainder.contains("Agents $"),
+        "{empty_agents_no_remainder}"
+    );
+    assert!(
+        empty_agents_no_remainder.contains("Subagents $1,681 · roles since Oct 15"),
+        "{empty_agents_no_remainder}"
+    );
+
+    let short_raw = frame(&stats, &assists, Window::Month, 119, Some(40)).text;
+    assert!(short_raw.contains(&render::paint(
+        render::palette::logo(),
+        &format!("RimZ · {TAGLINE}")
+    )));
+}
+
+#[test]
+fn dashboard_lone_band_side_uses_full_frame_width() {
+    // Providers alone (no Teams) at 103 cols gets full width instead of 50-col half.
+    let (base, assists) = fixture();
+    let (mut providers_only, _) = fixture();
+    providers_only.teams.clear();
+    let paired = strip_ansi(&frame(&base, &assists, Window::Month, 103, None).text);
+    let lone_providers =
+        strip_ansi(&frame(&providers_only, &assists, Window::Month, 103, None).text);
+    let paired_claude = paired
+        .lines()
+        .find(|line| line.contains("█ Claude"))
+        .expect(&paired);
+    let lone_claude = lone_providers
+        .lines()
+        .find(|line| line.contains("█ Claude"))
+        .expect(&lone_providers);
+    assert!(
+        lone_claude.matches('━').count()
+            > paired_claude
+                .split("█ Claude")
+                .nth(1)
+                .unwrap()
+                .matches('━')
+                .count(),
+        "paired={paired_claude}\nlone={lone_claude}"
+    );
+    assert_eq!(lone_claude.matches('━').count(), 24, "{lone_claude}");
+
+    // Teams alone (no Providers) at 103 cols gets full width instead of 50-col half.
+    let (mut teams_only, _) = fixture();
+    teams_only.by_provider.clear();
+    let lone_teams = strip_ansi(&frame(&teams_only, &assists, Window::Month, 103, None).text);
+    let lone_recon = lone_teams
+        .lines()
+        .find(|line| line.contains("● recon"))
+        .expect(&lone_teams);
+    assert!(
+        display_width(lone_recon) > 50,
+        "Teams alone should expand past half width: {lone_recon}"
+    );
+    assert_eq!(lone_recon.matches('━').count(), 48, "{lone_recon}");
+
+    // Agents alone (no Teams, no Subagents) at 103 cols keeps the 51-col roles-since header.
+    let (mut agents_only, _) = fixture();
+    agents_only.teams.clear();
+    agents_only.subagents.clear();
+    let lone_agents = strip_ansi(&frame(&agents_only, &assists, Window::Month, 103, None).text);
+    let agents_hdr = lone_agents
+        .lines()
+        .find(|line| line.starts_with("Agents $"))
+        .expect(&lone_agents);
+    assert!(
+        agents_hdr.contains("Agents $904 · no owner $23,668 · roles since Oct 15"),
+        "{agents_hdr}"
+    );
+    let lone_agent_row = lone_agents
+        .lines()
+        .find(|line| line.contains("brainstormer"))
+        .expect(&lone_agents);
+    assert_eq!(lone_agent_row.matches('━').count(), 24, "{lone_agent_row}");
+
+    // Subagents alone (no Teams, no Agents, no remainder) at 103 cols uses full width.
+    let (mut subagents_only, _) = fixture();
+    subagents_only.teams.clear();
+    subagents_only.agents.clear();
+    subagents_only.total.month.usd = 0.0;
+    let lone_subagents =
+        strip_ansi(&frame(&subagents_only, &assists, Window::Month, 103, None).text);
+    let lone_sub_row = lone_subagents
+        .lines()
+        .find(|line| line.contains("implementer"))
+        .expect(&lone_subagents);
+    assert_eq!(lone_sub_row.matches('━').count(), 24, "{lone_sub_row}");
+}
+
+#[test]
+fn dashboard_two_cell_bar_glyph_keeps_columns_within_width() {
+    let (stats, assists) = capped_fixture();
+    let theme: ThemeConfig = toml::from_str("[glyphs.unicode.meter]\nbar_filled = \"━ \"\n")
+        .expect("two-cell bar_filled admitted by validate_glyph_cells");
+    let wide_glyphs = resolve_panel_glyphs(&theme);
+    let narrow_glyphs = panel_glyphs();
+    assert_eq!(
+        ratatui::text::Span::raw(wide_glyphs.bar_filled.as_str()).width(),
+        2
+    );
+
+    for cols in [96, 100, 103, 119] {
+        let render_with = |glyphs: &PanelGlyphs| {
+            strip_ansi(
+                &Dashboard {
+                    stats: &stats,
+                    assists: &assists,
+                    today: TODAY,
+                    dollars: false,
+                    glyphs,
+                    hold: false,
+                    color: true,
+                }
+                .frame(Window::Month, cols, None)
+                .text,
+            )
+        };
+        let narrow = render_with(&narrow_glyphs);
+        let wide = render_with(&wide_glyphs);
+        for line in wide.lines() {
+            assert!(
+                display_width(line) <= cols,
+                "{cols}: line overflowed ({} > {cols}): {line}",
+                display_width(line)
+            );
+        }
+        // Shares, AGENT-TIME, HIT, SESSIONS, and TOKENS keep exact column positions.
+        for (needle, tail) in [
+            ("Opus 5.5", "15.4B"),
+            ("forge", "45d16h"),
+            ("Claude", "3,175"),
+            ("brainstormer", "29%"),
+            ("implementer", "63%"),
+        ] {
+            let narrow_row = narrow
+                .lines()
+                .find(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in narrow at {cols}:\n{narrow}"));
+            let wide_row = wide
+                .lines()
+                .find(|line| line.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in wide at {cols}:\n{wide}"));
+            assert!(
+                wide_row.contains(tail),
+                "{cols} {needle} lost tail {tail}:\nwide:   {wide_row}\nnarrow: {narrow_row}"
+            );
+            let narrow_col = display_width(&narrow_row[..narrow_row.find(tail).unwrap()]);
+            let wide_col = display_width(&wide_row[..wide_row.find(tail).unwrap()]);
+            assert_eq!(
+                wide_col, narrow_col,
+                "{cols} {needle} shifted tail {tail}:\nwide:   {wide_row}\nnarrow: {narrow_row}"
+            );
+        }
+    }
 }

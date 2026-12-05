@@ -61,6 +61,9 @@ const PROGRESS_BAR_WIDTH: usize = 20;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const EMPTY_REFRESH_RETRY: Duration = Duration::from_secs(5);
 const REFRESH_POLL_TICK: Duration = Duration::from_millis(100);
+/// Floor shared by one-shot and held views so float subtraction noise does not
+/// surface a spurious no-owner remainder.
+const NO_OWNER_MIN_USD: f64 = 0.01;
 
 /// The wordmark, spaced for a monospace terminal (the README carries a variant
 /// retuned for proportional HTML rendering).
@@ -410,6 +413,11 @@ impl Stats {
             .map(|row| active.select(&row.tally).usd)
             .sum();
         (active.select(&self.total).usd - owned).max(0.0)
+    }
+
+    fn visible_no_owner(&self, active: Window) -> Option<f64> {
+        let usd = self.no_owner(active);
+        (usd >= NO_OWNER_MIN_USD).then_some(usd)
     }
 
     fn recorded_since(&self) -> Option<jiff::ZonedDateTime> {

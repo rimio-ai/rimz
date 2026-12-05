@@ -640,22 +640,12 @@ fn teams_sum_seats_and_render_effort_without_role_rows() {
                     .lines()
                     .find(|line| line.contains("recon"))
                     .expect(&text);
-                assert!(text.contains("AGENT-TIME") && text.contains("MSGS"));
-                assert!(!text.contains("MSGS (YOU)"));
+                assert!(text.contains("AGENT-TIME") && !text.contains("MSGS"));
                 assert!(
                     row.contains("$60") && row.contains("100%") && row.contains("6h12m"),
                     "{row}"
                 );
-                let total = from_user + from_teammates;
-                let total = if total == 0 {
-                    "-".into()
-                } else {
-                    total.to_string()
-                };
-                assert!(
-                    row.contains(&format!("  {total}  ")) && !row.contains('('),
-                    "{row}"
-                );
+                assert!(!row.contains('('), "{row}");
                 for role in ["coder", "planner", "reviewer"] {
                     assert!(!text.contains(role), "{text}");
                 }
@@ -851,7 +841,13 @@ fn teams_cap_compact_rows_and_keep_coverage_above_the_first_section() {
         let text = full_panel_text(&stats, held);
         if held {
             assert!(!text.contains("agent-time and messages"));
-            assert!(text.contains("Where it went · roles recorded since Oct 04"));
+            assert!(!text.contains("Where it went"));
+            assert!(
+                text.lines()
+                    .any(|line| line.trim_start().starts_with("Teams $")
+                        && line.contains("· roles since Oct 04")),
+                "{text}"
+            );
             continue;
         }
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -931,13 +927,22 @@ fn role_note_precedes_first_visible_profile_section() {
         for held in [false, true] {
             let text = full_panel_text(&stats, held);
             if held {
-                let note = text
-                    .find("Where it went · roles recorded since Oct 04")
-                    .expect(&text);
-                if let Some(last) = last {
-                    assert!(note < text.rfind(last).unwrap(), "{text}");
-                }
+                assert!(!text.contains("Where it went"), "{text}");
                 assert!(!text.contains("earlier spend counts as No owner recorded"));
+                let note = text
+                    .lines()
+                    .find(|line| line.trim_start().starts_with("Agents $"))
+                    .expect(&text);
+                assert!(note.contains("· roles since Oct 04"), "{note}");
+                if let Some(last) = last {
+                    assert!(
+                        text.find("· roles since Oct 04").unwrap() <= text.rfind(last).unwrap()
+                            || last == "Agents",
+                        "{text}"
+                    );
+                } else {
+                    assert!(note.contains("Agents $0 · no owner $100"), "{note}");
+                }
                 continue;
             }
             if let Some(last) = last {
@@ -953,6 +958,12 @@ fn role_note_precedes_first_visible_profile_section() {
             }
         }
     }
+    let mut zero_remainder = role_stats(BTreeMap::new(), BTreeMap::new());
+    zero_remainder.total.day.usd = 0.0;
+    let text = full_panel_text(&zero_remainder, true);
+    assert!(!text.contains("Agents $"), "{text}");
+    assert!(!text.contains("roles since"), "{text}");
+    assert!(!text.contains("recorded since"), "{text}");
 }
 
 #[test]
@@ -962,6 +973,7 @@ fn empty_history_held_frame_omits_role_note() {
     let text = full_panel_text(&stats, true);
     assert!(text.contains("No agent sessions recorded on this machine yet."));
     assert!(!text.contains("recorded since"), "{text}");
+    assert!(!text.contains("roles since"), "{text}");
 }
 
 #[test]
@@ -1541,7 +1553,7 @@ fn spend_first_publication_has_compact_json_and_panel() {
     let held = held_frame(&stats, &assists, Window::Year, 20_011);
     assert!(held.contains(TAGLINE));
     assert!(held.contains("Subagents"));
-    assert!(strip_ansi(&held).contains("recorded since Oct 14"));
+    assert!(strip_ansi(&held).contains("· roles since Oct 14"));
     stats.subagents.clear();
     let mut empty_profiles = Vec::new();
     panel::render_spend(

@@ -15,41 +15,36 @@ fn lines_at(active: Window, rows: Option<usize>) -> Vec<String> {
 #[test]
 fn spend_columns_match_the_mock() {
     let (stats, assists) = fixture();
-    let dollar_end = |line: &str| {
-        let start = line.rfind('$').unwrap();
-        let amount = line[start..].split_whitespace().next().unwrap();
-        display_width(&line[..start]) + display_width(amount)
-    };
-    for cols in [60, 64, 70, 74, 75, 80, 100, 111, 112, 113, 119, 160] {
+    for cols in [
+        60, 64, 70, 74, 75, 80, 99, 100, 103, 111, 112, 113, 119, 160,
+    ] {
         for tab in Window::TABS {
             let output = frame(&stats, &assists, tab, cols, None).text;
             let text = strip_ansi(&output);
-            let lines = text.lines().collect::<Vec<_>>();
-            let title = lines
-                .iter()
-                .position(|line| line.contains("Subagents"))
-                .unwrap();
-            let row = lines[title + 1..]
-                .iter()
-                .find(|line| line.contains("implementer"))
-                .unwrap();
-            assert_eq!(
-                dollar_end(lines[title]),
-                dollar_end(row),
-                "{cols} {tab:?}:\n{}\n{row}",
-                lines[title]
+            assert!(
+                text.lines().any(|line| line.contains("Subagents $")),
+                "{cols} {tab:?}: {text}"
+            );
+            assert!(
+                text.lines().any(|line| line.contains("Teams $")),
+                "{cols} {tab:?}: {text}"
+            );
+            assert!(
+                text.lines().any(|line| line.contains("Agents $")),
+                "{cols} {tab:?}: {text}"
             );
             assert!(!text.contains("already counted"), "{cols} {tab:?}: {text}");
+            assert!(!text.contains("Where it went"), "{cols} {tab:?}: {text}");
         }
     }
     let month = lines(Window::Month);
     for expected in [
         "Models                                                                                  HIT       TOK/S  TOKENS",
         "█ Opus 5.5       $9,371  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  38%          96%          85   15.4B",
-        "Agents             $904                                   Subagents        $1,681",
+        "Teams $3,148 · roles since Oct 15            AGENT-TIME   Providers                                 HIT  SESSIONS",
+        "● recon     $2,621  ━━━━━━━━━━━━━━━━━━━━━  83%   18h10m   █ Claude   $13,232  ━━━━━━━━━━━━━━━━━━━   96%       877",
+        "Agents $904 · no owner $20,520                            Subagents $1,681",
         "● brainstormer     $266  ━━━━━━━━━━━━━━━━━━━━━━━━  29%    ● implementer    $1,060  ━━━━━━━━━━━━━━━━━━━━━━━━  63%",
-        "Teams            $3,148                                                          AGENT-TIME  MSGS  TOKENS",
-        "● recon          $2,621  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  83%       18h10m    34    4.5B",
     ] {
         assert!(
             month.iter().any(|line| line == expected),
@@ -64,46 +59,51 @@ fn spend_columns_match_the_mock() {
 #[test]
 fn provider_and_role_columns_match_the_mock() {
     let month = lines(Window::Month);
-    let start = month
+    assert!(
+        !month.iter().any(|line| line.contains("Where it went")),
+        "{}",
+        month.join("\n")
+    );
+    let band1_start = month
         .iter()
-        .position(|line| line.contains("Where it went"))
+        .position(|line| line.starts_with("Teams $"))
         .unwrap();
     assert_eq!(
-        month[start..]
+        month[band1_start..]
             .iter()
             .take_while(|line| !line.is_empty())
             .count(),
         5,
-        "three owner entries below title and bar:\n{}",
+        "header plus 4 teams beside 3 providers:\n{}",
         month.join("\n")
     );
-    let entries = &month[start + 2..start + 5];
-    for (row, group) in entries.iter().zip(["Teams", "Agents", "No owner"]) {
-        let right = row.chars().skip(58).collect::<String>();
-        assert!(right.contains(group), "{group}: {row}");
-        assert_eq!(right.matches('$').count(), 1, "{row}");
+    for expected in [
+        "Teams $3,148 · roles since Oct 15            AGENT-TIME   Providers                                 HIT  SESSIONS",
+        "● recon     $2,621  ━━━━━━━━━━━━━━━━━━━━━  83%   18h10m   █ Claude   $13,232  ━━━━━━━━━━━━━━━━━━━   96%       877",
+        "● forge       $414  ━━━                    13%    2h40m   █ Codex    $11,340  ━━━━━━━━━━━━━━━━      97%     5,995",
+        "● spot         $69  ━                       2%      29m   █ Pi           <$1                          –         1",
+        "● mill         $44                          1%    1h11m",
+    ] {
+        assert!(
+            month.iter().any(|line| line == expected),
+            "missing band1 row: {expected}\n{}",
+            month.join("\n")
+        );
     }
-    assert!(
-        month.iter().any(|line| line
-            == "█ Claude     $13,232   96% hit     877 sessions   13%     █ Teams     $3,148  13%"),
-        "{}",
-        month.join("\n")
-    );
-    assert!(month.iter().any(|line| line
-        == "█ Codex      $11,340   97% hit   5,995 sessions   87%     ▒ Agents      $904   4%"));
-    assert!(month.iter().any(|line| line
-        == "█ Pi             <$1                 1 session            ░ No owner $20,520  84%"));
     let today = lines(Window::Today);
-    assert!(
-        today
-            .iter()
-            .any(|line| line.starts_with("█ Claude        $691   97% hit      42 sessions   11%"))
-    );
-    assert!(
-        today
-            .iter()
-            .any(|line| line.starts_with("█ Codex         $334   97% hit     348 sessions   89%"))
-    );
+    let today_teams = today
+        .iter()
+        .find(|line| line.starts_with("Teams $"))
+        .unwrap();
+    assert!(!today_teams.contains("roles since"), "{today_teams}");
+    assert!(today.iter().any(|line| line.contains("█ Claude")
+        && line.contains("$691")
+        && line.contains("97%")
+        && line.ends_with("42")));
+    assert!(today.iter().any(|line| line.contains("█ Codex")
+        && line.contains("$334")
+        && line.contains("97%")
+        && line.ends_with("348")));
 }
 
 #[test]
@@ -137,17 +137,28 @@ fn avg_line_matches_the_mock_row() {
             .text
             .contains(&render::paint(render::palette::faint(), " $819 ┼ "))
     );
-    for (rows, height) in [(None, 7), (Some(40), 7)] {
+    for (rows, offset, height) in [(None, 2, 7), (Some(54), 1, 7)] {
         let month = lines_at(Window::Month, rows);
         let start = month
             .iter()
             .position(|line| line.starts_with("Spend per day"))
             .unwrap();
-        let plot = &month[start + 2..start + 2 + height];
+        let plot = &month[start + offset..start + offset + height];
         assert!(plot[0].contains("$1.5k"), "{}", month.join("\n"));
         assert!(plot[3].contains("$819 ┼"), "{}", month.join("\n"));
         assert!(!plot.iter().any(|line| line.contains("$750")));
     }
+    let short = lines_at(Window::Month, Some(40));
+    let start = short
+        .iter()
+        .position(|line| line.starts_with("Spend per day"))
+        .unwrap();
+    let plot = &short[start + 1..start + 3];
+    assert!(
+        plot.iter().any(|line| line.contains("$819 ┼")),
+        "{}",
+        short.join("\n")
+    );
 }
 
 #[test]
@@ -288,49 +299,85 @@ fn dashboard_hint_survives_body_truncation_and_respects_hold() {
             "←/→ range · t/w/m/y jump · r reload · q quit"
         };
         assert!(
-            lines.iter().all(|line| line == expected),
+            lines
+                .iter()
+                .all(|line| line.ends_with(expected) && (!hold || !line.contains("q quit"))),
             "{hold}: {lines:?}"
         );
     }
+    let empty_assists = TabAssists::default();
+    let plain_hint = strip_ansi(&frame(&stats, &empty_assists, Window::Today, 119, Some(6)).text)
+        .lines()
+        .last()
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    assert_eq!(plain_hint, "←/→ range · t/w/m/y jump · r reload · q quit");
 }
 
 #[test]
-fn dashboard_shrinks_heatmap_before_roles_and_named_rows_before_teams() {
-    let (stats, assists) = fixture();
-    let mut previous = [true; 6];
+fn dashboard_ladder_sheds_assists_blanks_lists_plot_wordmark_heatmap_then_bands() {
+    let (stats, assists) = capped_fixture();
+    let mut previous = [true; 13];
     let mut lost = Vec::new();
     for rows in (10..=90).rev() {
-        let output = strip_ansi(&frame(&stats, &assists, Window::Month, 119, Some(rows)).text);
+        let output = strip_ansi(&frame(&stats, &assists, Window::Month, 103, Some(rows)).text);
+        let lines: Vec<_> = output.lines().collect();
+        let title_blank = lines
+            .iter()
+            .position(|line| line.starts_with("Spend per"))
+            .is_some_and(|index| lines.get(index + 1).is_some_and(|line| line.is_empty()));
+        let plot_rows = lines
+            .iter()
+            .filter(|line| line.contains(['┤', '┼']))
+            .count();
         let current = [
-            output.contains(TAGLINE),
             output.contains("Stall notice:"),
+            title_blank,
+            output.contains("prompter"),
+            output.contains("mill"),
+            output.contains("sweeper"),
+            output.contains("Antigravity"),
+            output.contains("Sol 6.1"),
+            plot_rows >= 7,
+            plot_rows >= 4,
+            output.contains("██████╗"),
             output.contains("Token activity"),
-            output
-                .lines()
-                .any(|line| line.trim_start().starts_with("Agents ")),
-            output
-                .lines()
-                .any(|line| line.trim_start().starts_with("█ Fable 5.1")),
+            lines
+                .iter()
+                .any(|line| line.trim_start().starts_with("Agents $")),
             output.contains("AGENT-TIME"),
         ];
-        for index in 0..6 {
+        for index in 0..current.len() {
             if previous[index] && !current[index] {
-                lost.push(index);
+                lost.push((index, rows));
             }
         }
-        if current[2] {
-            assert_eq!(
-                output
-                    .lines()
-                    .filter(|line| line.contains(['┤', '┼']))
-                    .count(),
-                7,
-                "{rows}: {output}"
+        if rows >= 17 {
+            assert!(
+                output.contains(TAGLINE),
+                "wordmark (big or one-line) never drops at {rows}:\n{output}"
+            );
+            assert!(output.contains("[ "), "rail never drops at {rows}");
+            assert!(output.contains("Spend per"), "chart never drops at {rows}");
+            assert!(output.contains("Models"), "Models never drops at {rows}");
+            assert!(
+                output.contains("r reload · q quit"),
+                "hint never drops at {rows}"
             );
         }
         previous = current;
     }
-    assert_eq!(lost, [0, 1, 2, 3, 4, 5]);
+    let indices: Vec<_> = lost.iter().map(|(index, _)| *index).collect();
+    assert_eq!(
+        indices,
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        "{lost:?}"
+    );
+    assert!(
+        lost.windows(2).all(|pair| pair[0].1 > pair[1].1),
+        "each ladder step must drop at a distinct height: {lost:?}"
+    );
 }
 
 #[test]
@@ -342,7 +389,6 @@ fn dashboard_titles_and_role_marks_use_content_and_group_tones() {
         "Spend per day · last 30 days",
         "Models",
         "Providers",
-        "Where it went",
         "Teams",
         "Agents",
         "Subagents",
@@ -373,11 +419,13 @@ fn dashboard_titles_and_role_marks_use_content_and_group_tones() {
 }
 
 #[test]
-fn dashboard_messages_keep_two_cell_gutters_for_wide_counts() {
+fn dashboard_teams_keep_agent_time_gutters_and_omit_msgs_and_tokens() {
     let (mut stats, assists) = fixture();
-    for (from_user, from_teammates, total) in
-        [(62, 489, "551"), (6_789, 5_556, "12345"), (0, 0, "-")]
-    {
+    for (active_secs, label) in [
+        (45 * 86_400 + 16 * 3_600, "45d16h"),
+        (1_234 * 86_400 + 2 * 3_600, "1234d02h"),
+        (0, "0s"),
+    ] {
         let role = stats
             .teams
             .get_mut("recon")
@@ -385,18 +433,22 @@ fn dashboard_messages_keep_two_cell_gutters_for_wide_counts() {
             .values_mut()
             .next()
             .unwrap();
-        role.effort.month.from_user = from_user;
-        role.effort.month.from_teammates = from_teammates;
-        let output = strip_ansi(&frame(&stats, &assists, Window::Month, 119, None).text);
+        role.effort.month.active_ms = active_secs * 1_000;
+        role.effort.month.from_user = 62;
+        role.effort.month.from_teammates = 489;
+        let output = strip_ansi(&frame(&stats, &assists, Window::Month, 103, None).text);
         let row = output.lines().find(|line| line.contains("recon")).unwrap();
-        assert!(row.contains(&format!("  {total}  ")), "{row}");
-        assert!(!row.contains('('), "{row}");
+        assert!(row.contains(&format!("  {label}")), "{row}");
+        assert!(
+            !row.contains("551"),
+            "MSGS dropped from dashboard Teams: {row}"
+        );
         let header = output
             .lines()
             .find(|line| line.contains("AGENT-TIME"))
             .unwrap();
-        assert!(header.contains("  MSGS  TOKENS"), "{header}");
-        assert!(!header.contains("YOU"), "{header}");
+        assert!(!header.contains("MSGS"), "{header}");
+        assert!(!header.contains("TOKENS"), "{header}");
     }
 }
 

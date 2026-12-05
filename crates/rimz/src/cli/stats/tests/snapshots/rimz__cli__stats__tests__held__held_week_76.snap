@@ -4,6 +4,9 @@ expression: text
 ---
 
 
+
+
+
                                            ██████╗ ██╗███╗   ███╗  ███████╗
                                            ██╔══██╗██║████╗ ████║  ╚══███╔╝
                                            ██████╔╝██║██╔████╔██║    ███╔╝
@@ -45,19 +48,13 @@ expression: text
    █ Small             $56  ━                                                  1%          94%    150M
    █ Unknown model     $10                                                    <1%          94%    175M
 
-   Providers                                                 Where it went
-   ██████████████████████████████████████████████████████    ███████▒▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-   █ Claude      $2,821   96% hit     219 sessions   13%     █ Teams       $683  13%
-   █ Codex       $2,418   97% hit   1,498 sessions   87%     ▒ Agents      $193   4%
-   █ Pi             <$1                 0 sessions           ░ No owner  $4,364  83%
+   Teams $683                                   AGENT-TIME   Providers                                 HIT  SESSIONS
+   ● recon       $559  ━━━━━━━━━━━━━━━━━━━━━  82%   18h10m   █ Claude    $2,821  ━━━━━━━━━━━━━━━━━━━   96%       219
+   ● forge        $88  ━━━                    13%    2h40m   █ Codex     $2,418  ━━━━━━━━━━━━━━━━      97%     1,498
+   ● mill         $21  ━                       3%    1h11m   █ Pi           <$1                          –         0
+   ● spot         $15  ━                       2%      29m
 
-   Teams              $683                                                          AGENT-TIME  MSGS  TOKENS
-   ● recon            $559  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  82%       18h10m    34    1.1B
-   ● forge             $88  ━━━━━━━━                                          13%        2h40m    10    152M
-   ● mill              $21  ━━                                                 3%        1h11m     4     38M
-   ● spot              $15  ━                                                  2%          29m     3     28M
-
-   Agents             $193                                   Subagents          $359
+   Agents $193 · no owner $4,364                             Subagents $359
    ● brainstormer      $57  ━━━━━━━━━━━━━━━━━━━━━━━━  29%    ● implementer      $226  ━━━━━━━━━━━━━━━━━━━━━━━━  63%
    ● yagni             $34  ━━━━━━━━━━━━━━            18%    ● explorer          $41  ━━━━                      11%
    ● sweeper           $33  ━━━━━━━━━━━━━━            17%    ● gatekeeper        $29  ━━━                        8%

@@ -7,6 +7,101 @@ use rimz::theme::fmt::{active_duration, group_thousands};
 use std::collections::BTreeSet;
 
 const CHART_GUTTER: usize = 8;
+const PAIR_MIN_WIDTH: usize = 100;
+const PAIR_GAP: usize = 3;
+
+#[derive(Clone, Copy)]
+enum Wordmark {
+    Big,
+    Line,
+}
+
+#[derive(Clone, Copy)]
+struct Fit {
+    wordmark: Wordmark,
+    heatmap: bool,
+    title_blank: bool,
+    compact_assists: bool,
+    plot_height: usize,
+    models_limit: usize,
+    teams_limit: usize,
+    providers_limit: usize,
+    profiles_limit: usize,
+    show_profiles: bool,
+    show_teams_providers: bool,
+}
+
+const fn ladder() -> [Fit; 14] {
+    let s0 = Fit {
+        wordmark: Wordmark::Big,
+        heatmap: true,
+        title_blank: true,
+        compact_assists: false,
+        plot_height: 7,
+        models_limit: 7,
+        teams_limit: 4,
+        providers_limit: 3,
+        profiles_limit: 4,
+        show_profiles: true,
+        show_teams_providers: true,
+    };
+    let s1 = Fit {
+        compact_assists: true,
+        ..s0
+    };
+    let s2 = Fit {
+        title_blank: false,
+        ..s1
+    };
+    let s3 = Fit {
+        profiles_limit: 3,
+        ..s2
+    };
+    let s4 = Fit {
+        teams_limit: 3,
+        ..s3
+    };
+    let s5 = Fit {
+        profiles_limit: 2,
+        ..s4
+    };
+    let s6 = Fit {
+        teams_limit: 2,
+        providers_limit: 2,
+        ..s5
+    };
+    let s7 = Fit {
+        models_limit: 4,
+        ..s6
+    };
+    let s8 = Fit {
+        plot_height: 4,
+        ..s7
+    };
+    let s9 = Fit {
+        plot_height: 2,
+        ..s8
+    };
+    let s10 = Fit {
+        wordmark: Wordmark::Line,
+        ..s9
+    };
+    let s11 = Fit {
+        heatmap: false,
+        ..s10
+    };
+    let s12 = Fit {
+        show_profiles: false,
+        ..s11
+    };
+    let s13 = Fit {
+        show_teams_providers: false,
+        ..s12
+    };
+    [s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13]
+}
+
+const LADDER: [Fit; 14] = ladder();
 
 #[derive(Default)]
 pub(super) struct TabAssists {
@@ -74,21 +169,28 @@ impl Dashboard<'_> {
     pub(super) fn frame(&self, active: Window, cols: usize, rows: Option<usize>) -> Frame {
         let width = cols.min(113);
         let models = self.model_styles();
+        // The heatmap is tab-independent, so build it once per frame outside the fit search.
+        let heatmap = self.heatmap(width);
         let (step, tallest) = rows.map_or((0, 0), |rows| {
-            (0..=8)
-                .map(|step| {
-                    let tallest = Window::TABS
-                        .into_iter()
-                        .map(|tab| self.lines(tab, width, step, &models).0.len())
-                        .max()
-                        .unwrap_or(0);
-                    (step, tallest)
+            (0..LADDER.len())
+                .find_map(|step| {
+                    let mut tallest = 0;
+                    for tab in Window::TABS {
+                        let height = self
+                            .lines(tab, width, LADDER[step], &models, &heatmap)
+                            .0
+                            .len();
+                        if height > rows {
+                            return None;
+                        }
+                        tallest = tallest.max(height);
+                    }
+                    Some((step, tallest))
                 })
-                .find(|&(_, tallest)| tallest <= rows)
-                .unwrap_or((8, rows))
+                .unwrap_or((LADDER.len() - 1, rows))
         });
         let margin = " ".repeat(cols.saturating_sub(width) / 2);
-        let (mut lines, mut tab_hits) = self.lines(active, width, step, &models);
+        let (mut lines, mut tab_hits) = self.lines(active, width, LADDER[step], &models, &heatmap);
         if let Some(rows) = rows {
             if lines.len() > rows {
                 let hint = lines.pop();
@@ -138,8 +240,9 @@ impl Dashboard<'_> {
         &self,
         active: Window,
         width: usize,
-        step: usize,
+        fit: Fit,
         styles: &ModelStyles<'_>,
+        heatmap: &[String],
     ) -> (Vec<String>, Vec<TabHit>) {
         let mut lines = Vec::new();
         let hint = render::paint(
@@ -150,8 +253,16 @@ impl Dashboard<'_> {
                 "←/→ range · t/w/m/y jump · r reload · q quit"
             },
         );
-        if step == 0 {
-            lines.extend(header_lines(width).into_iter().skip(1));
+        match fit.wordmark {
+            Wordmark::Big => lines.extend(header_lines(width).into_iter().skip(1)),
+            Wordmark::Line => {
+                let text = format!("RimZ · {TAGLINE}");
+                lines.push(panel::center(
+                    &render::paint(render::palette::logo(), &text),
+                    display_width(&text),
+                    width,
+                ));
+            }
         }
         let role_rows = [RoleView::Agents, RoleView::Subagents, RoleView::Teams]
             .map(|view| view.rows(self.stats, active));
@@ -161,18 +272,23 @@ impl Dashboard<'_> {
                 .flat_map(|rows| rows.values())
                 .all(|row| !row.has_usage())
         {
+            let mut copy_lines = Vec::new();
             for copy in [
                 "No agent sessions recorded on this machine yet.",
                 "Spend appears here after your first agent session; rimz stats reads it from each agent's own session files.",
             ] {
-                lines.extend(render::wrap_words(copy, width));
+                copy_lines.extend(render::wrap_words(copy, width));
             }
-            section(&mut lines, self.assist_lines(active, width, step >= 2));
-            section(&mut lines, vec![hint]);
+            section(&mut lines, copy_lines);
+            self.push_footer(&mut lines, active, width, fit.compact_assists, hint);
             return (lines, Vec::new());
         }
-        if step < 3 {
-            section(&mut lines, self.heatmap(width));
+        if fit.heatmap {
+            let mut block = heatmap.to_vec();
+            if fit.title_blank && !block.is_empty() {
+                block.insert(1, String::new());
+            }
+            section(&mut lines, block);
         }
         let tab_labels = Window::TABS.map(|tab| {
             format!(
@@ -212,70 +328,138 @@ impl Dashboard<'_> {
         for hit in &mut tab_hits {
             hit.row = lines.len() - 1;
         }
-        let chart_height = match step {
-            0..=6 => 7,
-            7 => 4,
-            _ => 2,
-        };
-        let limit = if step >= 5 { 2 } else { 4 };
-        let models = self.model_rows(active, if step >= 5 { 2 } else { 7 });
+        let models = self.model_rows(active, fit.models_limit);
         section(
             &mut lines,
-            self.chart_lines(active, width, chart_height, &models, styles),
-        );
-        section(&mut lines, self.model_lines(&models, active, width, styles));
-        let providers = fold(
-            self.stats
-                .by_provider
-                .iter()
-                .map(|(kind, tally)| {
-                    (
-                        kind.clone(),
-                        RoleWindow {
-                            spend: active.select(tally),
-                            ..Default::default()
-                        },
-                    )
-                })
-                .collect(),
-            3,
-            true,
-        );
-        let half = if width >= 112 { 54 } else { width };
-        let totals = role_rows
-            .each_ref()
-            .map(|rows| rows.values().map(|row| row.spend.usd).sum::<f64>());
-        section(
-            &mut lines,
-            pair(
-                self.provider_lines(&providers, active, half),
-                self.where_lines([totals[0], totals[2]], active, half),
+            self.chart_lines(
+                active,
                 width,
+                fit.plot_height,
+                fit.title_blank,
+                &models,
+                styles,
             ),
         );
-        let [agents, subagents, teams] =
-            role_rows.map(|rows| fold(rows.into_iter().collect(), limit, true));
-        if step < 6 && totals[2] > 0.0 {
-            section(&mut lines, self.team_lines(&teams, width));
-        }
-        if step < 4 {
+        section(&mut lines, self.model_lines(&models, active, width, styles));
+        let split = pair_widths(width);
+        let [agents_rows, subagents_rows, teams_rows] = role_rows;
+        let roles_since = self.roles_since(active);
+        let teams_shown =
+            fit.show_teams_providers && teams_rows.values().any(|row| row.spend.usd > 0.0);
+        if fit.show_teams_providers {
+            let team_rows = if teams_shown {
+                fold(teams_rows.into_iter().collect(), fit.teams_limit, true)
+            } else {
+                Vec::new()
+            };
+            let provider_rows = fold(
+                self.stats
+                    .by_provider
+                    .iter()
+                    .map(|(kind, tally)| {
+                        (
+                            kind.clone(),
+                            RoleWindow {
+                                spend: active.select(tally),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
+                fit.providers_limit,
+                true,
+            );
+            let (teams_width, providers_width) = band_widths(
+                width,
+                split,
+                !team_rows.is_empty(),
+                !provider_rows.is_empty(),
+            );
             section(
                 &mut lines,
                 pair(
-                    self.profile_lines(RoleView::Agents, &agents, half, render::palette::meta()),
-                    self.profile_lines(
-                        RoleView::Subagents,
-                        &subagents,
-                        half,
-                        render::palette::cool(),
-                    ),
-                    width,
+                    self.team_lines(&team_rows, teams_width, roles_since.as_deref()),
+                    self.provider_lines(&provider_rows, active, providers_width),
+                    split,
                 ),
             );
         }
-        section(&mut lines, self.assist_lines(active, width, step >= 2));
-        section(&mut lines, vec![hint]);
+        if fit.show_profiles {
+            let agents = fold(agents_rows.into_iter().collect(), fit.profiles_limit, true);
+            let subagents = fold(
+                subagents_rows.into_iter().collect(),
+                fit.profiles_limit,
+                true,
+            );
+            let no_owner = self.stats.visible_no_owner(active);
+            let agents_drawn = !agents.is_empty() || no_owner.is_some();
+            let (agents_width, subagents_width) =
+                band_widths(width, split, agents_drawn, !subagents.is_empty());
+            let agents_since = if teams_shown {
+                None
+            } else {
+                roles_since.as_deref()
+            };
+            let subagents_since = if teams_shown || agents_drawn {
+                None
+            } else {
+                roles_since.as_deref()
+            };
+            section(
+                &mut lines,
+                pair(
+                    self.profile_lines(
+                        RoleView::Agents,
+                        &agents,
+                        no_owner,
+                        agents_width,
+                        render::palette::meta(),
+                        agents_since,
+                    ),
+                    self.profile_lines(
+                        RoleView::Subagents,
+                        &subagents,
+                        None,
+                        subagents_width,
+                        render::palette::cool(),
+                        subagents_since,
+                    ),
+                    split,
+                ),
+            );
+        }
+        self.push_footer(&mut lines, active, width, fit.compact_assists, hint);
         (lines, tab_hits)
+    }
+
+    fn roles_since(&self, active: Window) -> Option<String> {
+        let since = self.stats.recorded_since()?;
+        let start = active.assist_since(self.stats.as_of().timestamp(), &self.stats.timezone)?;
+        (start < since.timestamp()).then(|| format!(" · roles since {}", since.strftime("%b %d")))
+    }
+
+    fn push_footer(
+        &self,
+        lines: &mut Vec<String>,
+        active: Window,
+        width: usize,
+        compact: bool,
+        hint: String,
+    ) {
+        let assists = self.assist_lines(active, width, compact);
+        if compact
+            && let [one_line] = assists.as_slice()
+            && display_width(one_line) + 2 + display_width(&hint) <= width
+        {
+            let combined = format!(
+                "{}{hint}",
+                pad_to(one_line, width.saturating_sub(display_width(&hint)))
+            );
+            section(lines, vec![combined]);
+            return;
+        }
+        section(lines, assists);
+        section(lines, vec![hint]);
     }
 
     fn model_styles(&self) -> ModelStyles<'_> {
@@ -351,17 +535,25 @@ impl Dashboard<'_> {
         let show_rate = rows
             .iter()
             .any(|row| row.key.is_some() && row.value.spend.tokens_per_sec().is_some());
-        let columns = SpendColumns::new(
+        let columns = SpendColumns::fixed(
             rows,
             width
                 .saturating_sub(if show_rate { 63 } else { 51 })
                 .min(48),
         );
-        let mut lines = vec![columns_header(
-            "Models",
-            columns,
-            ["HIT", if show_rate { "TOK/S" } else { "" }, "TOKENS"],
-            12,
+        let mut lines = vec![format!(
+            "{}{}{}{}",
+            pad_to(
+                &render::paint(title_style(), "Models"),
+                columns.prefix_width() + 5
+            ),
+            pad_left("HIT", 13),
+            if show_rate {
+                pad_left("TOK/S", 12)
+            } else {
+                String::new()
+            },
+            pad_left("TOKENS", 8),
         )];
         let total = active.select(&self.stats.total).usd;
         for row in rows {
@@ -397,14 +589,13 @@ impl Dashboard<'_> {
                     8
                 )
             );
-            lines.push(format!(
-                "{}{}",
-                self.spend_row(&name, row, total, columns, (style, style), "█"),
-                if row.key.is_none() {
-                    render::paint(render::palette::muted(), &metrics)
-                } else {
-                    metrics
-                },
+            lines.push(self.spend_row(
+                &name,
+                row,
+                columns,
+                BarMark::Block(style),
+                Some(total),
+                &metrics,
             ));
         }
         lines
@@ -414,78 +605,94 @@ impl Dashboard<'_> {
         &self,
         role: RoleView,
         rows: &[Row],
+        no_owner: Option<f64>,
         width: usize,
         style: anstyle::Style,
+        roles_since: Option<&str>,
     ) -> Vec<String> {
+        if rows.is_empty() && no_owner.is_none() {
+            return Vec::new();
+        }
+        let total = rows.iter().map(|row| row.value.spend.usd).sum();
+        let mut header = format!(
+            "{} {}",
+            render::paint(title_style(), role.label()),
+            fmt_usd(total)
+        );
+        if let Some(no_owner) = no_owner {
+            header.push_str(&render::paint(
+                render::palette::muted(),
+                &format!(" · no owner {}", fmt_usd(no_owner)),
+            ));
+        }
+        if let Some(clause) = roles_since
+            && display_width(&header) + display_width(clause) <= width
+        {
+            header.push_str(&render::paint(render::palette::muted(), clause));
+        }
+        let mut lines = vec![header];
+        if !rows.is_empty() {
+            let columns = SpendColumns::fixed(rows, width.saturating_sub(30).min(24));
+            lines.extend(rows.iter().map(|row| {
+                self.spend_row(
+                    row.name(),
+                    row,
+                    columns,
+                    BarMark::Dot(style),
+                    Some(total),
+                    "",
+                )
+            }));
+        }
+        lines
+    }
+
+    fn team_lines(&self, rows: &[Row], width: usize, roles_since: Option<&str>) -> Vec<String> {
         if rows.is_empty() {
             return Vec::new();
         }
         let total = rows.iter().map(|row| row.value.spend.usd).sum();
-        let columns = SpendColumns::new(rows, width.saturating_sub(30).min(24));
-        let mut lines = vec![total_header(role.label(), total, columns.dollars)];
-        lines.extend(rows.iter().map(|row| {
-            self.spend_row(
-                row.name(),
-                row,
-                total,
-                columns,
-                (style, render::palette::body()),
-                "●",
-            )
-        }));
-        lines
-    }
-
-    fn team_lines(&self, rows: &[Row], width: usize) -> Vec<String> {
-        let total = rows.iter().map(|row| row.value.spend.usd).sum();
-        let messages_label = |row: &Row| match row.value.messages() {
-            0 => "-".to_owned(),
-            count => count.to_string(),
-        };
-        let messages_header = "MSGS";
-        let messages_width = rows
+        let name_width = rows
             .iter()
-            .map(|row| display_width(&messages_label(row)))
+            .map(|row| display_width(row.name()))
             .max()
             .unwrap_or(0)
-            .max(messages_header.len())
+            .clamp(8, 12);
+        let time_col = rows
+            .iter()
+            .map(|row| display_width(&active_duration(row.value.effort.active_ms / 1_000)))
+            .max()
+            .unwrap_or(0)
+            .max(7)
             + 2;
-        let columns = SpendColumns::new(rows, width.saturating_sub(51 + messages_width).min(48));
-        let mut lines = vec![columns_header(
-            &total_header("Teams", total, columns.dollars),
-            columns,
-            ["AGENT-TIME", messages_header, "TOKENS"],
-            messages_width,
+        let columns = SpendColumns::sized(rows, name_width, width, 10 + time_col, 48);
+        let row_width = columns.prefix_width() + 5 + time_col;
+        let mut left = format!(
+            "{} {}",
+            render::paint(title_style(), "Teams"),
+            fmt_usd(total)
+        );
+        if let Some(clause) = roles_since
+            && display_width(&left) + display_width(clause) + 2 + "AGENT-TIME".len() <= row_width
+        {
+            left.push_str(&render::paint(render::palette::muted(), clause));
+        }
+        let mut lines = vec![format!(
+            "{}AGENT-TIME",
+            pad_to(
+                &left,
+                row_width
+                    .saturating_sub("AGENT-TIME".len())
+                    .max(display_width(&left) + 2)
+            )
         )];
+        let mark = BarMark::Dot(render::palette::accent());
         for row in rows {
-            let metrics = format!(
-                "{}{}{}",
-                pad_left(
-                    &row_units(row, &active_duration(row.value.effort.active_ms / 1_000)),
-                    13
-                ),
-                pad_left(&messages_label(row), messages_width),
-                pad_left(
-                    &row_units(row, &fmt_tokens(row.value.spend.display_tokens())),
-                    8
-                )
+            let time = pad_left(
+                &row_units(row, &active_duration(row.value.effort.active_ms / 1_000)),
+                time_col,
             );
-            lines.push(format!(
-                "{}{}",
-                self.spend_row(
-                    row.name(),
-                    row,
-                    total,
-                    columns,
-                    (render::palette::accent(), render::palette::body()),
-                    "●"
-                ),
-                if row.key.is_none() {
-                    render::paint(render::palette::muted(), &metrics)
-                } else {
-                    metrics
-                }
-            ));
+            lines.push(self.spend_row(row.name(), row, columns, mark, Some(total), &time));
         }
         lines
     }
@@ -494,21 +701,20 @@ impl Dashboard<'_> {
         &self,
         name: &str,
         row: &Row,
-        total: f64,
         columns: SpendColumns,
-        (style, name_style): (anstyle::Style, anstyle::Style),
-        marker: &str,
+        mark: BarMark,
+        total: Option<f64>,
+        tail: &str,
     ) -> String {
-        let SpendColumns {
-            dollars,
-            bar,
-            maximum,
-        } = columns;
         let usd = row.value.spend.usd;
-        let share = ratio(usd, total);
-        let filled = (ratio(usd, maximum) * bar as f64)
-            .round()
-            .clamp(0.0, bar as f64) as usize;
+        let cell_width = ratatui::text::Span::raw(self.glyphs.bar_filled.as_str())
+            .width()
+            .max(1);
+        let filled = columns.filled(usd, cell_width);
+        let (marker, style, name_style) = match mark {
+            BarMark::Block(style) => ("█", style, style),
+            BarMark::Dot(style) => ("●", style, render::palette::body()),
+        };
         let paint = |style, text: &str| {
             if row.key.is_none() {
                 text.to_owned()
@@ -516,14 +722,22 @@ impl Dashboard<'_> {
                 render::paint(style, text)
             }
         };
+        let share = total
+            .map(|total| format!(" {}", pad_left(&percent(ratio(usd, total)), 4)))
+            .unwrap_or_default();
         let line = format!(
-            "{} {}{}  {}{} {}",
+            "{} {}{}  {}{}{share}{tail}",
             paint(style, marker),
-            pad_to(&paint(name_style, &ellipsize(name, 14)), 14),
-            pad_left(&paint(render::palette::money(), &fmt_usd(usd)), dollars),
+            pad_to(
+                &paint(name_style, &ellipsize(name, columns.name)),
+                columns.name + columns.gap
+            ),
+            pad_left(
+                &paint(render::palette::money(), &fmt_usd(usd)),
+                columns.dollars
+            ),
             paint(style, &self.glyphs.bar_filled.repeat(filled)),
-            " ".repeat(bar - filled),
-            pad_left(&percent(share), 4)
+            " ".repeat(columns.bar - filled * cell_width),
         );
         if row.key.is_none() {
             render::paint(render::palette::muted(), &line)
@@ -533,113 +747,61 @@ impl Dashboard<'_> {
     }
 
     fn provider_lines(&self, rows: &[Row], active: Window, width: usize) -> Vec<String> {
+        if rows.is_empty() {
+            return Vec::new();
+        }
         let total = active.select(&self.stats.total).usd;
-        let total_sessions = rows
-            .iter()
-            .map(|row| f64::from(row.value.spend.sessions))
-            .sum();
-        let mut lines = vec![render::paint(title_style(), "Providers")];
-        let parts: Vec<_> = rows
+        let names = rows
             .iter()
             .map(|row| {
-                (
-                    f64::from(row.value.spend.sessions),
-                    "█",
-                    row.key
-                        .as_deref()
-                        .map_or_else(render::palette::muted, render::palette::identity),
-                )
-            })
-            .collect();
-        lines.push(stacked_bar(&parts, width.min(54)));
-        for row in rows {
-            let kind = row.key.as_deref();
-            let style = kind.map_or_else(render::palette::muted, render::palette::identity);
-            let name = kind
-                .map(agent_display_name)
-                .unwrap_or_else(|| "Other".into());
-            let sessions = row.value.spend.sessions;
-            let share = (ratio(f64::from(sessions), total_sessions) * 100.0).round();
-            let noun = if sessions == 1 { "session" } else { "sessions" };
-            let share_label = if share < 1.0 {
-                String::new()
-            } else {
-                pad_left(&format!("{share}%"), 6 + "sessions".len() - noun.len())
-            };
-            let cache_hit = if ratio(row.value.spend.usd, total) >= 0.01 {
-                let hit = hit(&row.value.spend, kind.is_some());
-                format!("{hit} hit")
-            } else {
-                String::new()
-            };
-            let name = ellipsize(&name, 8);
-            let (marker, name) = if kind.is_some() {
-                (render::paint(style, "█"), render::paint(style, &name))
-            } else {
-                ("█".into(), name)
-            };
-            let line = format!(
-                "{} {}{}{}{} {noun}{}",
-                marker,
-                pad_to(&name, 8),
-                pad_left(&fmt_usd(row.value.spend.usd), 10),
-                pad_left(&cache_hit, 10),
-                pad_left(&group_thousands(u64::from(sessions)), 8),
-                share_label
-            );
-            lines.push(if kind.is_none() {
-                render::paint(render::palette::muted(), &line)
-            } else {
-                line
-            });
-        }
-        lines
-    }
-
-    fn where_lines(&self, [agents, teams]: [f64; 2], active: Window, width: usize) -> Vec<String> {
-        let fleet = active.select(&self.stats.total).usd;
-        let values = [teams, agents, self.stats.no_owner(active)];
-        let labels = ["Teams", "Agents", "No owner"];
-        let glyphs = ["█", "▒", "░"];
-        let styles = [
-            render::palette::accent(),
-            render::palette::meta(),
-            render::palette::faint(),
-        ];
-        let mut title = "Where it went".to_owned();
-        if let Some(since) = self.stats.recorded_since()
-            && active
-                .assist_since(self.stats.as_of().timestamp(), &self.stats.timezone)
-                .is_some_and(|start| start < since.timestamp())
-        {
-            title.push_str(&format!(
-                " · roles recorded since {}",
-                since.strftime("%b %d")
-            ));
-        }
-        let mut lines = vec![render::paint(title_style(), &title)];
-        let parts: Vec<_> = (0..values.len())
-            .map(|i| (values[i], glyphs[i], styles[i]))
-            .collect();
-        lines.push(stacked_bar(&parts, width.min(54)));
-        let dollars = values
-            .iter()
-            .map(|&usd| display_width(&fmt_usd(usd)))
-            .max()
-            .unwrap_or(0)
-            .max(7);
-        let entries = (0..values.len())
-            .map(|i| {
-                format!(
-                    "{} {}{}{}",
-                    render::paint(styles[i], glyphs[i]),
-                    pad_to(labels[i], 9),
-                    pad_left(&fmt_usd(values[i]), dollars),
-                    pad_left(&percent(ratio(values[i], fleet)), 5)
-                )
+                row.key
+                    .as_deref()
+                    .map(agent_display_name)
+                    .unwrap_or_else(|| "Other".into())
             })
             .collect::<Vec<_>>();
-        lines.extend(entries);
+        let name_width = names
+            .iter()
+            .map(|name| display_width(name))
+            .max()
+            .unwrap_or(0)
+            .clamp(8, 14);
+        let hit_col = 6;
+        let sessions_col = rows
+            .iter()
+            .map(|row| display_width(&group_thousands(u64::from(row.value.spend.sessions))))
+            .max()
+            .unwrap_or(0)
+            .max("SESSIONS".len())
+            + 2;
+        let columns = SpendColumns::sized(rows, name_width, width, 5 + hit_col + sessions_col, 24);
+        let mut lines = vec![format!(
+            "{}{}{}",
+            pad_to(
+                &render::paint(title_style(), "Providers"),
+                columns.prefix_width()
+            ),
+            pad_left("HIT", hit_col),
+            pad_left("SESSIONS", sessions_col),
+        )];
+        for (row, name) in rows.iter().zip(&names) {
+            let kind = row.key.as_deref();
+            let style = kind.map_or_else(render::palette::muted, render::palette::identity);
+            let cache_hit = if ratio(row.value.spend.usd, total) >= 0.01 {
+                hit(&row.value.spend, kind.is_some())
+            } else {
+                "–".into()
+            };
+            let suffix = format!(
+                "{}{}",
+                pad_left(&cache_hit, hit_col),
+                pad_left(
+                    &group_thousands(u64::from(row.value.spend.sessions)),
+                    sessions_col
+                ),
+            );
+            lines.push(self.spend_row(name, row, columns, BarMark::Block(style), None, &suffix));
+        }
         lines
     }
 
@@ -654,24 +816,24 @@ impl Dashboard<'_> {
             title_style(),
         );
         lines.retain(|line| !line.is_empty());
-        lines.insert(1, String::new());
         if let Some(header) = lines.first_mut() {
             *header = header.trim_start().to_owned();
         }
-        if let [_, _, grid @ .., _] = lines.as_mut_slice() {
+        if let [_, grid @ .., _] = lines.as_mut_slice() {
             for line in grid {
                 line.insert(0, ' ');
             }
         }
         let summary = panel::grid_activity_summary(&self.stats.by_day, &grid);
-        if 40 + display_width(&summary) <= width {
-            if let Some(key) = lines.last_mut() {
-                *key = format!(
-                    "{}{}",
-                    pad_to(key, 40),
-                    render::paint(render::palette::muted(), &summary)
-                );
-            }
+        let summary_col = 40.min(width.saturating_sub(display_width(&summary)));
+        if let Some(key) = lines.last_mut()
+            && display_width(key) + 2 <= summary_col
+        {
+            *key = format!(
+                "{}{}",
+                pad_to(key, summary_col),
+                render::paint(render::palette::muted(), &summary)
+            );
         } else {
             lines.extend(
                 render::wrap_words(&summary, width)
@@ -696,7 +858,7 @@ impl Dashboard<'_> {
         }
         if compact {
             return vec![format!(
-                "{}  {} kind{} · rimz stats --assists for the timeline",
+                "{}  {} kind{} · rimz stats --assists",
                 render::paint(title_style(), "Assists"),
                 entries.len(),
                 if entries.len() == 1 { "" } else { "s" }
@@ -777,6 +939,7 @@ impl Dashboard<'_> {
         active: Window,
         width: usize,
         height: usize,
+        title_blank: bool,
         models: &[Row],
         styles: &ModelStyles<'_>,
     ) -> Vec<String> {
@@ -901,7 +1064,9 @@ impl Dashboard<'_> {
             ),
             render::paint(render::palette::muted(), &right)
         )];
-        lines.push(String::new());
+        if title_blank {
+            lines.push(String::new());
+        }
         let bars = dates
             .iter()
             .zip(&totals)
@@ -1083,28 +1248,68 @@ struct Row {
 }
 
 #[derive(Clone, Copy)]
+enum BarMark {
+    Block(anstyle::Style),
+    Dot(anstyle::Style),
+}
+
+#[derive(Clone, Copy)]
 struct SpendColumns {
+    name: usize,
+    gap: usize,
     dollars: usize,
     bar: usize,
     maximum: f64,
 }
 
 impl SpendColumns {
-    fn new(rows: &[Row], bar: usize) -> Self {
+    fn metrics(rows: &[Row]) -> (usize, f64) {
         let dollars = rows
             .iter()
             .map(|row| display_width(&fmt_usd(row.value.spend.usd)))
             .max()
             .unwrap_or(0)
             .max(7);
+        let maximum = rows
+            .iter()
+            .map(|row| row.value.spend.usd)
+            .fold(0.0, f64::max);
+        (dollars, maximum)
+    }
+
+    fn fixed(rows: &[Row], bar: usize) -> Self {
+        let (dollars, maximum) = Self::metrics(rows);
         Self {
+            name: 14,
+            gap: 0,
             dollars,
             bar: bar.saturating_sub(dollars - 7),
-            maximum: rows
-                .iter()
-                .map(|row| row.value.spend.usd)
-                .fold(0.0, f64::max),
+            maximum,
         }
+    }
+
+    fn sized(rows: &[Row], name: usize, width: usize, fixed_rest: usize, max_bar: usize) -> Self {
+        let (dollars, maximum) = Self::metrics(rows);
+        Self {
+            name,
+            gap: 1,
+            dollars,
+            bar: width
+                .saturating_sub(fixed_rest + name + dollars)
+                .min(max_bar),
+            maximum,
+        }
+    }
+
+    fn prefix_width(&self) -> usize {
+        4 + self.name + self.gap + self.dollars + self.bar
+    }
+
+    fn filled(&self, usd: f64, cell_width: usize) -> usize {
+        let slots = self.bar / cell_width;
+        (ratio(usd, self.maximum) * slots as f64)
+            .round()
+            .clamp(0.0, slots as f64) as usize
     }
 }
 
@@ -1206,52 +1411,6 @@ fn title_style() -> anstyle::Style {
     render::palette::body().bold()
 }
 
-fn total_header(label: &str, usd: f64, dollars: usize) -> String {
-    format!(
-        "{}{}",
-        pad_to(&render::paint(title_style(), label), 15),
-        pad_left(&fmt_usd(usd), dollars + 1)
-    )
-}
-
-fn columns_header(
-    label: &str,
-    spend: SpendColumns,
-    columns: [&str; 3],
-    middle_width: usize,
-) -> String {
-    format!(
-        "{}{}{}{}",
-        pad_to(
-            &render::paint(title_style(), label),
-            18 + spend.dollars + spend.bar + 5
-        ),
-        pad_left(columns[0], 13),
-        if columns[1].is_empty() {
-            String::new()
-        } else {
-            pad_left(columns[1], middle_width)
-        },
-        pad_left(columns[2], 8)
-    )
-}
-
-fn stacked_bar(parts: &[(f64, &str, anstyle::Style)], width: usize) -> String {
-    let total = parts.iter().map(|part| part.0).sum();
-    let mut sum = 0.0;
-    let mut used = 0;
-    let mut bar = String::new();
-    for &(usd, glyph, style) in parts {
-        sum += usd;
-        let end = (ratio(sum, total) * width as f64)
-            .round()
-            .clamp(used as f64, width as f64) as usize;
-        bar.push_str(&render::paint(style, &glyph.repeat(end - used)));
-        used = end;
-    }
-    bar
-}
-
 fn section(lines: &mut Vec<String>, section: Vec<String>) {
     if section.is_empty() {
         return;
@@ -1262,19 +1421,44 @@ fn section(lines: &mut Vec<String>, section: Vec<String>) {
     lines.extend(section);
 }
 
-fn pair(left: Vec<String>, right: Vec<String>, width: usize) -> Vec<String> {
-    if width < 112 {
+fn pair_widths(width: usize) -> Option<(usize, usize)> {
+    (width >= PAIR_MIN_WIDTH).then(|| {
+        let left = (width - PAIR_GAP) / 2;
+        (left, width - left - PAIR_GAP)
+    })
+}
+
+fn band_widths(
+    width: usize,
+    split: Option<(usize, usize)>,
+    has_left: bool,
+    has_right: bool,
+) -> (usize, usize) {
+    match split {
+        Some((left, right)) if has_left && has_right => (left, right),
+        _ => (width, width),
+    }
+}
+
+fn pair(left: Vec<String>, right: Vec<String>, split: Option<(usize, usize)>) -> Vec<String> {
+    if left.is_empty() {
+        return right;
+    }
+    if right.is_empty() {
+        return left;
+    }
+    let Some((left_width, right_width)) = split else {
         let mut lines = left;
         section(&mut lines, right);
         return lines;
-    }
+    };
     (0..left.len().max(right.len()))
         .map(|index| {
             let left = left.get(index).map_or("", String::as_str);
             let right = right.get(index).map_or("", String::as_str);
-            let left = clip(left, 54);
-            let right = clip(right, width.saturating_sub(58));
-            format!("{}{right}", pad_to(&left, 58))
+            let left = clip(left, left_width);
+            let right = clip(right, right_width);
+            format!("{}{right}", pad_to(&left, left_width + PAIR_GAP))
                 .trim_end()
                 .to_owned()
         })
