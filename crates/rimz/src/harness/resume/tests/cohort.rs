@@ -443,6 +443,211 @@ fn recorded_team_restore_keeps_role_layers() {
 }
 
 #[test]
+fn team_restore_keeps_stored_posture_without_a3_refusal() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    std::fs::create_dir(root.path().join("teams")).unwrap();
+    for (rel, body) in [
+        (
+            "agents/claude.md",
+            "---\ndescription: Claude base\nmcps: [claude-base-mcp]\n---\nClaude base.\n",
+        ),
+        (
+            "agents/codex.md",
+            "---\ndescription: Codex base\nmcps: [codex-base-mcp]\n---\nCodex base.\n",
+        ),
+        (
+            "agents/planner.md",
+            "---\ndescription: Planner\nharness: claude\nmodel: sonnet\ncapabilities: [read]\n---\nPlan.\n",
+        ),
+        (
+            "agents/coder.md",
+            "---\ndescription: Coder\nharness: claude\nmodel: opus\neffort: low\ncapabilities: [read]\nmcps: ['+coder-mcp']\n---\nCode.\n",
+        ),
+        (
+            "teams/forge.md",
+            "---\nleader: planner\nstages: [Plan, Build]\nroles:\n  - role: planner\n    profile: planner\n    owns: [Plan]\n  - role: coder\n    profile: coder\n    owns: [Build]\n---\nForge pipeline.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(rel), body).unwrap();
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    assert!(
+        machine.notices.definition_errors.is_empty(),
+        "markdown team fixture must load cleanly: {:?}",
+        machine.notices.definition_errors
+    );
+    fn mcp_names(mcps: Option<&[crate::config::McpName]>) -> Vec<&str> {
+        mcps.into_iter()
+            .flatten()
+            .map(crate::config::McpName::name)
+            .collect()
+    }
+    let loaded_coder = machine
+        .agents
+        .profiles
+        .0
+        .get("forge.coder")
+        .expect("materialized markdown seat forge.coder");
+    assert!(
+        loaded_coder.definition.is_some(),
+        "forge.coder must carry a DefinitionSource so restore takes def.build"
+    );
+    assert_eq!(loaded_coder.agent, "claude");
+    assert_eq!(loaded_coder.model.as_deref(), Some("opus"));
+    assert_eq!(
+        mcp_names(loaded_coder.mcps.as_deref()),
+        vec!["claude-base-mcp", "coder-mcp"],
+        "load-time forge.coder inherits claude base MCPs before restore rebuilds for codex"
+    );
+
+    // Fixture validity: a fresh `--harness codex` launch of `forge.coder` refuses under A3
+    // because the profile writes Claude's `model: opus`.
+    let codex_rt = crate::agents::find_runtime("codex").unwrap();
+    let fresh_err = crate::harness::spec::resolve_spec_with_selection(
+        Some("forge.coder"),
+        &machine.agents.profiles,
+        &machine.agents.profiles,
+        &machine.agents.commands,
+        &machine.agents.teams,
+        crate::config::Selection::default().harness(Some(codex_rt)),
+    )
+    .expect_err("fresh --harness codex launch of forge.coder must refuse under A3");
+    assert_eq!(
+        fresh_err.to_string(),
+        "--harness codex cannot run model `opus` (claude); pass a codex `--model` or `--tier`, \
+         or omit `--harness`"
+    );
+
+    let mut planner = team_agent("claude", "planner", "planner", "/repo/forge", 2);
+    planner.profile = Some("forge.planner".into());
+    planner.record = Some(Box::new(crate::agents::LaunchRecord {
+        model: Some("sonnet".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    }));
+    let mut coder = team_agent("codex", "coder", "coder", "/repo/forge", 1);
+    coder.profile = Some("forge.coder".into());
+    coder.record = Some(Box::new(crate::agents::LaunchRecord {
+        harness: Some("codex".into()),
+        model: Some("gpt-5".into()),
+        effort: Some("high".into()),
+        ..Default::default()
+    }));
+
+    let plan = plan_team_restore_tabs(
+        &[planner, coder],
+        &machine.accounts,
+        &machine.agents.teams,
+        &machine.agents.profiles,
+        &machine.agents.commands,
+        &crate::config::Selection::default(),
+        Some(Path::new("/repo")),
+        &WORKSPACE,
+        |_| true,
+        |_| true,
+        false,
+        &[],
+        dead,
+        |_| None,
+    );
+
+    assert!(
+        plan.warnings.is_empty(),
+        "team restore must not warn or drop the team when stored seat conflicts with current profile: {:?}",
+        plan.warnings
+    );
+    assert_eq!(plan.tabs.len(), 1, "{:?}", plan.tabs);
+    let tab = &plan.tabs[0];
+    assert!(
+        tab.warnings.is_empty(),
+        "restored team tab must carry no warnings: {:?}",
+        tab.warnings
+    );
+    assert!(
+        matches!(
+            tab.cohort.seeds.get(1),
+            Some(CohortSeed::Resume(saved)) if saved.agent_id.as_str() == "coder"
+        ),
+        "coder seat must restore as a resumed seat: {:?}",
+        tab.cohort.seeds
+    );
+    let coder_cell = tab
+        .layout
+        .agent_cells()
+        .find(|cell| cell.launch.role.as_deref() == Some("coder"))
+        .expect("coder cell in restored team layout");
+    let record = coder_cell
+        .launch
+        .record
+        .as_deref()
+        .expect("restored launch record");
+    assert_eq!(
+        (
+            coder_cell.kind.as_str(),
+            coder_cell.launch.model.as_deref(),
+            coder_cell.launch.effort.as_deref(),
+            record.harness.as_deref(),
+            record.model.as_deref(),
+            record.effort.as_deref(),
+            record.agent.as_deref(),
+        ),
+        (
+            "codex",
+            Some("gpt-5"),
+            Some("high"),
+            Some("codex"),
+            Some("gpt-5"),
+            Some("high"),
+            None,
+        ),
+        "coder cell must keep its stored posture: cell={coder_cell:?}"
+    );
+    // Rebuilding through `def.build` -> `finish_profile` -> `settle_lists` replaces the load-time
+    // Claude base MCPs with Codex's base MCPs beside `+coder-mcp` and swaps to `agents/codex.md`.
+    assert_eq!(
+        mcp_names(coder_cell.mcps.as_deref()),
+        vec!["codex-base-mcp", "coder-mcp"],
+        "coder cell must come from def.build on codex, not the load-time claude row"
+    );
+    assert!(
+        coder_cell
+            .system_prompt_file
+            .as_ref()
+            .is_some_and(|src| src.origin().ends_with("agents/codex.md")),
+        "coder cell must carry codex harness base prompt: {:?}",
+        coder_cell.system_prompt_file
+    );
+    let codex_launch = &crate::agents::find_definition("codex")
+        .unwrap()
+        .spec()
+        .launch;
+    let codex_values = |field| -> Vec<String> {
+        codex_launch
+            .preset_arg_matcher(field)
+            .unwrap()
+            .occurrences(&coder_cell.args)
+            .into_iter()
+            .map(|occurrence| occurrence.value)
+            .collect()
+    };
+    assert_eq!(
+        codex_values(crate::agents::PresetField::Model),
+        vec!["gpt-5".to_owned()],
+        "restored coder argv must keep stored model: {:?}",
+        coder_cell.args
+    );
+    assert_eq!(
+        codex_values(crate::agents::PresetField::Effort),
+        vec!["high".to_owned()],
+        "restored coder argv must keep stored effort: {:?}",
+        coder_cell.args
+    );
+}
+
+#[test]
 fn member_posture_keeps_role_layers_for_a_restart() {
     let (mut teams, profiles, _) = team_configs();
     let binding = &mut teams.0.get_mut("forge").unwrap().roles[0];
