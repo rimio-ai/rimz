@@ -10439,8 +10439,9 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
     assert_eq!(cell.kind.as_str(), "codex");
     assert_eq!(cell.launch.model.as_deref(), Some("astra"));
 
-    // Launch-time rebuilds through resolve_spec_with_selection (which forces DefinitionSource::build)
-    // keep the child's harness, variant (or lack thereof), and cleared model in cell args.
+    // Launch-time rebuilds through resolve_spec_with_selection (which forces
+    // DefinitionSource::build) keep the child's harness, variant (or lack thereof), and cleared
+    // model in cell args.
     let plain_launch = crate::harness::spec::resolve_spec_with_selection(
         Some("plain_over_mini"),
         &loaded.agent_profiles,

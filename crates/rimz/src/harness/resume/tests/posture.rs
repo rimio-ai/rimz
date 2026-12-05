@@ -1591,7 +1591,8 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
         "degraded legacy resume pane argv must carry saved model and effort: {extra_args:?}"
     );
 
-    // Second degraded resume against the converted record emits no discard diagnostic and stays bare.
+    // Second degraded resume against the converted record emits no discard diagnostic and stays
+    // bare.
     let second = resolve_posture(
         PostureRequest {
             record: Some(converted),
@@ -1632,7 +1633,8 @@ fn degraded_resume_converts_legacy_agent_record_without_repeating_diagnostic() {
 fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
     let empty = ProfilesConfig::default();
 
-    // Invalid saved effort on a legacy record leaves the posture bare while still converting the row.
+    // Invalid saved effort on a legacy record leaves the posture bare while still converting the
+    // row.
     let invalid_effort = crate::agents::LaunchRecord {
         model: Some("hermes-3".into()),
         effort: Some("bogus".into()),
@@ -1668,7 +1670,8 @@ fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
     assert_eq!(hermes_rec.model.as_deref(), Some("hermes-3"));
     assert_eq!(hermes_rec.effort.as_deref(), Some("bogus"));
 
-    // Kind without an effort flag keeps saved model and drops live effort while leaving the converted record intact.
+    // Kind without an effort flag keeps saved model and drops live effort while leaving the
+    // converted record intact.
     let qwen_legacy = crate::agents::LaunchRecord {
         model: Some("qwen3-coder".into()),
         effort: Some("high".into()),
@@ -1688,7 +1691,8 @@ fn degraded_legacy_record_tuning_follows_kind_preset_rules() {
     );
     assert!(qwen_posture.degraded.is_some(), "{qwen_posture:?}");
 
-    // Session-step adapter (OpenCode) keeps effort with a model, drops effort without one, and emits no preset flags.
+    // Session-step adapter (OpenCode) keeps effort with a model, drops effort without one, and
+    // emits no preset flags.
     let opencode_with_model = crate::agents::LaunchRecord {
         model: Some("anthropic/claude-opus-4-6".into()),
         effort: Some("high".into()),

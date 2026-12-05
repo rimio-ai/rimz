@@ -446,7 +446,8 @@ pub(super) fn retired_profile_agent_key(value: &str) -> &'static str {
     }
 }
 
-/// Consumes any YAML value for a retired key without raising a serde type mismatch, returning
+/// Consumes any JSON-representable YAML value for a retired key without raising a serde type
+/// mismatch (a mapping with a non-string key still fails as a plain serde error), returning
 /// `Some(trimmed)` only for a non-empty string.
 fn retired_optional_string<'de, D: Deserializer<'de>>(
     deserializer: D,
