@@ -692,8 +692,8 @@ fn incompatible_harness_override_refuses_without_warning_or_launch_facts() {
     );
     assert!(plan.tabs.is_empty());
     assert!(plan.skipped[0].reason.label().contains(concat!(
-        "this session is claude, but --harness codex is codex; resume with a ",
-        "same-kind harness or launch fresh"
+        "this session is claude, but --harness codex is codex; resume with the same ",
+        "harness (or a launch variant of it) or launch fresh"
     )));
     assert!(plan.warnings.is_empty());
     assert!(facts.is_none());
@@ -1476,7 +1476,7 @@ fn single_resume_same_kind_harness_override_on_tiered_profile_keeps_saved_model(
     assert_eq!(
         rejected.skipped[0].reason,
         ResumeSkipReason::OverrideRejected(
-            "this session is codex, but --harness claude is claude; resume with a same-kind harness or launch fresh"
+            "this session is codex, but --harness claude is claude; resume with the same harness (or a launch variant of it) or launch fresh"
                 .into()
         )
     );

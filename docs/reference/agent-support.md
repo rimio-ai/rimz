@@ -95,7 +95,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 ### Antigravity
 
 - Named accounts need Linux and `bwrap`; `shared` (the default) runs on `~/.gemini/antigravity-cli` with only the account's login files bound over it, and `standalone` mounts the account's own directory ([accounts](./cli/accounts.md)).
-- `agy` is an alias of `antigravity`: `harness: agy` and the kind base `agents/agy.md` work as their `antigravity` spellings do.
+- `agy` is an alias of `antigravity`: `harness: agy` and the harness base `agents/agy.md` work as their `antigravity` spellings do.
 - Permission prompts and questions stay in Antigravity's UI, because RimZ installs no permission hook. An open prompt raises Waiting and routes you to the pane.
 - `--add-dir` opens each directory as an agy workspace: agy loads its `AGENTS.md`, `.agents/rules`, and `.agents/skills` and runs its `.agents/hooks.json`, without a trust prompt for it. The launch warns.
 - A [folder-trust grant](./cli/hooks-trust.md#agent-folder-trust) on the main repository covers its subdirectories and worktrees, pull-request worktrees included: a launch there passes the folder to agy as trust for that session, so agy does not ask again.
@@ -403,7 +403,7 @@ Amp has no model flag. Its `--mode` selects the agent mode, and RimZ passes the 
 
 ### Fast mode
 
-The `fast` profile, kind-base, and role field asks the provider for its fast mode (priority serving, at a higher price). Fast is on, off, or `auto`. On renders the switch below. Off renders the off switch below, so a fast mode the provider saved (a Claude `/fast`, a Codex `service_tier` in `config.toml`) stays off for that launch. `auto`, and a profile chain and kind base that set nothing, render nothing, so the provider's own default stands. `--fast` and `--no-fast` force on and off for one launch. The launch record keeps the effective value, so restart, fork, and resume replay it like the recorded model; a record that predates off replays as `auto`.
+The `fast` profile, harness-base, and role field asks the provider for its fast mode (priority serving, at a higher price). Fast is on, off, or `auto`. On renders the switch below. Off renders the off switch below, so a fast mode the provider saved (a Claude `/fast`, a Codex `service_tier` in `config.toml`) stays off for that launch. `auto`, and a profile chain and harness base that set nothing, render nothing, so the provider's own default stands. `--fast` and `--no-fast` force on and off for one launch. The launch record keeps the effective value, so restart, fork, and resume replay it like the recorded model; a record that predates off replays as `auto`.
 
 | Agent | On | Off |
 | --- | --- | --- |
@@ -421,7 +421,7 @@ The fast-mode badge follows the provider's live reading: Claude's statusline `fa
 
 ### Code mode
 
-The `code-mode` profile and kind-base field launches the provider in its own code mode. It is a profile and kind-base setting only: team roles, workflow steps, and launch flags have no override, and it follows the profile chain like `fast`. It is on, off, or `auto`. On renders the switch below, before the profile's raw `args`, and off renders the off switch below. `auto`, and a chain and kind base that set nothing, render nothing, except the `codemode` a Pi tools list names for RimZ's MCP tools (below).
+The `code-mode` profile and harness-base field launches the provider in its own code mode. It is a profile and harness-base setting only: team roles, workflow steps, and launch flags have no override, and it follows the profile chain like `fast`. It is on, off, or `auto`. On renders the switch below, before the profile's raw `args`, and off renders the off switch below. `auto`, and a chain and harness base that set nothing, render nothing, except the `codemode` a Pi tools list names for RimZ's MCP tools (below).
 
 | Agent | On | Off |
 | --- | --- | --- |
@@ -477,7 +477,7 @@ Claude Code, Antigravity, and Grok press Enter before their send-now chord, so a
 
 ### Auto-compaction window
 
-The `auto-compact` field on a profile, kind base, or team role sets the agent's auto-compaction ceiling, as a token count from 100k through 1M inclusive: `"200k"`, `"200000"`, or `"1m"`. RimZ rejects anything outside that range before launch, so `"200"` fails instead of meaning something different to each CLI. This is separate from [RimZ smart compaction](../guide/configuration.md#smart-compaction), which uses a seat line for a mid-turn reminder to compact and for compact-first delivery without changing the ceiling. Reminder participation derives from compact-command, context, and compaction coverage, a native turn-start hook, and a hook reply that carries added context. The configuration guide lists skipped kinds, and `rimz doctor` reports detected skips. Which agents accept a trailing instruction when you compact by hand is in [`rimz agents compact`](./cli/agents.md#compact).
+The `auto-compact` field on a profile, harness base, or team role sets the agent's auto-compaction ceiling, as a token count from 100k through 1M inclusive: `"200k"`, `"200000"`, or `"1m"`. RimZ rejects anything outside that range before launch, so `"200"` fails instead of meaning something different to each CLI. This is separate from [RimZ smart compaction](../guide/configuration.md#smart-compaction), which uses a seat line for a mid-turn reminder to compact and for compact-first delivery without changing the ceiling. Reminder participation derives from compact-command, context, and compaction coverage, a native turn-start hook, and a hook reply that carries added context. The configuration guide lists skipped kinds, and `rimz doctor` reports detected skips. Which agents accept a trailing instruction when you compact by hand is in [`rimz agents compact`](./cli/agents.md#compact).
 
 | Agent | Auto-compaction window | How the agent receives it |
 | --- | :--: | --- |
@@ -489,7 +489,7 @@ The `auto-compact` field on a profile, kind base, or team role sets the agent's 
 | DeepSeek | ✗ | skipped with a warning at launch: `dsh-compaction-basic` runs its own built-in auto-compaction (`auto: true`, `thresholdRatio: 0.8`, `headroomTokens: 65536`) with no launch window flag, so RimZ does not layer a second ceiling on top |
 | Every other agent | ✗ | skipped with a warning at launch: RimZ enforces a window only on an agent whose interrupt key and stop it has checked |
 
-Profiles without an explicit or inherited `auto-compact` use their kind base's, then the machine [`[harness] auto_compact`](../guide/configuration.md#auto-compaction-ceiling) default: when unset, `272k` on every native-enforced or RimZ-enforced kind. An explicit token count replaces it; `"off"` applies no machine ceiling. This covers Markdown definitions and trusted project TOML profiles. Bare-kind launches get no injected ceiling. A switch with `--harness` applies the unset default to the final enforced kind, and a switch to a provider with no enforcer silently drops this injected default, while a declared value warns instead. The clamps above still apply.
+Profiles without an explicit or inherited `auto-compact` use their harness base's, then the machine [`[harness] auto_compact`](../guide/configuration.md#auto-compaction-ceiling) default: when unset, `272k` on every native-enforced or RimZ-enforced kind. An explicit token count replaces it; `"off"` applies no machine ceiling. This covers Markdown definitions and trusted project TOML profiles. Bare-kind launches get no injected ceiling. A switch with `--harness` applies the unset default to the final enforced kind, and a switch to a provider with no enforcer silently drops this injected default, while a declared value warns instead. The clamps above still apply.
 
 ## The wiring matrix
 

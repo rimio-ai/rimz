@@ -89,7 +89,7 @@ Some keys fail the read outright because they describe machine state or a retire
 
 ### How far the hash reaches
 
-The hash covers repository definitions and what they reference by name, never the contents of a machine definition. A repo profile's `extends` may name only another repo profile (`RepoProfileEscapesTrust` otherwise), while `harness` selects a registered runtime (which still uses its kind base), and a repo team role binds only repo profiles. A repo profile or team therefore runs only hashed definitions. A repo task runs at the project root, or in the RimZ-owned worktree its hashed `worktree` names, and its `agent` may name a machine profile. The task's reference to it is hashed, and the machine profile's contents follow the machine config.
+The hash covers repository definitions and what they reference by name, never the contents of a machine definition. A repo profile's `extends` may name only another repo profile (`RepoProfileEscapesTrust` otherwise), while `harness` selects a registered runtime (which still uses its harness base), and a repo team role binds only repo profiles. A repo profile or team therefore runs only hashed definitions. A repo task runs at the project root, or in the RimZ-owned worktree its hashed `worktree` names, and its `agent` may name a machine profile. The task's reference to it is hashed, and the machine profile's contents follow the machine config.
 
 ## Launch-time enforcement
 

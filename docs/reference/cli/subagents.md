@@ -25,7 +25,7 @@ rimz subagents launch reviewer --prompt-file /tmp/review-brief.md
 rimz subagents codex "find the smallest safe fix" --wait
 ```
 
-The bare form and `launch` are the same command. `PROFILE` is a `subagents/<name>.md` profile (or trusted project child profile) or an agent kind (`claude`, `codex`, ...). The launch prints the child's petname on stdout and returns at once, with a receipt on stderr that names the coming fleet report, its response file, and the `wait` command that checks on it, so a parent can start several children in a row and keep working. The [fleet report](#the-fleet-report) delivers the result, and `rimz subagents wait <petname>` says where the child stands.
+The bare form and `launch` are the same command. `PROFILE` is a `subagents/<name>.md` profile (or trusted project child profile) or a harness (`claude`, `codex`, ...). The launch prints the child's petname on stdout and returns at once, with a receipt on stderr that names the coming fleet report, its response file, and the `wait` command that checks on it, so a parent can start several children in a row and keep working. The [fleet report](#the-fleet-report) delivers the result, and `rimz subagents wait <petname>` says where the child stands.
 
 If tier routing moves the child, one stderr warning names its profile, tier, chosen model and every passed entry with its reason, including full build errors. Inspect the recorded tier and passes with [`rimz agents show`](./agents.md#show--inspect). A follow-up that resumes the child prints no new routing warning.
 
@@ -56,7 +56,7 @@ rimz subagents wait "$first" "$second"
 | `--isolation host\|scoped\|sandbox` | the parent's recorded override, else the child's profile default, else `agents.isolation` | Under a `sandbox` parent, explicit `host` or `scoped` overrides refuse and looser defaults clamp to `sandbox` with a note. Under a `host` or `scoped` parent, the child's resolved level stands. |
 | `--yolo` | off | Run the child in yolo mode, up to the parent's own recorded mode. A parent with no recorded mode is treated as auto, so the flag refuses there. Launch the parent with `--yolo` or a `mode: yolo` definition to allow it. |
 | `--description <TEXT>` | none | Seed the child card's description; the fleet report uses it as the task label. |
-| `--model`, `--tier`, `--harness`, `--effort`, `--fast` or `--no-fast`, `--max-turns`, `-- <ARGS>` | from the profile | Override the concrete model or tier (mutually exclusive), pin a registered provider harness (kind, alias, or launch variant, never a profile), set reasoning effort, turn the provider's [fast mode](../agent-support.md#fast-mode) on or off, cap agentic turns, or append provider argv. |
+| `--model`, `--tier`, `--harness`, `--effort`, `--fast` or `--no-fast`, `--max-turns`, `-- <ARGS>` | from the profile | Override the concrete model or tier (mutually exclusive), pin a registered harness (name, alias, or launch variant, never a profile), set reasoning effort, turn the provider's [fast mode](../agent-support.md#fast-mode) on or off, cap agentic turns, or append provider argv. |
 
 Run `rimz subagents launch --help` for the exact spellings. The global flags are on the [CLI page](../cli.md#global-flags).
 
@@ -111,7 +111,7 @@ JSON
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `profile` | yes | Profile or agent kind, as for a single launch |
+| `profile` | yes | Profile or harness, as for a single launch |
 | `cwd` | no | Existing working directory, as for `--cwd` on a single launch |
 | `add_dirs` | no | Array of additional directory paths, as for repeated `--add-dir`; validated with the whole list before launching any child |
 | `empty_dir` | no | Boolean, as for `--empty-dir`; requires a private empty cwd, including beside `cwd` |
@@ -123,7 +123,7 @@ JSON
 | `grace` | no | Reporting time after the deadline, as a duration string (`"5m"`); `"0s"` kills at the deadline |
 | `model` | no | Model override |
 | `tier` | no | `intern`, `junior`, `senior`, or `principal`; conflicts with `model` |
-| `harness` | no | Pin a registered provider harness (kind, alias, or launch variant, never a profile); passing the retired `agent` key refuses with the migration hint |
+| `harness` | no | Pin a registered harness (name, alias, or launch variant, never a profile); passing the retired `agent` key refuses with the migration hint |
 | `effort` | no | Reasoning effort |
 | `fast` | no | `true` as `--fast`, `false` as `--no-fast` |
 | `max_turns` | no | Maximum agentic turns |
@@ -237,7 +237,7 @@ A plain shell in the project directory has no current channel even when a team r
 | `name`, `handle` | Petname (`null` when the child has none), and the shortest address that resolves back to the child, which can carry `#lane` |
 | `parent` | The parent's address, as `agents list` prints it; `null` when the parent's row is gone |
 | `channel` | The child's lane; omitted when it has none |
-| `kind` | Agent kind |
+| `kind` | Harness |
 | `status` | The `AGENT` status, as `rimz agents list --json` prints it for the same child |
 | `description` | Current one-line description; omitted when empty |
 | `turn_error` | The provider error that explains `status`, with the fields `rimz agents list --json` uses: `class` (`paused_rate_limit`, `paused_spend_limit`, `paused_overloaded`, `unknown`, `not_entitled`, `failed`) and `label`, the provider's message or `null`; omitted when there is none. The flat `error` key carries the same class in the filter's spelling (`rate-limit`) |
@@ -345,7 +345,7 @@ rimz subagents profiles --json --path
 
 `profiles` lists what a child can launch from as compact cards: child definitions with their agent, model, effort, and description. Each first line ends with the [origin label](../definitions.md#validation-and-failures) in brackets, including `[project]` for a trusted project's profile and `[mine → crew]` for a home definition inheriting from pack `crew`. It works from any shell. `--path` adds each entry's defining file.
 
-A [kind base](../definitions.md#kind-bases) (`agents/<kind>.md`) is listed under its kind's name, since a child can launch from it. An agent kind with no home or pack kind base is launchable directly but is not listed. Direct profiles belong to `rimz agents` and are not listed either, and neither are teams, because a launch creates one agent.
+A [harness base](../definitions.md#harness-bases) (`agents/<kind>.md`) is listed under its kind's name, since a child can launch from it. A harness with no home or pack harness base is launchable directly but is not listed. Direct profiles belong to `rimz agents` and are not listed either, and neither are teams, because a launch creates one agent.
 
 `--json` prints an array of objects with `name`, `source` (`profile`), and `origin` (`mine`, `pack`, `workflow`, or `project`), plus `agent`, `model`, `effort`, `description`, and `allowed_tools` (an array of permission rules) when set, `fast: true` only when the profile sets fast mode, and the absolute `path` only with `--path`. A card with a nonempty permission-rule list adds an `allowed-tools:` line after the description. `pack` is present only for a pack origin, `workflow` only for a workflow origin, and `inherits` only for a definition's own qualified `extends:` parent. Tiered profiles also carry `tier` and `tier_fallback`; cards show the tier beside the concrete model and mark a fallback.
 
@@ -361,7 +361,7 @@ A child launched through `rimz subagents` is told to complete its assignment its
 - The child's launch serves neither the `rimz-subagents` nor the `rimz-loop` capability of RimZ's [MCP server](./mcp.md), and the `schedule` tool refuses a booking whose caller is a subagent.
 - The instruction goes into the provider's appended system prompt where the adapter supports one (including Qoder), and onto the end of the user prompt otherwise.
 - The child's skill view withholds model invocation of `rimz-subagents`, `rimz-agents`, and `rimz-teams` where skill restrictions are supported, whether or not the profile configures a list. Other skills keep the profile's policy ([skill views](../../internals/sandbox.md#profile-skill-views)).
-- Where the provider has a verified switch, its native delegation tool is disabled: Claude's `Agent` tool is denied, Codex's native agents are disabled, OpenCode's built-in subagent tool is removed, and Grok receives `--no-subagents`. Other providers keep their native tools. The same native switch applies to parents offered RimZ delegation: the callable `rimz-subagents` skill or the served `subagent` MCP tool, plus an available catalog; a parent whose `tools:` names `Agent` beside a blanket RimZ grant is offered neither ([native tools and RimZ capabilities](../definitions.md#native-tools-and-rimz-capabilities)); with neither, or on a parent that runs on a [built-in kind base](../definitions.md#kind-bases), a parent's tools stay as its tools list renders them.
+- Where the provider has a verified switch, its native delegation tool is disabled: Claude's `Agent` tool is denied, Codex's native agents are disabled, OpenCode's built-in subagent tool is removed, and Grok receives `--no-subagents`. Other providers keep their native tools. The same native switch applies to parents offered RimZ delegation: the callable `rimz-subagents` skill or the served `subagent` MCP tool, plus an available catalog; a parent whose `tools:` names `Agent` beside a blanket RimZ grant is offered neither ([native tools and RimZ capabilities](../definitions.md#native-tools-and-rimz-capabilities)); with neither, or on a parent that runs on a [built-in harness base](../definitions.md#harness-bases), a parent's tools stay as its tools list renders them.
 
 `[agents] max-chain-length` does not apply to subagent launches, since a child cannot extend the chain. It governs successive peer launches through `rimz agents` and `rimz teams`; [`rimz agents molt`](./agents.md#molt) replaces the caller at the same generation instead. Subagents cannot molt.
 

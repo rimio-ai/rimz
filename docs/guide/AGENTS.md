@@ -47,7 +47,7 @@ The left column is the word to use. A synonym for one of these is a bug, and a t
 | truecolor | One word, matching the `COLORTERM` value. |
 | cell art | The sextant render tier. |
 | handle | `@name`. |
-| profile, kind base | The two definition shapes: `agents/<kind>.md` or `agents/<alias>.md` is a kind base, every other file under `agents/` is a profile. |
+| profile, harness base | The two definition shapes: `agents/<kind>.md` or `agents/<alias>.md` is a harness base, every other file under `agents/` is a profile. |
 | permission mode | What an agent may do without asking. Never "posture", which the reference reserves for launch posture. |
 | cohort | One live copy of a team. |
 | the subagents and waits line | The counted line on an agent card, above its subagent, wait, launched, and booked entries. Never "delegation title" (the code's name for it), "section line", or "done title". |

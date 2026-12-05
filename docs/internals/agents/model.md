@@ -22,6 +22,7 @@ Everything on this page is provider-neutral. An integration that emits well-form
 
 | Term | Meaning |
 | --- | --- |
+| harness | The provider CLI RimZ runs; code calls its canonical identity `kind` ([`AgentKind`](../../../crates/rimz/src/ids.rs)) and its runnable choice, including an optional launch variant, [`Runtime`](../../../crates/rimz/src/agents/registry.rs). |
 | agent kind | A wired integration (`claude`, `codex`, `amp`, `copilot`, `kimi`, `pi`, `opencode`, `antigravity`, `droid`, `kiro`, `qwen`, `grok`, `hermes`, `qoder`, `omp`, `muse`, `minimax`, `deepseek`) or a machine-tier [process plugin](./plugin.md), described by an [`AgentSpec`](../../../crates/rimz/src/agents/definition.rs). |
 | session | Identity: the id the agent's own hooks report. Every durable fact attaches to a session, keyed `(kind, agent_id)`. |
 | agent instance | Presence: a live local pane running a known agent right now, read from the multiplexer on every snapshot. Joining instances to sessions is [instances.md](./instances.md). |

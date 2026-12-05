@@ -107,7 +107,7 @@ The context lines render as Markdown under the [agent prose](../cli.md#agent-pro
 | `ask_id` | The ask's id. Pass it to `answer` to answer this prompt and no later one. |
 | `agent.handle` | The agent's address; for a provider subagent, the root agent's address. |
 | `agent.name` | The subagent's name. Present only on a provider subagent's ask. |
-| `agent.kind` | The agent kind, such as `claude`. |
+| `agent.kind` | The harness, such as `claude`. |
 | `agent.channel` | The agent's channel. Absent when it has none. |
 | `kind` | `permission`, `plan_approval`, or `question`. |
 | `delivery` | `blocking` owns the agent's input; `async` is a native question asked while continuing; `raised` is an explicitly raised question, independent of native input ownership. |

@@ -17,7 +17,7 @@ rimz packs reset <PACK>:<NAME> [--type <TYPE>] [--identical]
 rimz packs reset <PACK> [--type <TYPE>] --identical
 ```
 
-Pack names use `[A-Za-z0-9_-]+` and are unique across installed sources, so a third-party pack for one provider carries an owner prefix (`acme-claude`). Item types are `agents`, `subagents`, `teams`, `traits`, `skills`, and `workflows`. Kind bases belong to `agents`, not a separate type. Qualified `<pack>:<name>` keys select items for exclusions and definition `extends:` parents; they are not launch specs.
+Pack names use `[A-Za-z0-9_-]+` and are unique across installed sources, so a third-party pack for one provider carries an owner prefix (`acme-claude`). Item types are `agents`, `subagents`, `teams`, `traits`, `skills`, and `workflows`. Harness bases belong to `agents`, not a separate type. Qualified `<pack>:<name>` keys select items for exclusions and definition `extends:` parents; they are not launch specs.
 
 ## Install from Git
 
@@ -180,7 +180,7 @@ Including one item while its type remains excluded fails with the whole-type inc
 
 `--set <field>=<value>`, repeatable, writes the field into each inheriting override and opens no editor: `rimz packs customize crew:brainstormer crew:writer --set model=fable` pins both profiles to one model, replacing an inherited `tier:` or `model:`. The field must be a profile frontmatter field other than `extends` and `name`, which customize writes itself; setting `description` replaces the shipped one. The value is read as one YAML value, so `--set tools='[Read, Grep]'` sets a list. An unknown field, a value that is not one YAML value, a value the profile schema refuses, `--set` with `--copy`, and `--set` on a copy-only item each exit 2 naming the cause.
 
-`--copy` writes the shipped bytes instead of inheriting. Teams, traits, kind bases, skills, and workflows require it. A skill or workflow copies the whole directory, including ancillary files and empty directories; symlinks and other non-regular entries refuse the copy. A failed definition cannot be inherited, but `--copy` can preserve its bytes for repair. Copies stop following changes to the copied file; its parent, trait, and skill references still resolve through the merged chains.
+`--copy` writes the shipped bytes instead of inheriting. Teams, traits, harness bases, skills, and workflows require it. A skill or workflow copies the whole directory, including ancillary files and empty directories; symlinks and other non-regular entries refuse the copy. A failed definition cannot be inherited, but `--copy` can preserve its bytes for repair. Copies stop following changes to the copied file; its parent, trait, and skill references still resolve through the merged chains.
 
 An already-overridden item refuses, naming its winning path and the `diff` and `reset` commands. Any existing file, directory, or symlink at the destination also refuses, and nothing is replaced. Excluded items refuse all three override verbs and name the item or whole-type `include` command. An ambiguous name requires `--type`, as with exclusions.
 

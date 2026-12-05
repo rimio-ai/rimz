@@ -12,7 +12,7 @@ pub(super) struct MoltArgs {
     /// Read the note from stdin; an inline instruction goes first.
     #[arg(long)]
     pub(super) stdin: bool,
-    /// Provider harness for the fresh session (kind, alias, or launch variant).
+    /// Harness for the fresh session (name, alias, or launch variant).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]

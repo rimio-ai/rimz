@@ -1046,7 +1046,7 @@ pub struct SubagentArgs {
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Provider harness (kind, alias, or launch variant); omit unless asked.
+    /// Harness (name, alias, or launch variant); omit unless asked.
     pub harness: Option<String>,
 }
 
@@ -1088,7 +1088,7 @@ struct AgentArgs {
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Provider harness (kind, alias, or launch variant); omit unless asked.
+    /// Harness (name, alias, or launch variant); omit unless asked.
     pub harness: Option<String>,
     /// RimZ worktree name (kebab-case, <=2 words); created if missing. Mutually exclusive with
     /// `cwd`.
@@ -1484,7 +1484,7 @@ pub struct SelfMoltArgs {
     pub model: Option<String>,
     /// Reasoning effort for the fresh session; defaults to yours.
     pub effort: Option<String>,
-    /// Provider harness (kind, alias, or launch variant); defaults to yours.
+    /// Harness (name, alias, or launch variant); defaults to yours.
     pub harness: Option<String>,
     /// Rest after this turn before closing (`s`/`m`/`h`/`d`); closes at turn end if omitted.
     pub when_idle: Option<String>,

@@ -195,7 +195,7 @@ declare function agent(block: Agent): Promise<AgentResult>;
 
 interface Agent {
   /**
-   * Agent profile, registered provider kind or launch variant, or `team.role`; one seat,
+   * Agent profile, registered harness or launch variant, or `team.role`; one seat,
    * never a team.
    */
   profile: string;
@@ -216,7 +216,7 @@ interface Agent {
    * is otherwise refused.
    */
   existing?: boolean;
-  /** Provider harness to run the agent on (kind, alias, or launch variant); omit unless asked. */
+  /** Harness to run the agent on (name, alias, or launch variant); omit unless asked. */
   harness?: string;
   /** Override the profile's model; omit unless asked. */
   model?: string;

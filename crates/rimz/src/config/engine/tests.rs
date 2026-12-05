@@ -892,7 +892,7 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 };
                 resume(&req, t, p)
             }),
-            "Conflict: this session is codex, but --harness claude is claude; resume with a same-kind harness or launch fresh",
+            "Conflict: this session is codex, but --harness claude is claude; resume with the same harness (or a launch variant of it) or launch fresh",
         ),
         (
             "resume: same-kind variant harness switches interface and keeps record",

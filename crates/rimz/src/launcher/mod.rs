@@ -2349,8 +2349,8 @@ fn apply_picker_harness(layout: &mut LayoutSpec, harness: crate::agents::Runtime
     };
     if harness.kind() != cell.kind.as_str() {
         bail!(
-            "this picker is {}, but --harness {} is {}; resume with a same-kind harness or \
-             launch fresh",
+            "this picker is {}, but --harness {} is {}; resume with the same harness (or a launch \
+             variant of it) or launch fresh",
             cell.kind,
             harness.name(),
             harness.kind()

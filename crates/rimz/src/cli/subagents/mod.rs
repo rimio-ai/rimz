@@ -184,7 +184,7 @@ struct SubagentLaunchArgs {
     /// Require a private empty working directory, also beside --cwd.
     #[arg(long)]
     empty_dir: bool,
-    /// Configured subagent profile or agent kind.
+    /// Configured subagent profile or harness.
     #[arg(
         value_name = "PROFILE",
         add = clap_complete::ArgValueCandidates::new(crate::cli::complete::subagent_profiles)
@@ -214,7 +214,7 @@ struct SubagentLaunchArgs {
     /// Capability tier for the child.
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
-    /// Provider harness to run the child on (kind, alias, or launch variant).
+    /// Harness to run the child on (name, alias, or launch variant).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]

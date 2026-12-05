@@ -264,7 +264,7 @@ fn drop_field_null(field: &mut Value) {
     reason = "serde tombstone for retired `agent` key"
 )]
 pub struct Agent {
-    /// Agent profile, registered provider kind or launch variant, or `team.role`; one seat,
+    /// Agent profile, registered harness or launch variant, or `team.role`; one seat,
     /// never a team.
     pub profile: String,
     /// The brief: the agent's first turn.
@@ -277,7 +277,7 @@ pub struct Agent {
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Provider harness to run the agent on (kind, alias, or launch variant); omit unless asked.
+    /// Harness to run the agent on (name, alias, or launch variant); omit unless asked.
     pub harness: Option<String>,
     /// Kebab-case worktree name (at most two words); not with `cwd`. A new one branches from
     /// `agents.worktree.base` when set, else from the `HEAD` of the main checkout; a `team.role`
