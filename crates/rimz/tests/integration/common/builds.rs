@@ -15,11 +15,15 @@ impl RoomBuilds {
     pub fn new(env: &Env) -> Self {
         env.record(&env.project_root);
         let binary = env.rimz_bin();
-        let binaries = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
-        let first = binaries.path().join("rimz");
-        std::fs::hard_link(binary, &first).unwrap();
         let builds = env.rimz_home().join("builds");
         std::fs::create_dir_all(&builds).unwrap();
+        let binaries = tempfile::tempdir_in(env.rimz_home()).unwrap();
+        let first = binaries.path().join("rimz");
+        // Keep `first` on the test home's filesystem so every `record_room_bin` hard-links it
+        // instead of copying the debug binary across filesystems on each record.
+        if std::fs::hard_link(&binary, &first).is_err() {
+            std::fs::copy(&binary, &first).unwrap();
+        }
         let patched = builds.join("second-rimz");
         let note = env.project_root.join("build-id.note");
         let dump = Command::new("objcopy")
