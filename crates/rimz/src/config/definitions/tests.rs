@@ -9772,6 +9772,21 @@ fn retired_profile_agent_key_refuses_every_tree_and_value_shape() {
             vec!["`agent:`", "`extends: parent`"],
         ),
         (
+            "yaml_null_string",
+            "agent: 'null'",
+            vec!["`agent:`", "`extends: 'null'`"],
+        ),
+        (
+            "yaml_bool_string",
+            "agent: 'true'",
+            vec!["`agent:`", "`extends: 'true'`"],
+        ),
+        (
+            "yaml_digits_string",
+            "agent: '123'",
+            vec!["`agent:`", "`extends: '123'`"],
+        ),
+        (
             "null",
             "agent: null",
             vec!["`agent:`", "`harness:", "`extends:"],
@@ -10024,6 +10039,11 @@ fn retired_team_role_agent_key_refuses_and_publishes_nothing() {
             "agent_only",
             "  - agent: worker\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
             vec!["`agent:`", "`profile: worker`"],
+        ),
+        (
+            "agent_yaml_null_string",
+            "  - agent: 'null'\n    role: lead\n    owns: [Plan, Implement]\n  - profile: worker\n    role: judge\n    owns: [Review]",
+            vec!["`agent:`", "`profile: 'null'`"],
         ),
         (
             "agent_beside_profile",
