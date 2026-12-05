@@ -6295,3 +6295,140 @@ roles = [{ role = "lead", profile = "old_runtime" }]
         );
     }
 }
+
+#[test]
+fn trusted_toml_profile_keeps_portable_settings_on_unpinned_role_model_move() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    seed_definition_home(home.path());
+    std::fs::create_dir_all(project.path().join(".rimz/prompts")).unwrap();
+    let prompt_path = project.path().join(".rimz/prompts/x.md");
+    std::fs::write(&prompt_path, "Profile x craft.\n").unwrap();
+
+    let (machine, launch) = load_trusted_project(
+        home.path(),
+        project.path(),
+        "",
+        r#"
+[profiles.x]
+description = "Portable project profile."
+harness = "claude"
+model = "opus"
+effort = "low"
+system-prompt-file = "prompts/x.md"
+args = "--claude-only"
+
+[agents.teams.crew]
+leader = "lead"
+roles = [{ role = "lead", profile = "x", model = "astra" }]
+"#,
+    );
+
+    // On its own provider, `x` carries its Claude args.
+    let base = first_cell(
+        launch_under(
+            &launch,
+            &machine.tiers,
+            ProfileScope::Agents,
+            "x",
+            None,
+            None,
+            None,
+            |_, _| None,
+        )
+        .unwrap(),
+    );
+    assert_eq!(base.kind.as_str(), "claude");
+    assert!(base.args.iter().any(|arg| arg == "--claude-only"));
+
+    // Unpinned team role model `astra` moves the seat onto Codex, keeping `x`'s portable effort
+    // and prompt while taking the role's model and dropping Claude `args`.
+    for spec in ["crew", "crew.lead"] {
+        let cell = first_cell(
+            launch_under(
+                &launch,
+                &machine.tiers,
+                ProfileScope::Agents,
+                spec,
+                None,
+                None,
+                None,
+                |_, _| None,
+            )
+            .unwrap(),
+        );
+        assert_eq!(cell.kind.as_str(), "codex", "{spec}");
+        assert_eq!(cell.launch.model.as_deref(), Some("astra"), "{spec}");
+        assert_eq!(cell.launch.effort.as_deref(), Some("low"), "{spec}");
+        assert_eq!(
+            cell.system_prompt_file,
+            Some(crate::config::PromptSource::File(prompt_path.clone())),
+            "{spec}"
+        );
+        assert!(
+            !cell.args.iter().any(|arg| arg == "--claude-only"),
+            "{spec}: Claude args must drop on Codex move: {:?}",
+            cell.args
+        );
+    }
+}
+
+#[test]
+fn trusted_toml_profile_keeps_portable_settings_on_unpinned_tier_climb() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    seed_definition_home(home.path());
+    std::fs::create_dir_all(project.path().join(".rimz/prompts")).unwrap();
+    let prompt_path = project.path().join(".rimz/prompts/x.md");
+    std::fs::write(&prompt_path, "Profile x craft.\n").unwrap();
+
+    let (machine, launch) = load_trusted_project(
+        home.path(),
+        project.path(),
+        "[tiers]\nsenior = [\"opus\", \"astra\"]\n",
+        r#"
+[profiles.x]
+description = "Portable project profile."
+harness = "claude"
+model = "opus"
+effort = "low"
+system-prompt-file = "prompts/x.md"
+args = "--claude-only"
+"#,
+    );
+
+    // Unpinned `--tier senior` skips unavailable `opus` (Claude) and falls through to `astra`
+    // (Codex), keeping `x`'s portable effort and prompt while dropping Claude `args`.
+    let cell = first_cell(
+        launch_under(
+            &launch,
+            &machine.tiers,
+            ProfileScope::Agents,
+            "x",
+            Some(super::super::tiers::ModelTier::Senior),
+            None,
+            None,
+            |kind, _| (kind == "claude").then_some(crate::agents::TierSkipReason::LoggedOut),
+        )
+        .unwrap(),
+    );
+    assert_eq!(cell.kind.as_str(), "codex");
+    assert_eq!(cell.launch.model.as_deref(), Some("astra"));
+    assert_eq!(cell.launch.effort.as_deref(), Some("low"));
+    assert_eq!(
+        cell.system_prompt_file,
+        Some(crate::config::PromptSource::File(prompt_path))
+    );
+    assert!(
+        !cell.args.iter().any(|arg| arg == "--claude-only"),
+        "Claude args must drop on Codex tier move: {:?}",
+        cell.args
+    );
+    let stamp = cell.launch.tier.as_ref().expect("tier stamp");
+    assert_eq!(stamp.tier, super::super::tiers::ModelTier::Senior);
+    assert_eq!(stamp.model, "astra");
+    assert!(
+        stamp.skipped.iter().any(|skip| skip.model == "opus"),
+        "expected tier walk to skip unavailable opus before picking astra: {stamp:?}"
+    );
+}

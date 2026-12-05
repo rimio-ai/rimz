@@ -2036,10 +2036,12 @@ fn build_launched<'a>(
         names: Vec::new(),
     };
     if let (Some(key), Some(root)) = (l.key, l.root) {
-        // Without `--harness`, a launch-time move onto another kind drops the row and runs on
-        // the new kind's base under its own name; an explicit `--harness` pin (or a seat-chain
-        // read pinned to the seat's actual `target_kind`) keeps a non-kind-base profile's
-        // portable settings and drops provider-specific args.
+        // Fallback for rows with no `DefinitionSource` (direct-deserialized rows and kind bases;
+        // trusted project TOML rows carry a `DefinitionSource` and take the rebuild arm above).
+        // Without `--harness`, a launch-time move onto another kind drops the row and runs on the
+        // new kind's base under its own name; an explicit `--harness` pin (or a seat-chain read
+        // pinned to the seat's actual `target_kind`) keeps a non-kind-base row's portable settings
+        // and drops provider-specific args.
         let keep_pinned_row = (harness.is_some() || req.target_kind.is_some()) && !root.kind_base;
         if kind == l.kind || (l.kind.is_empty() && root.inherit_model) || keep_pinned_row {
             let mut layer_profile = strip_direct_only(Cow::Borrowed(root), req.subagent_scope);
