@@ -280,8 +280,7 @@ pub(super) fn render_spend(
         }
         if role.is_none() && profile_role == RoleView::Subagents {
             let total = active.select(&stats.total).usd;
-            let unassigned = stats.no_owner(active);
-            if unassigned >= 0.01 {
+            if let Some(unassigned) = stats.visible_no_owner(active) {
                 lines.push(String::new());
                 lines.push(format!(
                     "  {} {} {:>6.1}%",
@@ -296,7 +295,7 @@ pub(super) fn render_spend(
                     share_of(unassigned, total) * 100.0,
                 ));
                 let ownerless = active.select(&stats.ownerless_subagents).usd;
-                if ownerless >= 0.01 {
+                if ownerless >= NO_OWNER_MIN_USD {
                     lines.push(render::paint(
                         render::palette::muted(),
                         &format!(

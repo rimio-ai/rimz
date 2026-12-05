@@ -3,18 +3,24 @@ source: crates/rimz/src/cli/stats/tests/held.rs
 expression: text
 ---
 
+                                    RimZ · The control room for your coding agents
+
+   Token activity
+            Nov     Dec       Jan     Feb     Mar       Apr     May     Jun       Jul     Aug       Sep     Oct
+      Mon · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · █ █ █ █ █ █ █ █ █
+          · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · █ █ █ █ █ █ █ █ █
+      Wed · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · ▓ · · · · · █ █ █ █ █ █ █ █ █
+          · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · █ █ █ █ █ █ █ █ █ █
+      Fri · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · █ █ █ █ █ █ █ █ █ █
+          · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · █ █ █ █ █ █ █ █ █
+          · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · · █ █ █ █ █ █ █ █ █
+     Less · ░ ▒ ▓ █ More                   66 active days since Oct 27 2025 · streak 65 days · busiest Oct 22
 
    Today $1,024  ·  7 days $5,239  ·  30 days $24,571  ·  [ 52 weeks $56,300 ]
 
    Spend per week · last 52 weeks
-
-         ┤                                                                           ▁
-    $20k ┤                                                                           █
-         ┤                                                                           █
-         ┤                                                                           █
-    $10k ┤                                                                           █
-         ┤                                                                           █                     ▅ ▅ ▅ ▄
-   $1.1k ┼ ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄█┄┄┄┄┄┄┄┄┄▁┄▅┄▅┄▅┄▅┄▆┄█┄█┄█┄█
+    $20k ┤                                                                           ▆
+   $1.1k ┼ ┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄█┄┄┄┄┄┄┄┄┄▁┄▁┄▁┄▁┄▁┄▂┄▄┄▄┄▄┄▃
       $0 └─Oct 31                    Jan 30                    May 1                     Jul 31                now
 
    Models                                                                                  HIT       TOK/S  TOKENS
@@ -22,21 +28,16 @@ expression: text
    █ Astra 6       $18,236  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━         32%          98%          50   18.3B
    █ Fable 5.1      $8,342  ━━━━━━━━━━━━━━━━━━━                               15%          93%          50    4.5B
    █ Sol 6.1        $7,460  ━━━━━━━━━━━━━━━━━                                 13%          97%          50   46.5B
-   █ Small            $687  ━━                                                 1%          94%          50    1.8B
-   █ Unknown model    $103                                                    <1%          94%          50    2.1B
+   █ Other            $790  ━━                                                 1%          94%           –    3.9B
 
-   Providers                                                 Where it went · roles recorded since Oct 15
-   ██████████████████████████████████████████████████████    ███████▒▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
-   █ Claude     $30,317   96% hit   2,631 sessions   13%     █ Teams     $7,212  13%
-   █ Codex      $25,983   97% hit  17,985 sessions   87%     ▒ Agents    $2,071   4%
-   █ Pi             <$1                 3 sessions           ░ No owner $47,017  84%
+   Teams $7,212 · roles since Oct 15            AGENT-TIME   Providers                                 HIT  SESSIONS
+   ● recon     $6,005  ━━━━━━━━━━━━━━━━━━━━━  83%   18h10m   █ Claude   $30,317  ━━━━━━━━━━━━━━━━━━━   96%     2,631
+   ● forge       $949  ━━━                    13%    2h40m   █ Codex    $25,983  ━━━━━━━━━━━━━━━━      97%    17,985
+   ● Other       $258  ━                       4%    1h40m   █ Pi           <$1                          –         3
 
-   Teams            $7,212                                                          AGENT-TIME  MSGS  TOKENS
-   ● recon          $6,005  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  83%       18h10m    34   13.5B
-   ● forge            $949  ━━━━━━━━                                          13%        2h40m    10    1.8B
-   ● spot             $158  ━                                                  2%          29m     3    336M
-   ● mill             $101  ━                                                  1%        1h11m     4    225M
+   Agents $2,071 · no owner $47,017                          Subagents $3,852
+   ● brainstormer     $609  ━━━━━━━━━━━━━             29%    ● implementer    $2,429  ━━━━━━━━━━━━━━━━━━━━━━━━  63%
+   ● yagni            $367  ━━━━━━━━                  18%    ● explorer         $435  ━━━━                      11%
+   ● Other          $1,095  ━━━━━━━━━━━━━━━━━━━━━━━━  53%    ● Other            $988  ━━━━━━━━━━                26%
 
-   Assists  17 kinds · rimz stats --assists for the timeline
-
-   ←/→ range · t/w/m/y jump · r reload · q quit
+   Assists  17 kinds · rimz stats --assists                             ←/→ range · t/w/m/y jump · r reload · q quit

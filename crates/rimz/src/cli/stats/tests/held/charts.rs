@@ -131,6 +131,19 @@ fn dashboard_chart_and_heatmap_titles_have_one_empty_line() {
             "{output}"
         );
     }
+    let (capped, capped_assists) = capped_fixture();
+    for tab in Window::TABS {
+        let output = strip_ansi(&frame(&capped, &capped_assists, tab, 103, Some(56)).text);
+        let lines = output.lines().collect::<Vec<_>>();
+        for title in ["Spend per", "Token activity"] {
+            let start = lines.iter().position(|line| line.contains(title)).unwrap();
+            assert!(!lines[start + 1].is_empty(), "{tab:?}: {title}\n{output}");
+        }
+        assert!(
+            lines.iter().any(|line| line.starts_with("   Mon ")),
+            "heatmap keeps 1-col shift without title blank:\n{output}"
+        );
+    }
 }
 
 fn plot(stats: &Stats, assists: &TabAssists, tab: Window, width: usize) -> Vec<String> {
