@@ -603,7 +603,9 @@ upward-dependencies = [
 # CompactCommand, CompactInstruction, and LaunchSpec::compact_command across the agents seam (+5).
 # Runtime::runs_tier_model shares the D1 pinned-tier eligibility predicate across TierConfig::walk
 # and config::engine::tier_builds (+1).
-surface-budget = 1502
+# account::ResetCreditRedeemer replaces AccountCapability::prepare_reset_credit with an optional
+# redeemer fn pointer on AccountCapability::reset_credit_redeemer (+1).
+surface-budget = 1503
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -13421,3 +13423,8 @@ reason = "The sidebar producer converges wait_observed_at (stat-gated via read_c
 kind = "item"
 key = "sidebar::agent_projection::AgentProjectionState"
 reason = "Holds the producer's publish cache beside its separate, startup-empty watched-wait memory across FetchWorker, SnapshotProducer, and reconcile_observed_waits without growing argument lists."
+
+[[verdict]]
+kind = "item"
+key = "agents::account::ResetCreditRedeemer"
+reason = "Typed fn pointer returned by AccountCapability::reset_credit_redeemer so action reporting reads reset-credit support without executing credentials or HTTP."

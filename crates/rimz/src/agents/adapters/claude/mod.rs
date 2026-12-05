@@ -1556,6 +1556,12 @@ impl crate::agents::capabilities::ContextCapability for ClaudeAdapter {
     }
 }
 
+fn redeem_reset_credit(
+    login_env: &BTreeMap<String, String>,
+) -> std::result::Result<crate::agents::account::ResetCreditOffer, String> {
+    oauth_usage::prepare_reset_credit(login_env).map_err(|error| error.to_string())
+}
+
 impl crate::agents::capabilities::AccountCapability for ClaudeAdapter {
     fn probe_account_profile(
         &self,
@@ -1565,11 +1571,8 @@ impl crate::agents::capabilities::AccountCapability for ClaudeAdapter {
         oauth_usage::probe_profile(login_env, account)
     }
 
-    fn prepare_reset_credit(
-        &self,
-        login_env: &BTreeMap<String, String>,
-    ) -> std::result::Result<crate::agents::account::ResetCreditOffer, String> {
-        oauth_usage::prepare_reset_credit(login_env).map_err(|error| error.to_string())
+    fn reset_credit_redeemer(&self) -> Option<crate::agents::account::ResetCreditRedeemer> {
+        Some(redeem_reset_credit)
     }
 
     fn probe_account(

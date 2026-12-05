@@ -1617,3 +1617,32 @@ fn accounts_cache_in_use_filters_to_room_logins_and_maps_sign_in() {
     assert!(!in_use.contains_key(&codex_work));
     assert!(!in_use.contains_key(&claude_default));
 }
+
+#[test]
+fn reset_credit_redeemer_is_declared_only_for_claude_and_codex_and_refusals_preserve_kind() {
+    let redeemers: Vec<_> = crate::agents::registry::BUILTINS
+        .iter()
+        .filter(|definition| definition.reset_credit_redeemer().is_some())
+        .map(|definition| definition.spec().kind)
+        .collect();
+    assert_eq!(redeemers, ["claude", "codex"]);
+
+    let env = BTreeMap::new();
+    for (input, expected) in [
+        ("pi", "pi does not support reset-credit redemption"),
+        (
+            "agy",
+            "antigravity does not support reset-credit redemption",
+        ),
+        (
+            "unknown-agent",
+            "unknown-agent does not support reset-credit redemption",
+        ),
+    ] {
+        let error = match prepare_reset_credit_redemption(input, &env) {
+            Ok(_) => panic!("expected refusal for `{input}`"),
+            Err(error) => error,
+        };
+        assert_eq!(error, expected, "{input}");
+    }
+}
