@@ -573,3 +573,87 @@ fn hook_install_and_uninstall_report_self_managed_setup_doc() {
         }
     }
 }
+
+#[test]
+fn action_report_follows_plugin_manifest_capabilities() {
+    use crate::agents::{
+        ActionFamily, ActionSupport, ActionVariant, AgentDefinition, UnsupportedReason,
+        action_report,
+    };
+
+    let expected_report = |available: &[ActionVariant]| -> Vec<(ActionVariant, ActionSupport)> {
+        ActionVariant::ALL
+            .into_iter()
+            .map(|variant| {
+                let support = if available.contains(&variant) {
+                    ActionSupport::Available
+                } else {
+                    match variant.family() {
+                        ActionFamily::Deliver => {
+                            ActionSupport::Unsupported(UnsupportedReason::UnverifiedFallback)
+                        }
+                        ActionFamily::NativeChild | ActionFamily::BackgroundTask => {
+                            ActionSupport::Unsupported(UnsupportedReason::NoRequestPath)
+                        }
+                        ActionFamily::Compact
+                        | ActionFamily::InjectContext
+                        | ActionFamily::Answer
+                        | ActionFamily::LaunchSettings
+                        | ActionFamily::IntegrationSetup
+                        | ActionFamily::CreditRedemption => {
+                            ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported)
+                        }
+                    }
+                };
+                (variant, support)
+            })
+            .collect()
+    };
+
+    let launchable = adapter();
+    let launchable_def = AgentDefinition::new(launchable);
+
+    let mut no_compact_manifest = launchable.manifest.clone();
+    no_compact_manifest
+        .launch
+        .as_mut()
+        .expect("launchable manifest has [launch]")
+        .compact_command = None;
+    let no_compact = build_adapter(no_compact_manifest, launchable.plugin_dir.to_path_buf());
+    let no_compact_def = AgentDefinition::new(no_compact);
+
+    let minimal_def = AgentDefinition::new(minimal_adapter());
+
+    let cases: [(&str, &AgentDefinition, &[ActionVariant]); 3] = [
+        (
+            "launchable manifest",
+            &launchable_def,
+            &[
+                ActionVariant::CompactPlain,
+                ActionVariant::LaunchModel,
+                ActionVariant::LaunchEffort,
+                ActionVariant::LaunchResume,
+            ],
+        ),
+        (
+            "launchable manifest without compact-command",
+            &no_compact_def,
+            &[
+                ActionVariant::LaunchModel,
+                ActionVariant::LaunchEffort,
+                ActionVariant::LaunchResume,
+            ],
+        ),
+        ("minimal manifest without [launch]", &minimal_def, &[]),
+    ];
+
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(label, def, _)| (*label, action_report(def)))
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, available)| (*label, expected_report(available)))
+        .collect();
+    assert_eq!(actual, expected);
+}

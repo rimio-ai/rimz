@@ -1,6 +1,8 @@
 use super::*;
+use crate::agents::DeliverRecipes;
 use crate::agents::{AgentStatus, ConcernCoverage, IntegrationConcern};
 use crate::ids::AgentKind;
+use crate::pane::keys::{KeyStep, NamedKey};
 
 #[test]
 fn mini_runtime_keeps_kind_lookup_separate() {
@@ -152,11 +154,10 @@ fn auto_compact_enforcer_pins_every_builtin() {
     assert_eq!(actual, expected);
 }
 
-#[test]
-fn auto_compact_enforcer_requires_verified_interrupt_plan() {
+/// Pi's definition with its deliver recipes replaced.
+fn pi_with_deliver(deliver: Option<DeliverRecipes>) -> AgentDefinition {
+    use crate::agents::ActionRecipes;
     use crate::agents::capabilities::*;
-    use crate::agents::{ActionPlan, ActionRecipes, DeliverRecipes, DeliverRequest};
-    use crate::pane::keys::{KeyStep, NamedKey};
 
     struct Stub(&'static AgentSpec);
     impl CoreCapability for Stub {
@@ -174,58 +175,62 @@ fn auto_compact_enforcer_requires_verified_interrupt_plan() {
     impl RuntimeControlCapability for Stub {}
     impl InstallationCapability for Stub {}
 
-    let with_deliver = |deliver: Option<DeliverRecipes>| {
-        let base = find_definition("pi").expect("pi is a built-in").spec();
-        let spec = AgentSpec {
-            kind: base.kind,
-            aliases: base.aliases,
-            display_name: base.display_name,
-            brand: crate::agents::definition::Brand {
-                emblem: base.brand.emblem,
-                color: base.brand.color,
-                color_rgb: base.brand.color_rgb,
-            },
-            plan_label: crate::agents::definition::PlanLabel::TitleCaseOnly,
-            plan_capacities: None,
-            sub_providers: base.sub_providers,
-            expected_windows: base.expected_windows,
-            tools: crate::agents::definition::ToolClassification {
-                input_key: base.tools.input_key,
-                mutating: base.tools.mutating,
-                editing: base.tools.editing,
-                blocking: base.tools.blocking,
-            },
-            capabilities: base.capabilities,
-            coverage: base.coverage,
-            user_coverage: base.user_coverage,
-            lifecycle_hooks: base.lifecycle_hooks,
-            default_context_window: base.default_context_window,
-            default_model: base.default_model,
-            process_names: base.process_names,
-            bin_names: base.bin_names,
-            bin_identity: base.bin_identity,
-            extra_bin_dirs: base.extra_bin_dirs,
-            thread_key: base.thread_key,
-            launch: base.launch,
-            actions: ActionRecipes {
-                deliver,
-                compact: base.actions.compact,
-            },
-            host_skills: crate::agents::skills::HostSkills::Unsupported,
-            tool_rules: crate::agents::skills::ToolRules::Unsupported,
-        };
-        AgentDefinition::new(Box::leak(Box::new(Stub(Box::leak(Box::new(spec))))))
+    let base = find_definition("pi").expect("pi is a built-in").spec();
+    let spec = AgentSpec {
+        kind: base.kind,
+        aliases: base.aliases,
+        display_name: base.display_name,
+        brand: crate::agents::definition::Brand {
+            emblem: base.brand.emblem,
+            color: base.brand.color,
+            color_rgb: base.brand.color_rgb,
+        },
+        plan_label: crate::agents::definition::PlanLabel::TitleCaseOnly,
+        plan_capacities: None,
+        sub_providers: base.sub_providers,
+        expected_windows: base.expected_windows,
+        tools: crate::agents::definition::ToolClassification {
+            input_key: base.tools.input_key,
+            mutating: base.tools.mutating,
+            editing: base.tools.editing,
+            blocking: base.tools.blocking,
+        },
+        capabilities: base.capabilities,
+        coverage: base.coverage,
+        user_coverage: base.user_coverage,
+        lifecycle_hooks: base.lifecycle_hooks,
+        default_context_window: base.default_context_window,
+        default_model: base.default_model,
+        process_names: base.process_names,
+        bin_names: base.bin_names,
+        bin_identity: base.bin_identity,
+        extra_bin_dirs: base.extra_bin_dirs,
+        thread_key: base.thread_key,
+        launch: base.launch,
+        actions: ActionRecipes {
+            deliver,
+            compact: base.actions.compact,
+        },
+        host_skills: crate::agents::skills::HostSkills::Unsupported,
+        tool_rules: crate::agents::skills::ToolRules::Unsupported,
     };
+    AgentDefinition::new(Box::leak(Box::new(Stub(Box::leak(Box::new(spec))))))
+}
 
-    const VERIFIED_RECIPES: DeliverRecipes = DeliverRecipes {
-        send_now: Some(&[KeyStep::now(NamedKey::Enter)]),
-        queue: Some(&[KeyStep::now(NamedKey::Enter)]),
-        slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
-        interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
-    };
-    let verified = with_deliver(Some(VERIFIED_RECIPES));
-    let fallback = with_deliver(None);
-    let no_interrupt = with_deliver(Some(DeliverRecipes {
+const VERIFIED_RECIPES: DeliverRecipes = DeliverRecipes {
+    send_now: Some(&[KeyStep::now(NamedKey::Enter)]),
+    queue: Some(&[KeyStep::now(NamedKey::Enter)]),
+    slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
+    interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
+};
+
+#[test]
+fn auto_compact_enforcer_requires_verified_interrupt_plan() {
+    use crate::agents::{ActionPlan, DeliverRequest};
+
+    let verified = pi_with_deliver(Some(VERIFIED_RECIPES));
+    let fallback = pi_with_deliver(None);
+    let no_interrupt = pi_with_deliver(Some(DeliverRecipes {
         interrupt: None,
         ..VERIFIED_RECIPES
     }));
@@ -252,6 +257,34 @@ fn auto_compact_enforcer_requires_verified_interrupt_plan() {
     assert_eq!(
         no_interrupt.plan_deliver(DeliverRequest::Interrupt),
         ActionPlan::Unsupported
+    );
+}
+
+#[test]
+fn action_report_marks_a_none_deliver_member_adapter_unsupported() {
+    use crate::agents::{
+        ActionFamily, ActionSupport, ActionVariant, UnsupportedReason, action_report,
+    };
+
+    let no_interrupt = pi_with_deliver(Some(DeliverRecipes {
+        interrupt: None,
+        ..VERIFIED_RECIPES
+    }));
+    let deliver: Vec<_> = action_report(&no_interrupt)
+        .into_iter()
+        .filter(|(variant, _)| variant.family() == ActionFamily::Deliver)
+        .collect();
+    assert_eq!(
+        deliver,
+        [
+            (ActionVariant::DeliverSendNow, ActionSupport::Available),
+            (ActionVariant::DeliverQueue, ActionSupport::Available),
+            (ActionVariant::DeliverSlashCommand, ActionSupport::Available),
+            (
+                ActionVariant::DeliverInterrupt,
+                ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported),
+            ),
+        ]
     );
 }
 

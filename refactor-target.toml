@@ -605,7 +605,9 @@ upward-dependencies = [
 # and config::engine::tier_builds (+1).
 # account::ResetCreditRedeemer replaces AccountCapability::prepare_reset_credit with an optional
 # redeemer fn pointer on AccountCapability::reset_credit_redeemer (+1).
-surface-budget = 1503
+# agents::{action_report, ActionFamily, ActionVariant, ActionSupport, UnsupportedReason} expose the
+# pure typed action support report across the nine action families from private mod action_report (+5).
+surface-budget = 1508
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -13428,3 +13430,28 @@ reason = "Holds the producer's publish cache beside its separate, startup-empty 
 kind = "item"
 key = "agents::account::ResetCreditRedeemer"
 reason = "Typed fn pointer returned by AccountCapability::reset_credit_redeemer so action reporting reads reset-credit support without executing credentials or HTTP."
+
+[[verdict]]
+kind = "item"
+key = "agents::action_report"
+reason = "Pure typed action support report over an AgentDefinition, re-exported from private mod action_report for support reporting and conformance tests."
+
+[[verdict]]
+kind = "item"
+key = "agents::ActionFamily"
+reason = "Nine RimZ-to-agent action families carried by ActionVariant and consumed by downstream support reports."
+
+[[verdict]]
+kind = "item"
+key = "agents::ActionVariant"
+reason = "Canonical 38-variant action inventory keyed by stable dotted ids and returned by agents::action_report."
+
+[[verdict]]
+kind = "item"
+key = "agents::ActionSupport"
+reason = "Binary available-or-unsupported outcome per ActionVariant returned by agents::action_report."
+
+[[verdict]]
+kind = "item"
+key = "agents::UnsupportedReason"
+reason = "Typed reason distinguishing unverified_fallback, adapter_unsupported, and no_request_path in ActionSupport::Unsupported."
