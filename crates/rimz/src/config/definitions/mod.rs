@@ -1073,7 +1073,11 @@ fn load_embedded_workflows(
                     let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
                     fm.check_plus()
                         .map_err(|message| DefinitionErr::new(&path, message))?;
-                    frontmatter::description(&path, fm.description.as_deref())?;
+                    frontmatter::description(
+                        &path,
+                        fm.description.as_deref(),
+                        frontmatter::KeySyntax::Yaml,
+                    )?;
                     refuse_embedded_frontmatter(&path, &fm)?;
                     tree.definitions.insert(
                         stored_key.clone(),
@@ -1336,7 +1340,11 @@ fn load_resolved(
                 let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
                 fm.check_plus()
                     .map_err(|message| DefinitionErr::new(path, message))?;
-                frontmatter::description(path, fm.description.as_deref())?;
+                frontmatter::description(
+                    path,
+                    fm.description.as_deref(),
+                    frontmatter::KeySyntax::Yaml,
+                )?;
                 refuse_embedded_frontmatter(path, &fm)?;
                 let definition = Definition {
                     path: path.clone(),

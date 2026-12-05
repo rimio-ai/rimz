@@ -11,7 +11,7 @@ use crate::config::{Isolation, Profile, PromptSource, SkillName};
 use crate::mcp::catalog::{Capability, LoadMode, SERVER_NAME};
 
 use super::contest::{self, ListWriters};
-use super::frontmatter::{AddedNames, AgentFrontmatter};
+use super::frontmatter::{AddedNames, AgentFrontmatter, KeySyntax};
 use super::{
     DefinitionCause, DefinitionErr, LoadContext, LoadScope, LoadedDefinitions, Namespace,
     SkillCatalog, SkillCheck, SubagentCheck, frontmatter, traits,
@@ -32,13 +32,13 @@ pub(crate) struct TuningWriters {
 }
 
 impl TuningWriters {
-    fn from_frontmatter(fm: &AgentFrontmatter, name: &str, path: &Path) -> Self {
+    fn from_frontmatter(fm: &AgentFrontmatter, name: &str, path: &Path, syntax: KeySyntax) -> Self {
         Self {
             effort: fm.effort.as_ref().map(|_| name.to_owned()),
             fast: fm.fast.map(|_| name.to_owned()),
             code_mode: fm.code_mode.map(|_| name.to_owned()),
             auto_compact: fm.auto_compact.as_ref().map(|_| name.to_owned()),
-            lists: ListWriters::own(fm, name, path),
+            lists: ListWriters::own(fm, name, path, syntax),
         }
     }
 
@@ -58,7 +58,7 @@ impl TuningWriters {
 
     /// These writers under `fm`, which `name` writes in `path`.
     pub(super) fn overlay_from(&mut self, fm: &AgentFrontmatter, name: &str, path: &Path) {
-        let mut own = Self::from_frontmatter(fm, name, path);
+        let mut own = Self::from_frontmatter(fm, name, path, KeySyntax::Yaml);
         own.inherit(self);
         *self = own;
     }
@@ -278,7 +278,14 @@ impl DefinitionSource {
         let Some(listed) = fm.subagents.as_deref() else {
             return Ok(());
         };
-        subagent_list(&inner.path, listed, false, Some(subagents)).map(drop)
+        subagent_list(
+            &inner.path,
+            listed,
+            false,
+            Some(subagents),
+            KeySyntax::from_project(inner.is_project),
+        )
+        .map(drop)
     }
 
     /// This definition with its on-demand builds checking against `context`, the agents context
@@ -1038,6 +1045,7 @@ impl Resolver<'_> {
                 format!("model is a tier; use `tier: {tier}`"),
             ));
         }
+        let syntax = KeySyntax::from_project(self.is_project);
         let own_harness = match fm.harness.as_deref() {
             Some(raw) => {
                 let trimmed = raw.trim();
@@ -1051,11 +1059,7 @@ impl Resolver<'_> {
                             let candidate = self.resolve_parent_key(name, trimmed);
                             let (in_own, in_foreign) = self.parent_trees(&candidate);
                             if in_own || in_foreign {
-                                let fix = if self.is_project {
-                                    format!("extends = \"{trimmed}\"")
-                                } else {
-                                    format!("extends: {trimmed}")
-                                };
+                                let fix = syntax.pair("extends", trimmed);
                                 message.push_str(&format!(
                                     "; '{trimmed}' is a profile — write `{fix}` to inherit it"
                                 ));
@@ -1071,11 +1075,7 @@ impl Resolver<'_> {
             Some(raw) => {
                 let trimmed = raw.trim();
                 if agents::find_runtime(trimmed).is_some() {
-                    let fix = if self.is_project {
-                        format!("harness = \"{trimmed}\"")
-                    } else {
-                        format!("harness: {trimmed}")
-                    };
+                    let fix = syntax.pair("harness", trimmed);
                     return Err(DefinitionErr::new(
                         path,
                         format!(
@@ -1114,7 +1114,7 @@ impl Resolver<'_> {
         let mut writers = if self.seat.is_some() {
             self.seat_writers.clone()
         } else {
-            TuningWriters::from_frontmatter(&definition.frontmatter, name, path)
+            TuningWriters::from_frontmatter(&definition.frontmatter, name, path, syntax)
         };
         let mut chain = match &self.seat {
             Some(seat) => {
@@ -1457,7 +1457,7 @@ impl Resolver<'_> {
             trait_names: definition.frontmatter.traits.as_deref().unwrap_or_default(),
             cached: None,
         };
-        let writers = ListWriters::own(&fm, name, &definition.path);
+        let writers = ListWriters::own(&fm, name, &definition.path, KeySyntax::Yaml);
         let mut profile = finish_profile(
             self.scope.context,
             &definition.path,
@@ -1524,6 +1524,7 @@ fn finish_profile(
     craft_state: &mut CraftState<'_>,
 ) -> Result<Profile, DefinitionErr> {
     let shared = &context.shared;
+    let syntax = KeySyntax::from_project(is_project);
     let has_kind = !kind.is_empty();
     let mut profile = empty_profile(kind);
     profile.variant = variant;
@@ -1654,7 +1655,8 @@ fn finish_profile(
                     return Err(DefinitionErr::new(
                         path,
                         format!(
-                            "sets `capabilities:`, and its `{key}:` lists `{entry}`, but {refusal}"
+                            "sets `capabilities:`, and its `{}` lists `{entry}`, but {refusal}",
+                            syntax.key(key)
                         ),
                     ));
                 }
@@ -1670,9 +1672,10 @@ fn finish_profile(
                     return Err(DefinitionErr::new(
                         path,
                         format!(
-                            "sets `capabilities:`, and its `{key}:` lists {}; beside \
+                            "sets `capabilities:`, and its `{}` lists {}; beside \
                              `capabilities:` RimZ's MCP capabilities go only in \
                              `capabilities:`, so list them there instead",
+                            syntax.key(key),
                             rimz.join(", ")
                         ),
                     ));
@@ -1741,7 +1744,10 @@ fn finish_profile(
     if fm.idle_compact.is_some() && namespace == "subagents" {
         return Err(DefinitionErr::new(
             path,
-            "sets `idle-compact:`, which a subagent never needs; remove it",
+            format!(
+                "sets `{}`, which a subagent never needs; remove it",
+                syntax.key("idle-compact")
+            ),
         ));
     }
     profile.idle_compact = fm.idle_compact;
@@ -1749,7 +1755,10 @@ fn finish_profile(
     if fm.subagents.is_some() && namespace == "subagents" {
         return Err(DefinitionErr::new(
             path,
-            "sets `subagents:`, which only a direct profile takes; a child cannot launch again",
+            format!(
+                "sets `{}`, which only a direct profile takes; a child cannot launch again",
+                syntax.key("subagents")
+            ),
         ));
     }
     if has_kind {
@@ -1759,7 +1768,7 @@ fn finish_profile(
             profile.base_native_wins = wins;
         }
         if let Some(listed) = fm.subagents.as_ref() {
-            profile.subagents = subagent_list(path, listed, profile.kind_base, subagents)?;
+            profile.subagents = subagent_list(path, listed, profile.kind_base, subagents, syntax)?;
         }
         let scoped = match shared.skills.check.as_ref() {
             SkillCheck::Check {
@@ -1778,10 +1787,14 @@ fn finish_profile(
             Some(_) if agents::skills_lack_skill_tool(kind, tools.as_ref()) => {
                 return Err(DefinitionErr::new(
                     path,
-                    "sets `skills:` and lists no Skill tool; the list governs which skills that tool reaches on its own",
+                    format!(
+                        "sets `{}` and lists no Skill tool; the list governs which skills that \
+                         tool reaches on its own",
+                        syntax.key("skills")
+                    ),
                 ));
             }
-            listed => skill_policy(path, kind, listed, skill_check, &shared.skills)?,
+            listed => skill_policy(path, kind, listed, skill_check, &shared.skills, syntax)?,
         };
         // A `+` list nothing below added to stays absent, which admits every skill, and its names
         // take a plain list's checks.
@@ -1791,6 +1804,7 @@ fn finish_profile(
             added.skills.as_deref(),
             skill_check,
             &shared.skills,
+            syntax,
         )?;
         if seat_edits.added_consensus
             && let Some(skills) = &mut profile.skills
@@ -1812,6 +1826,7 @@ fn finish_profile(
             fm.skills.as_deref(),
             (SkillCheck::Skip, false),
             &shared.skills,
+            syntax,
         )?;
         skill_policy(
             path,
@@ -1819,6 +1834,7 @@ fn finish_profile(
             added.skills.as_deref(),
             (SkillCheck::Skip, false),
             &shared.skills,
+            syntax,
         )?;
     }
     profile.mcps = fm
@@ -1840,7 +1856,7 @@ fn finish_profile(
     profile.auto_compact = fm
         .auto_compact
         .clone()
-        .map(|value| auto_compact(path, &value))
+        .map(|value| auto_compact(path, &value, syntax))
         .transpose()?;
     profile.auto_compact_default = shared.auto_compact_default;
     profile.fast = fm.fast;
@@ -1882,7 +1898,11 @@ fn finish_profile(
     profile.keep_warm = fm.keep_warm.clone();
     profile.headroom.clone_from(&fm.headroom);
     profile.model_reminder = fm.model_reminder;
-    profile.description = Some(frontmatter::description(path, fm.description.as_deref())?);
+    profile.description = Some(frontmatter::description(
+        path,
+        fm.description.as_deref(),
+        syntax,
+    )?);
     if let CraftState::Pending {
         traits,
         body,
@@ -2017,6 +2037,7 @@ fn subagent_list(
     listed: &[String],
     kind_base: bool,
     subagents: Option<&SubagentCheck>,
+    syntax: KeySyntax,
 ) -> Result<Option<Vec<String>>, DefinitionErr> {
     if listed.iter().any(|entry| frontmatter::is_plus(entry)) {
         if let Some(subagents) = subagents {
@@ -2030,11 +2051,11 @@ fn subagent_list(
     }
     // A harness base's names check once the subagents tree has resolved.
     if kind_base {
-        return names(path, "subagents", listed).map(Some);
+        return names(path, "subagents", listed, syntax).map(Some);
     }
     match subagents {
-        Some(subagents) => subagent_names(path, listed, subagents).map(Some),
-        None => names(path, "subagents", listed).map(Some),
+        Some(subagents) => subagent_names(path, listed, subagents, syntax).map(Some),
+        None => names(path, "subagents", listed, syntax).map(Some),
     }
 }
 
@@ -2045,7 +2066,7 @@ pub(super) fn base_subagents(
     listed: &[String],
     subagents: &SubagentCheck,
 ) -> Result<Option<Vec<String>>, DefinitionErr> {
-    subagent_list(path, listed, false, Some(subagents))
+    subagent_list(path, listed, false, Some(subagents), KeySyntax::Yaml)
 }
 
 /// Refuses the first of `names` that `subagents` records as failed to load, checking an entry
@@ -2090,8 +2111,9 @@ fn subagent_names(
     path: &Path,
     listed: &[String],
     subagents: &SubagentCheck,
+    syntax: KeySyntax,
 ) -> Result<Vec<String>, DefinitionErr> {
-    let names = names(path, "subagents", listed)?;
+    let names = names(path, "subagents", listed, syntax)?;
     for name in &names {
         subagents.check_lookup(name, path)?;
     }
@@ -2108,14 +2130,22 @@ fn subagent_names(
     Ok(names)
 }
 
-fn names(path: &Path, key: &str, listed: &[String]) -> Result<Vec<String>, DefinitionErr> {
+fn names(
+    path: &Path,
+    key: &str,
+    listed: &[String],
+    syntax: KeySyntax,
+) -> Result<Vec<String>, DefinitionErr> {
     let mut names = Vec::new();
     for name in listed {
         let name = name.trim();
         if name.is_empty() {
             return Err(DefinitionErr::new(
                 path,
-                format!("sets `{key}:` to something other than a list of names"),
+                format!(
+                    "sets `{}` to something other than a list of names",
+                    syntax.key(key)
+                ),
             ));
         }
         if !names.iter().any(|existing| existing == name) {
@@ -2137,13 +2167,18 @@ fn mcp_names(path: &Path, listed: &[String]) -> Result<Vec<crate::config::McpNam
     Ok(names)
 }
 
-pub(super) fn auto_compact(path: &Path, value: &str) -> Result<String, DefinitionErr> {
+pub(super) fn auto_compact(
+    path: &Path,
+    value: &str,
+    syntax: KeySyntax,
+) -> Result<String, DefinitionErr> {
     let text = value.trim();
     if crate::store::message::AutoCompact::parse_native_window(text).is_err() {
         return Err(DefinitionErr::new(
             path,
             format!(
-                "sets `auto-compact: {value}`; rimz takes a token count from 100k through 1M, spelled '200k', '200000', or '1m'"
+                "sets `{}`; rimz takes a token count from 100k through 1M, spelled '200k', '200000', or '1m'",
+                syntax.pair("auto-compact", value)
             ),
         ));
     }
@@ -2304,6 +2339,7 @@ pub(super) fn skill_policy(
     listed: Option<&[String]>,
     (check, scoped): (SkillCheck<'_>, bool),
     catalog: &SkillCatalog,
+    syntax: KeySyntax,
 ) -> Result<Option<Vec<SkillName>>, DefinitionErr> {
     let Some(listed) = listed else {
         return Ok(None);
@@ -2325,7 +2361,7 @@ pub(super) fn skill_policy(
             .map_err(|error| DefinitionErr::new(path, error))?,
         _ => None,
     };
-    for name in names(path, "skills", listed)? {
+    for name in names(path, "skills", listed, syntax)? {
         let skill: SkillName = name.parse().map_err(|_| DefinitionErr::new(path, format!("lists skill {name:?}; rimz reads one bare directory name, so a `<name>:<mode>` suffix, a path, or whitespace is refused")))?;
         if let SkillCheck::Check { env, .. } = check
             && !enforced
@@ -2416,9 +2452,10 @@ pub(super) fn skill_policy(
                     path,
                     format!(
                         "lists skill '{name}', missing at {}; add it under {} or remove it from \
-                         the `skills:` that lists it",
+                         the `{}` that lists it",
                         searched.join(" and "),
-                        catalog.chain.library.display()
+                        catalog.chain.library.display(),
+                        syntax.key("skills"),
                     ),
                 )
                 .with_cause(DefinitionCause::MissingSkill { skill, roots }));
@@ -2463,8 +2500,9 @@ pub(super) fn skill_policy(
                 return Err(DefinitionErr::new(
                     path,
                     format!(
-                        "lists skill '{name}', which {} marks user-only for {kind} (`{marker_line}`); listing cannot lift that marker: drop it from `skills:` or remove the marker",
-                        marker_file.display()
+                        "lists skill '{name}', which {} marks user-only for {kind} (`{marker_line}`); listing cannot lift that marker: drop it from `{}` or remove the marker",
+                        marker_file.display(),
+                        syntax.key("skills"),
                     ),
                 ));
             }
