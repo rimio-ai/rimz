@@ -658,8 +658,11 @@ fn compact_is_offered_only_to_kinds_it_can_compact() {
         vec![agent(1, Some("coder"), Some("feature"))],
         vec![row(1, Some("coder"))],
     ));
-    let spec = rimz::agents::spec_by_kind("codex").unwrap();
-    assert_eq!(result[0].compact, spec.launch.compact_command.is_some());
+    let codex = rimz::ids::AgentKind::new_unchecked("codex");
+    assert_eq!(
+        result[0].compact,
+        rimz::agents::plan_compact(&codex, rimz::agents::CompactRequest::Plain).is_available()
+    );
 }
 
 #[test]

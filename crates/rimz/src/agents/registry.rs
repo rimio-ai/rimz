@@ -277,6 +277,18 @@ pub fn plan_deliver(
     )
 }
 
+/// Plan an interactive compaction command request for `kind`; an unknown kind plans
+/// [`super::ActionPlan::Unsupported`].
+pub fn plan_compact(
+    kind: &crate::ids::AgentKind,
+    request: super::CompactRequest,
+) -> super::ActionPlan<super::CompactRecipe> {
+    find_definition(kind.as_str()).map_or_else(
+        || super::ActionRecipes::EMPTY.plan_compact(request),
+        |definition| definition.plan_compact(request),
+    )
+}
+
 /// The native trigger and model capacity, with any configured count the provider lowered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeCompaction {
@@ -317,9 +329,9 @@ pub fn native_compaction(
 /// The compaction command for `agent`, carrying the harness brief for its
 /// seat; `None` when its adapter has no native compaction command.
 pub fn compact_command(agent: &AgentState, harness: &HarnessConfig) -> Option<String> {
-    spec_by_kind(agent.kind.as_str())?
-        .launch
-        .compact_command(harness.compact_instruction(agent.compact_seat()))
+    plan_compact(&agent.kind, super::CompactRequest::Plain)
+        .recipe()
+        .map(|recipe| recipe.render(harness.compact_instruction(agent.compact_seat())))
 }
 
 /// How long RimZ's fallback for a usage-limit park waits past the reset: the adapter's grace for
@@ -390,9 +402,12 @@ pub fn auto_compact_enforcer(definition: &AgentDefinition) -> Option<AutoCompact
     .then_some(AutoCompactEnforcer::Rimz)
 }
 
-/// Derive reminder participation from the adapter's declared command and coverage.
+/// Derive reminder participation from the adapter's declared compact recipe and coverage.
 pub fn soft_compact_skip(definition: &AgentDefinition) -> Option<SoftCompactSkip> {
-    if definition.spec().launch.compact_command.is_none() {
+    if !definition
+        .plan_compact(super::CompactRequest::Plain)
+        .is_available()
+    {
         return Some(SoftCompactSkip::NoCompactCommand);
     }
     if matches!(

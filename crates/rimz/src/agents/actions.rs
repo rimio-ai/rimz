@@ -106,17 +106,104 @@ fn fallback_deliver(request: DeliverRequest) -> &'static [KeyStep] {
     }
 }
 
+/// One manual or automatic context-compaction request against an agent's composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactRequest {
+    /// Compact with no caller-written guidance.
+    ///
+    /// RimZ's automatic seat brief rides only when the recipe's guidance placement is
+    /// [`CompactGuidance::Trailing`], and is dropped silently on [`CompactGuidance::Bare`].
+    /// Plans [`ActionPlan::Available`] whenever the agent has a compact recipe, so it is also how
+    /// callers read the recipe's facts.
+    Plain,
+    /// Compact steered by guidance the caller wrote explicitly (`rimz agents compact @x "..."`).
+    ///
+    /// Plans [`ActionPlan::Unsupported`] unless the recipe's guidance placement is
+    /// [`CompactGuidance::Trailing`].
+    Guided,
+}
+
+/// Whether a compact command accepts trailing guidance text to steer its summary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactGuidance {
+    /// Free text after the command steers the summary; [`CompactRequest::Guided`] plans
+    /// [`ActionPlan::Available`].
+    Trailing,
+    /// The command takes no summary guidance: automatic briefs are dropped silently when
+    /// rendered, and [`CompactRequest::Guided`] plans [`ActionPlan::Unsupported`].
+    Bare,
+}
+
+/// Where a queued post-compaction continuation prompt is submitted relative to the command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactContinuation {
+    /// Submitted as its own prompt after compaction completes.
+    SeparatePrompt,
+    /// Folded onto the command line (`<token> <continue>`), because text after the token becomes
+    /// the agent's next prompt after compaction. Such a recipe always uses
+    /// [`CompactGuidance::Bare`].
+    InlineNextPrompt,
+}
+
+/// How a hard compaction enters a running turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompactMidTurn {
+    /// Live-verified mid-turn command steering: submit directly into the open turn.
+    Steer,
+    /// Interrupt the running turn first, then submit the command after the stop.
+    InterruptThenCommand,
+}
+
+/// Static recipe for an agent's interactive context-compaction command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompactRecipe {
+    /// Exact command text typed into the pane: a slash token for built-ins (`"/compact"`), and a
+    /// plugin manifest's `launch.compact-command` verbatim.
+    pub token: &'static str,
+    /// Whether trailing text steers the compaction summary or is omitted.
+    pub guidance: CompactGuidance,
+    /// Whether a queued continue prompt waits separately or folds onto the command line.
+    pub continuation: CompactContinuation,
+    /// Whether a hard compaction steers into an open turn or interrupts it first.
+    pub mid_turn: CompactMidTurn,
+}
+
+impl CompactRecipe {
+    /// Render the interactive compaction command line.
+    ///
+    /// Guidance rides after a [`CompactGuidance::Trailing`] command and is folded to a single
+    /// line because commands are raw-typed and a newline submits them; blank guidance renders
+    /// bare. A [`CompactGuidance::Bare`] command drops `guidance` and returns [`Self::token`].
+    pub fn render(self, guidance: &str) -> String {
+        let mut command = self.token.to_owned();
+        if self.guidance == CompactGuidance::Trailing {
+            let folded = guidance.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !folded.is_empty() {
+                command.push(' ');
+                command.push_str(&folded);
+            }
+        }
+        command
+    }
+}
+
 /// Static per-adapter action recipes read by pure planners on [`super::AgentDefinition`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ActionRecipes {
     /// Verified delivery recipes, or `None` when composer keys have not been verified against
     /// the agent (every [`DeliverRequest`] plans [`ActionPlan::UnverifiedFallback`]).
     pub(super) deliver: Option<DeliverRecipes>,
+    /// Interactive compaction command recipe, or `None` when the agent has no native compaction
+    /// command (every [`CompactRequest`] plans [`ActionPlan::Unsupported`]).
+    pub(super) compact: Option<CompactRecipe>,
 }
 
 impl ActionRecipes {
-    /// No verified recipes for any action family.
-    pub(super) const EMPTY: Self = Self { deliver: None };
+    /// No recipes for any action family.
+    pub(super) const EMPTY: Self = Self {
+        deliver: None,
+        compact: None,
+    };
 
     pub(super) fn plan_deliver(self, request: DeliverRequest) -> ActionPlan<&'static [KeyStep]> {
         match self.deliver {
@@ -126,5 +213,15 @@ impl ActionRecipes {
             },
             None => ActionPlan::UnverifiedFallback(fallback_deliver(request)),
         }
+    }
+
+    pub(super) fn plan_compact(self, request: CompactRequest) -> ActionPlan<CompactRecipe> {
+        let Some(recipe) = self.compact else {
+            return ActionPlan::Unsupported;
+        };
+        if request == CompactRequest::Guided && recipe.guidance == CompactGuidance::Bare {
+            return ActionPlan::Unsupported;
+        }
+        ActionPlan::Available(recipe)
     }
 }

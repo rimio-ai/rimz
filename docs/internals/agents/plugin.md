@@ -54,11 +54,11 @@ A plugin's spec must outlive the process like a built-in's `static` spec, becaus
 | `capabilities.local_session_discovery` | `Unsupported` |
 | `capabilities.transcript_tail_context`, `context_lags_compaction`, `lifecycle_reports_fill`, `daemon_hooked_sessions`, `prompt_context`, `hook_context`, `remote_control`, `permission_before_auto_review`, `request_start_record` | off |
 | `capabilities.same_pane_session` | `KeepPrimary` |
-| `launch` | `LaunchSpec::EMPTY` without a `[launch]` table: no program, so `launch_command` returns `None`. The three `launch.*` rows below hold only with one |
+| `launch` | `LaunchSpec::EMPTY` without a `[launch]` table: no program, so `launch_command` returns `None`. The two `launch.*` rows below hold only with one |
 | `launch.prompt` | positional after `--` |
 | `launch.resume`, `fork`, `max_turn_flag`, `presets.auto_compact`, `presets.fast` | none. Resume argv comes from `resume_command` instead |
-| `launch.compact_command` | the manifest string, with `CompactInstruction::Unsupported` and `steer_checked: false` |
-| `actions` | `ActionRecipes::EMPTY` (`deliver: None`), so every `DeliverRequest` plans `ActionPlan::UnverifiedFallback`: Enter to send now, to queue, and to submit a slash command, Escape to interrupt |
+| `actions.deliver` | `None`, so every `DeliverRequest` plans `ActionPlan::UnverifiedFallback`: Enter to send now, to queue, and to submit a slash command, Escape to interrupt |
+| `actions.compact` | `Some(CompactRecipe)` when `[launch].compact-command` is set (manifest `token`, `CompactGuidance::Bare`, `CompactContinuation::SeparatePrompt`, `CompactMidTurn::InterruptThenCommand`), planning `ActionPlan::Available` for `CompactRequest::Plain` and `ActionPlan::Unsupported` for `CompactRequest::Guided`; `None` otherwise |
 | `default_model`, `default_context_window` | none |
 | `thread_key` | `[transcripts].thread-key`, default `PerFile` |
 

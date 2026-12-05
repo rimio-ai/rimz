@@ -31,11 +31,12 @@ use crate::agents::payload::decode_or_default;
 use crate::agents::question;
 use crate::agents::{
     ActionRecipes, AgentContext, AgentLifecycleObservation, AgentTurnError, AskKind,
-    ContextObservation, DeliverRecipes, FieldPatch, HookOutput, HookRouting, LocalContextPatch,
-    LocalContextRefresh, LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger, Result,
-    SanitizedPrompt, SessionOrigin, SubagentIdentity, TranscriptMessage, TranscriptPage,
-    TranscriptPosition, TranscriptStat, TurnErrorClass, non_empty_trimmed, optional_payload_string,
-    pricing, resolve_subagent_identity, sanitize_user_prompt,
+    CompactContinuation, CompactGuidance, CompactMidTurn, CompactRecipe, ContextObservation,
+    DeliverRecipes, FieldPatch, HookOutput, HookRouting, LocalContextPatch, LocalContextRefresh,
+    LocalContextRefreshCtx, LocalSessionObservation, RefreshTrigger, Result, SanitizedPrompt,
+    SessionOrigin, SubagentIdentity, TranscriptMessage, TranscriptPage, TranscriptPosition,
+    TranscriptStat, TurnErrorClass, non_empty_trimmed, optional_payload_string, pricing,
+    resolve_subagent_identity, sanitize_user_prompt,
 };
 use crate::ids::AgentSessionId;
 use crate::pane::keys::{KeyStep, NamedKey};
@@ -130,13 +131,6 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             ],
             ..LaunchPermissionArgs::EMPTY
         },
-        // dsh-tui intercepts `/compact` locally ignoring trailing text, and refuses it with a
-        // warning toast while `state.working` is true (`channel/compaction.js`).
-        compact_command: Some(CompactCommand {
-            command: "/compact",
-            instruction: CompactInstruction::Unsupported,
-            steer_checked: false,
-        }),
         // Built-in `dsh-compaction-basic` ships with `auto: true`, `thresholdRatio: 0.8`,
         // `headroomTokens: 65536` and no launch ceiling flag, so RimZ must not double-enforce.
         native_auto_compact: true,
@@ -168,6 +162,14 @@ static DEEPSEEK_SPEC: AgentSpec = AgentSpec {
             ]),
             slash_command: Some(&[KeyStep::now(NamedKey::Enter)]),
             interrupt: Some(&[KeyStep::now(NamedKey::Escape)]),
+        }),
+        // dsh-tui intercepts `/compact` locally ignoring trailing text, and refuses it with a
+        // warning toast while `state.working` is true (`channel/compaction.js`).
+        compact: Some(CompactRecipe {
+            token: "/compact",
+            guidance: CompactGuidance::Bare,
+            continuation: CompactContinuation::SeparatePrompt,
+            mid_turn: CompactMidTurn::InterruptThenCommand,
         }),
     },
 };

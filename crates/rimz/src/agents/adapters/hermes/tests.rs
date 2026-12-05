@@ -326,7 +326,7 @@ fn child_hooks_pair_on_the_child_session() {
 
 #[test]
 fn launch_and_presets_match_the_classic_parser() {
-    insta::assert_json_snapshot!((HermesAdapter.launch_command(&[],Some("-x test")),HermesAdapter.resume_command("session",std::path::Path::new("/repo")),HermesAdapter.spec().launch.permission_args(PermissionMode::Yolo),HermesAdapter.spec().launch.compact_command("focus")), @r#"
+    insta::assert_json_snapshot!((HermesAdapter.launch_command(&[],Some("-x test")),HermesAdapter.resume_command("session",std::path::Path::new("/repo")),HermesAdapter.spec().launch.permission_args(PermissionMode::Yolo),crate::agents::AgentDefinition::new(&HermesAdapter).plan_compact(crate::agents::CompactRequest::Guided).recipe().map(|recipe| recipe.render("focus"))), @r#"
     [
       [
         "hermes",

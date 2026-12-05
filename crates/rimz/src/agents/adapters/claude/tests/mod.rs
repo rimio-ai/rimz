@@ -886,14 +886,17 @@ fn claude_commands_and_permission_args_match_run_posture() {
         vec!["--dangerously-skip-permissions"]
     );
     assert_eq!(
-        ClaudeAdapter.spec().launch.compact_command(""),
+        crate::agents::AgentDefinition::new(&ClaudeAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+            .map(|recipe| recipe.render("")),
         Some("/compact".to_owned())
     );
     assert_eq!(
-        ClaudeAdapter
-            .spec()
-            .launch
-            .compact_command("preserve the implementation plan"),
+        crate::agents::AgentDefinition::new(&ClaudeAdapter)
+            .plan_compact(crate::agents::CompactRequest::Guided)
+            .recipe()
+            .map(|recipe| recipe.render("preserve the implementation plan")),
         Some("/compact preserve the implementation plan".to_owned())
     );
     assert_eq!(

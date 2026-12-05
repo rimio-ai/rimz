@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 use crate::Store;
-use crate::agents::{AgentState, AgentStatus, DeliverRequest};
+use crate::agents::{AgentState, AgentStatus, CompactMidTurn, CompactRequest, DeliverRequest};
 use crate::harness::auto_continue::CardStatus;
 use crate::launcher::agent_pane::AgentPane;
 use crate::message::{
@@ -506,11 +506,11 @@ fn write_live(
     };
     let receiver = fresh.as_ref().or(fallback.as_ref());
     let receiver_kind = receiver.map_or(&command.kind, |row| &row.kind);
-    let steer_checked = crate::agents::spec_by_kind(receiver_kind.as_str())
-        .and_then(|spec| spec.launch.compact_command)
-        .is_some_and(|compact| compact.steer_checked);
+    let steers_command = crate::agents::plan_compact(receiver_kind, CompactRequest::Plain)
+        .recipe()
+        .is_some_and(|recipe| recipe.mid_turn == CompactMidTurn::Steer);
     let (command_request, prompt_request) =
-        compact_first_requests(send.kind, steer_checked, receiver);
+        compact_first_requests(send.kind, steers_command, receiver);
     preflight_requests(
         receiver_kind,
         command_request,
@@ -1034,10 +1034,10 @@ fn write_text(
                     || (batch.len() == 2
                         && batch[1].follows_command.as_ref() == Some(&head.message_id))
             );
-            let compact = crate::agents::spec_by_kind(kind.as_str())
-                .and_then(|spec| spec.launch.compact_command);
-            let declared = compact.map(|compact| compact.command);
-            let steer_checked = compact.is_some_and(|compact| compact.steer_checked);
+            let compact = crate::agents::plan_compact(kind, CompactRequest::Plain).recipe();
+            let declared = compact.map(|recipe| recipe.token);
+            let steers_command =
+                compact.is_some_and(|recipe| recipe.mid_turn == CompactMidTurn::Steer);
             let cmd_text =
                 compaction_for_receiver(head, receiver).unwrap_or_else(|| head.text.clone());
             let line = if let Some(tail) = batch.get(1) {
@@ -1049,8 +1049,14 @@ fn write_text(
                 cmd_text.clone()
             };
             let folded = folded_tail.as_deref().is_some_and(|text| !text.is_empty());
-            let (request, allow_chord) =
-                submit_request(head.body, send.kind, folded, steer_checked, false, receiver);
+            let (request, allow_chord) = submit_request(
+                head.body,
+                send.kind,
+                folded,
+                steers_command,
+                false,
+                receiver,
+            );
             let submit_keys = super::resolve_submit_keys(kind, request, allow_chord, receiver)?;
             typed = Some(cmd_text);
             (PreparedWrite::Command { line, declared }, submit_keys)
@@ -1143,14 +1149,14 @@ fn interrupt_requests(body: MessageBody, running: &AgentState) -> (DeliverReques
 
 fn compact_first_requests(
     delivery: DeliveryKind,
-    steer_checked: bool,
+    steers_command: bool,
     receiver: Option<&AgentState>,
 ) -> (DeliverRequest, Option<DeliverRequest>) {
     let (command, _) = submit_request(
         MessageBody::Command,
         delivery,
         false,
-        steer_checked,
+        steers_command,
         false,
         receiver,
     );
@@ -1179,13 +1185,13 @@ fn submit_request(
     body: MessageBody,
     delivery: DeliveryKind,
     folded: bool,
-    steer_checked: bool,
+    steers_command: bool,
     slash_led: bool,
     receiver: Option<&AgentState>,
 ) -> (DeliverRequest, bool) {
     match (body, delivery) {
         (MessageBody::Command, DeliveryKind::Steer)
-            if (folded || steer_checked) && receiver.is_some_and(AgentState::holds_open_turn) =>
+            if (folded || steers_command) && receiver.is_some_and(AgentState::holds_open_turn) =>
         {
             (DeliverRequest::SendNow, true)
         }
@@ -1219,16 +1225,16 @@ fn prompt_payload(batch: &[MessageRecord], peers: &[&AgentState]) -> String {
 /// or a receiver of the queued kind. A receiver without a compaction command types it as queued.
 fn compaction_for_receiver(head: &MessageRecord, receiver: Option<&AgentState>) -> Option<String> {
     let receiver = receiver.filter(|row| row.kind != head.kind)?;
-    let queued = crate::agents::spec_by_kind(head.kind.as_str())?
-        .launch
-        .compact_command?;
-    let rest = head.text.strip_prefix(queued.command)?;
+    let queued = crate::agents::plan_compact(&head.kind, CompactRequest::Plain).recipe()?;
+    let rest = head.text.strip_prefix(queued.token)?;
     if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    crate::agents::spec_by_kind(receiver.kind.as_str())?
-        .launch
-        .compact_command(rest.trim())
+    Some(
+        crate::agents::plan_compact(&receiver.kind, CompactRequest::Plain)
+            .recipe()?
+            .render(rest.trim()),
+    )
 }
 
 fn type_command_with<E>(
@@ -1327,275 +1333,4 @@ pub fn already_compacted_at(store: &Store, agent: &AgentState, used: u64) -> boo
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn queued_command(kind: &str, text: &str) -> MessageRecord {
-        let receiver = AgentState::stub(kind, "sess-old", crate::agents::AgentStatus::Idle);
-        MessageRecord::new(
-            crate::ids::WorkspaceId::parse("ws_000000000000000000000000").unwrap(),
-            &receiver,
-            text.to_owned(),
-            crate::store::message::DeliveryGate::Done,
-        )
-        .with_body(MessageBody::Command)
-    }
-
-    #[test]
-    fn a_batch_pastes_the_users_bare_text_ahead_of_headered_members() {
-        use crate::store::message::MessageSender;
-        let receiver = AgentState::stub("claude", "sess", crate::agents::AgentStatus::Idle);
-        let prompt = |text: &str, sender| {
-            MessageRecord::new(
-                crate::ids::WorkspaceId::parse("ws_000000000000000000000000").unwrap(),
-                &receiver,
-                text.to_owned(),
-                crate::store::message::DeliveryGate::Done,
-            )
-            .with_sender(sender)
-        };
-        let stage = MessageSender::Harness {
-            notice: crate::store::message::HarnessNotice::Stage,
-        };
-        let batch = [
-            prompt("go on", stage),
-            prompt("say hi", MessageSender::Human),
-            prompt("continue", MessageSender::System),
-            prompt("and this", MessageSender::Human),
-        ];
-        assert_eq!(
-            prompt_payload(&batch, &[]),
-            "say hi\n\nand this\n\nType: STAGE\nFrom: @rimz\nContent:\ngo on\n\ncontinue"
-        );
-        assert_eq!(prompt_payload(&batch[1..2], &[]), "say hi");
-    }
-
-    #[test]
-    fn a_compaction_queued_before_a_molt_types_the_holders_command() {
-        let hermes = AgentState::stub("hermes", "sess-new", crate::agents::AgentStatus::Idle);
-        let claude = AgentState::stub("claude", "sess-new", crate::agents::AgentStatus::Idle);
-        let compact = queued_command("claude", "/compact keep the open questions");
-        assert_eq!(
-            compaction_for_receiver(&compact, Some(&hermes)).as_deref(),
-            Some("/compress keep the open questions")
-        );
-        assert_eq!(
-            compaction_for_receiver(&queued_command("claude", "/compact"), Some(&hermes))
-                .as_deref(),
-            Some("/compress")
-        );
-        assert_eq!(compaction_for_receiver(&compact, Some(&claude)), None);
-        assert_eq!(compaction_for_receiver(&compact, None), None);
-        for other in ["/model opus", "/compactor"] {
-            assert_eq!(
-                compaction_for_receiver(&queued_command("claude", other), Some(&hermes)),
-                None,
-                "{other}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_legacy_claim_on_a_replaced_pane_goes_back_to_its_queue() {
-        let old_pane = crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%1");
-        let mut holder = AgentState::stub("claude", "sess-new", crate::agents::AgentStatus::Idle);
-        holder.launch_id = Some("launch_coder".into());
-        holder.epoch = 1;
-        holder.pane = Some(crate::pane::PaneRef::from_id(
-            crate::ids::PaneId::from_parts(crate::ids::MuxName::Tmux, "%2"),
-        ));
-        let legacy = queued_command("claude", "hello");
-        assert!(legacy.launch_id.is_none());
-        assert!(claim_moved(&legacy, Some(&holder), &old_pane));
-        assert!(
-            !claim_moved(&legacy, None, &old_pane),
-            "no holder found: write as before"
-        );
-        holder.launch_id = None;
-        assert!(
-            !claim_moved(&legacy, Some(&holder), &old_pane),
-            "a hand-launched agent has no swap to follow"
-        );
-        holder.launch_id = Some("launch_coder".into());
-        holder.pane = Some(crate::pane::PaneRef::from_id(old_pane.clone()));
-        assert!(!claim_moved(&legacy, Some(&holder), &old_pane));
-    }
-
-    #[test]
-    fn a_stop_is_the_turn_closing_or_another_starting() {
-        let at: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
-        let mut before = AgentState::stub("claude", "sess", AgentStatus::Running);
-        before.turn_started_at = Some(at);
-        assert!(before.holds_open_turn());
-        let rested = AgentState {
-            status: AgentStatus::Idle,
-            ..before.clone()
-        };
-        let restarted = AgentState {
-            turn_started_at: Some(at + Duration::from_secs(1)),
-            ..before.clone()
-        };
-        let parked = AgentState {
-            phase: crate::agents::TurnPhase::Parked,
-            ..before.clone()
-        };
-        assert!(!parked.holds_open_turn());
-        assert_eq!(
-            [
-                stop_took_hold(&before, &before),
-                stop_took_hold(&before, &rested),
-                stop_took_hold(&before, &restarted),
-                stop_took_hold(&parked, &rested),
-                stop_took_hold(&parked, &restarted),
-            ],
-            [false, true, true, false, true],
-            "still running, rested, a changed turn start, a parked turn resting, a parked turn \
-             restarting"
-        );
-    }
-
-    #[test]
-    fn pacer_skips_first_write_and_honors_configured_interval() {
-        let mut pacer = Pacer::new(Duration::from_millis(40));
-        let mut sleeps = Vec::new();
-
-        assert!(!pacer.tick_with(|duration| sleeps.push(duration)));
-        assert!(sleeps.is_empty());
-        assert!(pacer.tick_with(|duration| sleeps.push(duration)));
-        assert_eq!(sleeps, vec![Duration::from_millis(40)]);
-
-        let mut zero = Pacer::new(Duration::ZERO);
-        let mut zero_sleeps = Vec::new();
-        for _ in 0..4 {
-            assert!(!zero.tick_with(|duration| zero_sleeps.push(duration)));
-        }
-        assert!(zero_sleeps.is_empty());
-    }
-
-    #[test]
-    fn submit_delay_applies_only_to_commands() {
-        let send = LiveSend {
-            force: false,
-            kind: DeliveryKind::Boundary,
-            past_typing_hold: false,
-            key_pressed: false,
-            pacer: Pacer::new(Duration::ZERO),
-            command_submit_delay: Duration::from_millis(200),
-        };
-        let mut sleeps = Vec::new();
-
-        assert!(
-            !send.pause_raw_typing_with(MessageBody::Prompt, |duration| {
-                sleeps.push(duration);
-            })
-        );
-        assert!(
-            send.pause_raw_typing_with(MessageBody::Command, |duration| {
-                sleeps.push(duration);
-            })
-        );
-        assert!(
-            send.pause_raw_typing_with(MessageBody::Command, |duration| {
-                sleeps.push(duration);
-            })
-        );
-        assert_eq!(sleeps, vec![Duration::from_millis(200); 2]);
-
-        let no_delay = LiveSend {
-            command_submit_delay: Duration::ZERO,
-            ..send
-        };
-        assert!(!no_delay.pause_raw_typing_with(MessageBody::Command, |_| {
-            panic!("zero command delay must not sleep");
-        }));
-    }
-
-    #[test]
-    fn argument_write_is_paced_from_the_declared_command() {
-        let send = LiveSend {
-            force: false,
-            kind: DeliveryKind::Boundary,
-            past_typing_hold: false,
-            key_pressed: false,
-            pacer: Pacer::new(Duration::ZERO),
-            command_submit_delay: Duration::from_millis(200),
-        };
-        let events = std::cell::RefCell::new(Vec::new());
-
-        type_command_with(
-            "/compact preserve context",
-            Some("/compact"),
-            &send,
-            |segment| {
-                events.borrow_mut().push(format!("write:{segment}"));
-                Ok::<_, ()>(())
-            },
-            |duration| events.borrow_mut().push(format!("sleep:{duration:?}")),
-        )
-        .expect("command writes");
-
-        assert_eq!(
-            events.into_inner(),
-            ["write:/compact ", "sleep:200ms", "write:preserve context"]
-        );
-    }
-
-    #[test]
-    fn composed_preflight_refuses_partial_recipes_before_any_press() {
-        use crate::agents::ActionPlan;
-        use DeliverRequest::{Interrupt, SendNow, SlashCommand};
-
-        // A recipe here is the request it was planned for, so `Ok` names the first press.
-        fn without(
-            missing: DeliverRequest,
-        ) -> impl Fn(&crate::ids::AgentKind, DeliverRequest) -> ActionPlan<DeliverRequest> {
-            move |_, request| {
-                if request == missing {
-                    ActionPlan::Unsupported
-                } else {
-                    ActionPlan::Available(request)
-                }
-            }
-        }
-        #[track_caller]
-        fn assert_refuses(result: Result<DeliverRequest>, missing: DeliverRequest) {
-            assert!(
-                matches!(result, Err(SendErr::Unsupported { request, .. }) if request == missing),
-                "{result:?}"
-            );
-        }
-
-        let kind = crate::ids::AgentKind::new_unchecked("partial");
-        let running = AgentState::stub("partial", "sess", AgentStatus::Running);
-        let idle = AgentState::stub("partial", "sess", AgentStatus::Idle);
-        let interrupt = |body, missing| {
-            let (first, follow_up) = interrupt_requests(body, &running);
-            preflight_requests(&kind, first, Some(follow_up), without(missing))
-        };
-        let compact_first = |delivery, missing| {
-            let (command, prompts) = compact_first_requests(delivery, false, Some(&idle));
-            preflight_requests(&kind, command, prompts, without(missing))
-        };
-
-        assert_refuses(interrupt(MessageBody::Prompt, Interrupt), Interrupt);
-        assert_refuses(interrupt(MessageBody::Prompt, SendNow), SendNow);
-        assert_refuses(interrupt(MessageBody::Command, SlashCommand), SlashCommand);
-        assert_eq!(interrupt(MessageBody::Command, SendNow).unwrap(), Interrupt);
-
-        // A boundary send writes its prompts in a later attempt, after `CompactionPending`.
-        assert_eq!(
-            compact_first(DeliveryKind::Boundary, SendNow).unwrap(),
-            SlashCommand
-        );
-        for delivery in [DeliveryKind::Steer, DeliveryKind::Interrupt] {
-            assert_refuses(compact_first(delivery, SendNow), SendNow);
-        }
-        for delivery in [
-            DeliveryKind::Boundary,
-            DeliveryKind::Steer,
-            DeliveryKind::Interrupt,
-        ] {
-            assert_refuses(compact_first(delivery, SlashCommand), SlashCommand);
-        }
-    }
-}
+mod tests;

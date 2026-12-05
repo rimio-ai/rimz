@@ -3400,9 +3400,11 @@ fn validate_flip_compact(
 ) -> Result<()> {
     for role in &prepared.roles {
         if prepared.team.flip_compact(&role.role, default).is_some()
-            && crate::agents::spec_by_kind(role.resolved.kind.as_str())
-                .and_then(|spec| spec.launch.compact_command(""))
-                .is_none()
+            && !crate::agents::plan_compact(
+                &role.resolved.kind,
+                crate::agents::CompactRequest::Plain,
+            )
+            .is_available()
         {
             return Err(LayoutErr::FlipCompactUnsupported {
                 team: name.to_owned(),

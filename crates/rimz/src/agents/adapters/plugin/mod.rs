@@ -402,13 +402,6 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
                     ..LaunchPermissionArgs::EMPTY
                 },
                 max_turn_flag: None,
-                compact_command: launch.compact_command.as_ref().map(|command| {
-                    super::CompactCommand {
-                        command: leak_string(command.clone()),
-                        instruction: super::CompactInstruction::Unsupported,
-                        steer_checked: false,
-                    }
-                }),
                 presets: PresetMatchers {
                     code_mode: CodeModeSwitch::Unsupported,
                     auto_compact: None,
@@ -480,7 +473,19 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             Some(TranscriptThreadKey::PerFile) | None => ThreadKey::PerFile,
         },
         launch,
-        actions: super::ActionRecipes::EMPTY,
+        actions: super::ActionRecipes {
+            deliver: None,
+            compact: manifest
+                .launch
+                .as_ref()
+                .and_then(|launch| launch.compact_command.as_ref())
+                .map(|command| super::CompactRecipe {
+                    token: leak_string(command.clone()),
+                    guidance: super::CompactGuidance::Bare,
+                    continuation: super::CompactContinuation::SeparatePrompt,
+                    mid_turn: super::CompactMidTurn::InterruptThenCommand,
+                }),
+        },
     }
 }
 

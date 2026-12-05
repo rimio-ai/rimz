@@ -281,11 +281,6 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,
-        compact_command: Some(super::CompactCommand {
-            command: COMPACT_COMMAND,
-            instruction: super::CompactInstruction::NextPrompt,
-            steer_checked: true,
-        }),
         presets: super::PresetMatchers {
             code_mode: super::CodeModeSwitch::Unsupported,
             model: Some(super::StaticPresetMatcher::Flag(&["--model"])),
@@ -315,6 +310,12 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
             interrupt: Some(&[crate::pane::keys::KeyStep::now(
                 crate::pane::keys::NamedKey::Escape,
             )]),
+        }),
+        compact: Some(super::CompactRecipe {
+            token: COMPACT_COMMAND,
+            guidance: super::CompactGuidance::Bare,
+            continuation: super::CompactContinuation::InlineNextPrompt,
+            mid_turn: super::CompactMidTurn::Steer,
         }),
     },
 };

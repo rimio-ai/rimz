@@ -490,7 +490,10 @@ fn prompt_parts_flags_tools_and_resume_match_kimi_code() {
         Some(vec!["kimi".to_owned()])
     );
     assert_eq!(
-        KimiAdapter.spec().launch.compact_command(""),
+        crate::agents::AgentDefinition::new(&KimiAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+            .map(|recipe| recipe.render("")),
         Some("/compact".to_owned())
     );
 

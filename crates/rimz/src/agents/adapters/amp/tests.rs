@@ -68,7 +68,11 @@ fn launch_resume_and_preset_commands_match_amp_cli() {
             .is_none()
     );
     assert_eq!(AmpAdapter.spec().launch.fork_command("T-abc123"), None);
-    assert_eq!(AmpAdapter.spec().launch.compact_command(""), None);
+    assert_eq!(
+        crate::agents::AgentDefinition::new(&AmpAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain),
+        crate::agents::ActionPlan::Unsupported
+    );
 }
 
 #[test]

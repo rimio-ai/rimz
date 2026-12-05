@@ -158,7 +158,7 @@ Detection searches `PATH`, then `~/.opencode/bin`. Launch, install, setup, and `
 
 Other launch text limits:
 
-- A compaction instruction is dropped without notice, because `CompactInstruction::Unsupported` renders only `/compact`.
+- An automatic compaction brief is dropped without notice because `CompactGuidance::Bare` renders only `/compact`, and an explicit caller instruction is refused (`CompactRequest::Guided` plans `ActionPlan::Unsupported`).
 
 `crates/rimz/src/agents/adapters/opencode/mod.rs::OPENCODE_DESCRIPTOR` declares `SystemPromptFile` as `PresetArgMatcher::EnvConfigMember`, naming `OPENCODE_CONFIG_CONTENT` and `agents.build.system`. Every OpenCode definition therefore runs on a kind base, `agents/opencode.md` or the built-in one, even without a craft body. A bare `rimz agents opencode` with no home or pack base launches without a replacement, as does a launch on the built-in base with nothing composed onto it ([kind bases](../../reference/definitions.md#kind-bases)).
 

@@ -525,11 +525,6 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
             plan: &["--approval-mode", "always-ask"],
             ..LaunchPermissionArgs::EMPTY
         },
-        compact_command: Some(CompactCommand {
-            command: "/compact",
-            instruction: CompactInstruction::Trailing,
-            steer_checked: false,
-        }),
         presets: definition::PresetMatchers {
             code_mode: definition::CodeModeSwitch::Unsupported,
             model: Some(definition::StaticPresetMatcher::Flag(&["--model"])),
@@ -545,7 +540,15 @@ static OMP_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         ..LaunchSpec::EMPTY
     },
-    actions: crate::agents::ActionRecipes::EMPTY,
+    actions: ActionRecipes {
+        deliver: None,
+        compact: Some(CompactRecipe {
+            token: "/compact",
+            guidance: CompactGuidance::Trailing,
+            continuation: CompactContinuation::SeparatePrompt,
+            mid_turn: CompactMidTurn::InterruptThenCommand,
+        }),
+    },
 };
 
 const EXTENSION_SOURCE: &str = include_str!("extension.ts");

@@ -476,10 +476,10 @@ fn codex_commands_and_permission_args_match_run_posture() {
         vec!["--dangerously-bypass-approvals-and-sandbox"]
     );
     assert_eq!(
-        CodexAdapter
-            .spec()
-            .launch
-            .compact_command("preserve the implementation plan"),
+        crate::agents::AgentDefinition::new(&CodexAdapter)
+            .plan_compact(crate::agents::CompactRequest::Plain)
+            .recipe()
+            .map(|recipe| recipe.render("preserve the implementation plan")),
         Some("/compact".to_owned())
     );
 }

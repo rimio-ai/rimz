@@ -444,9 +444,9 @@ pub fn observe(
             .as_deref()
             .and_then(|prompt| prompt.split_whitespace().next())
             .is_some_and(|first| {
-                crate::agents::spec_by_kind(kind.as_str())
-                    .and_then(|spec| spec.launch.compact_command)
-                    .is_some_and(|compact| first == compact.command)
+                crate::agents::plan_compact(kind, crate::agents::CompactRequest::Plain)
+                    .recipe()
+                    .is_some_and(|recipe| first == recipe.token)
             });
     if !stamps_human_turn
         && !read(paths)

@@ -83,7 +83,10 @@ pub use account::{
     AccountUsageIdentity, ManagedLaunchState, ProviderAccountBinding, ProviderCapacity,
     RateLimitCacheEntry, RateLimitsCache, WindowSpan,
 };
-pub use actions::{ActionPlan, DeliverRequest};
+pub use actions::{
+    ActionPlan, CompactContinuation, CompactGuidance, CompactMidTurn, CompactRecipe,
+    CompactRequest, DeliverRequest,
+};
 use actions::{ActionRecipes, DeliverRecipes};
 use agent_file::SiblingMigrator;
 pub use agent_file::{
@@ -117,9 +120,8 @@ pub use definition::{
     SamePaneSessionPolicy, Toggle, UserCapability, Variant, resolve_plan_capacity,
 };
 use definition::{
-    CodeModeSwitch, CompactCommand, CompactInstruction, FastSwitch, LaunchPermissionArgs,
-    LaunchSpec, PresetMatchers, PromptStyle, SessionCommand, StaticPresetMatcher,
-    program_names_kind,
+    CodeModeSwitch, FastSwitch, LaunchPermissionArgs, LaunchSpec, PresetMatchers, PromptStyle,
+    SessionCommand, StaticPresetMatcher, program_names_kind,
 };
 pub use delegated_account::expects_usage_reading;
 pub use emblems::{Emblem, EmblemTint};
@@ -166,7 +168,7 @@ pub(crate) use provider_file::create_empty_if_absent as create_empty_provider_fi
 pub use registry::{
     AutoCompactEnforcer, Runtime, SoftCompactSkip, UnknownHarnessErr, all_definitions,
     auto_compact_enforcer, compact_command, compact_reminder, definition_by_kind, find_definition,
-    find_runtime, known_kinds, plan_deliver, reminder_skip, resolve_harness,
+    find_runtime, known_kinds, plan_compact, plan_deliver, reminder_skip, resolve_harness,
     resolve_optional_harness, runtime_names, soft_compact_skip, spec_by_kind,
 };
 pub(crate) use registry::{

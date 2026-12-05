@@ -144,11 +144,6 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: None,
-        compact_command: Some(super::CompactCommand {
-            command: "/compact",
-            instruction: super::CompactInstruction::Unsupported,
-            steer_checked: false,
-        }),
         presets: super::PresetMatchers {
             code_mode: super::CodeModeSwitch::Unsupported,
             model: Some(super::StaticPresetMatcher::Flag(&["--model", "-m"])),
@@ -160,7 +155,15 @@ static KIMI_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         ..super::LaunchSpec::EMPTY
     },
-    actions: super::ActionRecipes::EMPTY,
+    actions: super::ActionRecipes {
+        deliver: None,
+        compact: Some(super::CompactRecipe {
+            token: "/compact",
+            guidance: super::CompactGuidance::Bare,
+            continuation: super::CompactContinuation::SeparatePrompt,
+            mid_turn: super::CompactMidTurn::InterruptThenCommand,
+        }),
+    },
 };
 
 const KIMI_COVERAGE: CoverageAnnotations = CoverageAnnotations {

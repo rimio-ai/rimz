@@ -542,7 +542,10 @@ fn launch_and_process_identity_match_mcode() {
         assert!(!definition.is_interactive_process(command));
     }
     assert_eq!(
-        definition.spec().launch.compact_command("keep details"),
+        definition
+            .plan_compact(crate::agents::CompactRequest::Guided)
+            .recipe()
+            .map(|recipe| recipe.render("keep details")),
         Some("/compact keep details".into())
     );
     assert_eq!(

@@ -258,7 +258,6 @@ pub struct LaunchSpec {
     pub model_dependent_flags: &'static [&'static str],
     pub permission: LaunchPermissionArgs,
     pub max_turn_flag: Option<&'static str>,
-    pub compact_command: Option<CompactCommand>,
     /// The provider runs built-in auto-compaction at an unconfigurable threshold, so RimZ does
     /// not layer a second mid-turn `auto-compact` ceiling when `presets.auto_compact` is `None`.
     pub(super) native_auto_compact: bool,
@@ -284,7 +283,6 @@ impl LaunchSpec {
         model_dependent_flags: &[],
         permission: LaunchPermissionArgs::EMPTY,
         max_turn_flag: None,
-        compact_command: None,
         native_auto_compact: false,
         presets: PresetMatchers::EMPTY,
         long_cache_env: None,
@@ -390,23 +388,6 @@ impl LaunchSpec {
     pub fn max_turns_args(self, limit: u32) -> Option<Vec<String>> {
         self.max_turn_flag
             .map(|flag| vec![flag.to_owned(), limit.to_string()])
-    }
-
-    /// Render the interactive command for manual context compaction.
-    ///
-    /// Instructions ride after commands that accept them and are folded to a
-    /// single line because commands are raw-typed and a newline submits them.
-    pub fn compact_command(self, instruction: &str) -> Option<String> {
-        let compact = self.compact_command?;
-        let mut command = compact.command.to_owned();
-        if compact.instruction == CompactInstruction::Trailing {
-            let folded = instruction.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !folded.is_empty() {
-                command.push(' ');
-                command.push_str(&folded);
-            }
-        }
-        Some(command)
     }
 
     fn static_preset_matcher(self, field: PresetField) -> Option<StaticPresetMatcher> {
@@ -797,27 +778,6 @@ pub struct Variant {
 pub struct SessionCommand {
     pub before_id: &'static [&'static str],
     pub after_id: &'static [&'static str],
-}
-
-/// An interactive context-compaction command and its instruction support.
-#[derive(Clone, Copy, Debug)]
-pub struct CompactCommand {
-    pub command: &'static str,
-    pub instruction: CompactInstruction,
-    /// Whether steering this command into a running turn was verified live.
-    pub steer_checked: bool,
-}
-
-/// Whether a compact command accepts free text that steers its summary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CompactInstruction {
-    /// The command takes no arguments, so guidance is dropped.
-    Unsupported,
-    /// Free text after the command steers the summary.
-    Trailing,
-    /// Free text after the command becomes the agent's next prompt after compaction;
-    /// compaction guidance stays unsupported, so the command is rendered bare.
-    NextPrompt,
 }
 
 impl SessionCommand {
@@ -1234,6 +1194,18 @@ impl AgentDefinition {
         request: super::DeliverRequest,
     ) -> super::ActionPlan<&'static [KeyStep]> {
         self.spec().actions.plan_deliver(request)
+    }
+
+    /// Plan one interactive compaction command request for this agent.
+    ///
+    /// Never returns [`super::ActionPlan::UnverifiedFallback`]: an adapter with no native command,
+    /// or [`super::CompactRequest::Guided`] on a [`super::CompactGuidance::Bare`] command, plans
+    /// [`super::ActionPlan::Unsupported`].
+    pub fn plan_compact(
+        &self,
+        request: super::CompactRequest,
+    ) -> super::ActionPlan<super::CompactRecipe> {
+        self.spec().actions.plan_compact(request)
     }
 
     /// Whether the kind's system prompt rides an agent file, which also carries the launch's

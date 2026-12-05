@@ -740,8 +740,8 @@ pub struct MessageRecord {
     /// For a continue, that its compaction ends the agent's turn now rather than at the turn's
     /// end (`rimz agents compact --hard`): the fold marks it owed past a stop
     /// (`OwedContinue::past_stop`); a steer folds it onto the command's line only on a
-    /// `CompactInstruction::NextPrompt` kind (`steer_batch_indices`). A requeued copy
-    /// (`requeue_from`) owes nothing past a stop: its compaction is over.
+    /// [`crate::agents::CompactContinuation::InlineNextPrompt`] kind (`steer_batch_indices`). A
+    /// requeued copy (`requeue_from`) owes nothing past a stop: its compaction is over.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub past_stop: bool,
     /// For a smart-compact command, the occupied-context-token reading the
@@ -1702,8 +1702,8 @@ pub(crate) fn same_delivery_lane(candidate: DeliveryGate, queued: DeliveryGate) 
 /// Select one claimable boundary batch from live records already ordered by
 /// message id. Returned indices retain that source order. Queued compaction
 /// continues never join a batch and are stepped over during follower selection;
-/// a `CompactInstruction::NextPrompt` command claims its continue only when no
-/// other open record ranks between the two.
+/// a [`crate::agents::CompactContinuation::InlineNextPrompt`] command claims its
+/// continue only when no other open record ranks between the two.
 pub(crate) fn delivery_batch_indices(
     live: &[MessageRecord],
     target_id: &MessageId,
@@ -1787,9 +1787,9 @@ pub(crate) fn delivery_batch_indices(
 }
 
 /// Select the record(s) to claim for an explicit steer of `target_id`. For a compaction command
-/// on a `CompactInstruction::NextPrompt` kind, also claims its queued continue tail even past an
-/// intervening boundary record so the steer folds onto one line, a hard compaction's continue
-/// owed past the stop (`MessageRecord::past_stop`) included.
+/// on a [`crate::agents::CompactContinuation::InlineNextPrompt`] kind, also claims its queued
+/// continue tail even past an intervening boundary record so the steer folds onto one line, a
+/// hard compaction's continue owed past the stop (`MessageRecord::past_stop`) included.
 pub(in crate::store) fn steer_batch_indices(
     live: &[MessageRecord],
     target_id: &MessageId,
@@ -1820,10 +1820,10 @@ pub(in crate::store) fn steer_batch_indices(
 }
 
 pub(crate) fn next_prompt_compact_kind(kind: &AgentKind) -> bool {
-    crate::agents::spec_by_kind(kind.as_str())
-        .and_then(|spec| spec.launch.compact_command)
-        .is_some_and(|compact| {
-            compact.instruction == crate::agents::definition::CompactInstruction::NextPrompt
+    crate::agents::plan_compact(kind, crate::agents::CompactRequest::Plain)
+        .recipe()
+        .is_some_and(|recipe| {
+            recipe.continuation == crate::agents::CompactContinuation::InlineNextPrompt
         })
 }
 

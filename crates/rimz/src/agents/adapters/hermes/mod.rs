@@ -203,11 +203,6 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
             yolo: &["--yolo"],
             ..LaunchPermissionArgs::EMPTY
         },
-        compact_command: Some(CompactCommand {
-            command: "/compress",
-            instruction: CompactInstruction::Trailing,
-            steer_checked: false,
-        }),
         presets: PresetMatchers {
             code_mode: CodeModeSwitch::Unsupported,
             model: Some(StaticPresetMatcher::Flag(&["--model"])),
@@ -221,7 +216,15 @@ static HERMES_SPEC: AgentSpec = AgentSpec {
         },
         ..LaunchSpec::EMPTY
     },
-    actions: crate::agents::ActionRecipes::EMPTY,
+    actions: ActionRecipes {
+        deliver: None,
+        compact: Some(CompactRecipe {
+            token: "/compress",
+            guidance: CompactGuidance::Trailing,
+            continuation: CompactContinuation::SeparatePrompt,
+            mid_turn: CompactMidTurn::InterruptThenCommand,
+        }),
+    },
 };
 
 const HERMES_HOOKS: &[HookEventSpec] = &[

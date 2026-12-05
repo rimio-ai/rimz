@@ -197,11 +197,6 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             ..super::LaunchPermissionArgs::EMPTY
         },
         max_turn_flag: Some("--max-turns"),
-        compact_command: Some(super::CompactCommand {
-            command: "/compact",
-            instruction: super::CompactInstruction::Trailing,
-            steer_checked: true,
-        }),
         presets: super::PresetMatchers {
             code_mode: super::CodeModeSwitch::Supported {
                 tools: &["REPL", "Poll"],
@@ -239,6 +234,12 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             interrupt: Some(&[crate::pane::keys::KeyStep::now(
                 crate::pane::keys::NamedKey::Escape,
             )]),
+        }),
+        compact: Some(super::CompactRecipe {
+            token: "/compact",
+            guidance: super::CompactGuidance::Trailing,
+            continuation: super::CompactContinuation::SeparatePrompt,
+            mid_turn: super::CompactMidTurn::Steer,
         }),
     },
 };

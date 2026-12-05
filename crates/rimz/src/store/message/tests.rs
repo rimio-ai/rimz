@@ -3523,7 +3523,7 @@ fn next_prompt_command_batches_immediate_continue_tail_and_respects_fifo_and_kin
     assert_eq!(
         steer_batch_indices(&[command.clone(), tail.clone()], &command.message_id, now),
         Some(vec![0, 1]),
-        "a steered NextPrompt command folds its continue tail onto its line"
+        "a steered InlineNextPrompt command folds its continue tail onto its line"
     );
     let past_stop = MessageRecord {
         past_stop: true,
@@ -3542,7 +3542,7 @@ fn next_prompt_command_batches_immediate_continue_tail_and_respects_fifo_and_kin
             now
         ),
         Some(vec![0, 1]),
-        "a NextPrompt command claims its immediate continue tail at the boundary"
+        "an InlineNextPrompt command claims its immediate continue tail at the boundary"
     );
 
     let peer = delivery_message(2, &agy, DeliveryGate::Done, None);

@@ -16,7 +16,8 @@ use crate::agents::hook_types::{
     CompactTrigger, HookEventSpec, SessionSource, decode_catalog_hook,
 };
 use crate::agents::{
-    AgentLifecycleObservation, AskKind, HookOutput, HookRouting, LifecycleSignal, PresetArgMatcher,
+    ActionRecipes, AgentLifecycleObservation, AskKind, CompactContinuation, CompactGuidance,
+    CompactMidTurn, CompactRecipe, HookOutput, HookRouting, LifecycleSignal, PresetArgMatcher,
     Result, SanitizedPrompt, ToolEffect, optional_payload_string, sanitize_user_prompt,
 };
 use serde::Deserialize;
@@ -194,11 +195,6 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
             before_id: &["mcode", "--session"],
             after_id: &[],
         }),
-        compact_command: Some(CompactCommand {
-            command: "/compact",
-            instruction: CompactInstruction::Trailing,
-            steer_checked: false,
-        }),
         presets: PresetMatchers {
             code_mode: CodeModeSwitch::Unsupported,
             model: Some(StaticPresetMatcher::Flag(&["--model", "-m"])),
@@ -217,7 +213,15 @@ static MINIMAX_SPEC: AgentSpec = AgentSpec {
         },
         ..LaunchSpec::EMPTY
     },
-    actions: crate::agents::ActionRecipes::EMPTY,
+    actions: ActionRecipes {
+        deliver: None,
+        compact: Some(CompactRecipe {
+            token: "/compact",
+            guidance: CompactGuidance::Trailing,
+            continuation: CompactContinuation::SeparatePrompt,
+            mid_turn: CompactMidTurn::InterruptThenCommand,
+        }),
+    },
 };
 
 const HOOKS: &[HookEventSpec] = &[

@@ -604,10 +604,10 @@ fn neutral_malformed_pid_and_launch_surfaces_are_explicit() {
         ])
     );
     assert_eq!(
-        DroidAdapter
-            .spec()
-            .launch
-            .compact_command("keep\nthe plan")
+        crate::agents::AgentDefinition::new(&DroidAdapter)
+            .plan_compact(crate::agents::CompactRequest::Guided)
+            .recipe()
+            .map(|recipe| recipe.render("keep\nthe plan"))
             .as_deref(),
         Some("/compress keep the plan")
     );
