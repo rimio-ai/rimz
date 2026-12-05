@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use crate::common::{Env, codex_appserver_stub};
+use crate::common::{COMMAND_TIMEOUT, Env, codex_appserver_stub};
 
 #[test]
 fn explicit_card_refresh_still_spawns_context_helper() {
@@ -446,22 +446,23 @@ fn read_stderr_tail(path: &Path) -> String {
     }
 }
 
+/// `COMMAND_TIMEOUT` covers a loaded broker start, a freshly written exec image included, plus
+/// its full 6 s `HANDSHAKE_DEADLINE` before it binds the socket.
 #[cfg(target_os = "linux")]
 #[track_caller]
 fn connect_broker(
     socket: &Path,
-    timeout: Duration,
     step: &str,
     broker: &mut std::process::Child,
     stderr_path: &Path,
 ) -> UnixStream {
-    if let Some(stream) = connect_with_deadline(socket, timeout) {
+    if let Some(stream) = connect_with_deadline(socket, COMMAND_TIMEOUT) {
         return stream;
     }
     let status = broker.try_wait();
     let stderr = read_stderr_tail(stderr_path);
     panic!(
-        "{step}: broker socket {} did not accept within {timeout:?}; \
+        "{step}: broker socket {} did not accept within {COMMAND_TIMEOUT:?}; \
          broker.try_wait() = {status:?}; stderr tail:\n{stderr}",
         socket.display(),
     );
@@ -496,13 +497,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         .unwrap();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let socket = env.runtime_paths().codex_app_server_socket_path();
-        let mut stream = connect_broker(
-            &socket,
-            Duration::from_secs(10),
-            "initial connect",
-            &mut broker,
-            &stderr_path,
-        );
+        let mut stream = connect_broker(&socket, "initial connect", &mut broker, &stderr_path);
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -522,7 +517,6 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         );
         let mut stream = connect_broker(
             &socket,
-            Duration::from_secs(10),
             "same-build check reconnect",
             &mut broker,
             &stderr_path,
@@ -538,7 +532,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
         );
         drop((reader, stream));
         builds.record(&env, &builds.second);
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
         while executable(broker.id()) != builds.second && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
         }
@@ -553,13 +547,7 @@ fn broker_follows_room_build_and_reaps_the_old_app_server() {
             !Path::new(&format!("/proc/{old_child}")).exists(),
             "old app-server was not reaped"
         );
-        let mut stream = connect_broker(
-            &socket,
-            Duration::from_secs(10),
-            "post-exec reconnect",
-            &mut broker,
-            &stderr_path,
-        );
+        let mut stream = connect_broker(&socket, "post-exec reconnect", &mut broker, &stderr_path);
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
             .unwrap();
@@ -613,7 +601,7 @@ fn broker_serves_a_warm_app_server_over_its_socket() {
     // Drive the round-trips inside a guard so the broker child is always reaped,
     // even on assertion failure.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut stream = connect_with_deadline(&socket, Duration::from_secs(10))
+        let mut stream = connect_with_deadline(&socket, COMMAND_TIMEOUT)
             .expect("broker socket should appear and accept a connection");
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
 
@@ -685,7 +673,7 @@ fn broker_respawns_after_credentials_stamp_changes() {
 
     let socket = env.runtime_paths().codex_app_server_socket_path();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut stream = connect_with_deadline(&socket, Duration::from_secs(10))
+        let mut stream = connect_with_deadline(&socket, COMMAND_TIMEOUT)
             .expect("broker socket should appear and accept a connection");
         let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
 
