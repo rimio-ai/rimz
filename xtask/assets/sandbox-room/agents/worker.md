@@ -1,6 +1,6 @@
 ---
 description: Worker
-agent: claude
+harness: claude
 tools: []
 ---
 Do the work.

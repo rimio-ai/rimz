@@ -176,15 +176,15 @@ layout: planner,coder+reviewer
 stages: ["Explore","Plan","Implement","Review","Submit","Reflect"]
 consensus: [reflect]
 roles:
-  - agent: forge-planner
+  - profile: forge-planner
     role: planner
     owns: ["Explore","Plan","Reflect"]
     flip-compact: 180k
-  - agent: forge-coder
+  - profile: forge-coder
     role: coder
     owns: ["Implement"]
     signals: [ci.failed]
-  - agent: forge-reviewer
+  - profile: forge-reviewer
     role: reviewer
     owns: ["Review","Submit"]
 ---
@@ -195,7 +195,7 @@ Explore → Plan → Implement → Review → Submit → Reflect, owners per the
 …
 ```
 
-The roster names the seats. `agent:` selects a [profile](./fleet.md#profiles-shape-an-agent-for-one-job) from `agents/` and `role:` is the handle it answers to inside the team, defaulting to the profile name, so one profile can sit in several teams under different handles. `layout` places every role exactly once, with the same `,` `+` `/` grammar as any other [layout](./fleet.md#compose-a-layout). A role can also override the model, tools, and other profile fields for its seat.
+The roster names the seats. `profile:` selects a [profile](./fleet.md#profiles-shape-an-agent-for-one-job) from `agents/` and `role:` is the handle it answers to inside the team, defaulting to the profile name, so one profile can sit in several teams under different handles. `layout` places every role exactly once, with the same `,` `+` `/` grammar as any other [layout](./fleet.md#compose-a-layout). A role can also override the model, tools, and other profile fields for its seat.
 
 The stages decide who is woken when. `leader` names the seat that receives the launch prompt and keeps the question tool; the other seats lose it, which is what keeps one voice pointed at you. `owns` assigns stages, and the rules are strict enough to catch a broken roster at launch: every declared stage needs exactly one owner, Implement and Review need different owners, and `Done` is implicit, never declared and never owned. [The definition reference](../reference/definitions.md#teams-and-seats) lists every key and rule, and [configuration](./configuration.md#teams) covers where the files live.
 

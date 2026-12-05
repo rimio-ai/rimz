@@ -238,7 +238,7 @@ fn a_plugin_kind_with_a_prompt_flag_runs_on_the_claude_body_of_the_built_in_base
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: testbot",
+        "description: Worker\nharness: testbot",
         "Craft.",
     );
     let claude = fs::read_to_string(

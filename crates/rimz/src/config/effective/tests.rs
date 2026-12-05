@@ -49,12 +49,12 @@ fn keep_warm_declared_horizon_resolves_seats_without_live_admission() {
         ("pi", "---\ndescription: Pi base\n---\nPi house.\n"),
         (
             "base",
-            "---\ndescription: Base\nagent: pi\nkeep-warm: 1h\n---\n",
+            "---\ndescription: Base\nharness: pi\nkeep-warm: 1h\n---\n",
         ),
-        ("worker", "---\ndescription: Worker\nagent: base\n---\n"),
+        ("worker", "---\ndescription: Worker\nextends: base\n---\n"),
         (
             "off",
-            "---\ndescription: Off\nagent: worker\nkeep-warm: off\n---\n",
+            "---\ndescription: Off\nextends: worker\nkeep-warm: off\n---\n",
         ),
     ] {
         std::fs::write(home.path().join(format!("agents/{name}.md")), content).unwrap();
@@ -128,7 +128,7 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
-    for (name, fields) in [("claude", ""), ("codex", ""), ("lead", "agent: claude\n")] {
+    for (name, fields) in [("claude", ""), ("codex", ""), ("lead", "harness: claude\n")] {
         std::fs::write(
             home.path().join(format!("agents/{name}.md")),
             format!("---\ndescription: Probe\n{fields}tools: [Read]\n---\nCraft.\n"),
@@ -403,11 +403,11 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
             ("codex", "---\ndescription: Broken\n---\n"),
             (
                 "ok",
-                "---\ndescription: Ok\nagent: claude\ntools: [Read]\n---\nOk.\n",
+                "---\ndescription: Ok\nharness: claude\ntools: [Read]\n---\nOk.\n",
             ),
             (
                 "bad",
-                "---\ndescription: Bad\nagent: nonexistent-parent\n---\nBad.\n",
+                "---\ndescription: Bad\nextends: nonexistent-parent\n---\nBad.\n",
             ),
         ],
     );
@@ -632,22 +632,22 @@ fn smart_compact_resolves_role_profile_scope_and_explicit_off() {
         (
             agents_home.path(),
             "agents/base.md",
-            "---\ndescription: Base\nagent: claude\nsmart-compact: 200k\n---\n",
+            "---\ndescription: Base\nharness: claude\nsmart-compact: 200k\n---\n",
         ),
         (
             agents_home.path(),
             "agents/worker.md",
-            "---\ndescription: Worker\nagent: base\n---\n",
+            "---\ndescription: Worker\nextends: base\n---\n",
         ),
         (
             agents_home.path(),
             "agents/off.md",
-            "---\ndescription: Off\nagent: base\nsmart-compact: off\n---\n",
+            "---\ndescription: Off\nextends: base\nsmart-compact: off\n---\n",
         ),
         (
             agents_home.path(),
             "agents/solo.md",
-            "---\ndescription: Solo\nagent: claude\nsmart-compact: 70%\n---\n",
+            "---\ndescription: Solo\nharness: claude\nsmart-compact: 70%\n---\n",
         ),
         (
             subagents_home.path(),
@@ -657,12 +657,12 @@ fn smart_compact_resolves_role_profile_scope_and_explicit_off() {
         (
             subagents_home.path(),
             "subagents/base.md",
-            "---\ndescription: Sub base\nagent: claude\nsmart-compact: 50k\n---\n",
+            "---\ndescription: Sub base\nharness: claude\nsmart-compact: 50k\n---\n",
         ),
         (
             subagents_home.path(),
             "subagents/worker.md",
-            "---\ndescription: Sub worker\nagent: base\n---\n",
+            "---\ndescription: Sub worker\nextends: base\n---\n",
         ),
     ] {
         std::fs::write(root.join(rel), content).unwrap();
@@ -823,9 +823,9 @@ fn definition_routing_overlay_keeps_load_choice_and_provider_fields() {
         root.path().join("skills/one/SKILL.md").display()
     );
     for (name, runtime) in [
-        ("exact", "agent: claude\nmodel: claude-future"),
+        ("exact", "harness: claude\nmodel: claude-future"),
         ("other", "tier: principal"),
-        ("codex-worker", "agent: codex\ntier: junior"),
+        ("codex-worker", "harness: codex\ntier: junior"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -1018,7 +1018,7 @@ fn mini_tier_and_model_overrides_keep_the_selected_interface() {
     .unwrap();
     std::fs::write(
         root.path().join("agents/worker.md"),
-        "---\ndescription: Mini\nagent: opencode-mini\ntier: junior\n---\nCraft.",
+        "---\ndescription: Mini\nharness: opencode-mini\ntier: junior\n---\nCraft.",
     )
     .unwrap();
     let mut machine = MachineConfig::default();
@@ -1099,7 +1099,7 @@ fn concrete_models_keep_multi_provider_definitions_on_their_engine_until_agent_s
         ("claude", ""),
         ("codex", ""),
         ("pi", ""),
-        ("worker", "agent: pi\ntools: [Bash]"),
+        ("worker", "harness: pi\ntools: [Bash]"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -1305,8 +1305,8 @@ fn team_cli_models_route_each_markdown_role() {
     for (name, fields) in [
         ("claude", ""),
         ("codex", ""),
-        ("writer", "agent: claude\ntier: junior\ntools: [Bash]"),
-        ("coder", "agent: codex\ntier: junior\ntools: [Bash]"),
+        ("writer", "harness: claude\ntier: junior\ntools: [Bash]"),
+        ("coder", "harness: codex\ntier: junior\ntools: [Bash]"),
     ] {
         std::fs::write(
             root.path().join(format!("agents/{name}.md")),
@@ -1780,22 +1780,22 @@ fn trusted_repo_profiles_inherit_native_compaction_defaults() {
     .unwrap();
     std::fs::write(
         config.path().join("agents/md-worker.md"),
-        "---\ndescription: MD Worker\nagent: codex\n---\nMD worker.\n",
+        "---\ndescription: MD Worker\nharness: codex\n---\nMD worker.\n",
     )
     .unwrap();
     std::fs::write(
         config.path().join("agents/md-agy.md"),
-        "---\ndescription: MD Agy\nagent: antigravity\n---\nMD agy.\n",
+        "---\ndescription: MD Agy\nharness: antigravity\n---\nMD agy.\n",
     )
     .unwrap();
     std::fs::write(
         config.path().join("agents/md-agy-explicit.md"),
-        "---\ndescription: MD Agy Explicit\nagent: antigravity\nauto-compact: 400k\n---\nMD explicit.\n",
+        "---\ndescription: MD Agy Explicit\nharness: antigravity\nauto-compact: 400k\n---\nMD explicit.\n",
     )
     .unwrap();
     std::fs::write(
         config.path().join("agents/md-bad-ac.md"),
-        "---\ndescription: MD Bad\nagent: codex\nauto-compact: bogus\n---\nMD bad.\n",
+        "---\ndescription: MD Bad\nharness: codex\nauto-compact: bogus\n---\nMD bad.\n",
     )
     .unwrap();
     write_project_config(
@@ -3541,7 +3541,7 @@ fn project_rows_5_7_16_17_18_and_tier_resolve_as_definitions() {
     .unwrap();
     std::fs::write(
         home.path().join("agents/md_l.md"),
-        "---\ndescription: Markdown L\nagent: claude\n---\nMD L craft.\n",
+        "---\ndescription: Markdown L\nharness: claude\n---\nMD L craft.\n",
     )
     .unwrap();
     std::fs::create_dir_all(home.path().join("skills/other")).unwrap();
@@ -3718,13 +3718,13 @@ fn project_row_and_markdown_with_same_lines_produce_identical_launch() {
     seed_definition_home(home.path());
     std::fs::write(
         home.path().join("agents/md_same.md"),
-        "---\ndescription: Same lines.\nagent: claude\nmodel: opus\neffort: high\nmode: ask\n\
+        "---\ndescription: Same lines.\nharness: claude\nmodel: opus\neffort: high\nmode: ask\n\
          budget: 9\nfast: on\nskills: [review]\nmcps: [rimz-lsp]\n---\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/md_other.md"),
-        "---\ndescription: Other.\nagent: codex\nmodel: sol\neffort: low\nmode: plan\n---\n",
+        "---\ndescription: Other.\nharness: codex\nmodel: sol\neffort: low\nmode: plan\n---\n",
     )
     .unwrap();
     let (machine, launch) = load_trusted_project(
@@ -3867,12 +3867,12 @@ fn failed_project_row_shadows_machine_namesake_and_kind_row_keeps_machine_defs_w
     seed_definition_home(home.path());
     std::fs::write(
         home.path().join("agents/shared.md"),
-        "---\ndescription: Machine shared\nagent: claude\n---\nShared craft.\n",
+        "---\ndescription: Machine shared\nharness: claude\n---\nShared craft.\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/md_child.md"),
-        "---\ndescription: Machine child\nagent: claude\n---\nChild craft.\n",
+        "---\ndescription: Machine child\nharness: claude\n---\nChild craft.\n",
     )
     .unwrap();
     let (machine, launch) = load_trusted_project(
@@ -4010,7 +4010,7 @@ fn machine_definition_under_edited_project_child_never_serves_stale_memo() {
     seed_definition_home(home.path());
     std::fs::write(
         home.path().join("agents/md_l.md"),
-        "---\ndescription: MD L\nagent: claude\n---\nMD L craft.\n",
+        "---\ndescription: MD L\nharness: claude\n---\nMD L craft.\n",
     )
     .unwrap();
     let cfg_path = home.path().join("config.toml");
@@ -4279,24 +4279,24 @@ fn failed_project_row_and_team_never_fall_through_to_other_readings() {
     .unwrap();
     std::fs::write(
         home.path().join("agents/foo.md"),
-        "---\ndescription: Machine foo.\nagent: claude\n---\nMachine foo.\n",
+        "---\ndescription: Machine foo.\nharness: claude\n---\nMachine foo.\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/shared.md"),
-        "---\ndescription: Machine shared.\nagent: claude\n---\nMachine shared.\n",
+        "---\ndescription: Machine shared.\nharness: claude\n---\nMachine shared.\n",
     )
     .unwrap();
     std::fs::create_dir_all(home.path().join("teams")).unwrap();
     std::fs::write(
         home.path().join("teams/mteam.md"),
-        "---\nleader: lead\nstages: [Build]\nlayout: \"lead,shared\"\nroles:\n  - role: lead\n    agent: foo\n    owns: [Build]\n---\nBuild.\n",
+        "---\nleader: lead\nstages: [Build]\nlayout: \"lead,shared\"\nroles:\n  - role: lead\n    profile: foo\n    owns: [Build]\n---\nBuild.\n",
     )
     .unwrap();
     // A machine team that fails its own check, named like an executable on every PATH.
     std::fs::write(
         home.path().join("teams/sh.md"),
-        "---\nleader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\nroles:\n  - role: lead\n    agent: foo\n    owns: [Build]\n---\nBuild.\n",
+        "---\nleader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\nroles:\n  - role: lead\n    profile: foo\n    owns: [Build]\n---\nBuild.\n",
     )
     .unwrap();
 
@@ -4453,7 +4453,7 @@ fn tier_refuses_failed_project_row_team_and_markdown_ahead_of_eligibility() {
     seed_definition_home(home.path());
     std::fs::write(
         home.path().join("agents/bad_md.md"),
-        "---\nagent: claude\n---\nMissing description.\n",
+        "---\nharness: claude\n---\nMissing description.\n",
     )
     .unwrap();
     let project_toml = "\
@@ -4507,18 +4507,18 @@ fn failed_subagent_kind_named_and_override_never_bypass_guard_on_replay_or_seat_
     seed_definition_home(home.path());
     std::fs::write(
         home.path().join("agents/worker.md"),
-        "---\ndescription: Machine worker.\nagent: claude\nkeep-warm: 1h\n---\nMachine worker.\n",
+        "---\ndescription: Machine worker.\nharness: claude\nkeep-warm: 1h\n---\nMachine worker.\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/ov.md"),
-        "---\ndescription: Machine override.\nagent: claude\nkeep-warm: 2h\n---\nMachine ov.\n",
+        "---\ndescription: Machine override.\nharness: claude\nkeep-warm: 2h\n---\nMachine ov.\n",
     )
     .unwrap();
     std::fs::create_dir_all(home.path().join("subagents")).unwrap();
     std::fs::write(
         home.path().join("subagents/ok_sub.md"),
-        "---\ndescription: Healthy subagent.\nagent: claude\n---\nOk sub.\n",
+        "---\ndescription: Healthy subagent.\nharness: claude\n---\nOk sub.\n",
     )
     .unwrap();
 
@@ -4709,7 +4709,7 @@ fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
     std::fs::create_dir_all(home.path().join("subagents")).unwrap();
     std::fs::write(
         home.path().join("subagents/ok_sub.md"),
-        "---\ndescription: Healthy subagent.\nagent: claude\n---\nOk sub.\n",
+        "---\ndescription: Healthy subagent.\nharness: claude\n---\nOk sub.\n",
     )
     .unwrap();
     let project_toml = "\
@@ -4744,17 +4744,17 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     std::fs::create_dir_all(home.path().join("subagents")).unwrap();
     std::fs::write(
         home.path().join("subagents/mkid.md"),
-        "---\ndescription: Machine subagent.\nagent: claude\n---\nMachine kid.\n",
+        "---\ndescription: Machine subagent.\nharness: claude\n---\nMachine kid.\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/l.md"),
-        "---\ndescription: Machine leaf.\nagent: claude\n---\nMachine leaf.\n",
+        "---\ndescription: Machine leaf.\nharness: claude\n---\nMachine leaf.\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/l_bad.md"),
-        "---\ndescription: Machine leaf naming project subagent directly.\nagent: claude\nsubagents: [kid]\n---\nBad leaf.\n",
+        "---\ndescription: Machine leaf naming project subagent directly.\nharness: claude\nsubagents: [kid]\n---\nBad leaf.\n",
     )
     .unwrap();
 
@@ -4841,17 +4841,17 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_harness_and_
     seed_definition_home(home.path());
     std::fs::write(
         home.path().join("agents/md_base.md"),
-        "---\ndescription: MD base.\nagent: claude\n---\nMD_BASE\n",
+        "---\ndescription: MD base.\nharness: claude\n---\nMD_BASE\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/md_kid.md"),
-        "---\ndescription: MD kid.\nagent: md_base\n---\nMD_KID\n",
+        "---\ndescription: MD kid.\nextends: md_base\n---\nMD_KID\n",
     )
     .unwrap();
     std::fs::write(
         home.path().join("agents/md_top.md"),
-        "---\ndescription: MD top.\nagent: md_kid\n---\nMD_TOP\n",
+        "---\ndescription: MD top.\nextends: md_kid\n---\nMD_TOP\n",
     )
     .unwrap();
 
@@ -5015,17 +5015,17 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
     seed_definition_home(home.path());
     std::fs::create_dir_all(home.path().join("teams")).unwrap();
     for (file, fields) in [
-        ("subagents/shd.md", "agent: claude"),
-        ("subagents/good.md", "agent: claude"),
-        ("subagents/ok.md", "agent: claude"),
-        ("agents/m1.md", "agent: claude\nsubagents: [shd]"),
-        ("agents/m2.md", "agent: claude\nsubagents: [+shd]"),
-        ("agents/both.md", "agent: claude\nsubagents: [good, shd]"),
-        ("agents/plain.md", "agent: claude"),
-        ("agents/m_ok.md", "agent: claude\nsubagents: [ok, good]"),
+        ("subagents/shd.md", "harness: claude"),
+        ("subagents/good.md", "harness: claude"),
+        ("subagents/ok.md", "harness: claude"),
+        ("agents/m1.md", "harness: claude\nsubagents: [shd]"),
+        ("agents/m2.md", "harness: claude\nsubagents: [+shd]"),
+        ("agents/both.md", "harness: claude\nsubagents: [good, shd]"),
+        ("agents/plain.md", "harness: claude"),
+        ("agents/m_ok.md", "harness: claude\nsubagents: [ok, good]"),
         ("agents/codex.md", "tools: [Read, Skill]\nsubagents: [shd]"),
-        ("agents/on_codex.md", "agent: codex"),
-        ("agents/codex_own.md", "agent: codex\nsubagents: [good]"),
+        ("agents/on_codex.md", "harness: codex"),
+        ("agents/codex_own.md", "harness: codex\nsubagents: [good]"),
         ("agents/pi.md", "subagents: [+shd]"),
         ("agents/opencode.md", "subagents: [shd]"),
     ] {
@@ -5038,14 +5038,14 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
     std::fs::write(
         home.path().join("teams/lay.md"),
         "---\nleader: lead\nstages: [Build]\nlayout: \"lead,m1\"\nroles:\n  - role: lead\n    \
-         agent: plain\n    owns: [Build]\n---\nBuild.\n",
+         profile: plain\n    owns: [Build]\n---\nBuild.\n",
     )
     .unwrap();
     for (team, seat) in [("crew", "\n    subagents: [shd]"), ("calm", "")] {
         std::fs::write(
             home.path().join(format!("teams/{team}.md")),
             format!(
-                "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    agent: plain\n    \
+                "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: plain\n    \
                  owns: [Build]{seat}\n---\nBuild.\n"
             ),
         )
@@ -5336,16 +5336,16 @@ fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
         home.path(),
         project.path(),
         &[
-            ("subagents/shd.md", "agent: claude"),
-            ("agents/bothns.md", "agent: claude\nsubagents: [shd]"),
-            ("agents/twin.md", "agent: nosuch"),
-            ("agents/only_agent.md", "agent: claude\nsubagents: [shd]"),
-            ("subagents/dup.md", "agent: nosuch"),
-            ("agents/fa-fast.md", "agent: claude"),
-            ("agents/fb.md", "agent: claude"),
-            ("subagents/sx.md", "agent: nosuch"),
-            ("agents/ax.md", "agent: nosuch"),
-            ("subagents/sy.md", "agent: nosuch"),
+            ("subagents/shd.md", "harness: claude"),
+            ("agents/bothns.md", "harness: claude\nsubagents: [shd]"),
+            ("agents/twin.md", "extends: nosuch"),
+            ("agents/only_agent.md", "harness: claude\nsubagents: [shd]"),
+            ("subagents/dup.md", "extends: nosuch"),
+            ("agents/fa-fast.md", "harness: claude"),
+            ("agents/fb.md", "harness: claude"),
+            ("subagents/sx.md", "extends: nosuch"),
+            ("agents/ax.md", "extends: nosuch"),
+            ("subagents/sy.md", "extends: nosuch"),
         ],
         "\"opus\"",
         "\
@@ -5491,15 +5491,15 @@ fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
         home.path(),
         project.path(),
         &[
-            ("agents/agy_plain.md", "agent: claude\nsubagents: [agy]"),
-            ("agents/agy_plus.md", "agent: claude\nsubagents: [+agy]"),
+            ("agents/agy_plain.md", "harness: claude\nsubagents: [agy]"),
+            ("agents/agy_plus.md", "harness: claude\nsubagents: [+agy]"),
             (
                 "agents/kind_plain.md",
-                "agent: claude\nsubagents: [antigravity]",
+                "harness: claude\nsubagents: [antigravity]",
             ),
             (
                 "agents/kind_plus.md",
-                "agent: claude\nsubagents: [+antigravity]",
+                "harness: claude\nsubagents: [+antigravity]",
             ),
         ],
         "\"opus\"",
@@ -5545,15 +5545,15 @@ fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
         home.path(),
         project.path(),
         &[
-            ("subagents/shd.md", "agent: claude"),
+            ("subagents/shd.md", "harness: claude"),
             ("agents/codex.md", "tools: [Read, Skill]\nsubagents: [shd]"),
-            ("agents/plain.md", "agent: claude"),
-            ("subagents/broken.md", "agent: nosuch"),
+            ("agents/plain.md", "harness: claude"),
+            ("subagents/broken.md", "extends: nosuch"),
             // A broken base, since a missing one falls back to the built-in kind base.
             ("agents/opencode.md", "[broken"),
             (
                 "agents/tiered.md",
-                "agent: codex\ntier: intern\ntools: []\nsubagents: [broken]",
+                "harness: codex\ntier: intern\ntools: []\nsubagents: [broken]",
             ),
         ],
         "\"gpt-5.4\"",
@@ -5809,10 +5809,10 @@ fn embedded_name_helpers_split_display_and_qualify() {
         home.path(),
         project.path(),
         &[
-            ("agents/shared.md", "agent: claude"),
-            ("workflows/land/agents/triager.md", "agent: claude"),
-            ("workflows/land/agents/broken.md", "agent: nosuch"),
-            ("workflows/land/subagents/helper.md", "agent: claude"),
+            ("agents/shared.md", "harness: claude"),
+            ("workflows/land/agents/triager.md", "harness: claude"),
+            ("workflows/land/agents/broken.md", "extends: nosuch"),
+            ("workflows/land/subagents/helper.md", "harness: claude"),
         ],
         "\"opus\"",
         "",
@@ -5863,8 +5863,8 @@ fn project_toml_refuses_written_tilde_references() {
         home.path(),
         project.path(),
         &[
-            ("workflows/land/agents/triager.md", "agent: claude"),
-            ("workflows/land/subagents/helper.md", "agent: claude"),
+            ("workflows/land/agents/triager.md", "harness: claude"),
+            ("workflows/land/subagents/helper.md", "harness: claude"),
         ],
         "\"opus\"",
         concat!(

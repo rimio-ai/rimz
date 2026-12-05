@@ -257,12 +257,12 @@ fn fork_posture_resolves_subagent_recorded_override_from_agents_table() {
     .unwrap();
     std::fs::write(
         dir.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
+        "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
     )
     .unwrap();
     std::fs::write(
         dir.path().join("subagents/advisor.md"),
-        "---\ndescription: Advisor\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
+        "---\ndescription: Advisor\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
     )
     .unwrap();
     let machine =
@@ -874,15 +874,15 @@ fn fork_replays_legacy_record_agent_per_d6_and_leaves_source_row_unchanged() {
         ),
         (
             "worker",
-            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+            "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
         ),
         (
             "oc_worker",
-            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+            "---\ndescription: OC Worker\nharness: opencode\ncapabilities: [read]\n---\nOC work.\n",
         ),
         (
             "astra",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+            "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
         ),
     ] {
         std::fs::write(dir.path().join(format!("agents/{name}.md")), body).unwrap();

@@ -688,14 +688,14 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "squad",
-        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     env.install_agent_hooks("claude");

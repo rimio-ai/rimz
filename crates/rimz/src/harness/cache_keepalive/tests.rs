@@ -1968,19 +1968,19 @@ fn seat_policy_resolves_keep_warm_idle_compact_and_smart_compact_from_profile_an
         ),
         (
             "agents/astra.md",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\nsmart-compact: 80k\nidle-compact: 90k\nkeep-warm: 3h\n---\nAstra.",
+            "---\ndescription: Astra\nharness: codex\nmodel: astra\nsmart-compact: 80k\nidle-compact: 90k\nkeep-warm: 3h\n---\nAstra.",
         ),
         (
             "agents/reviewer.md",
-            "---\ndescription: Reviewer\nagent: antigravity\n---\nReviewer.",
+            "---\ndescription: Reviewer\nharness: antigravity\n---\nReviewer.",
         ),
         (
             "agents/writer.md",
-            "---\ndescription: Writer\nagent: antigravity\nsmart-compact: 70k\nidle-compact: 70k\nkeep-warm: 4h\n---\nWriter.",
+            "---\ndescription: Writer\nharness: antigravity\nsmart-compact: 70k\nidle-compact: 70k\nkeep-warm: 4h\n---\nWriter.",
         ),
         (
             "subagents/advisor.md",
-            "---\ndescription: Advisor\nagent: antigravity\n---\nAdvisor.",
+            "---\ndescription: Advisor\nharness: antigravity\n---\nAdvisor.",
         ),
     ] {
         std::fs::write(root.path().join(rel), content).unwrap();

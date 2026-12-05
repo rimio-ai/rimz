@@ -196,11 +196,11 @@ impl<'a> PackOverride<'a> {
             {
                 #[derive(serde::Deserialize)]
                 struct Parent {
-                    agent: Option<String>,
+                    extends: Option<String>,
                 }
                 if serde_saphyr::from_str::<Parent>(yaml)
                     .ok()
-                    .and_then(|parent| parent.agent)
+                    .and_then(|parent| parent.extends)
                     .as_deref()
                     == Some(&self.key())
                 {
@@ -356,7 +356,7 @@ impl<'a> PackOverride<'a> {
         let description: Description = frontmatter::parse(&self.item.path, yaml)?;
         frontmatter::description(&self.item.path, description.description.as_deref())?;
         let mut entries = vec![
-            ("agent".to_owned(), serde_json::json!(self.key())),
+            ("extends".to_owned(), serde_json::json!(self.key())),
             (
                 "description".to_owned(),
                 serde_json::json!(description.description),
@@ -386,7 +386,7 @@ impl<'a> PackOverride<'a> {
                     "is not a field name; use lowercase letters, digits, `-`, and `_`".to_owned(),
                 ));
             }
-            if matches!(field.as_str(), "agent" | "name") {
+            if matches!(field.as_str(), "extends" | "name") {
                 return Err(refuse("customize writes this field itself".to_owned()));
             }
             let parsed: serde_json::Value = serde_saphyr::from_str(value)

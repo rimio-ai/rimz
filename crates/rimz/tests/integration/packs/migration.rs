@@ -15,7 +15,7 @@ fn linked_install_hints_at_identical_overrides_without_removing_them() {
     let skill = home_copy(&env, &source, "skills/coder/SKILL.md");
     write(
         env.agents_home().join("agents/coder.md"),
-        "---\ndescription: Edited\nagent: pi\n---\nMine.",
+        "---\ndescription: Edited\nharness: pi\n---\nMine.",
     );
     env.rimz()
         .args(["packs", "install"])
@@ -141,7 +141,7 @@ fn identical_cleanup_reports_unreadable_overrides_and_finishes_other_removals_an
 fn identical_cleanup_removes_a_shared_home_entry_once_for_duplicate_pack_names() {
     let env = Env::new();
     let source = installed(&env);
-    let text = "---\nname: duplicate\ndescription: Duplicate\nagent: pi\n---\nSame.\n";
+    let text = "---\nname: duplicate\ndescription: Duplicate\nharness: pi\n---\nSame.\n";
     write(source.join("crew/agents/first.md"), text);
     write(source.join("crew/agents/second.md"), text);
     let home = env.agents_home().join("agents/duplicate.md");
@@ -210,7 +210,7 @@ fn identical_cleanup_removes_only_matching_overrides_and_is_repeatable() {
     let skill = home_copy(&env, &source, "skills/coder/SKILL.md");
     home_copy(&env, &source, "skills/coder/extra.bin");
     let coder = env.agents_home().join("agents/coder.md");
-    write(&coder, "---\ndescription: Edited\nagent: pi\n---\nMine.");
+    write(&coder, "---\ndescription: Edited\nharness: pi\n---\nMine.");
     env.rimz()
         .args(["packs", "reset", "crew", "--identical"])
         .assert()
@@ -264,7 +264,7 @@ fn identical_item_and_type_selectors_keep_other_overrides_and_bare_reset_require
     assert!(!coder.exists());
     assert!(helper.exists());
     assert!(skill.exists());
-    write(&helper, "---\ndescription: Edited\nagent: pi\n---\nMine.");
+    write(&helper, "---\ndescription: Edited\nharness: pi\n---\nMine.");
     env.rimz()
         .args(["packs", "reset", "crew:helper", "--identical"])
         .assert()

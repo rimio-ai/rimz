@@ -1790,7 +1790,7 @@ fn tier_stamped_model_clients_restart_without_degrading() {
         std::fs::write(
             root.path().join(format!("agents/{kind}-worker.md")),
             format!(
-                "---\ndescription: Worker.\nagent: {kind}\ntier: junior\ntools: [Bash]\n---\nCraft."
+                "---\ndescription: Worker.\nharness: {kind}\ntier: junior\ntools: [Bash]\n---\nCraft."
             ),
         )
         .unwrap();
@@ -1839,7 +1839,7 @@ fn resume_preserves_a_stamped_model_after_a_tier_rebind() {
     .unwrap();
     std::fs::write(
         home.join("agents/planner.md"),
-        "---\ndescription: Planner.\nagent: claude\ntier: senior\neffort: medium\ntools: [Bash]\n---\nPlan.",
+        "---\ndescription: Planner.\nharness: claude\ntier: senior\neffort: medium\ntools: [Bash]\n---\nPlan.",
     )
     .unwrap();
     let path = root.path().join("config.toml");
@@ -2536,7 +2536,7 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
     .unwrap();
     std::fs::write(
         root.path().join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
+        "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
     )
     .unwrap();
     std::fs::write(
@@ -2546,12 +2546,12 @@ fn replay_rebuilds_tier_fallback_unversioned_model_and_team_seats_under_one_chai
     .unwrap();
     std::fs::write(
         root.path().join("agents/finder.md"),
-        "---\ndescription: Finder\nagent: codex\nmodel: sol\neffort: medium\ntools: [Read]\n---\nFind code.\n",
+        "---\ndescription: Finder\nharness: codex\nmodel: sol\neffort: medium\ntools: [Read]\n---\nFind code.\n",
     )
     .unwrap();
     std::fs::write(
         root.path().join("teams/squad.md"),
-        "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    agent: finder\n    model: sol\n    effort: high\n    owns: [Build]\n---\nTeam body.\n",
+        "---\nleader: lead\nstages: [Build]\nroles:\n  - role: lead\n    profile: finder\n    model: sol\n    effort: high\n    owns: [Build]\n---\nTeam body.\n",
     )
     .unwrap();
     let machine =
@@ -3257,12 +3257,12 @@ fn embedded_stored_profile_relaunch_resolves_embedded_row_over_shared_namesake()
         ),
         (
             "agents/triager.md",
-            "---\ndescription: Shared triager\nagent: claude\neffort: low\ntools: [Read]\n---\nShared.",
+            "---\ndescription: Shared triager\nharness: claude\neffort: low\ntools: [Read]\n---\nShared.",
         ),
         ("workflows/land/workflow.js", ""),
         (
             "workflows/land/agents/triager.md",
-            "---\ndescription: Embedded triager\nagent: claude\neffort: high\ntools: [Read, Bash]\n---\nEmbedded.",
+            "---\ndescription: Embedded triager\nharness: claude\neffort: high\ntools: [Read, Bash]\n---\nEmbedded.",
         ),
     ] {
         let path = root.path().join(rel);
@@ -3349,19 +3349,19 @@ fn legacy_record_agent_replays_per_d6_across_single_and_cohort_resume() {
         ),
         (
             "worker",
-            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+            "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
         ),
         (
             "oc_worker",
-            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+            "---\ndescription: OC Worker\nharness: opencode\ncapabilities: [read]\n---\nOC work.\n",
         ),
         (
             "mini_worker",
-            "---\ndescription: Mini Worker\nagent: opencode-mini\ncapabilities: [read]\n---\nMini work.\n",
+            "---\ndescription: Mini Worker\nharness: opencode-mini\ncapabilities: [read]\n---\nMini work.\n",
         ),
         (
             "astra",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+            "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
         ),
     ] {
         std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();
@@ -3610,11 +3610,11 @@ fn selection_harness_pin_switches_opencode_interface_on_replay_including_natural
         ),
         (
             "oc_worker",
-            "---\ndescription: OC Worker\nagent: opencode\n---\nOC work.\n",
+            "---\ndescription: OC Worker\nharness: opencode\n---\nOC work.\n",
         ),
         (
             "mini_worker",
-            "---\ndescription: Mini Worker\nagent: opencode-mini\n---\nMini work.\n",
+            "---\ndescription: Mini Worker\nharness: opencode-mini\n---\nMini work.\n",
         ),
     ] {
         std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();
@@ -3763,7 +3763,7 @@ fn cohort_refill_seat_applies_same_kind_harness_and_refuses_cross_kind() {
         ),
         (
             "oc_worker",
-            "---\ndescription: OC Worker\nagent: opencode\nmodel: anthropic/claude-sonnet-4-5\n---\nOC work.\n",
+            "---\ndescription: OC Worker\nharness: opencode\nmodel: anthropic/claude-sonnet-4-5\n---\nOC work.\n",
         ),
     ] {
         std::fs::write(root.path().join(format!("agents/{name}.md")), body).unwrap();

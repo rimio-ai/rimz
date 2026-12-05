@@ -628,7 +628,7 @@ fn rebirth_routes_recordless_session_on_its_own_account_availability() {
     .unwrap();
     std::fs::write(
         defs_root.join("agents/routed.md"),
-        "---\ndescription: Routed.\nagent: claude\ntier: senior\ntools: [Read]\n---\nRoute.",
+        "---\ndescription: Routed.\nharness: claude\ntier: senior\ntools: [Read]\n---\nRoute.",
     )
     .unwrap();
     let tiers: crate::config::tiers::TierConfig =
@@ -1197,7 +1197,7 @@ fn a_fresh_team_seat_on_a_tiered_definition_starts_on_the_kind_its_tier_picks() 
     for (name, fields) in [
         ("claude", ""),
         ("codex", ""),
-        ("tiered", "agent: codex\ntier: principal\ntools: [Read]\n"),
+        ("tiered", "harness: codex\ntier: principal\ntools: [Read]\n"),
     ] {
         std::fs::write(
             root.join(format!("agents/{name}.md")),

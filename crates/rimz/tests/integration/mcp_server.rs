@@ -688,7 +688,7 @@ fn a_subagent_call_routes_harness_and_refuses_incompatible_model_or_unknown_harn
         &env,
         "subagents",
         "opus-reviewer",
-        "description: Opus reviewer\nagent: claude\nmodel: opus\ntools: [Read]",
+        "description: Opus reviewer\nharness: claude\nmodel: opus\ntools: [Read]",
         "Review carefully.",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 1);
@@ -864,14 +864,14 @@ impl LayoutRoom {
             &env,
             "agents",
             "worker",
-            "description: Worker\nagent: claude\ntools: []",
+            "description: Worker\nharness: claude\ntools: []",
             "",
         );
         crate::common::write_definition(
             &env,
             "teams",
             "solo",
-            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+            "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
             "Complete the work.",
         );
         let agent_bin = crate::common::write_failing_agent_shim(&env, "claude", 1);
@@ -1596,8 +1596,8 @@ fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout
         &room.env,
         "teams",
         "duo",
-        "layout: lead,helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: \
-         worker, owns: [Build]}\n  - {role: helper, agent: worker}",
+        "layout: lead,helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: \
+         worker, owns: [Build]}\n  - {role: helper, profile: worker}",
         "Complete the work.",
     );
 
@@ -2070,8 +2070,8 @@ fn an_agent_call_that_seats_a_team_says_how_its_answer_comes() {
         &room.env,
         "teams",
         "duo",
-        "layout: lead,helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: \
-         worker, owns: [Build]}\n  - {role: helper, agent: worker}",
+        "layout: lead,helper\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: \
+         worker, owns: [Build]}\n  - {role: helper, profile: worker}",
         "Complete the work.",
     );
     let seat_answer = |answer: &Value, role: &str| {
@@ -2719,7 +2719,7 @@ fn a_replacement_reaches_every_reader_of_the_wording() {
         &env,
         "agents",
         "cwait",
-        "description: cwait profile\nagent: claude\ntools: [Bash]\nmcps: [rimz-watch]",
+        "description: cwait profile\nharness: claude\ntools: [Bash]\nmcps: [rimz-watch]",
         "",
     );
     let bin = crate::common::write_failing_agent_shim(&env, "claude", 0);
@@ -2768,7 +2768,7 @@ fn a_bad_wording_file_warns_on_the_launch_plan() {
         &env,
         "agents",
         "cwait",
-        "description: cwait profile\nagent: claude\ntools: [Bash]\nmcps: [rimz-watch]",
+        "description: cwait profile\nharness: claude\ntools: [Bash]\nmcps: [rimz-watch]",
         "",
     );
     let explain = || {
@@ -4937,7 +4937,7 @@ fn explain_mcps_shows_what_each_launch_hands_over() {
             &env,
             "agents",
             name,
-            &format!("description: {name} profile\nagent: {kind}{tools}\nmcps: {mcps}"),
+            &format!("description: {name} profile\nharness: {kind}{tools}\nmcps: {mcps}"),
             "",
         );
     }
@@ -4945,8 +4945,8 @@ fn explain_mcps_shows_what_each_launch_hands_over() {
         &env,
         "teams",
         "crew",
-        "leader: lead\nstages: [Plan]\nroles:\n  - {role: lead, agent: cmark, owns: [Plan]}\n  - \
-         {role: code, agent: cflipcode}",
+        "leader: lead\nstages: [Plan]\nroles:\n  - {role: lead, profile: cmark, owns: [Plan]}\n  - \
+         {role: code, profile: cflipcode}",
         "Complete the work.",
     );
     let config = env.rimz_home().join("config.toml");
@@ -5404,7 +5404,7 @@ fn explain_mcps_reads_the_antigravity_agent_file() {
             &env,
             "agents",
             name,
-            &format!("description: {name} profile\nagent: antigravity\ntools: [Bash]{mcps}"),
+            &format!("description: {name} profile\nharness: antigravity\ntools: [Bash]{mcps}"),
             "",
         );
     }
@@ -5491,7 +5491,7 @@ fn explain_mcps_reads_the_antigravity_agent_file() {
         &none,
         "agents",
         "gnone",
-        "description: gnone profile\nagent: antigravity\ntools: [Bash]\nmcps: []",
+        "description: gnone profile\nharness: antigravity\ntools: [Bash]\nmcps: []",
         "",
     );
     none.record(&none.project_root);
@@ -8333,14 +8333,14 @@ fn schedule_targets(env: &Env) {
         env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: []",
+        "description: Worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         env,
         "teams",
         "forge",
-        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: worker, owns: [Build]}",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     deploy_workflow(env, "held", HELD_WORKFLOW);
@@ -8512,7 +8512,7 @@ fn a_schedule_refuses_a_machine_team_whose_layout_cell_does_not_resolve() {
         "teams",
         "crew",
         "leader: coder\nstages: [Build]\nlayout: \"coder,ghost\"\n\
-         roles:\n  - {role: coder, agent: worker, owns: [Build]}",
+         roles:\n  - {role: coder, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     let mut server = serve_as_agent(&env);
@@ -8566,14 +8566,14 @@ fn a_schedule_team_refuses_while_definition_set_has_failed() {
         &env,
         "teams",
         "crew",
-        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: worker, owns: [Build]}",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}",
         "Complete the work.",
     );
     crate::common::write_definition(
         &env,
         "subagents",
         "crew",
-        "description: Colliding child\nagent: claude\ntools: [Bash]",
+        "description: Colliding child\nharness: claude\ntools: [Bash]",
         "Help.",
     );
     let mut server = serve_as_agent(&env);
@@ -10159,7 +10159,7 @@ fn an_agent_schedule_stores_harness_model_effort_and_refuses_incompatible_pair()
         &env,
         "agents",
         "opus-worker",
-        "description: Opus worker\nagent: claude\nmodel: opus\ntools: []",
+        "description: Opus worker\nharness: claude\nmodel: opus\ntools: []",
         "",
     );
     let mut server = serve_as_agent(&env);
@@ -11149,7 +11149,7 @@ fn unknown_agent_and_team_names_suggest_closest_and_list_valid_choices() {
         &room.env,
         "agents",
         "reviewer",
-        "description: Reviewer\nagent: claude\ntools: []",
+        "description: Reviewer\nharness: claude\ntools: []",
         "",
     );
     let mut config = std::fs::read_to_string(room.env.rimz_home().join("config.toml")).unwrap();
@@ -11281,15 +11281,15 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
     };
     write_home(
         "subagents/helper.md",
-        "---\ndescription: Shared helper\nagent: qwen\n---\nShared helper.",
+        "---\ndescription: Shared helper\nharness: qwen\n---\nShared helper.",
     );
     write_home(
         "subagents/reviewer.md",
-        "---\ndescription: Shared reviewer\nagent: qwen\n---\nShared reviewer.",
+        "---\ndescription: Shared reviewer\nharness: qwen\n---\nShared reviewer.",
     );
     write_home(
         "subagents/broken.md",
-        "---\ndescription: Shared broken namesake\nagent: qwen\n---\nHealthy shared.",
+        "---\ndescription: Shared broken namesake\nharness: qwen\n---\nHealthy shared.",
     );
     write_home(
         "workflows/land/workflow.js",
@@ -11297,23 +11297,23 @@ fn embedded_workflow_caller_launches_embedded_subagent_and_outsider_cannot() {
     );
     write_home(
         "workflows/land/agents/triager.md",
-        "---\ndescription: Land triager\nagent: claude\nsubagents: [helper]\n---\nTriager.",
+        "---\ndescription: Land triager\nharness: claude\nsubagents: [helper]\n---\nTriager.",
     );
     write_home(
         "workflows/land/agents/open_triager.md",
-        "---\ndescription: Open triager\nagent: claude\n---\nOpen.",
+        "---\ndescription: Open triager\nharness: claude\n---\nOpen.",
     );
     write_home(
         "workflows/land/agents/reviewer.md",
-        "---\ndescription: Land agent reviewer\nagent: codex\n---\nAgent reviewer.",
+        "---\ndescription: Land agent reviewer\nharness: codex\n---\nAgent reviewer.",
     );
     write_home(
         "workflows/land/subagents/helper.md",
-        "---\ndescription: Land helper\nagent: codex\n---\nLand helper.",
+        "---\ndescription: Land helper\nharness: codex\n---\nLand helper.",
     );
     write_home(
         "workflows/land/subagents/broken.md",
-        "---\ndescription: Broken embedded child\nagent: nonexistent_parent\n---\nBroken.",
+        "---\ndescription: Broken embedded child\nextends: nonexistent_parent\n---\nBroken.",
     );
 
     let workspace = env.resolve_workspace(&env.project_root);

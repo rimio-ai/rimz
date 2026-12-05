@@ -118,21 +118,21 @@ while IFS= read -r line; do :; done
             &env,
             "agents",
             "worker",
-            "description: Parent\nagent: claude\ntools: [Skill]\nskills: []",
+            "description: Parent\nharness: claude\ntools: [Skill]\nskills: []",
             "",
         );
         let child_definition = crate::common::write_definition(
             &env,
             "subagents",
             "librarian-child",
-            "description: Child\nagent: claude\ntools: [Skill]\nskills: [librarian]",
+            "description: Child\nharness: claude\ntools: [Skill]\nskills: [librarian]",
             "",
         );
         crate::common::write_definition(
             &env,
             "teams",
             "library",
-            "layout: parent\nleader: parent\nstages: [Build]\nroles:\n  - {role: parent, agent: worker, owns: [Build]}",
+            "layout: parent\nleader: parent\nstages: [Build]\nroles:\n  - {role: parent, profile: worker, owns: [Build]}",
             "Complete the work.",
         );
         env.rimz()
@@ -357,21 +357,21 @@ while IFS= read -r line; do :; done
         &env,
         "agents",
         "worker",
-        "description: Worker\nagent: claude\ntools: [Skill]\nskills: [visible]",
+        "description: Worker\nharness: claude\ntools: [Skill]\nskills: [visible]",
         "",
     );
     crate::common::write_definition(
         &env,
         "subagents",
         "worker-child",
-        "description: Child\nagent: claude\ntools: [Skill]\nskills: [visible]",
+        "description: Child\nharness: claude\ntools: [Skill]\nskills: [visible]",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "duo",
-        "layout: parent+other\nleader: parent\nstages: [Build]\nroles:\n  - {role: parent, agent: worker, owns: [Build]}\n  - {role: other, agent: worker}",
+        "layout: parent+other\nleader: parent\nstages: [Build]\nroles:\n  - {role: parent, profile: worker, owns: [Build]}\n  - {role: other, profile: worker}",
         "Complete the work.",
     );
 

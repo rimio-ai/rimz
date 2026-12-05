@@ -5,14 +5,14 @@ layout: architect,coder+reviewer
 stages: ["Explore","Plan","Implement","Review","Submit","Reflect"]
 consensus: [reflect]
 roles:
-  - agent: mill-architect
+  - profile: mill-architect
     role: architect
     owns: ["Explore","Plan","Reflect"]
-  - agent: mill-coder
+  - profile: mill-coder
     role: coder
     owns: ["Implement"]
     signals: [ci.failed]
-  - agent: mill-reviewer
+  - profile: mill-reviewer
     role: reviewer
     owns: ["Review","Submit"]
 ---

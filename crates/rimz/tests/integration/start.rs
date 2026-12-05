@@ -151,7 +151,7 @@ fn start_records_an_unsupported_pack_version_and_keeps_its_profiles() {
     .unwrap();
     std::fs::write(
         source.join("agents/coder.md"),
-        "---\ndescription: Pack version coder\nagent: claude\ntools: [Read]\n---\nCode.",
+        "---\ndescription: Pack version coder\nharness: claude\ntools: [Read]\n---\nCode.",
     )
     .unwrap();
     rimz::packs::install(&env.agents_home(), &source).unwrap();
@@ -638,7 +638,7 @@ fn start_names_a_broken_definition_and_still_opens_the_room() {
         &env,
         "agents",
         "broken",
-        "description: Broken\nagent: missing-parent",
+        "description: Broken\nextends: missing-parent",
         "",
     );
     let output = start_with_accounts(&env, "", &[], None);

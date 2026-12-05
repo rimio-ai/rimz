@@ -121,7 +121,7 @@ fn copied_packs_resolve_and_load_before_any_mutation() {
     );
     write(
         &repo.join("crew/agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\ntools: [Read]\n---\nWork.",
+        "---\ndescription: Worker\nharness: claude\ntools: [Read]\n---\nWork.",
     );
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "definitions"]);

@@ -4219,14 +4219,14 @@ fn live_cohort_prompt_reaches_only_its_leader_from_both_scenes() {
             &env,
             "agents",
             "worker",
-            "description: Team worker\nagent: claude\ntools: []",
+            "description: Team worker\nharness: claude\ntools: []",
             "Work.",
         );
         crate::common::write_definition(
             &env,
             "teams",
             "forge",
-            "leader: planner\nstages: [Plan, Review]\nroles:\n  - {role: planner, agent: worker, owns: [Plan]}\n  - {role: reviewer, agent: worker, owns: [Review]}",
+            "leader: planner\nstages: [Plan, Review]\nroles:\n  - {role: planner, profile: worker, owns: [Plan]}\n  - {role: reviewer, profile: worker, owns: [Review]}",
             "Work together.",
         );
         let worktree = env.home_root.join("project-worktrees/topic");
@@ -9904,7 +9904,7 @@ fn assert_parent_follow_up_case(
             &env,
             "agents",
             "reviewer",
-            "description: Review\nagent: claude\ntools: [Read]\nallowed-tools: [Read]",
+            "description: Review\nharness: claude\ntools: [Read]\nallowed-tools: [Read]",
             "Review the changes.",
         );
     }
@@ -9913,7 +9913,7 @@ fn assert_parent_follow_up_case(
             &env,
             "subagents",
             "implementer",
-            "description: Implement\nagent: claude\ntools: [Read]\nallowed-tools: [Read]",
+            "description: Implement\nharness: claude\ntools: [Read]\nallowed-tools: [Read]",
             "Implement the task.",
         );
     }

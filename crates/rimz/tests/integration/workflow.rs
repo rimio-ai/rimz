@@ -270,20 +270,20 @@ fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one()
     fs::create_dir_all(env.rimz_home().join("agents")).unwrap();
     fs::write(
         env.rimz_home().join("agents/planner.md"),
-        "---\ndescription: Planner\nagent: claude\n---\nPlanner.",
+        "---\ndescription: Planner\nharness: claude\n---\nPlanner.",
     )
     .unwrap();
     let land = env.rimz_home().join("workflows/land");
     fs::create_dir_all(land.join("agents")).unwrap();
     fs::write(
         land.join("agents/triager.md"),
-        "---\ndescription: Land triager\nagent: claude\n---\nTriager.",
+        "---\ndescription: Land triager\nharness: claude\n---\nTriager.",
     )
     .unwrap();
     let broken = land.join("agents/broken.md");
     fs::write(
         &broken,
-        "---\ndescription: Broken\nagent: nonexistent_parent\n---\nBroken.",
+        "---\ndescription: Broken\nextends: nonexistent_parent\n---\nBroken.",
     )
     .unwrap();
 
@@ -343,7 +343,7 @@ fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one()
     let bad_stem = land.join("agents/bad.name.md");
     fs::write(
         &bad_stem,
-        "---\ndescription: Bad stem\nagent: claude\n---\nBad stem.",
+        "---\ndescription: Bad stem\nharness: claude\n---\nBad stem.",
     )
     .unwrap();
     let land_bad_stem = command(&env, &["workflow", "validate", "land"]);
@@ -358,7 +358,7 @@ fn embedded_definitions_stay_out_of_listings_and_validate_reports_a_broken_one()
     fs::create_dir_all(unsafe_file.parent().unwrap()).unwrap();
     fs::write(
         &unsafe_file,
-        "---\ndescription: Unsafe workflow triager\nagent: claude\n---\nTriager.",
+        "---\ndescription: Unsafe workflow triager\nharness: claude\n---\nTriager.",
     )
     .unwrap();
     let unsafe_validate = command(&env, &["workflow", "validate", "pr.land"]);
@@ -442,11 +442,11 @@ fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() 
     };
     write_def(
         "agents/shared_only.md",
-        "---\ndescription: Shared only\nagent: claude\n---\nShared only.\n",
+        "---\ndescription: Shared only\nharness: claude\n---\nShared only.\n",
     );
     write_def(
         "agents/broken.md",
-        "---\ndescription: Shared broken\nagent: shared_bad_parent\n---\nShared broken.\n",
+        "---\ndescription: Shared broken\nextends: shared_bad_parent\n---\nShared broken.\n",
     );
     install(
         &env,
@@ -458,7 +458,7 @@ fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() 
     );
     write_def(
         "workflows/caller/agents/caller_only.md",
-        "---\ndescription: Caller only\nagent: claude\n---\nCaller only.\n",
+        "---\ndescription: Caller only\nharness: claude\n---\nCaller only.\n",
     );
     let inline = "export default async function () {\n\
         const out = {}\n\
@@ -482,11 +482,11 @@ fn called_workflow_uses_its_own_embedded_profiles_and_refuses_scheduling_them() 
     );
     write_def(
         "workflows/callee/agents/callee_only.md",
-        "---\ndescription: Callee only\nagent: codex\n---\nCallee only.\n",
+        "---\ndescription: Callee only\nharness: codex\n---\nCallee only.\n",
     );
     write_def(
         "workflows/callee/agents/broken.md",
-        "---\ndescription: Callee broken\nagent: callee_bad_parent\n---\nCallee broken.\n",
+        "---\ndescription: Callee broken\nextends: callee_bad_parent\n---\nCallee broken.\n",
     );
 
     let id = start(&env, "caller");
@@ -538,7 +538,7 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
     fs::create_dir_all(worker.parent().unwrap()).unwrap();
     fs::write(
         &worker,
-        "---\ndescription: Shared worker\nagent: claude\n---\nWork.\n",
+        "---\ndescription: Shared worker\nharness: claude\n---\nWork.\n",
     )
     .unwrap();
 

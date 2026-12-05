@@ -104,7 +104,7 @@ fn unknown_launch_word_suggests_profiles_and_teams_with_scene_exit_codes() {
         &env,
         "agents",
         "perf",
-        "description: Performance reviewer\nagent: claude\nmodel: opus\ntools: []",
+        "description: Performance reviewer\nharness: claude\nmodel: opus\ntools: []",
         "",
     );
     for (args, code) in [
@@ -232,21 +232,21 @@ fn write_forge_team_config(env: &Env) {
         env,
         "agents",
         "worker",
-        "description: Team worker\nagent: claude\ntools: []",
+        "description: Team worker\nharness: claude\ntools: []",
         "",
     );
     crate::common::write_definition(
         env,
         "agents",
         "reviewer",
-        "description: Global reviewer\nagent: codex\ntools: []",
+        "description: Global reviewer\nharness: codex\ntools: []",
         "",
     );
     crate::common::write_definition(
         env,
         "teams",
         "forge",
-        "leader: planner\nstages: [Build]\nroles:\n  - {role: planner, agent: worker, owns: [Build]}\n  - {role: reviewer, agent: worker}",
+        "leader: planner\nstages: [Build]\nroles:\n  - {role: planner, profile: worker, owns: [Build]}\n  - {role: reviewer, profile: worker}",
         "Complete the work.",
     );
 }

@@ -58,7 +58,7 @@ fn writer(env: &Env) -> PathBuf {
     let source = installed(env);
     write(
         source.join("crew/agents/writer.md"),
-        "---\ndescription: Writer\nagent: pi\n---\nWrite.",
+        "---\ndescription: Writer\nharness: pi\n---\nWrite.",
     );
     source
 }
@@ -107,7 +107,7 @@ fn customize_inherits_agents_and_subagents_and_does_not_open_a_nonterminal_edito
         let shipped = source.join(format!("crew/{tree}/{name}.md"));
         write(
             &shipped,
-            "---\ndescription: 'A coder: with # punctuation'\nagent: pi\nmodel: custom\neffort: high\ntools: [Read]\n---\nShipped craft.",
+            "---\ndescription: 'A coder: with # punctuation'\nharness: pi\nmodel: custom\neffort: high\ntools: [Read]\n---\nShipped craft.",
         );
         let path = env.agents_home().join(format!("{tree}/{name}.md"));
         let marker = env.home_root.join("editor-ran");
@@ -135,7 +135,7 @@ fn customize_inherits_agents_and_subagents_and_does_not_open_a_nonterminal_edito
             .split_once("\n---")
             .unwrap();
         let frontmatter: Value = serde_saphyr::from_str(yaml).unwrap();
-        assert_eq!(frontmatter["agent"], format!("crew:{name}"));
+        assert_eq!(frontmatter["extends"], format!("crew:{name}"));
         assert!(!text.contains("Shipped craft."));
         let profiles = json(&env, &[listing, "profiles", "--json"]);
         let row = profiles
@@ -174,7 +174,7 @@ fn customize_uses_the_shipped_filename_and_preserves_an_explicit_name() {
     let source = installed(&env);
     write(
         source.join("crew/agents/filename.md"),
-        "---\nname: named\ndescription: Named\nagent: pi\n---\nCraft.",
+        "---\nname: named\ndescription: Named\nharness: pi\n---\nCraft.",
     );
     env.rimz()
         .args(["packs", "customize", "crew:named"])
@@ -259,9 +259,9 @@ fn customize_refuses_existing_overrides_and_unclaimed_destinations_without_repla
         installed(&env);
         let path = env.agents_home().join("agents/coder.md");
         let original = if claims_name {
-            "---\ndescription: Home\nagent: pi\n---\nKeep."
+            "---\ndescription: Home\nharness: pi\n---\nKeep."
         } else {
-            "---\nname: another\ndescription: Home\nagent: pi\n---\nKeep."
+            "---\nname: another\ndescription: Home\nharness: pi\n---\nKeep."
         };
         write(&path, original);
         let output = env
@@ -315,7 +315,7 @@ fn copy_only_types_name_the_copy_command_and_failed_parents_refuse_inheritance()
     let source = installed(&env);
     write(
         source.join("crew/agents/broken.md"),
-        "---\ndescription: Broken\nagent: missing\n---\n",
+        "---\ndescription: Broken\nextends: missing\n---\n",
     );
     env.rimz()
         .args(["packs", "customize", "crew:broken"])
@@ -336,7 +336,7 @@ fn customize_can_resolve_a_pack_conflict_with_a_qualified_parent() {
     let source = installed(&env);
     write(
         source.join("tools/agents/coder.md"),
-        "---\ndescription: Rival\nagent: pi\n---\nRival.",
+        "---\ndescription: Rival\nharness: pi\n---\nRival.",
     );
     env.rimz()
         .args(["packs", "customize", "crew:coder", "--type", "agents"])
@@ -434,7 +434,7 @@ fn diff_handles_no_override_copies_and_skill_additions_and_deletions() {
         .stdout(contains("already"));
     write(
         env.agents_home().join("subagents/helper.md"),
-        "---\ndescription: Mine\nagent: pi\n---\nMine.",
+        "---\ndescription: Mine\nharness: pi\n---\nMine.",
     );
     env.rimz()
         .args(["packs", "diff", "crew:helper"])
@@ -615,7 +615,10 @@ fn reset_refuses_cross_tree_and_configured_command_overrides_and_diff_names_the_
     let env = Env::new();
     installed(&env);
     let cross_tree = env.agents_home().join("subagents/coder.md");
-    write(&cross_tree, "---\ndescription: Home\nagent: pi\n---\nKeep.");
+    write(
+        &cross_tree,
+        "---\ndescription: Home\nharness: pi\n---\nKeep.",
+    );
     env.rimz()
         .args(["packs", "reset", "crew:coder", "--type", "agents"])
         .assert()
@@ -657,7 +660,7 @@ fn reset_unlinks_home_symlinks_without_touching_definition_or_skill_targets() {
             write(target.join("SKILL.md"), "# Keep");
             (env.agents_home().join("skills/coder"), "skills")
         } else {
-            write(&target, "---\ndescription: Keep\nagent: pi\n---\nKeep.");
+            write(&target, "---\ndescription: Keep\nharness: pi\n---\nKeep.");
             (env.agents_home().join("agents/coder.md"), "agents")
         };
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -709,7 +712,7 @@ fn customize_sets_fields_on_several_inheriting_overrides_without_opening_an_edit
     let source = writer(&env);
     write(
         source.join("crew/agents/tiered.md"),
-        "---\ndescription: Tiered\nagent: pi\ntier: senior\n---\nTiered.",
+        "---\ndescription: Tiered\nharness: pi\ntier: senior\n---\nTiered.",
     );
     let marker = env.home_root.join("editor-ran");
     let (status, output) = customize_on_a_terminal(
@@ -738,7 +741,7 @@ fn customize_sets_fields_on_several_inheriting_overrides_without_opening_an_edit
             "{output}"
         );
         let frontmatter = frontmatter(&path);
-        assert_eq!(frontmatter["agent"], format!("crew:{name}"));
+        assert_eq!(frontmatter["extends"], format!("crew:{name}"));
         assert_eq!(frontmatter["model"], "fable");
         assert_eq!(frontmatter["tools"], serde_json::json!(["Read", "Grep"]));
         let row = profiles
@@ -749,6 +752,33 @@ fn customize_sets_fields_on_several_inheriting_overrides_without_opening_an_edit
             .unwrap();
         assert_eq!(row["model"], "fable", "{row}");
     }
+
+    // `harness` is an editable field on an inheriting stub.
+    let env = Env::new();
+    writer(&env);
+    env.rimz()
+        .args([
+            "packs",
+            "customize",
+            "crew:writer",
+            "--set",
+            "harness=codex",
+            "--set",
+            "tools=[]",
+        ])
+        .assert()
+        .success();
+    let fm = frontmatter(&env.agents_home().join("agents/writer.md"));
+    assert_eq!(fm["extends"], "crew:writer");
+    assert_eq!(fm["harness"], "codex");
+    let profiles = json(&env, &["agents", "profiles", "--json"]);
+    let row = profiles
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "writer")
+        .unwrap();
+    assert_eq!(row["agent"], "codex", "{row}");
 }
 
 #[test]
@@ -860,9 +890,14 @@ fn customize_checks_every_target_and_field_before_writing_any() {
             vec!["--set skills=[a, +b]: sets `skills:` mixing `+` entries with plain ones".into()],
         ),
         (
+            vec!["crew:writer", "--set", "extends=other"],
+            2,
+            vec!["--set extends=other: customize writes this field itself".into()],
+        ),
+        (
             vec!["crew:writer", "--set", "agent=claude"],
             2,
-            vec!["--set agent=claude: customize writes this field itself".into()],
+            vec!["--set agent=claude: ".into(), "`harness: claude`".into()],
         ),
         (
             vec!["crew:writer", "crew:writer", "--type", "agents"],
@@ -900,7 +935,7 @@ fn customize_checks_every_target_and_field_before_writing_any() {
     let env = Env::new();
     writer(&env);
     let helper = env.agents_home().join("subagents/helper.md");
-    write(&helper, "---\ndescription: Home\nagent: pi\n---\nKeep.");
+    write(&helper, "---\ndescription: Home\nharness: pi\n---\nKeep.");
     let output = env
         .rimz()
         .args([
@@ -922,7 +957,7 @@ fn customize_checks_every_target_and_field_before_writing_any() {
     assert!(!env.agents_home().join("agents/writer.md").exists());
     assert_eq!(
         fs::read_to_string(helper).unwrap(),
-        "---\ndescription: Home\nagent: pi\n---\nKeep."
+        "---\ndescription: Home\nharness: pi\n---\nKeep."
     );
 
     // A copy that fails in a later item publishes none of the earlier ones.

@@ -277,7 +277,7 @@ A base takes a description, a prompt body, and any profile setting every profile
 ```markdown
 ---
 description: Read code and propose a plan
-agent: claude
+harness: claude
 model: fable
 tools: [Bash, Read, Grep, Glob, AskUserQuestion]
 subagents: []

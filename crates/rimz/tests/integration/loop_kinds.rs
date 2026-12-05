@@ -200,7 +200,7 @@ fn loop_add_resolves_a_bare_role_in_its_team_lane() {
         &env,
         "subagents",
         "reviewer",
-        "description: Reviewer\nagent: claude\ntools: []",
+        "description: Reviewer\nharness: claude\ntools: []",
         "",
     );
     loop_ok(
@@ -414,19 +414,19 @@ fn loop_add_refuses_a_machine_team_whose_seat_allows_a_failed_project_subagent()
         (
             "subagents",
             "kid",
-            "description: Kid\nagent: claude\ntools: []",
+            "description: Kid\nharness: claude\ntools: []",
             "",
         ),
         (
             "agents",
             "caller",
-            "description: Caller\nagent: claude\ntools: []\nsubagents: [kid]",
+            "description: Caller\nharness: claude\ntools: []\nsubagents: [kid]",
             "",
         ),
         (
             "teams",
             "crew",
-            "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: caller, owns: [Build]}",
+            "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: caller, owns: [Build]}",
             "Build.",
         ),
     ] {
@@ -469,7 +469,7 @@ fn loop_add_refuses_a_machine_team_whose_layout_cell_does_not_resolve() {
         &env,
         "teams",
         "crew",
-        "leader: lead\nstages: [Build]\nlayout: \"lead,proj\"\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "leader: lead\nstages: [Build]\nlayout: \"lead,proj\"\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Build.",
     );
     env.write_config(
@@ -494,7 +494,7 @@ fn loop_add_refuses_a_machine_team_whose_layout_cell_does_not_resolve() {
             &env,
             "teams",
             name,
-            "leader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+            "leader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
             "Build.",
         );
         let (_, error) = loop_fail(
@@ -539,14 +539,14 @@ fn loop_add_team_refuses_while_definition_set_has_failed() {
         &env,
         "teams",
         "crew",
-        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, agent: worker, owns: [Build]}",
+        "leader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: worker, owns: [Build]}",
         "Build.",
     );
     crate::common::write_definition(
         &env,
         "subagents",
         "crew",
-        "description: Colliding child\nagent: codex\ntools: [Bash]",
+        "description: Colliding child\nharness: codex\ntools: [Bash]",
         "Help.",
     );
     for team in ["crew", "forge"] {
@@ -1322,14 +1322,14 @@ fn a_team_fire_stamps_every_member_and_writes_no_supervised_run() {
         &env,
         "agents",
         "coderx",
-        "description: Coder\nagent: codex\ntools: []",
+        "description: Coder\nharness: codex\ntools: []",
         "",
     );
     crate::common::write_definition(
         &env,
         "teams",
         "pair",
-        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, agent: coderx, owns: [Build]}\n  - {role: reviewer, agent: coderx}",
+        "leader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: coderx, owns: [Build]}\n  - {role: reviewer, profile: coderx}",
         "Complete the work.",
     );
     let agent_bin = crate::common::write_failing_agent_shim(&env, "codex", 1);

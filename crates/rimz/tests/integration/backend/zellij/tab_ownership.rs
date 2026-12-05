@@ -34,7 +34,7 @@ impl TabNamingRoom {
                 &env,
                 "agents",
                 profile,
-                "description: Naming fixture\nagent: claude\ntools: []",
+                "description: Naming fixture\nharness: claude\ntools: []",
                 "",
             );
         }

@@ -3,10 +3,10 @@ leader: coder
 stages: [Build, Review, Ship]
 roles:
   - role: coder
-    agent: worker
+    profile: worker
     owns: [Build, Ship]
   - role: reviewer
-    agent: worker
+    profile: worker
     owns: [Review]
 ---
 Complete the work.

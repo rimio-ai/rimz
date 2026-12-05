@@ -300,12 +300,12 @@ fn chained_profiles_resolve_the_provider_for_brand_tint() {
     .expect("write claude base");
     std::fs::write(
         home.path().join("agents/planner.md"),
-        "---\ndescription: Planner\nagent: claude\n---\n",
+        "---\ndescription: Planner\nharness: claude\n---\n",
     )
     .expect("write planner");
     std::fs::write(
         home.path().join("agents/deep.md"),
-        "---\ndescription: Deep\nagent: planner\n---\n",
+        "---\ndescription: Deep\nextends: planner\n---\n",
     )
     .expect("write deep");
     let machine =
@@ -430,7 +430,7 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
     };
     write(
         "subagents/helper.md",
-        "---\ndescription: Shared helper\nagent: claude\ntools: [Read]\n---\nShared.",
+        "---\ndescription: Shared helper\nharness: claude\ntools: [Read]\n---\nShared.",
     );
     write(
         "workflows/land/workflow.js",
@@ -438,11 +438,11 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
     );
     write(
         "workflows/land/agents/triager.md",
-        "---\ndescription: Triager\nagent: claude\nsubagents: [helper]\n---\nTriager.",
+        "---\ndescription: Triager\nharness: claude\nsubagents: [helper]\n---\nTriager.",
     );
     write(
         "workflows/land/subagents/helper.md",
-        "---\ndescription: Land helper\nagent: codex\neffort: high\nfast: true\nallowed-tools: [Read]\n---\nLand helper.",
+        "---\ndescription: Land helper\nharness: codex\neffort: high\nfast: true\nallowed-tools: [Read]\n---\nLand helper.",
     );
     let commands = rimz::config::CommandsConfig::default();
     let loaded = rimz::config::definitions::load(

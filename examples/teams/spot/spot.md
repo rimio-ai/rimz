@@ -5,11 +5,11 @@ layout: coder,reviewer
 stages: ["Implement","Review","Submit","Reflect"]
 consensus: [reflect]
 roles:
-  - agent: spot-coder
+  - profile: spot-coder
     role: coder
     owns: ["Implement","Reflect"]
     signals: [ci.failed]
-  - agent: spot-reviewer
+  - profile: spot-reviewer
     role: reviewer
     owns: ["Review","Submit"]
 ---

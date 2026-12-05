@@ -298,13 +298,13 @@ fn roster(
     let mut owners = BTreeMap::new();
     let mut roles = Vec::new();
     for role in &fm.roles {
-        super::refuse_embedded_reference(path, &role.agent)?;
+        super::refuse_embedded_reference(path, &role.profile)?;
         if let Some(subagents) = role.subagents.as_deref() {
             for entry in subagents {
                 super::refuse_embedded_reference(path, frontmatter::added(entry))?;
             }
         }
-        let handle = role.role.as_deref().unwrap_or(&role.agent);
+        let handle = role.role.as_deref().unwrap_or(&role.profile);
         if !handles.insert(handle) {
             return Err(fail(format!("declares role handle '{handle}' twice")));
         }
@@ -435,28 +435,6 @@ fn roster(
 }
 
 impl SeatLoader<'_> {
-    /// `definition`'s frontmatter with its `agent:` chain inherited as the definition resolves
-    /// alone: each layer inherits its parent's already-inherited frontmatter, so a layer that
-    /// writes one of `tools`/`capabilities` hides the other key above it from every `+` list.
-    fn chain_frontmatter(
-        &self,
-        definition: &Definition,
-        path: &Path,
-    ) -> Result<frontmatter::AgentFrontmatter, DefinitionErr> {
-        let mut fm = definition.frontmatter.clone();
-        if let Some(parent) = definition
-            .frontmatter
-            .agent
-            .as_ref()
-            .map(|name| self.agents.lookup(name, path))
-            .transpose()?
-            .flatten()
-        {
-            fm.inherit(&self.chain_frontmatter(parent, path)?);
-        }
-        Ok(fm)
-    }
-
     fn load(
         &self,
         path: &Path,
@@ -465,26 +443,40 @@ impl SeatLoader<'_> {
         loaded: &LoadedDefinitions,
     ) -> Result<Profile, DefinitionErr> {
         let name = seat_team.name;
-        let definition = self.agents.lookup(&role.agent, path)?
-            .filter(|_| loaded.agent_profiles.0.contains_key(&role.agent))
+        let definition = self.agents.lookup(&role.profile, path)?
+            .filter(|_| loaded.agent_profiles.0.contains_key(&role.profile))
             .ok_or_else(|| {
-                let handle = role.role.as_deref().unwrap_or(&role.agent);
-                if self.agents.definitions.contains_key(&role.agent) || self.agents.failed.contains(&role.agent) {
-                    return DefinitionErr::new(path, format!("team '{name}' role '{handle}' selects failed agent '{}'", role.agent))
-                        .with_cause(DefinitionCause::DependsOnFailed {
-                            name: role.agent.clone(),
-                            subagent: false,
-                        });
+                let handle = role.role.as_deref().unwrap_or(&role.profile);
+                if self.agents.definitions.contains_key(&role.profile)
+                    || self.agents.failed.contains(&role.profile)
+                {
+                    return DefinitionErr::new(
+                        path,
+                        format!(
+                            "team '{name}' role '{handle}' selects failed profile '{}'",
+                            role.profile
+                        ),
+                    )
+                    .with_cause(DefinitionCause::DependsOnFailed {
+                        name: role.profile.clone(),
+                        subagent: false,
+                    });
                 }
-                DefinitionErr::new(path, format!("team '{name}' role '{handle}' selects unknown agent '{}'; team roles can select definitions from agents only", role.agent))
+                DefinitionErr::new(
+                    path,
+                    format!(
+                        "team '{name}' role '{handle}' selects unknown profile '{}'; team roles can select definitions from agents only",
+                        role.profile
+                    ),
+                )
             })?;
-        let original = &loaded.agent_profiles.0[&role.agent];
+        let original = &loaded.agent_profiles.0[&role.profile];
         if role
             .model
             .as_deref()
             .is_some_and(crate::config::is_inherit_model)
         {
-            let handle = role.role.as_deref().unwrap_or(&role.agent);
+            let handle = role.role.as_deref().unwrap_or(&role.profile);
             return Err(DefinitionErr::new(
                 path,
                 format!(
@@ -496,13 +488,20 @@ impl SeatLoader<'_> {
         let mut fm = role.overlay();
         let role_overlay = fm.clone();
         fm.check_plus().map_err(|message| {
-            let handle = role.role.as_deref().unwrap_or(&role.agent);
+            let handle = role.role.as_deref().unwrap_or(&role.profile);
             DefinitionErr::new(path, format!("team '{name}' role '{handle}' {message}"))
         })?;
-        fm.inherit(&self.chain_frontmatter(definition, path)?);
+        // Overlay onto the selected profile's already-resolved pre-base frontmatter so both-keys
+        // model clearing stays single-sourced in `Resolver::materialize`.
+        fm.inherit(
+            original
+                .definition
+                .as_ref()
+                .map_or(&definition.frontmatter, |source| source.frontmatter()),
+        );
         // A model the role writes routes by its id; only the chain's own stays.
         let kind = engine::seat_kind(&original.agent, fm.model.as_deref(), role.model.is_some());
-        fm.agent = if role.tier.is_some() && !agents::runs_other_providers_models(kind) {
+        fm.harness = if role.tier.is_some() && !agents::runs_other_providers_models(kind) {
             None
         } else if role.model.is_some() {
             Some(kind.to_owned())
@@ -518,11 +517,11 @@ impl SeatLoader<'_> {
             Some(kind.to_owned())
         };
         if let Some(variant) = fm
-            .agent
+            .harness
             .as_deref()
-            .and_then(|agent| engine::variant(agent, &original.agent, original.variant))
+            .and_then(|harness| engine::variant(harness, &original.agent, original.variant))
         {
-            fm.agent = Some(variant.name.to_owned());
+            fm.harness = Some(variant.name.to_owned());
         }
         fm.description = definition.frontmatter.description.clone();
         let mut traits = Vec::new();
@@ -539,12 +538,12 @@ impl SeatLoader<'_> {
             }
         }
         fm.traits = Some(traits);
-        let handle = role.role.as_deref().unwrap_or(&role.agent);
+        let handle = role.role.as_deref().unwrap_or(&role.profile);
         let seat_info = agent::SeatInfo {
             edits: agent::SeatEdits::for_seat(seat_team.team, handle, seat_team.reflects),
             team: name.to_owned(),
             role: handle.to_owned(),
-            agent: role.agent.clone(),
+            agent: role.profile.clone(),
             profile_name: format!("{name}.{handle}"),
         };
         let ancestor_crafts: Vec<_> = original
@@ -557,7 +556,7 @@ impl SeatLoader<'_> {
             .definition
             .as_ref()
             .map(|source| source.chain().to_vec())
-            .unwrap_or_else(|| vec![role.agent.clone()]);
+            .unwrap_or_else(|| vec![role.profile.clone()]);
         let mut seat_writers = original
             .definition
             .as_ref()
@@ -568,7 +567,7 @@ impl SeatLoader<'_> {
         // ancestor crafts in place, so the load-time seat and on-demand builds share one path.
         let tree = Namespace {
             definitions: BTreeMap::from([(
-                role.agent.clone(),
+                role.profile.clone(),
                 Definition {
                     path: path.to_owned(),
                     pack: None,
@@ -594,8 +593,8 @@ impl SeatLoader<'_> {
         if let Some(error) = seat.errors.into_iter().next() {
             return Err(error);
         }
-        seat.agent_profiles.0.remove(&role.agent).ok_or_else(|| {
-            DefinitionErr::new(path, format!("seat '{}' failed to resolve", role.agent))
+        seat.agent_profiles.0.remove(&role.profile).ok_or_else(|| {
+            DefinitionErr::new(path, format!("seat '{}' failed to resolve", role.profile))
         })
     }
 }

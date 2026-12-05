@@ -5,15 +5,15 @@ layout: planner,coder+reviewer
 stages: ["Explore","Plan","Implement","Review","Submit","Reflect"]
 consensus: [reflect]
 roles:
-  - agent: forge-planner
+  - profile: forge-planner
     role: planner
     owns: ["Explore","Plan","Reflect"]
     flip-compact: 180k
-  - agent: forge-coder
+  - profile: forge-coder
     role: coder
     owns: ["Implement"]
     signals: [ci.failed]
-  - agent: forge-reviewer
+  - profile: forge-reviewer
     role: reviewer
     owns: ["Review","Submit"]
 ---

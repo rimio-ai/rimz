@@ -305,7 +305,7 @@ esac
         .unwrap();
         fs::write(
             repo.join("agents").join(format!("{name}-worker.md")),
-            "---\ndescription: Worker\nagent: claude\nmode: ask\ntools: [Read]\n---\nWork.",
+            "---\ndescription: Worker\nharness: claude\nmode: ask\ntools: [Read]\n---\nWork.",
         )
         .unwrap();
         git(&repo, &["init", "-b", "main"]);

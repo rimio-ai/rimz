@@ -60,7 +60,7 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
     let (_dir, machine, effective) = loaded_molt_fixture(
         &[(
             "subagents/worker.md",
-            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\n---\n",
+            "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\n---\n",
         )],
         None,
     );
@@ -182,7 +182,7 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
     let (_dir, machine, effective) = loaded_molt_fixture(
         &[(
             "agents/worker.md",
-            "---\ndescription: Mini worker\nagent: opencode-mini\n---\n",
+            "---\ndescription: Mini worker\nharness: opencode-mini\n---\n",
         )],
         None,
     );
@@ -352,7 +352,7 @@ fn molt_under_already_recorded_harness_does_not_duplicate_crafts() {
     .unwrap();
     std::fs::write(
         dir.path().join("agents/worker.md"),
-        "---\ndescription: Worker\nagent: claude\nmodel: opus\ntools: [Read]\n---\nWorker craft.",
+        "---\ndescription: Worker\nharness: claude\nmodel: opus\ntools: [Read]\n---\nWorker craft.",
     )
     .unwrap();
     let mut machine = crate::config::MachineConfig::default();
@@ -495,7 +495,7 @@ fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning
         .unwrap();
         std::fs::write(
             home.join("agents/coder.md"),
-            format!("---\ndescription: Coder\nagent: codex\n{profile_line}---\n"),
+            format!("---\ndescription: Coder\nharness: codex\n{profile_line}---\n"),
         )
         .unwrap();
         let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
@@ -593,7 +593,7 @@ fn plain_molt_takes_code_mode_from_profile_while_replaying_other_recorded_tuning
         .unwrap();
         std::fs::write(
             home.join("agents/coder.md"),
-            format!("---\ndescription: Coder\nagent: codex\n{profile_line}---\n"),
+            format!("---\ndescription: Coder\nharness: codex\n{profile_line}---\n"),
         )
         .unwrap();
         let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
@@ -882,15 +882,15 @@ fn plain_molt_replays_legacy_record_agent_per_d6() {
         ),
         (
             "worker",
-            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+            "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
         ),
         (
             "oc_worker",
-            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+            "---\ndescription: OC Worker\nharness: opencode\ncapabilities: [read]\n---\nOC work.\n",
         ),
         (
             "astra",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+            "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
         ),
     ] {
         std::fs::write(home.join(format!("agents/{name}.md")), body).unwrap();

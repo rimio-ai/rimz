@@ -212,7 +212,7 @@ impl Catalog {
                             >(&claim.path, yaml)
                         {
                             for role in team.roles {
-                                let handle = role.role.as_deref().unwrap_or(&role.agent);
+                                let handle = role.role.as_deref().unwrap_or(&role.profile);
                                 loaded
                                     .failed
                                     .entry(format!("{name}.{handle}"))

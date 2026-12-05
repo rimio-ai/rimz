@@ -862,12 +862,12 @@ fn restart_posture_resolves_subagent_recorded_override_from_agents_table() {
     .unwrap();
     std::fs::write(
         home.join("agents/astra.md"),
-        "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
+        "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ntools: [Bash, Read]\n---\nAstra craft.\n",
     )
     .unwrap();
     std::fs::write(
         home.join("subagents/advisor.md"),
-        "---\ndescription: Advisor\nagent: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
+        "---\ndescription: Advisor\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]\n---\nAdvise.\n",
     )
     .unwrap();
     let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
@@ -969,7 +969,7 @@ fn restart_replays_recorded_code_mode_over_differing_profile() {
         std::fs::create_dir_all(home.join("agents")).unwrap();
         std::fs::write(
             home.join("agents/coder.md"),
-            format!("---\ndescription: Coder\nagent: codex\ncode-mode: {profile_cm}\n---\n"),
+            format!("---\ndescription: Coder\nharness: codex\ncode-mode: {profile_cm}\n---\n"),
         )
         .unwrap();
         let workspace = crate::WorkspaceResolver::resolve_under(dir.path(), None, &home).unwrap();
@@ -1302,15 +1302,15 @@ fn restart_replays_legacy_record_agent_per_d6() {
         ),
         (
             "worker",
-            "---\ndescription: Worker\nagent: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
+            "---\ndescription: Worker\nharness: claude\nmodel: opus\neffort: high\ncapabilities: [read]\n---\nWork.\n",
         ),
         (
             "oc_worker",
-            "---\ndescription: OC Worker\nagent: opencode\ncapabilities: [read]\n---\nOC work.\n",
+            "---\ndescription: OC Worker\nharness: opencode\ncapabilities: [read]\n---\nOC work.\n",
         ),
         (
             "astra",
-            "---\ndescription: Astra\nagent: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
+            "---\ndescription: Astra\nharness: codex\nmodel: astra\neffort: low\ncapabilities: [read]\n---\nAstra.\n",
         ),
     ] {
         std::fs::write(home.join(format!("agents/{name}.md")), body).unwrap();
@@ -1452,11 +1452,11 @@ fn restart_degrades_legacy_record_when_profile_cannot_build_alone_on_session_kin
         ("pi", "---\ndescription: Pi base\n---\nPi.\n"),
         (
             "job",
-            "---\ndescription: Pi job without tools\nagent: pi\n---\nJob.\n",
+            "---\ndescription: Pi job without tools\nharness: pi\n---\nJob.\n",
         ),
         (
             "runner",
-            "---\ndescription: Claude runner supplying tools\nagent: claude\ntools: [Bash, Read]\n---\nRunner.\n",
+            "---\ndescription: Claude runner supplying tools\nharness: claude\ntools: [Bash, Read]\n---\nRunner.\n",
         ),
     ] {
         std::fs::write(home.join(format!("agents/{name}.md")), body).unwrap();

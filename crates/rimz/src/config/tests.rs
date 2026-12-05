@@ -116,7 +116,7 @@ mod pack_failures {
             ("home/agents/pi.md", "---\ndescription: Base\n---\nBase."),
             (
                 "home/agents/good.md",
-                "---\ndescription: Good\nagent: pi\n---\nGood.",
+                "---\ndescription: Good\nharness: pi\n---\nGood.",
             ),
             (
                 "source/rimz-packs.toml",
@@ -196,7 +196,7 @@ mod pack_failures {
         let teams = dir.path().join("home/teams");
         std::fs::create_dir_all(&teams).unwrap();
         let gone = dir.path().join("home/agents/gone.md");
-        std::fs::write(&gone, "---\ndescription: Gone\nagent: missing\n---\n").unwrap();
+        std::fs::write(&gone, "---\ndescription: Gone\nextends: missing\n---\n").unwrap();
         for (name, layout) in [
             ("alpha", "lead,zed.lead"),
             ("beta", "lead,crew.lead"),
@@ -211,7 +211,7 @@ mod pack_failures {
                 teams.join(format!("{name}.md")),
                 format!(
                     "---\nleader: lead\nstages: [Build]\nlayout: \"{layout}\"\n\
-                     roles:\n  - {{role: lead, agent: good, owns: [Build]}}\n---\nBuild.\n"
+                     roles:\n  - {{role: lead, profile: good, owns: [Build]}}\n---\nBuild.\n"
                 ),
             )
             .unwrap();
@@ -221,7 +221,7 @@ mod pack_failures {
             std::fs::write(
                 teams.join(format!("{name}.md")),
                 "---\nleader: lead\nstages: [Build]\n\
-                 roles:\n  - {role: lead, agent: missing, owns: [Build]}\n---\nBuild.\n",
+                 roles:\n  - {role: lead, profile: missing, owns: [Build]}\n---\nBuild.\n",
             )
             .unwrap();
         }
@@ -286,12 +286,12 @@ mod pack_failures {
         for (path, text) in [
             (
                 "home/subagents/crew.md",
-                "---\ndescription: Crew\nagent: pi\n---\nCrew.",
+                "---\ndescription: Crew\nharness: pi\n---\nCrew.",
             ),
             (
                 "home/teams/crew.md",
                 "---\nleader: lead\nstages: [Build]\nlayout: \"lead,ghost\"\n\
-                 roles:\n  - {role: lead, agent: good, owns: [Build]}\n---\nBuild.\n",
+                 roles:\n  - {role: lead, profile: good, owns: [Build]}\n---\nBuild.\n",
             ),
         ] {
             let path = dir.path().join(path);
@@ -317,13 +317,13 @@ mod pack_failures {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("good.md"),
-            "---\ndescription: Broken parent\nagent: missing\n---\n",
+            "---\ndescription: Broken parent\nextends: missing\n---\n",
         )
         .unwrap();
         for name in ["dependent", "dependent2"] {
             std::fs::write(
                 dir.path().join(format!("home/agents/{name}.md")),
-                "---\ndescription: Dependent\nagent: crew:good\n---\n",
+                "---\ndescription: Dependent\nextends: crew:good\n---\n",
             )
             .unwrap();
         }
@@ -352,7 +352,7 @@ mod pack_failures {
         }
         std::fs::write(
             dir.path().join("home/agents/consumer.md"),
-            "---\ndescription: Consumer\nagent: pi\ntraits: [amp]\n---\n${traits}",
+            "---\ndescription: Consumer\nharness: pi\ntraits: [amp]\n---\n${traits}",
         )
         .unwrap();
         let launch = launch(&dir);
@@ -746,7 +746,7 @@ fn lenient_load_falls_back_only_for_the_broken_file() {
     write_definition(
         dir.path(),
         "agents/planner.md",
-        "description: Planner\nagent: codex\ntools: []",
+        "description: Planner\nharness: codex\ntools: []",
         "",
     );
     let config = MachineConfig::load_lenient_from(&path, dir.path(), &BTreeMap::new());
@@ -2610,8 +2610,11 @@ fn attention_core_load_matches_full_lenient_recovery_without_definitions() {
             }
             if *broken_definition {
                 std::fs::create_dir_all(dir.path().join("agents")).unwrap();
-                std::fs::write(dir.path().join("agents/broken.md"), "---\nagent: [\n---\n")
-                    .unwrap();
+                std::fs::write(
+                    dir.path().join("agents/broken.md"),
+                    "---\nharness: [\n---\n",
+                )
+                .unwrap();
             }
             (
                 AttentionConfig::load_lenient_from(&path),
@@ -2912,11 +2915,11 @@ fn web_auth_users_round_trip() {
     assert_eq!(round_tripped.auth_users, ["alice", "bob"]);
 }
 
-/// Also seeds `agents/<kind>.md` under `root` when `agent` is a kind and that file is absent. In a
-/// home, that base overrides a pack's base for the kind.
+/// Also seeds `agents/<kind>.md` under `root` when `harness` is a kind and that file is absent.
+/// In a home, that base overrides a pack's base for the kind.
 fn write_definition(root: &Path, path: &str, fields: &str, body: &str) -> PathBuf {
     let frontmatter: serde_json::Value = serde_saphyr::from_str(fields).unwrap();
-    if let Some(kind) = frontmatter["agent"]
+    if let Some(kind) = frontmatter["harness"]
         .as_str()
         .filter(|kind| crate::agents::find_definition(kind).is_some())
     {
@@ -2951,19 +2954,19 @@ fn definitions_load_namespaces_chains_and_sources_and_ignore_legacy_toml() {
     write_definition(
         dir.path(),
         "agents/parent.md",
-        "description: Parent\nagent: codex\ntools: []\neffort: high\ntraits: [craft]",
+        "description: Parent\nharness: codex\ntools: []\neffort: high\ntraits: [craft]",
         "Parent. ${traits}",
     );
     let child = write_definition(
         dir.path(),
         "agents/child.md",
-        "description: Child\nagent: parent",
+        "description: Child\nextends: parent",
         "Child.",
     );
     let subagent = write_definition(
         dir.path(),
         "subagents/reviewer.md",
-        "description: Reviewer\nagent: codex\ntools: []",
+        "description: Reviewer\nharness: codex\ntools: []",
         "",
     );
     let (config, sources) =
@@ -3005,13 +3008,13 @@ fn definition_failures_keep_good_siblings_and_match_doctor_and_launch_preconditi
     write_definition(
         dir.path(),
         "agents/good.md",
-        "description: Good\nagent: codex\ntools: []",
+        "description: Good\nharness: codex\ntools: []",
         "",
     );
     let bad = write_definition(
         dir.path(),
         "agents/bad.md",
-        "description: Bad\nagent: missing",
+        "description: Bad\nextends: missing",
         "",
     );
     let strict = MachineConfig::load_from(&path, dir.path()).unwrap();
@@ -3049,7 +3052,7 @@ fn definition_failures(home: &Path) -> impl Fn(&str) -> String {
 fn a_dependent_definition_failure_names_every_root_and_its_fix() {
     let dir = tempdir().unwrap();
     let home = dir.path();
-    let absent = "agent: codex\ntools: [Skill]\nskills: [absent]";
+    let absent = "harness: codex\ntools: [Skill]\nskills: [absent]";
     std::fs::create_dir_all(home.join("skills")).unwrap();
     std::os::unix::fs::symlink("gone", home.join("skills/absent")).unwrap();
     let [first, second] = ["subagents/first.md", "subagents/second.md"]
@@ -3063,20 +3066,25 @@ fn a_dependent_definition_failure_names_every_root_and_its_fix() {
     let middle = write_definition(
         home,
         "agents/middle.md",
-        "description: Middle\nagent: codex\ntools: []\nsubagents: [first]",
+        "description: Middle\nharness: codex\ntools: []\nsubagents: [first]",
         "",
     );
     let other = write_definition(
         home,
         "agents/other.md",
-        "description: Other\nagent: codex\ntools: []\nsubagents: [second]",
+        "description: Other\nharness: codex\ntools: []\nsubagents: [second]",
         "",
     );
-    let top = write_definition(home, "agents/top.md", "description: Top\nagent: middle", "");
+    let top = write_definition(
+        home,
+        "agents/top.md",
+        "description: Top\nextends: middle",
+        "",
+    );
     let team = write_definition(
         home,
         "teams/crew.md",
-        "description: Crew\nleader: lead\nstages: [Plan, Review]\nroles:\n  - {agent: top, role: lead, owns: [Plan]}\n  - {agent: other, role: judge, owns: [Review]}",
+        "description: Crew\nleader: lead\nstages: [Plan, Review]\nroles:\n  - {profile: top, role: lead, owns: [Plan]}\n  - {profile: other, role: judge, owns: [Review]}",
         "Pipeline.",
     );
     let failure = definition_failures(home);
@@ -3095,8 +3103,8 @@ fn a_dependent_definition_failure_names_every_root_and_its_fix() {
     assert_eq!(
         failure("crew"),
         format!(
-            "{team}: team 'crew' role 'lead' selects failed agent 'top'\n\n\
-             {team}: team 'crew' role 'judge' selects failed agent 'other'\n\
+            "{team}: team 'crew' role 'lead' selects failed profile 'top'\n\n\
+             {team}: team 'crew' role 'judge' selects failed profile 'other'\n\
              caused by: {}: follows `middle`, which failed to load\n\
              caused by: {}: allows subagent 'second', which failed to load\n\
              caused by: {}: allows subagent 'first', which failed to load\n\
@@ -3119,13 +3127,13 @@ fn a_kind_base_failure_is_named_once_from_home_and_packs() {
     let worker = write_definition(
         home,
         "agents/worker.md",
-        "description: Worker\nagent: codex",
+        "description: Worker\nharness: codex",
         "",
     );
     let broken = write_definition(
         home,
         "subagents/broken.md",
-        "description: Broken\nagent: none",
+        "description: Broken\nextends: none",
         "",
     );
     let base_fields = "description: Base\nsubagents: [broken]";
@@ -3155,7 +3163,7 @@ fn a_kind_base_failure_is_named_once_from_home_and_packs() {
     write_definition(
         one.path(),
         "teams/crew.md",
-        "description: Crew\nleader: lead\nstages: [Plan]\nroles:\n  - {agent: worker, role: lead, owns: [Plan]}",
+        "description: Crew\nleader: lead\nstages: [Plan]\nroles:\n  - {profile: worker, role: lead, owns: [Plan]}",
         "Pipeline.",
     );
     let root = crate::packs::resolve(home).packs[0].root.clone();
@@ -3168,7 +3176,7 @@ fn a_kind_base_failure_is_named_once_from_home_and_packs() {
     assert_eq!(
         failure("crew"),
         format!(
-            "{}: team 'crew' role 'lead' selects failed agent 'worker'\n\
+            "{}: team 'crew' role 'lead' selects failed profile 'worker'\n\
              caused by: {detail}",
             root.join("teams/crew.md").display()
         )
@@ -3186,15 +3194,15 @@ fn a_kind_base_refused_for_its_subagent_keeps_that_subagents_own_error() {
         let dir = tempdir().unwrap();
         let home = dir.path();
         let source = tempdir().unwrap();
-        let worker_fields = "description: Worker\nagent: codex";
+        let worker_fields = "description: Worker\nharness: codex";
         let worker = write_definition(home, "agents/worker.md", worker_fields, "");
         let root = if pack { source.path() } else { home };
         let base_fields = "description: Base\nsubagents: [helper]";
         write_definition(root, "agents/codex.md", base_fields, "Base.");
-        let parent_fields = "description: Parent\nagent: codex\ntools: [Skill]\nskills: [absent]";
+        let parent_fields = "description: Parent\nharness: codex\ntools: [Skill]\nskills: [absent]";
         let parent_rel = format!("{parent_namespace}/parent.md");
         write_definition(root, &parent_rel, parent_fields, "");
-        let helper_fields = "description: Helper\nagent: parent";
+        let helper_fields = "description: Helper\nextends: parent";
         write_definition(root, "subagents/helper.md", helper_fields, "");
         std::fs::create_dir_all(home.join("skills")).unwrap();
         std::os::unix::fs::symlink("gone", home.join("skills/absent")).unwrap();
@@ -3263,8 +3271,8 @@ fn a_tiered_definition_failure_names_the_root_that_blocks_its_first_model() {
     let write = |file: &str, fields: &str, body: &str| {
         write_definition(home, file, &format!("description: Test\n{fields}"), body)
     };
-    let worker = write("agents/worker.md", "agent: codex\ntier: senior", "");
-    let broken = write("subagents/broken.md", "agent: none", "");
+    let worker = write("agents/worker.md", "harness: codex\ntier: senior", "");
+    let broken = write("subagents/broken.md", "extends: none", "");
     let base = write("agents/codex.md", "subagents: [broken]", "Base.");
     // A claude base that fails leaves the senior tier no family to fall back to.
     write("agents/claude.md", "tier: senior", "Base.");
@@ -3289,12 +3297,12 @@ fn a_tiered_definition_failure_names_the_root_that_blocks_its_first_model() {
     write("agents/codex.md", "", "Base.");
     write(
         "agents/worker.md",
-        "agent: codex\ntier: senior\ntools: []\nsubagents: [broken]",
+        "harness: codex\ntier: senior\ntools: []\nsubagents: [broken]",
         "",
     );
     assert_eq!(roots(definition_failures(home)("worker")), broken_line);
 
-    write("agents/worker.md", "agent: codex\ntier: senior", "");
+    write("agents/worker.md", "harness: codex\ntier: senior", "");
     std::fs::remove_file(&base).unwrap();
     let sources = [tempdir().unwrap(), tempdir().unwrap()];
     for (pack, source) in ["one", "two"].into_iter().zip(&sources) {
@@ -3324,14 +3332,14 @@ fn definition_stamp_tracks_definitions_traits_and_skill_files() {
     let source = write_definition(
         dir.path(),
         "agents/worker.md",
-        "description: Worker\nagent: codex\ntools: []",
+        "description: Worker\nharness: codex\ntools: []",
         "",
     );
     let added = ConfigStamp::from_inputs(&path, dir.path());
     assert_ne!(before, added);
     std::fs::write(
         &source,
-        "---\ndescription: Changed\nagent: codex\ntools: []\n---\n",
+        "---\ndescription: Changed\nharness: codex\ntools: []\n---\n",
     )
     .unwrap();
     let edited = ConfigStamp::from_inputs(&path, dir.path());
@@ -3363,11 +3371,11 @@ fn definition_stamp_tracks_definitions_traits_and_skill_files() {
     for (file, text) in [
         (
             "agents/packed.md",
-            Some("---\ndescription: Pack\nagent: pi\n---\n"),
+            Some("---\ndescription: Pack\nharness: pi\n---\n"),
         ),
         (
             "agents/packed.md",
-            Some("---\ndescription: Edited live\nagent: pi\n---\n"),
+            Some("---\ndescription: Edited live\nharness: pi\n---\n"),
         ),
         (
             "rimz-packs.toml",
@@ -3434,13 +3442,13 @@ fn definition_skill_checks_follow_resolved_isolation_and_host_support() {
         write_definition(
             dir.path(),
             "agents/parent.md",
-            &format!("description: Parent\nagent: {kind}\n{tools}\n{default}"),
+            &format!("description: Parent\nharness: {kind}\n{tools}\n{default}"),
             "",
         );
         write_definition(
             dir.path(),
             "agents/worker.md",
-            "description: Worker\nagent: parent\nskills: [not-installed]",
+            "description: Worker\nextends: parent\nskills: [not-installed]",
             "",
         );
         let path = write(&dir, &format!("[agents]\nisolation = '{machine}'\n"));
@@ -3497,7 +3505,7 @@ fn scoped_config_enables_definition_skill_library_checks() {
     write_definition(
         dir.path(),
         "agents/worker.md",
-        "description: Worker\nagent: codex\ntools: [Skill]\nskills: [missing]",
+        "description: Worker\nharness: codex\ntools: [Skill]\nskills: [missing]",
         "",
     );
     // A provider-root entry without its SKILL.md is broken; discovery skips a broken link there.
@@ -3574,7 +3582,7 @@ fn only_a_mount_view_skips_definition_skill_library_checks() {
     write_definition(
         dir.path(),
         "agents/worker.md",
-        "description: Worker\nagent: codex\ntools: [Skill]\nskills: [missing]",
+        "description: Worker\nharness: codex\ntools: [Skill]\nskills: [missing]",
         "",
     );
     std::fs::create_dir_all(dir.path().join("skills")).unwrap();
@@ -3695,13 +3703,13 @@ fn loaded_team_replaces_peer_and_retains_its_source() {
     write_definition(
         dir.path(),
         "agents/worker.md",
-        "description: Worker\nagent: codex\ntools: []",
+        "description: Worker\nharness: codex\ntools: []",
         "",
     );
     let team_path = write_definition(
         dir.path(),
         "teams/peer.md",
-        "leader: lead\nstages: [Plan]\nroles:\n  - agent: worker\n    role: lead\n    owns: [Plan]",
+        "leader: lead\nstages: [Plan]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Plan]",
         "Pipeline.",
     );
     let (config, sources) =
@@ -3723,19 +3731,19 @@ fn lenient_definitions_collect_all_errors_and_post_load_validation_failure() {
     write_definition(
         dir.path(),
         "agents/worker.md",
-        "description: Worker\nagent: codex\ntools: []",
+        "description: Worker\nharness: codex\ntools: []",
         "",
     );
     write_definition(
         dir.path(),
         "agents/bad.md",
-        "description: Bad\nagent: unknown",
+        "description: Bad\nextends: unknown",
         "",
     );
     write_definition(
         dir.path(),
         "subagents/bad-child.md",
-        "description: Bad child\nagent: unknown",
+        "description: Bad child\nextends: unknown",
         "",
     );
     let config = MachineConfig::load_lenient_from(&path, dir.path(), &BTreeMap::new());

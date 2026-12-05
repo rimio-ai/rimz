@@ -787,7 +787,7 @@ fn child_cap_launch(parent_isolation: Isolation, explicit_host: bool) {
         &env,
         "subagents",
         "sysadmin",
-        "description: Host worker\nagent: claude\ntools: []\nisolation: host\nmode: yolo",
+        "description: Host worker\nharness: claude\ntools: []\nisolation: host\nmode: yolo",
         "Work.",
     );
     env.install_agent_hooks("claude");
@@ -6716,7 +6716,7 @@ fn scoped_caller_launches_host_profile_listing_rewritten_skill_via_cli_and_mcp()
         &env,
         "agents",
         "target-host",
-        "description: Host target\nagent: claude\nisolation: host\ntools: [Skill]\nskills: [issue]",
+        "description: Host target\nharness: claude\nisolation: host\ntools: [Skill]\nskills: [issue]",
         "Target.",
     );
     seed_bound_agent_row(&env, "caller-launch", "caller-agent");
@@ -7158,7 +7158,7 @@ fn scoped_caller_refuses_scoped_target_with_bad_listed_skill_before_opening_tab(
         &env,
         "agents",
         "bad-scoped",
-        "description: Bad scoped target\nagent: claude\nisolation: scoped\ntools: [Skill]\nskills: [no-such-skill]",
+        "description: Bad scoped target\nharness: claude\nisolation: scoped\ntools: [Skill]\nskills: [no-such-skill]",
         "Bad.",
     );
     seed_bound_agent_row(&env, "caller-launch", "caller-agent");
@@ -7330,7 +7330,7 @@ fn host_hook_apply_env_with_matching_mnt_ns_runs_natively() {
         &env,
         "agents",
         "broken-skill",
-        "description: Broken\nagent: codex\ntools: [Skill]\nskills: [missing-host-skill]",
+        "description: Broken\nharness: codex\ntools: [Skill]\nskills: [missing-host-skill]",
         "Body.",
     );
     let meta = std::fs::metadata("/proc/self/ns/mnt").unwrap();

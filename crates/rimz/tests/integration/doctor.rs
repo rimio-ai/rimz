@@ -257,7 +257,7 @@ fn doctor_empty_dir_omits_accounts_that_fresh_launches_can_grant() {
         &env,
         "subagents",
         "research",
-        "description: Research\nagent: claude\ntools: [Read]\nempty-dir: true",
+        "description: Research\nharness: claude\ntools: [Read]\nempty-dir: true",
         "Research.",
     );
     env.rimz()
@@ -291,7 +291,7 @@ fn doctor_empty_dir_merges_manual_accounts_but_keeps_json_per_account() {
             &env,
             "subagents",
             name,
-            &format!("description: Research\nagent: {kind}\ntools: [Read]\nempty-dir: true"),
+            &format!("description: Research\nharness: {kind}\ntools: [Read]\nempty-dir: true"),
             "Research.",
         );
     }
@@ -392,7 +392,7 @@ fn doctor_empty_dir_warns_for_exact_key_grok_until_folder_trust_is_disabled() {
         &env,
         "subagents",
         "grok-research",
-        "description: Research\nagent: grok\ntools: [Read]\nempty-dir: true",
+        "description: Research\nharness: grok\ntools: [Read]\nempty-dir: true",
         "Research.",
     );
     let report = doctor_json(&env.rimz().args(["doctor", "--json"]).output().unwrap());

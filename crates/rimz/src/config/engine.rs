@@ -343,7 +343,7 @@ pub(crate) struct Probe<'a, T> {
 /// The lines a definition's chain writes about its kind, merged leaf first, before the kind
 /// base.
 pub(super) struct Lines<'a> {
-    /// The kind and variant the chain's `agent:` lines end on, before a model moves them; empty
+    /// The kind and variant the chain's `harness` lines end on, before a model moves them; empty
     /// for a chain rooted in a tier alone.
     pub kind: &'a str,
     pub variant: Option<&'static Variant>,
@@ -477,7 +477,7 @@ pub(super) fn file_kind<'a>(
     } else if lines.model.is_some() {
         lines.family.ok_or_else(|| {
             EngineErr::Conflict(
-                "model names no runtime and the chain has no family; set `agent:`".to_owned(),
+                "model names no runtime and the chain has no family; set `harness`".to_owned(),
             )
         })?
     } else {
@@ -581,7 +581,7 @@ pub(crate) fn launch<T>(
                         None if !req.l.kind.is_empty() => req.l.kind,
                         None => {
                             return Err(EngineErr::Conflict(format!(
-                                "profile `{}` has `model: inherit` and no `agent:`, and `--model \
+                                "profile `{}` has `model: inherit` and no `harness`, and `--model \
                                  {model}` names no runtime; pass `--harness`",
                                 req.l.name
                             )));
@@ -606,7 +606,7 @@ pub(crate) fn launch<T>(
             (req.l.kind, req.l.variant, Model::FromBase)
         } else {
             return Err(EngineErr::Conflict(format!(
-                "profile `{}` has `model: inherit` and no `agent:`, and this launch has no \
+                "profile `{}` has `model: inherit` and no `harness`, and this launch has no \
                  parent; pass `--harness` or `--model`",
                 req.l.name
             )));
@@ -669,8 +669,8 @@ fn inherit_from_parent<T>(
     let parent_kind = parent.kind();
     if harness.is_none() && !l.kind.is_empty() && l.kind != parent_kind {
         return Err(EngineErr::Conflict(format!(
-            "profile `{}` pins `agent: {}` with `model: inherit`, which cannot inherit \
-             from a {parent_kind} parent; pass `--model` or remove `agent:`",
+            "profile `{}` pins harness `{}` with `model: inherit`, which cannot inherit \
+             from a {parent_kind} parent; pass `--model` or remove `harness`",
             l.name, l.kind
         )));
     }
