@@ -2006,40 +2006,43 @@ fn refresh_local_context_under(
     refresh
 }
 
+fn redeem_reset_credit(
+    login_env: &BTreeMap<String, String>,
+) -> std::result::Result<super::account::ResetCreditOffer, String> {
+    let (credentials, base_url) =
+        oauth_usage::load_configured_credentials(login_env).map_err(|error| error.to_string())?;
+    let identity = credentials.account_usage_identity();
+    let usage = oauth_usage::fetch_usage_with_url(
+        &oauth_usage::usage_url(base_url.as_deref()),
+        &credentials,
+    )
+    .map_err(|error| error.to_string())?;
+    let (credits, details) = oauth_usage::fetch_reset_credit_state(
+        &oauth_usage::reset_credits_url(base_url.as_deref()),
+        &credentials,
+    )
+    .map_err(|error| error.to_string())?;
+    let capacity = usage
+        .rate_limits
+        .as_ref()
+        .map(|limits| super::ProviderCapacity::from_windows(limits.windows.clone()));
+    let credit_id = oauth_usage::select_reset_credit_id(&details).map(ToOwned::to_owned);
+    Ok(super::account::ResetCreditOffer::new(
+        capacity,
+        credits,
+        usage.extra_credits,
+        CodexResetCreditAction {
+            credentials,
+            base_url,
+            credit_id,
+            identity,
+        },
+    ))
+}
+
 impl crate::agents::capabilities::AccountCapability for CodexAdapter {
-    fn prepare_reset_credit(
-        &self,
-        login_env: &BTreeMap<String, String>,
-    ) -> std::result::Result<super::account::ResetCreditOffer, String> {
-        let (credentials, base_url) = oauth_usage::load_configured_credentials(login_env)
-            .map_err(|error| error.to_string())?;
-        let identity = credentials.account_usage_identity();
-        let usage = oauth_usage::fetch_usage_with_url(
-            &oauth_usage::usage_url(base_url.as_deref()),
-            &credentials,
-        )
-        .map_err(|error| error.to_string())?;
-        let (credits, details) = oauth_usage::fetch_reset_credit_state(
-            &oauth_usage::reset_credits_url(base_url.as_deref()),
-            &credentials,
-        )
-        .map_err(|error| error.to_string())?;
-        let capacity = usage
-            .rate_limits
-            .as_ref()
-            .map(|limits| super::ProviderCapacity::from_windows(limits.windows.clone()));
-        let credit_id = oauth_usage::select_reset_credit_id(&details).map(ToOwned::to_owned);
-        Ok(super::account::ResetCreditOffer::new(
-            capacity,
-            credits,
-            usage.extra_credits,
-            CodexResetCreditAction {
-                credentials,
-                base_url,
-                credit_id,
-                identity,
-            },
-        ))
+    fn reset_credit_redeemer(&self) -> Option<super::account::ResetCreditRedeemer> {
+        Some(redeem_reset_credit)
     }
 
     fn probe_account(

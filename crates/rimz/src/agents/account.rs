@@ -1646,13 +1646,23 @@ pub struct ResetCreditResult {
     pub refresh_error: Option<String>,
 }
 
+/// Provider-owned reset-credit preparation function taking a login environment.
+pub type ResetCreditRedeemer = fn(&BTreeMap<String, String>) -> Result<ResetCreditOffer, String>;
+
 /// Read `kind`'s provider-owned reset-credit offer. The caller judges it and
 /// owns the durable reservation that must precede its `consume`.
 pub(crate) fn prepare_reset_credit_redemption(
     kind: &str,
     login_env: &std::collections::BTreeMap<String, String>,
 ) -> Result<ResetCreditOffer, String> {
-    super::find_definition(kind)
-        .ok_or_else(|| format!("{kind} does not support reset-credit redemption"))?
-        .prepare_reset_credit(login_env)
+    let Some(definition) = super::find_definition(kind) else {
+        return Err(format!("{kind} does not support reset-credit redemption"));
+    };
+    let Some(redeem) = definition.reset_credit_redeemer() else {
+        return Err(format!(
+            "{} does not support reset-credit redemption",
+            definition.spec().kind
+        ));
+    };
+    redeem(login_env)
 }

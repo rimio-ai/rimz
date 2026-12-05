@@ -1639,14 +1639,11 @@ pub trait AccountCapability: CoreCapability {
         None
     }
 
-    fn prepare_reset_credit(
-        &self,
-        _login_env: &BTreeMap<String, String>,
-    ) -> std::result::Result<account::ResetCreditOffer, String> {
-        Err(format!(
-            "{} does not support reset-credit redemption",
-            self.spec().kind
-        ))
+    /// Provider-owned reset-credit preparation function, or `None` when this
+    /// adapter does not support reset-credit redemption. Asking for the
+    /// function performs no I/O or credential read.
+    fn reset_credit_redeemer(&self) -> Option<account::ResetCreditRedeemer> {
+        None
     }
 
     /// Probe this provider's account/plan login out-of-band — a `claude auth
