@@ -355,7 +355,11 @@ impl<'a> PackOverride<'a> {
             description: Option<String>,
         }
         let description: Description = frontmatter::parse(&self.item.path, yaml)?;
-        frontmatter::description(&self.item.path, description.description.as_deref())?;
+        frontmatter::description(
+            &self.item.path,
+            description.description.as_deref(),
+            frontmatter::KeySyntax::Yaml,
+        )?;
         let mut entries = vec![
             ("extends".to_owned(), serde_json::json!(self.key())),
             (
@@ -396,10 +400,13 @@ impl<'a> PackOverride<'a> {
                 Some(entry) => entry.1 = parsed,
                 None => entries.push((field.clone(), parsed)),
             }
-            frontmatter::parse::<AgentFrontmatter>(&self.item.path, &yaml_lines(&entries))
-                .map_err(|error| refuse(error.to_string()))?
-                .check_plus()
-                .map_err(refuse)?;
+            frontmatter::parse_generated::<AgentFrontmatter>(
+                &self.item.path,
+                &yaml_lines(&entries),
+            )
+            .map_err(|error| refuse(error.to_string()))?
+            .check_plus()
+            .map_err(refuse)?;
         }
         Ok(format!("---\n{}---\n", yaml_lines(&entries)))
     }

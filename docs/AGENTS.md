@@ -32,6 +32,7 @@ Each fact has one owning page. Every other page links to it with a half-line of 
 ## Sentences about the code
 
 - A sentence that restates the code is checked against each source it covers: a condition against its source line with every `&&` and `||` kept, the commands that trigger a behaviour against `rimz lsp callers` followed up to every CLI `run`, a path through several functions against each function `rimz lsp callees` lists from the entry, and a set it quantifies (`every`, `only`, `most`) member by member.
+- A sentence about what a command does in a named setup (an isolated home, no started room, an untrusted project) is checked by running the command there, or by reading each refusal on the path from its CLI `run`.
 - Before adding a sentence to a paragraph, read the whole paragraph against the code it describes, and fix any statement there that the change makes wrong or that is wrong already.
 - A fact from a subagent's summary is not grounded: read the function before writing the sentence.
 - An `sh` block is copy-runnable, and every flag a block or a sentence tells the reader to pass is checked against the clap definition of the command it names. A procedure written or rewritten runs once end to end, on the setup it names, before hand-off. A recipe spread over several `sh` blocks names each file by the path an earlier block created.

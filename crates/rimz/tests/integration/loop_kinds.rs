@@ -445,7 +445,7 @@ fn loop_add_refuses_a_machine_team_whose_seat_allows_a_failed_project_subagent()
         error,
         format!(
             "error: loop task `t`: --team `crew`: {}: allows subagent 'kid', which failed to load\n  \
-             caused by: {}: [subagents.profiles.kid]: has no non-empty `description:`\n",
+             caused by: {}: [subagents.profiles.kid]: has no non-empty `description =`\n",
             env.agents_home().join("teams/crew.md").display(),
             env.project_root.join(".rimz/config.toml").display(),
         )

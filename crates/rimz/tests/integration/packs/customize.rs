@@ -932,6 +932,26 @@ fn customize_checks_every_target_and_field_before_writing_any() {
             assert!(entries.is_empty(), "{args:?}: {tree} holds {entries:?}");
         }
     }
+    // Generated `--set` YAML carries no file line/column pointing into the shipped pack file.
+    {
+        let env = Env::new();
+        writer(&env);
+        let output = env
+            .rimz()
+            .args(["packs", "customize", "crew:writer", "--set", "agent=claude"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "error: --set agent=claude: {}: malformed frontmatter: `agent:` was replaced; write `harness: claude`\n",
+                env.agents_home()
+                    .join("packs/source/crew/agents/writer.md")
+                    .display()
+            )
+        );
+    }
     let env = Env::new();
     writer(&env);
     let helper = env.agents_home().join("subagents/helper.md");
