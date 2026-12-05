@@ -802,9 +802,15 @@ fn count_running_agents(
 }
 
 fn use_room_account(globals: &GlobalFlags, action: RoomAccountAction<'_>) -> Result<()> {
-    let root = super::pinned_room_root().context(
-        "`rimz accounts use` changes the running room it is run inside; run it inside one, or pass --global to set the machine default for new rooms and rooms following it",
-    )?;
+    let outside_room = match action {
+        RoomAccountAction::Pin { .. } => {
+            "`rimz accounts use` changes the running room it is run inside; run it inside one, or pass --global to set the machine default for new rooms and rooms following it"
+        }
+        RoomAccountAction::Reset(_) => {
+            "`rimz accounts use --reset` unpins the running room it is run inside; run it inside one, or run `rimz accounts use --global <kind> default` to clear a machine default"
+        }
+    };
+    let root = super::pinned_room_root().context(outside_room)?;
     if let Some(override_root) = &globals.root
         && override_root.canonicalize()? != root
     {
