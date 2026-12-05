@@ -220,7 +220,7 @@ const PI_COVERAGE: CoverageAnnotations = CoverageAnnotations {
         via: "tool_call (ask_user_question, rpiv extension tool) + ui_prompt_start/ui_prompt_end (Pi 0.84.4+ extension dialogs)",
     },
     answer: ConcernCoverage::Wired {
-        via: "answer_plan questionnaire choreography",
+        via: "plan_answer questionnaire choreography (ANSWER_ACTIONS in adapters/pi/ask.rs)",
     },
     compaction: ConcernCoverage::Wired {
         via: "session_before_compact/session_compact/session_compact_failed",
