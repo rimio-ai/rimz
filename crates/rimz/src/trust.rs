@@ -968,7 +968,8 @@ fn serialize_retired_agent<S: serde::Serializer>(
 ) -> std::result::Result<S::Ok, S::Error> {
     match value {
         // A written `agent = ""` refuses its row while an absent key launches, so it must not
-        // share the absent key's "". No TOML value serializes to null.
+        // share the absent key's "". `NaN` and infinity also serialize as JSON null; all of those
+        // rows refuse, so no launching row shares a hash with a refusing row.
         Some(toml::Value::String(raw)) if raw.is_empty() => serializer.serialize_unit(),
         Some(raw) => raw.serialize(serializer),
         None => serializer.serialize_str(""),
