@@ -457,7 +457,7 @@ A single-cell resume run from the cohort's own directory takes over the current 
 
 `rimz agents claude --resume=<ID>` and `rimz agents launch claude --resume <ID>` reopen that exact provider session, not the newest matching cohort. Put the kind or solo profile before the flag. The optional value consumes the next word: `rimz agents claude --resume "fix it"` looks up the id `fix it`, and `rimz agents --resume claude` consumes `claude` as the id rather than the spec.
 
-Bare `--resume` opens the provider's own session picker under the room's account, with the solo profile's launch settings plus any launch overrides and no prompt. [Picker support](../agent-support.md#provider-session-resume) varies by provider. The card binds once you pick a session; lazily-registering providers (Codex and Kiro) bind at the first prompt instead. Picking a closed session already recorded in this room restores its old handle and history with the settings the picker ran with; an unknown session keeps the newly minted handle. The receipt names the provider and lane, not a session id. A tier-routed profile routes as a fresh launch does, so a move prints its stderr routing warning. Unsupported providers refuse and name the supported alternatives.
+Bare `--resume` opens the provider's own session picker under the room's account, with the solo profile's launch settings plus the allowed launch overrides (below) and no prompt. [Picker support](../agent-support.md#provider-session-resume) varies by provider. The card binds once you pick a session; lazily-registering providers (Codex and Kiro) bind at the first prompt instead. Picking a closed session already recorded in this room restores its old handle and history with the settings the picker ran with; an unknown session keeps the newly minted handle. The receipt names the provider and lane, not a session id. A tier-routed profile routes as a fresh launch does, so a move prints its stderr routing warning. Unsupported providers refuse and name the supported alternatives.
 
 Pickers are never automatically relaunched, even after a startup crash; rerun the command to try again. If the picker exits before any session binds, RimZ exits silently without a resume or relaunch hint. Once a session has bound, its later exit gets the normal resume or relaunch hint.
 
@@ -465,7 +465,7 @@ An exact id already recorded in this room keeps its handle and history, with the
 
 Otherwise Claude and Codex look only in the room account's provider home, including old and archived Codex sessions. A found session opens in its recorded working directory with a new RimZ handle, the room's login, and the selected solo profile. No session files are copied or linked between accounts. Both recorded and adopted sessions print `resumed <kind>:<handle> (<id>)`.
 
-Recorded and adopted exact ids accept the [single-session overrides](#resume-one-closed-session), with the same save, omission, refusal, and isolation-warning rules. Bare `--resume` takes these as ordinary launch flags. This flag still conflicts with `PROMPT`, `--prompt`, `--account`, `--continue`, `--stay`, `--schema`, `--timeout`, `--keep`, `--stdin`, `--input-format`, `--max-turns`, `--channel`, `--description`, `--budget`, `-w`, `--existing`, `--report`, `--cwd`, `-n`, `-p`, system-prompt files, and `--` passthrough. `--bg`, `--new-tab`, and `--new-pane` remain available. Send an instruction afterwards with `rimz message`.
+Recorded and adopted exact ids accept the [single-session overrides](#resume-one-closed-session), with the same save, omission, refusal, and isolation-warning rules. Bare `--resume` takes `--harness` only when it names the picker's own harness (the provider kind after any `--model` or `--tier` routing) or a launch variant of it, and refuses a cross-kind `--harness`; the other overrides stay ordinary launch flags. This flag still conflicts with `PROMPT`, `--prompt`, `--account`, `--continue`, `--stay`, `--schema`, `--timeout`, `--keep`, `--stdin`, `--input-format`, `--max-turns`, `--channel`, `--description`, `--budget`, `-w`, `--existing`, `--report`, `--cwd`, `-n`, `-p`, system-prompt files, and `--` passthrough. `--bg`, `--new-tab`, and `--new-pane` remain available. Send an instruction afterwards with `rimz message`.
 
 | Refusal | Next step |
 | --- | --- |
@@ -475,6 +475,7 @@ Recorded and adopted exact ids accept the [single-session overrides](#resume-one
 | Recorded team member or child | Use its team-role `--continue` command or `rimz subagents`. |
 | Id not found | Check the kind, exact id, and account home named in the error. |
 | Provider has no by-id locator | Resume a session already recorded by RimZ, use bare `--resume` when it supports a picker, or use `--continue`. |
+| Cross-kind `--harness` on bare `--resume` | Resume with the same harness (or a launch variant of it) or launch fresh. |
 
 ### Resume a lane by place
 
