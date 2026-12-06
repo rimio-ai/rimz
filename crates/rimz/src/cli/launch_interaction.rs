@@ -442,7 +442,11 @@ fn write_launch_hints(
     if let (Some(instance), Some(channel)) = (instance, channel) {
         writeln!(w, "Check: rimz teams show {}#{channel}", instance.team())?;
     }
-    if let Some(handle) = leader.or(fallback_handle) {
+    let reach_handle = match (instance, leader) {
+        (Some(_), Some(_)) => Some("leader"),
+        _ => leader.or(fallback_handle),
+    };
+    if let Some(handle) = reach_handle {
         let lane = channel.map_or_else(String::new, |channel| format!("#{channel}"));
         writeln!(w, "Reach: rimz message @{handle}{lane} '<text>'")?;
         if instance.is_none() {

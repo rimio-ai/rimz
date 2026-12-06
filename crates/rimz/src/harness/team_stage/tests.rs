@@ -593,7 +593,6 @@ fn stage_notices_carry_the_channel_rule_for_a_non_leader_owner() {
 /// so its seat is matched by its order in the layout as written, and one seat at most leads.
 #[test]
 fn only_the_seat_written_as_leader_takes_the_resume_continue() {
-    let teams = crate::config::MachineConfig::default().agents.teams;
     let seat = |kind: &str, ordinal: Option<u32>, role: Option<&str>| {
         let mut agent = crate::testkit::agent_state(
             kind,
@@ -604,24 +603,34 @@ fn only_the_seat_written_as_leader_takes_the_resume_continue() {
         agent.role = role.map(str::to_owned);
         agent
     };
+    let peer_seat = crate::config::effective::load_effective_team(
+        &crate::config::MachineConfig::default(),
+        None,
+        "peer",
+    )
+    .unwrap()
+    .expect("built-in peer team")
+    .leader_seat()
+    .unwrap();
+    assert_eq!(
+        peer_seat,
+        Some(crate::config::effective::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
     // `--harness claude` and `--tier principal` route both cells to claude, and `--harness codex`
     // routes both to codex.
     for kind in ["claude", "codex"] {
-        let leads = [Some(0), Some(1), None].map(|ordinal| {
-            leads_resumed_team(&teams.0["peer"], || Some(0), &seat(kind, ordinal, None))
-        });
+        let leads = [Some(0), Some(1), None]
+            .map(|ordinal| leads_resumed_team(peer_seat.as_ref(), &seat(kind, ordinal, None)));
         assert_eq!(leads, [true, false, false], "{kind}");
     }
-    let crew: Team = toml::from_str(
-        "leader = 'coder'\nroles = [{ role = 'planner', profile = 'claude' }, { role = 'coder', profile = 'claude' }]",
-    )
-    .unwrap();
+    assert!(!leads_resumed_team(None, &seat("claude", Some(0), None)));
+
+    let crew_seat = crate::config::effective::TeamLeaderSeat::Role("coder".to_owned());
     let leads = [("coder", 1), ("planner", 0)].map(|(role, ordinal)| {
-        leads_resumed_team(
-            &crew,
-            || unreachable!("a role seat matches by role"),
-            &seat("claude", Some(ordinal), Some(role)),
-        )
+        leads_resumed_team(Some(&crew_seat), &seat("claude", Some(ordinal), Some(role)))
     });
     assert_eq!(leads, [true, false]);
 }

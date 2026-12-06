@@ -6709,3 +6709,153 @@ args = "--claude-only"
         "expected tier walk to skip unavailable opus before picking astra: {stamp:?}"
     );
 }
+
+#[test]
+fn load_team_leader_seat_resolves_written_seat_and_respects_project_trust_and_errors() {
+    let config = tempdir().unwrap();
+    seed_definition_home(config.path());
+    let teams_dir = config.path().join("teams");
+    std::fs::create_dir_all(&teams_dir).unwrap();
+    std::fs::write(
+        teams_dir.join("broken.md"),
+        "---\ndescription: Broken\nroles:\n  - role: lead\n    profile: missing-profile\n---\nwork\n",
+    )
+    .unwrap();
+    let machine =
+        MachineConfig::parse_text(&config.path().join("config.toml"), "", config.path()).unwrap();
+
+    // Built-in roleless `peer` resolves cell 0 (`claude`), missing is None,
+    // and a failed machine team surfaces its failure detail.
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(&machine, None, config.path(), "peer").unwrap(),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(&machine, None, config.path(), "missing").unwrap(),
+        None
+    );
+    let err = super::load_team_leader_seat_with_roots(&machine, None, config.path(), "broken")
+        .expect_err("failed machine team surfaces its failure detail");
+    assert!(err.contains("stages:"), "{err}");
+
+    // Trusted project teams resolve role seats and non-zero roleless ordinals.
+    let trusted_project = tempdir().unwrap();
+    let (_m_ok, _l_ok) = load_trusted_project(
+        config.path(),
+        trusted_project.path(),
+        "",
+        r#"
+[profiles.p]
+description = "Lead"
+harness = "claude"
+
+[agents.teams.roled]
+roles = [{ role = "lead", profile = "p" }]
+
+[agents.teams.second]
+leader = "codex"
+layout = "claude,codex"
+"#,
+    );
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(trusted_project.path()),
+            config.path(),
+            "roled"
+        )
+        .unwrap(),
+        Some(super::TeamLeaderSeat::Role("lead".to_owned()))
+    );
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(trusted_project.path()),
+            config.path(),
+            "second"
+        )
+        .unwrap(),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "codex".to_owned(),
+            index: 1,
+        })
+    );
+
+    // A malformed project config must refuse instead of falling back to machine `peer`.
+    let syntax_project = tempdir().unwrap();
+    std::fs::create_dir_all(syntax_project.path().join(".rimz")).unwrap();
+    std::fs::write(
+        syntax_project.path().join(".rimz/config.toml"),
+        "[agents.teams.peer\nbroken = ",
+    )
+    .unwrap();
+    let err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(syntax_project.path()),
+        config.path(),
+        "peer",
+    )
+    .expect_err("broken project config must refuse instead of falling back to machine peer");
+    assert!(err.contains("config.toml"), "{err}");
+
+    // A trusted project with a broken `peer` override (hard validation error) refuses
+    // instead of falling back to machine `peer`.
+    let bad_override = tempdir().unwrap();
+    std::fs::create_dir_all(bad_override.path().join(".rimz")).unwrap();
+    std::fs::write(
+        bad_override.path().join(".rimz/config.toml"),
+        "[agents.teams.peer]\nleader = \"ghost\"\nlayout = \"claude,codex\"\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(bad_override.path(), config.path()).unwrap();
+    let err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(bad_override.path()),
+        config.path(),
+        "peer",
+    )
+    .expect_err("broken trusted override of peer must refuse instead of falling back");
+    assert!(err.contains("ghost"), "{err}");
+
+    // An untrusted project overriding `peer` refuses as untrusted, while an
+    // untrusted project declaring an unrelated team leaves machine `peer` working.
+    let untrusted_override = tempdir().unwrap();
+    std::fs::create_dir_all(untrusted_override.path().join(".rimz")).unwrap();
+    std::fs::write(
+        untrusted_override.path().join(".rimz/config.toml"),
+        "[agents.teams.peer]\nleader = \"codex\"\nlayout = \"claude,codex\"\n",
+    )
+    .unwrap();
+    let err = super::load_team_leader_seat_with_roots(
+        &machine,
+        Some(untrusted_override.path()),
+        config.path(),
+        "peer",
+    )
+    .expect_err("untrusted project override of peer must refuse");
+    assert!(err.contains("untrusted"), "{err}");
+
+    let untrusted_other = tempdir().unwrap();
+    std::fs::create_dir_all(untrusted_other.path().join(".rimz")).unwrap();
+    std::fs::write(
+        untrusted_other.path().join(".rimz/config.toml"),
+        "[agents.teams.other]\nleader = \"codex\"\nlayout = \"claude,codex\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        super::load_team_leader_seat_with_roots(
+            &machine,
+            Some(untrusted_other.path()),
+            config.path(),
+            "peer"
+        )
+        .unwrap(),
+        Some(super::TeamLeaderSeat::Ordinal {
+            label: "claude".to_owned(),
+            index: 0,
+        })
+    );
+}

@@ -147,7 +147,7 @@ pub(super) fn stop_agent(
     let (workspace, store) = (&ctx.workspace, &ctx.store);
     let snapshot = ctx.cached_snapshot()?;
     let current_channel = &ctx.address_context();
-    if all && reference != "@me" {
+    if all && reference != "@me" && !rimz::address::is_leader(&reference) {
         let live_result = rimz::address::resolve_many(&snapshot, &reference, None, current_channel);
         let straggler_matches =
             resolve_stragglers_many(&ctx, globals, &reference, current_channel)?;

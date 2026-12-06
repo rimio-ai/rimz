@@ -374,6 +374,7 @@ fn dispatch_failure(room: &Room, lane: &Option<LaneSelector>, err: DispatchErr) 
                 .join(", ")
         ))
         .with_hint("name one of them in `to`"),
+        DispatchErr::Recipient(err) if err.is_leader_refusal() => Failure::new(err.to_string()),
         DispatchErr::Recipient(err) => no_receiver(room, lane, &err),
         err => Failure::from(anyhow::Error::new(err)),
     }
@@ -439,5 +440,36 @@ mod tests {
                 format!("@asleep: queued ({shown}), wake failed: unload timed out"),
             ]
         );
+    }
+
+    #[test]
+    fn leader_refusal_keeps_its_own_fix_without_live_agents_hint() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = crate::WorkspaceId::from_project_root(dir.path());
+        let store = crate::Store::open(
+            crate::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+            crate::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        )
+        .unwrap();
+        let workspace = crate::ResolvedWorkspace {
+            workspace_id,
+            project_root: dir.path().into(),
+            cwd_project_root: None,
+            root_class: crate::workspace::RootClass::Directory,
+            worktree_root: dir.path().into(),
+            worktree_branch: None,
+            session_name: "room".into(),
+            mux_hint: None,
+        };
+        let room = Room { workspace, store };
+        let err = TargetErr::NoTeamCohort {
+            target: "@leader".to_owned(),
+            scope: "in #feat".to_owned(),
+            fix: "live cohorts elsewhere: @leader#other".to_owned(),
+        };
+        let expected = err.to_string();
+        let failure = dispatch_failure(&room, &None, DispatchErr::Recipient(err));
+        assert_eq!(failure.error, expected);
+        assert!(failure.hint.is_none(), "{failure:?}");
     }
 }

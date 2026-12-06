@@ -484,6 +484,7 @@ impl WaitStyle {
                         None,
                         current_channel,
                     )?;
+                    report_disappearance(&waits.targets[selected], outcome)?;
                     return Ok(());
                 }
                 mark_joined(store, session_name, std::iter::once(outcome));
@@ -706,12 +707,16 @@ fn resolve_wait_target(
     let live_agent_result =
         crate::cli::resolve_agent_one(store, snapshot, reference, None, current_channel);
     let live_agent = live_agent_result.as_ref().ok().copied();
-    if let Some(run) = newest_run_by_ref(store, reference, live_agent)?
+    let pinned_reference = live_agent
+        .filter(|_| rimz::address::is_leader(reference))
+        .map(|agent| rimz::address::instance_address(agent, snapshot, current_channel));
+    let lookup_reference = pinned_reference.as_deref().unwrap_or(reference);
+    if let Some(run) = newest_run_by_ref(store, lookup_reference, live_agent)?
         && (!run.status.is_terminal()
             || live_agent.is_none()
-            || run.run_id.as_str() == reference
+            || run.run_id.as_str() == lookup_reference
             || (run.subagent && live_agent.is_some_and(AgentState::is_launched_child))
-            || run_describes_latest_turn(store, &run, reference, current_channel)?)
+            || run_describes_latest_turn(store, &run, lookup_reference, current_channel)?)
     {
         let name = run
             .agent_name
@@ -727,15 +732,13 @@ fn resolve_wait_target(
     if live_agent.is_none() {
         live_agent_result?;
     }
+    let agent = live_agent.context("resolved wait agent without state")?;
     Ok(WaitTarget::Agent {
-        reference: reference.to_owned(),
+        reference: lookup_reference.to_owned(),
         typed_reference: typed_reference.to_owned(),
-        name: agent_name(live_agent.context("resolved wait agent without state")?).to_owned(),
+        name: agent_name(agent).to_owned(),
         reason: None,
-        kind: live_agent
-            .context("resolved wait agent without state")?
-            .kind
-            .clone(),
+        kind: agent.kind.clone(),
         completed_seen_at: None,
     })
 }
@@ -1220,5 +1223,280 @@ mod tests {
         let json = serde_json::to_value(entry(&outcome(&record))).unwrap();
         assert_eq!(json["cancel_reason"], "parent_ended", "{json}");
         assert_eq!(json["status"], "canceled", "{json}");
+    }
+
+    #[test]
+    fn resolve_wait_target_pins_leader_and_keeps_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = rimz::WorkspaceId::from_project_root(dir.path());
+        let store = rimz::Store::open(
+            rimz::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+            rimz::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        )
+        .unwrap();
+        let now = jiff::Timestamp::from_second(1_000).unwrap();
+        let mut leader = rimz::testkit::agent_state("claude", "sess-leader", now);
+        leader.team = Some("peer".to_owned());
+        leader.launch_ordinal = Some(0);
+        leader.name = Some("swift-otter".to_owned());
+        rimz::testkit::set_lane(&mut leader, "pair");
+        let mut codex = rimz::testkit::agent_state("codex", "sess-codex", now);
+        codex.team = Some("peer".to_owned());
+        codex.launch_ordinal = Some(1);
+        rimz::testkit::set_lane(&mut codex, "pair");
+
+        let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            workspace_id.clone(),
+            vec![leader.clone(), codex.clone()],
+            now,
+        );
+        let channel = rimz::address::AddressContext {
+            channel: Some("pair".parse().unwrap()),
+            origin: rimz::address::ChannelOrigin::Stamped,
+        };
+        let mut second_claude = rimz::testkit::agent_state("claude", "sess-extra-claude", now);
+        second_claude.name = Some("calm-owl".to_owned());
+        rimz::testkit::set_lane(&mut second_claude, "pair");
+        let with_second_claude = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            workspace_id.clone(),
+            vec![leader.clone(), codex.clone(), second_claude.clone()],
+            now,
+        );
+        let without_leader = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            workspace_id.clone(),
+            vec![codex.clone(), second_claude],
+            now,
+        );
+
+        let target = resolve_wait_target(&store, &snapshot, "@leader", "@leader", &channel)
+            .expect("resolve_wait_target resolves @leader");
+        match target {
+            WaitTarget::Agent {
+                reference,
+                typed_reference,
+                ..
+            } => {
+                assert_eq!(typed_reference, "@leader");
+                let resolved =
+                    rimz::address::resolve_one(&with_second_claude, &reference, None, &channel)
+                        .expect("pinned @leader stays unique when a second claude joins");
+                assert_eq!(resolved.agent_id, leader.agent_id);
+                assert!(
+                    rimz::address::resolve_one(&without_leader, &reference, None, &channel)
+                        .is_err(),
+                    "pinned @leader must not follow another claude after the leader exits"
+                );
+            }
+            WaitTarget::Run { .. } => panic!("expected WaitTarget::Agent, got WaitTarget::Run"),
+        }
+        let cross_channel = rimz::address::AddressContext {
+            channel: Some("other".parse().unwrap()),
+            origin: rimz::address::ChannelOrigin::Stamped,
+        };
+        let cross_target = resolve_wait_target(
+            &store,
+            &snapshot,
+            "@leader#pair",
+            "@leader#pair",
+            &cross_channel,
+        )
+        .expect("resolve_wait_target resolves cross-channel @leader#pair");
+        match cross_target {
+            WaitTarget::Agent {
+                reference,
+                typed_reference,
+                ..
+            } => {
+                assert_eq!(typed_reference, "@leader#pair");
+                let resolved = rimz::address::resolve_one(
+                    &with_second_claude,
+                    &reference,
+                    None,
+                    &cross_channel,
+                )
+                .expect(
+                    "cross-channel pinned @leader#pair stays unique when a second claude joins",
+                );
+                assert_eq!(resolved.agent_id, leader.agent_id);
+                assert!(
+                    rimz::address::resolve_one(&without_leader, &reference, None, &cross_channel)
+                        .is_err(),
+                    "cross-channel pinned @leader#pair must not follow another claude after the leader exits"
+                );
+            }
+            WaitTarget::Run { .. } => panic!("expected WaitTarget::Agent, got WaitTarget::Run"),
+        }
+
+        let missing_snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+            workspace_id,
+            vec![codex],
+            now,
+        );
+        let err =
+            match resolve_wait_target(&store, &missing_snapshot, "@leader", "@leader", &channel) {
+                Ok(_) => panic!("missing leader must refuse"),
+                Err(err) => err,
+            };
+        assert!(
+            err.downcast_ref::<rimz::address::TargetErr>()
+                .is_some_and(rimz::address::TargetErr::is_leader_refusal),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn resolve_wait_target_follows_provisional_leader_through_poll_and_keeps_typed_disappearance() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace_id = rimz::WorkspaceId::from_project_root(dir.path());
+        let store = rimz::Store::open(
+            rimz::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+            rimz::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        )
+        .unwrap();
+        let mut probe = rimz::testkit::agent_state(
+            "claude",
+            "probe",
+            jiff::Timestamp::from_second(1_000).unwrap(),
+        );
+        probe.worktree_path = Some(dir.path().to_string_lossy().into_owned());
+        rimz::testkit::set_lane(&mut probe, "pair");
+        let lane = probe.lane.expect("testkit::set_lane sets lane");
+        let peer_req =
+            |kind: &str, id: &str, ordinal: u32| rimz::store::writer::AgentLaunchRequest {
+                kind: rimz::ids::AgentKind::new_unchecked(kind),
+                login: rimz::store::writer::LaunchLogin::RoomDefault,
+                agent_id: rimz::ids::AgentSessionId::from(id),
+                name: rimz::store::writer::AgentLaunchName::Mint,
+                launch: rimz::agents::LaunchParams {
+                    team: Some("peer".to_owned()),
+                    lane: Some(lane.clone()),
+                    launch_ordinal: Some(ordinal),
+                    ..Default::default()
+                },
+                run_id: None,
+                prompt: None,
+            };
+        let _batch = store
+            .begin_agent_launch_batch(
+                &[
+                    peer_req("claude", "launch_leader0", 0),
+                    peer_req("codex", "launch_member1", 1),
+                ],
+                rimz::store::writer::AgentLaunchScope {
+                    session_name: "test".to_owned(),
+                    cwd: dir.path().to_path_buf(),
+                    branch: None,
+                    description: None,
+                },
+            )
+            .unwrap();
+
+        let snapshot = store.snapshot_cached().unwrap();
+        let leader = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.kind.as_str() == "claude")
+            .expect("provisional claude leader in snapshot");
+        assert!(leader.agent_id.is_provisional());
+
+        let channel = rimz::address::AddressContext {
+            channel: Some("pair".parse().unwrap()),
+            origin: rimz::address::ChannelOrigin::Stamped,
+        };
+        let target = resolve_wait_target(&store, &snapshot, "@leader", "@leader", &channel)
+            .expect("resolve_wait_target resolves provisional @leader");
+        // Another claude joins the same lane after the wait pins the leader: the poll must keep
+        // waiting on the leader instead of settling Disappeared on an ambiguous group handle.
+        store
+            .append_event(&rimz::EventEnvelope::agent_launched(
+                workspace_id.clone(),
+                "test",
+                &rimz::ids::AgentKind::new_unchecked("claude"),
+                rimz::store::event::AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: rimz::ids::AgentSessionId::from("sess-extra-claude"),
+                    launch_id: Some(rimz::ids::AgentSessionId::from("sess-extra-claude")),
+                    agent_name: "calm-owl".to_owned(),
+                    agent_name_explicit: false,
+                    launch: rimz::agents::LaunchParams {
+                        lane: Some(lane),
+                        ..Default::default()
+                    },
+                    state: rimz::store::event::AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(rimz::ids::PaneId::from_parts(
+                        rimz::ids::MuxName::Zellij,
+                        "terminal_extra",
+                    )),
+                    runtime_owner: None,
+                    worktree_path: Some(dir.path().to_string_lossy().into_owned()),
+                    worktree_branch: None,
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let after = store.snapshot_cached().unwrap();
+        assert!(
+            after
+                .agents
+                .iter()
+                .any(|agent| agent.agent_id == leader.agent_id)
+                && after
+                    .agents
+                    .iter()
+                    .any(|agent| agent.agent_id.as_str() == "sess-extra-claude"),
+            "both the provisional leader and the extra claude must be live: {:?}",
+            after
+                .agents
+                .iter()
+                .map(|agent| &agent.agent_id)
+                .collect::<Vec<_>>()
+        );
+        let mut waits = WaitSet::once(vec![target], false);
+        let joined = join(
+            &store,
+            &channel,
+            &mut waits,
+            &mut || Option::<rimz::message::announce::Announcement>::None,
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert!(
+            matches!(joined, Joined::StillRunning { .. }) && waits.outcome(0).is_none(),
+            "provisional @leader must keep polling when another claude joins its lane"
+        );
+
+        // Single-target Disappeared must report the typed `@leader`, never the pinned handle.
+        let empty_dir = tempfile::tempdir().unwrap();
+        let empty_ws = rimz::WorkspaceId::from_project_root(empty_dir.path());
+        let empty_store = rimz::Store::open(
+            rimz::StatePaths::under(empty_ws.clone(), empty_dir.path()).unwrap(),
+            rimz::RuntimePaths::under(empty_ws, empty_dir.path()).unwrap(),
+        )
+        .unwrap();
+        waits.outcomes[0] = Some(TargetOutcome {
+            reference: "@leader".to_owned(),
+            name: leader
+                .name
+                .clone()
+                .unwrap_or_else(|| leader.agent_id.to_string()),
+            payload: TerminalPayload::Disappeared,
+        });
+        let err = WaitStyle::Single { json: false }
+            .report_settled(&empty_store, "test", &channel, &waits, 0, &[0])
+            .expect_err("disappeared single @leader must return typed refusal");
+        assert!(
+            matches!(
+                err.downcast_ref::<rimz::address::TargetErr>(),
+                Some(rimz::address::TargetErr::NoTeamCohort { target, .. })
+                    if target == "@leader"
+            ),
+            "disappearance error must re-resolve typed @leader, not the pinned handle: {err:?}"
+        );
+        assert!(
+            !err.to_string().contains(leader.agent_id.as_str()),
+            "disappearance error must not leak provisional id: {err}"
+        );
     }
 }

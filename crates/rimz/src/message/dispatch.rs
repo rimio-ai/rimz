@@ -400,6 +400,7 @@ pub fn dispatch(
         durable_agents: &durable_agents,
         scope: request.target_scope.as_deref(),
         channel: &request.current_channel,
+        project_root: Some(workspace.project_root.as_path()),
         rollup_only,
     };
     let mut missed = Vec::new();
@@ -622,7 +623,7 @@ fn targets_all_park_without_live(
     force: bool,
     card_status: &CardStatus,
 ) -> bool {
-    if crate::address::is_broadcast(raw) {
+    if crate::address::is_broadcast(raw) || crate::address::is_leader(raw) {
         return false;
     }
     let Ok(agents) = crate::address::resolve_many(snapshot, raw, scope, channel) else {
@@ -663,11 +664,40 @@ struct ResolutionView<'a> {
     durable_agents: &'a [AgentState],
     scope: Option<&'a str>,
     channel: &'a AddressContext,
+    project_root: Option<&'a Path>,
     rollup_only: bool,
 }
 
 impl ResolutionView<'_> {
     fn resolve(&self, raw: &str) -> std::result::Result<(Vec<ResolvedTarget>, bool), TargetErr> {
+        if crate::address::is_leader(raw) {
+            let mut machine = None;
+            let project_root = self.project_root.or(self.snapshot.project_root.as_deref());
+            let agent = crate::address::resolve_leader(
+                self.snapshot,
+                raw,
+                self.scope,
+                self.channel,
+                |team| {
+                    let machine =
+                        machine.get_or_insert_with(crate::config::MachineConfig::load_lenient);
+                    crate::config::effective::load_team_leader_seat(machine, project_root, team)
+                },
+            )?;
+            let pane = (!self.rollup_only)
+                .then(|| {
+                    crate::address::bind_agent(self.snapshot, agent)
+                        .map(|binding| binding.pane.clone())
+                })
+                .flatten();
+            return Ok((
+                vec![ResolvedTarget {
+                    pane,
+                    agent: Some(agent.clone()),
+                }],
+                false,
+            ));
+        }
         if self.rollup_only {
             let (agents, recorded) =
                 match crate::address::resolve_many(self.snapshot, raw, self.scope, self.channel) {

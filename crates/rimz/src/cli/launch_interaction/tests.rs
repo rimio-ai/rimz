@@ -688,9 +688,27 @@ fn resume_hint_uses_the_first_resumed_member_without_fresh_identities() {
     write_resume_receipt(&mut output, &plan, Some("forge"), &feat, &[], Some(0), None).unwrap();
     let output = String::from_utf8(output).unwrap();
     assert!(output.contains("\n\nCheck: rimz teams show forge#feat-x"));
-    assert!(output.contains("Reach: rimz message @planner#feat-x '<text>'"));
+    assert!(output.contains("Reach: rimz message @leader#feat-x '<text>'"));
     // No command subscribes a caller to the cohort's `team.idle`, so the receipt offers none.
     assert!(!output.contains("Wait:"), "{output}");
+
+    // Resuming a team without a leader index falls back to the concrete resumed member handle.
+    let mut without_leader = Vec::new();
+    write_resume_receipt(
+        &mut without_leader,
+        &plan,
+        Some("forge"),
+        &feat,
+        &[],
+        None,
+        None,
+    )
+    .unwrap();
+    let without_leader = String::from_utf8(without_leader).unwrap();
+    assert!(
+        without_leader.contains("Reach: rimz message @planner#feat-x '<text>'"),
+        "{without_leader}"
+    );
 
     let trunk = lane(serde_json::json!({"home": "trunk", "path": "/repo/checkout"}));
     let design =
@@ -705,8 +723,8 @@ fn resume_hint_uses_the_first_resumed_member_without_fresh_identities() {
         )));
     }
 
-    // A roleless team's receipt reaches its leader seat by that seat's own handle, resumed or
-    // fresh, never by a kind selector another agent in the lane could answer to.
+    // A roleless team's receipt reaches its leader seat via @leader#<lane>, whether resumed or
+    // freshly refilled.
     let mut codex = test_agent("sess-codex");
     codex.kind = AgentKind::new_unchecked("codex");
     codex.name = Some("swift-otter".to_owned());
@@ -727,15 +745,12 @@ fn resume_hint_uses_the_first_resumed_member_without_fresh_identities() {
         rimz::harness::plan::CohortSeed::Fresh,
     ]);
     let fresh = [launch_identity("claude", "quiet-fern")];
-    for (plan, fresh, handle) in [
-        (&resumed, &[][..], "stable-haven"),
-        (&refilled, &fresh[..], "quiet-fern"),
-    ] {
+    for (plan, fresh) in [(&resumed, &[][..]), (&refilled, &fresh[..])] {
         let mut output = Vec::new();
         write_resume_receipt(&mut output, plan, Some("peer"), &feat, fresh, Some(1), None).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(
-            output.contains(&format!("Reach: rimz message @{handle}#feat-x '<text>'")),
+            output.contains("Reach: rimz message @leader#feat-x '<text>'"),
             "{output}"
         );
     }
@@ -788,9 +803,9 @@ fn cohort_resume_receipt_confirms_explicit_account_and_omits_it_without_flag() {
     assert_eq!(
         [render(None), render(Some(&work)), render(Some(&default))],
         [
-            "resumed claude:valid-lagoon (sess-planner)\nstarted fresh claude (feat-x)\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @planner#feat-x '<text>'\n",
-            "resumed claude:valid-lagoon (sess-planner); on account `work`\nstarted fresh claude (feat-x); on account `work`\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @planner#feat-x '<text>'\n",
-            "resumed claude:valid-lagoon (sess-planner); on account `default`\nstarted fresh claude (feat-x); on account `default`\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @planner#feat-x '<text>'\n",
+            "resumed claude:valid-lagoon (sess-planner)\nstarted fresh claude (feat-x)\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @leader#feat-x '<text>'\n",
+            "resumed claude:valid-lagoon (sess-planner); on account `work`\nstarted fresh claude (feat-x); on account `work`\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @leader#feat-x '<text>'\n",
+            "resumed claude:valid-lagoon (sess-planner); on account `default`\nstarted fresh claude (feat-x); on account `default`\n\nCheck: rimz teams show pair#feat-x\nReach: rimz message @leader#feat-x '<text>'\n",
         ]
     );
 }

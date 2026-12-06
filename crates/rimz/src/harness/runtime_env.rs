@@ -148,6 +148,7 @@ pub fn sample(
 ) -> Option<String> {
     let team = team.and_then(|name| {
         team_stage::load_member_team(workspace, name)
+            .map(|loaded| loaded.team)
             .inspect_err(|error| {
                 tracing::warn!(%error, "runtime environment: team listing unavailable");
             })

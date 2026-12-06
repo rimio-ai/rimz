@@ -91,7 +91,9 @@ path = "crates/rimz/src/address.rs"
 # TeamCohort::focus_member gives `teams focus` and the sidebar's booking rows one focus rule (+1).
 # TeamCohort::in_worktree and board_checkout give the team CLI and the blackboard tools one
 # board-checkout rule (+2).
-surface-budget = 61
+# `@leader` adds TargetErr::is_leader_refusal, TeamCohort::unique_leader_address,
+# is_leader, resolve_leader, instance_address, and shared message_member_hint (+6).
+surface-budget = 67
 # config: handles show a workflow-embedded profile by its bare name through
 # config::display_profile_name, the one reading of the stored `<workflow>~<name>` form.
 allowed-dependencies = ["agents", "config", "ids", "store", "utils::path"]
@@ -1429,7 +1431,10 @@ upward-dependencies = [
 # shrinks config's surface (-3).
 # engine::cross_kind_resume gives the resume refusal of a cross-kind `--harness` one wording across
 # config::engine and harness::resume (+1).
-surface-budget = 373
+# effective::{TeamLeaderSeat, matches_member, LoadedTeam, leader_seat, load_effective_team,
+# load_team_leader_seat} share effective team loading and written leader-seat matching across
+# `@leader` resolution and team resume/stage delivery (+6).
+surface-budget = 379
 
 [[verdict]]
 kind = "item"
@@ -2933,7 +2938,9 @@ path = "crates/rimz/src/harness"
 # and `ResumeOverrides::harness` shrinks harness's surface (-6).
 # `harness::block::{retired_agent_field, drop_expected_field}` share the retired `agent` JSON
 # tombstone across workflow scripts, MCP `self_molt`, and `subagents fanout` (+2).
-surface-budget = 1468
+# `spec::{default_role_leader, default_team_leader}` share omitted-leader defaulting across
+# Markdown and project TOML team loaders (+2).
+surface-budget = 1470
 
 [[verdict]]
 kind = "item"

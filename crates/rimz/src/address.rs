@@ -14,9 +14,11 @@
 //! (`@planner`) — and matches every such agent in the channel; the same handles
 //! can also create one (see [`create_mention`]). An
 //! *instance handle* names exactly one running agent — an explicit `--name`,
-//! `@<kind>-<n>`, `@<petname>`, or a session-id prefix. `@all` is the broadcast
-//! handle, and a pane id (`tmux:%1`, `zellij:terminal_3`) is a precise,
-//! sigil-free, channel-agnostic address. The renderer prefers a unique role,
+//! `@<kind>-<n>`, `@<petname>`, or a session-id prefix. `@leader` resolves to
+//! the live leader seat of the team cohort in scope (never fanning out or
+//! creating; see [`resolve_leader`]), `@all` is the broadcast handle, and a
+//! pane id (`tmux:%1`, `zellij:terminal_3`) is a precise, sigil-free,
+//! channel-agnostic address. The renderer prefers a unique role,
 //! then an explicit name, then a non-kind profile, then the kind, then the
 //! petname, then an ordinal. Co-resident historical conversations remain
 //! audit records, but a pane-bearing snapshot exposes one recipient: only the
@@ -204,6 +206,48 @@ pub enum TargetErr {
     Ambiguous { target: String, candidates: String },
     #[error("pane `{pane_id}` is not bound to a known agent")]
     PaneUnbound { pane_id: PaneId },
+    #[error("no team cohort is live {scope}; {fix}")]
+    NoTeamCohort {
+        target: String,
+        scope: String,
+        fix: String,
+    },
+    #[error("`{target}` is ambiguous {scope}: {cohorts}; {fix}")]
+    AmbiguousCohort {
+        target: String,
+        scope: String,
+        cohorts: String,
+        fix: String,
+    },
+    #[error(
+        "team `{}` ({instance}) {reason}, so `{target}` cannot resolve its leader; {fix}",
+        instance.team()
+    )]
+    TeamLeaderUnavailable {
+        target: String,
+        instance: Box<TeamInstanceId>,
+        reason: String,
+        fix: String,
+    },
+    #[error(
+        "{instance} is live, but its leader ({leader}) is not live; message a live member: {hints}"
+    )]
+    LeaderNotLive {
+        target: String,
+        instance: Box<TeamInstanceId>,
+        leader: String,
+        hints: String,
+    },
+    #[error(
+        "`{target}` is ambiguous: {instance}'s leader ({leader}) has {count} live holders; pick one: {candidates}"
+    )]
+    AmbiguousLeader {
+        target: String,
+        instance: Box<TeamInstanceId>,
+        leader: String,
+        count: usize,
+        candidates: String,
+    },
 }
 
 impl TargetErr {
@@ -214,6 +258,18 @@ impl TargetErr {
             candidates: render_candidate_addresses(addresses.iter().cloned()),
         }
     }
+
+    /// Whether this error is a typed refusal from resolving `@leader`.
+    pub fn is_leader_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::NoTeamCohort { .. }
+                | Self::AmbiguousCohort { .. }
+                | Self::TeamLeaderUnavailable { .. }
+                | Self::LeaderNotLive { .. }
+                | Self::AmbiguousLeader { .. }
+        )
+    }
 }
 
 /// A parsed agent mention selector — its arity (one or many) is intrinsic.
@@ -221,6 +277,8 @@ impl TargetErr {
 enum AgentSelector {
     /// `@all` — every agent in the channel.
     All,
+    /// `@leader` — the live leader seat of the team cohort in scope.
+    Leader,
     /// `@<kind>` — every agent of that kind in the channel.
     Kind(String),
     /// `@<kind>-<n>` — the nth agent of that kind.
@@ -493,6 +551,18 @@ impl<'a> Roster<'a> {
         )
     }
 
+    fn first_unique_form(
+        &self,
+        agent: &AgentState,
+        reader: &AddressContext,
+        forms: impl IntoIterator<Item = Option<String>>,
+    ) -> Option<String> {
+        forms.into_iter().flatten().find(|form| {
+            self.resolve_many(form, None, reader)
+                .is_ok_and(|matches| matches.as_slice() == [agent])
+        })
+    }
+
     /// [`paste_address`] over this roster.
     fn paste_address(&self, agent: &AgentState, reader: &AddressContext) -> String {
         let peers = &self.candidates;
@@ -500,20 +570,53 @@ impl<'a> Roster<'a> {
         if !peers.contains(&agent) {
             return agent.session_id().map_or(full, |id| format!("@{id}"));
         }
-        let forms = [
-            Some(handle_base(agent, peers, true)),
-            Some(full.clone()),
-            agent.session_id().map(|id| format!("@{id}")),
-            agent.pane_id().map(ToString::to_string),
-        ];
-        forms
-            .into_iter()
-            .flatten()
-            .find(|form| {
-                self.resolve_many(form, None, reader)
-                    .is_ok_and(|matches| matches.as_slice() == [agent])
+        self.first_unique_form(
+            agent,
+            reader,
+            [
+                Some(handle_base(agent, peers, true)),
+                Some(full.clone()),
+                agent.session_id().map(|id| format!("@{id}")),
+                agent.pane_id().map(ToString::to_string),
+            ],
+        )
+        .unwrap_or(full)
+    }
+
+    /// [`instance_address`] over this roster.
+    fn instance_address(&self, agent: &AgentState, reader: &AddressContext) -> String {
+        let named = agent
+            .name
+            .as_deref()
+            .filter(|name| matches!(classify_selector(name), AgentSelector::NameOrSession(_)))
+            .filter(|name| {
+                agent.role.as_deref() != Some(*name)
+                    && (agent.name_explicit
+                        || agent
+                            .profile
+                            .as_deref()
+                            .map(crate::config::display_profile_name)
+                            != Some(*name))
             })
-            .unwrap_or(full)
+            .map(|name| match Candidate::lane_label(agent) {
+                Some(lane) => format!("@{name}#{lane}"),
+                None => format!("@{name}"),
+            });
+        let session = agent.session_id().map(|id| format!("@{id}"));
+        let fallback = format!("@{}", agent.agent_id);
+        if !self.candidates.contains(&agent) {
+            return session.or(named).unwrap_or(fallback);
+        }
+        self.first_unique_form(
+            agent,
+            reader,
+            [
+                named.clone(),
+                session.clone(),
+                agent.pane_id().map(ToString::to_string),
+            ],
+        )
+        .unwrap_or_else(|| named.or(session).unwrap_or(fallback))
     }
 }
 
@@ -795,7 +898,9 @@ fn select_with_launch_candidates<'a, C: Candidate<'a>>(
     candidates: &[C],
     launch_candidates: &[C],
 ) -> Vec<C> {
-    let tier = winning_tier(selector, candidates);
+    let Some(tier) = winning_tier(selector, candidates) else {
+        return Vec::new();
+    };
     let narrowed = match tier {
         SelectorTier::ExplicitName | SelectorTier::Name | SelectorTier::SessionPrefix => candidates,
         SelectorTier::All
@@ -824,6 +929,225 @@ pub fn require_mention(raw: &str) -> Result<(), TargetErr> {
     })
 }
 
+/// Whether `raw` is the `@leader` handle (`@leader`, `leader`, or
+/// `@leader#<lane>`). A pane id is never `@leader`.
+pub fn is_leader(raw: &str) -> bool {
+    matches!(
+        parse_target(raw),
+        Ok(Target::Mention {
+            selector: AgentSelector::Leader,
+            ..
+        })
+    )
+}
+
+/// Shell-quoted `rimz message` hint targeting one concrete member handle.
+/// Passes `--` before prompts starting with `-` so clap does not read them as
+/// flags; omits the prompt argument in favor of `'<text>'` when `prompt` is
+/// `None`.
+pub(crate) fn message_member_hint(handle: &str, prompt: Option<&str>) -> String {
+    let mut args = vec!["rimz", "message", handle];
+    match prompt {
+        Some(prompt) => {
+            if prompt.starts_with('-') {
+                args.push("--");
+            }
+            args.push(prompt);
+        }
+        None => args.push("<text>"),
+    }
+    // Handles and prompts carry no NUL byte, the only input shlex refuses.
+    shlex::try_join(args).expect("message hint words carry no NUL byte")
+}
+
+/// Concrete retypeable addresses for `cohorts`: `@leader#<lane>` when
+/// `allow_unique_lane` is true and a cohort is alone in its lane, otherwise
+/// each live member's handle. The boolean reports whether every cohort yielded
+/// a `@leader#<lane>` address.
+fn cohort_target_choices(
+    cohorts: &[TeamCohort<'_>],
+    peers: &[&AgentState],
+    allow_unique_lane: bool,
+) -> (Vec<String>, bool) {
+    let mut choices = Vec::new();
+    let mut all_leader_lanes = allow_unique_lane && !cohorts.is_empty();
+    for cohort in cohorts {
+        if allow_unique_lane && let Some(address) = cohort.unique_leader_address(cohorts) {
+            choices.push(address);
+            continue;
+        }
+        all_leader_lanes = false;
+        choices.extend(
+            cohort
+                .members
+                .iter()
+                .map(|member| agent_handle(member, peers, true)),
+        );
+    }
+    (choices, all_leader_lanes)
+}
+
+/// Resolve `@leader` (or `@leader#<lane>`) to the one live leader seat of the
+/// team cohort in scope. Team leader seat rules are supplied by
+/// `load_leader_seat` so `address` reads no configuration itself.
+pub fn resolve_leader<'a>(
+    snapshot: &'a SidebarSnapshot,
+    raw: &str,
+    worktree_flag: Option<&str>,
+    current_channel: &AddressContext,
+    mut load_leader_seat: impl FnMut(
+        &str,
+    )
+        -> Result<Option<crate::config::effective::TeamLeaderSeat>, String>,
+) -> Result<&'a AgentState, TargetErr> {
+    let Target::Mention {
+        selector: AgentSelector::Leader,
+        channel,
+    } = parse_target(raw)?
+    else {
+        return Err(TargetErr::NoMatch {
+            target: raw.to_owned(),
+            suggestion: String::new(),
+        });
+    };
+    let channel = reconcile_channel(
+        raw,
+        channel.as_deref(),
+        worktree_flag,
+        current_channel.channel.as_ref().map(LaneName::as_str),
+    )?;
+    let lane = channel
+        .as_deref()
+        .map(|channel| LaneSelector::parse(Some(channel)));
+    let peers = addressable_agents(snapshot);
+    let all_cohorts = team_cohorts(peers.iter().copied());
+    let cohorts = match lane.as_ref() {
+        Some(lane) => team_cohorts(channel_candidates(&peers, Some(lane))),
+        None => all_cohorts.clone(),
+    };
+    if cohorts.is_empty() {
+        let scope = lane.as_ref().map_or_else(
+            || "in this room".to_owned(),
+            |l| format!("in #{}", l.label()),
+        );
+        let fix = if lane.is_some() && !all_cohorts.is_empty() {
+            let (elsewhere, _) = cohort_target_choices(&all_cohorts, &peers, true);
+            format!("live cohorts elsewhere: {}", elsewhere.join(", "))
+        } else {
+            let target_lane = lane.as_ref().map_or("<lane>", LaneSelector::label);
+            format!(
+                "start one with `rimz teams <team>#{target_lane}` or list teams with `rimz teams list`"
+            )
+        };
+        return Err(TargetErr::NoTeamCohort {
+            target: raw.to_owned(),
+            scope,
+            fix,
+        });
+    }
+    if cohorts.len() > 1 {
+        let scope = lane.as_ref().map_or_else(
+            || "in this room".to_owned(),
+            |l| format!("in #{}", l.label()),
+        );
+        let cohort_list = cohorts
+            .iter()
+            .map(|cohort| cohort.instance.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (choices, all_leader_lanes) = cohort_target_choices(&cohorts, &peers, lane.is_none());
+        let fix = if all_leader_lanes {
+            format!("specify a lane: {}", choices.join(", "))
+        } else {
+            format!("name a member directly: {}", choices.join(", "))
+        };
+        return Err(TargetErr::AmbiguousCohort {
+            target: raw.to_owned(),
+            scope,
+            cohorts: cohort_list,
+            fix,
+        });
+    }
+    let cohort = &cohorts[0];
+    let live_members = || {
+        cohort
+            .members
+            .iter()
+            .map(|member| agent_handle(member, &peers, true))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let seat = match load_leader_seat(cohort.team()) {
+        Ok(Some(seat)) => seat,
+        Ok(None) => {
+            return Err(TargetErr::TeamLeaderUnavailable {
+                target: raw.to_owned(),
+                instance: Box::new(cohort.instance.clone()),
+                reason: "is no longer configured".to_owned(),
+                fix: format!("name a live member directly: {}", live_members()),
+            });
+        }
+        Err(detail) => {
+            return Err(TargetErr::TeamLeaderUnavailable {
+                target: raw.to_owned(),
+                instance: Box::new(cohort.instance.clone()),
+                reason: format!("failed to load ({detail})"),
+                fix: format!("name a live member directly: {}", live_members()),
+            });
+        }
+    };
+    let leader_label = match &seat {
+        crate::config::effective::TeamLeaderSeat::Role(role) => role.as_str(),
+        crate::config::effective::TeamLeaderSeat::Ordinal { label, .. } => label.as_str(),
+    };
+    let holders = leader_holders(&cohort.members, &seat);
+    match holders.as_slice() {
+        [one] => Ok(*one),
+        [] => {
+            let hints = cohort
+                .members
+                .iter()
+                .map(|member| message_member_hint(&agent_handle(member, &peers, true), None))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(TargetErr::LeaderNotLive {
+                target: raw.to_owned(),
+                instance: Box::new(cohort.instance.clone()),
+                leader: leader_label.to_owned(),
+                hints,
+            })
+        }
+        many => Err(TargetErr::AmbiguousLeader {
+            target: raw.to_owned(),
+            instance: Box::new(cohort.instance.clone()),
+            leader: leader_label.to_owned(),
+            count: many.len(),
+            candidates: many
+                .iter()
+                .map(|member| agent_handle(member, &peers, true))
+                .collect::<Vec<_>>()
+                .join(", "),
+        }),
+    }
+}
+
+/// Live members of a cohort that hold `seat` (the declared role on a roled
+/// team, or the written leader cell's launch ordinal on a roleless team), with
+/// molt replacement and claimed-wins applied uniformly.
+fn leader_holders<'a>(
+    members: &[&'a AgentState],
+    seat: &crate::config::effective::TeamLeaderSeat,
+) -> Vec<&'a AgentState> {
+    prefer_claimed(
+        members
+            .iter()
+            .copied()
+            .filter(|member| seat.matches_member(member.role.as_deref(), member.launch_ordinal))
+            .filter(|member| !member.replaced)
+            .collect(),
+    )
+}
+
 /// Whether `raw` is the broadcast handle `@all` — the explicit "everyone in the
 /// channel" address. A broadcast opts into fan-out on its own, so it needs no
 /// `--all`; a pane id is never a broadcast.
@@ -850,9 +1174,10 @@ pub struct CreateMention {
 }
 
 /// Resolve `raw` into the selector and channel a `--create` launch would use, or
-/// `None` when the target cannot create a fresh agent: a precise pane address or
-/// the `@all` broadcast. An inline `#channel`/`--worktree` mismatch still errors,
-/// so create-on-miss reuses the same channel reconciliation as delivery.
+/// `None` when the target cannot create a fresh agent: a precise pane address,
+/// the `@all` broadcast, or `@leader`. An inline `#channel`/`--worktree`
+/// mismatch still errors, so create-on-miss reuses the same channel
+/// reconciliation as delivery.
 pub fn create_mention(
     raw: &str,
     worktree_flag: Option<&str>,
@@ -861,7 +1186,7 @@ pub fn create_mention(
     match parse_target(raw)? {
         Target::Pane(_)
         | Target::Mention {
-            selector: AgentSelector::All,
+            selector: AgentSelector::All | AgentSelector::Leader,
             ..
         } => Ok(None),
         Target::Mention { channel, .. } => {
@@ -945,6 +1270,7 @@ fn parse_target(raw: &str) -> Result<Target, TargetErr> {
 fn selector_text(selector: &AgentSelector) -> String {
     match selector {
         AgentSelector::All => "all".to_owned(),
+        AgentSelector::Leader => "leader".to_owned(),
         AgentSelector::Kind(kind) | AgentSelector::NameOrSession(kind) => kind.clone(),
         AgentSelector::KindOrdinal(kind, ordinal) => format!("{kind}-{ordinal}"),
     }
@@ -953,6 +1279,9 @@ fn selector_text(selector: &AgentSelector) -> String {
 fn classify_selector(selector: &str) -> AgentSelector {
     if selector == "all" {
         return AgentSelector::All;
+    }
+    if selector == "leader" {
+        return AgentSelector::Leader;
     }
     if let Some((kind, ordinal)) = parse_ordinal_selector(selector) {
         return AgentSelector::KindOrdinal(kind.to_owned(), ordinal);
@@ -964,7 +1293,9 @@ fn classify_selector(selector: &str) -> AgentSelector {
 }
 
 fn select<'a, C: Candidate<'a>>(selector: &AgentSelector, candidates: &[C]) -> Vec<C> {
-    let tier = winning_tier(selector, candidates);
+    let Some(tier) = winning_tier(selector, candidates) else {
+        return Vec::new();
+    };
     select_at_tier(tier, selector, candidates)
 }
 
@@ -996,10 +1327,16 @@ fn select_at_tier<'a, C: Candidate<'a>>(
     matches
 }
 
-fn winning_tier<'a, C: Candidate<'a>>(selector: &AgentSelector, candidates: &[C]) -> SelectorTier {
+/// Returns `None` for [`AgentSelector::Leader`], which resolves only through
+/// [`resolve_leader`] and never matches stored agents directly.
+fn winning_tier<'a, C: Candidate<'a>>(
+    selector: &AgentSelector,
+    candidates: &[C],
+) -> Option<SelectorTier> {
     match selector {
-        AgentSelector::All => SelectorTier::All,
-        AgentSelector::Kind(kind) => {
+        AgentSelector::All => Some(SelectorTier::All),
+        AgentSelector::Leader => None,
+        AgentSelector::Kind(kind) => Some(
             if candidates
                 .iter()
                 .copied()
@@ -1008,24 +1345,26 @@ fn winning_tier<'a, C: Candidate<'a>>(selector: &AgentSelector, candidates: &[C]
                 SelectorTier::Role
             } else {
                 SelectorTier::Kind
-            }
-        }
-        AgentSelector::KindOrdinal(..) => SelectorTier::KindOrdinal,
-        AgentSelector::NameOrSession(_) => [
-            SelectorTier::Role,
-            SelectorTier::ExplicitName,
-            SelectorTier::Profile,
-            SelectorTier::Name,
-            SelectorTier::SessionPrefix,
-        ]
-        .into_iter()
-        .find(|tier| {
-            candidates
-                .iter()
-                .copied()
-                .any(|candidate| tier_matches(*tier, selector, candidate))
-        })
-        .unwrap_or(SelectorTier::SessionPrefix),
+            },
+        ),
+        AgentSelector::KindOrdinal(..) => Some(SelectorTier::KindOrdinal),
+        AgentSelector::NameOrSession(_) => Some(
+            [
+                SelectorTier::Role,
+                SelectorTier::ExplicitName,
+                SelectorTier::Profile,
+                SelectorTier::Name,
+                SelectorTier::SessionPrefix,
+            ]
+            .into_iter()
+            .find(|tier| {
+                candidates
+                    .iter()
+                    .copied()
+                    .any(|candidate| tier_matches(*tier, selector, candidate))
+            })
+            .unwrap_or(SelectorTier::SessionPrefix),
+        ),
     }
 }
 
@@ -1283,6 +1622,18 @@ impl TeamCohort<'_> {
     /// The cohort's lane as `team#<lane>` spells it: its name, or `external`.
     pub fn channel(&self) -> &str {
         self.instance.lane_text()
+    }
+
+    /// `@leader#<lane>` when this cohort has a lane that no other cohort in
+    /// `cohorts` shares.
+    pub fn unique_leader_address(&self, cohorts: &[Self]) -> Option<String> {
+        let lane = self.instance.lane()?;
+        (cohorts
+            .iter()
+            .filter(|other| other.instance.lane() == Some(lane))
+            .count()
+            == 1)
+            .then(|| format!("@leader#{lane}"))
     }
 
     /// Whether `agent`'s exact provider and session identity is a member.
@@ -1646,6 +1997,18 @@ pub fn paste_address(
     reader: &AddressContext,
 ) -> String {
     Roster::of(snapshot).paste_address(agent, reader)
+}
+
+/// Return an instance-scoped address for `agent` that a later same-kind,
+/// same-role, or same-profile peer cannot widen: `@<name>#<lane>` (or `@<name>`
+/// when `agent` has no lane), falling back to `@<session-id>`, pane id, and
+/// `@<agent-id>` when no usable instance name resolves uniquely from `reader`.
+pub fn instance_address(
+    agent: &AgentState,
+    snapshot: &SidebarSnapshot,
+    reader: &AddressContext,
+) -> String {
+    Roster::of(snapshot).instance_address(agent, reader)
 }
 
 /// Whether an agent's name differs from its handle, the handle read without its `@`
