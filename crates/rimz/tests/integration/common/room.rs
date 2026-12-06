@@ -334,7 +334,7 @@ pub fn bind_child_panes(
 #[cfg(test)]
 mod tests {
     use super::{bind_child_panes, opened_child_handles};
-    use crate::common::Harness;
+    use crate::common::{COMMAND_TIMEOUT, Harness};
     use rimz::agents::{LaunchParams, PermissionMode};
     use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
     use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
@@ -401,7 +401,7 @@ mod tests {
     }
 
     fn wait_for_bound_pane(harness: &Harness, name: &str) -> Option<PaneId> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + COMMAND_TIMEOUT;
         while Instant::now() < deadline {
             let agents = harness
                 .store
