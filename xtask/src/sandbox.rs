@@ -136,6 +136,18 @@ impl HostSandbox {
         Ok(sandbox)
     }
 
+    /// Test sandbox with one task-owned environment entry set and exempted from
+    /// [`Self::removed_test_env`] for this invocation only.
+    pub(crate) fn for_tests_with_env(
+        workspace_root: &Path,
+        key: &'static str,
+        value: impl Into<PathBuf>,
+    ) -> Result<Self> {
+        let mut sandbox = Self::for_tests(workspace_root)?;
+        sandbox.env.insert(key, value.into());
+        Ok(sandbox)
+    }
+
     /// The operator's report of the tests that self-skipped during this run,
     /// read from the records the integration harness appended under
     /// [`SKIP_LOG_ENV`]; `None` when no test skipped.
@@ -280,6 +292,10 @@ const PRICING_OFFLINE_ENV: &str = "RIMZ_PRICING_OFFLINE";
 /// host load. The integration scrub sets the same default on each command;
 /// manual sandboxes leave it unset for live checks or an explicit fixture root.
 const PRESSURE_ROOT_ENV: &str = "RIMZ_TEST_PRESSURE_ROOT";
+
+/// Regeneration switch passed only by `cargo xtask support-report` in its own
+/// sandbox env; plain `test` and `gate` sandboxes scrub any ambient value.
+pub(crate) const SUPPORT_REPORT_ENV: &str = "RIMZ_SUPPORT_REPORT";
 
 const SKIP_NAMES_SHOWN: usize = 5;
 

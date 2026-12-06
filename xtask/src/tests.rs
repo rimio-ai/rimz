@@ -210,6 +210,24 @@ fn check_is_a_first_class_no_arg_task() {
 }
 
 #[test]
+fn support_report_is_a_first_class_no_arg_task() {
+    assert!(task_info("support-report").is_some());
+    assert_eq!(
+        parse_args(&args(&["support-report"])).unwrap(),
+        Action::Run {
+            task: "support-report",
+            args: &[],
+        },
+    );
+    assert!(
+        parse_args(&args(&["support-report", "--check"]))
+            .unwrap_err()
+            .to_string()
+            .contains("takes no arguments")
+    );
+}
+
+#[test]
 fn fmt_accepts_whole_tree_and_staged_modes() {
     assert!(task_info("fmt").is_some());
     assert_eq!(
@@ -282,6 +300,7 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["coverage"], true),
         (&["ci"], true),
         (&["loop-tests"], true),
+        (&["support-report"], true),
         // Help requests never re-enter.
         (&["-h"], false),
         (&["--help"], false),
@@ -291,6 +310,7 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["gate", "-h"], false),
         (&["ci", "--help"], false),
         (&["stress", "--help"], false),
+        (&["support-report", "--help"], false),
         // Non-test tasks never re-enter.
         (&["check"], false),
         (&["lint"], false),

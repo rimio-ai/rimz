@@ -206,6 +206,11 @@ const TASKS: &[TaskInfo] = &[
         runs: "fetch the iTerm2-Color-Schemes Alacritty catalog, rewrite vendored TOML plus attribution atomically",
     },
     TaskInfo {
+        name: "support-report",
+        summary: "Replay the adapter sample corpus into the checked-in support report and baseline.",
+        runs: "run `checked_in_support_report_matches_replay` via isolated nextest with `RIMZ_SUPPORT_REPORT=update` in the task sandbox env",
+    },
+    TaskInfo {
         name: "screenshot",
         summary: "Render sidebar ANSI captures to PNG, contact sheets, and MP4 clips.",
         runs: "list, live, pane <id>, scenario <file.scn> [--at TIME], frames <dir>, sheet <dir>, or clip <dir>",
@@ -235,7 +240,15 @@ enum Action<'a> {
 
 /// Test-running tasks that re-enter `xtask` in a session of their own so every
 /// test subprocess runs without a controlling terminal.
-const OWN_SESSION_TASKS: &[&str] = &["gate", "test", "stress", "coverage", "ci", "loop-tests"];
+const OWN_SESSION_TASKS: &[&str] = &[
+    "gate",
+    "test",
+    "stress",
+    "coverage",
+    "ci",
+    "loop-tests",
+    "support-report",
+];
 
 fn should_reenter_own_session(in_session: bool, action: &Action<'_>) -> bool {
     !in_session && matches!(action, Action::Run { task, .. } if OWN_SESSION_TASKS.contains(task))
@@ -416,6 +429,7 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         "checks" => gates::checks(root),
         "pricing-refresh" => pricing::pricing_refresh(root, args),
         "theme-refresh" => theme::theme_refresh(root),
+        "support-report" => gates::support_report(root),
         "screenshot" => screenshot::screenshot(root, args),
         "ci" => gates::ci(root),
         other => bail!("unknown xtask `{other}`"),
@@ -442,7 +456,7 @@ fn print_xtask_help() {
     println!("compile-and-suite passes). Set RIMZ_XTASK_TIMEOUT=45m or =off to");
     println!("change it for one run.");
     println!();
-    println!("Test tasks (gate, test, stress, coverage, ci, loop-tests) run in a");
+    println!("Test tasks (gate, test, stress, coverage, ci, loop-tests, support-report) run in a");
     println!("session of their own with no controlling terminal; SIGINT, SIGTERM,");
     println!("and SIGHUP are forwarded to the session's process group.");
     println!();
