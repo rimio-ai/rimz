@@ -118,7 +118,7 @@ A child observation carries an `agent_id` distinct from the root `session_id`. H
 
 ### Events
 
-Codex 0.162.1 has twelve hook events (`HookEventName`, `protocol/src/protocol.rs`) and no `Notification` or dedicated plan-approval event.
+Codex 0.163.0 has twelve hook events (`HookEventName`, `protocol/src/protocol.rs`; command input schemas in `hooks/src/schema.rs`) and no `Notification` or dedicated plan-approval event.
 
 | Event | Fires | Event-specific input |
 | --- | --- | --- |
@@ -568,25 +568,27 @@ The header is the first line. Its `id` identifies the thread, while `session_id`
 | `source` | `"cli"`, `"vscode"`, `"exec"`, `"mcp"`, `"unknown"`, `{"custom":s}`, `{"internal":"guardian"}` or `{"internal":"memory_consolidation"}`, `{"subagent":"review"}`, `{"subagent":"compact"}`, `{"subagent":"memory_consolidation"}`, `{"subagent":{"other":s}}`, or `{"subagent":{"thread_spawn":{parent_thread_id,depth,agent_path,agent_nickname,agent_role}}}`. `SessionSource::is_non_root_agent` is `Internal` or `SubAgent` ([`protocol.rs`](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/protocol.rs)). A saved Guardian thread records `{"subagent":{"other":"guardian"}}` ([`thread_manager.rs`](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/thread_manager.rs)). |
 
 ```jsonc
-{ "type": "session_meta", "payload": {
-    "id": "<thread_id>", "cwd": "/repo", "cli_version": "0.154.0", "history_mode": "paginated",
-    "thread_source": "subagent", "parent_thread_id": "<parent>", "forked_from_id": "<fork_source>",
-    "agent_nickname": "Atlas", "agent_path": "/root/research/explore_hooks",
-    "agent_role": "explorer", "multi_agent_version": "v2" } }
+{ "timestamp": "…", "ordinal": 0, "type": "session_meta", "payload": {
+    "session_id": "<root_thread_id>", "id": "<thread_id>", "cwd": "/repo", "cli_version": "0.163.0",
+    "history_mode": "paginated", "thread_source": "subagent", "parent_thread_id": "<parent>",
+    "forked_from_id": "<fork_source>", "agent_nickname": "Atlas",
+    "agent_path": "/root/research/explore_hooks", "agent_role": "explorer",
+    "multi_agent_version": "v2", … } }
 ```
 
 Forks and children inherit parent history, which can include `token_count` records. Paginated forks can reference a shared prefix through `history_base` instead of copying it into the new file ([session creation](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/session/session.rs)). A raw child-file scan can therefore omit inherited records.
 
-Turn and usage records, as a 0.154.0 build writes them:
+Turn and usage records, as 0.163.0 writes them in Paginated mode (`RolloutLineRef`, `rollout/src/recorder.rs`; legacy rollouts omit `ordinal`):
 
 ```jsonc
 // model and effort for the turn. collaboration_mode.mode is "plan" or "default"
-{ "type": "turn_context", "payload": { "model": "gpt-5.5-codex", "effort": "xhigh", "collaboration_mode": { "mode": "default" }, … } }
+{ "timestamp": "…", "ordinal": 1, "type": "turn_context", "payload": { "model": "gpt-5.5-codex", "effort": "xhigh",
+    "collaboration_mode": { "mode": "default", "settings": { … } }, … } }
 
-{ "type": "event_msg", "payload": { "type": "task_started", "turn_id": "01a09a03-fdd7-…", "started_at": 1789290347,
-    "model_context_window": 372400, "collaboration_mode_kind": "default" } }
+{ "timestamp": "…", "ordinal": 2, "type": "event_msg", "payload": { "type": "task_started", "turn_id": "01a09a03-fdd7-…",
+    "started_at": 1789290347, "model_context_window": 372400, "collaboration_mode_kind": "default" } }
 
-{ "type": "event_msg", "payload": { "type": "token_count",
+{ "timestamp": "…", "ordinal": 3, "type": "event_msg", "payload": { "type": "token_count",
     "info": { "model_context_window": 372400,
               "last_token_usage":  { "input_tokens": 10152, "cached_input_tokens": 0, "cache_write_input_tokens": 0,
                                      "output_tokens": 481, "reasoning_output_tokens": 41, "total_tokens": 10633 },
@@ -600,12 +602,12 @@ Visible messages in Paginated mode:
 
 ```jsonc
 // user message. content is UserInput, snake-tagged: text, image, local_image, audio, local_audio, skill, mention
-{ "type": "event_msg", "payload": { "type": "item_completed", "turn_id": "turn-1",
-    "item": { "type": "UserMessage", "content": [ { "type": "text", "text": "prompt", "text_elements": [] } ] } } }
+{ "timestamp": "…", "ordinal": 4, "type": "event_msg", "payload": { "type": "item_completed", "thread_id": "<thread_id>", "turn_id": "turn-1",
+    "item": { "type": "UserMessage", "id": "item-1", "content": [ { "type": "text", "text": "prompt", "text_elements": [] } ] }, "completed_at_ms": 1789290347000 } }
 
 // assistant message. The content tag is capitalized. The item may also carry phase, memory_citation, delivery, questions
-{ "type": "event_msg", "payload": { "type": "item_completed", "turn_id": "turn-1",
-    "item": { "type": "AgentMessage", "content": [ { "type": "Text", "text": "assistant update" } ] } } }
+{ "timestamp": "…", "ordinal": 5, "type": "event_msg", "payload": { "type": "item_completed", "thread_id": "<thread_id>", "turn_id": "turn-1",
+    "item": { "type": "AgentMessage", "id": "item-2", "content": [ { "type": "Text", "text": "assistant update" } ] }, "completed_at_ms": 1789290350000 } }
 ```
 
 Legacy mode writes the same text as `{ "type": "user_message", "message": … }` and `{ "type": "agent_message", "message": … }` event payloads.
@@ -614,15 +616,15 @@ Turn endings (`TurnCompleteEvent` and `TurnAbortedEvent`, `protocol.rs`). Comple
 
 ```jsonc
 // clean completion
-{ "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "…", "last_agent_message": "patch is correct",
+{ "timestamp": "…", "ordinal": 6, "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "…", "last_agent_message": "patch is correct",
     "started_at": 1789290347, "completed_at": 1789290628, "duration_ms": 280548 } }
 
 // failed turn
-{ "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "…", "last_agent_message": null,
+{ "timestamp": "…", "ordinal": 6, "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "…", "last_agent_message": null,
     "error": { "message": "This content was flagged for possible cybersecurity risk. …", "codex_error_info": "cyber_policy" } } }
 
 // interrupted turn
-{ "type": "event_msg", "payload": { "type": "turn_aborted", "turn_id": "…", "reason": "interrupted",
+{ "timestamp": "…", "ordinal": 6, "type": "event_msg", "payload": { "type": "turn_aborted", "turn_id": "…", "reason": "interrupted",
     "started_at": 1789043828, "completed_at": 1789043832, "duration_ms": 4223 } }
 ```
 
@@ -655,9 +657,9 @@ The same title is the app-server `Thread.name`.
 A Plan-mode turn records `turn_context.payload.collaboration_mode.mode = "plan"` and `task_started.payload.collaboration_mode_kind = "plan"`. Hook `permission_mode` describes approval policy and cannot identify Plan mode. The plan itself is a completed `Plan` item followed by a clean completion of the same turn:
 
 ```jsonc
-{ "type": "event_msg", "payload": { "type": "item_completed", "turn_id": "turn-1",
-    "item": { "type": "Plan", "id": "turn-1-plan", "text": "# Plan\n\n..." } } }
-{ "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "turn-1", "last_agent_message": "Codex says:" } }
+{ "timestamp": "…", "ordinal": 5, "type": "event_msg", "payload": { "type": "item_completed", "thread_id": "<thread_id>", "turn_id": "turn-1",
+    "item": { "type": "Plan", "id": "turn-1-plan", "text": "# Plan\n\n..." }, "completed_at_ms": 1789290350000 } }
+{ "timestamp": "…", "ordinal": 6, "type": "event_msg", "payload": { "type": "task_complete", "turn_id": "turn-1", "last_agent_message": "Codex says:" } }
 ```
 
 The model's response wraps the plan in `<proposed_plan>…</proposed_plan>`, which `last_agent_message` excludes. After the turn the TUI asks "Implement this plan?" with three rows (`tui/src/chatwidget/plan_implementation.rs`): "Yes, implement this plan" switches to Default mode and submits the prompt `Implement the plan.` "Yes, clear context and implement" starts a fresh thread seeded with the plan. "No, stay in Plan mode" continues planning. The prompt is client-side and emits no lifecycle hook or external `notify` event ([openai/codex#19921](https://github.com/openai/codex/issues/19921)), and requests a terminal `plan-mode-prompt` notification. Blocking questionnaires use the same notification type. Async questions use `async-question` ([notification types](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/tui/src/chatwidget/notifications.rs)).
