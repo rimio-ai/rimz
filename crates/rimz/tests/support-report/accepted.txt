@@ -1,0 +1,34 @@
+# Hand-owned accepted baseline for the adapter support report.
+# `cargo xtask support-report` appends newly observed keys (sorted set union) and never removes one.
+# Deleting a line by hand is the named, reviewable acceptance of that loss.
+# Keep `#` comments in this header only.
+antigravity 1.5.14 element asks.permission_waiting
+antigravity 1.5.14 element asks.question_waiting
+antigravity 1.5.14 element live_figures.context_fill
+antigravity 1.5.14 element state.turn_ends
+antigravity 1.5.14 element state.turn_starts
+antigravity 1.5.14 scenario context_fill
+antigravity 1.5.14 scenario permission_waiting
+antigravity 1.5.14 scenario question_waiting
+antigravity 1.5.14 scenario turn_ends
+antigravity 1.5.14 scenario turn_starts
+claude 2.1.296 element asks.permission_waiting
+claude 2.1.296 element asks.question_waiting
+claude 2.1.296 element live_figures.context_fill
+claude 2.1.296 element state.turn_ends
+claude 2.1.296 element state.turn_starts
+claude 2.1.296 scenario context_fill
+claude 2.1.296 scenario permission_waiting
+claude 2.1.296 scenario question_waiting
+claude 2.1.296 scenario turn_ends
+claude 2.1.296 scenario turn_starts
+codex 0.163.0 element asks.permission_waiting
+codex 0.163.0 element asks.question_waiting
+codex 0.163.0 element live_figures.context_fill
+codex 0.163.0 element state.turn_ends
+codex 0.163.0 element state.turn_starts
+codex 0.163.0 scenario context_fill
+codex 0.163.0 scenario permission_waiting
+codex 0.163.0 scenario question_waiting
+codex 0.163.0 scenario turn_ends
+codex 0.163.0 scenario turn_starts

@@ -1,0 +1,3789 @@
+{
+  "schema_version": 1,
+  "usable": [
+    "state.turn_starts",
+    "state.turn_ends",
+    "asks.permission_waiting",
+    "asks.question_waiting",
+    "live_figures.context_fill",
+    "deliver.interrupt",
+    "deliver.send_now",
+    "deliver.queue"
+  ],
+  "elements": [
+    {
+      "id": "state.turn_starts",
+      "row": "S7",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes running when a prompt starts a turn.",
+      "check": {
+        "scenario": "turn_starts",
+        "witness": {
+          "status": "running"
+        }
+      }
+    },
+    {
+      "id": "state.turn_ends",
+      "row": "S10",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes success when a normal reply ends the turn.",
+      "check": {
+        "scenario": "turn_ends",
+        "witness": {
+          "status": "success"
+        }
+      }
+    },
+    {
+      "id": "live_figures.context_fill",
+      "row": "F1",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context fill (AgentCard::context_gauge_percent) reports the context window percentage.",
+      "check": {
+        "scenario": "context_fill",
+        "witness": {
+          "context_fill_pct": true
+        }
+      }
+    },
+    {
+      "id": "asks.permission_waiting",
+      "row": "A1",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes waiting when a tool permission ask blocks the turn.",
+      "check": {
+        "scenario": "permission_waiting",
+        "witness": {
+          "status": "waiting"
+        }
+      }
+    },
+    {
+      "id": "asks.question_waiting",
+      "row": "A17",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes waiting when a user question blocks the turn.",
+      "check": {
+        "scenario": "question_waiting",
+        "witness": {
+          "status": "waiting"
+        }
+      }
+    },
+    {
+      "id": "deliver.send_now",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "deliver.queue",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "deliver.slash_command",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "deliver.interrupt",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "compact.plain",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "compact.guided",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "inject_context.prompt_environment",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "inject_context.mid_turn_notice",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "inject_context.deadline_stop",
+      "area": "control",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "answer.permission",
+      "area": "asks",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "answer.plan_approval",
+      "area": "asks",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "answer.question",
+      "area": "asks",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "native_child.open",
+      "area": "subagents",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "native_child.send",
+      "area": "subagents",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "native_child.stop",
+      "area": "subagents",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "background_task.cancel",
+      "area": "subagents",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "background_task.input",
+      "area": "subagents",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.model",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.effort",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.native_auto_compact_window",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.system_prompt",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.system_text",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.fast",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.code_mode",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.max_turns",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.long_prompt_cache",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.permission_mode",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.tools",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.tool_rules",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.host_skills",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.rimz_mcp_server",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.added_dirs",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.native_sandbox",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.resume",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.fork",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "launch_settings.session_picker",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "integration_setup.hooks",
+      "area": "launch",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    },
+    {
+      "id": "credit_redemption.reset_credit",
+      "area": "account",
+      "applicability": "unless_no_request_path",
+      "kind": "action"
+    }
+  ],
+  "adapters": [
+    {
+      "kind": "claude",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "available"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "available"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "available"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "available"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "available"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "available"
+        },
+        {
+          "id": "answer.question",
+          "support": "available"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "available"
+        }
+      ],
+      "versions": [
+        {
+          "version": "2.1.296",
+          "scenarios": [
+            {
+              "scenario": "context_fill",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "permission_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "question_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_ends",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_starts",
+              "provenance": "source-derived",
+              "unmet": []
+            }
+          ],
+          "elements": {
+            "state.turn_starts": {
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "source-derived"
+            },
+            "state.turn_ends": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "source-derived"
+            },
+            "live_figures.context_fill": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
+            },
+            "asks.permission_waiting": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "source-derived"
+            },
+            "asks.question_waiting": {
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "source-derived"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "codex",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "available"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "available"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "available"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "available"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "available"
+        },
+        {
+          "id": "answer.question",
+          "support": "available"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "available"
+        }
+      ],
+      "versions": [
+        {
+          "version": "0.163.0",
+          "scenarios": [
+            {
+              "scenario": "context_fill",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "permission_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "question_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_ends",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_starts",
+              "provenance": "source-derived",
+              "unmet": []
+            }
+          ],
+          "elements": {
+            "state.turn_starts": {
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "source-derived"
+            },
+            "state.turn_ends": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "source-derived"
+            },
+            "live_figures.context_fill": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "source-derived"
+            },
+            "asks.permission_waiting": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "source-derived"
+            },
+            "asks.question_waiting": {
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "source-derived"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "amp",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "copilot",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "kimi",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "pi",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "available"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "available"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "available"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "available"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "available"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "opencode",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "antigravity",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "available"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "available"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "available"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "available"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": [
+        {
+          "version": "1.5.14",
+          "scenarios": [
+            {
+              "scenario": "context_fill",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
+              "scenario": "permission_waiting",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "question_waiting",
+              "provenance": "synthetic",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_ends",
+              "provenance": "source-derived",
+              "unmet": []
+            },
+            {
+              "scenario": "turn_starts",
+              "provenance": "source-derived",
+              "unmet": []
+            }
+          ],
+          "elements": {
+            "state.turn_starts": {
+              "state": "observed",
+              "scenario": "turn_starts",
+              "provenance": "source-derived"
+            },
+            "state.turn_ends": {
+              "state": "observed",
+              "scenario": "turn_ends",
+              "provenance": "source-derived"
+            },
+            "live_figures.context_fill": {
+              "state": "observed",
+              "scenario": "context_fill",
+              "provenance": "synthetic"
+            },
+            "asks.permission_waiting": {
+              "state": "observed",
+              "scenario": "permission_waiting",
+              "provenance": "source-derived"
+            },
+            "asks.question_waiting": {
+              "state": "observed",
+              "scenario": "question_waiting",
+              "provenance": "synthetic"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "kind": "droid",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "kiro",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "qwen",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "grok",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "available"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "available"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "available"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "available"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "available"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "hermes",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "qoder",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "omp",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "muse",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "minimax",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "unsupported",
+          "reason": "unverified_fallback"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "available"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "available"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    },
+    {
+      "kind": "deepseek",
+      "actions": [
+        {
+          "id": "deliver.send_now",
+          "support": "available"
+        },
+        {
+          "id": "deliver.queue",
+          "support": "available"
+        },
+        {
+          "id": "deliver.slash_command",
+          "support": "available"
+        },
+        {
+          "id": "deliver.interrupt",
+          "support": "available"
+        },
+        {
+          "id": "compact.plain",
+          "support": "available"
+        },
+        {
+          "id": "compact.guided",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.prompt_environment",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.mid_turn_notice",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "inject_context.deadline_stop",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.permission",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.plan_approval",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "answer.question",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "native_child.open",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.send",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "native_child.stop",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.cancel",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "background_task.input",
+          "support": "unsupported",
+          "reason": "no_request_path"
+        },
+        {
+          "id": "launch_settings.model",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.effort",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_auto_compact_window",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_prompt",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.system_text",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.fast",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.code_mode",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.max_turns",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.long_prompt_cache",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.permission_mode",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.tools",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.tool_rules",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.host_skills",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.rimz_mcp_server",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.added_dirs",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.native_sandbox",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.resume",
+          "support": "available"
+        },
+        {
+          "id": "launch_settings.fork",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "launch_settings.session_picker",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        },
+        {
+          "id": "integration_setup.hooks",
+          "support": "available"
+        },
+        {
+          "id": "credit_redemption.reset_credit",
+          "support": "unsupported",
+          "reason": "adapter_unsupported"
+        }
+      ],
+      "versions": []
+    }
+  ]
+}

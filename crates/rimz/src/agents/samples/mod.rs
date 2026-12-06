@@ -17,19 +17,20 @@
 //!   upstream tag, commit, URL, binary observation, or capture date grounding the payload (and
 //!   what stays unverified at `version` for `synthetic` samples).
 //! - `clock_epoch`: fixed UTC origin (RFC 3339). Inputs fire at `clock_epoch + offset_ms`.
-//! - `workspace`: synthetic workspace path used inside payloads (`cwd`, `workspacePaths`).
+//! - `workspace`: synthetic absolute workspace path used inside payloads (`cwd`, `workspacePaths`).
 //! - `steps`: ordered `input` (`offset_ms: u32`, `channel`) and `checkpoint` entries from a fresh
 //!   agent, with at least one of each and non-decreasing `offset_ms`.
 //!
 //! Channels: `hook` (`event`, `payload`), `statusline` (`payload`), `transcript` (`path`, `rows`),
 //! and `session_file` (`path`, `rows`). File steps append JSONL `rows` relative to the staged
-//! temporary provider home, creating the file when absent. Hook or statusline fields
-//! (`transcript_path`, `transcriptPath`) referencing a staged file start with
-//! [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), expanded via [`resolve_provider_home`], and must
-//! match a `transcript` or `session_file` step in the same sample.
+//! temporary provider home, creating the file when absent. Hook or statusline provider-file fields
+//! (`transcript_path`, `transcriptPath`, `agent_transcript_path`) referencing a staged file start
+//! with [`PROVIDER_HOME_TOKEN`] (`{{provider_home}}`), expanded via [`resolve_provider_home`], and
+//! must match a `transcript` or `session_file` step in the same sample; literal absolute paths
+//! without that prefix are rejected.
 //!
 //! Checkpoints express expected displayed card outcomes via optional `status` ([`AgentStatus`])
-//! and `context_fill_pct` (`u8`, the full-window integer gauge
+//! and nonzero `context_fill_pct` (`u8`, the full-window integer gauge
 //! [`AgentCard::context_gauge_percent`](crate::store::snapshot::AgentCard::context_gauge_percent),
 //! whatever the [`ContextMeterScale`](crate::config::ContextMeterScale) display setting), with at
 //! least one set.
@@ -56,7 +57,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use jiff::{SignedDuration, Timestamp};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::agents::registry::BUILTINS;
@@ -66,7 +67,7 @@ use crate::agents::state::AgentStatus;
 pub(crate) const PROVIDER_HOME_TOKEN: &str = "{{provider_home}}";
 
 /// How a sample's native payloads were grounded at [`Sample::version`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Provenance {
     Captured,
@@ -234,6 +235,10 @@ pub(crate) fn resolve_provider_home(value: &Value, provider_home: &Path) -> Valu
     }
 }
 
+/// Payload fields that adapter decoders read as provider-owned file paths.
+const PROVIDER_FILE_PATH_FIELDS: [&str; 3] =
+    ["transcript_path", "transcriptPath", "agent_transcript_path"];
+
 fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
     for (field, value) in [
         ("adapter", sample.adapter.as_str()),
@@ -244,6 +249,12 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
         if value.trim().is_empty() {
             return Err(SampleErr::Invalid(format!("`{field}` must not be empty")));
         }
+    }
+    if !Path::new(&sample.workspace).is_absolute() {
+        return Err(SampleErr::Invalid(format!(
+            "`workspace` must be an absolute path, got `{}`",
+            sample.workspace
+        )));
     }
     if !BUILTINS.iter().any(|def| def.spec().kind == sample.adapter) {
         return Err(SampleErr::Invalid(format!(
@@ -273,7 +284,7 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                 prev_offset = Some(input.offset_ms);
                 match &input.channel {
                     ChannelInput::Hook { payload, .. } | ChannelInput::Statusline { payload } => {
-                        for field in ["transcript_path", "transcriptPath"] {
+                        for field in PROVIDER_FILE_PATH_FIELDS {
                             let Some(raw) = payload.get(field).and_then(Value::as_str) else {
                                 continue;
                             };
@@ -284,6 +295,10 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                                     ))
                                 })?;
                                 referenced.push((index, field, rel));
+                            } else if Path::new(raw.trim()).is_absolute() {
+                                return Err(SampleErr::Invalid(format!(
+                                    "step {index}: `{field}` must use `{PROVIDER_HOME_TOKEN}/` instead of an absolute path"
+                                )));
                             }
                         }
                     }
@@ -298,6 +313,11 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
                 if checkpoint.status.is_none() && checkpoint.context_fill_pct.is_none() {
                     return Err(SampleErr::Invalid(format!(
                         "step {index}: checkpoint must assert status or context_fill_pct"
+                    )));
+                }
+                if checkpoint.context_fill_pct == Some(0) {
+                    return Err(SampleErr::Invalid(format!(
+                        "step {index}: checkpoint `context_fill_pct` must be nonzero (0% is reachable without a usage report)"
                     )));
                 }
             }

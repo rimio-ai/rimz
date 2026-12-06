@@ -63,6 +63,10 @@ pub mod skill_links;
 pub mod spending;
 pub mod state;
 #[cfg(test)]
+mod support_catalog;
+#[cfg(test)]
+mod support_report;
+#[cfg(test)]
 pub(crate) mod testkit;
 mod tools;
 pub mod transcript;
