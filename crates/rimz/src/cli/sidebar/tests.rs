@@ -372,7 +372,9 @@ fn repair_reports_reopened_tabs_without_a_healthy_line() {
         .unwrap();
         let report = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
         assert!(
-            report.contains(&format!("Reopened the rimzd tab in {count} {noun}.")),
+            report.contains(&format!(
+                "Reopened the dashboard or daemons tab in {count} {noun}."
+            )),
             "{report}"
         );
         assert!(!report.contains("healthy"), "{report}");
@@ -394,7 +396,7 @@ fn repair_reports_deferred_reopens_separately_and_returns_failure() {
         let report = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
         assert!(
             report.contains(&format!(
-                "Deferred reopening the rimzd tab in {count} {noun} (no attached client); attach and re-run `rimz sidebar repair`."
+                "Deferred reopening the dashboard or daemons tab in {count} {noun} (no attached client); attach and re-run `rimz sidebar repair`."
             )),
             "{report}",
         );
@@ -421,7 +423,7 @@ fn repair_reports_failed_reopens_and_returns_failure() {
     let report = anstream::adapter::strip_str(&String::from_utf8(out).unwrap()).to_string();
     assert!(
         report.contains(
-            "Could not reopen the rimzd tab in 2 sessions; re-run `rimz sidebar repair`."
+            "Could not reopen the dashboard or daemons tab in 2 sessions; re-run `rimz sidebar repair`."
         ),
         "{report}",
     );

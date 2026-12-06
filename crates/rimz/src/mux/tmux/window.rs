@@ -4,9 +4,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use crate::ids::{MuxName, PaneId};
+use crate::mux::PaneRect;
 use crate::mux::popup::PopupArea;
 use crate::mux::{CommandSpec, HostPane, MuxErr, Result, SidebarPaneOptions, ensure_pane_backend};
-use crate::mux::{PaneRect, ViewGeometry};
 
 use super::TmuxBackend;
 use super::options::{
@@ -81,7 +81,12 @@ pub(super) struct OpenedWindow {
     pub(super) first_pane: String,
 }
 
-pub(super) fn equal_row_split_size(pane_count: usize, split_index: usize) -> String {
+pub(super) struct SessionWindowLookup {
+    pub(super) matching: Option<String>,
+    pub(super) last: Option<String>,
+}
+
+pub(super) fn equal_split_size(pane_count: usize, split_index: usize) -> String {
     debug_assert!(pane_count >= 2 && (1..pane_count).contains(&split_index));
     let remaining = pane_count - split_index;
     format!("{}%", 100 * remaining / (remaining + 1))
@@ -408,27 +413,6 @@ impl TmuxBackend {
         Ok(Some(panes))
     }
 
-    pub(super) fn read_view_geometry(
-        &self,
-        anchor: &PaneId,
-        timeout: std::time::Duration,
-    ) -> Result<Option<ViewGeometry>> {
-        let Some(listed) = self.pane_rectangles(anchor, timeout)? else {
-            return Ok(None);
-        };
-        let mut panes = Vec::new();
-        for pane in listed.into_iter().filter(|pane| !pane.floating) {
-            if pane.zoomed || !pane.stack.is_empty() {
-                return Ok(None);
-            }
-            panes.push(pane.rect);
-        }
-        if !panes.iter().any(|pane| pane.pane_id == *anchor) {
-            return Ok(None);
-        }
-        Ok(Some(ViewGeometry { panes, gap: 1 }))
-    }
-
     pub(super) fn companion_append_target(&self, anchor: &PaneId) -> Result<Option<PaneId>> {
         let Some(listed) = self.pane_rectangles(anchor, std::time::Duration::from_secs(2))? else {
             return Ok(None);
@@ -677,6 +661,21 @@ impl TmuxBackend {
                 None
             }
         };
+        self.open_named_window_after(session, name, cwd, argv, anchor_window.as_deref(), env)
+    }
+
+    /// Open one detached named window, placing it immediately after
+    /// `anchor_window` (`new-window -a -t <anchor_window>`) when provided so a
+    /// non-leading trailing window never drops into a vacated lower slot.
+    pub(super) fn open_named_window_after(
+        &self,
+        session: &str,
+        name: &str,
+        cwd: &Path,
+        argv: &[String],
+        anchor_window: Option<&str>,
+        env: &BTreeMap<String, String>,
+    ) -> Result<OpenedWindow> {
         let birth_name = format!("rimz-birth-{}", uuid::Uuid::now_v7().simple());
         let birth_target = format!("={session}:={birth_name}");
         let mut args = vec!["new-window".to_owned(), "-d".to_owned()];
@@ -688,7 +687,7 @@ impl TmuxBackend {
             "-F".to_owned(),
             "#{window_id} #{pane_id}".to_owned(),
             "-t".to_owned(),
-            anchor_window.unwrap_or_else(|| session.to_owned()),
+            anchor_window.unwrap_or(session).to_owned(),
             "-n".to_owned(),
             birth_name,
             "-c".to_owned(),
@@ -1181,11 +1180,16 @@ impl TmuxBackend {
             })
     }
 
-    /// The id of the window named `name`, ignoring RimZ's status glyph suffix.
-    pub(super) fn session_window_id(&self, session: &str, name: &str) -> Result<Option<String>> {
+    /// The id of the window named `name` (ignoring RimZ's status glyph suffix)
+    /// and the id of the session's highest-indexed window, read in one
+    /// `list-windows` invocation.
+    pub(super) fn session_window_lookup(
+        &self,
+        session: &str,
+        name: &str,
+    ) -> Result<SessionWindowLookup> {
         let sanitized = sanitize_window_name(name);
         let config = crate::config::MachineConfig::load_lenient();
-        let theme = &config.theme;
         let output = self
             .cmd()
             .args([
@@ -1193,16 +1197,20 @@ impl TmuxBackend {
                 "-t",
                 session,
                 "-F",
-                "#{window_id}\t#{window_name}",
+                "#{window_id}\t#{window_index}\t#{window_name}",
             ])
             .run()?;
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split_once('\t'))
-            .find_map(|(id, window)| {
-                let window = crate::theme::strip_status_glyph_suffix(window.trim(), theme);
-                (window == name || window == sanitized).then(|| id.to_owned())
-            }))
+        Ok(parse_session_window_lookup(
+            &String::from_utf8_lossy(&output.stdout),
+            name,
+            &sanitized,
+            &config.theme,
+        ))
+    }
+
+    /// The id of the window named `name`, ignoring RimZ's status glyph suffix.
+    pub(super) fn session_window_id(&self, session: &str, name: &str) -> Result<Option<String>> {
+        Ok(self.session_window_lookup(session, name)?.matching)
     }
 
     /// Every window name in `session` — one `list-windows` probe that callers
@@ -1447,18 +1455,18 @@ impl TmuxBackend {
         })
     }
 
-    pub(super) fn append_equal_host_rows<'a>(
+    pub(super) fn append_equal_host_columns<'a>(
         &self,
         first_pane: &str,
         pane_count: usize,
-        rows: impl IntoIterator<Item = &'a HostPane>,
+        columns: impl IntoIterator<Item = &'a HostPane>,
         empty_reason: &str,
     ) -> Result<()> {
         let mut previous = first_pane.to_owned();
-        for (index, pane) in rows.into_iter().enumerate() {
-            let size = equal_row_split_size(pane_count, index + 1);
+        for (index, pane) in columns.into_iter().enumerate() {
+            let size = equal_split_size(pane_count, index + 1);
             previous = self.split_printed_with_reason(
-                "-v",
+                "-h",
                 &previous,
                 Some(&size),
                 &pane.cwd,
@@ -1510,6 +1518,38 @@ impl TmuxBackend {
             });
         }
         Ok(pane_id)
+    }
+}
+
+fn parse_session_window_lookup(
+    output: &str,
+    name: &str,
+    sanitized: &str,
+    theme: &crate::config::ThemeConfig,
+) -> SessionWindowLookup {
+    let mut matching = None;
+    let mut last: Option<(u64, String)> = None;
+    for line in output.lines() {
+        let mut fields = line.splitn(3, '\t');
+        let (Some(id), Some(index), Some(window)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if let Ok(index) = index.trim().parse::<u64>()
+            && last.as_ref().is_none_or(|(best, _)| index >= *best)
+        {
+            last = Some((index, id.to_owned()));
+        }
+        if matching.is_none() {
+            let window = crate::theme::strip_status_glyph_suffix(window.trim(), theme);
+            if window == name || window == sanitized {
+                matching = Some(id.to_owned());
+            }
+        }
+    }
+    SessionWindowLookup {
+        matching,
+        last: last.map(|(_, id)| id),
     }
 }
 
@@ -1878,5 +1918,22 @@ mod tests {
         ] {
             assert!(select_lagging_views(output).is_err(), "{output}");
         }
+    }
+
+    #[test]
+    fn session_window_lookup_tracks_matching_and_highest_index_window() {
+        let theme = crate::config::ThemeConfig::default();
+        let lookup = parse_session_window_lookup(
+            "@4\t5\twork\n@2\t1\tzsh\n@9\t3\trimzd\n",
+            "rimzd",
+            "rimzd",
+            &theme,
+        );
+        assert_eq!(lookup.matching.as_deref(), Some("@9"));
+        assert_eq!(lookup.last.as_deref(), Some("@4"));
+
+        let missing = parse_session_window_lookup("@7\t2\twork\n", "rimzd", "rimzd", &theme);
+        assert_eq!(missing.matching, None);
+        assert_eq!(missing.last.as_deref(), Some("@7"));
     }
 }

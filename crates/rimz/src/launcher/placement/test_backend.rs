@@ -21,15 +21,6 @@ pub(super) struct Backend {
 }
 
 impl m::MuxBackend for Backend {
-    fn view_geometry(
-        &self,
-        _session: &str,
-        _anchor: &PaneId,
-        _timeout: Duration,
-    ) -> m::Result<Option<m::ViewGeometry>> {
-        panic!("unexpected view_geometry")
-    }
-
     fn name(&self) -> MuxName {
         MuxName::Tmux
     }
@@ -187,7 +178,7 @@ impl m::MuxBackend for Backend {
     fn open_sidebar(
         &self,
         _opts: &m::SidebarPaneOptions,
-        _daemon: Option<&m::DaemonView>,
+        _background_views: &[m::DaemonView],
     ) -> m::Result<()> {
         panic!("unexpected open_sidebar")
     }

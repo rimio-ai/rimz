@@ -20,8 +20,8 @@ use rimz::reload::{
 
 #[derive(Debug, Args)]
 pub struct ReloadArgs {
-    /// Also replace, close and re-dock sidebar panes and reopen closed rimzd
-    /// tabs before reporting.
+    /// Also replace, close and re-dock sidebar panes and reopen closed
+    /// dashboard or daemons tabs before reporting.
     #[arg(long)]
     repair: bool,
 }
@@ -560,7 +560,7 @@ fn room_problem(problem: &RoomProblem, room: &RoomReload) -> Result<(String, Str
             "rimz reload --repair once it finishes".into(),
         ),
         RoomProblem::DaemonReopen => (
-            "rimzd tab could not be reopened".into(),
+            "dashboard or daemons tab could not be reopened".into(),
             "rimz reload --repair".into(),
         ),
         RoomProblem::PresenceSilent => (

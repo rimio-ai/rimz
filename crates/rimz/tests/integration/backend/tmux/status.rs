@@ -266,7 +266,7 @@ fn background_view_swap_refreshes_compact_strip_in_its_own_session() {
     require_tmux!();
     let session = "status-swap";
     let server = status_server(session);
-    server.output(&["new-window", "-d", "-t", session, "-n", "rimzd", "sh"]);
+    server.output(&["new-window", "-d", "-t", session, "-n", "dashboard", "sh"]);
     let active = server.display(session, "#{window_id}");
     server
         .backend
@@ -286,10 +286,9 @@ fn background_view_swap_refreshes_compact_strip_in_its_own_session() {
     };
     let view = rimz::mux::BackgroundViewOptions {
         view: rimz::mux::DaemonView {
-            name: "rimzd".into(),
-            content: vec![host.clone()],
-            hosts: vec![],
-            loop_panel: host,
+            name: "dashboard".into(),
+            panes: vec![host],
+            lead: true,
         },
         sidebar: sidebar_opts(
             server._tempdir.path(),
@@ -302,7 +301,7 @@ fn background_view_swap_refreshes_compact_strip_in_its_own_session() {
     assert_eq!(server.display(session, "#{window_id}"), active);
     assert_eq!(
         server.display(&format!("{session}:0"), "#{window_name}"),
-        "rimzd"
+        "dashboard"
     );
     assert_strip(&server, session, 0, 1, 1);
     assert!(strip(&server, "other-current-session").is_empty());

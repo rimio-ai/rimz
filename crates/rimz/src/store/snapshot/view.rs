@@ -287,11 +287,12 @@ pub struct SidebarSnapshot {
     /// `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own_view: Option<SidebarOwnView>,
-    /// True iff every live, non-sidebar view in the session is the `rimzd`
-    /// daemon view — the user has closed every working tab and only the managed
-    /// daemon tab remains. Like `own_view`, this is live-pane state the pure
-    /// reducer can't read, so the reducer and the placeholder/persisted snapshot
-    /// leave it `false`; the producer fills it from the live pane list.
+    /// True iff every live, non-sidebar view in the session is a managed
+    /// background view (`dashboard` or `rimzd`) — the user has closed every
+    /// working tab and only managed background views remain. Like `own_view`,
+    /// this is live-pane state the pure reducer can't read, so the reducer and
+    /// the placeholder/persisted snapshot leave it `false`; the producer fills
+    /// it from the live pane list.
     #[serde(default)]
     pub only_daemon_view_remains: bool,
     /// The project's canonical root, one of the known places containing rows.

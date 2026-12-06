@@ -161,7 +161,7 @@ enum SidebarSubcmd {
         session_name: String,
     },
     /// Repair missing, duplicate, wedged, or mis-docked sidebar panes, and reopen
-    /// a closed rimzd tab, without publishing a new build.
+    /// closed dashboard or daemons tabs, without publishing a new build.
     Repair,
     /// Play scripted scenarios through the sidebar loop, or validate with --check.
     #[cfg(feature = "testkit")]
@@ -843,21 +843,21 @@ fn repair_report(out: &mut impl Write, outcome: &rimz::reload::ReloadOutcome) ->
     if outcome.daemon_reopened > 0 {
         writeln!(
             out,
-            "Reopened the rimzd tab in {}.",
+            "Reopened the dashboard or daemons tab in {}.",
             n(outcome.daemon_reopened, "session"),
         )?;
     }
     if outcome.daemon_reopen_deferred > 0 {
         writeln!(
             out,
-            "Deferred reopening the rimzd tab in {} (no attached client); attach and re-run `rimz sidebar repair`.",
+            "Deferred reopening the dashboard or daemons tab in {} (no attached client); attach and re-run `rimz sidebar repair`.",
             n(outcome.daemon_reopen_deferred, "session"),
         )?;
     }
     if outcome.daemon_reopen_failed > 0 {
         writeln!(
             out,
-            "Could not reopen the rimzd tab in {}; re-run `rimz sidebar repair`.",
+            "Could not reopen the dashboard or daemons tab in {}; re-run `rimz sidebar repair`.",
             n(outcome.daemon_reopen_failed, "session"),
         )?;
     }

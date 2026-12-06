@@ -1004,7 +1004,7 @@ exit 1
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, room.runtime_root.path());
     assert!(
         backend
-            .create_session_with_sidebar(&room.sidebar_options(120), None)
+            .create_session_with_sidebar(&room.sidebar_options(120), &[])
             .is_err()
     );
     assert_eq!(
@@ -1210,7 +1210,7 @@ exit 0
     let health = room
         .backend(&shim)
         .with_health_probe_timeout_for_test(Duration::from_millis(50))
-        .ensure_clean_session(&room.sidebar_options(120), None)
+        .ensure_clean_session(&room.sidebar_options(120), &[])
         .expect("classify live session");
 
     assert_eq!(health, SessionHealth::Unresponsive);
@@ -1231,7 +1231,7 @@ exit 0
     let opened = room
         .backend(&shim)
         .with_health_probe_timeout_for_test(Duration::from_millis(50))
-        .open_sidebar(&room.sidebar_options(120), None);
+        .open_sidebar(&room.sidebar_options(120), &[]);
 
     let err = opened.expect_err("an uninspectable live room refuses the sidebar");
     assert!(err.to_string().contains("topology unavailable"), "{err}");
@@ -1259,7 +1259,7 @@ exit 0
     let health = room
         .backend(&shim)
         .with_health_probe_timeout_for_test(Duration::from_millis(500))
-        .ensure_clean_session(&room.sidebar_options(120), None)
+        .ensure_clean_session(&room.sidebar_options(120), &[])
         .expect("classify live session");
 
     assert_eq!(health, SessionHealth::Healthy);
@@ -1288,7 +1288,7 @@ exit 0
     let err = room
         .backend(&shim)
         .with_birth_timeout_for_test(Duration::from_secs(1))
-        .ensure_clean_session(&room.sidebar_options(120), None)
+        .ensure_clean_session(&room.sidebar_options(120), &[])
         .expect_err("a wedged birth refuses rather than reading as stuck");
 
     assert!(
@@ -1958,7 +1958,7 @@ fn reconcile_mapping_classifies_native_sidebar_daemon_and_work_panes() {
     sidebar.stable_tab_id = Some(40);
     sidebar.is_held = true;
     let mut named_daemon = terminal_pane(2, 5, 80, 20, "host");
-    named_daemon.tab_name = Some(crate::pane::VIEW_NAME.to_owned());
+    named_daemon.tab_name = Some(crate::pane::DAEMONS_VIEW_NAME.to_owned());
     let mut command_daemon = terminal_pane(3, 6, 80, 20, "host");
     command_daemon.terminal_command = Some("rimz codex app-server serve".to_owned());
     let mut work = terminal_pane(4, 7, 80, 20, "work");
@@ -5936,7 +5936,7 @@ exit 0
     let backend = room.backend(&shim);
     let sidebar = room.sidebar_options(120);
     backend
-        .create_session_with_sidebar(&sidebar, None)
+        .create_session_with_sidebar(&sidebar, &[])
         .expect("0.46.1 birth");
     let desired = read_presence_desired(&room.runtime).expect("birth records desired identity");
     assert_eq!(desired.build, presence_plugin_build());
@@ -6008,7 +6008,7 @@ exit 0
     let (legacy_temp, legacy_shim) = make_shim("0.45.1", "");
     legacy_room
         .backend(&legacy_shim)
-        .create_session_with_sidebar(&legacy_room.sidebar_options(120), None)
+        .create_session_with_sidebar(&legacy_room.sidebar_options(120), &[])
         .expect("0.45.1 birth");
     assert!(
         shim_log(&legacy_temp).contains("rimz_presence_boot"),
@@ -6370,52 +6370,50 @@ case " $* " in
   *" list-sessions "*) printf 'rimz-test [Created 0s ago]\n' ;;
   *" action list-clients "*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
   *" action list-panes "*)
-    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}},{{"id":2,"tab_id":1,"tab_position":1,"tab_name":"rimzd","title":"rimz-sidebar","pane_columns":30,"pane_x":0}}]\n' ;;
+    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}},{{"id":2,"tab_id":1,"tab_position":1,"tab_name":"dashboard","title":"rimz-sidebar","pane_columns":30,"pane_x":0}}]\n' ;;
   *" action move-tab "*) touch "$dir/moved" ;;
   *" action list-tabs "*)
     if [ -f "$dir/moved" ]; then
-      printf '[{{"tab_id":1,"position":0,"name":"rimzd","selectable_tiled_panes_count":1}},{{"tab_id":0,"position":1,"name":"Tab #1","selectable_tiled_panes_count":2}}]\n'
+      printf '[{{"tab_id":1,"position":0,"name":"dashboard","selectable_tiled_panes_count":1}},{{"tab_id":0,"position":1,"name":"Tab #1","selectable_tiled_panes_count":2}}]\n'
     else
-      printf '[{{"tab_id":0,"position":0,"name":"Tab #1","selectable_tiled_panes_count":2}},{{"tab_id":1,"position":1,"name":"rimzd","selectable_tiled_panes_count":1}}]\n'
+      printf '[{{"tab_id":0,"position":0,"name":"Tab #1","selectable_tiled_panes_count":2}},{{"tab_id":1,"position":1,"name":"dashboard","selectable_tiled_panes_count":1}}]\n'
     fi ;;
 esac
 exit 0
 "#,
         ));
-        let daemon = crate::mux::DaemonView {
-            name: "rimzd".to_owned(),
-            content: vec![crate::mux::HostPane {
+        let dashboard = crate::mux::DaemonView {
+            name: "dashboard".to_owned(),
+            panes: vec![crate::mux::HostPane {
                 argv: vec!["/usr/bin/rimz".to_owned(), "stats".to_owned()],
                 cwd: room.project_root.path().to_path_buf(),
             }],
-            hosts: Vec::new(),
-            loop_panel: crate::mux::HostPane {
-                argv: vec!["/usr/bin/rimz".to_owned(), "loop".to_owned()],
-                cwd: room.project_root.path().to_path_buf(),
-            },
+            lead: true,
         };
         let backend = room.backend(&shim);
         backend
-            .create_session_with_sidebar(&room.sidebar_options(120), Some(&daemon))
+            .create_session_with_sidebar(&room.sidebar_options(120), &[dashboard])
             .expect("session birth succeeds");
         let layout = std::fs::read_to_string(temp.path().join("birth-layout.kdl"))
             .expect("captured birth layout");
         let work_at = layout.find("    tab focus=true").expect("working tab");
-        let daemon_at = layout.find(r#"tab name="rimzd""#).expect("daemon tab");
+        let daemon_at = layout
+            .find(r#"tab name="dashboard""#)
+            .expect("dashboard tab");
         let log = shim_log(&temp);
         if expect_focused_first {
             assert!(
                 work_at < daemon_at,
-                "0.46+ birth must place focused tab before rimzd:\n{layout}"
+                "0.46+ birth must place focused tab before dashboard:\n{layout}"
             );
             assert!(
                 log.contains("--session rimz-test action move-tab left --tab-id 1"),
-                "0.46+ birth must move rimzd left to position 0 while detached:\n{log}"
+                "0.46+ birth must move dashboard left to position 0 while detached:\n{log}"
             );
         } else {
             assert!(
                 daemon_at < work_at,
-                "pre-0.46 birth must keep rimzd first:\n{layout}"
+                "pre-0.46 birth must keep dashboard first:\n{layout}"
             );
             assert!(
                 !log.contains("action move-tab"),
@@ -6454,7 +6452,7 @@ case " $* " in
       printf '[]\n'
       exit 0
     fi
-    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}},{{"id":2,"tab_id":1,"tab_position":1,"tab_name":"rimzd","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":3,"tab_id":1,"tab_position":1,"tab_name":"rimzd","title":"rimz daemon content","pane_columns":90,"pane_x":30}}]\n' ;;
+    printf '[{{"id":0,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":1,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"sh","pane_columns":90,"pane_x":30}},{{"id":2,"tab_id":1,"tab_position":1,"tab_name":"dashboard","title":"rimz-sidebar","pane_columns":30,"pane_x":0}},{{"id":3,"tab_id":1,"tab_position":1,"tab_name":"dashboard","title":"rimz daemon content","pane_columns":90,"pane_x":30}}]\n' ;;
   *" action move-tab "*) touch "$dir/moved" ;;
   *" action list-tabs "*)
     n=$(cat "$dir/list-panes-count" 2>/dev/null || echo 0)
@@ -6462,30 +6460,26 @@ case " $* " in
       exit 0
     fi
     if [ -f "$dir/moved" ]; then
-      printf '[{{"tab_id":1,"position":0,"name":"rimzd","selectable_tiled_panes_count":2}},{{"tab_id":0,"position":1,"name":"Tab #1","selectable_tiled_panes_count":2}}]\n'
+      printf '[{{"tab_id":1,"position":0,"name":"dashboard","selectable_tiled_panes_count":2}},{{"tab_id":0,"position":1,"name":"Tab #1","selectable_tiled_panes_count":2}}]\n'
     else
-      printf '[{{"tab_id":0,"position":0,"name":"Tab #1","selectable_tiled_panes_count":2}},{{"tab_id":1,"position":1,"name":"rimzd","selectable_tiled_panes_count":2}}]\n'
+      printf '[{{"tab_id":0,"position":0,"name":"Tab #1","selectable_tiled_panes_count":2}},{{"tab_id":1,"position":1,"name":"dashboard","selectable_tiled_panes_count":2}}]\n'
     fi ;;
 esac
 exit 0
 "#
         ));
-        let daemon = crate::mux::DaemonView {
-            name: "rimzd".to_owned(),
-            content: vec![crate::mux::HostPane {
+        let dashboard = crate::mux::DaemonView {
+            name: "dashboard".to_owned(),
+            panes: vec![crate::mux::HostPane {
                 argv: vec!["/usr/bin/rimz".to_owned(), "stats".to_owned()],
                 cwd: room.project_root.path().to_path_buf(),
             }],
-            hosts: Vec::new(),
-            loop_panel: crate::mux::HostPane {
-                argv: vec!["/usr/bin/rimz".to_owned(), "loop".to_owned()],
-                cwd: room.project_root.path().to_path_buf(),
-            },
+            lead: true,
         };
         let backend = room.backend(&shim);
         let sidebar = room.sidebar_options(120);
         backend
-            .create_session_with_sidebar(&sidebar, Some(&daemon))
+            .create_session_with_sidebar(&sidebar, &[dashboard])
             .unwrap_or_else(|err| {
                 panic!("zellij {version} birth must wait for ready listing: {err}")
             });
@@ -6497,9 +6491,9 @@ exit 0
         );
         let owners = super::tab_owner::read(&room.runtime, "rimz-test");
         let daemon_owner = owners.get(&1).unwrap_or_else(|| {
-            panic!("zellij {version}: rimzd owner must be recorded: {owners:?}")
+            panic!("zellij {version}: dashboard owner must be recorded: {owners:?}")
         });
-        assert_eq!(daemon_owner.base, "rimzd");
+        assert_eq!(daemon_owner.base, "dashboard");
         assert_eq!(
             daemon_owner.founders,
             vec![PaneId::from_parts(crate::MuxName::Zellij, "terminal_3")]
@@ -6510,7 +6504,7 @@ exit 0
             assert_eq!(desired.build, presence_plugin_build());
             assert!(
                 log.contains("--session rimz-test action move-tab left --tab-id 1"),
-                "0.46 birth must move rimzd to position 0 after layout materializes:\n{log}"
+                "0.46 birth must move dashboard to position 0 after layout materializes:\n{log}"
             );
             assert!(
                 !log.contains("rimz_presence_boot"),
@@ -6595,7 +6589,7 @@ exit 0
         let backend = room.backend(&shim);
         let sidebar = room.sidebar_options(120);
         backend
-            .create_session_with_sidebar(&sidebar, None)
+            .create_session_with_sidebar(&sidebar, &[])
             .expect("session rebirth succeeds");
 
         assert!(
@@ -6668,7 +6662,7 @@ exit 0
     );
 
     backend
-        .create_session_with_sidebar(&sidebar, None)
+        .create_session_with_sidebar(&sidebar, &[])
         .expect("0.46 rebirth without load_plugins succeeds");
 
     assert!(

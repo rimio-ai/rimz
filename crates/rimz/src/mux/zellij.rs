@@ -89,7 +89,7 @@ const MIN_BARS_LINK_PLUGIN_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 /// `active_tab_ids` during layout application, so `tab focus=true` on a
 /// non-leading tab never updates `global_last_active_tab_id` (which stays 0).
 /// Birthing the focused tab first gives it `tab_id = 0`, after which RimZ moves
-/// the daemon tab left to position 0 while detached.
+/// the leading background tab (`dashboard`) left to position 0 while detached.
 const MIN_DETACHED_TAB_ZERO_FOCUS_ZELLIJ_VERSION: (u32, u32, u32) = (0, 46, 0);
 
 /// Zellij 0.46 parks background `load_plugins` entries until the first client

@@ -224,7 +224,6 @@ Anything else escalates to `repair_daemon_view`, and a `Retry` outcome keeps the
 | [`reload.rs`](../../crates/rimz/src/reload.rs) | Shared record watcher, room-build follower and same-process exec helper |
 | [`reload/tests.rs`](../../crates/rimz/src/reload/tests.rs) | Record-change verification, executable staging and reload convergence tests |
 | [`cli/doctor/runtime.rs`](../../crates/rimz/src/cli/doctor/runtime.rs) | Read-only doctor runtime and multiplexer probes, the `daemon tab` row among them |
-| [`config/daemon.rs`](../../crates/rimz/src/config/daemon.rs) | `DaemonConfig` and `DaemonPane` |
 | [`pane.rs`](../../crates/rimz/src/pane.rs) | `VIEW_NAME`, the host markers, `command_is_host`, `command_is_claude_host`, `pane_runs_daemon_host`, `pane_is_host` |
 | [`remote_control.rs`](../../crates/rimz/src/remote_control.rs) | `room_config`, `ReadinessSnapshot`, `prepare_hosts`, `apply_runtime_toggle` |
 | [`room/judgment.rs`](../../crates/rimz/src/room/judgment.rs) | Start-time readiness and the hosts a fresh room turns off |

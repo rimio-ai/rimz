@@ -1,7 +1,8 @@
-//! KDL layout rendering for the Zellij backend: session birth (working tab,
-//! daemon view, resumed agents), the `new-tab --layout` background view, and
-//! the RAII temp file the async `--default-layout` parse reads from. Pure
-//! `&options → String` renderers — no backend state, no subprocess.
+//! KDL layout rendering for the Zellij backend: session birth (leading and
+//! trailing background views, resumed agents, working tab), the
+//! `new-tab --layout` background view, and the RAII temp file the async
+//! `--default-layout` parse reads from. Pure `&options → String` renderers —
+//! no backend state, no subprocess.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -91,30 +92,34 @@ fn sidebar_pane_kdl(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BirthTabOrder {
-    /// Emit `[daemon?, resume..., work]`: Zellij through 0.45.x honors
-    /// `tab focus=true` during detached birth, so `daemon` can be born first.
+    /// Emit `[leading..., resume..., work, trailing...]`: Zellij through
+    /// 0.45.x honors `tab focus=true` during detached birth, so leading
+    /// background views (`dashboard`) can be born first and trailing ones
+    /// (`rimzd`) last.
     DaemonFirst,
-    /// Emit the focused tab first (`tab_id = 0`), then `daemon` (`tab_id = 1`,
-    /// position 1), then any remaining tabs: Zellij 0.46+ drops
-    /// `tab focus=true` during detached birth and falls back to
-    /// `global_last_active_tab_id = 0` on first attach, so putting the focused
-    /// tab at `tab_id = 0` and moving `daemon` left to position 0 preserves
-    /// both first-attach focus and visual tab order.
+    /// Emit the focused tab first (`tab_id = 0`), then leading background
+    /// views (`dashboard`), then any remaining resume/work tabs, and trailing
+    /// background views (`rimzd`) last: Zellij 0.46+ drops `tab focus=true`
+    /// during detached birth and falls back to `global_last_active_tab_id = 0`
+    /// on first attach, so putting the focused tab at `tab_id = 0` and moving
+    /// leading background tabs left to position 0 preserves both first-attach
+    /// focus and visual tab order.
     FocusedFirst,
 }
 
-/// The session-birth layout for a room that leads with a daemon view and/or
-/// re-seeds prior agents. Resumed agents only come back as command panes the
-/// birth layout spells out. Under [`BirthTabOrder::DaemonFirst`] (Zellij
-/// through 0.45.x), tabs emit as `[daemon?, resume..., work]`, with
-/// `focus=true` on the most-recently-active resumed channel or else the working
-/// terminal. Under [`BirthTabOrder::FocusedFirst`] (Zellij 0.46+), when a
-/// daemon view is present the focused tab emits first (`tab_id = 0`) and the
-/// daemon tab second (`tab_id = 1`, position 1) so detached birth leaves
-/// `global_last_active_tab_id = 0` on the focused tab before the backend moves
-/// the daemon tab left to position 0.
+/// The session-birth layout for a room with optional background views
+/// (`dashboard` leading, `rimzd` trailing) and/or re-seeded prior agents.
+/// Resumed agents only come back as command panes the birth layout spells out.
+/// Under [`BirthTabOrder::DaemonFirst`] (Zellij through 0.45.x), tabs emit as
+/// `[leading..., resume..., work, trailing...]`, with `focus=true` on the
+/// most-recently-active resumed channel or else the working terminal. Under
+/// [`BirthTabOrder::FocusedFirst`] (Zellij 0.46+), the focused tab emits first
+/// (`tab_id = 0`) ahead of any leading background views so detached birth
+/// leaves `global_last_active_tab_id = 0` on the focused tab before the backend
+/// moves leading background tabs left to position 0, while trailing background
+/// views stay last.
 ///
-/// The same renderer also births the plain room (`None`, empty resume set). The
+/// The same renderer also births the plain room (`&[]`, `&[]`). The
 /// bare `tab` nodes are load-bearing: on Zellij 0.44.3 a layout carrying a
 /// `new_tab_template` but no tab node kills the background session instead of
 /// creating the implicit first tab. The terminal in the template is an explicit
@@ -142,7 +147,7 @@ pub(super) enum BirthTabOrder {
 /// `--default-mode`, so only the birth layout lands a client in locked mode.
 pub(super) fn render_session_layout(
     opts: &SidebarPaneOptions,
-    daemon: Option<&DaemonView>,
+    background_views: &[DaemonView],
     resume: &[ResumeTab],
     plugins: Option<&kdl::KdlDocument>,
     tab_order: BirthTabOrder,
@@ -160,27 +165,24 @@ pub(super) fn render_session_layout(
     let sidebar = sidebar_pane_kdl(opts, None, percent)?;
     let status_bar = status_bar_kdl(opts.config.status_bar);
 
-    let daemon_tab = match daemon {
-        Some(daemon) => {
-            let daemon_name = kdl_string(&daemon.name)?;
-            let body = render_daemon_columns(
-                &sidebar,
-                &daemon.content,
-                &daemon.hosts,
-                &daemon.loop_panel,
-                percent,
-                8,
-            )?;
-            Some(format!(
-                r#"    tab name={daemon_name} {{
+    let mut leading_tabs = Vec::new();
+    let mut trailing_tabs = Vec::new();
+    for view in background_views {
+        let view_name = kdl_string(&view.name)?;
+        let body = render_background_view_panes(&sidebar, &view.panes, 8)?;
+        let rendered = format!(
+            r#"    tab name={view_name} {{
 {body}
         {status_bar}
     }}
 "#,
-            ))
+        );
+        if view.lead {
+            leading_tabs.push(rendered);
+        } else {
+            trailing_tabs.push(rendered);
         }
-        None => None,
-    };
+    }
 
     // One tab per resumed channel, focusing the first (most-recently-active).
     let mut agent_tabs = Vec::with_capacity(resume.len());
@@ -224,20 +226,23 @@ pub(super) fn render_session_layout(
     let mut tabs = String::new();
     match tab_order {
         BirthTabOrder::DaemonFirst => {
-            if let Some(daemon_tab) = daemon_tab {
-                tabs.push_str(&daemon_tab);
+            for tab in leading_tabs {
+                tabs.push_str(&tab);
             }
             for tab in agent_tabs {
                 tabs.push_str(&tab);
             }
             tabs.push_str(&work_tab);
+            for tab in trailing_tabs {
+                tabs.push_str(&tab);
+            }
         }
         BirthTabOrder::FocusedFirst => {
             let mut agent_tabs = agent_tabs.into_iter();
             if let Some(first_agent) = agent_tabs.next() {
                 tabs.push_str(&first_agent);
-                if let Some(daemon_tab) = daemon_tab {
-                    tabs.push_str(&daemon_tab);
+                for tab in leading_tabs {
+                    tabs.push_str(&tab);
                 }
                 for tab in agent_tabs {
                     tabs.push_str(&tab);
@@ -245,9 +250,12 @@ pub(super) fn render_session_layout(
                 tabs.push_str(&work_tab);
             } else {
                 tabs.push_str(&work_tab);
-                if let Some(daemon_tab) = daemon_tab {
-                    tabs.push_str(&daemon_tab);
+                for tab in leading_tabs {
+                    tabs.push_str(&tab);
                 }
+            }
+            for tab in trailing_tabs {
+                tabs.push_str(&tab);
             }
         }
     }
@@ -279,10 +287,9 @@ fn kdl_string(value: &str) -> Result<String> {
         .map_err(|err| super::output_error(format!("escaping layout string: {err}")))
 }
 
-/// A tab layout born `sidebar | content | hosts…`: the global sidebar docked on
-/// the left, content panes in the middle, daemon hosts stacked on the right when
-/// present, and the optional compact-bar below. The render and daemon columns
-/// share the sidebar width verdict; content absorbs the center remainder.
+/// A tab layout born `sidebar | pane_0 | pane_1 | ...`: the global sidebar
+/// docked on the left, plain tiled panes side by side to its right, and the
+/// optional compact-bar below.
 /// Supplying this as `new-tab --layout` overrides the session template, so the
 /// sidebar is spelled out here rather than inherited. The sidebar runs from its
 /// own worktree cwd and each command pane from its own `cwd`. Every command pane
@@ -302,14 +309,7 @@ pub(super) fn render_background_view_layout(opts: &BackgroundViewOptions) -> Res
         .0;
     let sidebar = sidebar_pane_kdl(&opts.sidebar, Some(&opts.sidebar.cwd), percent)?;
     let status_bar = status_bar_kdl(opts.sidebar.config.status_bar);
-    let body = render_daemon_columns(
-        &sidebar,
-        &opts.view.content,
-        &opts.view.hosts,
-        &opts.view.loop_panel,
-        percent,
-        4,
-    )?;
+    let body = render_background_view_panes(&sidebar, &opts.view.panes, 4)?;
     // The body (sidebar + work area) is a nested vertical split above the
     // optional one-row compact-bar.
     Ok(format!(
@@ -381,93 +381,31 @@ fn render_undocked_tab_layout(opts: &TabOptions) -> Result<String> {
     ))
 }
 
-fn render_daemon_columns(
+fn render_background_view_panes(
     sidebar: &str,
-    content: &[HostPane],
-    daemons: &[HostPane],
-    loop_panel: &HostPane,
-    width_percent: u16,
+    panes: &[HostPane],
     indent: usize,
 ) -> Result<String> {
+    if panes.is_empty() {
+        return Err(super::output_error("background view has no panes"));
+    }
     let base = " ".repeat(indent);
     let child = " ".repeat(indent + 4);
-    let content_col = render_content_column(content, indent + 4)?;
-    let daemon_column = render_daemon_column(daemons, loop_panel, width_percent, indent + 4)?;
+    let mut rendered = String::new();
+    for (index, pane) in panes.iter().enumerate() {
+        rendered.push_str(&render_managed_command_pane(
+            &pane.argv,
+            &pane.cwd,
+            index == 0,
+            indent + 4,
+        )?);
+    }
     Ok(format!(
         r#"{base}pane split_direction="vertical" {{
 {child}{sidebar}
-{content_col}{daemon_column}{base}}}
+{rendered}{base}}}
 "#,
     ))
-}
-
-fn render_content_column(content: &[HostPane], indent: usize) -> Result<String> {
-    match content {
-        [] => Err(super::output_error("daemon view has no content panes")),
-        [pane] => render_managed_command_pane(&pane.argv, &pane.cwd, false, indent, None),
-        panes => {
-            let mut rendered = String::new();
-            for pane in panes {
-                rendered.push_str(&render_managed_command_pane(
-                    &pane.argv,
-                    &pane.cwd,
-                    false,
-                    indent + 4,
-                    None,
-                )?);
-            }
-            let base = " ".repeat(indent);
-            Ok(format!(
-                r#"{base}pane split_direction="horizontal" {{
-{rendered}{base}}}
-"#,
-            ))
-        }
-    }
-}
-
-fn render_daemon_column(
-    daemons: &[HostPane],
-    loop_panel: &HostPane,
-    width_percent: u16,
-    indent: usize,
-) -> Result<String> {
-    let size = format!("{}%", width_percent);
-    match daemons {
-        [] => render_managed_command_pane(
-            &loop_panel.argv,
-            &loop_panel.cwd,
-            true,
-            indent,
-            Some(&size),
-        ),
-        daemons => {
-            let mut rendered = String::new();
-            for (index, daemon) in daemons.iter().enumerate() {
-                rendered.push_str(&render_managed_command_pane(
-                    &daemon.argv,
-                    &daemon.cwd,
-                    index == 0,
-                    indent + 4,
-                    None,
-                )?);
-            }
-            rendered.push_str(&render_managed_command_pane(
-                &loop_panel.argv,
-                &loop_panel.cwd,
-                false,
-                indent + 4,
-                None,
-            )?);
-            let base = " ".repeat(indent);
-            let size = kdl_string(&size)?;
-            Ok(format!(
-                r#"{base}pane size={size} split_direction="horizontal" {{
-{rendered}{base}}}
-"#,
-            ))
-        }
-    }
 }
 
 fn render_sidebar_work_area(sidebar: &str, work_panes: &str, indent: usize) -> String {
@@ -545,7 +483,7 @@ fn render_command_pane(
     let fallback = super::pane_short_name(&pane.argv);
     let name = pane.name.as_deref().or(fallback.as_deref());
     let argv = super::env_prefixed(env, pane.argv.clone());
-    render_named_command_pane(&argv, cwd, focus, indent, None, name)
+    render_named_command_pane(&argv, cwd, focus, indent, name)
 }
 
 fn render_managed_command_pane(
@@ -553,9 +491,8 @@ fn render_managed_command_pane(
     cwd: &Path,
     focus: bool,
     indent: usize,
-    size: Option<&str>,
 ) -> Result<String> {
-    render_named_command_pane(argv, cwd, focus, indent, size, Some(&argv.join(" ")))
+    render_named_command_pane(argv, cwd, focus, indent, Some(&argv.join(" ")))
 }
 
 fn render_named_command_pane(
@@ -563,7 +500,6 @@ fn render_named_command_pane(
     cwd: &Path,
     focus: bool,
     indent: usize,
-    size: Option<&str>,
     name: Option<&str>,
 ) -> Result<String> {
     let (program, args) = argv
@@ -571,10 +507,6 @@ fn render_named_command_pane(
         .ok_or_else(|| super::output_error("command pane has no program"))?;
     let program = kdl_string(program)?;
     let cwd = kdl_string(&cwd.to_string_lossy())?;
-    let size_attr = match size {
-        Some(size) => format!(" size={}", kdl_string(size)?),
-        None => String::new(),
-    };
     let name_attr = match name {
         Some(name) => format!(" name={}", kdl_string(name)?),
         None => String::new(),
@@ -593,7 +525,7 @@ fn render_named_command_pane(
     let base = " ".repeat(indent);
     let child = " ".repeat(indent + 4);
     Ok(format!(
-        r#"{base}pane{size_attr}{focus_attr}{name_attr} cwd={cwd} {{
+        r#"{base}pane{focus_attr}{name_attr} cwd={cwd} {{
 {child}command {program}{args_line}
 {child}start_suspended false
 {child}close_on_exit true

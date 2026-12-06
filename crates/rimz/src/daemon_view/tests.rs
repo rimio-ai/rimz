@@ -1,6 +1,5 @@
 use super::*;
 use crate::agents::runtime_control::{RuntimeControlIssue, RuntimeControlReadiness};
-use crate::config::DaemonConfig;
 use crate::ids::MuxName;
 use std::path::PathBuf;
 
@@ -30,67 +29,256 @@ fn reopen_listing(panes: Vec<PaneRef>, authoritative: bool) -> PaneListing {
 }
 
 #[test]
-fn explicit_reopen_opens_only_an_authoritatively_closed_view() {
-    use crate::mux::BackgroundViewLaunch;
+fn explicit_reopen_opens_only_authoritatively_closed_views_for_each_target() {
     let resolve = || Some((reopen_record("current"), PathBuf::from("/build/rimz")));
     let prepare =
         |_: &record::WorkspaceRecord| Some(crate::remote_control::ReadinessSnapshot::disabled());
-    let mut opens = 0;
+    let build_dashboard = |_: &record::WorkspaceRecord, _: &Path| dashboard_view();
+    let build_daemons =
+        |_: &record::WorkspaceRecord, _: &Path, _: &crate::remote_control::ReadinessSnapshot| {
+            Some(daemons_view())
+        };
+    let no_daemons =
+        |_: &record::WorkspaceRecord, _: &Path, _: &crate::remote_control::ReadinessSnapshot| None;
+
+    // Dashboard target does not probe readiness and opens only dashboard.
+    let mut opened = Vec::new();
     assert_eq!(
         reopen_daemon_view_with(
+            ReopenTarget::Dashboard,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
-            prepare,
-            |_, _, _| {
-                opens += 1;
+            |_| panic!("dashboard reopen must not probe daemon readiness"),
+            build_daemons,
+            build_dashboard,
+            |view, _| {
+                opened.push(view.name);
                 Ok(BackgroundViewLaunch::Launched)
             },
         ),
         ReopenOutcome::Reopened,
-        "explicit repair must reopen a wholly closed view",
     );
-    assert_eq!(opens, 1);
+    assert_eq!(opened, [DASHBOARD_VIEW_NAME]);
+
+    // Present, non-authoritative, or error listings open nothing.
     for mut current in [
-        Ok(reopen_listing(vec![pane(None, Some(VIEW_NAME))], true)),
+        Ok(reopen_listing(
+            vec![pane(None, Some(DASHBOARD_VIEW_NAME))],
+            true,
+        )),
         Ok(reopen_listing(Vec::new(), false)),
         Err(crate::mux::MuxErr::NoSessionToAddress),
     ] {
         assert_eq!(
             reopen_daemon_view_with(
+                ReopenTarget::Dashboard,
                 || std::mem::replace(&mut current, Ok(reopen_listing(Vec::new(), false))),
                 resolve,
                 prepare,
-                |_, _, _| panic!("must not open a present or unknown view"),
+                build_daemons,
+                build_dashboard,
+                |_, _| panic!("must not open a present or unknown view"),
             ),
             ReopenOutcome::None,
         );
     }
+
+    // Daemons target refuses with NoDaemons when no host is scheduled.
     assert_eq!(
         reopen_daemon_view_with(
+            ReopenTarget::Daemons,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            |_, _, _| Err(crate::mux::MuxErr::NoSessionToAddress),
+            no_daemons,
+            build_dashboard,
+            |_, _| panic!("must not open empty daemons tab"),
+        ),
+        ReopenOutcome::NoDaemons,
+    );
+
+    // Daemons target opens only rimzd when hosts are scheduled.
+    let mut opened = Vec::new();
+    assert_eq!(
+        reopen_daemon_view_with(
+            ReopenTarget::Daemons,
+            || Ok(reopen_listing(Vec::new(), true)),
+            resolve,
+            prepare,
+            build_daemons,
+            build_dashboard,
+            |view, _| {
+                opened.push(view.name);
+                Ok(BackgroundViewLaunch::Launched)
+            },
+        ),
+        ReopenOutcome::Reopened,
+    );
+    assert_eq!(opened, [DAEMONS_VIEW_NAME]);
+
+    // All target reopens both views when both are closed and daemons are scheduled.
+    let mut opened = Vec::new();
+    assert_eq!(
+        reopen_daemon_view_with(
+            ReopenTarget::All,
+            || Ok(reopen_listing(Vec::new(), true)),
+            resolve,
+            prepare,
+            build_daemons,
+            build_dashboard,
+            |view, _| {
+                opened.push(view.name);
+                Ok(BackgroundViewLaunch::Launched)
+            },
+        ),
+        ReopenOutcome::Reopened,
+    );
+    assert_eq!(opened, [DASHBOARD_VIEW_NAME, DAEMONS_VIEW_NAME]);
+
+    // All target opens only dashboard (never NoDaemons) when no daemon is scheduled.
+    let mut opened = Vec::new();
+    assert_eq!(
+        reopen_daemon_view_with(
+            ReopenTarget::All,
+            || Ok(reopen_listing(Vec::new(), true)),
+            resolve,
+            prepare,
+            no_daemons,
+            build_dashboard,
+            |view, _| {
+                opened.push(view.name);
+                Ok(BackgroundViewLaunch::Launched)
+            },
+        ),
+        ReopenOutcome::Reopened,
+    );
+    assert_eq!(opened, [DASHBOARD_VIEW_NAME]);
+
+    // All target returns None when dashboard is open and no daemon is scheduled.
+    assert_eq!(
+        reopen_daemon_view_with(
+            ReopenTarget::All,
+            || Ok(reopen_listing(
+                vec![pane(None, Some(DASHBOARD_VIEW_NAME))],
+                true,
+            )),
+            resolve,
+            prepare,
+            no_daemons,
+            build_dashboard,
+            |_, _| panic!("must not open anything"),
+        ),
+        ReopenOutcome::None,
+    );
+
+    // Launch error, AlreadyRunning, and Deferred outcomes propagate.
+    assert_eq!(
+        reopen_daemon_view_with(
+            ReopenTarget::Dashboard,
+            || Ok(reopen_listing(Vec::new(), true)),
+            resolve,
+            prepare,
+            build_daemons,
+            build_dashboard,
+            |_, _| Err(crate::mux::MuxErr::NoSessionToAddress),
         ),
         ReopenOutcome::Failed,
     );
     assert_eq!(
         reopen_daemon_view_with(
+            ReopenTarget::Dashboard,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            |_, _, _| Ok(BackgroundViewLaunch::AlreadyRunning),
+            build_daemons,
+            build_dashboard,
+            |_, _| Ok(BackgroundViewLaunch::AlreadyRunning),
         ),
         ReopenOutcome::None,
     );
     assert_eq!(
         reopen_daemon_view_with(
+            ReopenTarget::Dashboard,
             || Ok(reopen_listing(Vec::new(), true)),
             resolve,
             prepare,
-            |_, _, _| Ok(BackgroundViewLaunch::Deferred),
+            build_daemons,
+            build_dashboard,
+            |_, _| Ok(BackgroundViewLaunch::Deferred),
         ),
         ReopenOutcome::Deferred,
+    );
+}
+
+#[test]
+fn explicit_reopen_skips_resolve_and_readiness_when_no_daemon_can_be_scheduled() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidebar = test_sidebar_options(dir.path(), "rimz-no-daemons");
+    let machine = crate::config::MachineConfig::default();
+
+    // All target with dashboard present and an unresolvable record/build in a
+    // no-daemon room narrows to Dashboard and returns None without resolving.
+    let present = MockBackgroundMux::with_views(&[DASHBOARD_VIEW_NAME]);
+    assert_eq!(
+        reopen_daemon_view_for(
+            &present,
+            &sidebar,
+            ReopenTarget::All,
+            false,
+            || panic!("present dashboard with no schedulable daemons must not resolve"),
+            &machine,
+        ),
+        ReopenOutcome::None,
+    );
+    assert_eq!(
+        present.opened_views.lock().unwrap().clone(),
+        vec![DASHBOARD_VIEW_NAME.to_owned()],
+    );
+
+    // Daemons target with an unresolvable record/build in a no-daemon room
+    // yields NoDaemons immediately before locking, listing, or resolving.
+    let empty = MockBackgroundMux::new(Duration::ZERO);
+    let lock = sidebar
+        .runtime
+        .sidebar_reconcile_lock(empty.name(), &sidebar.session_name);
+    let held =
+        crate::disk::lock::WorkspaceLock::acquire_with_timeout(&lock, Duration::from_secs(1))
+            .expect("hold sidebar reconcile lock");
+    assert_eq!(
+        reopen_daemon_view_for(
+            &empty,
+            &sidebar,
+            ReopenTarget::Daemons,
+            false,
+            || None,
+            &machine,
+        ),
+        ReopenOutcome::NoDaemons,
+    );
+    drop(held);
+    assert!(empty.opened_views.lock().unwrap().is_empty());
+
+    // All target with dashboard closed in a no-daemon room narrows to
+    // Dashboard, resolves once, and reopens only dashboard without probing.
+    let mut resolves = 0;
+    assert_eq!(
+        reopen_daemon_view_for(
+            &empty,
+            &sidebar,
+            ReopenTarget::All,
+            false,
+            || {
+                resolves += 1;
+                Some((reopen_record("current"), PathBuf::from("/build/rimz")))
+            },
+            &machine,
+        ),
+        ReopenOutcome::Reopened,
+    );
+    assert_eq!(resolves, 1);
+    assert_eq!(
+        empty.opened_views.lock().unwrap().clone(),
+        vec![DASHBOARD_VIEW_NAME.to_owned()],
     );
 }
 
@@ -101,6 +289,7 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
     let ready = Cell::new(false);
     let mut opened = None;
     let outcome = reopen_daemon_view_with(
+        ReopenTarget::Daemons,
         || Ok(reopen_listing(Vec::new(), true)),
         || {
             let build = if ready.get() { "new" } else { "old" };
@@ -116,8 +305,10 @@ fn explicit_reopen_refreshes_its_record_and_binary_after_readiness() {
         },
         |record, binary, _| {
             opened = Some((record.rimz_build.clone(), binary.to_path_buf()));
-            Ok(crate::mux::BackgroundViewLaunch::Launched)
+            Some(daemons_view())
         },
+        |_, _| dashboard_view(),
+        |_, _| Ok(BackgroundViewLaunch::Launched),
     );
     assert_eq!(outcome, ReopenOutcome::Reopened);
     assert_eq!(
@@ -131,13 +322,16 @@ fn explicit_reopen_refuses_inputs_that_become_unavailable_during_readiness() {
     let ready = std::cell::Cell::new(false);
     assert_eq!(
         reopen_daemon_view_with(
+            ReopenTarget::Daemons,
             || Ok(reopen_listing(Vec::new(), true)),
             || (!ready.get()).then(|| (reopen_record("old"), PathBuf::from("/old/rimz"))),
             |_| {
                 ready.set(true);
                 Some(crate::remote_control::ReadinessSnapshot::disabled())
             },
-            |_, _, _| Ok(crate::mux::BackgroundViewLaunch::Launched),
+            |_, _, _| Some(daemons_view()),
+            |_, _| dashboard_view(),
+            |_, _| Ok(BackgroundViewLaunch::Launched),
         ),
         ReopenOutcome::Failed,
     );
@@ -239,20 +433,40 @@ fn host(argv: &[&str]) -> HostPane {
     }
 }
 
-fn daemon_view() -> DaemonView {
+fn dashboard_view() -> DaemonView {
     DaemonView {
-        name: VIEW_NAME.to_owned(),
-        content: vec![host(&["rimz", "daemon", "content", "--slot", "0"])],
-        hosts: vec![
+        name: DASHBOARD_VIEW_NAME.to_owned(),
+        panes: vec![host(&[
+            "rimz",
+            "daemon",
+            "content",
+            "--workspace-id",
+            "ws_0123456789abcdef01234567",
+        ])],
+        lead: true,
+    }
+}
+
+fn daemons_view() -> DaemonView {
+    DaemonView {
+        name: DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![
             host(&["rimz", "codex", "app-server", "serve"]),
             host(&["claude", "remote-control", "--spawn", "worktree"]),
         ],
-        loop_panel: host(&["rimz", "loop", "watch", "--hold"]),
+        lead: false,
+    }
+}
+
+fn background_specs() -> BackgroundViewSpecs {
+    BackgroundViewSpecs {
+        dashboard: dashboard_view(),
+        daemons: daemons_view(),
     }
 }
 
 #[test]
-fn effective_view_keeps_a_healthy_host_when_its_sibling_account_fails() {
+fn effective_daemons_keeps_a_healthy_host_when_its_sibling_account_fails() {
     let dir = tempfile::tempdir().unwrap();
     let workspace_id = WorkspaceId::from_project_root(dir.path());
     let mut record: record::WorkspaceRecord = serde_json::from_value(serde_json::json!({
@@ -290,17 +504,17 @@ fn effective_view_keeps_a_healthy_host_when_its_sibling_account_fails() {
         ),
         Err(_) => crate::remote_control::ReadinessSnapshot::disabled(),
     };
-    let view = effective_daemon_view(
+    let view = effective_daemons_spec(
         &workspace_id,
         "rimz-demo",
         &record,
-        &machine,
         Path::new("/bin/rimz"),
         &readiness,
         false,
-    );
+    )
+    .expect("Claude host should keep the daemons view scheduled");
     assert!(
-        view.hosts
+        view.panes
             .iter()
             .any(|host| host_marker(host) == Some(ManagedPaneMarker::ClaudeRemoteControl)),
         "a failed codex account must not close the healthy Claude host"
@@ -327,7 +541,7 @@ fn effective_view_keeps_a_healthy_host_when_its_sibling_account_fails() {
 }
 
 #[test]
-fn daemon_view_spec_orders_the_ungated_broker_then_claude() {
+fn daemons_view_spec_orders_the_ungated_broker_then_claude_and_omits_empty_tab() {
     let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").expect("valid id");
     let rimz_bin = Path::new("/usr/bin/rimz");
     let project_root = Path::new("/proj");
@@ -346,9 +560,8 @@ fn daemon_view_spec_orders_the_ungated_broker_then_claude() {
             claude,
             RuntimeControlReadiness::Disabled,
         );
-        daemon_view_spec(DaemonViewSpecParams {
+        daemons_view_spec(DaemonsViewSpecParams {
             claude_host_argv: remote_control.claude_host_argv(),
-            daemon: &DaemonConfig::default(),
             rimz_bin,
             workspace_id: &workspace_id,
             session_name: "rimz-demo",
@@ -358,16 +571,14 @@ fn daemon_view_spec_orders_the_ungated_broker_then_claude() {
         })
     };
 
-    assert!(
-        spec(RuntimeControlReadiness::Disabled, false)
-            .hosts
-            .is_empty()
-    );
-    let codex = spec(RuntimeControlReadiness::Disabled, true);
-    assert_eq!(codex.hosts.len(), 1);
-    assert_eq!(codex.hosts[0].argv[0], "/usr/bin/rimz");
-    assert!(codex.hosts[0].argv.iter().any(|arg| arg == "app-server"));
-    assert_eq!(codex.hosts[0].cwd, worktree_root);
+    assert!(spec(RuntimeControlReadiness::Disabled, false).is_none());
+    let codex = spec(RuntimeControlReadiness::Disabled, true).expect("codex view");
+    assert_eq!(codex.name, DAEMONS_VIEW_NAME);
+    assert!(!codex.lead);
+    assert_eq!(codex.panes.len(), 1);
+    assert_eq!(codex.panes[0].argv[0], "/usr/bin/rimz");
+    assert!(codex.panes[0].argv.iter().any(|arg| arg == "app-server"));
+    assert_eq!(codex.panes[0].cwd, worktree_root);
 
     assert!(
         spec(
@@ -378,11 +589,12 @@ fn daemon_view_spec_orders_the_ungated_broker_then_claude() {
             )),
             false,
         )
-        .hosts
-        .is_empty()
+        .is_none()
     );
-    let claude = spec(ready(), false);
-    assert_eq!(claude.hosts.len(), 1);
+    let claude = spec(ready(), false).expect("claude view");
+    assert_eq!(claude.name, DAEMONS_VIEW_NAME);
+    assert!(!claude.lead);
+    assert_eq!(claude.panes.len(), 1);
     let mut wrapped = vec![
         "/usr/bin/rimz".to_owned(),
         "daemon".to_owned(),
@@ -392,85 +604,48 @@ fn daemon_view_spec_orders_the_ungated_broker_then_claude() {
         "--".to_owned(),
     ];
     wrapped.extend(claude_argv.clone());
-    assert_eq!(claude.hosts[0].argv, wrapped);
-    assert_eq!(claude.hosts[0].cwd, project_root);
+    assert_eq!(claude.panes[0].argv, wrapped);
+    assert_eq!(claude.panes[0].cwd, project_root);
 
-    let pair = spec(ready(), true);
-    assert_eq!(pair.hosts.len(), 2);
-    assert!(pair.hosts[0].argv.iter().any(|arg| arg == "app-server"));
-    assert_eq!(pair.hosts[1].argv, wrapped);
+    let pair = spec(ready(), true).expect("both hosts");
+    assert_eq!(pair.panes.len(), 2);
+    assert!(pair.panes[0].argv.iter().any(|arg| arg == "app-server"));
+    assert_eq!(pair.panes[1].argv, wrapped);
 }
 
 #[test]
-fn content_supervisors_carry_the_workspace_identity() {
+fn dashboard_view_spec_leads_with_one_stats_supervisor_carrying_workspace_id() {
     let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
-    let view = daemon_view_spec(DaemonViewSpecParams {
-        claude_host_argv: None,
-        daemon: &DaemonConfig::default(),
-        rimz_bin: Path::new("/usr/bin/rimz"),
-        workspace_id: &workspace_id,
-        session_name: "rimz-demo",
-        project_root: Path::new("/proj"),
-        worktree_root: Path::new("/proj/wt"),
-        codex_present: false,
-    });
-    for pane in view.content {
-        assert!(
-            pane.argv
-                .windows(2)
-                .any(|args| args == ["--workspace-id", workspace_id.as_str()]),
-            "content supervisor lacks its workspace: {:?}",
-            pane.argv
-        );
-    }
-}
-
-#[test]
-fn daemon_view_spec_keeps_content_and_loop_panel_without_hosts() {
-    let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").expect("valid id");
-    let view = daemon_view_spec(DaemonViewSpecParams {
-        claude_host_argv: None,
-        daemon: &DaemonConfig::default(),
-        rimz_bin: Path::new("/usr/bin/rimz"),
-        workspace_id: &workspace_id,
-        session_name: "rimz-demo",
-        project_root: Path::new("/proj"),
-        worktree_root: Path::new("/proj/wt"),
-        codex_present: false,
-    });
-
-    assert_eq!(view.name, VIEW_NAME);
-    assert!(view.hosts.is_empty());
-    assert_eq!(
-        view.content,
-        vec![content_supervisor_pane(
-            0,
-            Path::new("/usr/bin/rimz"),
-            Path::new("/proj/wt"),
-            &workspace_id,
-        )]
+    let view = dashboard_view_spec(
+        Path::new("/usr/bin/rimz"),
+        &workspace_id,
+        Path::new("/proj/wt"),
     );
+    assert_eq!(view.name, DASHBOARD_VIEW_NAME);
+    assert!(view.lead);
     assert_eq!(
-        view.loop_panel,
-        loop_panel(Path::new("/usr/bin/rimz"), Path::new("/proj/wt"))
+        view.panes,
+        vec![HostPane {
+            argv: vec![
+                "/usr/bin/rimz".to_owned(),
+                "daemon".to_owned(),
+                "content".to_owned(),
+                "--workspace-id".to_owned(),
+                workspace_id.to_string(),
+            ],
+            cwd: PathBuf::from("/proj/wt"),
+        }]
     );
 }
 
 #[test]
-fn planner_chains_an_empty_runtime_column_in_spec_order() {
-    let view = daemon_view();
-    let mut panes = vec![
-        pane_with_id(
-            "%1",
-            Some(crate::pane::SIDEBAR_CHROME_TITLE),
-            Some(VIEW_NAME),
-        ),
-        spawned_pane_with_id(
-            "%2",
-            "rimz daemon content --slot 0 --worktree-root /repo",
-            Some(VIEW_NAME),
-        ),
-    ];
+fn planner_chains_missing_daemons_side_by_side_in_spec_order() {
+    let view = daemons_view();
+    let mut panes = vec![pane_with_id(
+        "%1",
+        Some(crate::pane::SIDEBAR_CHROME_TITLE),
+        Some(DAEMONS_VIEW_NAME),
+    )];
 
     let RepairStep::Spawn {
         pane: broker,
@@ -484,12 +659,12 @@ fn planner_chains_an_empty_runtime_column_in_spec_order() {
         host_marker(&broker),
         Some(ManagedPaneMarker::CodexAppServer)
     );
-    assert_eq!(anchor_pane_id.raw(), "%2");
+    assert_eq!(anchor_pane_id.raw(), "%1");
     assert_eq!(direction, SplitDirection::Right);
     panes.push(spawned_pane_with_id(
-        "%3",
+        "%2",
         &broker.argv.join(" "),
-        Some(VIEW_NAME),
+        Some(DAEMONS_VIEW_NAME),
     ));
 
     let RepairStep::Spawn {
@@ -504,59 +679,50 @@ fn planner_chains_an_empty_runtime_column_in_spec_order() {
         host_marker(&claude),
         Some(ManagedPaneMarker::ClaudeRemoteControl)
     );
-    assert_eq!(anchor_pane_id.raw(), "%3");
-    assert_eq!(direction, SplitDirection::Down);
-    panes.push(spawned_pane_with_id(
-        "%4",
-        &claude.argv.join(" "),
-        Some(VIEW_NAME),
-    ));
-
-    let RepairStep::Spawn {
-        pane: panel,
-        anchor_pane_id,
-        direction,
-    } = next_repair_step(&panes, &view)
-    else {
-        panic!("loop-panel spawn")
-    };
-    assert_eq!(host_marker(&panel), Some(ManagedPaneMarker::LoopPanel));
-    assert_eq!(anchor_pane_id.raw(), "%4");
-    assert_eq!(direction, SplitDirection::Down);
+    assert_eq!(anchor_pane_id.raw(), "%2");
+    assert_eq!(direction, SplitDirection::Right);
 }
 
 #[test]
-fn planner_places_missing_claude_after_the_preceding_broker() {
-    let view = daemon_view();
-    let panes = [
-        spawned_pane_with_id("%2", "rimz daemon content --slot 0", Some(VIEW_NAME)),
-        spawned_pane_with_id("%3", "rimz codex app-server serve", Some(VIEW_NAME)),
-        spawned_pane_with_id("%5", "rimz loop watch --hold", Some(VIEW_NAME)),
-    ];
-
-    let RepairStep::Spawn {
-        pane,
-        anchor_pane_id,
-        direction,
-    } = next_repair_step(&panes, &view)
-    else {
-        panic!("Claude spawn")
-    };
-    assert_eq!(
-        host_marker(&pane),
-        Some(ManagedPaneMarker::ClaudeRemoteControl)
+fn planner_restores_missing_leading_host_left_of_trailing_host() {
+    let view = daemons_view();
+    let claude = spawned_pane_with_id(
+        "%3",
+        "claude remote-control --spawn worktree",
+        Some(DAEMONS_VIEW_NAME),
     );
-    assert_eq!(anchor_pane_id.raw(), "%3");
-    assert_eq!(direction, SplitDirection::Down);
+    let with_sidebar = [
+        pane_with_id(
+            "%1",
+            Some(crate::pane::SIDEBAR_CHROME_TITLE),
+            Some(DAEMONS_VIEW_NAME),
+        ),
+        claude.clone(),
+    ];
+    let without_sidebar = [claude];
+
+    for panes in [&with_sidebar[..], &without_sidebar[..]] {
+        let RepairStep::Spawn {
+            pane,
+            anchor_pane_id,
+            direction,
+        } = next_repair_step(panes, &view)
+        else {
+            panic!("broker spawn")
+        };
+        assert_eq!(host_marker(&pane), Some(ManagedPaneMarker::CodexAppServer));
+        assert_eq!(anchor_pane_id.raw(), "%3");
+        assert_eq!(direction, SplitDirection::Left);
+    }
 }
 
 #[test]
-fn planner_creates_the_content_column_from_the_sidebar() {
-    let view = daemon_view();
+fn planner_creates_dashboard_stats_right_of_the_sidebar() {
+    let view = dashboard_view();
     let sidebar = pane_with_id(
         "%1",
         Some(crate::pane::SIDEBAR_CHROME_TITLE),
-        Some(VIEW_NAME),
+        Some(DASHBOARD_VIEW_NAME),
     );
     let RepairStep::Spawn {
         pane,
@@ -564,38 +730,56 @@ fn planner_creates_the_content_column_from_the_sidebar() {
         direction,
     } = next_repair_step(std::slice::from_ref(&sidebar), &view)
     else {
-        panic!("content spawn")
+        panic!("dashboard stats spawn")
     };
 
-    assert_eq!(host_marker(&pane), Some(ManagedPaneMarker::ContentSlot(0)));
+    assert_eq!(host_marker(&pane), Some(ManagedPaneMarker::DashboardStats));
     assert_eq!(anchor_pane_id, sidebar.pane_id);
     assert_eq!(direction, SplitDirection::Right);
 }
 
 #[test]
-fn planner_treats_a_closed_view_as_deliberate() {
-    assert_eq!(next_repair_step(&[], &daemon_view()), RepairStep::Done);
+fn planner_keeps_closed_dashboard_closed_and_auto_opens_scheduled_daemons() {
     let outside = pane(Some("zsh"), Some("work"));
-    assert_eq!(
-        next_repair_step(std::slice::from_ref(&outside), &daemon_view()),
-        RepairStep::Done
-    );
+    for panes in [&[][..], std::slice::from_ref(&outside)] {
+        assert_eq!(next_repair_step(panes, &dashboard_view()), RepairStep::Done);
+        assert_eq!(
+            next_repair_step(panes, &daemons_view()),
+            RepairStep::Open,
+            "absent daemons tab with scheduled hosts must auto-open",
+        );
+        assert_eq!(
+            next_repair_step(panes, &empty_daemons_view()),
+            RepairStep::Done,
+            "absent daemons tab without scheduled hosts stays absent",
+        );
+    }
 }
 
 #[test]
-fn managed_pane_reconciliation_diffs_the_daemon_view_spec() {
+fn managed_pane_reconciliation_scopes_matching_strictly_by_view_name() {
     let present = [
         spawned_pane(
-            "rimz daemon content --slot 0 --worktree-root /repo",
-            Some(VIEW_NAME),
+            "rimz daemon content --workspace-id ws_0123456789abcdef01234567",
+            Some(DAEMONS_VIEW_NAME),
         ),
-        spawned_pane("rimz codex app-server serve", Some(VIEW_NAME)),
-        spawned_pane("rimz loop watch --hold", Some(VIEW_NAME)),
-        pane(Some("user shell"), Some(VIEW_NAME)),
+        spawned_pane("rimz codex app-server serve", Some(DAEMONS_VIEW_NAME)),
+        pane(Some("user shell"), Some(DAEMONS_VIEW_NAME)),
         spawned_pane("claude remote-control --spawn worktree", Some("work")),
+        spawned_pane(
+            "claude remote-control --spawn worktree",
+            Some(DASHBOARD_VIEW_NAME),
+        ),
     ];
 
-    let missing = managed_pane_reconciliation(&daemon_view(), &present)
+    // Dashboard ignores the content supervisor running in rimzd and does not
+    // close the Claude pane in dashboard.
+    let dashboard = managed_pane_reconciliation(&dashboard_view(), &present);
+    assert_eq!(dashboard.spawn.len(), 1);
+    assert!(dashboard.close.is_empty());
+
+    // Daemons ignores the Claude panes in `work` and `dashboard`.
+    let missing = managed_pane_reconciliation(&daemons_view(), &present)
         .spawn
         .into_iter()
         .map(|host| host.argv.join(" "))
@@ -605,30 +789,25 @@ fn managed_pane_reconciliation_diffs_the_daemon_view_spec() {
 
 #[test]
 fn title_identity_prevents_respawn_after_foreground_command_churn() {
-    let mut daemon_host = pane_with_id("%9", Some("claude-sdk"), Some(VIEW_NAME));
+    let mut daemon_host = pane_with_id("%9", Some("claude-sdk"), Some(DAEMONS_VIEW_NAME));
     daemon_host.title = Some("claude remote-control --spawn worktree".to_owned());
-    let reconciliation = managed_pane_reconciliation(&daemon_view(), &[daemon_host]);
-
+    let reconciliation = managed_pane_reconciliation(&daemons_view(), &[daemon_host]);
     assert!(
         !reconciliation
             .spawn
             .iter()
-            .any(|host| { host_marker(host) == Some(ManagedPaneMarker::ClaudeRemoteControl) })
+            .any(|host| host_marker(host) == Some(ManagedPaneMarker::ClaudeRemoteControl))
     );
-}
 
-#[test]
-fn title_identity_matches_content_supervisor_after_child_churn() {
-    let mut content = pane_with_id("%8", Some("rimz stats --refresh --hold"), Some(VIEW_NAME));
-    content.title = Some("rimz daemon content --slot 0".to_owned());
-    let reconciliation = managed_pane_reconciliation(&daemon_view(), &[content]);
-
-    assert!(
-        !reconciliation
-            .spawn
-            .iter()
-            .any(|host| { host_marker(host) == Some(ManagedPaneMarker::ContentSlot(0)) })
+    let mut content = pane_with_id(
+        "%8",
+        Some("rimz stats --refresh --hold"),
+        Some(DASHBOARD_VIEW_NAME),
     );
+    content.title =
+        Some("rimz daemon content --workspace-id ws_0123456789abcdef01234567".to_owned());
+    let reconciliation = managed_pane_reconciliation(&dashboard_view(), &[content]);
+    assert!(reconciliation.spawn.is_empty());
 }
 
 #[test]
@@ -637,22 +816,22 @@ fn reconciliation_closes_surplus_managed_panes_but_keeps_the_oldest() {
         spawned_pane_with_id(
             "%9",
             "claude remote-control --spawn worktree",
-            Some(VIEW_NAME),
+            Some(DAEMONS_VIEW_NAME),
         ),
         spawned_pane_with_id(
             "%7",
             "claude remote-control --spawn worktree",
-            Some(VIEW_NAME),
+            Some(DAEMONS_VIEW_NAME),
         ),
         spawned_pane_with_id(
             "%3",
             "claude remote-control --spawn worktree",
-            Some(VIEW_NAME),
+            Some(DAEMONS_VIEW_NAME),
         ),
     ];
 
     assert_eq!(
-        managed_pane_reconciliation(&daemon_view(), &panes).close,
+        managed_pane_reconciliation(&daemons_view(), &panes).close,
         vec![
             PaneId::from_parts(MuxName::Tmux, "%7"),
             PaneId::from_parts(MuxName::Tmux, "%9"),
@@ -661,47 +840,50 @@ fn reconciliation_closes_surplus_managed_panes_but_keeps_the_oldest() {
 }
 
 #[test]
-fn disabled_claude_host_selection_uses_title_and_stays_in_the_daemon_view() {
-    let mut daemon_host = pane_with_id("%4", Some("claude-sdk"), Some(VIEW_NAME));
+fn disabled_claude_host_selection_uses_title_and_stays_in_rimzd() {
+    let mut daemon_host = pane_with_id("%4", Some("claude-sdk"), Some(DAEMONS_VIEW_NAME));
     daemon_host.title = Some("claude remote-control --spawn worktree".to_owned());
     let daemon_host_id = daemon_host.pane_id.clone();
     let mut working_host = pane_with_id("%5", Some("claude-sdk"), Some("work"));
     working_host.title = Some("claude remote-control --spawn worktree".to_owned());
-    let user_pane = spawned_pane("nvim remote-control.md", Some(VIEW_NAME));
-    let panes = [daemon_host, working_host, user_pane];
+    let mut dashboard_host = pane_with_id("%6", Some("claude-sdk"), Some(DASHBOARD_VIEW_NAME));
+    dashboard_host.title = Some("claude remote-control --spawn worktree".to_owned());
+    let user_pane = spawned_pane("nvim remote-control.md", Some(DAEMONS_VIEW_NAME));
+    let panes = [daemon_host, working_host, dashboard_host, user_pane];
 
-    let mut disabled = daemon_view();
-    disabled
-        .hosts
-        .retain(|host| host_marker(host) != Some(ManagedPaneMarker::ClaudeRemoteControl));
     assert_eq!(
-        managed_pane_reconciliation(&disabled, &panes).close,
+        managed_pane_reconciliation(&empty_daemons_view(), &panes).close,
         vec![daemon_host_id]
     );
     assert!(
-        managed_pane_reconciliation(&daemon_view(), &panes)
+        managed_pane_reconciliation(&daemons_view(), &panes)
+            .close
+            .is_empty()
+    );
+    assert!(
+        managed_pane_reconciliation(&dashboard_view(), &panes)
             .close
             .is_empty()
     );
 }
 
 #[test]
-fn find_loop_panel_prefers_the_oldest_managed_pane() {
-    let older = spawned_pane_with_id("%2", "rimz loop watch --hold", Some(VIEW_NAME));
-    let newer = spawned_pane_with_id("%8", "rimz loop watch --hold", Some(VIEW_NAME));
-    assert_eq!(find_loop_panel(&[newer, older.clone()]), Some(&older));
-}
-
-#[test]
-fn claude_host_presence_requires_the_managed_pane_marker() {
-    let managed = spawned_pane("claude remote-control --spawn worktree", Some(VIEW_NAME));
+fn claude_host_presence_requires_the_managed_pane_marker_in_rimzd() {
+    let managed = spawned_pane(
+        "claude remote-control --spawn worktree",
+        Some(DAEMONS_VIEW_NAME),
+    );
+    let in_dashboard = spawned_pane(
+        "claude remote-control --spawn worktree",
+        Some(DASHBOARD_VIEW_NAME),
+    );
     let user_session = spawned_pane("claude", Some("work"));
-    let mut managed_after_churn = pane(Some("claude-sdk"), Some(VIEW_NAME));
+    let mut managed_after_churn = pane(Some("claude-sdk"), Some(DAEMONS_VIEW_NAME));
     managed_after_churn.title = Some("claude remote-control --spawn worktree".to_owned());
 
     assert!(claude_host_present(&[managed, user_session.clone()]));
     assert!(claude_host_present(&[managed_after_churn]));
-    assert!(!claude_host_present(&[user_session]));
+    assert!(!claude_host_present(&[user_session, in_dashboard]));
 }
 
 #[test]
@@ -719,8 +901,8 @@ fn wrapped_and_unwrapped_claude_hosts_keep_their_markers() {
                 command_marker(command),
                 command_matches_marker(command, &ManagedPaneMarker::ClaudeRemoteControl),
                 command_matches_marker(command, &ManagedPaneMarker::CodexAppServer),
-                command_matches_marker(command, &ManagedPaneMarker::LoopPanel),
-                claude_host_present(&[spawned_pane(command, Some(VIEW_NAME))]),
+                command_matches_marker(command, &ManagedPaneMarker::DashboardStats),
+                claude_host_present(&[spawned_pane(command, Some(DAEMONS_VIEW_NAME))]),
             )
         })
         .collect();
@@ -739,20 +921,28 @@ fn wrapped_and_unwrapped_claude_hosts_keep_their_markers() {
     );
 }
 
-fn healthy_daemon_frame(now_ms: u64, mux: MuxName) -> crate::sidebar::frame::PaneFrame {
+fn healthy_background_frame(now_ms: u64, mux: MuxName) -> crate::sidebar::frame::PaneFrame {
     let mut panes = vec![
-        spawned_pane_with_id("%2", "rimz daemon content --slot 0", Some(VIEW_NAME)),
-        spawned_pane_with_id("%3", "rimz codex app-server serve", Some(VIEW_NAME)),
+        spawned_pane_with_id(
+            "%2",
+            "rimz daemon content --workspace-id ws_0123456789abcdef01234567",
+            Some(DASHBOARD_VIEW_NAME),
+        ),
+        spawned_pane_with_id("%3", "rimz codex app-server serve", Some(DAEMONS_VIEW_NAME)),
         spawned_pane_with_id(
             "%4",
             "claude remote-control --spawn worktree",
-            Some(VIEW_NAME),
+            Some(DAEMONS_VIEW_NAME),
         ),
-        spawned_pane_with_id("%5", "rimz loop watch --hold", Some(VIEW_NAME)),
     ];
     for (index, pane) in panes.iter_mut().enumerate() {
         pane.pane_id = PaneId::from_parts(mux, format!("{}", index + 2));
         pane.session_name = "rimz-demo".to_owned();
+        pane.view_id = Some(if index == 0 {
+            "@1".to_owned()
+        } else {
+            "@2".to_owned()
+        });
     }
     crate::sidebar::frame::assemble_frame(panes, now_ms, "rimz-demo".to_owned())
 }
@@ -838,11 +1028,10 @@ fn a_waived_claude_host_gets_no_host_pane_though_machine_config_enables_it() {
                 }
             },
         );
-        effective_daemon_view(
+        effective_daemons_spec(
             &workspace_id,
             "rimz-demo",
             record,
-            &machine,
             Path::new("/bin/rimz"),
             &readiness,
             false,
@@ -851,12 +1040,13 @@ fn a_waived_claude_host_gets_no_host_pane_though_machine_config_enables_it() {
 
     assert!(
         view_for(&record)
-            .hosts
+            .expect("claude host scheduled")
+            .panes
             .iter()
             .any(|host| host_marker(host) == Some(ManagedPaneMarker::ClaudeRemoteControl))
     );
     record.remote_control_off = BTreeSet::from([crate::ids::AgentKind::new_unchecked("claude")]);
-    assert!(view_for(&record).hosts.is_empty());
+    assert!(view_for(&record).is_none());
 }
 
 #[test]
@@ -867,7 +1057,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
     let workspace_id = WorkspaceId::parse("ws_0123456789abcdef01234567").unwrap();
     let mut tracker = DaemonRepairTracker::new(workspace_id, "rimz-demo".to_owned());
     let now_ms = crate::utils::time::unix_now_ms();
-    let healthy = healthy_daemon_frame(now_ms, MuxName::Tmux);
+    let healthy = healthy_background_frame(now_ms, MuxName::Tmux);
     let builds = Cell::new(0);
     let repairs = Cell::new(0);
     let stamp = tracker_stamp(dir.path(), 1);
@@ -878,7 +1068,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || {
             builds.set(builds.get() + 1);
-            Some(daemon_view())
+            Some(background_specs())
         },
         |_| {
             repairs.set(repairs.get() + 1);
@@ -894,7 +1084,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || {
             builds.set(builds.get() + 1);
-            Some(daemon_view())
+            Some(background_specs())
         },
         |_| {
             repairs.set(repairs.get() + 1);
@@ -904,8 +1094,9 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
     assert_eq!((builds.get(), repairs.get()), (1, 1));
     assert_eq!(crate::proc::testkit::spawn_count(), spawns);
 
+    // Membership changes in either dashboard or rimzd trigger one repair pass.
     let mut changed = healthy.clone();
-    let mut shell = pane_with_id("%20", Some("zsh"), Some(VIEW_NAME));
+    let mut shell = pane_with_id("%20", Some("zsh"), Some(DASHBOARD_VIEW_NAME));
     shell.session_name = "rimz-demo".to_owned();
     let mut refs = changed.to_pane_refs();
     refs.push(shell);
@@ -934,7 +1125,7 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
         now_ms,
         || {
             builds.set(builds.get() + 1);
-            Some(daemon_view())
+            Some(background_specs())
         },
         |_| {
             repairs.set(repairs.get() + 1);
@@ -963,288 +1154,404 @@ fn daemon_tracker_skips_stable_healthy_frames_and_retries_failures() {
     );
 }
 
-mod shape {
-    use super::*;
-    use crate::mux::{PaneRect, ViewGeometry};
-
-    const CONTENT: &str = "rimz daemon content --slot 0";
-    const HOST: &str = "rimz codex app-server serve";
-    const LOOP: &str = "rimz loop watch --hold";
-
-    fn fixture(cells: &[(&str, u64, u64, u64, u64)], gap: u64) -> (Vec<PaneRef>, ViewGeometry) {
-        let mut panes = Vec::new();
-        let mut rectangles = Vec::new();
-        for (index, &(command, x, y, cols, rows)) in cells.iter().enumerate() {
-            let mut pane = spawned_pane_with_id(&format!("%{index}"), command, Some(VIEW_NAME));
-            pane.command = Some("foreground-child".to_owned());
-            rectangles.push(PaneRect {
-                pane_id: pane.pane_id.clone(),
-                x,
-                y,
-                cols,
-                rows,
-            });
-            panes.push(pane);
-        }
-        (
-            panes,
-            ViewGeometry {
-                panes: rectangles,
-                gap,
-            },
-        )
-    }
-
-    fn eddie(gap: u64) -> (Vec<PaneRef>, ViewGeometry) {
-        fixture(
-            &[
-                ("zsh", 0, 0, 64, 76),
-                (CONTENT, 64 + gap, 0, 127, 38),
-                (HOST, 191 + 2 * gap, 0, 64, 38),
-                (LOOP, 64 + gap, 38 + gap, 191 + gap, 38 - gap),
-            ],
-            gap,
-        )
-    }
-
-    #[test]
-    fn healthy_columns_allow_foreign_rows_and_missing_members_but_require_rectangles() {
-        for gap in [0, 1] {
-            let (mut panes, mut geometry) = fixture(
-                &[
-                    ("zsh", 0, 0, 64, 76),
-                    (CONTENT, 64 + gap, 0, 127, 38),
-                    ("user-shell", 64 + gap, 38 + gap, 127, 38 - gap),
-                    (HOST, 191 + 2 * gap, 0, 64, 38),
-                    (LOOP, 191 + 2 * gap, 38 + gap, 64, 38 - gap),
-                ],
-                gap,
-            );
-            assert_eq!(
-                judge_daemon_shape(&panes, Some(&geometry)),
-                DaemonShape::Healthy
-            );
-            panes.remove(4);
-            assert_eq!(
-                judge_daemon_shape(&panes, Some(&geometry)),
-                DaemonShape::Healthy
-            );
-            geometry.panes.remove(3);
-            assert_eq!(
-                judge_daemon_shape(&panes, Some(&geometry)),
-                DaemonShape::Unjudged
-            );
-            assert_eq!(judge_daemon_shape(&panes, None), DaemonShape::Unjudged);
-        }
-    }
-
-    #[test]
-    fn spanning_loop_is_repairable_and_its_close_and_respawn_reach_a_fixpoint() {
-        for gap in [0, 1] {
-            let (panes, geometry) = eddie(gap);
-            assert_eq!(
-                judge_daemon_shape(&panes, Some(&geometry)),
-                DaemonShape::Repairable {
-                    faults: vec![
-                        DaemonShapeFault::ContentNotFullHeight,
-                        DaemonShapeFault::RuntimeSplit
-                    ],
-                }
-            );
-            let mut repaired = geometry.clone();
-            repaired.panes[1].rows = 76;
-            repaired.panes[3].x = repaired.panes[2].x;
-            repaired.panes[3].cols = repaired.panes[2].cols;
-            assert_eq!(
-                judge_daemon_shape(&panes, Some(&repaired)),
-                DaemonShape::Healthy
-            );
-        }
-    }
-
-    #[test]
-    fn other_shapes_are_report_only_in_fault_order() {
-        let cases = [
-            (
-                vec![
-                    (CONTENT, 0, 0, 80, 20),
-                    (LOOP, 0, 20, 80, 20),
-                    (HOST, 80, 0, 40, 40),
-                ],
-                vec![
-                    DaemonShapeFault::ContentNotFullHeight,
-                    DaemonShapeFault::RuntimeSplit,
-                ],
-            ),
-            (
-                vec![(CONTENT, 0, 0, 80, 20), (LOOP, 0, 20, 80, 20)],
-                vec![
-                    DaemonShapeFault::ContentNotFullHeight,
-                    DaemonShapeFault::RuntimeNotFullHeight,
-                    DaemonShapeFault::RuntimeLeftOfContent,
-                ],
-            ),
-            (
-                vec![
-                    (CONTENT, 0, 0, 80, 40),
-                    (HOST, 80, 0, 40, 40),
-                    (LOOP, 120, 0, 40, 40),
-                ],
-                vec![DaemonShapeFault::RuntimeSplit],
-            ),
-            (
-                vec![
-                    (CONTENT, 0, 0, 80, 40),
-                    (HOST, 80, 0, 40, 20),
-                    ("zsh", 80, 20, 20, 20),
-                    ("zsh", 100, 20, 20, 20),
-                ],
-                vec![DaemonShapeFault::RuntimeNotFullHeight],
-            ),
-            (
-                vec![
-                    (CONTENT, 80, 0, 80, 40),
-                    (HOST, 0, 0, 80, 20),
-                    (LOOP, 0, 20, 80, 20),
-                ],
-                vec![DaemonShapeFault::RuntimeLeftOfContent],
-            ),
-            (
-                vec![
-                    (CONTENT, 0, 0, 80, 20),
-                    ("rimz daemon content --slot 1", 80, 0, 40, 40),
-                    (LOOP, 0, 20, 80, 20),
-                ],
-                vec![
-                    DaemonShapeFault::ContentSplit,
-                    DaemonShapeFault::RuntimeNotFullHeight,
-                ],
-            ),
-        ];
-        for (cells, faults) in cases {
-            let (panes, geometry) = fixture(&cells, 0);
-            assert_eq!(
-                judge_daemon_shape(&panes, Some(&geometry)),
-                DaemonShape::Misshapen { faults }
-            );
-        }
-        let (mut panes, mut geometry) = eddie(0);
-        geometry.panes[0].rows = 38;
-        let shell = pane_with_id("%9", Some("zsh"), Some(VIEW_NAME));
-        geometry.panes.push(PaneRect {
-            pane_id: shell.pane_id.clone(),
-            x: 0,
-            y: 38,
-            cols: 64,
-            rows: 38,
-        });
-        panes.push(shell);
-        assert_eq!(
-            judge_daemon_shape(&panes, Some(&geometry)),
-            DaemonShape::Misshapen {
-                faults: vec![
-                    DaemonShapeFault::ContentNotFullHeight,
-                    DaemonShapeFault::RuntimeSplit
-                ],
-            },
-            "aligned sidebar neighbours would fill the loop instead"
-        );
-    }
-
-    #[test]
-    fn shape_close_uses_only_the_post_wake_decision_and_propagates_failures() {
-        use std::cell::RefCell;
-        let panel = PaneId::from_parts(MuxName::Tmux, "%3");
-        let other = PaneId::from_parts(MuxName::Tmux, "%4");
-        for (fresh, wake_ok, close_ok, expected) in [
-            (Some(panel.clone()), true, true, ShapeCloseOutcome::Closed),
-            (Some(other), true, true, ShapeCloseOutcome::Left),
-            (None, true, true, ShapeCloseOutcome::Left),
-            (Some(panel.clone()), false, true, ShapeCloseOutcome::Retry),
-            (Some(panel.clone()), true, false, ShapeCloseOutcome::Retry),
-        ] {
-            let events = RefCell::new(Vec::new());
-            assert_eq!(
-                close_shape_loop_with(
-                    &panel,
-                    || {
-                        events.borrow_mut().push("wake");
-                        wake_ok
-                    },
-                    || {
-                        events.borrow_mut().push("read");
-                        Ok(fresh.clone())
-                    },
-                    || {
-                        events.borrow_mut().push("close");
-                        close_ok
-                    },
-                ),
-                expected
-            );
-            let expected_events = if !wake_ok {
-                vec!["wake"]
-            } else if fresh.as_ref() == Some(&panel) {
-                vec!["wake", "read", "close"]
-            } else {
-                vec!["wake", "read"]
-            };
-            assert_eq!(*events.borrow(), expected_events);
-        }
-        assert_eq!(
-            close_shape_loop_with(
-                &panel,
-                || true,
-                || Err(crate::mux::MuxErr::Output {
-                    program: "fake".into(),
-                    reason: "read failed".into()
-                }),
-                || panic!("a failed fresh read must not close")
-            ),
-            ShapeCloseOutcome::Retry
-        );
-    }
-}
-
 #[test]
-fn daemon_frame_classifier_repairs_bad_truth_and_preserves_closed_view() {
+fn daemon_frame_classifier_repairs_bad_truth_and_handles_absent_views() {
     let now_ms = crate::utils::time::unix_now_ms();
+    let specs = background_specs();
+    let no_daemons = BackgroundViewSpecs {
+        dashboard: dashboard_view(),
+        daemons: empty_daemons_view(),
+    };
     for mux in [MuxName::Tmux, MuxName::Zellij] {
-        let healthy = healthy_daemon_frame(now_ms, mux);
+        let healthy = healthy_background_frame(now_ms, mux);
         assert_eq!(
-            classify_daemon_frame(Some(&healthy), "rimz-demo", &daemon_view(), now_ms),
+            classify_daemon_frame(Some(&healthy), "rimz-demo", &specs, now_ms),
             DaemonFrameAction::Skip,
         );
 
         let mut missing = healthy.clone();
         // Removing one pane directly is the backend-neutral missing case.
-        missing.tabs[0].panes.pop();
+        missing
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.name.as_deref() == Some(DAEMONS_VIEW_NAME))
+            .unwrap()
+            .panes
+            .pop();
         assert_eq!(
-            classify_daemon_frame(Some(&missing), "rimz-demo", &daemon_view(), now_ms),
+            classify_daemon_frame(Some(&missing), "rimz-demo", &specs, now_ms),
             DaemonFrameAction::Repair,
         );
         assert_eq!(
-            classify_daemon_frame(Some(&healthy), "other", &daemon_view(), now_ms),
+            classify_daemon_frame(Some(&healthy), "other", &specs, now_ms),
             DaemonFrameAction::Repair,
         );
         assert_eq!(
             classify_daemon_frame(
                 Some(&healthy),
                 "rimz-demo",
-                &daemon_view(),
+                &specs,
                 now_ms + crate::sidebar::timing::EVENT_PANE_TTL.as_millis() as u64 + 1,
             ),
             DaemonFrameAction::Repair,
         );
 
-        let closed = crate::sidebar::frame::assemble_frame(
+        // Both background views closed: skips when no daemons are scheduled
+        // (dashboard stays closed), repairs to auto-open rimzd when daemons
+        // are scheduled.
+        let both_closed = crate::sidebar::frame::assemble_frame(
             vec![pane(Some("zsh"), Some("work"))],
             now_ms,
             "rimz-demo".to_owned(),
         );
         assert_eq!(
-            classify_daemon_frame(Some(&closed), "rimz-demo", &daemon_view(), now_ms),
+            classify_daemon_frame(Some(&both_closed), "rimz-demo", &no_daemons, now_ms),
+            DaemonFrameAction::Skip,
+        );
+        assert_eq!(
+            classify_daemon_frame(Some(&both_closed), "rimz-demo", &specs, now_ms),
+            DaemonFrameAction::Repair,
+        );
+
+        // Only dashboard closed while rimzd is healthy: stays closed (Skip).
+        let mut only_dashboard_closed = healthy.clone();
+        only_dashboard_closed
+            .tabs
+            .retain(|tab| tab.name.as_deref() != Some(DASHBOARD_VIEW_NAME));
+        assert_eq!(
+            classify_daemon_frame(Some(&only_dashboard_closed), "rimz-demo", &specs, now_ms),
             DaemonFrameAction::Skip,
         );
     }
+}
+
+#[test]
+fn dashboard_stats_marker_requires_managed_rimz_supervisor_argv() {
+    let cases = [
+        (
+            "rimz daemon content --workspace-id ws_0123456789abcdef01234567",
+            true,
+        ),
+        (
+            "/state/builds/current/rimz daemon content --workspace-id ws_0123456789abcdef01234567",
+            true,
+        ),
+        (
+            "/usr/bin/rimz daemon content --workspace-id=ws_0123456789abcdef01234567",
+            true,
+        ),
+        (
+            "env FOO=1 /usr/bin/rimz daemon content --workspace-id ws_0123456789abcdef01234567",
+            true,
+        ),
+        ("nvim daemon content", false),
+        (
+            "nvim daemon content --workspace-id ws_0123456789abcdef01234567",
+            false,
+        ),
+        ("rimz daemon content", false),
+        ("rimz daemon content --workspace-id", false),
+        ("rimz daemon content --workspace-id=", false),
+        ("rimz daemon content --workspace-id --other", false),
+        (
+            "echo rimz daemon content --workspace-id ws_0123456789abcdef01234567",
+            false,
+        ),
+        (
+            "rimz daemon host --workspace-id ws_0123456789abcdef01234567 -- claude remote-control",
+            false,
+        ),
+    ];
+    let results: Vec<_> = cases
+        .iter()
+        .map(|(command, _)| (*command, command_is_dashboard_stats(command)))
+        .collect();
+    let expected = cases.to_vec();
+    assert_eq!(results, expected);
+}
+
+struct MockBackgroundMux {
+    opened_views: std::sync::Mutex<Vec<String>>,
+    open_delay: Duration,
+}
+
+impl MockBackgroundMux {
+    fn new(open_delay: Duration) -> Self {
+        Self {
+            opened_views: std::sync::Mutex::new(Vec::new()),
+            open_delay,
+        }
+    }
+
+    fn with_views(views: &[&str]) -> Self {
+        Self {
+            opened_views: std::sync::Mutex::new(
+                views.iter().map(|name| (*name).to_owned()).collect(),
+            ),
+            open_delay: Duration::ZERO,
+        }
+    }
+}
+
+impl MuxBackend for MockBackgroundMux {
+    fn name(&self) -> MuxName {
+        MuxName::Tmux
+    }
+    fn list_panes(&self, _opts: PaneListOptions) -> crate::mux::Result<PaneListing> {
+        let views = self.opened_views.lock().unwrap();
+        let panes = views
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                let cmd = if name == DASHBOARD_VIEW_NAME {
+                    "rimz daemon content --workspace-id ws_0123456789abcdef01234567"
+                } else {
+                    "rimz codex app-server serve"
+                };
+                spawned_pane_with_id(&format!("%{}", idx + 2), cmd, Some(name))
+            })
+            .collect();
+        Ok(reopen_listing(panes, true))
+    }
+    fn open_background_view(
+        &self,
+        opts: &BackgroundViewOptions,
+    ) -> crate::mux::Result<BackgroundViewLaunch> {
+        let already = self
+            .opened_views
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == &opts.view.name);
+        if already {
+            return Ok(BackgroundViewLaunch::AlreadyRunning);
+        }
+        if !self.open_delay.is_zero() {
+            // Hold the gap between tmux's name check and window creation so an
+            // unlocked birth and locked auto-open reliably interleave.
+            std::thread::sleep(self.open_delay);
+        }
+        self.opened_views
+            .lock()
+            .unwrap()
+            .push(opts.view.name.clone());
+        Ok(BackgroundViewLaunch::Launched)
+    }
+    fn split_pane(&self, _opts: SplitPaneOptions) -> crate::mux::Result<Option<PaneId>> {
+        unreachable!()
+    }
+    fn open_tab(&self, _opts: &crate::mux::TabOptions) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn show_view(&self, _session: &str, _name: &str) -> crate::mux::Result<crate::mux::ViewShown> {
+        unreachable!()
+    }
+    fn ensure_session(&self, _opts: &crate::mux::SessionOptions) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn attach_command(
+        &self,
+        _name: &str,
+        _config: &crate::config::MultiplexerConfig,
+    ) -> crate::mux::CommandSpec {
+        unreachable!()
+    }
+    fn attach_existing_command(&self, _name: &str) -> crate::mux::CommandSpec {
+        unreachable!()
+    }
+    fn attach_readonly_command(&self, _name: &str) -> crate::mux::CommandSpec {
+        unreachable!()
+    }
+    fn detach(&self, _name: &str) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn kill_session(&self, _name: &str) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn list_sessions_within(&self, _timeout: Duration) -> crate::mux::Result<Vec<String>> {
+        unreachable!()
+    }
+    fn pane_content_size(
+        &self,
+        _pane: &PaneId,
+        _session: Option<&str>,
+        _timeout: Duration,
+    ) -> crate::mux::Result<Option<crate::mux::PaneContentSize>> {
+        unreachable!()
+    }
+    fn append_companion_pane(
+        &self,
+        _opts: SplitPaneOptions,
+    ) -> Result<crate::mux::CompanionPaneAppend, crate::mux::CompanionAppendErr> {
+        unreachable!()
+    }
+    fn focus_pane(&self, _pane: &PaneId, _session: Option<&str>) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn toggle_fullscreen(&self, _pane: &PaneId, _session: Option<&str>) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn nudge_sidebar_width(
+        &self,
+        _session: &str,
+        _pane: &PaneId,
+        _current_cols: u16,
+        _target_cols: u16,
+    ) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn record_sidebar_width_default(&self, _session: &str, _cols: u16) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn capture_pane(
+        &self,
+        _pane: &PaneId,
+        _session: &str,
+        _lines: Option<u16>,
+        _ansi: bool,
+    ) -> crate::mux::Result<crate::mux::PaneCapture> {
+        unreachable!()
+    }
+    fn send_keys(&self, _pane: &PaneId, _session: &str, _text: &str) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn send_key(
+        &self,
+        _pane: &PaneId,
+        _session: &str,
+        _key: crate::pane::keys::NamedKey,
+    ) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn paste_text(&self, _pane: &PaneId, _session: &str, _text: &str) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn open_sidebar(
+        &self,
+        _opts: &SidebarPaneOptions,
+        _background_views: &[DaemonView],
+    ) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn reconcile_sidebars(
+        &self,
+        _opts: &SidebarPaneOptions,
+        _live: &dyn crate::mux::SidebarLivenessSource,
+        _scope: crate::mux::ReconcileScope,
+    ) -> crate::mux::Result<crate::mux::SidebarRecovery> {
+        unreachable!()
+    }
+    fn close_duplicate_sidebars(
+        &self,
+        _session_name: &str,
+        _workspace_id: &WorkspaceId,
+        _live: &dyn crate::mux::SidebarLivenessSource,
+    ) -> crate::mux::Result<crate::mux::SidebarRecovery> {
+        unreachable!()
+    }
+    fn confirm_resume_tabs(
+        &self,
+        _session: &str,
+        _tabs: &[crate::mux::ResumeTab],
+    ) -> Vec<Result<(), crate::mux::ResumeTabUnconfirmed>> {
+        unreachable!()
+    }
+    fn rename_tab(
+        &self,
+        _session: &str,
+        _anchor: &PaneId,
+        _name: &str,
+        _intent: crate::mux::tab_name::TabNameIntent,
+    ) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn close_pane(&self, _session: &str, _pane: &PaneId) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn close_tab_of_pane(&self, _session: &str, _pane: &PaneId) -> crate::mux::Result<()> {
+        unreachable!()
+    }
+    fn version(&self) -> crate::mux::Result<String> {
+        unreachable!()
+    }
+}
+
+fn test_sidebar_options(dir: &Path, session: &str) -> SidebarPaneOptions {
+    let workspace_id = WorkspaceId::from_project_root(dir);
+    let state = StatePaths::under(workspace_id.clone(), dir).unwrap();
+    let runtime = RuntimePaths::for_state_under(&state, dir);
+    SidebarPaneOptions::for_recorded_room(
+        &runtime,
+        &workspace_id,
+        session,
+        dir,
+        dir,
+        &crate::config::MachineConfig::default(),
+        PathBuf::from("/usr/bin/rimz"),
+    )
+}
+
+#[test]
+fn birth_open_and_auto_open_serialize_under_sidebar_reconcile_lock() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = tempfile::tempdir().unwrap();
+    let sidebar = test_sidebar_options(dir.path(), "rimz-race");
+    let view = DaemonView {
+        name: DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![host(&["rimz", "codex", "app-server", "serve"])],
+        lead: false,
+    };
+    let backend = Arc::new(MockBackgroundMux::new(Duration::from_millis(80)));
+    let start = Arc::new(Barrier::new(2));
+
+    std::thread::scope(|scope| {
+        let backend_a = Arc::clone(&backend);
+        let start_a = Arc::clone(&start);
+        let sidebar_a = sidebar.clone();
+        let view_a = view.clone();
+        scope.spawn(move || {
+            start_a.wait();
+            let _ = open_background_view_for_birth(backend_a.as_ref(), &sidebar_a, &view_a);
+        });
+
+        let backend_b = Arc::clone(&backend);
+        let start_b = Arc::clone(&start);
+        let sidebar_b = sidebar.clone();
+        let view_b = view.clone();
+        scope.spawn(move || {
+            start_b.wait();
+            let _ = open_absent_view(backend_b.as_ref(), &sidebar_b, &view_b);
+        });
+    });
+
+    let opened = backend.opened_views.lock().unwrap().clone();
+    assert_eq!(
+        opened,
+        vec![DAEMONS_VIEW_NAME.to_owned()],
+        "birth and tracker auto-open must serialize on the reconcile lock so only one rimzd view opens",
+    );
+}
+
+#[test]
+fn birth_opens_dashboard_even_when_sidebar_reconcile_lock_is_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidebar = test_sidebar_options(dir.path(), "rimz-busy-lock");
+    let backend = MockBackgroundMux::new(Duration::ZERO);
+    let lock = sidebar
+        .runtime
+        .sidebar_reconcile_lock(backend.name(), &sidebar.session_name);
+    let _held =
+        crate::disk::lock::WorkspaceLock::acquire_with_timeout(&lock, Duration::from_secs(1))
+            .expect("hold sidebar reconcile lock");
+
+    let launch = open_background_view_for_birth(&backend, &sidebar, &dashboard_view());
+    assert!(
+        matches!(launch, Some(Ok(BackgroundViewLaunch::Launched))),
+        "dashboard birth must not wait on or skip for a busy sidebar reconcile lock: {launch:?}",
+    );
+    assert_eq!(
+        backend.opened_views.lock().unwrap().clone(),
+        vec![DASHBOARD_VIEW_NAME.to_owned()],
+    );
 }

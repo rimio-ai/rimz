@@ -1,6 +1,6 @@
-//! `rimz tab` — show the room's fixed views: the dashboard and the numbered
-//! terminals. stdout stays empty, so a key binding never opens tmux's
-//! `run-shell` overlay.
+//! `rimz tab` — show the room's fixed views: the dashboard, the daemons tab,
+//! and the numbered terminals. stdout stays empty, so a key binding never opens
+//! tmux's `run-shell` overlay.
 
 use std::io::Write;
 
@@ -23,6 +23,11 @@ enum TabSubcmd {
         #[arg(long)]
         session_name: Option<String>,
     },
+    /// Show the daemons tab (`rimzd`), opening it when absent and a room daemon is scheduled.
+    Daemons {
+        #[arg(long)]
+        session_name: Option<String>,
+    },
     /// Show terminal N, a shell tab at the main checkout, opening it on first use.
     Terminal {
         #[arg(value_parser = clap::value_parser!(u8).range(1..=9))]
@@ -35,6 +40,7 @@ enum TabSubcmd {
 pub fn run(args: TabArgs, globals: &GlobalFlags) -> Result<()> {
     let (verb, session_name) = match &args.command {
         TabSubcmd::Dashboard { session_name } => ("dashboard", session_name),
+        TabSubcmd::Daemons { session_name } => ("daemons", session_name),
         TabSubcmd::Terminal { session_name, .. } => ("terminal", session_name),
     };
     let session = match session_name {
@@ -54,6 +60,7 @@ pub fn run(args: TabArgs, globals: &GlobalFlags) -> Result<()> {
     )?;
     let shown = match args.command {
         TabSubcmd::Dashboard { .. } => room.show_dashboard()?,
+        TabSubcmd::Daemons { .. } => room.show_daemons()?,
         TabSubcmd::Terminal { n, .. } => room.show_terminal(n)?,
     };
     if shown == FixedView::NoClient {
@@ -80,6 +87,8 @@ mod tests {
         for argv in [
             &["rimz", "tab", "terminal", "9", "--session-name", "room"][..],
             &["rimz", "tab", "dashboard"][..],
+            &["rimz", "tab", "daemons"][..],
+            &["rimz", "tab", "daemons", "--session-name", "room"][..],
         ] {
             assert!(crate::cli::Cli::try_parse_from(argv).is_ok(), "{argv:?}");
         }

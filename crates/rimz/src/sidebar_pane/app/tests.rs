@@ -1866,7 +1866,7 @@ fn bell_rings_only_for_unread_owned_panes_off_daemon_views() {
     // Link/reminder path bypasses the unread re-check and rings on an owned pane.
     assert!(bell_decision(&running, std::slice::from_ref(&work), false).fired());
 
-    // A daemon-only view (rimzd) never rings, on either path.
+    // A managed background view (`dashboard` or `rimzd`) never rings, on either path.
     let daemon = scene(true, AgentStatus::Waiting, true);
     assert_eq!(
         bell_decision(&daemon, std::slice::from_ref(&work), true),

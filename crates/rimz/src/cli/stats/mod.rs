@@ -118,7 +118,7 @@ pub struct StatsArgs {
     /// Open the held view, refreshing every 60s and re-centring on resize.
     #[arg(long, conflicts_with = "json")]
     pub refresh: bool,
-    /// Keep the refreshing panel alive through Ctrl-C in the rimzd daemon view.
+    /// Keep the refreshing panel alive through Ctrl-C in the dashboard tab.
     /// Set only by the view.
     #[arg(long, hide = true, requires = "refresh")]
     pub hold: bool,

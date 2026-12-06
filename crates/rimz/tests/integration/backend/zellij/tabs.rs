@@ -170,7 +170,7 @@ fn companion_stack_preserves_processes_sidebar_and_focus_until_full() {
         refresh_ms: None,
     };
     publish_room_bin(room.path(), &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("sidebar");
     wait_for_pane_count(room.path(), room.name(), 2);
     let mut client = AttachedClient::attach(&room, 180, 28);
     let source = expect_list_panes(room.path(), room.name())
@@ -847,7 +847,7 @@ fn open_tab_unfocused_routes_input_back_to_source() {
     };
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open_sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
 
     let mut client = AttachedClient::attach(&room, 200, 50);
@@ -988,7 +988,7 @@ fn open_tab_after_anchor_inserts_next_to_it() {
     };
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open_sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
     let client = AttachedClient::attach(&room, 160, 40);
     let anchor_pane = expect_list_panes(xdg, &name)
@@ -1093,7 +1093,7 @@ fn open_tab_can_omit_sidebar_for_gallery_layout() {
     };
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open_sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
     let _client = AttachedClient::attach(&room, 220, 40);
 
@@ -1172,7 +1172,7 @@ fn native_focused_split_preserves_docked_sidebar() {
     };
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open_sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
 
     let client_columns: u16 = 380;

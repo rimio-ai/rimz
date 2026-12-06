@@ -3276,15 +3276,25 @@ fn external_tick_does_not_record_a_fast_run_as_a_failed_start() {
 #[test]
 fn loop_watch_requires_a_terminal() {
     let env = Env::new();
-    for args in [vec!["loop", "watch"], vec!["loop", "watch", "--hold"]] {
-        let output = env.rimz().args(args).output().unwrap();
-        assert!(!output.status.success());
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr).trim(),
-            "error: `rimz loop watch` needs a terminal; use `rimz loop list` for one snapshot"
-        );
-        assert!(output.stdout.is_empty());
-    }
+    let output = env.rimz().args(["loop", "watch"]).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim(),
+        "error: `rimz loop watch` needs a terminal; use `rimz loop list` for one snapshot"
+    );
+    assert!(output.stdout.is_empty());
+
+    let rejected = env
+        .rimz()
+        .args(["loop", "watch", "--hold"])
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("--hold"),
+        "{}",
+        String::from_utf8_lossy(&rejected.stderr)
+    );
 }
 
 #[test]
@@ -3354,7 +3364,7 @@ fn loop_watch_reloads_tasks_without_reprobing_workspace() {
         .expect("open loop watch pty");
     let mut cmd = CommandBuilder::new(env.rimz_bin());
     env.pin_pty_command(&mut cmd);
-    cmd.args(["loop", "watch", "--hold"]);
+    cmd.args(["loop", "watch"]);
     cmd.cwd(env.project_root.as_os_str());
     cmd.env("TERM", "xterm-256color");
     cmd.env("RIMZ_TEST_GIT_LOG", &git_log);
@@ -3431,17 +3441,6 @@ fn loop_watch_reloads_tasks_without_reprobing_workspace() {
 #[test]
 #[cfg(target_os = "linux")]
 fn loop_watch_follows_room_build() {
-    watch_build_move(false);
-}
-
-#[test]
-#[cfg(target_os = "linux")]
-fn loop_watch_follows_room_build_while_held() {
-    watch_build_move(true);
-}
-
-#[cfg(target_os = "linux")]
-fn watch_build_move(hold: bool) {
     use crate::common::builds::{RoomBuilds, executable};
 
     let env = Env::new();
@@ -3458,9 +3457,6 @@ fn watch_build_move(hold: bool) {
     let mut command = CommandBuilder::new(&builds.first);
     env.pin_pty_command(&mut command);
     command.args(["loop", "watch"]);
-    if hold {
-        command.arg("--hold");
-    }
     command.cwd(env.project_root.as_os_str());
     command.env("TERM", "xterm-256color");
     command.env("RIMZ_TEST_SIDEBAR_RECORD_POLL_MS", "50");
@@ -6433,7 +6429,7 @@ fn loop_watch_stays_silent_when_the_locks_directory_cannot_be_listed() {
     let output = loop_watch_frames(&env, &["no loop tasks; add one with `rimz loop add …`"]);
 
     assert!(
-        output.starts_with("loop\n\nno loop tasks")
+        output.starts_with("loop · q quit\n\nno loop tasks")
             && !output.contains("~/elsewhere")
             && !output.contains("remote-task")
             && !output.contains("~/project")
@@ -7939,7 +7935,7 @@ fn seed_loop_watch_room(env: &Env) {
     );
 }
 
-/// Run `loop watch --hold` in a pty until the expected content and a frame's closing clear
+/// Run `loop watch` in a pty until the expected content and a frame's closing clear
 /// paint, and return the visible frame.
 fn loop_watch_frames(env: &Env, expected: &'static [&'static str]) -> String {
     let (output, _) = loop_watch_pty(env, false, false, expected);
@@ -7977,7 +7973,7 @@ fn loop_watch_pty(
         );
         cmd.env("RIMZ_PROJECT_ROOT", &env.project_root);
     }
-    cmd.args(["loop", "watch", "--hold"]);
+    cmd.args(["loop", "watch"]);
     cmd.cwd(env.project_root.as_os_str());
     cmd.env("TERM", "xterm-256color");
     let mut child = pair.slave.spawn_command(cmd).expect("spawn loop watch");
@@ -8022,7 +8018,7 @@ fn loop_watch_pty(
     (output, status)
 }
 
-/// Run `loop watch --hold` in a pty until `before` paints, run `act` while it keeps refreshing,
+/// Run `loop watch` in a pty until `before` paints, run `act` while it keeps refreshing,
 /// and return the visible frame once `after` paints.
 fn loop_watch_across(
     env: &Env,
@@ -8042,7 +8038,7 @@ fn loop_watch_across(
     env.pin_pty_command(&mut cmd);
     cmd.env_remove("RIMZ_WORKSPACE_ID");
     cmd.env_remove("RIMZ_PROJECT_ROOT");
-    cmd.args(["loop", "watch", "--hold"]);
+    cmd.args(["loop", "watch"]);
     cmd.cwd(env.project_root.as_os_str());
     cmd.env("TERM", "xterm-256color");
     let mut child = pair.slave.spawn_command(cmd).expect("spawn loop watch");

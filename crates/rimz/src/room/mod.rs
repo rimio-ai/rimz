@@ -20,8 +20,8 @@ use crate::harness::launch::AgentShellPersistence;
 use crate::harness::rebirth::RebirthPlan;
 use crate::ids::{MuxName, WorkspaceId};
 use crate::mux::{
-    BackgroundViewOptions, CommandSpec, MuxBackend, MuxErr, PresencePluginOptions, SessionHealth,
-    SessionOptions, SidebarPaneOptions, SidebarWidth,
+    CommandSpec, MuxBackend, MuxErr, PresencePluginOptions, SessionHealth, SessionOptions,
+    SidebarPaneOptions, SidebarWidth,
 };
 use crate::remote_control::ReadinessSnapshot;
 use crate::workspace::{ResolvedWorkspace, record};
@@ -626,30 +626,35 @@ impl RoomContext {
         );
     }
 
-    /// Assemble configured daemon view for a normal start flow.
-    fn background_view(
+    /// Assemble the room's managed background views (`dashboard`, plus `rimzd`
+    /// when at least one room daemon is scheduled) for a normal start flow.
+    fn background_views(
         &self,
         readiness: &ReadinessSnapshot,
         refresh_ms: Option<u16>,
-    ) -> BackgroundViewOptions {
+    ) -> (Vec<crate::mux::DaemonView>, SidebarPaneOptions) {
         let rimz_bin = self.rimz_bin.clone();
-        BackgroundViewOptions {
-            view: crate::daemon_view::daemon_view_spec(crate::daemon_view::DaemonViewSpecParams {
+        let mut views = vec![crate::daemon_view::dashboard_view_spec(
+            &rimz_bin,
+            &self.workspace.workspace_id,
+            &self.workspace.worktree_root,
+        )];
+        if let Some(daemons) =
+            crate::daemon_view::daemons_view_spec(crate::daemon_view::DaemonsViewSpecParams {
                 claude_host_argv: readiness.claude_host_argv(),
-                daemon: &self.machine_config.daemon,
                 rimz_bin: &rimz_bin,
                 workspace_id: &self.workspace.workspace_id,
                 session_name: &self.workspace.session_name,
                 project_root: &self.workspace.project_root,
                 worktree_root: &self.workspace.worktree_root,
                 codex_present: crate::agents::runtime_control::installed_broker_bin().is_some(),
-            }),
-            sidebar: self.sidebar_options_with_resume(
-                &self.workspace.worktree_root,
-                Vec::new(),
-                refresh_ms,
-            ),
+            })
+        {
+            views.push(daemons);
         }
+        let sidebar =
+            self.sidebar_options_with_resume(&self.workspace.worktree_root, Vec::new(), refresh_ms);
+        (views, sidebar)
     }
 }
 

@@ -13,10 +13,7 @@ use crate::disk::lock::{RoomLock, WorkspaceLock};
 use crate::harness::rebirth::{RebirthDisposition, RebirthPlan};
 use crate::harness::resume::ResumePlan;
 use crate::ids::MuxName;
-use crate::mux::{
-    BackgroundViewLaunch, BackgroundViewOptions, DaemonView, MuxBackend, SessionHealth,
-    SidebarPaneOptions,
-};
+use crate::mux::{BackgroundViewLaunch, DaemonView, MuxBackend, SessionHealth, SidebarPaneOptions};
 use crate::proc::ProcInfo;
 use crate::{RuntimePaths, StatePaths, Store};
 
@@ -355,10 +352,10 @@ impl RoomContext {
             self.detected_size = None;
         }
 
-        let background_view = judgment
+        let background = judgment
             .as_ref()
             .filter(|_| background_view)
-            .map(|judgment| self.background_view(&judgment.readiness, refresh_ms));
+            .map(|judgment| self.background_views(&judgment.readiness, refresh_ms));
 
         let seeded = match rebirth {
             Some(rebirth) => match rebirth {
@@ -394,22 +391,23 @@ impl RoomContext {
 
         self.register_room_keys();
 
-        let background_view = background_view.as_ref();
-        let daemon = background_view.map(|options| &options.view);
+        let background_views: &[DaemonView] = background
+            .as_ref()
+            .map_or(&[], |(views, _)| views.as_slice());
         let mut birth_sidebar = sidebar.clone();
         birth_sidebar.pristine_birth = !pre_existed;
         let sidebar_launch = crate::sidebar::launch_sidebar_if_needed(
             self.backend.as_ref(),
             &self.runtime,
             &birth_sidebar,
-            daemon,
+            background_views,
         );
 
-        if let Some(options) = background_view {
-            self.launch_background_view(options);
+        if let Some((views, bg_sidebar)) = &background {
+            self.launch_background_views(views, bg_sidebar, pre_existed);
         }
 
-        let health = self.ensure_healthy(&sidebar, daemon, recovery, preflight_health);
+        let health = self.ensure_healthy(&sidebar, background_views, recovery, preflight_health);
         // Every seeding site has run by now, on a failed health gate too, so
         // the session itself says which resume tabs opened.
         let resume = seeded
@@ -471,7 +469,12 @@ impl RoomContext {
         Ok(())
     }
 
-    fn launch_background_view(&self, options: &BackgroundViewOptions) {
+    fn launch_background_views(
+        &self,
+        views: &[DaemonView],
+        sidebar: &SidebarPaneOptions,
+        pre_existed: bool,
+    ) {
         match StatePaths::for_project_root(&self.workspace.project_root) {
             Ok(state) => match crate::agents::room_account(
                 &state.workspace_record,
@@ -497,50 +500,69 @@ impl RoomContext {
                 tracing::warn!(workspace = %self.workspace.workspace_id, error = %err, "Codex daemon state paths unavailable; skipping ensure")
             }
         }
-        match self.backend.open_background_view(options) {
-            Ok(BackgroundViewLaunch::Launched) => tracing::info!(
-                session = %self.workspace.session_name,
-                view = crate::pane::VIEW_NAME,
-                "launched the daemon view",
-            ),
-            Ok(BackgroundViewLaunch::AlreadyRunning) => {
-                tracing::debug!(
+        for view in views {
+            let Some(result) = crate::daemon_view::open_background_view_for_birth(
+                self.backend.as_ref(),
+                sidebar,
+                view,
+            ) else {
+                continue;
+            };
+            match result {
+                Ok(BackgroundViewLaunch::Launched) => tracing::info!(
                     session = %self.workspace.session_name,
-                    "daemon view already present; repairing missing managed panes",
-                );
-                crate::daemon_view::repair_daemon_view(
-                    self.backend.as_ref(),
-                    &self.workspace.session_name,
-                    &self.workspace.workspace_id,
-                    &options.view,
-                );
+                    view = %view.name,
+                    "launched background view",
+                ),
+                Ok(BackgroundViewLaunch::AlreadyRunning) => {
+                    tracing::debug!(
+                        session = %self.workspace.session_name,
+                        view = %view.name,
+                        "background view already present; repairing missing managed panes",
+                    );
+                    crate::daemon_view::repair_daemon_view(self.backend.as_ref(), sidebar, view);
+                }
+                Ok(BackgroundViewLaunch::Deferred) => tracing::debug!(
+                    session = %self.workspace.session_name,
+                    view = %view.name,
+                    "background view deferred; no attached client",
+                ),
+                Err(crate::mux::MuxErr::SessionNotFound { session }) => tracing::debug!(
+                    session = %session,
+                    view = %view.name,
+                    "background view deferred; session not addressable yet (pre-attach gate will rebirth it)",
+                ),
+                Err(err) => tracing::warn!(
+                    session = %self.workspace.session_name,
+                    view = %view.name,
+                    error = %err,
+                    "background view launch failed; continuing without it",
+                ),
             }
-            Ok(BackgroundViewLaunch::Deferred) => tracing::debug!(
-                session = %self.workspace.session_name,
-                "daemon view deferred; no attached client",
-            ),
-            Err(crate::mux::MuxErr::SessionNotFound { session }) => tracing::debug!(
-                session = %session,
-                "daemon view deferred; session not addressable yet (pre-attach gate will rebirth it)",
-            ),
-            Err(err) => tracing::warn!(
-                session = %self.workspace.session_name,
-                error = %err,
-                "daemon view launch failed; continuing without it",
-            ),
+        }
+        if pre_existed
+            && !views
+                .iter()
+                .any(|view| view.name == crate::pane::DAEMONS_VIEW_NAME)
+        {
+            crate::daemon_view::repair_daemon_view(
+                self.backend.as_ref(),
+                sidebar,
+                &crate::daemon_view::empty_daemons_view(),
+            );
         }
     }
 
     fn ensure_healthy(
         &self,
         sidebar: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
         recovery: AttendedRecovery,
         preflight_health: Option<SessionHealth>,
     ) -> Result<Option<RoomResetReport>> {
         let health = match preflight_health {
             Some(health) => health,
-            None => self.clean_session(sidebar, daemon)?,
+            None => self.clean_session(sidebar, background_views)?,
         };
         match health {
             SessionHealth::Healthy | SessionHealth::Reborn => return Ok(None),
@@ -563,7 +585,7 @@ impl RoomContext {
         // A recovery reset rebuilds the room this birth already froze accounts
         // for; unlike `rimz reset`, it must not unfreeze them.
         let reset = self.reset_with(false, Store::reset_records_keeping_logins)?;
-        match self.clean_session(sidebar, daemon) {
+        match self.clean_session(sidebar, background_views) {
             Ok(SessionHealth::Healthy | SessionHealth::Reborn) => Ok(Some(reset)),
             Ok(SessionHealth::Stuck | SessionHealth::Unresponsive) => Err(ResetRecoveryError {
                 report: reset,
@@ -582,9 +604,9 @@ impl RoomContext {
     fn clean_session(
         &self,
         options: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> Result<SessionHealth> {
-        match self.backend.ensure_clean_session(options, daemon) {
+        match self.backend.ensure_clean_session(options, background_views) {
             Ok(health) => Ok(health),
             Err(
                 err @ (crate::mux::MuxErr::SocketPathTooLong { .. }

@@ -103,7 +103,6 @@ pub(super) fn run(args: ListArgs, globals: &GlobalFlags) -> Result<()> {
 pub(super) fn render_watch_frame(
     out: &mut impl Write,
     workspace: &rimz::ResolvedWorkspace,
-    hold: bool,
     held_stats: &mut run_log::HeldStats,
 ) -> Result<()> {
     let model = load(Some(workspace), LoadScope::CallerRoom, held_stats)?;
@@ -115,7 +114,6 @@ pub(super) fn render_watch_frame(
         model.now,
         usize::from(cols),
         usize::from(rows),
-        hold,
     )?;
     Ok(())
 }

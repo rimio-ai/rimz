@@ -297,21 +297,30 @@ impl TmuxBackend {
                 .map_err(CompanionAppendErr::BeforeSpawn)?;
         }
         // `-d` keeps focus on the splitting pane; omit it to land in the new
-        // pane (the focused launch path).
-        let flag = if beside.is_some() {
-            "-h"
+        // pane (the focused launch path). `-b` inserts before the target.
+        let (flag, before_target) = if let Some((_, direction)) = &beside {
+            ("-h", *direction == SplitDirection::Left)
         } else {
             match opts.placement {
+                SplitPlacement::Directional(SplitDirection::Left)
+                | SplitPlacement::Rejoin(SplitDirection::Left) => ("-h", true),
                 SplitPlacement::Directional(SplitDirection::Right)
-                | SplitPlacement::Rejoin(SplitDirection::Right) => "-h",
+                | SplitPlacement::Rejoin(SplitDirection::Right) => ("-h", false),
                 SplitPlacement::Directional(SplitDirection::Down)
                 | SplitPlacement::Rejoin(SplitDirection::Down)
-                | SplitPlacement::Stacked => "-v",
+                | SplitPlacement::Stacked => ("-v", false),
             }
         };
-        // Splits insert into both native orders immediately after their leaf.
+        // Splits insert into both native orders immediately beside their anchor
+        // leaf (before the first member for `Left`, after the last otherwise).
         let split_target = if beside.is_some() {
-            members.last().map(String::as_str).unwrap_or(target)
+            if before_target {
+                members.first()
+            } else {
+                members.last()
+            }
+            .map(String::as_str)
+            .unwrap_or(target)
         } else {
             target
         };
@@ -325,6 +334,9 @@ impl TmuxBackend {
             "-t",
             split_target,
         ]);
+        if before_target {
+            spec = spec.arg("-b");
+        }
         if !opts.focus {
             spec = spec.arg("-d");
         }
@@ -588,15 +600,6 @@ impl MuxBackend for TmuxBackend {
             tracing::debug!(status = %output.status, "palette popup job exited unsuccessfully");
         }
         Ok(())
-    }
-
-    fn view_geometry(
-        &self,
-        _session: &str,
-        anchor: &PaneId,
-        timeout: Duration,
-    ) -> Result<Option<crate::mux::ViewGeometry>> {
-        self.read_view_geometry(anchor, timeout)
     }
 
     fn close_pane_on_exit(&self, pane: &PaneId) -> Result<()> {
@@ -1029,10 +1032,15 @@ impl MuxBackend for TmuxBackend {
         result
     }
 
-    fn open_sidebar(&self, opts: &SidebarPaneOptions, _daemon: Option<&DaemonView>) -> Result<()> {
-        // tmux can reorder windows freely, so the daemon view leads via
-        // `open_background_view` (`swap-window`) rather than a birth layout; the
-        // `daemon` hint is Zellij's concern and ignored here.
+    fn open_sidebar(
+        &self,
+        opts: &SidebarPaneOptions,
+        _background_views: &[DaemonView],
+    ) -> Result<()> {
+        // tmux can reorder windows freely, so leading background views
+        // (`dashboard`) move to position 0 via `open_background_view`
+        // (`swap-window`) rather than a birth layout; `background_views` is
+        // Zellij's birth hint and ignored here.
         // Fresh tmux births repurpose the first pane as the sidebar and split
         // the work shell to the right at final width. Reattach/recovery keeps
         // the long-standing non-destructive split:
@@ -1274,7 +1282,8 @@ impl MuxBackend for TmuxBackend {
     fn open_background_view(&self, opts: &BackgroundViewOptions) -> Result<BackgroundViewLaunch> {
         let session = &opts.sidebar.session_name;
         // A failed name lookup propagates rather than risk a duplicate window.
-        let existing_window = self.session_window_id(session, &opts.view.name)?;
+        let lookup = self.session_window_lookup(session, &opts.view.name)?;
+        let existing_window = lookup.matching;
         if let Some(window) = existing_window.as_deref() {
             self.pin_background_window(window);
             let has_live_work = match self.sweep_dead_background_panes(window) {
@@ -1290,30 +1299,36 @@ impl MuxBackend for TmuxBackend {
                 }
             };
             if has_live_work {
-                self.lead_window(session, &opts.view.name);
+                if opts.view.lead {
+                    self.lead_window(session, &opts.view.name);
+                }
                 return Ok(BackgroundViewLaunch::AlreadyRunning);
             }
         }
         // `-d` opens the window without pulling the user's focus to it; `-P -F`
-        // prints the window and first content pane ids so daemon hosts split
-        // beside content, never the sidebar. The session's `after-new-window`
+        // prints the window and first pane ids so extra panes split side by
+        // side without disturbing the sidebar. The session's `after-new-window`
         // hook (installed by `open_sidebar`) docks the global sidebar on its
-        // left, so the window is born `sidebar | content`. Daemon hosts, when
-        // present, split into a right column sized with the same width verdict
-        // as the sidebar. Extra content panes stack inside the middle column.
-        // The window pin covers content and runtime panes, including later splits.
-        let Some((first_content, rest_content)) = opts.view.content.split_first() else {
+        // left, so the window is born `sidebar | pane_0 | pane_1 | ...`.
+        // The window pin covers every pane in the view, including later splits.
+        let Some((first_pane, rest_panes)) = opts.view.panes.split_first() else {
             return Err(MuxErr::Output {
                 program: "tmux".to_owned(),
-                reason: "daemon view has no content panes".to_owned(),
+                reason: "background view has no panes".to_owned(),
             });
         };
-        let opened = self.open_named_window(
+        // Anchor non-leading views (`rimzd`) after the session's last window so
+        // `new-window -a` appends at `max_index + 1` even when index 0 is free
+        // (for example with `renumber-windows off` after closing `dashboard`).
+        let anchor_window = (!opts.view.lead)
+            .then_some(lookup.last.as_deref())
+            .flatten();
+        let opened = self.open_named_window_after(
             session,
             &opts.view.name,
-            &first_content.cwd,
-            &first_content.argv,
-            None,
+            &first_pane.cwd,
+            &first_pane.argv,
+            anchor_window,
             &BTreeMap::new(),
         )?;
         self.pin_background_window(&opened.window_id);
@@ -1340,60 +1355,17 @@ impl MuxBackend for TmuxBackend {
                 );
             }
         }
-        let view_cols = self
-            .window_width(&opened.window_id)
-            .map(|cols| u16::try_from(cols).unwrap_or(u16::MAX));
-        let first_content = opened.first_pane;
-        let mut first_daemon_pane = None;
-        let runtime = opts
-            .view
-            .hosts
-            .iter()
-            .chain(std::iter::once(&opts.view.loop_panel))
-            .collect::<Vec<_>>();
-        if let Some((first, rest)) = runtime.split_first() {
-            let size = opts.sidebar.target.cols(view_cols).to_string();
-            let first_daemon = self.split_printed_with_reason(
-                "-h",
-                &first_content,
-                Some(&size),
-                &first.cwd,
-                &first.argv,
-                "split-window did not print a daemon pane id",
-                &BTreeMap::new(),
-            )?;
-            self.append_equal_host_rows(
-                &first_daemon,
-                runtime.len(),
-                rest.iter().copied(),
-                "split-window did not print a daemon pane id",
-            )?;
-            first_daemon_pane = Some(first_daemon);
-        }
-        self.append_equal_host_rows(
-            &first_content,
-            opts.view.content.len(),
-            rest_content,
-            "split-window did not print a content pane id",
+        let first_pane_id = opened.first_pane;
+        self.append_equal_host_columns(
+            &first_pane_id,
+            opts.view.panes.len(),
+            rest_panes,
+            "split-window did not print a background pane id",
         )?;
-        if let Some(first_daemon) = first_daemon_pane {
-            if let Err(err) = self
-                .cmd()
-                .args(["select-pane".to_owned(), "-t".to_owned(), first_daemon])
-                .run()
-            {
-                tracing::warn!(
-                    session = %session,
-                    view = %opts.view.name,
-                    tags.operation = "tmux.daemon_view.focus",
-                    error = &err as &dyn std::error::Error,
-                    "could not focus the first daemon pane",
-                );
-            }
-        } else if !rest_content.is_empty()
+        if !rest_panes.is_empty()
             && let Err(err) = self
                 .cmd()
-                .args(["select-pane".to_owned(), "-t".to_owned(), first_content])
+                .args(["select-pane".to_owned(), "-t".to_owned(), first_pane_id])
                 .run()
         {
             tracing::warn!(
@@ -1401,10 +1373,12 @@ impl MuxBackend for TmuxBackend {
                 view = %opts.view.name,
                 tags.operation = "tmux.daemon_view.focus",
                 error = &err as &dyn std::error::Error,
-                "could not focus the first content pane",
+                "could not focus the first background pane",
             );
         }
-        self.lead_window(session, &opts.view.name);
+        if opts.view.lead {
+            self.lead_window(session, &opts.view.name);
+        }
         Ok(BackgroundViewLaunch::Launched)
     }
 
@@ -1709,7 +1683,13 @@ impl TmuxBackend {
         }
         let after_layout = after.layout()?;
         after_layout
-            .check_split_order(&after.order, &before.order, target, newcomer)
+            .check_split_order(
+                &after.order,
+                &before.order,
+                target,
+                newcomer,
+                direction == SplitDirection::Left,
+            )
             .map_err(stack_layout_error)?;
         let before_layout = before.layout()?;
         after_layout

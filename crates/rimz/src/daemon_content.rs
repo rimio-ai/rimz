@@ -1,31 +1,29 @@
-//! Daemon dashboard child supervisors. Content slots resolve their command
-//! from the current per-machine `[daemon]` config so edits take effect in place.
-//! Content supervisors and host wrappers follow the room's recorded build.
+//! Managed background-view child supervisors.
+//!
+//! `run_supervisor` runs the dashboard's live stats pane (`rimz stats --refresh
+//! --hold`) and `run_host` wraps a foreground daemon host; both follow the
+//! room's recorded build so `rimz reload` moves them cleanly without overlapping
+//! children.
 //!
 //! Internals: `docs/internals/rimzd.md`.
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use notify::{RecursiveMode, Watcher};
-use serde::Deserialize;
-
 #[cfg(unix)]
 use crate::child_process::CleanupSignalMask;
 use crate::child_process::{SupervisedChild, register_signal_wake, wait_wake};
-use crate::config::{DaemonConfig, DaemonPane, MachineConfig};
 use crate::ids::WorkspaceId;
 use crate::reload::{RoomBuildFollower, exec_current_args};
 
 const STATS_TOKEN: &str = "stats";
 
 const CHILD_SIGNAL_GRACE: Duration = Duration::from_millis(300);
-const CONFIG_RELOAD_DEBOUNCE: Duration = Duration::from_millis(300);
 const HOST_STOP_GRACE: Duration = Duration::from_secs(10);
 const CHILD_TREE_POLL: Duration = Duration::from_millis(25);
 
@@ -53,12 +51,6 @@ struct SupervisorWake {
     signals: mpsc::Receiver<i32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ResolvedPane {
-    pub argv: Vec<String>,
-    pub cwd: PathBuf,
-}
-
 fn stats_argv(rimz_bin: &Path) -> Vec<String> {
     vec![
         rimz_bin.to_string_lossy().into_owned(),
@@ -68,95 +60,25 @@ fn stats_argv(rimz_bin: &Path) -> Vec<String> {
     ]
 }
 
-pub(crate) fn resolve_content(
-    daemon: &DaemonConfig,
-    rimz_bin: &Path,
-    worktree_root: &Path,
-) -> Vec<ResolvedPane> {
-    let resolved: Vec<ResolvedPane> = daemon
-        .pane
-        .iter()
-        .filter_map(|pane| resolve_pane(pane, rimz_bin, worktree_root))
-        .collect();
-    if resolved.is_empty() {
-        vec![stats_pane(rimz_bin, worktree_root)]
-    } else {
-        resolved
-    }
-}
-
-fn resolve_slot(
-    daemon: &DaemonConfig,
-    slot: usize,
-    rimz_bin: &Path,
-    worktree_root: &Path,
-) -> ResolvedPane {
-    resolve_content(daemon, rimz_bin, worktree_root)
-        .into_iter()
-        .nth(slot)
-        .unwrap_or_else(|| stats_pane(rimz_bin, worktree_root))
-}
-
-fn resolve_pane(pane: &DaemonPane, rimz_bin: &Path, worktree_root: &Path) -> Option<ResolvedPane> {
-    let cwd = match &pane.cwd {
-        Some(cwd) if cwd.is_absolute() => cwd.clone(),
-        Some(cwd) => worktree_root.join(cwd),
-        None => worktree_root.to_path_buf(),
-    };
-    if pane.command == STATS_TOKEN {
-        return Some(ResolvedPane {
-            argv: stats_argv(rimz_bin),
-            cwd,
-        });
-    }
-    match shlex::split(&pane.command) {
-        Some(argv) if !argv.is_empty() => Some(ResolvedPane { argv, cwd }),
-        _ => {
-            tracing::warn!(
-                command = %pane.command,
-                "skipping daemon pane: unparseable or empty command",
-            );
-            None
-        }
-    }
-}
-
-pub fn run_supervisor(
-    slot: usize,
-    worktree_root: &Path,
-    workspace_id: Option<&WorkspaceId>,
-) -> io::Result<ExitStatus> {
-    let rimz_bin = workspace_id
-        .and_then(|_| {
-            crate::build_id::current()
-                .map(|build| crate::disk::paths::builds_dir().join(build).join("rimz"))
-                .filter(|path| path.is_file())
-                .or_else(crate::reload::current_reexec_target)
-        })
+/// Supervise the dashboard's live stats pane, following the room's recorded
+/// build so `rimz reload` restarts it cleanly on the new binary.
+pub fn run_supervisor(workspace_id: &WorkspaceId) -> io::Result<ExitStatus> {
+    let rimz_bin = crate::build_id::current()
+        .map(|build| crate::disk::paths::builds_dir().join(build).join("rimz"))
+        .filter(|path| path.is_file())
+        .or_else(crate::reload::current_reexec_target)
         .unwrap_or_else(crate::proc::rimz_exe);
     let wake = signal_wake_channel()?;
-    let mut follower = workspace_id.map(RoomBuildFollower::new);
-
-    let config_path = MachineConfig::config_path();
-    let daemon = load_daemon_config(&config_path).unwrap_or_default();
-    let mut current = resolve_slot(&daemon, slot, &rimz_bin, worktree_root);
-    let mut child = DaemonChild::adopt(spawn_child(&current)?, wake.tx.clone());
-    let watch = {
-        #[cfg(unix)]
-        let _worker_mask = CleanupSignalMask::block()?;
-        watch_config(&config_path, wake.tx.clone())
-    };
-    let mut reload_due_at: Option<Instant> = None;
+    let mut follower = RoomBuildFollower::new(workspace_id);
+    let argv = stats_argv(&rimz_bin);
+    let mut child = DaemonChild::adopt(spawn_stats(&argv)?, wake.tx.clone());
 
     loop {
-        let now = Instant::now();
         if terminate_signal_received() {
             return terminate_child(&mut child, &wake);
         }
 
-        if let Some(follower) = &mut follower
-            && follower.poll_if_due(now).is_some()
-        {
+        if follower.poll_if_due(Instant::now()).is_some() {
             let status = terminate_child(&mut child, &wake)?;
             {
                 #[cfg(unix)]
@@ -172,38 +94,12 @@ pub fn run_supervisor(
             if terminate_signal_received() {
                 return Ok(status);
             }
-            child = DaemonChild::adopt(spawn_child(&current)?, wake.tx.clone());
-        }
-
-        let now = Instant::now();
-        if drain_config_changes(watch.as_ref()) {
-            reload_due_at = Some(now + CONFIG_RELOAD_DEBOUNCE);
-        }
-        if reload_due_at.is_some_and(|due| now >= due) {
-            reload_due_at = None;
-            if let Some(daemon) = load_daemon_config(&config_path) {
-                let next = resolve_slot(&daemon, slot, &rimz_bin, worktree_root);
-                if needs_restart(&current, &next) {
-                    match reload_child(&mut child, &next, &wake)? {
-                        ReloadedChild::Next(next_child) => {
-                            child = next_child;
-                            current = next;
-                        }
-                        ReloadedChild::Current => {}
-                    }
-                }
-            }
+            child = DaemonChild::adopt(spawn_stats(&argv)?, wake.tx.clone());
         }
 
         match child.process.try_wait()? {
             Some(status) => return Ok(status),
-            None => {
-                let deadline = reload_due_at
-                    .into_iter()
-                    .chain(follower.as_ref().map(RoomBuildFollower::next_poll))
-                    .min();
-                wait_wake(&wake.rx, deadline);
-            }
+            None => wait_wake(&wake.rx, Some(follower.next_poll())),
         }
     }
 }
@@ -416,159 +312,14 @@ fn signal_wake_channel() -> io::Result<SupervisorWake> {
     Ok(SupervisorWake { tx, rx, signals })
 }
 
-fn stats_pane(rimz_bin: &Path, worktree_root: &Path) -> ResolvedPane {
-    ResolvedPane {
-        argv: stats_argv(rimz_bin),
-        cwd: worktree_root.to_path_buf(),
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct DaemonConfigFile {
-    daemon: DaemonConfig,
-}
-
-fn load_daemon_config(config_path: &Path) -> Option<DaemonConfig> {
-    match std::fs::read_to_string(config_path) {
-        Ok(text) => match toml::from_str::<DaemonConfigFile>(&text) {
-            Ok(config) => Some(config.daemon),
-            Err(err) => {
-                tracing::debug!(
-                    path = %config_path.display(),
-                    error = %err,
-                    "daemon content config reload skipped; keeping current child",
-                );
-                None
-            }
-        },
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Some(DaemonConfig::default()),
-        Err(err) => {
-            tracing::debug!(
-                path = %config_path.display(),
-                error = %err,
-                "daemon content config reload skipped; keeping current child",
-            );
-            None
-        }
-    }
-}
-
-fn needs_restart(current: &ResolvedPane, next: &ResolvedPane) -> bool {
-    current.argv != next.argv || current.cwd != next.cwd
-}
-
-enum ReloadedChild {
-    Next(DaemonChild),
-    Current,
-}
-
-fn reload_child(
-    child: &mut DaemonChild,
-    next: &ResolvedPane,
-    wake: &SupervisorWake,
-) -> io::Result<ReloadedChild> {
-    match spawn_child(next) {
-        Ok(next_child) => {
-            let mut next_child = DaemonChild::adopt(next_child, wake.tx.clone());
-            if let Err(err) = terminate_child(child, wake) {
-                let _ = terminate_child(&mut next_child, wake);
-                return Err(err);
-            }
-            Ok(ReloadedChild::Next(next_child))
-        }
-        Err(err) => {
-            tracing::warn!(
-                argv = ?next.argv,
-                cwd = %next.cwd.display(),
-                error = %err,
-                "daemon content reload command failed; keeping current child",
-            );
-            Ok(ReloadedChild::Current)
-        }
-    }
-}
-
-fn spawn_child(pane: &ResolvedPane) -> io::Result<Child> {
-    let Some((program, rest)) = pane.argv.split_first() else {
+fn spawn_stats(argv: &[String]) -> io::Result<Child> {
+    let Some((program, rest)) = argv.split_first() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "daemon content pane resolved to an empty argv",
         ));
     };
-    Command::new(program)
-        .args(rest)
-        .current_dir(&pane.cwd)
-        .spawn()
-}
-
-struct ConfigWatch {
-    _watcher: crate::fs_watch::RecommendedWatcher,
-    rx: mpsc::Receiver<()>,
-}
-
-fn watch_config(config_path: &Path, wake: mpsc::Sender<()>) -> Option<ConfigWatch> {
-    let Some(parent) = config_path.parent() else {
-        tracing::debug!(
-            path = %config_path.display(),
-            "daemon content hot-reload disabled: config path has no parent",
-        );
-        return None;
-    };
-    let watched_parent = parent.to_path_buf();
-    let watched_name = config_path.file_name().map(ToOwned::to_owned);
-    let (event_tx, event_rx) = mpsc::channel();
-    let mut watcher =
-        match crate::fs_watch::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            if let Ok(event) = res
-                && matches!(
-                    event.kind,
-                    notify::EventKind::Create(_)
-                        | notify::EventKind::Modify(_)
-                        | notify::EventKind::Remove(_)
-                )
-                && event.paths.iter().any(|path| {
-                    path.parent() == Some(watched_parent.as_path())
-                        && path.file_name() == watched_name.as_deref()
-                })
-            {
-                let _ = event_tx.send(());
-                let _ = wake.send(());
-            }
-        }) {
-            Ok(watcher) => watcher,
-            Err(err) => {
-                tracing::debug!(
-                    path = %config_path.display(),
-                    error = %err,
-                    "daemon content hot-reload watcher could not start",
-                );
-                return None;
-            }
-        };
-    if let Err(err) = watcher.watch(parent, RecursiveMode::NonRecursive) {
-        tracing::debug!(
-            path = %parent.display(),
-            error = %err,
-            "daemon content hot-reload watcher could not watch config directory",
-        );
-        return None;
-    }
-    Some(ConfigWatch {
-        _watcher: watcher,
-        rx: event_rx,
-    })
-}
-
-fn drain_config_changes(watch: Option<&ConfigWatch>) -> bool {
-    let Some(watch) = watch else {
-        return false;
-    };
-    let mut changed = false;
-    while watch.rx.try_recv().is_ok() {
-        changed = true;
-    }
-    changed
+    Command::new(program).args(rest).spawn()
 }
 
 fn reset_signal_flags() {
@@ -631,69 +382,6 @@ mod tests {
     }
 
     #[test]
-    fn config_watch_ignores_access_and_sibling_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("config.toml");
-        let sibling = dir.path().join("sibling");
-        let sibling_dir = dir.path().join("ws");
-        std::fs::write(&config, "").unwrap();
-        std::fs::write(&sibling, "").unwrap();
-        std::fs::create_dir(&sibling_dir).unwrap();
-        let (wake_tx, wake_rx) = mpsc::channel();
-        let watch = watch_config(&config, wake_tx).unwrap();
-
-        std::fs::read(&config).unwrap();
-        std::fs::read(&sibling).unwrap();
-        std::fs::read_dir(&sibling_dir).unwrap().count();
-        std::fs::read_dir(dir.path()).unwrap().count();
-        std::fs::write(&sibling, "changed").unwrap();
-        let renamed = dir.path().join("renamed");
-        std::fs::rename(&sibling, &renamed).unwrap();
-        std::fs::remove_file(&renamed).unwrap();
-        std::fs::write(dir.path().join("new-sibling"), "").unwrap();
-
-        assert_eq!(
-            wake_rx.recv_timeout(Duration::from_secs(1)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
-        assert!(!drain_config_changes(Some(&watch)));
-    }
-
-    #[test]
-    fn config_watch_wakes_for_config_mutations() {
-        for mutation in ["create", "write", "replace", "remove"] {
-            let dir = tempfile::tempdir().unwrap();
-            let config = dir.path().join("config.toml");
-            let replacement = dir.path().join("config.tmp");
-            if mutation != "create" {
-                std::fs::write(&config, "").unwrap();
-            }
-            std::fs::write(&replacement, "[daemon]\n").unwrap();
-            let (wake_tx, wake_rx) = mpsc::channel();
-            let watch = watch_config(&config, wake_tx).unwrap();
-
-            match mutation {
-                "create" | "write" => std::fs::write(&config, "[daemon]\n").unwrap(),
-                "replace" => std::fs::rename(&replacement, &config).unwrap(),
-                "remove" => std::fs::remove_file(&config).unwrap(),
-                _ => unreachable!(),
-            }
-
-            wake_rx
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap_or_else(|err| panic!("no wake for {mutation}: {err}"));
-            assert!(drain_config_changes(Some(&watch)), "{mutation}");
-        }
-    }
-
-    fn pane(command: &str, cwd: Option<&str>) -> DaemonPane {
-        DaemonPane {
-            command: command.to_owned(),
-            cwd: cwd.map(PathBuf::from),
-        }
-    }
-
-    #[test]
     fn stats_argv_runs_refreshing_held_stats() {
         assert_eq!(
             stats_argv(Path::new("/usr/bin/rimz")),
@@ -707,137 +395,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_content_defaults_to_live_stats() {
-        assert_eq!(
-            resolve_content(
-                &DaemonConfig::default(),
-                Path::new("/usr/bin/rimz"),
-                Path::new("/proj/wt")
-            ),
-            vec![ResolvedPane {
-                argv: stats_argv(Path::new("/usr/bin/rimz")),
-                cwd: PathBuf::from("/proj/wt"),
-            }]
-        );
-    }
-
-    #[test]
-    fn resolve_pane_expands_stats_token_and_relative_cwd() {
-        assert_eq!(
-            resolve_pane(
-                &pane("stats", Some("reports")),
-                Path::new("/usr/bin/rimz"),
-                Path::new("/proj/wt"),
-            ),
-            Some(ResolvedPane {
-                argv: stats_argv(Path::new("/usr/bin/rimz")),
-                cwd: PathBuf::from("/proj/wt/reports"),
-            })
-        );
-    }
-
-    #[test]
-    fn resolve_content_splits_shell_commands_and_resolves_cwd() {
-        let daemon = DaemonConfig {
-            pane: vec![
-                pane(r#"btop --config "two words""#, None),
-                pane("tail -f app.log", Some("/var/log")),
-            ],
-        };
-
-        assert_eq!(
-            resolve_content(&daemon, Path::new("/usr/bin/rimz"), Path::new("/proj/wt")),
-            vec![
-                ResolvedPane {
-                    argv: vec![
-                        "btop".to_owned(),
-                        "--config".to_owned(),
-                        "two words".to_owned(),
-                    ],
-                    cwd: PathBuf::from("/proj/wt"),
-                },
-                ResolvedPane {
-                    argv: vec!["tail".to_owned(), "-f".to_owned(), "app.log".to_owned()],
-                    cwd: PathBuf::from("/var/log"),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn resolve_content_skips_unparseable_commands_and_falls_back_to_stats() {
-        let daemon = DaemonConfig {
-            pane: vec![pane("   ", None), pane(r#""unterminated"#, None)],
-        };
-
-        assert_eq!(
-            resolve_content(&daemon, Path::new("/usr/bin/rimz"), Path::new("/proj/wt")),
-            vec![ResolvedPane {
-                argv: stats_argv(Path::new("/usr/bin/rimz")),
-                cwd: PathBuf::from("/proj/wt"),
-            }]
-        );
-    }
-
-    #[test]
-    fn resolve_slot_picks_resolved_position_and_falls_back_out_of_range() {
-        let daemon = DaemonConfig {
-            pane: vec![pane("one", None), pane("two", None)],
-        };
-
-        assert_eq!(
-            resolve_slot(
-                &daemon,
-                1,
-                Path::new("/usr/bin/rimz"),
-                Path::new("/proj/wt")
-            ),
-            ResolvedPane {
-                argv: vec!["two".to_owned()],
-                cwd: PathBuf::from("/proj/wt"),
-            }
-        );
-        assert_eq!(
-            resolve_slot(
-                &daemon,
-                5,
-                Path::new("/usr/bin/rimz"),
-                Path::new("/proj/wt")
-            ),
-            ResolvedPane {
-                argv: stats_argv(Path::new("/usr/bin/rimz")),
-                cwd: PathBuf::from("/proj/wt"),
-            }
-        );
-    }
-
-    #[test]
-    fn needs_restart_compares_argv_and_cwd() {
-        let current = ResolvedPane {
-            argv: vec!["btop".to_owned()],
-            cwd: PathBuf::from("/proj/wt"),
-        };
-        assert!(!needs_restart(&current, &current));
-        assert!(needs_restart(
-            &current,
-            &ResolvedPane {
-                argv: vec!["htop".to_owned()],
-                cwd: current.cwd.clone(),
-            }
-        ));
-        assert!(needs_restart(
-            &current,
-            &ResolvedPane {
-                argv: current.argv.clone(),
-                cwd: PathBuf::from("/tmp"),
-            }
-        ));
-    }
-
-    #[test]
     fn daemon_content_wrapper_is_not_a_managed_host_marker() {
         assert!(!crate::pane::command_is_host(
-            "/usr/bin/rimz daemon content --slot 0 --worktree-root /proj/wt"
+            "/usr/bin/rimz daemon content --workspace-id ws_0123456789abcdef01234567"
         ));
     }
 }

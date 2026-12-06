@@ -32,7 +32,7 @@ fn steer_and_self_wait_reach_the_live_consumer_among_two_sessions() {
         sidebar.workspace_id = workspace.workspace_id.clone();
         sidebar.runtime = env.runtime_paths();
         publish_room_bin(xdg, &sidebar);
-        backend.open_sidebar(&sidebar, None).expect("open sidebar");
+        backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
         wait_for_pane_count(xdg, room.name(), 2);
         let _client = AttachedClient::attach(&room, 160, 40);
 
@@ -239,7 +239,7 @@ fn closing_agent_pane_records_end_trace_when_session_survives_without_sidebar() 
         refresh_ms: None,
     };
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open_sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &workspace.session_name, 2);
 
     let _client = AttachedClient::attach(&room, 160, 40);

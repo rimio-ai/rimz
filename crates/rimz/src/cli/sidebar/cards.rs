@@ -204,7 +204,7 @@ impl ClosingMark {
 
 /// Close the card that owns `pane`, as `--pane` and `--from-pane` do, by the close's own
 /// hosting read: the sidebar host is not asked, since its view can lag the store. A sidebar
-/// pane or a pane in the dashboard closes nothing.
+/// pane or a pane in a background view (`dashboard` or `rimzd`) closes nothing.
 pub(super) fn close_from_pane(
     globals: &GlobalFlags,
     session: Option<String>,
@@ -266,9 +266,10 @@ fn published_panes(
     read_snapshot_cache(&runtime.pane_frame_path(), session).map(|frame| frame.to_pane_refs())
 }
 
-/// Whether the published pane frame names `pane` as a sidebar or dashboard pane, so the press
-/// raises no host refusal. A pane keeps that role for life, so a cached answer cannot go stale
-/// in the direction that matters; the read that gates an actual close stays the fresh one.
+/// Whether the published pane frame names `pane` as a sidebar or background-view
+/// (`dashboard` or `rimzd`) pane, so the press raises no host refusal. A pane keeps that role
+/// for life, so a cached answer cannot go stale in the direction that matters; the read that
+/// gates an actual close stays the fresh one.
 fn published_closes_nothing(published: Option<&[rimz::pane::PaneRef]>, pane: &PaneId) -> bool {
     published.is_some_and(|panes| {
         panes
@@ -305,14 +306,19 @@ fn published_tab_panes(published: Option<&[rimz::pane::PaneRef]>, pane: &PaneId)
     }
 }
 
-/// A key pressed on the sidebar or in the dashboard closes no card.
+/// A key pressed on the sidebar or in a background view (`dashboard` or
+/// `rimzd`) closes no card.
 fn closes_nothing(pane: &rimz::pane::PaneRef) -> bool {
-    pane.is_rimz_sidebar() || pane.view_name.as_deref() == Some(rimz::pane::VIEW_NAME)
+    pane.is_rimz_sidebar()
+        || pane
+            .view_name
+            .as_deref()
+            .is_some_and(rimz::pane::is_background_view_name)
 }
 
 /// Close the tab of `from_pane` (or the focused tab when omitted): every tiled pane but the
 /// sidebar, through one stop of all their agents that ends in one close of the tab. A press
-/// or focus on the sidebar or in the dashboard closes nothing.
+/// or focus on the sidebar or in a background view (`dashboard` or `rimzd`) closes nothing.
 pub(super) fn close_tab(
     globals: &GlobalFlags,
     session: Option<String>,
@@ -350,7 +356,7 @@ impl TabTarget {
 
 /// The live pane the session's sole attached client focuses and the tiled non-sidebar panes
 /// its authoritative listing places in that tab, or `None` when focus is on the sidebar or in
-/// the dashboard.
+/// a background view (`dashboard` or `rimzd`).
 fn focused_tab_panes(session: &str, mux: MuxName) -> Result<Option<TabTarget>> {
     let backend = rimz::mux::backend_for(mux);
     let listing = backend

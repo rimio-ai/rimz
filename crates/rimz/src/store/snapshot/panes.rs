@@ -332,9 +332,9 @@ pub struct SidebarOwnView {
     /// keeps the wire shape stable.
     #[serde(default)]
     pub working_pane_ids: Vec<PaneId>,
-    /// Whether the caller's own view is the `rimzd` daemon view: its siblings,
-    /// after dropping any sidebar pane, are non-empty and all daemon-dashboard
-    /// infrastructure panes (`pane_is_host`).
+    /// Whether the caller's own view is a managed background view (`dashboard`
+    /// or `rimzd`): its siblings, after dropping any sidebar pane, are
+    /// non-empty and all background-view panes (`pane_is_host`).
     /// `#[serde(default)]` keeps the wire shape stable for older producers.
     #[serde(default)]
     pub own_view_is_daemon: bool,
@@ -359,7 +359,9 @@ pub(super) fn is_daemon_owned(agent: &AgentState, daemon_pids: &BTreeSet<u32>) -
     agent_owner_pid(agent).is_some_and(|pid| daemon_pids.contains(&pid))
 }
 
-/// Admission feeds rows, agent_panes, rimz agents, and message addressing. A user can start a real agent in the daemon view, so that view requires a stamped agent rather than blanket exclusion.
+/// Admission feeds rows, agent_panes, rimz agents, and message addressing. A
+/// user can start a real agent in a background view (`dashboard` or `rimzd`),
+/// so those views require a stamped agent rather than blanket exclusion.
 pub(super) fn pane_admits_card(
     pane: &PaneRef,
     exclude: Option<&PaneId>,
@@ -374,7 +376,11 @@ pub(super) fn pane_admits_card(
     if crate::pane::pane_runs_daemon_host(pane) {
         return false;
     }
-    if pane.view_name.as_deref() == Some(crate::pane::VIEW_NAME) {
+    if pane
+        .view_name
+        .as_deref()
+        .is_some_and(crate::pane::is_background_view_name)
+    {
         return bindings.stamped_agent(pane).is_some()
             || bindings.stamped_launched_child(pane).is_some();
     }

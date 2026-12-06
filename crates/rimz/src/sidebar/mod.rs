@@ -114,7 +114,7 @@ trait SidebarMux {
     fn open_sidebar(
         &self,
         opts: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> crate::mux::Result<()>;
     fn reconcile_sidebars(
         &self,
@@ -152,9 +152,9 @@ impl<T: MuxBackend + ?Sized> SidebarMux for T {
     fn open_sidebar(
         &self,
         opts: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> crate::mux::Result<()> {
-        MuxBackend::open_sidebar(self, opts, daemon)
+        MuxBackend::open_sidebar(self, opts, background_views)
     }
 
     fn reconcile_sidebars(
@@ -333,23 +333,24 @@ pub(crate) fn purge_rebirth_heartbeats(rt: &RuntimePaths) {
 /// Launch the workspace sidebar daemon if no fresh one is present. A session
 /// being born coalesces concurrent attaches through the single-flight
 /// election; an existing session only adds a sidebar to each occupied view
-/// that has none, under its reconcile lock. `daemon` is forwarded
-/// to a session (re)birth so `rimz start` can lead the session with the daemon
-/// view (Zellij's only way to order it first); every other caller passes `None`.
+/// that has none, under its reconcile lock. `background_views` is forwarded
+/// to a session (re)birth so `rimz start` can place leading views before the
+/// birth tabs and trailing views after them in Zellij's birth layout; every
+/// other caller passes `&[]`.
 pub fn launch_sidebar_if_needed(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
     opts: &SidebarPaneOptions,
-    daemon: Option<&DaemonView>,
+    background_views: &[DaemonView],
 ) -> SidebarLaunchOutcome {
-    launch_sidebar(backend, runtime, opts, daemon)
+    launch_sidebar(backend, runtime, opts, background_views)
 }
 
 fn launch_sidebar<B: SidebarMux + ?Sized>(
     backend: &B,
     runtime: &RuntimePaths,
     opts: &SidebarPaneOptions,
-    daemon: Option<&DaemonView>,
+    background_views: &[DaemonView],
 ) -> SidebarLaunchOutcome {
     crate::harness::auto_gc::sweep_runtime_claims(runtime);
     // Fast path before contending — `single_flight`'s contract is that the
@@ -363,7 +364,7 @@ fn launch_sidebar<B: SidebarMux + ?Sized>(
     // only a view with no sidebar gains one. A second pass sees the first's
     // pane in its own listing, so these launches need no election.
     if !opts.pristine_birth {
-        return add_missing_sidebars(backend, runtime, opts, daemon);
+        return add_missing_sidebars(backend, runtime, opts, background_views);
     }
     // Serialize check-then-launch through the shared single-flight election so
     // two concurrent births of one session can't both spawn a daemon. A peer
@@ -382,7 +383,7 @@ fn launch_sidebar<B: SidebarMux + ?Sized>(
             Coalesced::Produce(guard) => Some(guard),
             Coalesced::ProduceLocal => None,
         };
-    open_sidebar(backend, runtime, opts, daemon)
+    open_sidebar(backend, runtime, opts, background_views)
 }
 
 /// Add a sidebar to each occupied view of an existing session that has none.
@@ -393,7 +394,7 @@ fn add_missing_sidebars<B: SidebarMux + ?Sized>(
     backend: &B,
     runtime: &RuntimePaths,
     opts: &SidebarPaneOptions,
-    daemon: Option<&DaemonView>,
+    background_views: &[DaemonView],
 ) -> SidebarLaunchOutcome {
     match reconcile_session(
         backend,
@@ -409,7 +410,7 @@ fn add_missing_sidebars<B: SidebarMux + ?Sized>(
         },
     ) {
         Ok(Some(report)) if report.deferred_adds > 0 => {
-            open_sidebar(backend, runtime, opts, daemon)
+            open_sidebar(backend, runtime, opts, background_views)
         }
         Ok(Some(report)) if report.recovered > 0 => SidebarLaunchOutcome::Opened,
         Ok(Some(_)) => SidebarLaunchOutcome::Unchanged,
@@ -428,9 +429,9 @@ fn open_sidebar<B: SidebarMux + ?Sized>(
     backend: &B,
     runtime: &RuntimePaths,
     opts: &SidebarPaneOptions,
-    daemon: Option<&DaemonView>,
+    background_views: &[DaemonView],
 ) -> SidebarLaunchOutcome {
-    match backend.open_sidebar(opts, daemon) {
+    match backend.open_sidebar(opts, background_views) {
         Ok(()) => {
             // A birth's caller holds the election lock until the new daemon
             // publishes its heartbeat, so an attach polling behind it skips.

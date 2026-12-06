@@ -55,20 +55,12 @@ const COMPANION_STACK_MIN_CONTENT_ROWS: u64 = 10;
 
 /// Outer pane rectangle, including backend-owned frame cells where applicable.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PaneRect {
-    pub pane_id: PaneId,
-    pub x: u64,
-    pub y: u64,
-    pub cols: u64,
-    pub rows: u64,
-}
-
-/// Tiled terminal panes of one view, including its sidebar but not plugins.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ViewGeometry {
-    pub panes: Vec<PaneRect>,
-    /// Cells separating abutting outer rectangles: zero on Zellij, one on tmux.
-    pub gap: u64,
+struct PaneRect {
+    pane_id: PaneId,
+    x: u64,
+    y: u64,
+    cols: u64,
+    rows: u64,
 }
 
 /// Ambient pane and session identity, not multiplexer endpoint configuration.
@@ -644,6 +636,39 @@ pub struct SidebarPaneOptions {
     pub refresh_ms: Option<u16>,
 }
 
+impl SidebarPaneOptions {
+    /// Build options for a recorded live room (background-view maintenance,
+    /// explicit reopen, or reload/sidebar repair), with no caller terminal
+    /// geometry or birth-only resume state.
+    pub(crate) fn for_recorded_room(
+        runtime: &crate::disk::paths::RuntimePaths,
+        workspace_id: &WorkspaceId,
+        session_name: &str,
+        project_root: &std::path::Path,
+        cwd: &std::path::Path,
+        machine: &MachineConfig,
+        rimz_bin: PathBuf,
+    ) -> Self {
+        let width = SidebarWidth::from_config(&machine.theme);
+        Self {
+            runtime: runtime.clone(),
+            session_name: session_name.to_owned(),
+            workspace_id: workspace_id.clone(),
+            project_root: project_root.to_path_buf(),
+            extra_env: crate::agents::registry::room_env(runtime),
+            cwd: cwd.to_path_buf(),
+            target: width_target::resolve(runtime, width, None),
+            max_percent: width.max_percent,
+            detected_view_size: None,
+            rimz_bin,
+            pristine_birth: false,
+            config: crate::config::MultiplexerConfig::from(machine),
+            resume_tabs: Vec::new(),
+            refresh_ms: None,
+        }
+    }
+}
+
 /// Minimal room identity and width policy for structural convergence.
 #[derive(Clone, Debug)]
 pub struct WidthSyncOptions {
@@ -882,10 +907,14 @@ impl Default for SplitPlacement {
 
 /// Where a new pane lands relative to the pane it splits.
 ///
-/// `Right` creates side-by-side panes separated by a vertical divider. `Down`
-/// creates rows separated by a horizontal divider.
+/// `Left` and `Right` create side-by-side panes separated by a vertical
+/// divider; `Down` creates rows separated by a horizontal divider. On backends
+/// whose native split cannot insert left of an anchor (Zellij), `Left` splits
+/// to the right of the anchor instead, preserving full height and half the
+/// anchor's width without disturbing siblings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SplitDirection {
+    Left,
     #[default]
     Right,
     Down,
@@ -937,9 +966,8 @@ impl PresencePluginOptions {
     }
 }
 
-/// One long-lived process hosted by the daemon view. The view is born as three
-/// columns: live render on the left, content in the middle (live stats by
-/// default), and runtime panes stacked on the right.
+/// One long-lived process hosted in a managed background view (`dashboard` or
+/// `rimzd`), tiled side by side to the right of the view's docked sidebar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HostPane {
     /// Host argv, program first.
@@ -1024,40 +1052,35 @@ pub struct TabOptions {
     pub sidebar: SidebarPaneOptions,
 }
 
-/// The daemon view (the `rimzd` tab/window) to birth *ahead* of the working
-/// view, in the same session-creation step. On Zellij 0.44.2 through 0.45.x
-/// this avoids a post-birth move for the leading daemon view (Zellij 0.46+
-/// births the focused tab first and moves the daemon tab left to position 0
-/// while detached); tmux ignores it and leads via
-/// [`MuxBackend::open_background_view`] instead.
-/// Only `rimz start` supplies one; every other sidebar launch passes `None`, and
-/// the working view leads as before.
+/// A managed background view (`dashboard` or `rimzd`) to birth with a room or
+/// open into a running one.
+///
+/// Every background view is born `sidebar | pane_0 | pane_1 | ...` — plain
+/// tiled panes side by side, with the first pane focused inside the view.
+/// When `lead` is true (`dashboard`), the view leads the room's tab/window
+/// list (position 0: born first on Zellij <= 0.45, moved left while detached on
+/// Zellij 0.46+, swapped to index 0 on tmux); otherwise (`rimzd`) it trails the
+/// birth tabs or appends on late open.
 #[derive(Clone, Debug)]
 pub struct DaemonView {
     /// View name. Doubles as the idempotency key: a live view by this name
     /// suppresses a relaunch.
     pub name: String,
-    /// Middle-column panes, stacked top to bottom. At least one pane is present;
-    /// the default is the live stats pane.
-    pub content: Vec<HostPane>,
-    /// Managed daemon hosts stacked in the right column. May be empty; the first
-    /// host takes focus within the view when present, otherwise the first
-    /// content pane takes it.
-    pub hosts: Vec<HostPane>,
-    /// Always-present loop dashboard pane, restored by daemon-view repair.
-    /// Loop runs open in their own tabs, never beside it.
-    pub loop_panel: HostPane,
+    /// Managed panes tiled side by side to the right of the sidebar. Must be
+    /// non-empty; the first pane takes focus inside the view.
+    pub panes: Vec<HostPane>,
+    /// Whether this view leads the session's tab/window list (position 0).
+    pub lead: bool,
 }
 
-/// Options for launching the daemon dashboard into a single dedicated, named
-/// *view* of a session — a tmux window or a Zellij tab — out of the user's
-/// focus. tmux puts it first; Zellij late adds append. It is born `sidebar | content |
-/// hosts…`: render on the left, configurable content in the middle (live stats
-/// by default), and managed daemon hosts stacked on the right. Content is always
-/// present; the daemon host column is conditional.
+/// Options for launching a managed background view (`dashboard` or `rimzd`)
+/// into a single dedicated, named *view* of a session — a tmux window or a
+/// Zellij tab — out of the user's focus. Born `sidebar | pane_0 | pane_1 | ...`
+/// with plain tiled panes side by side. On tmux, views with `view.lead` swap to
+/// position 0; non-leading views and all Zellij late adds append.
 #[derive(Clone, Debug)]
 pub struct BackgroundViewOptions {
-    /// View spec shared with `open_sidebar`'s birth-lead daemon view.
+    /// View spec shared with `open_sidebar`'s birth-layout background views.
     pub view: DaemonView,
     /// The global sidebar docked on the view's left. Carries the session name
     /// (which is also the view's session), the workspace identity, the birth
@@ -1128,15 +1151,6 @@ pub trait MuxBackend: Send + Sync {
             reason: "popups are not supported".to_owned(),
         })
     }
-
-    /// Read the anchor's tiled view. `None` means it is absent or not plain tiling
-    /// (fullscreen, zoomed, suppressed, stacked, or missing geometry).
-    fn view_geometry(
-        &self,
-        session: &str,
-        anchor: &PaneId,
-        timeout: Duration,
-    ) -> Result<Option<ViewGeometry>>;
 
     /// Pin a pane to close when its command exits, whatever the user's retention
     /// setting. The default is for backends whose managed panes already close on exit.
@@ -1339,14 +1353,17 @@ pub trait MuxBackend: Send + Sync {
     /// Birth the session's working view with its sidebar. Launch calls it for a
     /// session it is creating, and for an existing session only when an
     /// [`ReconcileScope::AddMissing`] pass deferred an add (a detached Zellij
-    /// room, which this rebirths). When `daemon`
-    /// is `Some`, the session is born with that `sidebar | content | hosts…`
-    /// view leading and the working view focused second. Zellij can move later
-    /// tabs one position at a time, but births this leading view in place for
-    /// free. tmux ignores `daemon` (it leads via [`Self::open_background_view`]).
-    /// Only `rimz start` passes a `daemon`; other launches pass `None` and birth
-    /// the working view alone.
-    fn open_sidebar(&self, opts: &SidebarPaneOptions, daemon: Option<&DaemonView>) -> Result<()>;
+    /// room, which this rebirths). Leading `background_views` (`lead: true`,
+    /// i.e. `dashboard`) are born at position 0 with the working/resumed view
+    /// focused, while non-leading views (`rimzd`) trail the birth tabs. tmux
+    /// ignores `background_views` (it opens them via
+    /// [`Self::open_background_view`]). Only `rimz start` supplies background
+    /// views; other launches pass `&[]` and birth the working view alone.
+    fn open_sidebar(
+        &self,
+        opts: &SidebarPaneOptions,
+        background_views: &[DaemonView],
+    ) -> Result<()>;
     /// Read-only health verdict for `name`'s room. Zellij requires a live
     /// session to answer a bounded native control-plane probe; an exited
     /// session is [`SessionHealth::Stuck`], and an absent session is healthy
@@ -1384,9 +1401,9 @@ pub trait MuxBackend: Send + Sync {
     fn ensure_clean_session(
         &self,
         opts: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> Result<SessionHealth> {
-        let _ = (opts, daemon);
+        let _ = (opts, background_views);
         Ok(SessionHealth::Healthy)
     }
     /// Remove the backend's on-disk resurrection cache for `name`, returning the

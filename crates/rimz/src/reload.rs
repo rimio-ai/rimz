@@ -6,10 +6,10 @@
 //! sidebar in each occupied view that has none (docking it beside that view's
 //! work panes, closing or replacing no pane, and touching no existing sidebar
 //! or other view), and reports the bounded convergence window.
-//! `rimz sidebar repair` is the independent structural close/add and daemon-view
-//! reopen pass. Standalone stats dashboards and children of non-following
-//! supervisors are signalled before workspace enumeration. The rimzd processes
-//! follow the committed room
+//! `rimz sidebar repair` is the independent structural close/add and
+//! background-view reopen pass. Standalone stats dashboards and children of
+//! non-following supervisors are signalled before workspace enumeration.
+//! Managed `dashboard` and `rimzd` processes follow the committed room
 //! target through the shared record watcher. Outdated language-server brokers
 //! retire against the PATH build,
 //! without interrupting servers or dropping leases, before room enumeration.
@@ -34,8 +34,7 @@ use crate::mux::LiveSessions;
 use crate::mux::recovery;
 use crate::mux::zellij::RECONCILE_LIST_TIMEOUT;
 use crate::mux::{
-    MuxBackend, PaneListOptions, PaneListing, PaneReadConsistency, SidebarPaneOptions,
-    SidebarWidth, backend_for,
+    MuxBackend, PaneListOptions, PaneListing, PaneReadConsistency, SidebarPaneOptions, backend_for,
 };
 use crate::proc::ProcInfo;
 use crate::sidebar::timing::{
@@ -478,11 +477,11 @@ pub struct ReloadOutcome {
     /// Live sessions whose only fresh sidebar heartbeats carry a protocol this
     /// build cannot signal.
     pub sidebar_foreign_protocol: usize,
-    /// Sessions whose wholly closed daemon view was reopened.
+    /// Sessions whose wholly closed dashboard or daemons view was reopened.
     pub daemon_reopened: usize,
-    /// Sessions whose daemon view reopen awaits an attached client.
+    /// Sessions whose dashboard or daemons view reopen awaits an attached client.
     pub daemon_reopen_deferred: usize,
-    /// Sessions whose daemon view could not be reopened.
+    /// Sessions whose dashboard or daemons view could not be reopened.
     pub daemon_reopen_failed: usize,
 }
 
@@ -909,7 +908,15 @@ fn mount_missing_sidebars(
         );
         return;
     };
-    let opts = sidebar_pane_options(target, machine_config, rimz_bin);
+    let opts = SidebarPaneOptions::for_recorded_room(
+        &target.runtime,
+        &target.workspace.workspace_id,
+        &target.workspace.session_name,
+        &target.workspace.project_root,
+        &target.workspace.project_root,
+        machine_config,
+        rimz_bin,
+    );
     record_mount(
         outcome,
         &target.workspace.session_name,
@@ -942,35 +949,6 @@ fn record_mount(
                 "reload: mounting missing sidebars failed",
             );
         }
-    }
-}
-
-fn sidebar_pane_options(
-    target: &LiveTarget,
-    machine_config: &MachineConfig,
-    rimz_bin: PathBuf,
-) -> SidebarPaneOptions {
-    let LiveTarget {
-        workspace: ws,
-        runtime,
-        ..
-    } = target;
-    let width = SidebarWidth::from_config(&machine_config.theme);
-    SidebarPaneOptions {
-        runtime: runtime.clone(),
-        session_name: ws.session_name.clone(),
-        workspace_id: ws.workspace_id.clone(),
-        project_root: ws.project_root.clone(),
-        extra_env: crate::agents::registry::room_env(runtime),
-        cwd: ws.project_root.clone(),
-        target: crate::mux::width_target::resolve(runtime, width, None),
-        max_percent: width.max_percent,
-        detected_view_size: None,
-        rimz_bin,
-        pristine_birth: false,
-        config: MultiplexerConfig::from(machine_config),
-        resume_tabs: Vec::new(),
-        refresh_ms: None,
     }
 }
 
@@ -1069,7 +1047,15 @@ fn repair_live(target: &LiveTarget, machine_config: &MachineConfig) -> RepairRes
         );
     }
 
-    let opts = sidebar_pane_options(target, machine_config, rimz_bin);
+    let opts = SidebarPaneOptions::for_recorded_room(
+        runtime,
+        &ws.workspace_id,
+        &ws.session_name,
+        &ws.project_root,
+        &ws.project_root,
+        machine_config,
+        rimz_bin,
+    );
     outcome = reconcile_repair(&ws.session_name, presence_probe.as_ref(), || {
         crate::sidebar::reconcile_session_sidebars(backend.as_ref(), &opts, Duration::from_secs(60))
     });
@@ -1089,20 +1075,27 @@ fn reopen_closed_daemon_view(
     machine_config: &MachineConfig,
     outcome: &mut ReloadOutcome,
 ) {
-    match reopen_dashboard(backend, opts, machine_config) {
+    match reopen_background_views(
+        backend,
+        opts,
+        crate::daemon_view::ReopenTarget::All,
+        machine_config,
+    ) {
         crate::daemon_view::ReopenOutcome::Reopened => outcome.daemon_reopened = 1,
-        crate::daemon_view::ReopenOutcome::None => {}
+        crate::daemon_view::ReopenOutcome::None | crate::daemon_view::ReopenOutcome::NoDaemons => {}
         crate::daemon_view::ReopenOutcome::Deferred => outcome.daemon_reopen_deferred = 1,
         crate::daemon_view::ReopenOutcome::Busy => outcome.busy = 1,
         crate::daemon_view::ReopenOutcome::Failed => outcome.daemon_reopen_failed = 1,
     }
 }
 
-/// Reopen a wholly closed dashboard in `opts`' session on the room's recorded
-/// build, leaving focus where it was: repair's pass and the dashboard key's.
-pub(crate) fn reopen_dashboard(
+/// Reopen the selected wholly closed background view(s) (`dashboard`, `rimzd`,
+/// or both) in `opts`' session on the room's recorded build, leaving focus
+/// where it was.
+pub(crate) fn reopen_background_views(
     backend: &dyn MuxBackend,
     opts: &SidebarPaneOptions,
+    target: crate::daemon_view::ReopenTarget,
     machine_config: &MachineConfig,
 ) -> crate::daemon_view::ReopenOutcome {
     let resolve = || {
@@ -1123,7 +1116,7 @@ pub(crate) fn reopen_dashboard(
         })?;
         Some((record, rimz_bin))
     };
-    crate::daemon_view::reopen_daemon_view(backend, opts, resolve, machine_config)
+    crate::daemon_view::reopen_daemon_view(backend, opts, target, resolve, machine_config)
 }
 
 const RELOAD_PRESENCE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);

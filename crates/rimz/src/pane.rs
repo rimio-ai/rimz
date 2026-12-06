@@ -145,9 +145,20 @@ impl std::fmt::Display for PaneTitle {
     }
 }
 
-/// View name for the managed daemon tab. Shared by the launcher and pane
-/// classifiers so every backend speaks the same name.
-pub const VIEW_NAME: &str = "rimzd";
+/// View name for the managed dashboard tab (`stats`). Shared by the launcher
+/// and pane classifiers so every backend speaks the same name.
+pub const DASHBOARD_VIEW_NAME: &str = "dashboard";
+
+/// View name for the managed daemons tab (Codex broker, Claude remote-control
+/// host). Shared by the launcher and pane classifiers so every backend speaks
+/// the same name.
+pub const DAEMONS_VIEW_NAME: &str = "rimzd";
+
+/// Whether `name` is one of RimZ's managed background views (`dashboard` or
+/// `rimzd`).
+pub fn is_background_view_name(name: &str) -> bool {
+    name == DASHBOARD_VIEW_NAME || name == DAEMONS_VIEW_NAME
+}
 
 const TERMINAL_VIEW_PREFIX: &str = "term-";
 
@@ -216,9 +227,14 @@ pub(crate) fn pane_runs_daemon_host(pane: &PaneRef) -> bool {
         || pane.command.as_deref().is_some_and(command_is_host)
 }
 
-/// Whether `pane` belongs to the daemon dashboard: view-level classification, not card admission.
+/// Whether `pane` belongs to a managed background view (`dashboard` or
+/// `rimzd`): view-level classification, not card admission.
 pub(crate) fn pane_is_host(pane: &PaneRef) -> bool {
-    pane_runs_daemon_host(pane) || pane.view_name.as_deref() == Some(VIEW_NAME)
+    pane_runs_daemon_host(pane)
+        || pane
+            .view_name
+            .as_deref()
+            .is_some_and(is_background_view_name)
 }
 
 /// Whether a pane's foreground command is RimZ's own sidebar — chrome to filter
@@ -652,12 +668,14 @@ mod tests {
 
     #[test]
     fn pane_ref_classifies_daemon_hosts_across_identity_fields() {
-        let agent_pane = PaneRef {
-            view_name: Some(VIEW_NAME.to_owned()),
-            ..pane("terminal_1", "tab_1", Some("claude"))
-        };
-        assert!(pane_is_host(&agent_pane));
-        assert!(!pane_runs_daemon_host(&agent_pane));
+        for view_name in [DASHBOARD_VIEW_NAME, DAEMONS_VIEW_NAME] {
+            let agent_pane = PaneRef {
+                view_name: Some(view_name.to_owned()),
+                ..pane("terminal_1", "tab_1", Some("claude"))
+            };
+            assert!(pane_is_host(&agent_pane), "{view_name}");
+            assert!(!pane_runs_daemon_host(&agent_pane), "{view_name}");
+        }
         assert!(pane_is_host(&pane(
             "terminal_1",
             "tab_1",
@@ -714,10 +732,15 @@ mod tests {
                 ..pane("terminal_1", "tab_1", Some(command))
             }));
         }
-        assert!(pane_is_host(&PaneRef {
-            view_name: Some(VIEW_NAME.to_owned()),
-            ..pane("terminal_1", "tab_1", Some("rimz"))
-        }));
+        for view_name in [DASHBOARD_VIEW_NAME, DAEMONS_VIEW_NAME] {
+            assert!(
+                pane_is_host(&PaneRef {
+                    view_name: Some(view_name.to_owned()),
+                    ..pane("terminal_1", "tab_1", Some("rimz"))
+                }),
+                "{view_name}",
+            );
+        }
         assert!(!pane_is_host(&PaneRef {
             view_name: Some("work".to_owned()),
             ..pane("terminal_1", "tab_1", Some("claude"))

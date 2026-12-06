@@ -181,7 +181,7 @@ fn repair_cli_with_a_silent_plugin_adds_from_live_panes_and_exits_zero() {
     insta::assert_snapshot!(stdout, @r###"
     Presence plugin silent or stale in 1 session; repair ran from Zellij's live pane list. Run `rimz doctor`; reattach or restart the session to reload the plugin.
     Recovered 1 sidebar in place.
-    Reopened the rimzd tab in 1 session.
+    Reopened the dashboard or daemons tab in 1 session.
     "###);
     let snapshot = expect_list_panes(fixture.room.path(), fixture.room.name());
     assert_eq!(
@@ -280,7 +280,7 @@ fn repair_cli_redocks_a_closed_sidebar_in_a_barless_room() {
     let room = &fixture.room;
     publish_room_bin(room.path(), &fixture.opts);
     room.backend()
-        .open_sidebar(&fixture.opts, None)
+        .open_sidebar(&fixture.opts, &[])
         .expect("barless birth");
     let _client = AttachedClient::attach(room, 180, 50);
     assert_session_has_no_bottom_bar(room.path(), room.name());
@@ -464,13 +464,13 @@ fn repair_cli_defers_a_detached_add_and_exits_one() {
             .is_some_and(|version| version >= (0, 46, 0))
     }) {
         insta::assert_snapshot!(stdout, @r###"
-        Deferred reopening the rimzd tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
+        Deferred reopening the dashboard or daemons tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
         Deferred 1 sidebar repair (no attached client); attach and re-run `rimz sidebar repair`.
         "###);
     } else {
         insta::assert_snapshot!(stdout, @r###"
         Presence plugin silent or stale in 1 session; repair ran from Zellij's live pane list. Run `rimz doctor`; reattach or restart the session to reload the plugin.
-        Deferred reopening the rimzd tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
+        Deferred reopening the dashboard or daemons tab in 1 session (no attached client); attach and re-run `rimz sidebar repair`.
         Deferred 1 sidebar repair (no attached client); attach and re-run `rimz sidebar repair`.
         "###);
     }
@@ -555,14 +555,25 @@ tab name="missing" split_direction="horizontal" {
     let work_tabs: BTreeSet<_> = after
         .panes
         .iter()
-        .filter(|pane| pane.tab_name.as_deref() != Some(rimz::pane::VIEW_NAME))
+        .filter(|pane| {
+            !pane
+                .tab_name
+                .as_deref()
+                .is_some_and(rimz::pane::is_background_view_name)
+        })
         .map(|pane| pane.tab_id)
         .collect();
     assert_eq!(work_tabs.len(), 2, "{after:?}");
     let sidebars: Vec<_> = after
         .panes
         .iter()
-        .filter(|pane| pane.is_sidebar() && pane.tab_name.as_deref() != Some(rimz::pane::VIEW_NAME))
+        .filter(|pane| {
+            pane.is_sidebar()
+                && !pane
+                    .tab_name
+                    .as_deref()
+                    .is_some_and(rimz::pane::is_background_view_name)
+        })
         .collect();
     assert_eq!(sidebars.len(), 2, "{after:?}");
     assert!(
@@ -608,7 +619,7 @@ fn concurrent_attach_reconciles_keep_the_first_mounted_sidebar() {
                     fixture.room.backend(),
                     &fixture.opts.runtime,
                     &fixture.opts,
-                    None,
+                    &[],
                 );
                 assert_eq!(outcome, rimz::sidebar::SidebarLaunchOutcome::SkippedFresh);
             };
@@ -657,7 +668,7 @@ fn stale_heartbeat_launch_leaves_an_attached_room_with_its_sidebar_in_place() {
         fixture.room.backend(),
         &fixture.opts.runtime,
         &fixture.opts,
-        None,
+        &[],
     );
 
     assert_eq!(outcome, rimz::sidebar::SidebarLaunchOutcome::Unchanged);

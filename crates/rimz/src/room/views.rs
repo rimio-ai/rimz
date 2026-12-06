@@ -1,13 +1,14 @@
-//! The room's fixed views, shown by name: the dashboard and the numbered
-//! terminals. A view's name is its whole identity, so nothing is recorded:
-//! a closed terminal is simply absent, and the next show makes it again.
+//! The room's fixed views, shown by name: the dashboard, the daemons tab, and
+//! the numbered terminals. A view's name is its whole identity, so nothing is
+//! recorded: a closed terminal is simply absent, and the next show makes it
+//! again.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::RoomContext;
-use crate::daemon_view::ReopenOutcome;
+use crate::daemon_view::{ReopenOutcome, ReopenTarget};
 use crate::disk::lock::{LockErr, WorkspaceLock};
 use crate::mux::{LayoutColumn, LayoutPanes, PaneCmd, TabOptions, ViewShown};
 
@@ -27,23 +28,46 @@ pub enum FixedView {
 impl RoomContext {
     /// Show the dashboard, reopening it first when no view bears its name.
     pub fn show_dashboard(&self) -> Result<FixedView> {
-        let name = crate::pane::VIEW_NAME;
+        self.show_background_view(crate::pane::DASHBOARD_VIEW_NAME, ReopenTarget::Dashboard)
+    }
+
+    /// Show the daemons tab (`rimzd`), opening it first when absent and a room
+    /// daemon is scheduled. Refuses when no daemon is scheduled for this room.
+    pub fn show_daemons(&self) -> Result<FixedView> {
+        self.show_background_view(crate::pane::DAEMONS_VIEW_NAME, ReopenTarget::Daemons)
+    }
+
+    fn show_background_view(&self, name: &str, target: ReopenTarget) -> Result<FixedView> {
         if let Some(shown) = self.show_named(name)? {
             return Ok(shown);
         }
         let sidebar = self.sidebar_options(&self.workspace.project_root);
-        match crate::reload::reopen_dashboard(self.backend(), &sidebar, &self.machine_config) {
+        let (action, label) = match target {
+            ReopenTarget::Daemons => ("opening", "daemons tab"),
+            ReopenTarget::Dashboard | ReopenTarget::All => ("reopening", "dashboard"),
+        };
+        match crate::reload::reopen_background_views(
+            self.backend(),
+            &sidebar,
+            target,
+            &self.machine_config,
+        ) {
             ReopenOutcome::Reopened | ReopenOutcome::None => {}
+            ReopenOutcome::NoDaemons if target == ReopenTarget::Daemons => bail!(
+                "no room daemon is scheduled for session {}: Codex is not installed and Claude remote control is not active",
+                self.session_name()
+            ),
+            ReopenOutcome::NoDaemons => {}
             ReopenOutcome::Deferred => return Ok(FixedView::NoClient),
             ReopenOutcome::Busy => return Err(self.busy()),
             ReopenOutcome::Failed => bail!(
-                "reopening the dashboard of session {} failed; run `rimz sidebar repair`",
+                "{action} the {label} of session {} failed; run `rimz sidebar repair`",
                 self.session_name()
             ),
         }
         self.show_named(name)?.ok_or_else(|| {
             anyhow!(
-                "the dashboard of session {} is still closed after its reopen; run `rimz sidebar repair`",
+                "the {label} of session {} is still closed after its reopen; run `rimz sidebar repair`",
                 self.session_name()
             )
         })

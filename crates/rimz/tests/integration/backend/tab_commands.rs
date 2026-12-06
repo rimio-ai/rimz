@@ -1,5 +1,5 @@
-//! `rimz tab dashboard` and `rimz tab terminal N` against a started room,
-//! shared by both backends.
+//! `rimz tab dashboard`, `rimz tab daemons`, and `rimz tab terminal N` against
+//! a started room, shared by both backends.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -179,7 +179,7 @@ impl<C: Fn() -> Command> TabRoom<'_, C> {
     /// naming the session, whatever the backend.
     #[track_caller]
     pub(super) fn check_dead_session(&self) {
-        for args in [&["terminal", "3"][..], &["dashboard"][..]] {
+        for args in [&["terminal", "3"][..], &["dashboard"][..], &["daemons"][..]] {
             let output = self.tab(args);
             assert!(
                 output.status.code() == Some(1)
@@ -204,7 +204,21 @@ pub(super) fn check_tabs<C: Fn() -> Command>(room: &TabRoom<'_, C>, close_view: 
     room.wait_terminal_shape(&term5);
 
     room.shown(&["dashboard"]);
-    room.wait_viewing("rimzd");
+    room.wait_viewing("dashboard");
+    assert!(
+        room.views_named("rimzd").is_empty(),
+        "a room with no scheduled daemon must not open rimzd"
+    );
+    let refused = room.tab(&["daemons"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        refused.status.code() == Some(1)
+            && refused.stdout.is_empty()
+            && stderr.contains("no room daemon is scheduled for session ")
+            && stderr.contains(room.session),
+        "tab daemons without a scheduled daemon must refuse: {refused:?}"
+    );
+    assert!(room.views_named("rimzd").is_empty());
     room.shown(&["terminal", "3"]);
     assert_eq!(room.wait_viewing("term-3").pane_id, term3);
 
@@ -251,12 +265,29 @@ pub(super) fn check_tabs<C: Fn() -> Command>(room: &TabRoom<'_, C>, close_view: 
         "one term-7 after a race"
     );
 
-    close_view("rimzd");
-    room.wait_gone("rimzd");
+    close_view("dashboard");
+    room.wait_gone("dashboard");
     room.shown(&["dashboard"]);
-    room.wait_viewing("rimzd");
+    room.wait_viewing("dashboard");
     assert_eq!(room.views_named("term-5").len(), 1);
     assert_eq!(room.views_named("term-3").len(), 1);
+}
+
+/// `rimz tab daemons` against a room with a scheduled room daemon: shows
+/// `rimzd`, and reopens it after it is closed.
+pub(super) fn check_daemons_tab<C: Fn() -> Command>(
+    room: &TabRoom<'_, C>,
+    close_view: impl Fn(&str),
+) {
+    room.wait_viewing_any();
+    room.shown(&["daemons"]);
+    room.wait_viewing("rimzd");
+    room.shown(&["dashboard"]);
+    room.wait_viewing("dashboard");
+    close_view("rimzd");
+    room.wait_gone("rimzd");
+    room.shown(&["daemons"]);
+    room.wait_viewing("rimzd");
 }
 
 impl<C: Fn() -> Command> TabRoom<'_, C> {

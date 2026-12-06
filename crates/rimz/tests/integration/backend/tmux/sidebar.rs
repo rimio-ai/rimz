@@ -81,7 +81,7 @@ fn hidden_sidebar_mirrors_a_new_card_before_native_switch() {
             Some(160),
         )
     };
-    server.backend.open_sidebar(&opts, None).unwrap();
+    server.backend.open_sidebar(&opts, &[]).unwrap();
     let home = wait_for_sidebar_pane(&server, session, None);
     let before_windows: BTreeSet<_> = list_session_panes(&server, session)
         .into_iter()
@@ -202,7 +202,7 @@ fn two_clients_share_the_sidebar_view_through_detach() {
             Some(160),
         )
     };
-    server.backend.open_sidebar(&opts, None).unwrap();
+    server.backend.open_sidebar(&opts, &[]).unwrap();
     let sidebar = wait_for_sidebar_pane(&server, session, None);
     let before_windows: BTreeSet<_> = list_session_panes(&server, session)
         .into_iter()
@@ -474,7 +474,7 @@ fn live_work_boundary_resize_is_audited() {
     };
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open sidebar");
     let sidebar = wait_for_sidebar_pane(&server, session, None);
     wait_for_sidebar_heartbeat(&env);
@@ -581,7 +581,7 @@ fn sidebar_reload_keeps_mouse_capture_alive() {
     };
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open sidebar");
     let pane = wait_for_sidebar_pane(&server, session, None);
     wait_for_mouse_capture(&server, &pane);
@@ -706,7 +706,7 @@ fn sidebar_width_sample_is_exact_two_columns() {
         .backend
         .open_sidebar(
             &sidebar_opts(server._tempdir.path(), session, stub, Some(120)),
-            None,
+            &[],
         )
         .expect("open sidebar");
     let pane = wait_for_sidebar_pane(&server, session, None);
@@ -727,7 +727,7 @@ fn sidebar_widths_converge_per_window_and_refresh_future_births() {
     let opts = sidebar_opts(server._tempdir.path(), "verdict", stub, Some(120));
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     // The terminal "grows": windows born from now on adopt 340 columns. The
     // existing hook option still carries the 120-column birth target until a
@@ -848,7 +848,7 @@ fn sidebar_birth_and_first_attach_preserve_work_shell_contract() {
     let birth_shell_cols = 100 - sidebar_cols - 1;
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     server.wait_for_pane_command(session, "rimz-sidebar");
     let panes = list_session_panes(&server, session);
@@ -950,7 +950,7 @@ fn new_window_hook_sidebar_is_chrome_before_title() {
     let opts = sidebar_opts(server._tempdir.path(), session, stub, Some(100));
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     server.tmux(&["new-window", "-d", "-t", session, "-n", "plain"]);
     let target = format!("{session}:plain");
@@ -978,7 +978,7 @@ fn new_window_hook_respawns_plain_shell_at_final_width_only() {
     let sidebar_cols = u64::from(opts.target.cols(Some(100)).get());
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     server.wait_for_pane_command(session, "rimz-sidebar");
     server.tmux(&["new-window", "-d", "-t", session, "-n", "plain"]);
@@ -1137,7 +1137,7 @@ fn stale_heartbeat_launch_adds_only_where_a_tmux_window_has_no_sidebar() {
     };
 
     assert_eq!(
-        launch_sidebar_if_needed(&server.backend, &runtime, &opts, None),
+        launch_sidebar_if_needed(&server.backend, &runtime, &opts, &[]),
         SidebarLaunchOutcome::Opened,
     );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1153,7 +1153,7 @@ fn stale_heartbeat_launch_adds_only_where_a_tmux_window_has_no_sidebar() {
     // No heartbeat is fresh, as when one aged out during birth's work.
     assert!(!rimz::sidebar::fresh_sidebar_present(&runtime));
     assert_eq!(
-        launch_sidebar_if_needed(&server.backend, &runtime, &opts, None),
+        launch_sidebar_if_needed(&server.backend, &runtime, &opts, &[]),
         SidebarLaunchOutcome::Unchanged,
     );
     assert_eq!(
@@ -1210,7 +1210,7 @@ fn host_closes_a_planted_duplicate_tmux_sidebar_on_its_own() {
     };
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open sidebar");
     let home = wait_for_sidebar_pane(&server, session, None);
     let panes = list_session_panes(&server, session);
@@ -1312,7 +1312,7 @@ fn fresh_foreign_producer_still_repairs_tmux_session_view() {
         cwd: workspace.path().to_path_buf(),
         ..sidebar_opts(server._tempdir.path(), "rimz-foreign", stub, Some(80))
     };
-    let outcome = launch_sidebar_if_needed(&server.backend, &runtime, &opts, None);
+    let outcome = launch_sidebar_if_needed(&server.backend, &runtime, &opts, &[]);
     assert_eq!(outcome, SidebarLaunchOutcome::SkippedFresh);
     server.wait_for_pane_command("rimz-foreign", "rimz-sidebar");
     assert!(
@@ -1344,7 +1344,7 @@ fn fresh_foreign_producer_still_repairs_tmux_session_view() {
     );
     server.tmux(&["set-hook", "-u", "-t", "rimz-foreign", "after-new-window"]);
     assert_eq!(
-        launch_sidebar_if_needed(&server.backend, &runtime, &opts, None),
+        launch_sidebar_if_needed(&server.backend, &runtime, &opts, &[]),
         SidebarLaunchOutcome::SkippedFresh,
     );
     server.tmux(&["new-window", "-t", "rimz-foreign"]);
@@ -1416,7 +1416,7 @@ fn open_sidebar_seeds_resume_windows_idempotently() {
     };
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     assert!(
         server
@@ -1480,7 +1480,7 @@ fn open_sidebar_seeds_resume_windows_idempotently() {
     // A re-run finds the window already present and seeds nothing new.
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("second open_sidebar");
     let resumed = server
         .window_names("rimz-resume")
@@ -1511,7 +1511,7 @@ fn confirm_resume_tabs_reports_each_planned_window() {
     };
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     let panes = server.wait_for_panes("rimz-confirm:#seeded", 3);
 
@@ -1626,12 +1626,24 @@ fn fixture_room_starts_no_codex_process_and_no_broker_pane() {
         !witnessed.lines().any(|line| line.starts_with("codex ")),
         "the room executed codex: {witnessed:?}"
     );
-    let panes = TmuxServer::in_runtime_root(&env.runtime_root).stdout(&[
-        "list-panes",
-        "-a",
-        "-F",
-        "#{pane_start_command}",
-    ]);
-    assert!(panes.contains("loop watch"), "no daemon view: {panes}");
+    let tmux = TmuxServer::in_runtime_root(&env.runtime_root);
+    let panes = tmux.stdout(&["list-panes", "-a", "-F", "#{pane_start_command}"]);
+    let windows = tmux.stdout(&["list-windows", "-a", "-F", "#{window_name}"]);
+    assert!(
+        windows
+            .lines()
+            .any(|name| name == rimz::pane::DASHBOARD_VIEW_NAME),
+        "no dashboard view: {windows}"
+    );
+    assert!(
+        !windows
+            .lines()
+            .any(|name| name == rimz::pane::DAEMONS_VIEW_NAME),
+        "no daemon is scheduled, so rimzd must not open: {windows}"
+    );
+    assert!(
+        panes.contains("daemon content"),
+        "no dashboard content pane: {panes}"
+    );
     assert!(!panes.contains("app-server"), "broker pane opened: {panes}");
 }

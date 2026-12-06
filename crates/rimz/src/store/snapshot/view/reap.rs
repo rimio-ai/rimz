@@ -155,17 +155,17 @@ impl SidebarSnapshot {
         Arc::make_mut(&mut self.agents).retain(|agent| !session_death::runtime_ghost(now, agent));
     }
 
-    /// Whether every live, non-sidebar view in `panes` is the `rimzd` daemon
-    /// view — i.e. the user has nothing left but the managed daemon dashboard. A
-    /// view is a *daemon* view iff, after dropping its sidebar pane, it is
-    /// non-empty and every remaining pane is daemon-dashboard infrastructure
-    /// (`pane_is_host`); a *working* view iff it holds
-    /// any non-sidebar, non-dashboard pane. A sidebar-only view (a working tab
-    /// mid-self-close) counts as neither, so it neither trips nor blocks the
-    /// signal. Returns `false` for an empty or not-yet-born session.
+    /// Whether every live, non-sidebar view in `panes` is a managed background
+    /// view (`dashboard` or `rimzd`) — i.e. the user has no working views left.
+    /// A view is a background view iff, after dropping its sidebar pane, it is
+    /// non-empty and every remaining pane is background-view infrastructure
+    /// (`pane_is_host`); a *working* view iff it holds any non-sidebar,
+    /// non-background pane. A sidebar-only view (a working tab mid-self-close)
+    /// counts as neither, so it neither trips nor blocks the signal. Returns
+    /// `false` for an empty or not-yet-born session.
     ///
     /// Keys on `view_id` + `pane_is_host` (which reads the command marker or
-    /// the `rimzd` view name — both backends report the view name), so it
+    /// either background view name — both backends report the view name), so it
     /// behaves identically on Zellij and tmux.
     pub fn only_daemon_view(panes: &[PaneRef]) -> bool {
         // Per view_id: (dashboard pane count, working pane count). Sidebar panes

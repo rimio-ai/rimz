@@ -137,10 +137,7 @@ fn companion_stack_preserves_processes_sidebar_and_focus_until_full() {
     // Recognize hook-born chrome before it publishes its sidebar title.
     let (_stub_dir, stub) = delayed_sidebar_title_command_stub();
     let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(200));
-    server
-        .backend
-        .open_sidebar(&sidebar, None)
-        .expect("sidebar");
+    server.backend.open_sidebar(&sidebar, &[]).expect("sidebar");
     let original_focus = server.display(session, "#{window_id}:#{pane_id}");
     server
         .backend
@@ -278,13 +275,17 @@ fn companion_stack_preserves_processes_sidebar_and_focus_until_full() {
     panic!("a short companion window must fill");
 }
 
-fn held_managed_pane(marker: &[&str]) -> rimz::mux::HostPane {
-    let mut argv = vec![
-        "sh".to_owned(),
-        "-c".to_owned(),
-        "exec sleep 120".to_owned(),
-    ];
-    argv.extend(marker.iter().map(|arg| (*arg).to_owned()));
+fn held_managed_pane(stub_dir: &Path, program: &str, args: &[&str]) -> rimz::mux::HostPane {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = stub_dir.join(program);
+    if !path.exists() {
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 600\n").expect("write held pane stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod held pane stub");
+    }
+    let mut argv = vec![path.to_string_lossy().into_owned()];
+    argv.extend(args.iter().map(|arg| (*arg).to_owned()));
     rimz::mux::HostPane {
         argv,
         cwd: std::env::temp_dir(),
@@ -303,14 +304,33 @@ fn pane_has_marker(pane: &PaneRef, marker: &str) -> bool {
 }
 
 fn retention_view(sidebar: SidebarPaneOptions) -> rimz::mux::BackgroundViewOptions {
+    let stub_dir = sidebar
+        .rimz_bin
+        .parent()
+        .expect("sidebar stub directory")
+        .to_path_buf();
     rimz::mux::BackgroundViewOptions {
         view: rimz::mux::DaemonView {
-            name: rimz::pane::VIEW_NAME.to_owned(),
-            content: vec![held_managed_pane(&[
-                "rimz", "daemon", "content", "--slot", "0",
-            ])],
-            hosts: vec![held_managed_pane(&["rimz", "codex", "app-server", "serve"])],
-            loop_panel: held_managed_pane(&["rimz", "loop", "watch", "--hold"]),
+            name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+            panes: vec![
+                held_managed_pane(&stub_dir, "rimz", &["codex", "app-server", "serve"]),
+                held_managed_pane(
+                    &stub_dir,
+                    "rimz",
+                    &[
+                        "daemon",
+                        "host",
+                        "--workspace-id",
+                        sidebar.workspace_id.as_str(),
+                        "--",
+                        "claude",
+                        "remote-control",
+                        "--spawn",
+                        "worktree",
+                    ],
+                ),
+            ],
+            lead: false,
         },
         sidebar,
     }
@@ -356,7 +376,7 @@ fn daemon_panes_close_under_retention_and_repair_restores_a_live_command() {
     server.tmux(&["set-option", "-w", "-t", &ordinary, "remain-on-exit", "on"]);
     let (_stub_dir, stub) = sidebar_command_stub();
     let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(160));
-    server.backend.open_sidebar(&sidebar, None).unwrap();
+    server.backend.open_sidebar(&sidebar, &[]).unwrap();
     let opts = retention_view(sidebar);
     server.backend.open_background_view(&opts).unwrap();
     let panes = list_session_panes(&server, session);
@@ -364,21 +384,16 @@ fn daemon_panes_close_under_retention_and_repair_restores_a_live_command() {
         .iter()
         .find(|pane| pane_has_marker(pane, "app-server"))
         .unwrap();
-    let content = panes
+    let claude = panes
         .iter()
-        .find(|pane| pane_has_marker(pane, "--slot"))
+        .find(|pane| pane_has_marker(pane, "remote-control"))
         .unwrap();
     let window = broker.view_id.as_deref().unwrap();
 
     end_pane_command(&server, broker.pane_id.raw());
     wait_for_pane_exit(&server, window, broker.pane_id.raw(), false);
     assert_eq!(
-        rimz::daemon_view::repair_daemon_view(
-            &server.backend,
-            session,
-            &opts.sidebar.workspace_id,
-            &opts.view,
-        ),
+        rimz::daemon_view::repair_daemon_view(&server.backend, &opts.sidebar, &opts.view),
         rimz::daemon_view::RepairOutcome::Converged,
     );
     let repaired = list_session_panes(&server, session);
@@ -389,8 +404,8 @@ fn daemon_panes_close_under_retention_and_repair_restores_a_live_command() {
     assert_eq!(server.display(broker.pane_id.raw(), "#{pane_dead}"), "0");
     end_pane_command(&server, broker.pane_id.raw());
     wait_for_pane_exit(&server, window, broker.pane_id.raw(), false);
-    end_pane_command(&server, content.pane_id.raw());
-    wait_for_pane_exit(&server, window, content.pane_id.raw(), false);
+    end_pane_command(&server, claude.pane_id.raw());
+    wait_for_pane_exit(&server, window, claude.pane_id.raw(), false);
 
     end_pane_command(&server, &ordinary_pane);
     wait_for_pane_exit(&server, &ordinary, &ordinary_pane, true);
@@ -410,7 +425,7 @@ fn existing_daemon_view_is_repinned_and_dead_panes_are_repaired() {
     server.tmux(&["set-option", "-g", "remain-on-exit", "on"]);
     let (_stub_dir, stub) = sidebar_command_stub();
     let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(160));
-    server.backend.open_sidebar(&sidebar, None).unwrap();
+    server.backend.open_sidebar(&sidebar, &[]).unwrap();
     let opts = retention_view(sidebar);
     server.backend.open_background_view(&opts).unwrap();
     let panes = list_session_panes(&server, session);
@@ -433,12 +448,7 @@ fn existing_daemon_view_is_repinned_and_dead_panes_are_repaired() {
         "off"
     );
     assert_eq!(
-        rimz::daemon_view::repair_daemon_view(
-            &server.backend,
-            session,
-            &opts.sidebar.workspace_id,
-            &opts.view,
-        ),
+        rimz::daemon_view::repair_daemon_view(&server.backend, &opts.sidebar, &opts.view),
         rimz::daemon_view::RepairOutcome::Converged,
     );
     let repaired = list_session_panes(&server, session);
@@ -467,7 +477,7 @@ fn assert_dead_daemon_view_reborn(dock_sidebar: bool) {
     let (_stub_dir, stub) = sidebar_command_stub();
     let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(160));
     if dock_sidebar {
-        server.backend.open_sidebar(&sidebar, None).unwrap();
+        server.backend.open_sidebar(&sidebar, &[]).unwrap();
     }
     let opts = retention_view(sidebar);
     server.backend.open_background_view(&opts).unwrap();
@@ -485,7 +495,7 @@ fn assert_dead_daemon_view_reborn(dock_sidebar: bool) {
         window
     );
     server.tmux(&["set-option", "-wu", "-t", window, "remain-on-exit"]);
-    let pane_count = 3 + usize::from(dock_sidebar);
+    let pane_count = 2 + usize::from(dock_sidebar);
     let panes = server.wait_for_panes(window, pane_count);
     assert_eq!(panes.len(), pane_count);
     let sidebars = sidebar_pane_ids(&server, session, Some(window));
@@ -564,49 +574,39 @@ fn split_close_on_exit_overrides_retention_without_changing_siblings() {
 }
 
 #[test]
-fn open_background_view_births_columns_and_is_idempotent() {
+fn open_background_view_births_dashboard_leading_and_daemons_side_by_side() {
     require_tmux!();
     let server = TmuxServer::new();
     server.ensure_with_shell("rimz-bgview");
     let (_stub_dir, stub) = sidebar_command_stub();
-    let sidebar = sidebar_opts(server._tempdir.path(), "rimz-bgview", stub, Some(80));
+    let sidebar = sidebar_opts(server._tempdir.path(), "rimz-bgview", stub, Some(120));
     // Install the `after-new-window` sidebar hook the way `rimz start` does
-    // before launching the host.
+    // before launching the background views.
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     let working_window = server.display("rimz-bgview", "#{window_id}");
-    let opts = rimz::mux::BackgroundViewOptions {
+    let dashboard_opts = rimz::mux::BackgroundViewOptions {
         view: rimz::mux::DaemonView {
-            name: "rimzd".to_owned(),
-            content: vec![sleep_host()],
-            hosts: vec![sleep_host(), sleep_host()],
-            loop_panel: sleep_host(),
+            name: rimz::pane::DASHBOARD_VIEW_NAME.to_owned(),
+            panes: vec![sleep_host()],
+            lead: true,
         },
         sidebar: sidebar.clone(),
     };
     let first = server
         .backend
-        .open_background_view(&opts)
-        .expect("first launch");
+        .open_background_view(&dashboard_opts)
+        .expect("first dashboard launch");
     assert_eq!(first, rimz::mux::BackgroundViewLaunch::Launched);
-    assert!(
-        server
-            .window_names("rimz-bgview")
-            .iter()
-            .any(|name| name == "rimzd"),
-        "expected a rimzd window after launch, got {:?}",
-        server.window_names("rimz-bgview"),
-    );
-    // Forced to the front: the daemon window leads the session.
     assert_eq!(
         server
             .window_names("rimz-bgview")
             .first()
             .map(String::as_str),
-        Some("rimzd"),
-        "daemon window must lead the session, got {:?}",
+        Some(rimz::pane::DASHBOARD_VIEW_NAME),
+        "dashboard window must lead the session, got {:?}",
         server.window_names("rimz-bgview"),
     );
     assert_eq!(
@@ -614,177 +614,111 @@ fn open_background_view_births_columns_and_is_idempotent() {
         working_window,
         "launch must leave focus on the pre-existing working window",
     );
-    assert_ne!(
-        server.display("rimz-bgview", "#{window_name}"),
-        "rimzd",
-        "launch must not focus the daemon window",
-    );
-    // Born `sidebar | content | runtime`: the hook-docked sidebar beside
-    // content and the runtime column.
-    let rc_panes = server
-        .backend
-        .list_panes(PaneListOptions {
-            session_name: Some("rimz-bgview".to_owned()),
-            ..Default::default()
-        })
-        .expect("list panes")
-        .panes
-        .into_iter()
-        .filter(|pane| pane.view_name.as_deref() == Some("rimzd"))
-        .count();
+    let dashboard_panes = server.wait_for_panes("rimz-bgview:dashboard", 2);
     assert_eq!(
-        rc_panes, 5,
-        "rimzd window should be born sidebar | content | runtime"
+        dashboard_panes.len(),
+        2,
+        "dashboard window should be born sidebar | stats: {dashboard_panes:?}"
     );
-    let panes = server.wait_for_panes("rimz-bgview:rimzd", 5);
-    assert_eq!(panes.len(), 5, "expected five rimzd panes, got {panes:?}");
-    let mut by_left: BTreeMap<u64, Vec<&PaneGeom>> = BTreeMap::new();
-    for pane in &panes {
-        by_left.entry(pane.left).or_default().push(pane);
-    }
     assert_eq!(
-        by_left.len(),
-        3,
-        "rimzd should have three columns: sidebar | content | runtime, got {panes:?}",
-    );
-    let right_column = by_left
-        .iter()
-        .next_back()
-        .map(|(_, panes)| panes)
-        .expect("right column");
-    assert_eq!(
-        right_column.len(),
-        3,
-        "runtime panes should share the right column, got {panes:?}",
-    );
-    let mut host_tops: Vec<u64> = right_column.iter().map(|pane| pane.top).collect();
-    host_tops.sort_unstable();
-    host_tops.dedup();
-    assert_eq!(
-        host_tops.len(),
-        3,
-        "runtime panes should be vertically stacked, got {panes:?}",
-    );
-    let runtime_heights = right_column
-        .iter()
-        .map(|pane| pane.height)
-        .collect::<Vec<_>>();
-    assert!(
-        runtime_heights.iter().max().expect("runtime height")
-            - runtime_heights.iter().min().expect("runtime height")
-            <= 1,
-        "runtime pane heights should be equal within rounding, got {panes:?}",
-    );
-    let second = server
-        .backend
-        .open_background_view(&opts)
-        .expect("second launch");
-    assert_eq!(
-        second,
+        server
+            .backend
+            .open_background_view(&dashboard_opts)
+            .expect("second dashboard launch"),
         rimz::mux::BackgroundViewLaunch::AlreadyRunning,
-        "relaunching into a session that already carries the view is a no-op",
     );
-    let stats = rimz::mux::BackgroundViewOptions {
+
+    let daemons_opts = rimz::mux::BackgroundViewOptions {
         view: rimz::mux::DaemonView {
-            name: "rimzd-stats".to_owned(),
-            content: vec![sleep_host()],
-            hosts: Vec::new(),
-            loop_panel: sleep_host(),
+            name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+            panes: vec![sleep_host(), sleep_host()],
+            lead: false,
         },
         sidebar: sidebar.clone(),
     };
     assert_eq!(
         server
             .backend
-            .open_background_view(&stats)
-            .expect("stats launch"),
+            .open_background_view(&daemons_opts)
+            .expect("first daemons launch"),
         rimz::mux::BackgroundViewLaunch::Launched,
     );
-    let panes = server.wait_for_panes("rimz-bgview:rimzd-stats", 3);
+    let names = server.window_names("rimz-bgview");
     assert_eq!(
-        panes.len(),
-        3,
-        "rimzd-stats window should be born sidebar | content | loop panel"
+        names.first().map(String::as_str),
+        Some(rimz::pane::DASHBOARD_VIEW_NAME),
+        "dashboard stays leftmost after rimzd opens: {names:?}",
     );
-    let stack = rimz::mux::BackgroundViewOptions {
-        view: rimz::mux::DaemonView {
-            name: "rimzd-stack".to_owned(),
-            content: vec![sleep_host(), sleep_host()],
-            hosts: Vec::new(),
-            loop_panel: sleep_host(),
-        },
-        sidebar,
-    };
+    assert_eq!(
+        names.last().map(String::as_str),
+        Some(rimz::pane::DAEMONS_VIEW_NAME),
+        "rimzd must trail, never lead: {names:?}",
+    );
+    assert_eq!(
+        server.display("rimz-bgview", "#{window_id}"),
+        working_window,
+        "rimzd launch must leave focus on the working window",
+    );
+    let panes = server.wait_for_panes("rimz-bgview:rimzd", 3);
+    assert_eq!(panes.len(), 3, "expected three rimzd panes, got {panes:?}");
+    assert!(
+        panes
+            .iter()
+            .all(|pane| pane.top == panes[0].top && pane.height == panes[0].height),
+        "rimzd panes must tile side by side: {panes:?}",
+    );
+    let mut sorted = panes.clone();
+    sorted.sort_by_key(|pane| pane.left);
+    assert!(
+        sorted[0].left < sorted[1].left && sorted[1].left < sorted[2].left,
+        "sidebar and both daemons must occupy distinct columns: {sorted:?}",
+    );
+    let host_widths = [sorted[1].width, sorted[2].width];
+    assert!(
+        host_widths[0].abs_diff(host_widths[1]) <= 1,
+        "daemon host widths should be equal within rounding, got {sorted:?}",
+    );
     assert_eq!(
         server
             .backend
-            .open_background_view(&stack)
-            .expect("stack launch"),
-        rimz::mux::BackgroundViewLaunch::Launched,
-    );
-    let panes = server.wait_for_panes("rimz-bgview:rimzd-stack", 4);
-    assert_eq!(
-        panes.len(),
-        4,
-        "expected four rimzd-stack panes, got {panes:?}"
-    );
-    let mut by_left: BTreeMap<u64, Vec<&PaneGeom>> = BTreeMap::new();
-    for pane in &panes {
-        by_left.entry(pane.left).or_default().push(pane);
-    }
-    assert_eq!(
-        by_left.len(),
-        3,
-        "rimzd should have three columns: sidebar | content | loop panel, got {panes:?}",
-    );
-    let content_column = by_left
-        .iter()
-        .nth(1)
-        .map(|(_, panes)| panes)
-        .expect("content column");
-    assert_eq!(
-        content_column.len(),
-        2,
-        "content panes should share the middle column, got {panes:?}",
-    );
-    let mut content_tops: Vec<u64> = content_column.iter().map(|pane| pane.top).collect();
-    content_tops.sort_unstable();
-    content_tops.dedup();
-    assert_eq!(
-        content_tops.len(),
-        2,
-        "content panes should be vertically stacked, got {panes:?}",
-    );
-    let content_heights = content_column
-        .iter()
-        .map(|pane| pane.height)
-        .collect::<Vec<_>>();
-    assert!(
-        content_heights.iter().max().expect("content height")
-            - content_heights.iter().min().expect("content height")
-            <= 1,
-        "content pane heights should be equal within rounding, got {panes:?}",
+            .open_background_view(&daemons_opts)
+            .expect("second daemons launch"),
+        rimz::mux::BackgroundViewLaunch::AlreadyRunning,
     );
 }
 
 #[test]
-fn repair_daemon_view_recreates_missing_runtime_panes_in_one_column() {
+fn repair_daemon_view_recreates_missing_daemons_side_by_side() {
     require_tmux!();
     let server = TmuxServer::new();
     server.ensure_with_shell("rimz-bg-repair");
-    let (_stub_dir, stub) = sidebar_command_stub();
-    let sidebar = sidebar_opts(server._tempdir.path(), "rimz-bg-repair", stub, Some(80));
+    let (stub_dir, stub) = sidebar_command_stub();
+    let sidebar = sidebar_opts(server._tempdir.path(), "rimz-bg-repair", stub, Some(120));
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     let view = rimz::mux::DaemonView {
-        name: rimz::pane::VIEW_NAME.to_owned(),
-        content: vec![held_managed_pane(&[
-            "rimz", "daemon", "content", "--slot", "0",
-        ])],
-        hosts: vec![held_managed_pane(&["rimz", "codex", "app-server", "serve"])],
-        loop_panel: held_managed_pane(&["rimz", "loop", "watch", "--hold"]),
+        name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![
+            held_managed_pane(stub_dir.path(), "rimz", &["codex", "app-server", "serve"]),
+            held_managed_pane(
+                stub_dir.path(),
+                "rimz",
+                &[
+                    "daemon",
+                    "host",
+                    "--workspace-id",
+                    sidebar.workspace_id.as_str(),
+                    "--",
+                    "claude",
+                    "remote-control",
+                    "--spawn",
+                    "worktree",
+                ],
+            ),
+        ],
+        lead: false,
     };
     server
         .backend
@@ -801,10 +735,6 @@ fn repair_daemon_view_recreates_missing_runtime_panes_in_one_column() {
             ..Default::default()
         })
         .expect("list panes");
-    let panel = rimz::daemon_view::find_loop_panel(&listing.panes)
-        .expect("loop panel")
-        .pane_id
-        .clone();
     let broker = listing
         .panes
         .iter()
@@ -812,70 +742,32 @@ fn repair_daemon_view_recreates_missing_runtime_panes_in_one_column() {
         .expect("Codex broker")
         .pane_id
         .clone();
-    let geometry = server
-        .backend
-        .view_geometry("rimz-bg-repair", &broker, Duration::from_secs(3))
-        .expect("view geometry");
-    assert!(
-        geometry.is_some(),
-        "a fresh daemon window has tiled geometry"
-    );
-    let geometry = geometry.unwrap();
-    assert_eq!(geometry.gap, 1);
-    let native = server.wait_for_panes("rimz-bg-repair:rimzd", 4);
-    assert_eq!(geometry.panes.len(), native.len());
-    for rect in &geometry.panes {
-        let pane = native
-            .iter()
-            .find(|pane| pane.id == rect.pane_id.raw())
-            .unwrap();
-        assert_eq!(
-            (rect.x, rect.y, rect.cols, rect.rows),
-            (pane.left, pane.top, pane.width, pane.height),
-        );
-    }
-    assert_eq!(
-        rimz::daemon_view::inspect_daemon_shape(
-            &server.backend,
-            "rimz-bg-repair",
-            &sidebar.workspace_id
-        )
-        .unwrap(),
-        Some(rimz::daemon_view::DaemonShape::Healthy),
-    );
-    server.tmux(&["resize-pane", "-Z", "-t", broker.raw()]);
-    assert!(
-        server
-            .backend
-            .view_geometry("rimz-bg-repair", &broker, Duration::from_secs(3))
-            .unwrap()
-            .is_none()
-    );
-    server.tmux(&["resize-pane", "-Z", "-t", broker.raw()]);
-    server.tmux(&["set-option", "-p", "-t", broker.raw(), "@rimz_stack", "1"]);
-    assert!(
-        server
-            .backend
-            .view_geometry("rimz-bg-repair", &broker, Duration::from_secs(3))
-            .unwrap()
-            .is_none()
-    );
-    server.tmux(&["set-option", "-pu", "-t", broker.raw(), "@rimz_stack"]);
-    server.tmux(&["kill-pane", "-t", panel.raw()]);
+    let claude = listing
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "remote-control"))
+        .expect("Claude host")
+        .pane_id
+        .clone();
+    server.tmux(&["kill-pane", "-t", claude.raw()]);
     server.tmux(&["kill-pane", "-t", broker.raw()]);
 
-    rimz::daemon_view::repair_daemon_view(
-        &server.backend,
-        "rimz-bg-repair",
-        &sidebar.workspace_id,
-        &view,
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&server.backend, &sidebar, &view),
+        rimz::daemon_view::RepairOutcome::Converged,
     );
 
-    let panes = server.wait_for_panes("rimz-bg-repair:rimzd", 4);
+    let panes = server.wait_for_panes("rimz-bg-repair:rimzd", 3);
     assert_eq!(
         panes.len(),
-        4,
-        "repair should restore both runtime panes: {panes:?}"
+        3,
+        "repair should restore both daemon panes side by side: {panes:?}"
+    );
+    assert!(
+        panes
+            .iter()
+            .all(|pane| pane.top == panes[0].top && pane.height == panes[0].height),
+        "repaired daemon panes must tile side by side: {panes:?}"
     );
     let listing = server
         .backend
@@ -885,67 +777,452 @@ fn repair_daemon_view_recreates_missing_runtime_panes_in_one_column() {
             ..Default::default()
         })
         .expect("list repaired panes");
-    let panel = rimz::daemon_view::find_loop_panel(&listing.panes).expect("repaired loop panel");
     let broker = listing
         .panes
         .iter()
         .find(|pane| pane_has_marker(pane, "app-server"))
         .expect("repaired Codex broker");
-    let content = listing
+    let claude = listing
         .panes
         .iter()
-        .find(|pane| pane_has_marker(pane, "daemon content --slot 0"))
-        .expect("content pane");
-    let panel_left = panes
-        .iter()
-        .find(|pane| pane.id == panel.pane_id.raw())
-        .expect("loop panel geometry")
-        .left;
+        .find(|pane| pane_has_marker(pane, "remote-control"))
+        .expect("repaired Claude host");
     let broker_left = panes
         .iter()
         .find(|pane| pane.id == broker.pane_id.raw())
         .expect("broker geometry")
         .left;
-    let content_left = panes
+    let claude_left = panes
         .iter()
-        .find(|pane| pane.id == content.pane_id.raw())
-        .expect("content geometry")
+        .find(|pane| pane.id == claude.pane_id.raw())
+        .expect("claude geometry")
         .left;
-    assert_eq!(
-        broker_left, panel_left,
-        "repaired runtime panes must share one column: {panes:?}"
-    );
     assert!(
-        content_left < broker_left,
-        "runtime column must stay to the right of content: {panes:?}"
+        broker_left < claude_left,
+        "Codex broker must stay to the left of Claude host: {panes:?}"
     );
 }
 
 #[test]
-fn explicit_repair_reopens_a_closed_daemon_view_without_moving_focus() {
+fn repair_restores_missing_leading_broker_left_of_surviving_claude() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    let session = "rimz-bg-lead-repair";
+    server.ensure_with_shell(session);
+    let (stub_dir, stub) = sidebar_command_stub();
+    let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(120));
+    server
+        .backend
+        .open_sidebar(&sidebar, &[])
+        .expect("open_sidebar");
+    let view = rimz::mux::DaemonView {
+        name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![
+            held_managed_pane(stub_dir.path(), "rimz", &["codex", "app-server", "serve"]),
+            held_managed_pane(
+                stub_dir.path(),
+                "rimz",
+                &[
+                    "daemon",
+                    "host",
+                    "--workspace-id",
+                    sidebar.workspace_id.as_str(),
+                    "--",
+                    "claude",
+                    "remote-control",
+                    "--spawn",
+                    "worktree",
+                ],
+            ),
+        ],
+        lead: false,
+    };
+    server
+        .backend
+        .open_background_view(&rimz::mux::BackgroundViewOptions {
+            view: view.clone(),
+            sidebar: sidebar.clone(),
+        })
+        .expect("open daemon view");
+    let target = format!("{session}:rimzd");
+    server.wait_for_panes(&target, 3);
+    let list = || {
+        server
+            .backend
+            .list_panes(PaneListOptions {
+                session_name: Some(session.to_owned()),
+                consistency: PaneReadConsistency::RequireAuthoritative,
+                ..Default::default()
+            })
+            .expect("list panes")
+    };
+    let listing = list();
+    let sidebar_id = listing
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.view_name.as_deref() == Some(rimz::pane::DAEMONS_VIEW_NAME)
+                && !pane_has_marker(pane, "app-server")
+                && !pane_has_marker(pane, "remote-control")
+        })
+        .expect("sidebar pane")
+        .pane_id
+        .clone();
+    let broker_id = listing
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "app-server"))
+        .expect("initial Codex broker")
+        .pane_id
+        .clone();
+    let claude_id = listing
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "remote-control"))
+        .expect("initial Claude host")
+        .pane_id
+        .clone();
+
+    // Case 1: sidebar present, only the leading Codex broker dies.
+    server.tmux(&["kill-pane", "-t", broker_id.raw()]);
+    let pre_repair = server.wait_for_panes(&target, 2);
+    let pre_repair_sidebar = pre_repair
+        .iter()
+        .find(|pane| pane.id == sidebar_id.raw())
+        .expect("pre-repair sidebar geom");
+    let pre_repair_claude = pre_repair
+        .iter()
+        .find(|pane| pane.id == claude_id.raw())
+        .expect("pre-repair claude geom");
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&server.backend, &sidebar, &view),
+        rimz::daemon_view::RepairOutcome::Converged,
+    );
+    let panes = server.wait_for_panes(&target, 3);
+    assert!(
+        panes
+            .iter()
+            .all(|pane| pane.top == panes[0].top && pane.height == panes[0].height),
+        "repaired panes must stay full height: {panes:?}",
+    );
+    let after = list();
+    let repaired_broker = after
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "app-server"))
+        .expect("repaired Codex broker")
+        .pane_id
+        .clone();
+    let surviving_claude = after
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "remote-control"))
+        .expect("surviving Claude host")
+        .pane_id
+        .clone();
+    assert_eq!(
+        surviving_claude, claude_id,
+        "repair must preserve the surviving Claude host without restarting it",
+    );
+    let sidebar_geom = panes
+        .iter()
+        .find(|pane| pane.id == sidebar_id.raw())
+        .expect("sidebar geom");
+    let broker_geom = panes
+        .iter()
+        .find(|pane| pane.id == repaired_broker.raw())
+        .expect("broker geom");
+    let claude_geom = panes
+        .iter()
+        .find(|pane| pane.id == surviving_claude.raw())
+        .expect("claude geom");
+    assert!(
+        sidebar_geom.left < broker_geom.left && broker_geom.left < claude_geom.left,
+        "expected sidebar < broker < claude order: {panes:?}",
+    );
+    // tmux 3.5..=3.7c gives a killed middle pane's columns to its left
+    // neighbour (the stub sidebar), whereas 3.8 gives them to the right
+    // (Claude). Assert repair's own effect against the post-kill geometry:
+    // sidebar untouched, and broker + Claude halving Claude's region.
+    assert_eq!(
+        (sidebar_geom.left, sidebar_geom.width),
+        (pre_repair_sidebar.left, pre_repair_sidebar.width),
+        "repair must not split the sidebar when restoring the broker: \
+         before={pre_repair:?} after={panes:?}",
+    );
+    assert_eq!(
+        broker_geom.left, pre_repair_claude.left,
+        "broker must occupy the leading edge of Claude's pre-repair region: \
+         before={pre_repair:?} after={panes:?}",
+    );
+    assert!(
+        broker_geom.width + claude_geom.width + 1 == pre_repair_claude.width
+            && broker_geom.width.abs_diff(claude_geom.width) <= 1,
+        "broker and Claude must halve Claude's pre-repair width: \
+         before={pre_repair:?} after={panes:?}",
+    );
+
+    // Case 2: sidebar is also missing while Claude survives.
+    server.tmux(&["kill-pane", "-t", sidebar_id.raw()]);
+    server.tmux(&["kill-pane", "-t", repaired_broker.raw()]);
+    let pre_repair = server.wait_for_panes(&target, 1);
+    let pre_repair_claude = pre_repair
+        .iter()
+        .find(|pane| pane.id == claude_id.raw())
+        .expect("pre-repair claude geom without sidebar");
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&server.backend, &sidebar, &view),
+        rimz::daemon_view::RepairOutcome::Converged,
+    );
+    let panes = server.wait_for_panes(&target, 2);
+    assert!(
+        panes
+            .iter()
+            .all(|pane| pane.top == panes[0].top && pane.height == panes[0].height),
+        "repaired panes without sidebar must stay full height: {panes:?}",
+    );
+    let after = list();
+    let repaired_broker = after
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "app-server"))
+        .expect("repaired Codex broker without sidebar")
+        .pane_id
+        .clone();
+    let surviving_claude = after
+        .panes
+        .iter()
+        .find(|pane| pane_has_marker(pane, "remote-control"))
+        .expect("surviving Claude host without sidebar")
+        .pane_id
+        .clone();
+    assert_eq!(surviving_claude, claude_id);
+    let broker_geom = panes
+        .iter()
+        .find(|pane| pane.id == repaired_broker.raw())
+        .expect("broker geom");
+    let claude_geom = panes
+        .iter()
+        .find(|pane| pane.id == surviving_claude.raw())
+        .expect("claude geom");
+    assert_eq!(
+        broker_geom.left, pre_repair_claude.left,
+        "broker must occupy the leading edge of Claude's pre-repair region without a sidebar: \
+         before={pre_repair:?} after={panes:?}",
+    );
+    assert!(
+        broker_geom.left < claude_geom.left,
+        "broker must land left of surviving Claude even without a sidebar: {panes:?}",
+    );
+    assert!(
+        broker_geom.width + claude_geom.width + 1 == pre_repair_claude.width
+            && broker_geom.width.abs_diff(claude_geom.width) <= 1,
+        "broker must split Claude evenly: before={pre_repair:?} after={panes:?}",
+    );
+}
+
+#[test]
+fn open_background_view_appends_daemons_after_last_window_when_index_zero_is_free() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    let session = "rimz-bg-renumber-off";
+    server.ensure_with_shell(session);
+    let (stub_dir, stub) = sidebar_command_stub();
+    let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(120));
+    server
+        .backend
+        .open_sidebar(&sidebar, &[])
+        .expect("open_sidebar");
+    server.tmux(&["set-option", "-t", session, "base-index", "0"]);
+    server.tmux(&["set-option", "-t", session, "renumber-windows", "off"]);
+
+    let dashboard = rimz::mux::DaemonView {
+        name: rimz::pane::DASHBOARD_VIEW_NAME.to_owned(),
+        panes: vec![held_managed_pane(
+            stub_dir.path(),
+            "rimz",
+            &[
+                "daemon",
+                "content",
+                "--workspace-id",
+                sidebar.workspace_id.as_str(),
+            ],
+        )],
+        lead: true,
+    };
+    server
+        .backend
+        .open_background_view(&rimz::mux::BackgroundViewOptions {
+            view: dashboard,
+            sidebar: sidebar.clone(),
+        })
+        .expect("open dashboard");
+    // Close dashboard while renumber-windows is off so slot 0 is vacated.
+    server.tmux(&["kill-window", "-t", &format!("{session}:dashboard")]);
+
+    let daemons = rimz::mux::DaemonView {
+        name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![held_managed_pane(
+            stub_dir.path(),
+            "rimz",
+            &["codex", "app-server", "serve"],
+        )],
+        lead: false,
+    };
+    assert_eq!(
+        server
+            .backend
+            .open_background_view(&rimz::mux::BackgroundViewOptions {
+                view: daemons,
+                sidebar,
+            })
+            .expect("open trailing rimzd"),
+        rimz::mux::BackgroundViewLaunch::Launched,
+    );
+    let windows: Vec<(u64, String)> = server
+        .stdout(&[
+            "list-windows",
+            "-t",
+            session,
+            "-F",
+            "#{window_index}\t#{window_name}",
+        ])
+        .lines()
+        .map(|line| {
+            let (idx, name) = line.split_once('\t').expect("window index and name");
+            (idx.parse::<u64>().expect("window index"), name.to_owned())
+        })
+        .collect();
+    assert_eq!(windows.len(), 2, "expected work + rimzd: {windows:?}");
+    let (work_idx, work_name) = &windows[0];
+    let (rimzd_idx, rimzd_name) = &windows[1];
+    assert_ne!(work_name, rimz::pane::DAEMONS_VIEW_NAME, "{windows:?}");
+    assert_eq!(rimzd_name, rimz::pane::DAEMONS_VIEW_NAME, "{windows:?}");
+    assert!(
+        rimzd_idx > work_idx,
+        "rimzd must open after the last window even when index 0 is free: {windows:?}",
+    );
+}
+
+#[test]
+fn repair_opens_absent_daemons_tab_when_a_host_is_scheduled_and_leaves_dashboard_closed() {
+    require_tmux!();
+    let server = TmuxServer::new();
+    let session = "rimz-bg-autoopen";
+    server.ensure_with_shell(session);
+    let (stub_dir, stub) = sidebar_command_stub();
+    let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(120));
+    server.backend.open_sidebar(&sidebar, &[]).unwrap();
+    let focused = server.display(session, "#{window_id}");
+
+    // A wholly closed dashboard stays closed under automatic repair.
+    let dashboard = rimz::mux::DaemonView {
+        name: rimz::pane::DASHBOARD_VIEW_NAME.to_owned(),
+        panes: vec![held_managed_pane(
+            stub_dir.path(),
+            "rimz",
+            &[
+                "daemon",
+                "content",
+                "--workspace-id",
+                sidebar.workspace_id.as_str(),
+            ],
+        )],
+        lead: true,
+    };
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&server.backend, &sidebar, &dashboard),
+        rimz::daemon_view::RepairOutcome::Converged,
+    );
+    assert!(
+        !server
+            .window_names(session)
+            .iter()
+            .any(|name| name == rimz::pane::DASHBOARD_VIEW_NAME),
+        "closed dashboard must stay closed on auto-repair",
+    );
+
+    // An absent daemons tab opens trailing when a host is scheduled under automatic repair.
+    let daemons = rimz::mux::DaemonView {
+        name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![held_managed_pane(
+            stub_dir.path(),
+            "rimz",
+            &[
+                "daemon",
+                "host",
+                "--workspace-id",
+                sidebar.workspace_id.as_str(),
+                "--",
+                "claude",
+                "remote-control",
+                "--spawn",
+                "worktree",
+            ],
+        )],
+        lead: false,
+    };
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&server.backend, &sidebar, &daemons),
+        rimz::daemon_view::RepairOutcome::Converged,
+    );
+    let names = server.window_names(session);
+    assert_eq!(
+        names.last().map(String::as_str),
+        Some(rimz::pane::DAEMONS_VIEW_NAME),
+        "auto-opened rimzd must trail the working window: {names:?}",
+    );
+    assert_ne!(
+        names.first().map(String::as_str),
+        Some(rimz::pane::DAEMONS_VIEW_NAME),
+        "auto-opened rimzd must not lead: {names:?}",
+    );
+    assert_eq!(server.display(session, "#{window_id}"), focused);
+    let panes = server.wait_for_panes(&format!("{session}:rimzd"), 2);
+    assert_eq!(panes.len(), 2, "sidebar + Claude host: {panes:?}");
+
+    // Retiring the sole Claude host closes its pane.
+    let empty_daemons = rimz::mux::DaemonView {
+        name: rimz::pane::DAEMONS_VIEW_NAME.to_owned(),
+        panes: Vec::new(),
+        lead: false,
+    };
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&server.backend, &sidebar, &empty_daemons),
+        rimz::daemon_view::RepairOutcome::Converged,
+    );
+    let remaining = server.wait_for_panes(&format!("{session}:rimzd"), 1);
+    assert_eq!(
+        remaining.len(),
+        1,
+        "only the sidebar should remain after closing the disabled Claude host: {remaining:?}"
+    );
+}
+
+#[test]
+fn explicit_repair_reopens_a_closed_dashboard_without_moving_focus() {
     require_tmux!();
     let server = TmuxServer::new();
     let session = "rimz-bg-reopen";
     server.ensure_with_shell(session);
     let (_stub_dir, stub) = sidebar_command_stub();
     let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(120));
-    server.backend.open_sidebar(&sidebar, None).unwrap();
+    server.backend.open_sidebar(&sidebar, &[]).unwrap();
     let opts = rimz::mux::BackgroundViewOptions {
         view: rimz::mux::DaemonView {
-            name: "rimzd".to_owned(),
-            content: vec![sleep_host()],
-            hosts: Vec::new(),
-            loop_panel: sleep_host(),
+            name: rimz::pane::DASHBOARD_VIEW_NAME.to_owned(),
+            panes: vec![sleep_host()],
+            lead: true,
         },
         sidebar: sidebar.clone(),
     };
     server.backend.open_background_view(&opts).unwrap();
-    server.tmux(&["kill-window", "-t", &format!("{session}:rimzd")]);
+    server.tmux(&["kill-window", "-t", &format!("{session}:dashboard")]);
     assert!(
         !server
             .window_names(session)
             .iter()
-            .any(|name| name == "rimzd")
+            .any(|name| name == rimz::pane::DASHBOARD_VIEW_NAME)
     );
     let focused = server.display(session, "#{window_id}");
     let record: rimz::workspace::record::WorkspaceRecord =
@@ -961,135 +1238,23 @@ fn explicit_repair_reopens_a_closed_daemon_view_without_moving_focus() {
         rimz::daemon_view::reopen_daemon_view(
             &server.backend,
             &sidebar,
+            rimz::daemon_view::ReopenTarget::Dashboard,
             || Some((record.clone(), sidebar.rimz_bin.clone())),
             &rimz::config::MachineConfig::default(),
         ),
         rimz::daemon_view::ReopenOutcome::Reopened,
-        "explicit repair must reopen a wholly closed view",
+        "explicit repair must reopen a wholly closed dashboard",
     );
-    let panes = server.wait_for_panes(&format!("{session}:rimzd"), 3);
-    assert!(
-        panes.len() >= 3,
-        "sidebar, content and loop must be present: {panes:?}"
+    let panes = server.wait_for_panes(&format!("{session}:dashboard"), 2);
+    assert_eq!(
+        panes.len(),
+        2,
+        "sidebar and stats must be present: {panes:?}"
     );
     assert_eq!(server.display(session, "#{window_id}"), focused);
     assert_eq!(
         server.window_names(session).first().map(String::as_str),
-        Some("rimzd")
-    );
-}
-
-#[test]
-fn daemon_shape_repairs_spanning_loop_without_restarting_the_app_server() {
-    use rimz::daemon_view::{DaemonShape, RepairOutcome, inspect_daemon_shape, repair_daemon_view};
-    use rimz::mux::SplitDirection;
-
-    require_tmux!();
-    let server = TmuxServer::new();
-    let session = "rimz-shape-repair";
-    ensure_rimz_session(&server, session, Some((256, 81)));
-    let (_stub_dir, stub) = sidebar_command_stub();
-    let sidebar = sidebar_opts(server._tempdir.path(), session, stub, Some(256));
-    let view = rimz::mux::DaemonView {
-        name: rimz::pane::VIEW_NAME.to_owned(),
-        content: vec![held_managed_pane(&[
-            "rimz", "daemon", "content", "--slot", "0",
-        ])],
-        hosts: vec![held_managed_pane(&["rimz", "codex", "app-server", "serve"])],
-        loop_panel: held_managed_pane(&["rimz", "loop", "watch", "--hold"]),
-    };
-    server
-        .backend
-        .open_tab(&TabOptions {
-            env: Default::default(),
-            title: view.name.clone(),
-            panes: LayoutPanes {
-                columns: vec![tiled_column(vec![PaneCmd {
-                    argv: view.content[0].argv.clone(),
-                    name: None,
-                }])],
-                focused_pane: 0,
-            },
-            focus: false,
-            dock_sidebar: true,
-            after: None,
-            sidebar: sidebar.clone(),
-        })
-        .unwrap();
-    let tab = format!("{session}:rimzd");
-    let initial = server.wait_for_panes(&tab, 2);
-    let content = initial
-        .iter()
-        .max_by_key(|pane| pane.left)
-        .unwrap()
-        .id
-        .clone();
-    let split = |pane: &rimz::mux::HostPane, direction| {
-        server
-            .backend
-            .split_pane(SplitPaneOptions {
-                target: SplitTarget::SessionPane {
-                    session_name: session.to_owned(),
-                    pane_id: PaneId::from_parts(MuxName::Tmux, &content),
-                },
-                command: Some(pane.argv.clone()),
-                title: Some(pane.argv.join(" ").into()),
-                close_on_exit: true,
-                placement: SplitPlacement::Directional(direction),
-                focus: false,
-                ..Default::default()
-            })
-            .unwrap()
-            .unwrap()
-    };
-    let panel = split(&view.loop_panel, SplitDirection::Down);
-    let broker = split(&view.hosts[0], SplitDirection::Right);
-    let broker_pid = server.display(broker.raw(), "#{pane_pid}");
-    let content_pid = server.display(&content, "#{pane_pid}");
-    let shape = inspect_daemon_shape(&server.backend, session, &sidebar.workspace_id).unwrap();
-    assert!(
-        matches!(shape, Some(DaemonShape::Repairable { .. })),
-        "{shape:?}"
-    );
-    assert_eq!(
-        repair_daemon_view(&server.backend, session, &sidebar.workspace_id, &view),
-        RepairOutcome::Converged
-    );
-    let after = server.wait_for_panes(&tab, 4);
-    assert_eq!(server.display(broker.raw(), "#{pane_pid}"), broker_pid);
-    assert_eq!(server.display(&content, "#{pane_pid}"), content_pid);
-    assert!(
-        !after.iter().any(|pane| pane.id == panel.raw()),
-        "only loop is restarted"
-    );
-    let listing = server
-        .backend
-        .list_panes(PaneListOptions {
-            session_name: Some(session.to_owned()),
-            consistency: PaneReadConsistency::RequireAuthoritative,
-            ..Default::default()
-        })
-        .unwrap();
-    let loop_id = &rimz::daemon_view::find_loop_panel(&listing.panes)
-        .unwrap()
-        .pane_id;
-    let panel = after.iter().find(|pane| pane.id == loop_id.raw()).unwrap();
-    let broker = after.iter().find(|pane| pane.id == broker.raw()).unwrap();
-    let content = after.iter().find(|pane| pane.id == content).unwrap();
-    let bottom = after
-        .iter()
-        .map(|pane| pane.top + pane.height)
-        .max()
-        .unwrap();
-    assert_eq!((content.top, content.height), (0, bottom));
-    assert_eq!((broker.left, broker.width), (panel.left, panel.width));
-    assert_eq!(broker.top, 0);
-    assert_eq!(broker.height + 1, panel.top);
-    assert_eq!(panel.top + panel.height, bottom);
-    assert!(panel.left > content.left + content.width);
-    assert_eq!(
-        inspect_daemon_shape(&server.backend, session, &sidebar.workspace_id).unwrap(),
-        Some(DaemonShape::Healthy)
+        Some(rimz::pane::DASHBOARD_VIEW_NAME)
     );
 }
 
@@ -1123,7 +1288,7 @@ fn open_tab_builds_multi_column_layout() {
     // Installs the `after-new-window` hook so the new tab is born with a sidebar.
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     let work_pane = || PaneCmd {
         argv: vec!["sleep".to_owned(), "600".to_owned()],
@@ -1263,7 +1428,7 @@ fn stacked_splits_collapse_the_column() {
     };
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     server
         .backend
@@ -1511,6 +1676,15 @@ fn assert_directional_beside(
     let after = pane_shapes(server, &members[0], count + 1);
     let new = after[created.raw()];
     match direction {
+        rimz::mux::SplitDirection::Left => {
+            assert_eq!((new.1, new.3), (top, bottom - top));
+            assert!(new.2.abs_diff(width / 2) <= 1, "{before:?}; {after:?}");
+            for id in members {
+                let member = after[id];
+                assert!(new.0 + new.2 < member.0, "{after:?}");
+                assert_eq!((member.1, member.3), (before[id].1, before[id].3));
+            }
+        }
         rimz::mux::SplitDirection::Right => {
             assert_eq!((new.1, new.3), (top, bottom - top));
             assert!(new.2.abs_diff(width / 2) <= 1, "{before:?}; {after:?}");
@@ -1617,6 +1791,10 @@ fn directional_split_without_an_open_member(direction: rimz::mux::SplitDirection
         assert_eq!(server.display(id, "#{@rimz_stack}"), mark);
         assert_eq!(server.display(id, "#{@rimz_stack_open}"), "");
         match direction {
+            rimz::mux::SplitDirection::Left => {
+                assert!(neighbour.0 + neighbour.2 < after[id].0, "{after:?}");
+                assert_eq!((after[id].1, after[id].3), (before[id].1, before[id].3));
+            }
             rimz::mux::SplitDirection::Right => {
                 assert!(after[id].0 + after[id].2 < neighbour.0, "{after:?}");
                 assert_eq!((after[id].1, after[id].3), (before[id].1, before[id].3));
@@ -1628,7 +1806,7 @@ fn directional_split_without_an_open_member(direction: rimz::mux::SplitDirection
         }
     }
     match direction {
-        rimz::mux::SplitDirection::Right => {
+        rimz::mux::SplitDirection::Left | rimz::mux::SplitDirection::Right => {
             assert_eq!(
                 (neighbour.1, neighbour.3),
                 (before[&caller].1, before[&caller].3)
@@ -1692,7 +1870,7 @@ fn directional_split_dissolves_a_lone_stack_even_after_refocus() {
                 initial.3.abs_diff(before.3 / 2) <= 1,
                 "{direction:?} newcomer crushed at birth: before {before:?}, new {initial:?}"
             ),
-            rimz::mux::SplitDirection::Right => assert!(
+            rimz::mux::SplitDirection::Left | rimz::mux::SplitDirection::Right => assert!(
                 initial.2.abs_diff(before.2 / 2) <= 1,
                 "{direction:?} newcomer crushed at birth: before {before:?}, new {initial:?}"
             ),
@@ -2410,7 +2588,7 @@ fn stacked_layout_birth_opens_focus_or_last_in_each_column() {
     ensure_rimz_session(&server, "stacks", Some((240, 70)));
     let (_stub_dir, stub) = sidebar_command_stub();
     let sidebar = sidebar_opts(server._tempdir.path(), "stacks", stub, Some(240));
-    server.backend.open_sidebar(&sidebar, None).unwrap();
+    server.backend.open_sidebar(&sidebar, &[]).unwrap();
     let columns = (0..2)
         .map(|_| LayoutColumn {
             stacked: true,
@@ -2483,7 +2661,7 @@ fn open_tab_after_anchor_inserts_next_to_it() {
     };
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     server.tmux(&["rename-window", "-t", session, "anchor"]);
     let anchor = PaneId::from_parts(MuxName::Tmux, server.display(session, "#{pane_id}"));
@@ -2560,7 +2738,7 @@ fn open_tab_can_suppress_hook_docked_sidebar() {
     };
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     let work_pane = || PaneCmd {
         argv: vec!["sleep".to_owned(), "600".to_owned()],
@@ -2638,7 +2816,7 @@ fn open_tab_from_narrow_client_normalizes_to_full_width() {
     };
     server
         .backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("open_sidebar");
     let _wide = AttachedTmuxClient::attach(&server.socket, "rimz-narrow-tab", 300, 50);
     let deadline = Instant::now() + Duration::from_secs(5);

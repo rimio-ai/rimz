@@ -4299,53 +4299,6 @@ fn doctor_scopes_room_health_and_presence_to_selected_backend() {
 }
 
 #[test]
-fn doctor_daemon_tab_reports_read_failures_and_omits_a_closed_view() {
-    let env = Env::new();
-    let stub_dir = stub_mux_rooms(&env, StubRoomState::Absent, StubRoomState::Live);
-    let stub_path = stub_dir.join("tmux");
-    let stub = std::fs::read_to_string(&stub_path).unwrap();
-    let calls = env.home_root.join("daemon-tab-calls");
-    let trace = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\n",
-        shlex::try_quote(calls.to_str().unwrap()).unwrap()
-    );
-    write_executable(&stub_path, &stub.replacen("#!/bin/sh\n", &trace, 1));
-
-    let report = doctor_with_mux(&env, &stub_dir, "--tmux");
-    let mux = &report["mux"]["ready"];
-    assert_eq!(mux["room"]["selected_state"]["state"], "live");
-    assert_eq!(mux["session_health"]["ready"]["state"], "ok");
-    assert!(
-        mux["daemon_tab"]["unavailable"]["error"].is_string(),
-        "{mux}"
-    );
-    let log = std::fs::read_to_string(&calls).unwrap();
-    assert_eq!(
-        log.lines()
-            .filter(|line| line.contains(" list-panes "))
-            .count(),
-        1,
-        "{log}"
-    );
-    for verb in ["kill-pane", "split-window", "resize-pane"] {
-        assert!(!log.contains(verb), "doctor must be read-only: {log}");
-    }
-
-    write_executable(
-        &stub_path,
-        &stub.replace(
-            "exit 1\n",
-            "if [ \"${1:-}\" = list-panes ]; then exit 0; fi\nexit 1\n",
-        ),
-    );
-    let report = doctor_with_mux(&env, &stub_dir, "--tmux");
-    assert!(
-        report["mux"]["ready"].get("daemon_tab").is_none(),
-        "{report}"
-    );
-}
-
-#[test]
 fn doctor_accepts_only_matching_or_unambiguous_legacy_presence_stamps() {
     let env = Env::new();
     let stub_dir = stub_mux_rooms(&env, StubRoomState::Live, StubRoomState::Absent);
