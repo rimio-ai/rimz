@@ -16624,9 +16624,13 @@ fn profile_listings_keep_parity_across_key_spellings() {
             .unwrap()
             .iter()
             .map(|entry| {
+                assert!(
+                    entry.get("agent").is_none(),
+                    "retired `agent` key must not appear: {entry}"
+                );
                 (
                     entry["name"].as_str().unwrap().to_owned(),
-                    entry["agent"].as_str().map(str::to_owned),
+                    entry["harness"].as_str().map(str::to_owned),
                     entry["model"].as_str().map(str::to_owned),
                     entry["effort"].as_str().map(str::to_owned),
                 )
@@ -16636,10 +16640,10 @@ fn profile_listings_keep_parity_across_key_spellings() {
         rows
     };
 
-    let row = |name: &str, agent: &str, model: &str, effort: &str| {
+    let row = |name: &str, harness: &str, model: &str, effort: &str| {
         (
             name.to_owned(),
-            Some(agent.to_owned()),
+            Some(harness.to_owned()),
             Some(model.to_owned()),
             Some(effort.to_owned()),
         )

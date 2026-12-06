@@ -833,7 +833,7 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
     assert!(profiles.iter().any(|entry| {
         entry.name == "planner"
             && entry.source == "profile"
-            && entry.agent.as_deref() == Some("claude")
+            && entry.harness.as_deref() == Some("claude")
             && entry.model.as_deref() == Some("fable")
             && entry.effort.as_deref() == Some("high")
             && entry.description.as_deref() == Some("Plans supervised work")

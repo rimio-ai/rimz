@@ -19,7 +19,7 @@ pub(crate) struct AgentProfileReport {
     #[serde(skip)]
     brand_kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) agent: Option<String>,
+    pub(crate) harness: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -69,7 +69,7 @@ pub(crate) fn available_profiles(
                     .unwrap_or_default(),
                 brand_kind: (!profile.agent.is_empty())
                     .then(|| provider_brand_kind(&profile.agent, profiles).to_owned()),
-                agent: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
+                harness: (!profile.agent.is_empty()).then(|| profile.agent.clone()),
                 model: profile.model.clone().or_else(|| {
                     profile
                         .inherit_model
@@ -90,7 +90,7 @@ pub(crate) fn available_profiles(
         source: "command",
         origin: DefinitionOrigin::default(),
         brand_kind: None,
-        agent: None,
+        harness: None,
         model: None,
         allowed_tools: Vec::new(),
         tier: None,
@@ -163,7 +163,7 @@ fn subagent_report(
         source: "profile",
         origin,
         brand_kind,
-        agent: profile.agent,
+        harness: profile.agent,
         model: profile.model,
         effort: profile.effort,
         fast,
@@ -173,14 +173,15 @@ fn subagent_report(
 }
 
 fn provider_brand_kind<'a>(
-    raw_agent: &'a str,
+    raw_harness: &'a str,
     profiles: &'a rimz::config::ProfilesConfig,
 ) -> &'a str {
-    let mut current = raw_agent;
+    let mut current = raw_harness;
     let mut seen = HashSet::new();
     while seen.insert(current) {
         let Some(profile) = profiles.0.get(current) else {
-            return rimz::agents::find_runtime(current).map_or(raw_agent, |runtime| runtime.kind());
+            return rimz::agents::find_runtime(current)
+                .map_or(raw_harness, |runtime| runtime.kind());
         };
         let next = profile.agent.as_str();
         if next == current
@@ -190,7 +191,7 @@ fn provider_brand_kind<'a>(
         }
         current = next;
     }
-    raw_agent
+    raw_harness
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,7 +223,7 @@ fn apply_path_visibility(reports: &mut [AgentProfileReport], show_path: bool) {
 }
 
 pub(super) fn profile_summary(
-    agent: &str,
+    harness: &str,
     model: Option<&str>,
     tier: Option<rimz::config::tiers::ModelTier>,
     fallback: Option<bool>,
@@ -231,8 +232,8 @@ pub(super) fn profile_summary(
 ) -> String {
     let model = model.map(|model| model_label(model, tier, fallback));
     let mut segments = Vec::new();
-    if !agent.is_empty() {
-        segments.push(agent);
+    if !harness.is_empty() {
+        segments.push(harness);
     }
     segments.extend(model.as_deref());
     segments.extend(effort);
@@ -305,13 +306,13 @@ fn profile_cards(
             let style = report
                 .brand_kind
                 .as_deref()
-                .or(report.agent.as_deref())
+                .or(report.harness.as_deref())
                 .map_or_else(render::palette::muted, render::palette::identity)
                 .bold();
             (
                 style,
                 profile_summary(
-                    report.agent.as_deref().unwrap_or(""),
+                    report.harness.as_deref().unwrap_or(""),
                     report.model.as_deref(),
                     report.tier,
                     report.tier_fallback,
