@@ -12,6 +12,42 @@
   ],
   "elements": [
     {
+      "id": "state.card_before_first_prompt",
+      "row": "S1",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A projected card (SidebarRow with AgentCard::status idle and non-provisional SidebarRow::id) appears before the first prompt.",
+      "check": null
+    },
+    {
+      "id": "state.hand_started_session",
+      "row": "S3",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card (SidebarRow::id and SidebarRow::pane) binds a hand-started room-pane session to its provider session id.",
+      "check": null
+    },
+    {
+      "id": "state.resumed_session_attaches",
+      "row": "S4",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card (SidebarRow::id and SidebarRow::pane) attaches to the resumed provider session before a new prompt.",
+      "check": null
+    },
+    {
+      "id": "state.daemon_session_tracked",
+      "row": "S5",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A session owned by a provider background server projects a live AgentCard in the snapshot without a local pane process.",
+      "check": null
+    },
+    {
       "id": "state.turn_starts",
       "row": "S7",
       "area": "state",
@@ -24,6 +60,24 @@
           "status": "running"
         }
       }
+    },
+    {
+      "id": "state.prompt_shown",
+      "row": "S8",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card prompt and activity text (AgentCard::first_prompt, AgentCard::prompt, and AgentCard::activity_description) reflect what the user typed.",
+      "check": null
+    },
+    {
+      "id": "state.mid_turn_description_updates",
+      "row": "S9",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card latest prompt (AgentCard::prompt, and AgentCard::activity_description when no earlier label pins it) updates when a message is taken in mid-turn.",
+      "check": null
     },
     {
       "id": "state.turn_ends",
@@ -40,6 +94,289 @@
       }
     },
     {
+      "id": "state.turn_error_label",
+      "row": "S11",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) leaves running and AgentCard::turn_error_label carries the provider error text.",
+      "check": null
+    },
+    {
+      "id": "state.turn_limit_outcome",
+      "row": "S12",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes failed or paused rather than success when a turn hits a turn or token limit.",
+      "check": null
+    },
+    {
+      "id": "state.denial_vs_interrupt",
+      "row": "S13",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) settles to idle on Escape interruption and to failed with AgentCard::turn_error_label on a provider denial or refusal.",
+      "check": null
+    },
+    {
+      "id": "state.pre_tool_activity",
+      "row": "S17",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected row activity (SidebarRow::last_activity) and running state update from a pre-tool signal before the tool completes.",
+      "check": null
+    },
+    {
+      "id": "state.tool_call_counted",
+      "row": "S18",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card tool tally (AgentCard::tool_calls) increments the completed tool's count under its reported name.",
+      "check": null
+    },
+    {
+      "id": "state.tool_loop_warning",
+      "row": "S19",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card repeat tracker (AgentCard::tool_repeat) records consecutive identical tool calls for the loop warning.",
+      "check": null
+    },
+    {
+      "id": "state.tool_effect_phase",
+      "row": "S20",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card phase (AgentCard::phase) becomes acting on a file-editing tool and stays reasoning on non-editing tool progress.",
+      "check": null
+    },
+    {
+      "id": "state.manual_compact_starts",
+      "row": "S25",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card compaction flag (AgentCard::compacting) becomes true when manual compaction starts.",
+      "check": null
+    },
+    {
+      "id": "state.compaction_finishes",
+      "row": "S26",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card compaction flag (AgentCard::compacting) clears and AgentCard::compaction_count increments when compaction finishes.",
+      "check": null
+    },
+    {
+      "id": "state.clean_session_exit",
+      "row": "S29",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Clean session exit removes the session's AgentCard from the projected live SidebarSnapshot rows.",
+      "check": null
+    },
+    {
+      "id": "state.closed_daemon_reaped",
+      "row": "S32",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A server-backed session absent from DaemonSessionEvidence::loaded_session_ids is reaped so its AgentCard leaves the projected snapshot.",
+      "check": null
+    },
+    {
+      "id": "state.hookless_turn_error",
+      "row": "S33",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes failed or paused with AgentCard::turn_error_label from context turn_error when no Stop hook arrived.",
+      "check": null
+    },
+    {
+      "id": "state.no_request_alert",
+      "row": "S35",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes waiting with a no-request AgentCard::turn_error_label when no recorded_request_at arrives after turn start.",
+      "check": null
+    },
+    {
+      "id": "state.follows_fresh_clear",
+      "row": "S36",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "The pane's projected card (SidebarRow::id) switches to the new SessionOrigin::Fresh session after /clear without duplicating the card.",
+      "check": null
+    },
+    {
+      "id": "state.follows_same_pane_fork",
+      "row": "S37",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "The pane's projected card (SidebarRow::id) switches to the SessionOrigin::Forked session in the same pane.",
+      "check": null
+    },
+    {
+      "id": "state.follows_compact_rotation",
+      "row": "S39",
+      "area": "state",
+      "applicability": {
+        "except": [
+          "antigravity"
+        ]
+      },
+      "kind": "observation",
+      "predicate": "The pane's projected card (SidebarRow::id) follows the compacted_from successor session while preserving card continuity (AgentCard::registered_at).",
+      "check": null
+    },
+    {
+      "id": "state.rewind_updates_card",
+      "row": "S40",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Rewinding a conversation updates the existing AgentCard for the same SidebarRow::id without creating a second card.",
+      "check": null
+    },
+    {
+      "id": "state.model_live_switches",
+      "row": "S41",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card model (AgentCard::context.model_id and AgentCard::model) reflects the active model and updates on live model switches.",
+      "check": null
+    },
+    {
+      "id": "state.reasoning_effort",
+      "row": "S42",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card effort (AgentCard::context.effort and AgentCard::effort) reports the session's active reasoning effort.",
+      "check": null
+    },
+    {
+      "id": "state.thinking_label",
+      "row": "S43",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context (AgentCard::context.thinking_enabled) reports true when thinking is enabled without a named effort level.",
+      "check": null
+    },
+    {
+      "id": "state.fast_mode_live",
+      "row": "S44",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card fast-mode flag (AgentCard::fast) follows live fast-mode toggles reported in AgentContext::fast.",
+      "check": null
+    },
+    {
+      "id": "state.session_title_description",
+      "row": "S47",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card activity text (AgentCard::activity_description) uses AgentContext::session_name when the session has a title.",
+      "check": null
+    },
+    {
+      "id": "state.usage_limit_pauses",
+      "row": "S50",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes paused with AgentCard::turn_error_label rather than failed on a usage-limit error.",
+      "check": null
+    },
+    {
+      "id": "state.overload_pauses",
+      "row": "S53",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes paused with AgentCard::turn_error_label when the provider reports overload.",
+      "check": null
+    },
+    {
+      "id": "state.late_tool_ignored",
+      "row": "S56",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) remains settled when a late ToolUsed arrives carrying the ended turn's turn_id.",
+      "check": null
+    },
+    {
+      "id": "state.editing_phase",
+      "row": "S62",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card phase (AgentCard::phase) advances to acting once the turn observes its first ToolEffect::Editing call.",
+      "check": null
+    },
+    {
+      "id": "state.non_edit_progress",
+      "row": "S63",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Non-editing tool progress advances SidebarRow::last_activity while leaving AgentCard::phase at reasoning rather than acting.",
+      "check": null
+    },
+    {
+      "id": "state.hookless_review_settles",
+      "row": "S65",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) settles to success from TurnSettleOutcome::Complete when a review finishes without a Stop hook.",
+      "check": null
+    },
+    {
+      "id": "state.manual_compact_releases",
+      "row": "S66",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) settles to idle when a manual CompactionEnded (auto: Some(false)) finishes over a stale running or waiting state.",
+      "check": null
+    },
+    {
+      "id": "state.safety_outage_pauses",
+      "row": "S67",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes paused with an outage AgentCard::turn_error_label rather than failed on a safety-check outage.",
+      "check": null
+    },
+    {
+      "id": "state.side_question_isolated",
+      "row": "S70",
+      "area": "state",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A SessionOrigin::SideConversation creates no SidebarRow and leaves the main pane's AgentCard status, id, and prompt unchanged.",
+      "check": null
+    },
+    {
       "id": "live_figures.context_fill",
       "row": "F1",
       "area": "live_figures",
@@ -52,6 +389,384 @@
           "context_fill_pct": true
         }
       }
+    },
+    {
+      "id": "live_figures.context_window_size",
+      "row": "F2",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context meter (AgentCard::context.tokens.context_window_size and SidebarRow::context_meter capacity) reports the model's window size.",
+      "check": null
+    },
+    {
+      "id": "live_figures.compaction_point_scale",
+      "row": "F3",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context meter (SidebarRow::context_meter under compaction scale) sets compact_at and scales percent to NativeCompaction::point.",
+      "check": null
+    },
+    {
+      "id": "live_figures.post_compaction_estimate",
+      "row": "F4",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card usage and context meter (AgentCard::usage.total_tokens and ContextMeterReading::estimated_percent) report a post-compaction estimate while compacted_unmeasured is true.",
+      "check": null
+    },
+    {
+      "id": "live_figures.latest_fresh_input",
+      "row": "F6",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card call split (AgentCard::call_split().fresh_input) reports the latest call's uncached input tokens.",
+      "check": null
+    },
+    {
+      "id": "live_figures.latest_output_tokens",
+      "row": "F7",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card call split (AgentCard::call_split().output) reports the latest call's output tokens.",
+      "check": null
+    },
+    {
+      "id": "live_figures.latest_cache_read",
+      "row": "F8",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card call split (AgentCard::call_split().cache_read) reports the latest call's cache-read tokens for the window bar.",
+      "check": null
+    },
+    {
+      "id": "live_figures.latest_cache_write",
+      "row": "F9",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card call split (AgentCard::call_split().cache_write) reports the latest call's cache-write tokens.",
+      "check": null
+    },
+    {
+      "id": "live_figures.session_token_totals",
+      "row": "F11",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context (AgentCard::context.tokens.session_usage) maintains cumulative session token totals.",
+      "check": null
+    },
+    {
+      "id": "live_figures.session_cache_hit",
+      "row": "F12",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context (AgentCard::context.tokens.session_usage.cache_hit_percent) yields the session's cache-hit percentage.",
+      "check": null
+    },
+    {
+      "id": "live_figures.prompt_cache_countdown",
+      "row": "F14",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card cache clock (AgentCard::cache) carries a finite ceiling_secs and last_request_at for the prompt-cache expiry countdown.",
+      "check": null
+    },
+    {
+      "id": "live_figures.session_elapsed_times",
+      "row": "F17",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card session context (AgentCard::context.cost) carries total_duration_ms and total_api_duration_ms.",
+      "check": null
+    },
+    {
+      "id": "live_figures.session_lines_changed",
+      "row": "F18",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card session context (AgentCard::context.cost) carries total_lines_added and total_lines_removed.",
+      "check": null
+    },
+    {
+      "id": "live_figures.live_session_cost",
+      "row": "F20",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card cost (AgentCard::cost_usd) reports cumulative session dollars while the turn is still running.",
+      "check": null
+    },
+    {
+      "id": "live_figures.default_window_fill",
+      "row": "C29",
+      "area": "live_figures",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
+      "check": null
+    },
+    {
+      "id": "history.details_effort_tokens",
+      "row": "F25",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Agent details (rimz agents show AgentReportEntry::stats) populate token totals from transcript EffortTokens without live session counters.",
+      "check": null
+    },
+    {
+      "id": "history.replay_finds_transcript",
+      "row": "F26",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Replay (rimz agents history and SpendingCapability::session_transcript) resolves a previous conversation's transcript file on disk.",
+      "check": null
+    },
+    {
+      "id": "history.replay_readable_messages",
+      "row": "F27",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Replay (rimz agents history via read_transcript_messages) emits readable TranscriptMessage turns rather than raw tool records.",
+      "check": null
+    },
+    {
+      "id": "history.stats_outside_rimz",
+      "row": "F29",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats totals include sessions discovered directly from SpendingCapability::spending_sources outside RimZ.",
+      "check": null
+    },
+    {
+      "id": "history.spend_project_origin",
+      "row": "F31",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Workspace spend reports (WorkspaceSpendingCache via SpendParse::origin) attribute parsed session spend to its project or worktree.",
+      "check": null
+    },
+    {
+      "id": "history.historical_input_output",
+      "row": "F32",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats historical windows (SpendWindow and stats JSON input/output fields) aggregate CachedEntry::{input, output}.",
+      "check": null
+    },
+    {
+      "id": "history.historical_cache_reads",
+      "row": "F33",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats historical totals and cache-hit share (SpendWindow::cache_read and cache_hit_percent) include CachedEntry::cache_read.",
+      "check": null
+    },
+    {
+      "id": "history.historical_cache_writes",
+      "row": "F34",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats spend windows and rimz agents show (EffortTokens::cache_write) count CachedEntry::cache_write tokens and their priced cost.",
+      "check": null
+    },
+    {
+      "id": "history.model_spend_dollars",
+      "row": "F36",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats model breakdown (ModelJson::{model, usd} and the Models panel) shows estimated historical dollars by model.",
+      "check": null
+    },
+    {
+      "id": "history.fast_mode_pricing",
+      "row": "F37",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats historical spend (CachedEntry::cost_usd priced from fast/has_speed) reflects fast-tier pricing separately from standard requests.",
+      "check": null
+    },
+    {
+      "id": "history.spend_dedup",
+      "row": "F41",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats totals deduplicate resumed, forked, or archived transcripts via CachedEntry::{message_id, request_id, dedup_key} without double-charging.",
+      "check": null
+    },
+    {
+      "id": "history.subagent_historical_spend",
+      "row": "F42",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats totals and rimz agents show effort include subagent transcripts discovered through SpendingCapability::spending_sources.",
+      "check": null
+    },
+    {
+      "id": "history.stats_tool_counts",
+      "row": "F43",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats JSON (SpendWindow::{tool_calls, tools} on windows, models, and providers) reports historical named tool counts from CachedEntry::tool_calls.",
+      "check": null
+    },
+    {
+      "id": "history.model_tokens_per_sec",
+      "row": "F44",
+      "area": "history",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz stats model and provider breakdowns (SpendWindow::tokens_per_sec and ModelJson::tokens_per_sec) show retrospective output tokens per second from CachedEntry::timing.",
+      "check": null
+    },
+    {
+      "id": "account.provider_login_id",
+      "row": "F46",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz accounts (ProviderReport::account_id) displays the active provider login identifier.",
+      "check": null
+    },
+    {
+      "id": "account.subscription_plan",
+      "row": "F47",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::plan) and rimz accounts (ProviderReport::{plan, plan_label}) show the subscription plan tier and name.",
+      "check": null
+    },
+    {
+      "id": "account.billing_mode",
+      "row": "F49",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::metered) and rimz accounts (ProviderReport::metered) distinguish subscription metering from API-key billing.",
+      "check": null
+    },
+    {
+      "id": "account.signed_out_status",
+      "row": "F51",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz accounts (ProviderReport::status) reports logged_out and SidebarProviderPanel::logged_in is false when the provider login is signed out.",
+      "check": null
+    },
+    {
+      "id": "account.five_hour_window",
+      "row": "F52",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the 5-hour RateLimitWindow usage and reset time.",
+      "check": null
+    },
+    {
+      "id": "account.weekly_window",
+      "row": "F53",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts (ProviderReport::windows) expose the weekly RateLimitWindow usage and reset time.",
+      "check": null
+    },
+    {
+      "id": "account.other_duration_windows",
+      "row": "F55",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts carry timed RateLimitWindow entries for monthly or other non-standard durations.",
+      "check": null
+    },
+    {
+      "id": "account.model_sub_limit",
+      "row": "F56",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts expose model-specific sub-limit windows carrying RateLimitWindow::scope.",
+      "check": null
+    },
+    {
+      "id": "account.extra_credits",
+      "row": "F60",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::extra_credits) and rimz accounts (ProviderReport::extra_credits) show paid extra usage or prepaid credits.",
+      "check": null
+    },
+    {
+      "id": "account.gateway_spend_limit",
+      "row": "F61",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::windows) and rimz accounts show a durationless scoped RateLimitWindow for gateway spend limits apart from quota.",
+      "check": null
+    },
+    {
+      "id": "account.weekly_allowance_size",
+      "row": "F63",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz accounts (ProviderReport::capacity via resolve_plan_capacity) shows the plan's weekly allowance units and unit.",
+      "check": null
+    },
+    {
+      "id": "account.lapsed_subscription",
+      "row": "F66",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::entitlement) and rimz accounts (ProviderReport::entitlement) report Entitlement::Lapsed separately from signed-out status.",
+      "check": null
+    },
+    {
+      "id": "account.credential_change_isolation",
+      "row": "F69",
+      "area": "account",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected provider panel (SidebarProviderPanel::account_key and SidebarProviderPanel::windows) excludes readings from a prior account_key or before the credential-change floor.",
+      "check": null
+    },
+    {
+      "id": "asks.waiting_clears",
+      "row": "S64",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) leaves waiting and AgentCard::open_ask becomes none once the native prompt is gone.",
+      "check": null
     },
     {
       "id": "asks.permission_waiting",
@@ -68,6 +783,56 @@
       }
     },
     {
+      "id": "asks.shell_permission_listed",
+      "row": "A2",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A shell-command permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
+      "check": null
+    },
+    {
+      "id": "asks.edit_permission_listed",
+      "row": "A3",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A file-edit permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
+      "check": null
+    },
+    {
+      "id": "asks.network_permission_listed",
+      "row": "A4",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A network-access permission prompt appears in rimz asks (AskJsonView with kind permission) and sets AgentCard::status to waiting.",
+      "check": null
+    },
+    {
+      "id": "asks.auto_review_settles",
+      "row": "A11",
+      "area": "asks",
+      "applicability": {
+        "except": [
+          "claude",
+          "antigravity"
+        ]
+      },
+      "kind": "observation",
+      "predicate": "Matching AgentContext::permission_settle clears a pending auto-reviewed approval so AgentCard::status leaves waiting without ending the turn.",
+      "check": null
+    },
+    {
+      "id": "asks.plan_approval_waiting",
+      "row": "A14",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A plan-approval prompt sets AgentCard::status to waiting and appears in rimz asks with kind plan_approval.",
+      "check": null
+    },
+    {
       "id": "asks.question_waiting",
       "row": "A17",
       "area": "asks",
@@ -80,6 +845,362 @@
           "status": "waiting"
         }
       }
+    },
+    {
+      "id": "asks.question_context_shown",
+      "row": "A18",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz asks show (OpenAskDetail::context and questions) presents the full question and preceding assistant message.",
+      "check": null
+    },
+    {
+      "id": "asks.question_options_shown",
+      "row": "A19",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz asks show (AskQuestion::options) presents each option's label and description outside the pane.",
+      "check": null
+    },
+    {
+      "id": "asks.multi_select_marked",
+      "row": "A21",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "rimz asks show --json (AskQuestionJson::multi_select from AskQuestion::multi_select) marks a multi-select question.",
+      "check": null
+    },
+    {
+      "id": "asks.extra_questions_count",
+      "row": "A22",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card extra-question count (AgentCard::extra_questions) reports the additional questions when several are asked at once.",
+      "check": null
+    },
+    {
+      "id": "asks.queued_questions_listed",
+      "row": "A23",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card queued asks (AgentCard::queued_asks) and rimz asks (delivery async) list non-blocking questions while work continues.",
+      "check": null
+    },
+    {
+      "id": "asks.plain_reply_not_ask",
+      "row": "A25",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A plain final reply settles AgentCard::status to success with AgentCard::open_ask none rather than opening a question.",
+      "check": null
+    },
+    {
+      "id": "asks.unrelated_tool_keeps_ask",
+      "row": "A45",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a tool with a different native_key completes.",
+      "check": null
+    },
+    {
+      "id": "asks.pane_answers_recorded",
+      "row": "A47",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Conversation history (rimz transcript reading TranscriptEntry::answers) records answers given to native prompts in the pane.",
+      "check": null
+    },
+    {
+      "id": "asks.error_retires_ask",
+      "row": "A50",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) leaves waiting for failed or paused and clears AgentCard::open_ask when a provider error ends the turn.",
+      "check": null
+    },
+    {
+      "id": "asks.parked_keeps_ask",
+      "row": "A51",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) stays waiting with AgentCard::open_ask intact when a turn parks on background work.",
+      "check": null
+    },
+    {
+      "id": "asks.resume_clears_stale_ask",
+      "row": "A55",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Resuming a session clears any prior native ask so AgentCard::status is idle and AgentCard::open_ask is none.",
+      "check": null
+    },
+    {
+      "id": "asks.child_permission_attributed",
+      "row": "A57",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A child permission sets SidebarSubAgent::status to waiting on the child row and attaches AgentCard::delegated_wait to the parent card.",
+      "check": null
+    },
+    {
+      "id": "asks.child_question_ask_id",
+      "row": "A58",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A child's open question is listed and resolvable in rimz asks by its own OpenAsk::id (AskJsonView::ask_id).",
+      "check": null
+    },
+    {
+      "id": "asks.untrusted_folder_guidance",
+      "row": "A65",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Folder-trust inspection (rimz trust and launcher::trust::preflight from FolderTrust) reports undecided or restricted trust and where to answer.",
+      "check": null
+    },
+    {
+      "id": "asks.hook_trust_consent",
+      "row": "A67",
+      "area": "asks",
+      "applicability": {
+        "except": [
+          "claude",
+          "antigravity"
+        ]
+      },
+      "kind": "observation",
+      "predicate": "Untrusted hooks (BirthLoginErr::HooksUntrusted) surface in launcher::trust::preflight_hooks, rimz accounts, and rimz doctor with the consent prompt remedy.",
+      "check": null
+    },
+    {
+      "id": "asks.detail_free_question_waits",
+      "row": "A72",
+      "area": "asks",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) becomes waiting on a question AwaitingInput even when AgentCard::ask_detail is none.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_appears_at_start",
+      "row": "B1",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Starting a native child adds a SidebarSubAgent entry (provider_native: true) under the parent's AgentCard::sub_agents.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_settles_on_stop",
+      "row": "B2",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Stopping a native child moves its SidebarSubAgent::status out of running to success or failed.",
+      "check": null
+    },
+    {
+      "id": "subagents.interrupted_child_stops",
+      "row": "B3",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "An interrupted native child leaves SidebarSubAgent::status running rather than staying active on the parent card.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_name_or_type",
+      "row": "B4",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::name) shows the adapter-reported child name or type rather than a degraded id placeholder.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_task_description",
+      "row": "B5",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::description) displays the brief or task description the child was asked to run.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_model",
+      "row": "B6",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::model) displays the child's active model.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_effort",
+      "row": "B7",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::effort) displays the child's reasoning effort.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_own_tokens",
+      "row": "B9",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::tokens) reports the child's own window or run tokens separately from the parent card.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_lifecycle_states",
+      "row": "B12",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::{status, phase, compacting}) reflects working, waiting, compacting, parked, and finished states.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_stop_outcome",
+      "row": "B13",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::status) distinguishes failed from success according to SubagentStopped::errored.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_tool_credit",
+      "row": "B18",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Child tool events advance SidebarSubAgent::last_activity and phase on the child without adding to the parent's AgentCard::tool_calls.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_compacting_isolated",
+      "row": "B20",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Child compaction sets SidebarSubAgent::compacting to true on the child row while leaving the parent's AgentCard::compacting false.",
+      "check": null
+    },
+    {
+      "id": "subagents.replayed_turn_deduped",
+      "row": "B24",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Spend aggregation (rimz stats and rimz agents show effort via CachedEntry::dedup_key) deduplicates replayed parent turns instead of billing them again as child work.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_dollar_cost",
+      "row": "B25",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::cost_usd) reports the native child's own cumulative dollar cost.",
+      "check": null
+    },
+    {
+      "id": "subagents.parent_parked_on_child",
+      "row": "B26",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Parent card projects AgentCard::status running with AgentCard::phase parked when TurnEnded parks on running background work.",
+      "check": null
+    },
+    {
+      "id": "subagents.parked_parent_settles",
+      "row": "B27",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A parked parent card leaves AgentCard::phase parked to resume active work or settle out of running when background work finishes.",
+      "check": null
+    },
+    {
+      "id": "subagents.background_shells_listed",
+      "row": "B29",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card background shells (AgentCard::background_shells) list each running command with its label and started_at timestamp.",
+      "check": null
+    },
+    {
+      "id": "subagents.background_shell_removed",
+      "row": "B31",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Exiting or killed background commands are removed from AgentCard::background_shells on Finished or authoritative Snapshot reports.",
+      "check": null
+    },
+    {
+      "id": "subagents.background_script_shown",
+      "row": "B35",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Long-running code-mode scripts appear in AgentCard::shown_scripts and yield to AgentCard::open_ask when held by a script ask.",
+      "check": null
+    },
+    {
+      "id": "subagents.heading_count_and_cost",
+      "row": "B46",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Parent card subagent list (AgentCard::sub_agents) supplies both the heading's child count and summed SidebarSubAgent::cost_usd.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_compaction_count",
+      "row": "B47",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Nested child row (SidebarSubAgent::compaction_count) increments on each completed child compaction while the child works.",
+      "check": null
+    },
+    {
+      "id": "subagents.child_clears_parent_wait",
+      "row": "B48",
+      "area": "subagents",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "A child ToolUsed carrying the parent open ask's native_key clears the parent's AgentCard::open_ask and moves AgentCard::status out of waiting.",
+      "check": null
+    },
+    {
+      "id": "control.interrupt_confirmed",
+      "row": "C14",
+      "area": "control",
+      "applicability": "always",
+      "kind": "observation",
+      "predicate": "Projected card status (AgentCard::status) settles to idle when LifecycleSignal::TurnInterrupted or TurnSettleOutcome::Interrupted confirms an interrupt.",
+      "check": null
     },
     {
       "id": "deliver.send_now",
@@ -504,30 +1625,399 @@
             }
           ],
           "elements": {
+            "state.card_before_first_prompt": {
+              "state": "untested"
+            },
+            "state.hand_started_session": {
+              "state": "untested"
+            },
+            "state.resumed_session_attaches": {
+              "state": "untested"
+            },
+            "state.daemon_session_tracked": {
+              "state": "untested"
+            },
             "state.turn_starts": {
               "state": "observed",
               "scenario": "turn_starts",
               "provenance": "source-derived"
+            },
+            "state.prompt_shown": {
+              "state": "untested"
+            },
+            "state.mid_turn_description_updates": {
+              "state": "untested"
             },
             "state.turn_ends": {
               "state": "observed",
               "scenario": "turn_ends",
               "provenance": "source-derived"
             },
+            "state.turn_error_label": {
+              "state": "untested"
+            },
+            "state.turn_limit_outcome": {
+              "state": "untested"
+            },
+            "state.denial_vs_interrupt": {
+              "state": "untested"
+            },
+            "state.pre_tool_activity": {
+              "state": "untested"
+            },
+            "state.tool_call_counted": {
+              "state": "untested"
+            },
+            "state.tool_loop_warning": {
+              "state": "untested"
+            },
+            "state.tool_effect_phase": {
+              "state": "untested"
+            },
+            "state.manual_compact_starts": {
+              "state": "untested"
+            },
+            "state.compaction_finishes": {
+              "state": "untested"
+            },
+            "state.clean_session_exit": {
+              "state": "untested"
+            },
+            "state.closed_daemon_reaped": {
+              "state": "untested"
+            },
+            "state.hookless_turn_error": {
+              "state": "untested"
+            },
+            "state.no_request_alert": {
+              "state": "untested"
+            },
+            "state.follows_fresh_clear": {
+              "state": "untested"
+            },
+            "state.follows_same_pane_fork": {
+              "state": "untested"
+            },
+            "state.follows_compact_rotation": {
+              "state": "untested"
+            },
+            "state.rewind_updates_card": {
+              "state": "untested"
+            },
+            "state.model_live_switches": {
+              "state": "untested"
+            },
+            "state.reasoning_effort": {
+              "state": "untested"
+            },
+            "state.thinking_label": {
+              "state": "untested"
+            },
+            "state.fast_mode_live": {
+              "state": "untested"
+            },
+            "state.session_title_description": {
+              "state": "untested"
+            },
+            "state.usage_limit_pauses": {
+              "state": "untested"
+            },
+            "state.overload_pauses": {
+              "state": "untested"
+            },
+            "state.late_tool_ignored": {
+              "state": "untested"
+            },
+            "state.editing_phase": {
+              "state": "untested"
+            },
+            "state.non_edit_progress": {
+              "state": "untested"
+            },
+            "state.hookless_review_settles": {
+              "state": "untested"
+            },
+            "state.manual_compact_releases": {
+              "state": "untested"
+            },
+            "state.safety_outage_pauses": {
+              "state": "untested"
+            },
+            "state.side_question_isolated": {
+              "state": "untested"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
               "provenance": "source-derived"
+            },
+            "live_figures.context_window_size": {
+              "state": "untested"
+            },
+            "live_figures.compaction_point_scale": {
+              "state": "untested"
+            },
+            "live_figures.post_compaction_estimate": {
+              "state": "untested"
+            },
+            "live_figures.latest_fresh_input": {
+              "state": "untested"
+            },
+            "live_figures.latest_output_tokens": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_read": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_write": {
+              "state": "untested"
+            },
+            "live_figures.session_token_totals": {
+              "state": "untested"
+            },
+            "live_figures.session_cache_hit": {
+              "state": "untested"
+            },
+            "live_figures.prompt_cache_countdown": {
+              "state": "untested"
+            },
+            "live_figures.session_elapsed_times": {
+              "state": "untested"
+            },
+            "live_figures.session_lines_changed": {
+              "state": "untested"
+            },
+            "live_figures.live_session_cost": {
+              "state": "untested"
+            },
+            "live_figures.default_window_fill": {
+              "state": "untested"
+            },
+            "history.details_effort_tokens": {
+              "state": "untested"
+            },
+            "history.replay_finds_transcript": {
+              "state": "untested"
+            },
+            "history.replay_readable_messages": {
+              "state": "untested"
+            },
+            "history.stats_outside_rimz": {
+              "state": "untested"
+            },
+            "history.spend_project_origin": {
+              "state": "untested"
+            },
+            "history.historical_input_output": {
+              "state": "untested"
+            },
+            "history.historical_cache_reads": {
+              "state": "untested"
+            },
+            "history.historical_cache_writes": {
+              "state": "untested"
+            },
+            "history.model_spend_dollars": {
+              "state": "untested"
+            },
+            "history.fast_mode_pricing": {
+              "state": "untested"
+            },
+            "history.spend_dedup": {
+              "state": "untested"
+            },
+            "history.subagent_historical_spend": {
+              "state": "untested"
+            },
+            "history.stats_tool_counts": {
+              "state": "untested"
+            },
+            "history.model_tokens_per_sec": {
+              "state": "untested"
+            },
+            "account.provider_login_id": {
+              "state": "untested"
+            },
+            "account.subscription_plan": {
+              "state": "untested"
+            },
+            "account.billing_mode": {
+              "state": "untested"
+            },
+            "account.signed_out_status": {
+              "state": "untested"
+            },
+            "account.five_hour_window": {
+              "state": "untested"
+            },
+            "account.weekly_window": {
+              "state": "untested"
+            },
+            "account.other_duration_windows": {
+              "state": "untested"
+            },
+            "account.model_sub_limit": {
+              "state": "untested"
+            },
+            "account.extra_credits": {
+              "state": "untested"
+            },
+            "account.gateway_spend_limit": {
+              "state": "untested"
+            },
+            "account.weekly_allowance_size": {
+              "state": "untested"
+            },
+            "account.lapsed_subscription": {
+              "state": "untested"
+            },
+            "account.credential_change_isolation": {
+              "state": "untested"
+            },
+            "asks.waiting_clears": {
+              "state": "untested"
             },
             "asks.permission_waiting": {
               "state": "observed",
               "scenario": "permission_waiting",
               "provenance": "source-derived"
             },
+            "asks.shell_permission_listed": {
+              "state": "untested"
+            },
+            "asks.edit_permission_listed": {
+              "state": "untested"
+            },
+            "asks.network_permission_listed": {
+              "state": "untested"
+            },
+            "asks.auto_review_settles": {
+              "state": "untested"
+            },
+            "asks.plan_approval_waiting": {
+              "state": "untested"
+            },
             "asks.question_waiting": {
               "state": "observed",
               "scenario": "question_waiting",
               "provenance": "source-derived"
+            },
+            "asks.question_context_shown": {
+              "state": "untested"
+            },
+            "asks.question_options_shown": {
+              "state": "untested"
+            },
+            "asks.multi_select_marked": {
+              "state": "untested"
+            },
+            "asks.extra_questions_count": {
+              "state": "untested"
+            },
+            "asks.queued_questions_listed": {
+              "state": "untested"
+            },
+            "asks.plain_reply_not_ask": {
+              "state": "untested"
+            },
+            "asks.unrelated_tool_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.pane_answers_recorded": {
+              "state": "untested"
+            },
+            "asks.error_retires_ask": {
+              "state": "untested"
+            },
+            "asks.parked_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.resume_clears_stale_ask": {
+              "state": "untested"
+            },
+            "asks.child_permission_attributed": {
+              "state": "untested"
+            },
+            "asks.child_question_ask_id": {
+              "state": "untested"
+            },
+            "asks.untrusted_folder_guidance": {
+              "state": "untested"
+            },
+            "asks.hook_trust_consent": {
+              "state": "untested"
+            },
+            "asks.detail_free_question_waits": {
+              "state": "untested"
+            },
+            "subagents.child_appears_at_start": {
+              "state": "untested"
+            },
+            "subagents.child_settles_on_stop": {
+              "state": "untested"
+            },
+            "subagents.interrupted_child_stops": {
+              "state": "untested"
+            },
+            "subagents.child_name_or_type": {
+              "state": "untested"
+            },
+            "subagents.child_task_description": {
+              "state": "untested"
+            },
+            "subagents.child_model": {
+              "state": "untested"
+            },
+            "subagents.child_effort": {
+              "state": "untested"
+            },
+            "subagents.child_own_tokens": {
+              "state": "untested"
+            },
+            "subagents.child_lifecycle_states": {
+              "state": "untested"
+            },
+            "subagents.child_stop_outcome": {
+              "state": "untested"
+            },
+            "subagents.child_tool_credit": {
+              "state": "untested"
+            },
+            "subagents.child_compacting_isolated": {
+              "state": "untested"
+            },
+            "subagents.replayed_turn_deduped": {
+              "state": "untested"
+            },
+            "subagents.child_dollar_cost": {
+              "state": "untested"
+            },
+            "subagents.parent_parked_on_child": {
+              "state": "untested"
+            },
+            "subagents.parked_parent_settles": {
+              "state": "untested"
+            },
+            "subagents.background_shells_listed": {
+              "state": "untested"
+            },
+            "subagents.background_shell_removed": {
+              "state": "untested"
+            },
+            "subagents.background_script_shown": {
+              "state": "untested"
+            },
+            "subagents.heading_count_and_cost": {
+              "state": "untested"
+            },
+            "subagents.child_compaction_count": {
+              "state": "untested"
+            },
+            "subagents.child_clears_parent_wait": {
+              "state": "untested"
+            },
+            "control.interrupt_confirmed": {
+              "state": "untested"
             }
           }
         }
@@ -730,30 +2220,399 @@
             }
           ],
           "elements": {
+            "state.card_before_first_prompt": {
+              "state": "untested"
+            },
+            "state.hand_started_session": {
+              "state": "untested"
+            },
+            "state.resumed_session_attaches": {
+              "state": "untested"
+            },
+            "state.daemon_session_tracked": {
+              "state": "untested"
+            },
             "state.turn_starts": {
               "state": "observed",
               "scenario": "turn_starts",
               "provenance": "source-derived"
+            },
+            "state.prompt_shown": {
+              "state": "untested"
+            },
+            "state.mid_turn_description_updates": {
+              "state": "untested"
             },
             "state.turn_ends": {
               "state": "observed",
               "scenario": "turn_ends",
               "provenance": "source-derived"
             },
+            "state.turn_error_label": {
+              "state": "untested"
+            },
+            "state.turn_limit_outcome": {
+              "state": "untested"
+            },
+            "state.denial_vs_interrupt": {
+              "state": "untested"
+            },
+            "state.pre_tool_activity": {
+              "state": "untested"
+            },
+            "state.tool_call_counted": {
+              "state": "untested"
+            },
+            "state.tool_loop_warning": {
+              "state": "untested"
+            },
+            "state.tool_effect_phase": {
+              "state": "untested"
+            },
+            "state.manual_compact_starts": {
+              "state": "untested"
+            },
+            "state.compaction_finishes": {
+              "state": "untested"
+            },
+            "state.clean_session_exit": {
+              "state": "untested"
+            },
+            "state.closed_daemon_reaped": {
+              "state": "untested"
+            },
+            "state.hookless_turn_error": {
+              "state": "untested"
+            },
+            "state.no_request_alert": {
+              "state": "untested"
+            },
+            "state.follows_fresh_clear": {
+              "state": "untested"
+            },
+            "state.follows_same_pane_fork": {
+              "state": "untested"
+            },
+            "state.follows_compact_rotation": {
+              "state": "untested"
+            },
+            "state.rewind_updates_card": {
+              "state": "untested"
+            },
+            "state.model_live_switches": {
+              "state": "untested"
+            },
+            "state.reasoning_effort": {
+              "state": "untested"
+            },
+            "state.thinking_label": {
+              "state": "untested"
+            },
+            "state.fast_mode_live": {
+              "state": "untested"
+            },
+            "state.session_title_description": {
+              "state": "untested"
+            },
+            "state.usage_limit_pauses": {
+              "state": "untested"
+            },
+            "state.overload_pauses": {
+              "state": "untested"
+            },
+            "state.late_tool_ignored": {
+              "state": "untested"
+            },
+            "state.editing_phase": {
+              "state": "untested"
+            },
+            "state.non_edit_progress": {
+              "state": "untested"
+            },
+            "state.hookless_review_settles": {
+              "state": "untested"
+            },
+            "state.manual_compact_releases": {
+              "state": "untested"
+            },
+            "state.safety_outage_pauses": {
+              "state": "untested"
+            },
+            "state.side_question_isolated": {
+              "state": "untested"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
               "provenance": "source-derived"
+            },
+            "live_figures.context_window_size": {
+              "state": "untested"
+            },
+            "live_figures.compaction_point_scale": {
+              "state": "untested"
+            },
+            "live_figures.post_compaction_estimate": {
+              "state": "untested"
+            },
+            "live_figures.latest_fresh_input": {
+              "state": "untested"
+            },
+            "live_figures.latest_output_tokens": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_read": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_write": {
+              "state": "untested"
+            },
+            "live_figures.session_token_totals": {
+              "state": "untested"
+            },
+            "live_figures.session_cache_hit": {
+              "state": "untested"
+            },
+            "live_figures.prompt_cache_countdown": {
+              "state": "untested"
+            },
+            "live_figures.session_elapsed_times": {
+              "state": "untested"
+            },
+            "live_figures.session_lines_changed": {
+              "state": "untested"
+            },
+            "live_figures.live_session_cost": {
+              "state": "untested"
+            },
+            "live_figures.default_window_fill": {
+              "state": "untested"
+            },
+            "history.details_effort_tokens": {
+              "state": "untested"
+            },
+            "history.replay_finds_transcript": {
+              "state": "untested"
+            },
+            "history.replay_readable_messages": {
+              "state": "untested"
+            },
+            "history.stats_outside_rimz": {
+              "state": "untested"
+            },
+            "history.spend_project_origin": {
+              "state": "untested"
+            },
+            "history.historical_input_output": {
+              "state": "untested"
+            },
+            "history.historical_cache_reads": {
+              "state": "untested"
+            },
+            "history.historical_cache_writes": {
+              "state": "untested"
+            },
+            "history.model_spend_dollars": {
+              "state": "untested"
+            },
+            "history.fast_mode_pricing": {
+              "state": "untested"
+            },
+            "history.spend_dedup": {
+              "state": "untested"
+            },
+            "history.subagent_historical_spend": {
+              "state": "untested"
+            },
+            "history.stats_tool_counts": {
+              "state": "untested"
+            },
+            "history.model_tokens_per_sec": {
+              "state": "untested"
+            },
+            "account.provider_login_id": {
+              "state": "untested"
+            },
+            "account.subscription_plan": {
+              "state": "untested"
+            },
+            "account.billing_mode": {
+              "state": "untested"
+            },
+            "account.signed_out_status": {
+              "state": "untested"
+            },
+            "account.five_hour_window": {
+              "state": "untested"
+            },
+            "account.weekly_window": {
+              "state": "untested"
+            },
+            "account.other_duration_windows": {
+              "state": "untested"
+            },
+            "account.model_sub_limit": {
+              "state": "untested"
+            },
+            "account.extra_credits": {
+              "state": "untested"
+            },
+            "account.gateway_spend_limit": {
+              "state": "untested"
+            },
+            "account.weekly_allowance_size": {
+              "state": "untested"
+            },
+            "account.lapsed_subscription": {
+              "state": "untested"
+            },
+            "account.credential_change_isolation": {
+              "state": "untested"
+            },
+            "asks.waiting_clears": {
+              "state": "untested"
             },
             "asks.permission_waiting": {
               "state": "observed",
               "scenario": "permission_waiting",
               "provenance": "source-derived"
             },
+            "asks.shell_permission_listed": {
+              "state": "untested"
+            },
+            "asks.edit_permission_listed": {
+              "state": "untested"
+            },
+            "asks.network_permission_listed": {
+              "state": "untested"
+            },
+            "asks.auto_review_settles": {
+              "state": "untested"
+            },
+            "asks.plan_approval_waiting": {
+              "state": "untested"
+            },
             "asks.question_waiting": {
               "state": "observed",
               "scenario": "question_waiting",
               "provenance": "source-derived"
+            },
+            "asks.question_context_shown": {
+              "state": "untested"
+            },
+            "asks.question_options_shown": {
+              "state": "untested"
+            },
+            "asks.multi_select_marked": {
+              "state": "untested"
+            },
+            "asks.extra_questions_count": {
+              "state": "untested"
+            },
+            "asks.queued_questions_listed": {
+              "state": "untested"
+            },
+            "asks.plain_reply_not_ask": {
+              "state": "untested"
+            },
+            "asks.unrelated_tool_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.pane_answers_recorded": {
+              "state": "untested"
+            },
+            "asks.error_retires_ask": {
+              "state": "untested"
+            },
+            "asks.parked_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.resume_clears_stale_ask": {
+              "state": "untested"
+            },
+            "asks.child_permission_attributed": {
+              "state": "untested"
+            },
+            "asks.child_question_ask_id": {
+              "state": "untested"
+            },
+            "asks.untrusted_folder_guidance": {
+              "state": "untested"
+            },
+            "asks.hook_trust_consent": {
+              "state": "untested"
+            },
+            "asks.detail_free_question_waits": {
+              "state": "untested"
+            },
+            "subagents.child_appears_at_start": {
+              "state": "untested"
+            },
+            "subagents.child_settles_on_stop": {
+              "state": "untested"
+            },
+            "subagents.interrupted_child_stops": {
+              "state": "untested"
+            },
+            "subagents.child_name_or_type": {
+              "state": "untested"
+            },
+            "subagents.child_task_description": {
+              "state": "untested"
+            },
+            "subagents.child_model": {
+              "state": "untested"
+            },
+            "subagents.child_effort": {
+              "state": "untested"
+            },
+            "subagents.child_own_tokens": {
+              "state": "untested"
+            },
+            "subagents.child_lifecycle_states": {
+              "state": "untested"
+            },
+            "subagents.child_stop_outcome": {
+              "state": "untested"
+            },
+            "subagents.child_tool_credit": {
+              "state": "untested"
+            },
+            "subagents.child_compacting_isolated": {
+              "state": "untested"
+            },
+            "subagents.replayed_turn_deduped": {
+              "state": "untested"
+            },
+            "subagents.child_dollar_cost": {
+              "state": "untested"
+            },
+            "subagents.parent_parked_on_child": {
+              "state": "untested"
+            },
+            "subagents.parked_parent_settles": {
+              "state": "untested"
+            },
+            "subagents.background_shells_listed": {
+              "state": "untested"
+            },
+            "subagents.background_shell_removed": {
+              "state": "untested"
+            },
+            "subagents.background_script_shown": {
+              "state": "untested"
+            },
+            "subagents.heading_count_and_cost": {
+              "state": "untested"
+            },
+            "subagents.child_compaction_count": {
+              "state": "untested"
+            },
+            "subagents.child_clears_parent_wait": {
+              "state": "untested"
+            },
+            "control.interrupt_confirmed": {
+              "state": "untested"
             }
           }
         }
@@ -1894,30 +3753,399 @@
             }
           ],
           "elements": {
+            "state.card_before_first_prompt": {
+              "state": "untested"
+            },
+            "state.hand_started_session": {
+              "state": "untested"
+            },
+            "state.resumed_session_attaches": {
+              "state": "untested"
+            },
+            "state.daemon_session_tracked": {
+              "state": "untested"
+            },
             "state.turn_starts": {
               "state": "observed",
               "scenario": "turn_starts",
               "provenance": "source-derived"
+            },
+            "state.prompt_shown": {
+              "state": "untested"
+            },
+            "state.mid_turn_description_updates": {
+              "state": "untested"
             },
             "state.turn_ends": {
               "state": "observed",
               "scenario": "turn_ends",
               "provenance": "source-derived"
             },
+            "state.turn_error_label": {
+              "state": "untested"
+            },
+            "state.turn_limit_outcome": {
+              "state": "untested"
+            },
+            "state.denial_vs_interrupt": {
+              "state": "untested"
+            },
+            "state.pre_tool_activity": {
+              "state": "untested"
+            },
+            "state.tool_call_counted": {
+              "state": "untested"
+            },
+            "state.tool_loop_warning": {
+              "state": "untested"
+            },
+            "state.tool_effect_phase": {
+              "state": "untested"
+            },
+            "state.manual_compact_starts": {
+              "state": "untested"
+            },
+            "state.compaction_finishes": {
+              "state": "untested"
+            },
+            "state.clean_session_exit": {
+              "state": "untested"
+            },
+            "state.closed_daemon_reaped": {
+              "state": "untested"
+            },
+            "state.hookless_turn_error": {
+              "state": "untested"
+            },
+            "state.no_request_alert": {
+              "state": "untested"
+            },
+            "state.follows_fresh_clear": {
+              "state": "untested"
+            },
+            "state.follows_same_pane_fork": {
+              "state": "untested"
+            },
+            "state.follows_compact_rotation": {
+              "state": "untested"
+            },
+            "state.rewind_updates_card": {
+              "state": "untested"
+            },
+            "state.model_live_switches": {
+              "state": "untested"
+            },
+            "state.reasoning_effort": {
+              "state": "untested"
+            },
+            "state.thinking_label": {
+              "state": "untested"
+            },
+            "state.fast_mode_live": {
+              "state": "untested"
+            },
+            "state.session_title_description": {
+              "state": "untested"
+            },
+            "state.usage_limit_pauses": {
+              "state": "untested"
+            },
+            "state.overload_pauses": {
+              "state": "untested"
+            },
+            "state.late_tool_ignored": {
+              "state": "untested"
+            },
+            "state.editing_phase": {
+              "state": "untested"
+            },
+            "state.non_edit_progress": {
+              "state": "untested"
+            },
+            "state.hookless_review_settles": {
+              "state": "untested"
+            },
+            "state.manual_compact_releases": {
+              "state": "untested"
+            },
+            "state.safety_outage_pauses": {
+              "state": "untested"
+            },
+            "state.side_question_isolated": {
+              "state": "untested"
+            },
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
               "provenance": "synthetic"
+            },
+            "live_figures.context_window_size": {
+              "state": "untested"
+            },
+            "live_figures.compaction_point_scale": {
+              "state": "untested"
+            },
+            "live_figures.post_compaction_estimate": {
+              "state": "untested"
+            },
+            "live_figures.latest_fresh_input": {
+              "state": "untested"
+            },
+            "live_figures.latest_output_tokens": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_read": {
+              "state": "untested"
+            },
+            "live_figures.latest_cache_write": {
+              "state": "untested"
+            },
+            "live_figures.session_token_totals": {
+              "state": "untested"
+            },
+            "live_figures.session_cache_hit": {
+              "state": "untested"
+            },
+            "live_figures.prompt_cache_countdown": {
+              "state": "untested"
+            },
+            "live_figures.session_elapsed_times": {
+              "state": "untested"
+            },
+            "live_figures.session_lines_changed": {
+              "state": "untested"
+            },
+            "live_figures.live_session_cost": {
+              "state": "untested"
+            },
+            "live_figures.default_window_fill": {
+              "state": "untested"
+            },
+            "history.details_effort_tokens": {
+              "state": "untested"
+            },
+            "history.replay_finds_transcript": {
+              "state": "untested"
+            },
+            "history.replay_readable_messages": {
+              "state": "untested"
+            },
+            "history.stats_outside_rimz": {
+              "state": "untested"
+            },
+            "history.spend_project_origin": {
+              "state": "untested"
+            },
+            "history.historical_input_output": {
+              "state": "untested"
+            },
+            "history.historical_cache_reads": {
+              "state": "untested"
+            },
+            "history.historical_cache_writes": {
+              "state": "untested"
+            },
+            "history.model_spend_dollars": {
+              "state": "untested"
+            },
+            "history.fast_mode_pricing": {
+              "state": "untested"
+            },
+            "history.spend_dedup": {
+              "state": "untested"
+            },
+            "history.subagent_historical_spend": {
+              "state": "untested"
+            },
+            "history.stats_tool_counts": {
+              "state": "untested"
+            },
+            "history.model_tokens_per_sec": {
+              "state": "untested"
+            },
+            "account.provider_login_id": {
+              "state": "untested"
+            },
+            "account.subscription_plan": {
+              "state": "untested"
+            },
+            "account.billing_mode": {
+              "state": "untested"
+            },
+            "account.signed_out_status": {
+              "state": "untested"
+            },
+            "account.five_hour_window": {
+              "state": "untested"
+            },
+            "account.weekly_window": {
+              "state": "untested"
+            },
+            "account.other_duration_windows": {
+              "state": "untested"
+            },
+            "account.model_sub_limit": {
+              "state": "untested"
+            },
+            "account.extra_credits": {
+              "state": "untested"
+            },
+            "account.gateway_spend_limit": {
+              "state": "untested"
+            },
+            "account.weekly_allowance_size": {
+              "state": "untested"
+            },
+            "account.lapsed_subscription": {
+              "state": "untested"
+            },
+            "account.credential_change_isolation": {
+              "state": "untested"
+            },
+            "asks.waiting_clears": {
+              "state": "untested"
             },
             "asks.permission_waiting": {
               "state": "observed",
               "scenario": "permission_waiting",
               "provenance": "source-derived"
             },
+            "asks.shell_permission_listed": {
+              "state": "untested"
+            },
+            "asks.edit_permission_listed": {
+              "state": "untested"
+            },
+            "asks.network_permission_listed": {
+              "state": "untested"
+            },
+            "asks.auto_review_settles": {
+              "state": "untested"
+            },
+            "asks.plan_approval_waiting": {
+              "state": "untested"
+            },
             "asks.question_waiting": {
               "state": "observed",
               "scenario": "question_waiting",
               "provenance": "synthetic"
+            },
+            "asks.question_context_shown": {
+              "state": "untested"
+            },
+            "asks.question_options_shown": {
+              "state": "untested"
+            },
+            "asks.multi_select_marked": {
+              "state": "untested"
+            },
+            "asks.extra_questions_count": {
+              "state": "untested"
+            },
+            "asks.queued_questions_listed": {
+              "state": "untested"
+            },
+            "asks.plain_reply_not_ask": {
+              "state": "untested"
+            },
+            "asks.unrelated_tool_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.pane_answers_recorded": {
+              "state": "untested"
+            },
+            "asks.error_retires_ask": {
+              "state": "untested"
+            },
+            "asks.parked_keeps_ask": {
+              "state": "untested"
+            },
+            "asks.resume_clears_stale_ask": {
+              "state": "untested"
+            },
+            "asks.child_permission_attributed": {
+              "state": "untested"
+            },
+            "asks.child_question_ask_id": {
+              "state": "untested"
+            },
+            "asks.untrusted_folder_guidance": {
+              "state": "untested"
+            },
+            "asks.hook_trust_consent": {
+              "state": "untested"
+            },
+            "asks.detail_free_question_waits": {
+              "state": "untested"
+            },
+            "subagents.child_appears_at_start": {
+              "state": "untested"
+            },
+            "subagents.child_settles_on_stop": {
+              "state": "untested"
+            },
+            "subagents.interrupted_child_stops": {
+              "state": "untested"
+            },
+            "subagents.child_name_or_type": {
+              "state": "untested"
+            },
+            "subagents.child_task_description": {
+              "state": "untested"
+            },
+            "subagents.child_model": {
+              "state": "untested"
+            },
+            "subagents.child_effort": {
+              "state": "untested"
+            },
+            "subagents.child_own_tokens": {
+              "state": "untested"
+            },
+            "subagents.child_lifecycle_states": {
+              "state": "untested"
+            },
+            "subagents.child_stop_outcome": {
+              "state": "untested"
+            },
+            "subagents.child_tool_credit": {
+              "state": "untested"
+            },
+            "subagents.child_compacting_isolated": {
+              "state": "untested"
+            },
+            "subagents.replayed_turn_deduped": {
+              "state": "untested"
+            },
+            "subagents.child_dollar_cost": {
+              "state": "untested"
+            },
+            "subagents.parent_parked_on_child": {
+              "state": "untested"
+            },
+            "subagents.parked_parent_settles": {
+              "state": "untested"
+            },
+            "subagents.background_shells_listed": {
+              "state": "untested"
+            },
+            "subagents.background_shell_removed": {
+              "state": "untested"
+            },
+            "subagents.background_script_shown": {
+              "state": "untested"
+            },
+            "subagents.heading_count_and_cost": {
+              "state": "untested"
+            },
+            "subagents.child_compaction_count": {
+              "state": "untested"
+            },
+            "subagents.child_clears_parent_wait": {
+              "state": "untested"
+            },
+            "control.interrupt_confirmed": {
+              "state": "untested"
             }
           }
         }
