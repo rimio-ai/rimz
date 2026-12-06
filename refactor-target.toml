@@ -1102,6 +1102,16 @@ reason = "Pane-opening commands share the watched/unattended hook-trust verdict 
 
 [[verdict]]
 kind = "item"
+key = "launcher::trust::non_room_account"
+reason = "Launcher and CLI hook-trust refusals share the fail-safe non-room-default account guard."
+
+[[verdict]]
+kind = "item"
+key = "launcher::trust::non_room_account_in"
+reason = "Callers that already loaded room accounts share the fail-safe non-room-default account guard without reloading."
+
+[[verdict]]
+kind = "item"
 key = "config::definitions::ConsensusPieces"
 reason = "MachineConfig carries one definitions load's trait claims to the project TOML teams compiled after it, which name consensus pieces from the same tree."
 
@@ -3384,7 +3394,8 @@ path = "crates/rimz/src/launcher"
 # `context::resolve_live_caller` lets the MCP tasks, join, and non-ask stop tools resolve a starting caller on a provisional launch id (+1).
 # `workflow_start::check_installed_args` checks booked workflow args against `meta.args` without QuickJS (+1).
 # `molt::MoltOverrides` carries `--harness`, `--model`, and `--effort` into replacement molt (+1).
-surface-budget = 221
+# `trust::non_room_account` and `trust::non_room_account_in` share the non-room-default account guard with the CLI (+2).
+surface-budget = 223
 
 [[verdict]]
 kind = "item"
