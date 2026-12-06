@@ -930,27 +930,6 @@ fn spec_words(spec: &str) -> impl Iterator<Item = &str> {
     std::iter::once(spec).chain(cells)
 }
 
-/// Refuse a failed harness base or kind-named row for an explicit `--harness` pin, checking
-/// `scope`'s table first with the agents fallback on subagent launches.
-fn block_failed_harness(
-    launch: &crate::config::effective::LaunchAgents,
-    scope: crate::config::effective::ProfileScope,
-    harness: Option<crate::agents::Runtime>,
-) -> std::result::Result<(), crate::config::effective::EffectiveConfigErr> {
-    let Some(harness) = harness else {
-        return Ok(());
-    };
-    let fallback =
-        (scope == crate::config::effective::ProfileScope::Subagents).then_some(&launch.profiles);
-    launch.block_failed_override(
-        harness.name(),
-        None,
-        scope,
-        launch.profiles_for(scope),
-        fallback,
-    )
-}
-
 fn block_failed_kind_bases(
     launch: &crate::config::effective::LaunchAgents,
     scope: crate::config::effective::ProfileScope,
@@ -966,7 +945,9 @@ fn block_failed_kind_bases(
     }) {
         launch.block_failed_profile(name, None, scope, profiles)?;
     }
-    block_failed_harness(launch, scope, harness)?;
+    if let Some(harness) = harness {
+        launch.block_failed_harness_base(scope, harness)?;
+    }
     let cell_scope = if spec
         .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
         .is_some()
@@ -1097,7 +1078,9 @@ pub fn resolve_launch(
         }
         Err(err) => {
             block_failed_spec_words(launch, scope, spec)?;
-            block_failed_harness(launch, scope, selection.harness_flag())?;
+            if let Some(harness) = selection.harness_flag() {
+                launch.block_failed_harness_base(scope, harness)?;
+            }
             block_failed_team_prompt(launch, &err)?;
             return Err(err.into());
         }
