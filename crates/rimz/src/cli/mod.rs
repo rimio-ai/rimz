@@ -1181,7 +1181,7 @@ enum Subcmd {
     Message(Box<message::MessageArgs>),
     /// Navigate sidebar cards, filter the fleet, and recover the column.
     Sidebar(sidebar::SidebarArgs),
-    /// Show the dashboard or a numbered terminal tab.
+    /// Show the dashboard, daemons, or a numbered terminal tab.
     Tab(tab::TabArgs),
     /// Statusline datasource. The installed `statusLine` command calls this;
     /// humans do not.
@@ -1200,7 +1200,7 @@ enum Subcmd {
     /// Codex helper API. The Codex hook calls these; humans usually do not.
     #[command(hide = true)]
     Codex(codex::CodexArgs),
-    /// Daemon dashboard helper API. The rimzd content panes call this; humans do not.
+    /// Background-view helper API. The dashboard and rimzd panes call this; humans do not.
     #[command(hide = true)]
     Daemon(daemon::DaemonArgs),
     /// Inspect and edit the per-machine config.

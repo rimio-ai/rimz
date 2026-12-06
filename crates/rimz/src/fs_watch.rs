@@ -1,9 +1,9 @@
 //! Mutation watches without Linux open-event wakeups.
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{RecommendedWatcher, recommended_watcher};
+pub(crate) use linux::recommended_watcher;
 #[cfg(not(target_os = "linux"))]
-pub(crate) use notify::{RecommendedWatcher, recommended_watcher};
+pub(crate) use notify::recommended_watcher;
 
 #[cfg(target_os = "linux")]
 mod linux {

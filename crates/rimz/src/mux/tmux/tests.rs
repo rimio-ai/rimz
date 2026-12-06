@@ -1663,10 +1663,10 @@ fn tmux_var_parser_extracts_a_nonempty_socket() {
 }
 
 #[test]
-fn equal_row_splits_size_each_remaining_stack() {
+fn equal_splits_size_each_remaining_run() {
     let sizes = |pane_count| {
         (1..pane_count)
-            .map(|index| window::equal_row_split_size(pane_count, index))
+            .map(|index| window::equal_split_size(pane_count, index))
             .collect::<Vec<_>>()
     };
 

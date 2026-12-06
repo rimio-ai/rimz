@@ -236,7 +236,7 @@ fn open_sidebar_births_native_layout_and_template() {
         ),
     ]);
     publish_room_bin(xdg, &opts);
-    backend.open_sidebar(&opts, None).expect("open_sidebar");
+    backend.open_sidebar(&opts, &[]).expect("open_sidebar");
 
     let panes = wait_for_pane_count(xdg, &name, 2);
     assert!(
@@ -353,7 +353,7 @@ fn status_bar_off_births_barless_template_and_rimz_tabs() {
     opts.config.status_bar = rimz::config::MuxStatusBar::Off;
     publish_room_bin(xdg, &opts);
     room.backend()
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("barless birth");
     wait_for_pane_count(xdg, name, 2);
     assert_session_has_no_bottom_bar(xdg, name);
@@ -464,7 +464,7 @@ fn ensure_clean_session_births_running_then_is_idempotent() {
     // Absent → born clean and running.
     assert_eq!(
         backend
-            .ensure_clean_session(&opts, None)
+            .ensure_clean_session(&opts, &[])
             .expect("ensure_clean_session births the absent room"),
         SessionHealth::Reborn,
     );
@@ -487,7 +487,7 @@ fn ensure_clean_session_births_running_then_is_idempotent() {
     // A clean live room is left untouched — the gate never rebirths working panes.
     assert_eq!(
         backend
-            .ensure_clean_session(&opts, None)
+            .ensure_clean_session(&opts, &[])
             .expect("ensure_clean_session on a clean live room"),
         SessionHealth::Healthy,
     );
@@ -544,7 +544,7 @@ fn ensure_clean_session_births_resume_panes_under_the_pane_pin() {
 
     assert_eq!(
         backend
-            .ensure_clean_session(&opts, None)
+            .ensure_clean_session(&opts, &[])
             .expect("ensure_clean_session births the room with its resume tab"),
         SessionHealth::Reborn,
     );
@@ -605,7 +605,7 @@ fn confirm_resume_tabs_reports_each_planned_tab_of_a_clientless_birth() {
     .unwrap();
     assert_eq!(
         backend
-            .ensure_clean_session(&opts, None)
+            .ensure_clean_session(&opts, &[])
             .expect("ensure_clean_session births the room with its resume tabs"),
         SessionHealth::Reborn,
     );
@@ -688,7 +688,7 @@ fn open_sidebar_heals_a_live_session_missing_its_sidebar() {
     publish_room_bin(xdg, &opts);
     write_topology_cache_from_list_panes(xdg, &opts.workspace_id, &name);
     ZellijBackend::with_runtime_dir(xdg)
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
 
     let healed = wait_for_pane_count(xdg, &name, 2);

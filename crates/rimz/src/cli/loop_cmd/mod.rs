@@ -89,7 +89,7 @@ enum LoopSubcmd {
     /// List configured tasks and whether their room is open.
     List(ListArgs),
     /// Hold a live loop dashboard open and repaint countdowns.
-    Watch(WatchArgs),
+    Watch,
     /// Show one task's trigger, next fire, and recent run forensics.
     Show(ShowArgs),
     /// Evaluate condition expressions without adding a task.
@@ -371,13 +371,6 @@ struct LogsArgs {
     heard: bool,
 }
 
-#[derive(Debug, Args)]
-struct WatchArgs {
-    /// Lock the rimzd dashboard in place by ignoring quit keys.
-    #[arg(long, hide = true)]
-    hold: bool,
-}
-
 /// The start directory's workspace, or an empty-dir caller's checkout, which holds its lane.
 ///
 /// The caller's record decides, not the start path: a symlinked RimZ home
@@ -456,7 +449,7 @@ pub fn run(args: LoopArgs, globals: &GlobalFlags) -> Result<()> {
         LoopSubcmd::Disable(args) => add::disable(args, globals),
         LoopSubcmd::Stop(args) => stop::stop(&args.name, globals),
         LoopSubcmd::List(args) => list::run(args, globals),
-        LoopSubcmd::Watch(args) => watch::watch(args, globals),
+        LoopSubcmd::Watch => watch::watch(globals),
         LoopSubcmd::Show(args) => render::show(args, globals),
         LoopSubcmd::Explain(args) => explain::run(args),
         LoopSubcmd::Logs(args) => render::logs(args, globals),

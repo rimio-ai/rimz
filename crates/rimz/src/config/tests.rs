@@ -859,7 +859,7 @@ fn strict_load_ignores_unknown_keys_and_records_their_source_files() {
     let agents_home = tempdir().expect("agents home");
     let config_path = write(
         &dir,
-        "[[daemon.pane]]\ncommand = \"stats\"\nfuture = true\n",
+        "[[notifications.handler]]\ncommand = \"true\"\nfuture = true\n",
     );
     write_named(&dir, THEME_FILE, "[theme.glyphs]\nfuture = true\n");
     let theme_path = dir.path().join(THEME_FILE);
@@ -877,7 +877,7 @@ fn strict_load_ignores_unknown_keys_and_records_their_source_files() {
         [
             UnknownConfigKey {
                 path: config_path,
-                key: "daemon.pane.0.future".to_owned(),
+                key: "notifications.handler.0.future".to_owned(),
             },
             UnknownConfigKey {
                 path: theme_path,
@@ -885,6 +885,32 @@ fn strict_load_ignores_unknown_keys_and_records_their_source_files() {
             },
         ]
     );
+}
+
+#[test]
+fn the_removed_daemon_table_is_an_unknown_key() {
+    for raw in [
+        "[daemon]\n",
+        "[[daemon.pane]]\ncommand = \"stats\"\n",
+        "[daemon]\n[[daemon.pane]]\ncommand = \"btop\"\ncwd = \"/var/log\"\n",
+    ] {
+        let dir = tempdir().unwrap();
+        let path = write(&dir, raw);
+        let machine = MachineConfig::load_lenient_from(
+            &path,
+            &dir.path().join("definitions"),
+            &BTreeMap::new(),
+        );
+        assert!(
+            machine
+                .notices
+                .unknown_keys
+                .iter()
+                .any(|notice| notice.key.split('.').next() == Some("daemon")),
+            "{raw}: {:?}",
+            machine.notices
+        );
+    }
 }
 
 #[test]

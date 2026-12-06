@@ -204,11 +204,13 @@ pub(super) fn leftmost_live_work_pane(
         .map(|pane| pane.id)
 }
 
-/// A daemon dashboard pane: any pane in the `rimzd` tab, or one whose spawn or
-/// foreground command carries a host marker. The spawn command is the
+/// A background-view pane: any pane in `dashboard` or `rimzd`, or one whose
+/// spawn or foreground command carries a host marker. The spawn command is the
 /// authoritative Zellij signal for hosts that re-exec after launch.
 pub(super) fn is_daemon_host_pane(pane: &PaneTopologyPane) -> bool {
-    pane.tab_name.as_deref() == Some(crate::pane::VIEW_NAME)
+    pane.tab_name
+        .as_deref()
+        .is_some_and(crate::pane::is_background_view_name)
         || pane
             .spawn_command()
             .is_some_and(crate::pane::command_is_host)

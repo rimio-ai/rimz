@@ -205,9 +205,9 @@ fn daemon_view_agent_survives_reap_and_live_pane_fold() {
         .worktree("/repo/daemon")
         .in_pane("%host");
     let mut loop_pane = pane("%loop", "claude", "/repo/main");
-    loop_pane.view_name = Some(crate::pane::VIEW_NAME.to_owned());
+    loop_pane.view_name = Some(crate::pane::DAEMONS_VIEW_NAME.to_owned());
     let mut host_pane = pane("%host", "claude", "/repo/daemon");
-    host_pane.view_name = Some(crate::pane::VIEW_NAME.to_owned());
+    host_pane.view_name = Some(crate::pane::DAEMONS_VIEW_NAME.to_owned());
     host_pane.spawn_command = Some("claude remote-control --spawn worktree".to_owned());
     let panes = vec![loop_pane.clone(), host_pane];
     let mut snapshot = room(vec![root, host]);

@@ -1,6 +1,5 @@
-//! Hidden daemon dashboard helpers: content slots and foreground host wrappers.
-
-use std::path::PathBuf;
+//! Hidden background-view helpers: dashboard stats supervisor and foreground
+//! daemon host wrapper.
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -15,7 +14,7 @@ pub struct DaemonArgs {
 
 #[derive(Debug, Subcommand)]
 enum DaemonSubcmd {
-    /// Supervise one rimzd middle-column content slot. Humans do not run this.
+    /// Supervise the dashboard stats pane. Humans do not run this.
     #[command(hide = true)]
     Content(ContentArgs),
     /// Supervise one rimzd host. Humans do not run this.
@@ -25,14 +24,8 @@ enum DaemonSubcmd {
 
 #[derive(Debug, Args)]
 struct ContentArgs {
-    /// Zero-based content slot this pane owns.
     #[arg(long)]
-    slot: usize,
-    /// Room worktree root used for relative daemon pane cwd values.
-    #[arg(long)]
-    worktree_root: PathBuf,
-    #[arg(long)]
-    workspace_id: Option<rimz::ids::WorkspaceId>,
+    workspace_id: rimz::ids::WorkspaceId,
 }
 
 #[derive(Debug, Args)]
@@ -55,11 +48,7 @@ pub fn run(args: DaemonArgs, _globals: &GlobalFlags) -> Result<()> {
 }
 
 fn run_content(args: ContentArgs) -> Result<()> {
-    let status = rimz::daemon_content::run_supervisor(
-        args.slot,
-        &args.worktree_root,
-        args.workspace_id.as_ref(),
-    )
-    .context("running daemon content supervisor")?;
+    let status = rimz::daemon_content::run_supervisor(&args.workspace_id)
+        .context("running daemon content supervisor")?;
     std::process::exit(status.code().unwrap_or(1));
 }

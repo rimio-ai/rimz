@@ -38,7 +38,7 @@ pub(super) enum Refusal {
     Height,
     #[error("stack has too few columns for the staging split")]
     Width,
-    #[error("new pane is no longer directly after the last stack member")]
+    #[error("new pane is no longer directly adjacent to the stack anchor")]
     Newcomer,
     #[error("a pane outside the split moved or resized during it")]
     Moved,
@@ -152,16 +152,18 @@ impl Layout {
         &self,
         order: &[String],
         before: &[String],
-        last: &str,
+        anchor: &str,
         newcomer: &str,
+        before_anchor: bool,
     ) -> Result<(), Refusal> {
         self.check_order(order)?;
         let index = before
             .iter()
-            .position(|id| id == last)
+            .position(|id| id == anchor)
             .ok_or(Refusal::Newcomer)?;
         let mut expected = before.to_vec();
-        expected.insert(index + 1, newcomer.to_owned());
+        let insert_at = if before_anchor { index } else { index + 1 };
+        expected.insert(insert_at, newcomer.to_owned());
         if order != expected {
             return Err(Refusal::Newcomer);
         }
@@ -283,11 +285,11 @@ impl Cell {
             return Err(Refusal::Width);
         }
         let extent = match direction {
-            SplitDirection::Right => self.width,
+            SplitDirection::Left | SplitDirection::Right => self.width,
             SplitDirection::Down => self.height,
         };
         let minimum = match direction {
-            SplitDirection::Right => Refusal::Width,
+            SplitDirection::Left | SplitDirection::Right => Refusal::Width,
             SplitDirection::Down => Refusal::Height,
         };
         let new = extent.checked_sub(1).ok_or(minimum)? / 2;
@@ -334,6 +336,16 @@ impl Cell {
             return Err(Refusal::Members);
         };
         match direction {
+            SplitDirection::Left => {
+                neighbour.width = new;
+                run.width = keep;
+                run.x += (new + 1) as i64;
+                for row in rows {
+                    row.width = keep;
+                    row.x += (new + 1) as i64;
+                }
+                self.content = Content::Columns(vec![neighbour, run]);
+            }
             SplitDirection::Right => {
                 run.width = keep;
                 for row in rows {
@@ -690,9 +702,13 @@ mod tests {
     }
 
     #[test]
-    fn lifts_right_and_down_in_own_and_shared_row_containers() {
+    fn lifts_left_right_and_down_in_own_and_shared_row_containers() {
         for shared in [false, true] {
-            for direction in [SplitDirection::Right, SplitDirection::Down] {
+            for direction in [
+                SplitDirection::Left,
+                SplitDirection::Right,
+                SplitDirection::Down,
+            ] {
                 let before = fixture(shared);
                 let order = if shared {
                     ids(&["%0", "%9", "%1", "%2", "%3"])
@@ -707,9 +723,10 @@ mod tests {
                     direction,
                 );
                 let y = if shared { 11 } else { 0 };
-                let (width, open_height, newcomer) = match direction {
-                    SplitDirection::Right => (29, 24, leaf("%4", 29, 30, 71, y)),
-                    SplitDirection::Down => (59, 9, leaf("%4", 59, 14, 41, y + 16)),
+                let (width, run_x, open_height, newcomer) = match direction {
+                    SplitDirection::Left => (29, 71, 24, leaf("%4", 29, 30, 41, y)),
+                    SplitDirection::Right => (29, 41, 24, leaf("%4", 29, 30, 71, y)),
+                    SplitDirection::Down => (59, 41, 9, leaf("%4", 59, 14, 41, y + 16)),
                 };
                 let run = Cell {
                     width,
@@ -718,12 +735,12 @@ mod tests {
                     } else {
                         30
                     },
-                    x: 41,
+                    x: run_x,
                     y,
                     content: Content::Rows(vec![
-                        leaf("%1", width, 2, 41, y),
-                        leaf("%2", width, 2, 41, y + 3),
-                        leaf("%3", width, open_height, 41, y + 6),
+                        leaf("%1", width, 2, run_x, y),
+                        leaf("%2", width, 2, run_x, y + 3),
+                        leaf("%3", width, open_height, run_x, y + 6),
                     ]),
                 };
                 let replacement = Cell {
@@ -732,6 +749,7 @@ mod tests {
                     x: 41,
                     y,
                     content: match direction {
+                        SplitDirection::Left => Content::Columns(vec![newcomer, run]),
                         SplitDirection::Right => Content::Columns(vec![run, newcomer]),
                         SplitDirection::Down => Content::Rows(vec![run, newcomer]),
                     },
@@ -896,7 +914,7 @@ mod tests {
         let before = ids(&["%0", "%1", "%2", "%3"]);
         let mut layout = fixture(false);
         assert_eq!(
-            layout.check_split_order(&before, &before, "%3", "%4"),
+            layout.check_split_order(&before, &before, "%3", "%4", false),
             Err(Refusal::Newcomer)
         );
         let Content::Columns(columns) = &mut layout.root.content else {
@@ -908,15 +926,39 @@ mod tests {
         rows.push(leaf("%4", 59, 1, 41, 31));
         let after = ids(&["%0", "%1", "%2", "%3", "%4"]);
         assert_eq!(
-            layout.check_split_order(&after, &before, "%3", "%4"),
+            layout.check_split_order(&after, &before, "%3", "%4", false),
             Ok(())
         );
         assert_eq!(
-            layout.check_split_order(&ids(&["%0", "%1", "%2", "%4", "%3"]), &before, "%3", "%4"),
+            layout.check_split_order(
+                &ids(&["%0", "%1", "%2", "%4", "%3"]),
+                &before,
+                "%3",
+                "%4",
+                false,
+            ),
             Err(Refusal::Order)
         );
         assert_eq!(
-            layout.check_split_order(&after, &before, "%2", "%4"),
+            layout.check_split_order(&after, &before, "%2", "%4", false),
+            Err(Refusal::Newcomer)
+        );
+        // Before-anchor split places the newcomer immediately ahead of the first member.
+        let mut left_layout = fixture(false);
+        let Content::Columns(columns) = &mut left_layout.root.content else {
+            unreachable!()
+        };
+        let Content::Rows(rows) = &mut columns[1].content else {
+            unreachable!()
+        };
+        rows.insert(0, leaf("%4", 59, 1, 41, 0));
+        let left_after = ids(&["%0", "%4", "%1", "%2", "%3"]);
+        assert_eq!(
+            left_layout.check_split_order(&left_after, &before, "%1", "%4", true),
+            Ok(())
+        );
+        assert_eq!(
+            left_layout.check_split_order(&left_after, &before, "%2", "%4", true),
             Err(Refusal::Newcomer)
         );
     }

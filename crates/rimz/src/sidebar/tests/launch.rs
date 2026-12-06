@@ -76,7 +76,7 @@ impl SidebarMux for FakeSidebarMux {
     fn open_sidebar(
         &self,
         _opts: &SidebarPaneOptions,
-        _daemon: Option<&DaemonView>,
+        _background_views: &[DaemonView],
     ) -> crate::mux::Result<()> {
         *self.open_calls.lock().expect("open calls") += 1;
         if self.fail_open {
@@ -295,7 +295,7 @@ fn sidebar_launch_skips_when_fresh_heartbeat_exists() {
     h.write_sidebar("sidebar.fresh.json", SIDEBAR_PROTOCOL_VERSION);
     let backend = FakeSidebarMux::default();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::SkippedFresh);
     assert_eq!(backend.open_calls(), 0);
@@ -316,7 +316,7 @@ fn fresh_sidebar_launch_skips_reconcile_while_session_lock_is_held() {
     )
     .unwrap();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::SkippedFresh);
     assert_eq!(backend.open_calls(), 0);
@@ -368,7 +368,7 @@ fn pristine_birth_without_heartbeat_opens_once_without_reconcile() {
     h.ensure_runtime();
     let backend = FakeSidebarMux::default();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &pristine_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &pristine_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Opened);
     assert_eq!(backend.open_calls(), 1);
@@ -381,7 +381,7 @@ fn existing_session_without_heartbeat_only_adds_missing_sidebars() {
     h.ensure_runtime();
     let backend = FakeSidebarMux::default();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Unchanged);
     assert_eq!(
@@ -429,7 +429,7 @@ fn existing_session_add_opens_only_when_the_pass_defers_an_add() {
             ..Default::default()
         };
 
-        let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+        let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
         assert_eq!(outcome, expected);
         assert_eq!(backend.open_calls(), opens);
@@ -443,7 +443,7 @@ fn existing_session_with_old_protocol_heartbeat_does_not_open() {
     h.write_sidebar("sidebar.old.json", "rimz.plugin.v1");
     let backend = FakeSidebarMux::default();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Unchanged);
     assert_eq!(backend.open_calls(), 0);
@@ -459,7 +459,7 @@ fn existing_session_reconcile_error_fails_without_opening() {
         ..Default::default()
     };
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Failed);
     assert_eq!(backend.open_calls(), 0);
@@ -476,7 +476,7 @@ fn existing_session_launch_opens_nothing_while_session_lock_is_held() {
     )
     .unwrap();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &sidebar_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Unchanged);
     assert_eq!(backend.open_calls(), 0);
@@ -490,7 +490,7 @@ fn sidebar_launch_after_rebirth_purge_ignores_fresh_heartbeat() {
     let backend = FakeSidebarMux::default();
 
     purge_rebirth_heartbeats(&h.runtime);
-    let outcome = launch_sidebar(&backend, &h.runtime, &pristine_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &pristine_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Opened);
     assert!(!heartbeat.exists(), "rebirth purges the stale incarnation");
@@ -508,7 +508,7 @@ fn sidebar_launch_error_is_non_fatal() {
     h.ensure_runtime();
     let backend = FakeSidebarMux::failing();
 
-    let outcome = launch_sidebar(&backend, &h.runtime, &pristine_opts(&h), None);
+    let outcome = launch_sidebar(&backend, &h.runtime, &pristine_opts(&h), &[]);
 
     assert_eq!(outcome, SidebarLaunchOutcome::Failed);
     assert_eq!(backend.open_calls(), 1);

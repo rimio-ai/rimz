@@ -1690,28 +1690,42 @@ fn replacing_same_key_block_keeps_header_decor() {
 }
 
 #[test]
-fn replacing_daemon_panes_keeps_the_array_before_the_sidebar() {
-    // An empty array stays an inline value, so `[daemon]` takes entry 0's place.
+fn replacing_notification_handlers_keeps_the_array_before_the_sidebar() {
+    // An empty array stays an inline value, so `[notifications]` takes entry 0's place.
     for (value, replaced) in [
         (
-            "[{command = \"stats\"}]",
-            "[[daemon.pane]]\ncommand = \"stats\"\n",
+            "[{command = \"true\"}]",
+            "[[notifications.handler]]\ncommand = \"true\"\n",
         ),
-        ("[]", "[daemon]\npane = []\n"),
+        ("[]", "[notifications]\nhandler = []\n"),
     ] {
-        let (_dir, editor) = inline_editor(
-            "# about panes\n[[daemon.pane]]\ncommand = \"stats\"\n\n\
-             # about the second pane\n[[daemon.pane]]\ncommand = \"loop\"\n\n\
-             # about the sidebar\n[sidebar]\nspend_window = \"24h\"\n",
-        );
-        editor.set("daemon.pane", value).unwrap();
+        let mut doc: toml_edit::DocumentMut = "\
+# about handlers
+[[notifications.handler]]
+command = \"true\"
 
-        let rendered = std::fs::read_to_string(editor.files.core_path()).unwrap();
+# about the second handler
+[[notifications.handler]]
+command = \"false\"
+
+# about the sidebar
+[sidebar]
+spend_window = \"24h\"
+"
+        .parse()
+        .unwrap();
+        set_document_value(
+            &mut doc,
+            &parse_key("notifications.handler").unwrap(),
+            parse_edit_value(value),
+        )
+        .unwrap();
+
         assert_eq!(
-            rendered,
+            doc.to_string(),
             format!(
-                "# about panes\n{replaced}\n\
-                 # about the second pane\n\n\
+                "# about handlers\n{replaced}\n\
+                 # about the second handler\n\n\
                  # about the sidebar\n[sidebar]\nspend_window = \"24h\"\n"
             ),
             "{value}"
@@ -2276,7 +2290,7 @@ fn merge_defaults_removes_unknown_machine_keys() {
     let path = dir.path().join("config.toml");
     std::fs::write(
         &path,
-        "[daemon]\nfuture = true\n\n[[daemon.pane]]\ncommand = \"stats\"\n",
+        "[notifications]\nfuture = true\n\n[[notifications.handler]]\ncommand = \"true\"\n",
     )
     .expect("seed config");
     let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
@@ -2292,7 +2306,7 @@ fn merge_defaults_removes_unknown_machine_keys() {
         report.files[0]
             .skipped
             .iter()
-            .any(|skipped| skipped.key == "daemon.future"),
+            .any(|skipped| skipped.key == "notifications.future"),
         "{report:?}"
     );
 }

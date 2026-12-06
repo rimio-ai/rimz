@@ -21,7 +21,7 @@ mod codex_broker;
 mod complete;
 mod config;
 mod coverage;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod daemon_content;
 mod doctor;
 mod events;

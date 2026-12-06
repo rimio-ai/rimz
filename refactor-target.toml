@@ -1779,13 +1779,11 @@ reason = "The hidden daemon host CLI supervises the provider argv through the sh
 [[module]]
 path = "crates/rimz/src/daemon_view.rs"
 upward-dependencies = [
-    "daemon_content",
     "sidebar::cache",
     "sidebar::frame",
     "sidebar::timing",
 ]
-# DaemonShape, DaemonShapeFault, and inspect_daemon_shape share the read-only judge with doctor (+3).
-# reopen_daemon_view and ReopenOutcome serve explicit closed-view repair (+2).
+# reopen_daemon_view, ReopenTarget, and ReopenOutcome serve explicit closed-view repair.
 surface-budget = 15
 
 [[verdict]]
@@ -3960,7 +3958,6 @@ path = "crates/rimz/src/mux"
 # ViewSize, LaggingViews, LaggingView and the three backend verbs share hidden-view geometry (+6).
 # FittedPane carries per-pane rows and proven sidebar columns across the fit/push seam (+1).
 # MuxBackend::close_pane_on_exit lets the sidebar pin only its own pane's lifetime (+1).
-# PaneRect, ViewGeometry and MuxBackend::view_geometry share daemon shape truth (+3).
 # MuxBackend::attach_may_drop_early keeps version-specific attach recovery in the backend (+1).
 # ViewFit shares ordered fitted, skipped, and failed outcomes across sweep and jump (+1).
 # CompanionAppendErr distinguishes pre-spawn fallback from an uncertain spawn (+1).
@@ -4112,21 +4109,6 @@ reason = "The CLI retries early client loss only when the backend reports an aff
 
 [[verdict]]
 kind = "item"
-key = "mux::PaneRect"
-reason = "One outer rectangle vocabulary serves companion stack admission and the backend-neutral daemon shape judge."
-
-[[verdict]]
-kind = "item"
-key = "mux::ViewGeometry"
-reason = "The daemon judge consumes each view's tiled terminal rectangles and native separator width."
-
-[[verdict]]
-kind = "item"
-key = "mux::MuxBackend::view_geometry"
-reason = "Read-only daemon inspection and repair share authoritative view geometry on both backends."
-
-[[verdict]]
-kind = "item"
 key = "mux::MuxBackend::close_pane_on_exit"
 reason = "The supervisor owns sidebar lifetime; pane retention stays backend-specific behind a no-op default."
 
@@ -4222,7 +4204,8 @@ path = "crates/rimz/src/pane"
 # work_pane_behind is the one work-pane-behind-the-sidebar rule `rimz sidebar focus --toggle`, `rimz sidebar split`, `rimz pane zoom` and the in-pane `q` share.
 # The sidebar self-close verdict moves here so the stop's tab close asks it too, not a copy.
 # KeyStep gives adapters and the pane writer one key-and-pause step (+3).
-surface-budget = 57
+# DASHBOARD_VIEW_NAME and is_background_view_name share managed background-view identity across mux, store, sidebar, room, and cli (+2).
+surface-budget = 59
 
 [[verdict]]
 kind = "item"
@@ -4408,7 +4391,7 @@ path = "crates/rimz/src/reload.rs"
 # RecordWatch/RecordChange and their cadence move from the sidebar; RoomBuildFollower and exec_current_args serve every rimzd process (+12).
 # ReloadOutcome reports reopened daemon views and failed reopens (+2).
 # Per-room results and machine problem vocabulary reach the CLI through reload (+4).
-# reopen_dashboard shares repair's dashboard reopen with `rimz tab dashboard` (+1).
+# reopen_background_views shares repair's background-view reopen with `rimz tab dashboard` and `rimz tab daemons` (+1).
 surface-budget = 29
 
 [[verdict]]
@@ -8565,28 +8548,8 @@ reason = "Nested start needs a retrying presence probe without the health refusa
 
 [[verdict]]
 kind = "item"
-key = "daemon_view::DaemonShape"
-reason = "Doctor and runtime repair share one read-only daemon-column shape verdict."
-
-[[verdict]]
-kind = "item"
-key = "daemon_view::DaemonShapeFault"
-reason = "Doctor renders and serializes the ordered faults from the shared daemon shape judge."
-
-[[verdict]]
-kind = "item"
-key = "daemon_view::inspect_daemon_shape"
-reason = "The binary doctor reads authoritative daemon shape without waking or changing panes."
-
-[[verdict]]
-kind = "item"
 key = "daemon_view::repair_daemon_view"
-reason = "Stays public with RepairOutcome for the live tmux test; room and the runtime toggle discard the outcome by design (pass 15c)."
-
-[[verdict]]
-kind = "item"
-key = "daemon_view::daemon_view_spec"
-reason = "Effective-view assemblies differ by binary and readiness source; a shared prepare-and-probe helper costs fourteen production SLOC (pass 15c)."
+reason = "Stays public with RepairOutcome for live mux tests; room and the runtime toggle discard the outcome by design (pass 15c)."
 
 [[verdict]]
 kind = "item"
@@ -11926,7 +11889,7 @@ reason = "The title rule appends handles and child segments without losing the a
 [[verdict]]
 kind = "item"
 key = "pane::SIDEBAR_CHROME_TITLE"
-reason = "Pass 24a: representative of the pane constants the integration suite names — SIDEBAR_CHROME_TITLE (journey/deep.rs:1386), VIEW_NAME (backend/tmux/layout.rs:390), BRACKET_PASTE_OPEN and BRACKET_PASTE_CLOSE (backend/zellij/pane_io.rs:10)."
+reason = "Pass 24a: representative of the pane constants the integration suite names — SIDEBAR_CHROME_TITLE (journey/deep.rs:1386), DAEMONS_VIEW_NAME (backend/tmux/layout.rs:390), BRACKET_PASTE_OPEN and BRACKET_PASTE_CLOSE (backend/zellij/pane_io.rs:10)."
 
 [[verdict]]
 kind = "item"
@@ -12442,11 +12405,6 @@ reason = "Reconciliation and command adapters share caller attribution and lane 
 kind = "item"
 key = "launcher::context::pin_channel_at"
 reason = "Reconciliation and command adapters share caller attribution and lane provenance, including existing explicit-input test seams."
-
-[[verdict]]
-kind = "item"
-key = "daemon_content::ResolvedPane"
-reason = "Return floor on resolve_content, which the host's admitted daemon_view read calls at crate reach (pass 24c)."
 
 [[verdict]]
 kind = "item"

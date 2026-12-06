@@ -48,6 +48,21 @@ fn only_daemon_view_classifies_view_sets() {
             true,
         ),
         (
+            "dashboard and daemons views only",
+            vec![
+                pane_cmd("terminal_0", "tab_0", "rimz-sidebar", Some("dashboard")),
+                pane_cmd("terminal_1", "tab_0", "rimz", Some("dashboard")),
+                pane_cmd("terminal_2", "tab_1", "rimz-sidebar", Some("rimzd")),
+                pane_cmd(
+                    "terminal_3",
+                    "tab_1",
+                    "rimz codex app-server serve",
+                    Some("rimzd"),
+                ),
+            ],
+            true,
+        ),
+        (
             "working view exists",
             vec![
                 pane_cmd("terminal_0", "tab_0", "rimz-sidebar", None),
@@ -130,6 +145,12 @@ fn card_admission_names_card_blockers() {
         (
             "daemon view without stamp",
             pane_cmd("terminal_7", "tab_1", "claude", Some("rimzd")),
+            None,
+            false,
+        ),
+        (
+            "dashboard view without stamp",
+            pane_cmd("terminal_8", "tab_2", "claude", Some("dashboard")),
             None,
             false,
         ),

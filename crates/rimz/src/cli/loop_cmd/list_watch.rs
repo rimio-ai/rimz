@@ -9,7 +9,6 @@ pub(super) fn write(
     now: Timestamp,
     cols: usize,
     rows: usize,
-    hold: bool,
 ) -> std::io::Result<()> {
     let mut tasks = room
         .tasks
@@ -21,7 +20,7 @@ pub(super) fn write(
         })
         .collect::<Vec<_>>();
     tasks.sort_by_key(|row| rank_key(row));
-    write_band(out, &tasks, now, cols, hold)?;
+    write_band(out, &tasks, now, cols)?;
     if rows <= 2 {
         return Ok(());
     }
@@ -221,7 +220,6 @@ fn write_band(
     tasks: &[&TaskRow],
     now: Timestamp,
     cols: usize,
-    hold: bool,
 ) -> std::io::Result<()> {
     let needs_you = tasks
         .iter()
@@ -250,9 +248,7 @@ fn write_band(
     if held > 0 {
         candidates.push((format!("○ {held} held"), ui::palette::muted()));
     }
-    if !hold {
-        candidates.push(("q quit".into(), ui::palette::faint()));
-    }
+    candidates.push(("q quit".into(), ui::palette::faint()));
     write!(
         out,
         "{}",

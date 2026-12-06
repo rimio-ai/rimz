@@ -24,6 +24,7 @@ use super::{
 };
 use crate::disk::paths::RuntimePaths;
 use crate::ids::{MuxName, PaneId, WorkspaceId};
+use crate::mux::PaneRect;
 use crate::mux::popup::{PopupArea, PopupSize};
 use crate::mux::tab_name::{TabNameIntent, TabOwnerRecord};
 use crate::mux::{
@@ -36,7 +37,6 @@ use crate::mux::{
     SplitTarget, TabOptions, ViewSidebars, confirm_resume_tab_shapes, ensure_pane_backend,
     execute_close_plan, execute_reconcile_plan, group_reconcile_panes, memoized_version,
 };
-use crate::mux::{PaneRect, ViewGeometry};
 use crate::pane::keys::{BRACKET_PASTE_CLOSE, BRACKET_PASTE_OPEN, NamedKey, paste_payload};
 use serde::Deserialize;
 
@@ -210,7 +210,9 @@ pub(super) fn deadline_remaining(deadline: Instant) -> Option<Duration> {
 
 fn split_direction(direction: SplitDirection) -> &'static str {
     match direction {
-        SplitDirection::Right => "right",
+        // Zellij 0.45-0.46 has no left-of-anchor split: `--direction left`
+        // still places the new pane right of the anchor.
+        SplitDirection::Left | SplitDirection::Right => "right",
         SplitDirection::Down => "down",
     }
 }
@@ -843,7 +845,7 @@ impl ZellijBackend {
     pub(super) fn record_layout_tab_owners(
         &self,
         opts: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> Result<()> {
         let outcomes = self.confirm_resume_tabs(&opts.session_name, &opts.resume_tabs);
         let labels = opts
@@ -852,7 +854,7 @@ impl ZellijBackend {
             .zip(outcomes)
             .filter(|(_, outcome)| outcome.is_ok())
             .map(|(tab, _)| tab.label.as_str())
-            .chain(daemon.map(|view| view.name.as_str()))
+            .chain(background_views.iter().map(|view| view.name.as_str()))
             .collect::<BTreeSet<_>>();
         if labels.is_empty() {
             return Ok(());
@@ -1027,31 +1029,6 @@ impl MuxBackend for ZellijBackend {
             .args(&request.args)
             .run()
             .map(|_| ())
-    }
-
-    fn view_geometry(
-        &self,
-        session: &str,
-        anchor: &PaneId,
-        timeout: Duration,
-    ) -> Result<Option<ViewGeometry>> {
-        let Some(listed) = self.listed_view_panes(session, anchor, timeout)? else {
-            return Ok(None);
-        };
-        let mut panes = Vec::new();
-        for pane in listed
-            .into_iter()
-            .filter(|pane| !pane.is_plugin && !pane.is_floating)
-        {
-            if pane.is_fullscreen || pane.is_suppressed {
-                return Ok(None);
-            }
-            let Some(rect) = Self::pane_rectangle(&pane) else {
-                return Ok(None);
-            };
-            panes.push(rect);
-        }
-        Ok(Some(ViewGeometry { panes, gap: 0 }))
     }
 
     fn pane_content_size(
@@ -1585,11 +1562,17 @@ impl MuxBackend for ZellijBackend {
         Ok(())
     }
 
-    fn open_sidebar(&self, opts: &SidebarPaneOptions, daemon: Option<&DaemonView>) -> Result<()> {
+    fn open_sidebar(
+        &self,
+        opts: &SidebarPaneOptions,
+        background_views: &[DaemonView],
+    ) -> Result<()> {
         // Zellij places a left pane only at session birth, so the sidebar is
-        // injected only by (re)creating the session from a layout. `daemon`, when
-        // present, leads the session (born first through 0.45.x, or born after
-        // the focused tab and moved left to position 0 while detached on 0.46+):
+        // injected only by (re)creating the session from a layout. Leading
+        // background views (`dashboard`) lead the session (born first through
+        // 0.45.x, or born after the focused tab and moved left to position 0
+        // while detached on 0.46+); trailing views (`rimzd`) sit after the
+        // birth tabs:
         //   - Absent: first birth.
         //   - Exited: `attach` would resurrect a stale serialized layout (wrong
         //             geometry, suspended command panes), so delete and rebirth.
@@ -1598,16 +1581,16 @@ impl MuxBackend for ZellijBackend {
         //             and a detached screen drops that mount. A sidebar-less
         //             rimz session is non-functional, so rebirth it.
         match self.session_state(&opts.session_name) {
-            SessionLiveness::Absent => self.create_session_with_sidebar(opts, daemon),
+            SessionLiveness::Absent => self.create_session_with_sidebar(opts, background_views),
             SessionLiveness::Exited => {
                 self.delete_session(&opts.session_name)?;
-                self.create_session_with_sidebar(opts, daemon)
+                self.create_session_with_sidebar(opts, background_views)
             }
             SessionLiveness::Live => {
                 match self.inspect_session_panes(&opts.session_name, &opts.workspace_id) {
                     Ok(()) => {
                         self.delete_session(&opts.session_name)?;
-                        self.create_session_with_sidebar(opts, daemon)
+                        self.create_session_with_sidebar(opts, background_views)
                     }
                     Err(err) => {
                         tracing::warn!(
@@ -1636,7 +1619,7 @@ impl MuxBackend for ZellijBackend {
     fn ensure_clean_session(
         &self,
         opts: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> Result<SessionHealth> {
         let state = self.session_state(&opts.session_name);
         // A stale topology cache is not evidence that a live room is stuck, but
@@ -1655,7 +1638,7 @@ impl MuxBackend for ZellijBackend {
             if !matches!(state, SessionLiveness::Absent) {
                 self.delete_session(&opts.session_name)?;
             }
-            self.create_session_with_sidebar(opts, daemon)
+            self.create_session_with_sidebar(opts, background_views)
         };
         match rebirth() {
             Ok(()) => Ok(SessionHealth::Reborn),
@@ -1928,11 +1911,11 @@ impl MuxBackend for ZellijBackend {
         let restore = (!no_focus)
             .then(|| self.focus_restore_target(session, Some(&opts.sidebar.workspace_id)))
             .flatten();
-        // Late add: the session was born without the daemon tab (e.g. a host
-        // became available after first start) and now carries one or more working
-        // tabs. Zellij can't move a tab to the front, so this appended tab does
-        // *not* lead — leading is a birth-time property. `--layout` gives the tab
-        // its `sidebar | content | hosts…` shape directly (bypassing the tab
+        // Late add: the session was born without this background view (e.g. a
+        // host became available after first start, or the user reopened a
+        // closed dashboard). Late adds append like any new tab — leading is a
+        // birth-time property on Zellij. `--layout` gives the tab its
+        // `sidebar | pane_0 | pane_1 | ...` shape directly (bypassing the tab
         // template, so the sidebar is spelled out). Zellij can drop transient
         // `new-tab` mutations under load, so keep the temp layout alive until
         // the named tab is confirmed. Each pane carries its own `cwd`, so no
@@ -1962,9 +1945,10 @@ impl MuxBackend for ZellijBackend {
             if let Err(err) = result {
                 tracing::warn!(
                     session = %session,
+                    view = %opts.view.name,
                     tags.operation = "zellij.focus_tab",
                     error = &err as &dyn std::error::Error,
-                    "could not return focus off the freshly-added daemon tab",
+                    "could not return focus off the freshly-added background view",
                 );
             }
         }

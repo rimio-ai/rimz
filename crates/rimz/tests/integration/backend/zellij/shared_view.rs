@@ -93,7 +93,7 @@ fn hidden_sidebar_mirrors_a_new_card_before_native_switch() {
     opts.workspace_id = WorkspaceId::from_project_root(cwd.path());
     publish_room_bin(room.path(), &opts);
     opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), room.path()).unwrap();
-    room.backend().open_sidebar(&opts, None).unwrap();
+    room.backend().open_sidebar(&opts, &[]).unwrap();
     wait_for_pane_count(room.path(), room.name(), 2);
     let mut client = AttachedClient::attach(&room, 160, 32);
     let before_tabs = PaneSnapshot::expect(room.path(), room.name()).tab_ids();
@@ -181,7 +181,7 @@ fn two_clients_split_join_and_carry_the_sidebar_view() {
     opts.workspace_id = WorkspaceId::from_project_root(cwd.path());
     publish_room_bin(room.path(), &opts);
     opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), room.path()).unwrap();
-    room.backend().open_sidebar(&opts, None).unwrap();
+    room.backend().open_sidebar(&opts, &[]).unwrap();
     wait_for_pane_count(room.path(), room.name(), 2);
     let mut first = AttachedClient::attach(&room, 160, 32);
     let before_tabs = PaneSnapshot::expect(room.path(), room.name()).tab_ids();

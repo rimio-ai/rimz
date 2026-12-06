@@ -253,20 +253,16 @@ mod tests {
     fn parse_pane_line_handles_full_short_and_invalid_rows() {
         // session, window_id, pane_id, command, cwd, pid, window_name,
         // pinned launch name or pane_title, pane_floating_flag, pane_start_command.
-        let row =
-            "rimz-qe,@1,%3,rimz,/home/u/qe,4242,qe,rimz loop watch --hold,0,rimz loop watch --hold";
+        let row = "rimz-qe,@1,%3,rimz,/home/u/qe,4242,qe,rimz loop watch,0,rimz loop watch";
         let (pane, naming, _) = parse_pane_line(row).expect("full row parses");
         assert_eq!(naming, ViewNaming::default());
         assert_eq!(pane.pane_id.raw(), "%3");
         assert_eq!(pane.session_name, "rimz-qe");
         assert_eq!(pane.view_id.as_deref(), Some("@1"));
         assert_eq!(pane.view_name.as_deref(), Some("qe"));
-        assert_eq!(pane.title.as_deref(), Some("rimz loop watch --hold"));
+        assert_eq!(pane.title.as_deref(), Some("rimz loop watch"));
         assert_eq!(pane.command.as_deref(), Some("rimz"));
-        assert_eq!(
-            pane.spawn_command.as_deref(),
-            Some("rimz loop watch --hold")
-        );
+        assert_eq!(pane.spawn_command.as_deref(), Some("rimz loop watch"));
         assert_eq!(pane.cwd.as_deref(), Some("/home/u/qe"));
         assert_eq!(pane.pane_pid, Some(4242));
         assert!(!pane.is_floating, "pre-3.7 rows default to tiled");
@@ -305,7 +301,7 @@ mod tests {
         let commands = [
             "\"/home/u/.rimz/ws/room/rimz sidebar serve --mux tmux --workspace-id ws --session-name rimz-room\"",
             "/home/u/.rimz/ws/room/rimz sidebar serve --mux tmux --workspace-id ws --session-name rimz-room",
-            "rimz loop watch --hold",
+            "rimz loop watch",
             "rimz sidebar snapshot",
             "rimz codex app-server serve",
         ];

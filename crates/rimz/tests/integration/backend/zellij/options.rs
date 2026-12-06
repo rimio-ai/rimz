@@ -47,9 +47,7 @@ fn check_frames(baseline: bool, frames: Option<bool>, reapply: bool) {
     );
     opts.config.zellij.pane_frames = frames;
     publish_room_bin(room.path(), &opts);
-    room.backend()
-        .open_sidebar(&opts, None)
-        .expect("birth room");
+    room.backend().open_sidebar(&opts, &[]).expect("birth room");
     let panes = wait_for_pane_count(room.path(), room.name(), 2);
     let work = panes
         .iter()

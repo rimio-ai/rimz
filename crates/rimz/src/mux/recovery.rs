@@ -780,7 +780,7 @@ mod tests {
         assert!(!is_stats_refresh("cargo test -- stats --refresh"));
         assert!(!is_stats_refresh("rimz reload"));
         assert!(!is_stats_refresh(
-            "rimz daemon content --slot 0 --worktree-root /p"
+            "rimz daemon content --workspace-id ws_0123456789abcdef01234567"
         ));
         assert!(!is_stats_refresh(
             "rimz sidebar serve --workspace ws --session rimz-x"
@@ -794,22 +794,17 @@ mod tests {
                 10,
                 1,
                 1000,
-                "rimz daemon content --slot 0 --workspace-id ws_0123456789abcdef01234567 --worktree-root /p",
+                "rimz daemon content --workspace-id ws_0123456789abcdef01234567",
             ),
             proc(11, 10, 1000, "rimz stats --refresh --hold"),
-            proc(
-                20,
-                1,
-                1000,
-                "rimz daemon content --slot 0 --worktree-root /p",
-            ),
+            proc(20, 1, 1000, "rimz daemon content"),
             proc(21, 20, 1000, "rimz stats --refresh --hold"),
             proc(30, 1, 1000, "rimz stats --refresh"),
             proc(
                 40,
                 1,
                 1000,
-                "/state/builds/current/rimz daemon content --slot 0 --worktree-root /home/u/src/rimz --workspace-id ws_0123456789abcdef01234567",
+                "/state/builds/current/rimz daemon content --workspace-id ws_0123456789abcdef01234567",
             ),
             proc(41, 40, 1000, "rimz stats --refresh --hold"),
         ];

@@ -119,7 +119,7 @@ pub(crate) fn desired_tab_renames(
         .iter()
         .filter_map(|tab| {
             let observed_name = tab.name.as_ref()?;
-            if observed_name == crate::pane::VIEW_NAME {
+            if crate::pane::is_background_view_name(observed_name) {
                 return None;
             }
             let base = theme::strip_status_glyph_suffix(observed_name, &snapshot.theme);

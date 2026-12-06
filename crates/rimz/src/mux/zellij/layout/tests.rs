@@ -13,8 +13,7 @@ fn session_layout_carries_one_resolved_plugin_block_and_omits_unknown_lists() {
         .nodes_mut()
         .push(super::super::presence::presence_plugin_entry(&presence));
     let layout =
-        render_session_layout(&opts, None, &[], Some(&plugins), BirthTabOrder::DaemonFirst)
-            .unwrap();
+        render_session_layout(&opts, &[], &[], Some(&plugins), BirthTabOrder::DaemonFirst).unwrap();
     let document: kdl::KdlDocument = layout.parse().expect("whole layout parses as KDL");
     assert_eq!(
         document
@@ -36,8 +35,7 @@ fn session_layout_carries_one_resolved_plugin_block_and_omits_unknown_lists() {
         carried.nodes()[2].name().value(),
         format!("file:{}", presence.wasm.display())
     );
-    let unknown =
-        render_session_layout(&opts, None, &[], None, BirthTabOrder::DaemonFirst).unwrap();
+    let unknown = render_session_layout(&opts, &[], &[], None, BirthTabOrder::DaemonFirst).unwrap();
     assert!(
         unknown
             .parse::<kdl::KdlDocument>()
@@ -98,33 +96,38 @@ fn host(argv: &[&str], cwd: &str) -> HostPane {
 }
 
 fn stats_host() -> HostPane {
-    host(&["/usr/bin/rimz", "stats", "--refresh"], "/proj/worktree")
+    host(
+        &[
+            "/usr/bin/rimz",
+            "daemon",
+            "content",
+            "--workspace-id",
+            "ws_0123456789abcdef01234567",
+        ],
+        "/proj/worktree",
+    )
 }
 
-fn background_view_opts(hosts: Vec<HostPane>) -> BackgroundViewOptions {
-    BackgroundViewOptions {
-        view: DaemonView {
-            name: "rimzd".to_owned(),
-            content: vec![stats_host()],
-            hosts,
-            loop_panel: host(
-                &["/usr/bin/rimz", "loop", "watch", "--hold"],
-                "/proj/worktree",
-            ),
-        },
-        sidebar: sidebar_opts("rimz-bg", None, None),
+fn dashboard_view() -> DaemonView {
+    DaemonView {
+        name: "dashboard".to_owned(),
+        panes: vec![stats_host()],
+        lead: true,
     }
 }
 
-fn daemon_view(hosts: Vec<HostPane>) -> DaemonView {
+fn daemons_view(hosts: Vec<HostPane>) -> DaemonView {
     DaemonView {
         name: "rimzd".to_owned(),
-        content: vec![stats_host()],
-        hosts,
-        loop_panel: host(
-            &["/usr/bin/rimz", "loop", "watch", "--hold"],
-            "/proj/worktree",
-        ),
+        panes: hosts,
+        lead: false,
+    }
+}
+
+fn background_view_opts(view: DaemonView) -> BackgroundViewOptions {
+    BackgroundViewOptions {
+        view,
+        sidebar: sidebar_opts("rimz-bg", None, None),
     }
 }
 
@@ -228,7 +231,7 @@ fn resume_tab_with_columns(label: &str, columns: &[&[&[&str]]], cwd: &str) -> Re
 fn session_layout_renders_terminal_template_bar_and_runtime_args() {
     let layout = render_session_layout(
         &sidebar_opts("rimz-contract", Some(50), None),
-        None,
+        &[],
         &[],
         None,
         BirthTabOrder::DaemonFirst,
@@ -261,7 +264,7 @@ fn session_layout_renders_terminal_template_bar_and_runtime_args() {
         let mut opts = sidebar_opts("rimz-contract", None, None);
         opts.config = crate::config::MultiplexerConfig::from(&machine);
         let layout =
-            render_session_layout(&opts, None, &[], None, BirthTabOrder::DaemonFirst).unwrap();
+            render_session_layout(&opts, &[], &[], None, BirthTabOrder::DaemonFirst).unwrap();
         let document: kdl::KdlDocument = layout.parse().expect("whole layout parses as KDL");
         assert_eq!(
             document
@@ -274,11 +277,11 @@ fn session_layout_renders_terminal_template_bar_and_runtime_args() {
 }
 
 fn status_bar_layouts(mode: crate::config::MuxStatusBar) -> [String; 4] {
-    let mut background = background_view_opts(vec![stats_host()]);
+    let mut background = background_view_opts(dashboard_view());
     background.sidebar.config.status_bar = mode;
     let session = render_session_layout(
         &background.sidebar,
-        Some(&background.view),
+        std::slice::from_ref(&background.view),
         &[resume_tab("#test", &[&["sleep", "600"]], "/proj/root")],
         None,
         BirthTabOrder::DaemonFirst,
@@ -341,7 +344,7 @@ fn session_layout_uses_configured_birth_fixed_options() {
     opts.config.zellij.scroll_buffer_size = Some(123_456);
     opts.config.zellij.pane_frames = Some(true);
 
-    let layout = render_session_layout(&opts, None, &[], None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &[], None, BirthTabOrder::DaemonFirst)
         .expect("render layout");
 
     assert!(
@@ -370,7 +373,7 @@ fn session_layout_uses_configured_birth_fixed_options() {
 #[test]
 fn session_layout_seeds_template_and_birth_from_probed_width() {
     let opts = sidebar_opts("rimz-width", None, Some(120));
-    let layout = render_session_layout(&opts, None, &[], None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &[], None, BirthTabOrder::DaemonFirst)
         .expect("render layout");
     assert_eq!(
         layout
@@ -387,7 +390,7 @@ fn session_layout_seeds_template_and_birth_from_probed_width() {
         "a probed narrow launch does not use the wide fallback:\n{layout}",
     );
     let capped = sidebar_opts("rimz-width", None, Some(340));
-    let layout = render_session_layout(&capped, None, &[], None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&capped, &[], &[], None, BirthTabOrder::DaemonFirst)
         .expect("render layout");
     assert_eq!(
         layout
@@ -419,7 +422,7 @@ fn session_layout_seeds_template_and_birth_from_probed_width() {
     capped.target.max_cols = std::num::NonZeroU16::new(64).unwrap();
     let layout = render_session_layout(
         &capped,
-        Some(&daemon_view(vec![stats_host()])),
+        &[dashboard_view()],
         &[resume_tab("#test", &[&["sleep", "600"]], "/proj/root")],
         None,
         BirthTabOrder::DaemonFirst,
@@ -430,26 +433,18 @@ fn session_layout_seeds_template_and_birth_from_probed_width() {
         4,
         "{layout}"
     );
-    assert!(
-        layout.contains(r#"size="20%" split_direction="horizontal""#),
-        "{layout}"
-    );
-    let mut background = background_view_opts(vec![stats_host()]);
+    let mut background = background_view_opts(dashboard_view());
     background.sidebar = capped;
     let layout = render_background_view_layout(&background).unwrap();
     assert!(
         layout.contains(r#"size="20%" name="rimz-sidebar""#),
         "{layout}"
     );
-    assert!(
-        layout.contains(r#"size="20%" split_direction="horizontal""#),
-        "{layout}"
-    );
 
     let mut configured = sidebar_opts("rimz-width", None, None);
     configured.target.share = crate::mux::WidthPermille::from_percent(12);
     let layout =
-        render_session_layout(&configured, None, &[], None, BirthTabOrder::DaemonFirst).unwrap();
+        render_session_layout(&configured, &[], &[], None, BirthTabOrder::DaemonFirst).unwrap();
     assert_eq!(
         layout.matches(r#"size="10%" name="rimz-sidebar""#).count(),
         2,
@@ -457,7 +452,7 @@ fn session_layout_seeds_template_and_birth_from_probed_width() {
     );
 
     let unprobed = sidebar_opts("rimz-width", None, None);
-    let layout = render_session_layout(&unprobed, None, &[], None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&unprobed, &[], &[], None, BirthTabOrder::DaemonFirst)
         .expect("render layout");
     let new_tab_template = layout
         .split("new_tab_template")
@@ -471,23 +466,27 @@ fn session_layout_seeds_template_and_birth_from_probed_width() {
 }
 
 #[test]
-fn background_view_layout_renders_content_and_stacked_daemons() {
-    let layout = render_background_view_layout(&background_view_opts(vec![
-        host(
-            &["claude", "remote-control", "--spawn", "worktree"],
-            "/proj/root",
-        ),
+fn background_view_layout_renders_flat_side_by_side_panes() {
+    let layout = render_background_view_layout(&background_view_opts(daemons_view(vec![
         host(
             &["/usr/bin/rimz", "codex", "app-server", "serve"],
             "/proj/worktree",
         ),
-    ]))
-    .expect("render background view layout");
+        host(
+            &["claude", "remote-control", "--spawn", "worktree"],
+            "/proj/root",
+        ),
+    ])))
+    .expect("render daemons view layout");
     assert_work_area_template(&layout, 1, 1);
-    assert!(layout.contains(r#"args "stats" "--refresh""#), "{layout}");
     assert!(
-        !pane_header_before(&layout, r#"args "stats" "--refresh""#).contains("size="),
-        "content stays sizeless so it absorbs the middle column:\n{layout}",
+        !layout.contains(r#"split_direction="horizontal""#),
+        "daemons tile side by side without nested row stacks:\n{layout}",
+    );
+    assert!(layout.contains(r#"command "/usr/bin/rimz""#), "{layout}");
+    assert!(
+        layout.contains(r#"args "codex" "app-server" "serve""#),
+        "{layout}",
     );
     assert!(layout.contains(r#"command "claude""#), "{layout}");
     assert!(
@@ -498,21 +497,19 @@ fn background_view_layout_renders_content_and_stacked_daemons() {
         layout.contains(r#"name="claude remote-control --spawn worktree""#),
         "managed pane carries stable title identity:\n{layout}",
     );
-    assert!(layout.contains(r#"command "/usr/bin/rimz""#), "{layout}");
     assert!(
-        layout.contains(r#"args "codex" "app-server" "serve""#),
-        "{layout}",
+        pane_header_before(&layout, r#"args "codex" "app-server" "serve""#).contains("focus=true"),
+        "first daemon pane takes focus:\n{layout}",
     );
     assert!(
-        layout.contains(r#"name="/usr/bin/rimz stats --refresh""#)
-            && layout.contains(r#"name="/usr/bin/rimz loop watch --hold""#),
-        "content and loop panes carry stable title identity:\n{layout}",
+        !pane_header_before(&layout, r#"args "codex" "app-server" "serve""#).contains("size="),
+        "daemon panes stay sizeless so they split equally:\n{layout}",
     );
     assert!(
-        layout.contains(r#"pane size="25%" split_direction="horizontal""#),
-        "daemon hosts stack in a right column at the sidebar birth width:\n{layout}",
+        !pane_header_before(&layout, r#"args "remote-control" "--spawn" "worktree""#)
+            .contains("size="),
+        "daemon panes stay sizeless so they split equally:\n{layout}",
     );
-    assert!(layout.contains("pane focus=true"), "{layout}");
     assert!(layout.contains("start_suspended false"), "{layout}");
     assert!(layout.contains("close_on_exit true"), "{layout}");
     assert!(
@@ -524,29 +521,19 @@ fn background_view_layout_renders_content_and_stacked_daemons() {
     assert!(layout.contains(r#"cwd="/proj/worktree""#), "{layout}");
     assert!(layout.contains(r#"cwd="/proj/root""#), "{layout}");
 
-    let layout = render_background_view_layout(&background_view_opts(vec![]))
-        .expect("render content-only background view layout");
+    let layout = render_background_view_layout(&background_view_opts(dashboard_view()))
+        .expect("render dashboard layout");
     assert_work_area_template(&layout, 1, 1);
-    assert!(layout.contains(r#"args "stats" "--refresh""#), "{layout}");
+    assert!(
+        layout
+            .contains(r#"args "daemon" "content" "--workspace-id" "ws_0123456789abcdef01234567""#),
+        "{layout}"
+    );
     assert!(
         !layout.contains(r#"split_direction="horizontal""#),
-        "no stacked content or daemon column with one content pane and no hosts:\n{layout}",
+        "dashboard has sidebar plus one stats pane:\n{layout}",
     );
-    assert_eq!(
-        layout.matches("focus=true").count(),
-        1,
-        "first content pane takes focus in a daemon-less view:\n{layout}",
-    );
-
-    let mut opts = background_view_opts(vec![]);
-    opts.view.content.push(host(&["btop"], "/proj/worktree"));
-    let layout = render_background_view_layout(&opts).expect("render multi-content layout");
-    assert_work_area_template(&layout, 1, 1);
-    assert!(
-        layout.contains(r#"pane split_direction="horizontal""#),
-        "multiple content panes stack in the middle column:\n{layout}",
-    );
-    assert!(layout.contains(r#"command "btop""#), "{layout}");
+    assert_eq!(layout.matches("focus=true").count(), 1, "{layout}");
 }
 
 #[test]
@@ -568,7 +555,7 @@ fn tab_layout_injects_env_into_every_pane_without_renaming() {
             focus: false,
             dock_sidebar,
             after: None,
-            sidebar: background_view_opts(vec![]).sidebar,
+            sidebar: sidebar_opts("rimz-bg", None, None),
         };
         let layout = render_tab_layout(&opts, 25).unwrap();
         assert_eq!(layout.matches(r#"command "env""#).count(), 4, "{layout}");
@@ -589,7 +576,7 @@ fn tab_layout_injects_env_into_every_pane_without_renaming() {
 
 #[test]
 fn tab_layout_derives_percent_from_an_explicit_live_width() {
-    let sidebar = background_view_opts(vec![]).sidebar;
+    let sidebar = sidebar_opts("rimz-bg", None, None);
     let opts = TabOptions {
         env: Default::default(),
         title: "review".to_owned(),
@@ -659,7 +646,7 @@ fn tab_layout_prefers_the_callers_pane_name_over_the_argv_wrapper() {
         focus: true,
         dock_sidebar: true,
         after: None,
-        sidebar: background_view_opts(vec![]).sidebar,
+        sidebar: sidebar_opts("rimz-bg", None, None),
     };
 
     let layout = render_tab_layout(&opts, 25).expect("render tab layout");
@@ -670,7 +657,7 @@ fn tab_layout_prefers_the_callers_pane_name_over_the_argv_wrapper() {
 
 #[test]
 fn tab_layout_renders_tiled_and_stacked_columns() {
-    let sidebar = background_view_opts(vec![]).sidebar;
+    let sidebar = sidebar_opts("rimz-bg", None, None);
     let opts = TabOptions {
         env: Default::default(),
         title: "review".to_owned(),
@@ -707,7 +694,7 @@ fn tab_layout_renders_tiled_and_stacked_columns() {
 
 #[test]
 fn undocked_tab_layout_renders_stacked_columns() {
-    let sidebar = background_view_opts(vec![]).sidebar;
+    let sidebar = sidebar_opts("rimz-bg", None, None);
     let opts = TabOptions {
         env: Default::default(),
         title: "review".to_owned(),
@@ -734,7 +721,7 @@ fn undocked_tab_layout_renders_stacked_columns() {
 
 #[test]
 fn tab_layout_can_omit_sidebar_for_gallery_columns() {
-    let sidebar = background_view_opts(vec![]).sidebar;
+    let sidebar = sidebar_opts("rimz-bg", None, None);
     let opts = TabOptions {
         env: Default::default(),
         title: "sidebar gallery".to_owned(),
@@ -754,7 +741,7 @@ fn tab_layout_can_omit_sidebar_for_gallery_columns() {
 
 #[test]
 fn session_layout_seeds_resumed_agents_and_focuses_working_when_empty() {
-    let opts = background_view_opts(vec![]).sidebar;
+    let opts = sidebar_opts("rimz-bg", None, None);
     let resume = vec![
         resume_tab(
             "#feature",
@@ -766,7 +753,7 @@ fn session_layout_seeds_resumed_agents_and_focuses_working_when_empty() {
         ),
         resume_tab("#main", &[&["pi", "resume", "sess-3"]], "/proj/main"),
     ];
-    let layout = render_session_layout(&opts, None, &resume, None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &resume, None, BirthTabOrder::DaemonFirst)
         .expect("render resume layout");
     assert_work_area_template(&layout, 4, 5);
     assert!(layout.contains(r#"command "claude""#), "{layout}");
@@ -792,7 +779,7 @@ fn session_layout_seeds_resumed_agents_and_focuses_working_when_empty() {
     );
     assert!(layout.contains("new_tab_template"), "{layout}");
 
-    let layout = render_session_layout(&opts, None, &[], None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &[], None, BirthTabOrder::DaemonFirst)
         .expect("render layout");
     assert_work_area_template(&layout, 2, 3);
     assert!(layout.contains("tab focus=true"), "{layout}");
@@ -804,7 +791,7 @@ fn session_layout_seeds_resumed_agents_and_focuses_working_when_empty() {
 
 #[test]
 fn session_layout_renders_resume_columns() {
-    let opts = background_view_opts(vec![]).sidebar;
+    let opts = sidebar_opts("rimz-bg", None, None);
     let resume = vec![resume_tab_with_columns(
         "#team",
         &[
@@ -814,7 +801,7 @@ fn session_layout_renders_resume_columns() {
         "/proj/team",
     )];
 
-    let layout = render_session_layout(&opts, None, &resume, None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &resume, None, BirthTabOrder::DaemonFirst)
         .expect("render resume layout");
 
     assert!(
@@ -835,12 +822,12 @@ fn session_layout_renders_resume_columns() {
 
 #[test]
 fn session_layout_names_an_empty_resumed_channel_pane() {
-    let opts = background_view_opts(vec![]).sidebar;
+    let opts = sidebar_opts("rimz-bg", None, None);
     let mut tab = resume_tab("#feature", &[&["/bin/sh"]], "/proj/feature");
     tab.layout.columns[0].panes[0].name = Some("#feature".into());
     let resume = vec![tab];
 
-    let layout = render_session_layout(&opts, None, &resume, None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &resume, None, BirthTabOrder::DaemonFirst)
         .expect("render resume layout");
 
     assert!(
@@ -851,7 +838,7 @@ fn session_layout_names_an_empty_resumed_channel_pane() {
 
 #[test]
 fn session_layout_injects_resume_tab_env_into_every_pane_without_renaming() {
-    let opts = background_view_opts(vec![]).sidebar;
+    let opts = sidebar_opts("rimz-bg", None, None);
     let mut tab = resume_tab_with_columns(
         "#feature",
         &[&[&["claude"], &["codex"]], &[&["/bin/sh"]]],
@@ -871,7 +858,7 @@ fn session_layout_injects_resume_tab_env_into_every_pane_without_renaming() {
         pane.name = Some(name.into());
     }
 
-    let layout = render_session_layout(&opts, None, &[tab], None, BirthTabOrder::DaemonFirst)
+    let layout = render_session_layout(&opts, &[], &[tab], None, BirthTabOrder::DaemonFirst)
         .expect("render resume layout");
 
     assert_eq!(layout.matches(r#"command "env""#).count(), 3, "{layout}");
@@ -890,28 +877,29 @@ fn session_layout_injects_resume_tab_env_into_every_pane_without_renaming() {
 }
 
 #[test]
-fn session_layout_leads_daemon_tab_with_three_column_daemon_view() {
-    let bg = background_view_opts(vec![
-        host(&["claude", "remote-control"], "/proj/root"),
-        host(
-            &["/usr/bin/rimz", "codex", "app-server", "serve"],
-            "/proj/worktree",
-        ),
-    ]);
-    let layout = render_session_layout(
-        &bg.sidebar,
-        Some(&daemon_view(bg.view.hosts.clone())),
-        &[],
-        None,
-        BirthTabOrder::DaemonFirst,
-    )
-    .expect("render session layout with daemon");
-    assert_work_area_template(&layout, 3, 4);
-    let daemon_at = layout.find(r#"tab name="rimzd""#).expect("daemon tab");
+fn session_layout_places_dashboard_before_birth_tabs_and_daemons_after() {
+    let sidebar = sidebar_opts("rimz-bg", None, None);
+    let views = vec![
+        dashboard_view(),
+        daemons_view(vec![
+            host(
+                &["/usr/bin/rimz", "codex", "app-server", "serve"],
+                "/proj/worktree",
+            ),
+            host(&["claude", "remote-control"], "/proj/root"),
+        ]),
+    ];
+    let layout = render_session_layout(&sidebar, &views, &[], None, BirthTabOrder::DaemonFirst)
+        .expect("render session layout with dashboard and daemons");
+    assert_work_area_template(&layout, 4, 5);
+    let dashboard_at = layout
+        .find(r#"tab name="dashboard""#)
+        .expect("dashboard tab");
     let work_at = layout.find("tab focus=true").expect("working tab");
+    let daemons_at = layout.find(r#"tab name="rimzd""#).expect("daemons tab");
     assert!(
-        daemon_at < work_at,
-        "daemon tab must precede the working tab\n{layout}",
+        dashboard_at < work_at && work_at < daemons_at,
+        "expected [dashboard, working, rimzd]:\n{layout}",
     );
     assert!(layout.contains("new_tab_template"), "{layout}");
     assert!(layout.contains(r#"command "claude""#), "{layout}");
@@ -919,14 +907,14 @@ fn session_layout_leads_daemon_tab_with_three_column_daemon_view() {
         layout.contains(r#"args "codex" "app-server" "serve""#),
         "{layout}",
     );
-    assert!(layout.contains(r#"args "stats" "--refresh""#), "{layout}");
     assert!(
-        !pane_header_before(&layout, r#"args "stats" "--refresh""#).contains("size="),
-        "content stays sizeless so it absorbs the middle column:\n{layout}",
+        layout
+            .contains(r#"args "daemon" "content" "--workspace-id" "ws_0123456789abcdef01234567""#),
+        "{layout}",
     );
     assert!(
-        layout.contains(r#"pane size="25%" split_direction="horizontal""#),
-        "daemon hosts stack in a right column at the sidebar birth width:\n{layout}",
+        !layout.contains(r#"split_direction="horizontal""#),
+        "both background views tile side by side:\n{layout}",
     );
     assert!(
         layout.contains(r#"name="rimz-sidebar" borderless=true"#),
@@ -934,48 +922,48 @@ fn session_layout_leads_daemon_tab_with_three_column_daemon_view() {
     );
     assert!(layout.contains(r#"cwd="/proj/root""#), "{layout}");
 
-    let bg = background_view_opts(vec![]);
     let layout = render_session_layout(
-        &bg.sidebar,
-        Some(&daemon_view(vec![])),
+        &sidebar,
+        &[dashboard_view()],
         &[],
         None,
         BirthTabOrder::DaemonFirst,
     )
-    .expect("render content-only daemon tab");
+    .expect("render dashboard-only session layout");
     assert_work_area_template(&layout, 3, 4);
-    assert!(layout.contains(r#"tab name="rimzd""#), "{layout}");
-    assert!(layout.contains(r#"args "stats" "--refresh""#), "{layout}");
-    assert!(
-        !layout.contains(r#"split_direction="horizontal""#),
-        "no stacked content or daemon column with one content pane and no hosts:\n{layout}",
-    );
+    assert!(layout.contains(r#"tab name="dashboard""#), "{layout}");
+    assert!(!layout.contains(r#"tab name="rimzd""#), "{layout}");
 }
 
 #[test]
-fn session_layout_focused_first_puts_focused_tab_before_daemon_tab() {
-    let bg = background_view_opts(vec![]);
-    let daemon = daemon_view(vec![]);
+fn session_layout_focused_first_places_leading_dashboard_at_position_one_and_daemons_last() {
+    let sidebar = sidebar_opts("rimz-bg", None, None);
+    let views = vec![
+        dashboard_view(),
+        daemons_view(vec![host(
+            &["/usr/bin/rimz", "codex", "app-server", "serve"],
+            "/proj/worktree",
+        )]),
+    ];
 
-    // No resumed channels: the working tab takes tab_id 0 and daemon takes position 1.
-    let work_first = render_session_layout(
-        &bg.sidebar,
-        Some(&daemon),
-        &[],
-        None,
-        BirthTabOrder::FocusedFirst,
-    )
-    .expect("render focused-first layout with daemon");
-    assert_work_area_template(&work_first, 3, 4);
+    // No resumed channels: working tab takes tab_id 0, dashboard takes position 1
+    // (for one move-tab left), and trailing rimzd sits after working.
+    let work_first =
+        render_session_layout(&sidebar, &views, &[], None, BirthTabOrder::FocusedFirst)
+            .expect("render focused-first layout with dashboard and daemons");
+    assert_work_area_template(&work_first, 4, 5);
     let work_at = work_first.find("    tab focus=true").expect("working tab");
-    let daemon_at = work_first.find(r#"tab name="rimzd""#).expect("daemon tab");
+    let dashboard_at = work_first
+        .find(r#"tab name="dashboard""#)
+        .expect("dashboard tab");
+    let daemons_at = work_first.find(r#"tab name="rimzd""#).expect("daemons tab");
     assert!(
-        work_at < daemon_at,
-        "working tab must precede daemon tab under FocusedFirst:\n{work_first}",
+        work_at < dashboard_at && dashboard_at < daemons_at,
+        "expected [work, dashboard, rimzd] before move-tab:\n{work_first}",
     );
 
-    // With resumed channels: focused resume[0] takes tab_id 0, daemon sits at
-    // position 1 so one move-tab left yields [rimzd, #feature, #main, work].
+    // With resumed channels: focused resume[0] takes tab_id 0, dashboard sits at
+    // position 1 so one move-tab left yields [dashboard, #feature, #main, work, rimzd].
     let resume = vec![
         resume_tab(
             "#feature",
@@ -984,40 +972,34 @@ fn session_layout_focused_first_puts_focused_tab_before_daemon_tab() {
         ),
         resume_tab("#main", &[&["codex", "resume", "s2"]], "/proj/main"),
     ];
-    let resume_first = render_session_layout(
-        &bg.sidebar,
-        Some(&daemon),
-        &resume,
-        None,
-        BirthTabOrder::FocusedFirst,
-    )
-    .expect("render focused-first layout with daemon and resume tabs");
+    let resume_first =
+        render_session_layout(&sidebar, &views, &resume, None, BirthTabOrder::FocusedFirst)
+            .expect("render focused-first layout with background views and resume tabs");
     let feature_at = resume_first
         .find(r##"tab name="#feature" focus=true"##)
         .expect("#feature tab");
-    let daemon_at = resume_first
-        .find(r#"tab name="rimzd""#)
-        .expect("daemon tab");
+    let dashboard_at = resume_first
+        .find(r#"tab name="dashboard""#)
+        .expect("dashboard tab");
     let main_at = resume_first
         .find(r##"tab name="#main""##)
         .expect("#main tab");
     let work_at = resume_first.find("    tab {").expect("working tab");
+    let daemons_at = resume_first
+        .find(r#"tab name="rimzd""#)
+        .expect("daemons tab");
     assert!(
-        feature_at < daemon_at && daemon_at < main_at && main_at < work_at,
-        "expected [#feature, rimzd, #main, work]:\n{resume_first}",
+        feature_at < dashboard_at
+            && dashboard_at < main_at
+            && main_at < work_at
+            && work_at < daemons_at,
+        "expected [#feature, dashboard, #main, work, rimzd]:\n{resume_first}",
     );
 
-    // Without a daemon view, FocusedFirst is identical to DaemonFirst.
-    let no_daemon_focused = render_session_layout(
-        &bg.sidebar,
-        None,
-        &resume,
-        None,
-        BirthTabOrder::FocusedFirst,
-    )
-    .unwrap();
+    // Without background views, FocusedFirst is identical to DaemonFirst.
+    let no_daemon_focused =
+        render_session_layout(&sidebar, &[], &resume, None, BirthTabOrder::FocusedFirst).unwrap();
     let no_daemon_default =
-        render_session_layout(&bg.sidebar, None, &resume, None, BirthTabOrder::DaemonFirst)
-            .unwrap();
+        render_session_layout(&sidebar, &[], &resume, None, BirthTabOrder::DaemonFirst).unwrap();
     assert_eq!(no_daemon_focused, no_daemon_default);
 }

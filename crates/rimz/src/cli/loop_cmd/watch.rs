@@ -7,7 +7,7 @@ use rimz::tui::{MouseCapture, Screen, TerminalModeGuard};
 
 use super::*;
 
-pub(super) fn watch(args: WatchArgs, globals: &GlobalFlags) -> Result<()> {
+pub(super) fn watch(globals: &GlobalFlags) -> Result<()> {
     if !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
         bail!("`rimz loop watch` needs a terminal; use `rimz loop list` for one snapshot");
     }
@@ -31,13 +31,13 @@ pub(super) fn watch(args: WatchArgs, globals: &GlobalFlags) -> Result<()> {
             }
             input = TerminalModeGuard::enable(MouseCapture::Off, Screen::Alternate)?;
         }
-        repaint_watch(&workspace, args.hold, &mut held_stats)?;
+        repaint_watch(&workspace, &mut held_stats)?;
         match event::poll(Duration::from_secs(1)) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => match key.code {
-                    KeyCode::Char('q') if !args.hold => return Ok(()),
+                    KeyCode::Char('q') => return Ok(()),
                     KeyCode::Char('c') | KeyCode::Char('C')
-                        if key.modifiers.contains(KeyModifiers::CONTROL) && !args.hold =>
+                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
                     {
                         return Ok(());
                     }
@@ -54,11 +54,10 @@ pub(super) fn watch(args: WatchArgs, globals: &GlobalFlags) -> Result<()> {
 
 fn repaint_watch(
     workspace: &rimz::ResolvedWorkspace,
-    hold: bool,
     held_stats: &mut run_log::HeldStats,
 ) -> Result<()> {
     let mut frame = Vec::new();
-    list::render_watch_frame(&mut frame, workspace, hold, held_stats)?;
+    list::render_watch_frame(&mut frame, workspace, held_stats)?;
     if frame.last() == Some(&b'\n') {
         frame.pop();
         if frame.last() == Some(&b'\r') {

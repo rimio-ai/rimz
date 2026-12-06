@@ -1195,7 +1195,12 @@ fn publish_chrome_frame(env: &Env) {
     };
     let panes = vec![
         pane("zellij:terminal_1", "1", "room", "rimz-sidebar"),
-        pane("zellij:terminal_5", "3", rimz::pane::VIEW_NAME, "sh"),
+        pane(
+            "zellij:terminal_5",
+            "3",
+            rimz::pane::DAEMONS_VIEW_NAME,
+            "sh",
+        ),
     ];
     let frame =
         rimz::sidebar::frame::assemble_frame(panes, rimz::utils::time::unix_now_ms(), session(env));
@@ -2238,7 +2243,7 @@ fn publish_tab_room_frame(env: &Env) {
                 env,
                 "zellij:terminal_5",
                 "tab_2",
-                rimz::pane::VIEW_NAME,
+                rimz::pane::DAEMONS_VIEW_NAME,
                 "sh",
                 false,
             ),
@@ -3083,8 +3088,9 @@ fn close_tab_manual_caps_targets_at_focus_listing_and_skips_published_frame() {
         "manual --tab must mark only the focus listing's panes"
     );
 
-    // 2. Stale published frame still puts focused pane in the dashboard (`rimzd`), while the
-    //    live focus listing places it in tab 1: manual --tab skips the published check and closes.
+    // 2. Stale published frame still puts focused pane in a managed background view (`rimzd`),
+    //    while the live focus listing places it in tab 1: manual --tab skips the published check
+    //    and closes.
     let env = Env::new();
     env.record(&env.project_root);
     tab_room_rows(&env, true);
@@ -3094,7 +3100,7 @@ fn close_tab_manual_caps_targets_at_focus_listing_and_skips_published_frame() {
             &env,
             "zellij:terminal_7",
             "tab_2",
-            rimz::pane::VIEW_NAME,
+            rimz::pane::DAEMONS_VIEW_NAME,
             "claude",
             false,
         )],

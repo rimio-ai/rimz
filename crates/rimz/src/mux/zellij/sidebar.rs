@@ -127,15 +127,17 @@ impl ZellijBackend {
     pub(super) fn create_session_with_sidebar(
         &self,
         opts: &SidebarPaneOptions,
-        daemon: Option<&DaemonView>,
+        background_views: &[DaemonView],
     ) -> Result<()> {
         // Resumed agents only come back as command panes the birth layout
-        // spells out. Through 0.45.x the daemon tab is born first because
-        // detached birth honors `tab focus=true`; on 0.46+ the focused tab is
-        // born first (`tab_id = 0`) and the daemon tab is moved left to
-        // position 0 while detached. The same birth layout handles a plain room
-        // as `None, &[]`, so every session carries the same new-tab template
-        // and sidebar/work split, with a bar unless disabled.
+        // spells out. Through 0.45.x leading background tabs (`dashboard`) are
+        // born first because detached birth honors `tab focus=true`; on 0.46+
+        // the focused tab is born first (`tab_id = 0`) and each leading view is
+        // moved left to position 0 while detached. Non-leading background views
+        // (`rimzd`) trail the birth tabs on every version. The same birth
+        // layout handles a plain room as `&[], &[]`, so every session carries
+        // the same new-tab template and sidebar/work split, with a bar unless
+        // disabled.
         let presence = self.birth_presence_options(opts)?;
         self.seed_presence_permissions(&presence);
         // Allocate the path first so resolution observes the exact birth spec.
@@ -153,8 +155,13 @@ impl ZellijBackend {
         } else {
             BirthTabOrder::DaemonFirst
         };
-        let body =
-            render_session_layout(opts, daemon, &opts.resume_tabs, plugins.as_ref(), tab_order)?;
+        let body = render_session_layout(
+            opts,
+            background_views,
+            &opts.resume_tabs,
+            plugins.as_ref(),
+            tab_order,
+        )?;
         std::fs::write(layout.path(), body)?;
         let spawn = || -> Result<bool> {
             let output = spec
@@ -220,12 +227,12 @@ impl ZellijBackend {
                 self.ensure_birth_presence_plugin(&presence, false)?;
             }
             if created {
-                if tab_order == BirthTabOrder::FocusedFirst
-                    && let Some(daemon) = daemon
-                {
-                    self.lead_with_daemon_tab(&opts.session_name, &daemon.name);
+                if tab_order == BirthTabOrder::FocusedFirst {
+                    for view in background_views.iter().filter(|view| view.lead) {
+                        self.lead_with_daemon_tab(&opts.session_name, &view.name);
+                    }
                 }
-                self.record_layout_tab_owners(opts, daemon)?;
+                self.record_layout_tab_owners(opts, background_views)?;
             }
             self.finalize_birth_focus(&opts.session_name, &opts.workspace_id);
             Ok(true)
@@ -623,35 +630,33 @@ impl ZellijBackend {
         Ok(listing)
     }
 
-    /// Move a `FocusedFirst`-born daemon tab left to visual position 0 while
-    /// detached so the daemon tab leads visually without moving
+    /// Move a `FocusedFirst`-born leading background tab (`dashboard`) left to
+    /// visual position 0 while detached so it leads visually without moving
     /// `global_last_active_tab_id` off the focused tab (`tab_id = 0`).
     ///
     /// Called only by the creator of the session: `move-tab left` on a tab
     /// already at position 0 wraps around to the far right in Zellij.
-    fn lead_with_daemon_tab(&self, session: &str, daemon_name: &str) {
+    fn lead_with_daemon_tab(&self, session: &str, view_name: &str) {
         let config = crate::config::MachineConfig::load_lenient();
         let theme = &config.theme;
-        let find_daemon = || -> Result<Option<(u64, Option<u64>)>> {
+        let find_view = || -> Result<Option<(u64, Option<u64>)>> {
             Ok(self
                 .list_tabs(session)?
                 .into_iter()
-                .find(|tab| {
-                    crate::theme::strip_status_glyph_suffix(&tab.name, theme) == daemon_name
-                })
+                .find(|tab| crate::theme::strip_status_glyph_suffix(&tab.name, theme) == view_name)
                 .map(|tab| (tab.tab_id, tab.position)))
         };
         let deadline = Instant::now() + SIDEBAR_LAYOUT_TIMEOUT;
         let found = loop {
-            match find_daemon() {
+            match find_view() {
                 Ok(Some(tab)) => break Some(tab),
                 Ok(None) => {}
                 Err(error) => {
                     tracing::warn!(
                         session,
-                        daemon_name,
+                        view_name,
                         %error,
-                        "listing tabs to move birth daemon tab failed",
+                        "listing tabs to move leading background tab failed",
                     );
                     return;
                 }
@@ -672,10 +677,10 @@ impl ZellijBackend {
             {
                 tracing::warn!(
                     session,
-                    daemon_name,
+                    view_name,
                     tab_id,
                     %error,
-                    "moving birth daemon tab to position 0 failed",
+                    "moving leading background tab to position 0 failed",
                 );
                 return;
             }
@@ -692,20 +697,20 @@ impl ZellijBackend {
                 Ok(false) => {
                     tracing::warn!(
                         session,
-                        daemon_name,
+                        view_name,
                         tab_id,
                         expected,
-                        "birth daemon tab did not confirm its move toward position 0",
+                        "leading background tab did not confirm its move toward position 0",
                     );
                     return;
                 }
                 Err(error) => {
                     tracing::warn!(
                         session,
-                        daemon_name,
+                        view_name,
                         tab_id,
                         %error,
-                        "confirming birth daemon tab position failed",
+                        "confirming leading background tab position failed",
                     );
                     return;
                 }

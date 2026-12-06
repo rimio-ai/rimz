@@ -681,40 +681,12 @@ fn reset_explicit_rival_refuses_before_teardown() {
 #[test]
 fn reset_refuses_a_listed_unheld_room_when_another_room_holds() {
     use rimz::agents::{AgentLifecycleObservation, LifecycleSignal};
-    use rimz::ids::MuxName;
 
     let Some(room) = ZellijRoom::start() else {
         return;
     };
     let runtime = room.env.runtime_paths();
-    let sidebars: Vec<_> = rimz::wakeup::heartbeat::read_current_heartbeats(&runtime.heartbeat_dir)
-        .unwrap()
-        .into_iter()
-        .filter(|(_, heartbeat)| {
-            heartbeat.mux == MuxName::Zellij && heartbeat.session_name == room.session_name
-        })
-        .map(|(_, heartbeat)| heartbeat.pane_id.expect("sidebar has a pane"))
-        .collect();
-    assert!(!sidebars.is_empty(), "initial room has a sidebar");
-    for pane in sidebars {
-        let closed = room
-            .zellij()
-            .args([
-                "--session",
-                &room.session_name,
-                "action",
-                "close-pane",
-                "--pane-id",
-                pane.raw(),
-            ])
-            .bounded_output()
-            .unwrap();
-        assert!(closed.status.success(), "{:?}", closed);
-    }
-    let released = rimz::disk::lock::RoomLock::claim(&runtime.room_lock(), Duration::from_secs(10))
-        .unwrap()
-        .expect("closed sidebars release the room");
-    drop(released);
+    room.close_sidebars();
     assert!(room.zellij_sessions().contains(&room.session_name));
 
     let started = room
@@ -1631,7 +1603,7 @@ impl TmuxRoom {
                 "-t",
                 &self.session_name,
                 "-F",
-                "#{pane_id} #{==:#{pane_title},rimz-sidebar}",
+                "#{pane_id} #{||:#{==:#{pane_title},rimz-sidebar},#{m:* sidebar serve*,#{pane_start_command}}}",
             ],
         );
         assert!(
@@ -1646,37 +1618,44 @@ impl TmuxRoom {
     }
 
     fn close_sidebars(&self) {
-        // The sidebar pane takes its `rimz-sidebar` title after it starts,
-        // which can trail the heartbeat that lets start return.
+        // Each window's sidebar (including background views such as `dashboard`)
+        // starts asynchronously after birth and may attach or take its title
+        // after the first heartbeat lets `rimz start` return.
+        let mut saw_sidebar = false;
+        let mut killed = std::collections::BTreeSet::new();
+        let room_lock = self.env.runtime_paths().room_lock();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let sidebars = loop {
+        loop {
             let sidebars = self.sidebar_panes();
             if !sidebars.is_empty() {
-                break sidebars;
+                saw_sidebar = true;
+            }
+            for pane in &sidebars {
+                if killed.insert(pane.clone()) {
+                    let output = tmux_output(&self.env.runtime_root, &["kill-pane", "-t", pane]);
+                    assert!(
+                        output.status.success(),
+                        "kill-pane {pane}: {}",
+                        String::from_utf8_lossy(&output.stderr),
+                    );
+                }
+            }
+            if saw_sidebar
+                && sidebars.is_empty()
+                && rimz::disk::lock::RoomLock::claim(&room_lock, Duration::ZERO)
+                    .expect("probe tmux room release")
+                    .is_some()
+            {
+                return;
             }
             assert!(
                 Instant::now() < deadline,
-                "initial room must have a sidebar"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        };
-        for pane in sidebars {
-            assert!(
-                tmux_output(&self.env.runtime_root, &["kill-pane", "-t", &pane])
-                    .status
-                    .success()
-            );
-        }
-        // A killed sidebar's supervisor holds the room until it exits.
-        let room_lock = self.env.runtime_paths().room_lock();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while rimz::disk::lock::RoomLock::claim(&room_lock, Duration::ZERO)
-            .expect("probe tmux room release")
-            .is_none()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "closed sidebars never released the room"
+                "{}",
+                if saw_sidebar {
+                    "closed sidebars never released the room"
+                } else {
+                    "initial room must have a sidebar"
+                },
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -1767,6 +1746,63 @@ impl ZellijRoom {
         pin_zellij_shared_env(&self.env, &mut cmd);
         cmd.env("TMUX_TMPDIR", &self.tmux_tmpdir);
         cmd
+    }
+
+    fn close_sidebars(&self) {
+        let runtime = self.env.runtime_paths();
+        let room_lock = runtime.room_lock();
+        let mut saw_sidebar = false;
+        let mut closed = std::collections::HashSet::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let sidebars: Vec<_> =
+                rimz::wakeup::heartbeat::read_current_heartbeats(&runtime.heartbeat_dir)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|(_, heartbeat)| {
+                        heartbeat.mux == rimz::ids::MuxName::Zellij
+                            && heartbeat.session_name == self.session_name
+                    })
+                    .map(|(_, heartbeat)| heartbeat.pane_id.expect("sidebar has a pane"))
+                    .collect();
+            if !sidebars.is_empty() {
+                saw_sidebar = true;
+            }
+            for pane in &sidebars {
+                if closed.insert(pane.clone()) {
+                    let result = self
+                        .zellij()
+                        .args([
+                            "--session",
+                            &self.session_name,
+                            "action",
+                            "close-pane",
+                            "--pane-id",
+                            pane.raw(),
+                        ])
+                        .bounded_output()
+                        .unwrap();
+                    assert!(result.status.success(), "{result:?}");
+                }
+            }
+            if saw_sidebar
+                && rimz::disk::lock::RoomLock::claim(&room_lock, Duration::ZERO)
+                    .expect("probe zellij room release")
+                    .is_some()
+            {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{}",
+                if saw_sidebar {
+                    "closed sidebars release the room"
+                } else {
+                    "initial room has a sidebar"
+                },
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn zellij_sessions(&self) -> Vec<String> {

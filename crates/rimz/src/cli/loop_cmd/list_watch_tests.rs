@@ -100,9 +100,9 @@ fn room(tasks: Vec<TaskRow>) -> Room {
     }
 }
 
-fn frame(room: &Room, cols: usize, rows: usize, hold: bool) -> String {
+fn frame(room: &Room, cols: usize, rows: usize) -> String {
     let mut out = anstream::StripStream::new(Vec::new());
-    write(&mut out, room, now(), cols, rows, hold).unwrap();
+    write(&mut out, room, now(), cols, rows).unwrap();
     let rendered = String::from_utf8(out.into_inner()).unwrap();
     assert!(rendered.lines().count() <= rows.max(1), "{rendered}");
     assert!(
@@ -183,9 +183,9 @@ fn mock(needs_you: bool) -> Room {
 #[test]
 fn healthy_frame_at_64_columns() {
     assert_eq!(
-        frame(&mock(false), 64, 38, true),
+        frame(&mock(false), 64, 38),
         concat!(
-            "loop · ▸ 1 running · next: accounts-steer in 42s\n\n",
+            "loop · ▸ 1 running · next: accounts-steer in 42s · q quit\n\n",
             "  task               next           last run\n",
             "  trunk-install      ▸ running 3m   ✓ 18m ago\n",
             "  accounts-steer     42s            ✓ 14s ago\n",
@@ -203,7 +203,7 @@ fn healthy_frame_at_64_columns() {
 
 #[test]
 fn healthy_frame_at_45_columns_keeps_words_and_name_floor_before_clipping_history() {
-    let output = frame(&mock(false), 45, 25, true);
+    let output = frame(&mock(false), 45, 25);
     assert_eq!(
         output.lines().nth(2),
         Some("  task         next         last run"),
@@ -224,7 +224,7 @@ fn healthy_frame_at_45_columns_keeps_words_and_name_floor_before_clipping_histor
 #[test]
 fn needs_you_frame_at_64_columns() {
     assert_eq!(
-        frame(&mock(true), 64, 38, true),
+        frame(&mock(true), 64, 38),
         concat!(
             "loop · ✗ 2 need you · ▸ 1 running · next: accounts-steer in 42s\n\n",
             "  task               next             last run\n",
@@ -245,7 +245,7 @@ fn needs_you_frame_at_64_columns() {
 }
 
 #[test]
-fn band_priority_and_hold() {
+fn band_priority() {
     let mut room = room(vec![
         attention_row("bad", Attention::Failing),
         running("run"),
@@ -262,16 +262,11 @@ fn band_priority_and_hold() {
         "loop · ✗ 1 needs you",
         "loop",
     ] {
-        let output = frame(&room, expected.width(), 24, false);
+        let output = frame(&room, expected.width(), 24);
         assert_eq!(output.lines().next(), Some(expected));
         assert!(!output.lines().next().unwrap().contains("ok"));
         assert!(!output.lines().next().unwrap().contains("tasks"));
     }
-    let output = frame(&room, 100, 24, true);
-    assert_eq!(
-        output.lines().next(),
-        Some(full.rsplit_once(" · ").unwrap().0)
-    );
 }
 
 #[test]
@@ -288,8 +283,8 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
     let mut held = row("held");
     held.capacity
         .push(start(rimz::ids::HoldKind::Queue, "queued: 1 start ahead"));
-    let output = frame(&room(vec![held]), 100, 24, true);
-    assert_eq!(output.lines().next(), Some("loop · ○ 1 held"));
+    let output = frame(&room(vec![held]), 100, 24);
+    assert_eq!(output.lines().next(), Some("loop · ○ 1 held · q quit"));
     assert!(
         output.contains("○ 1 held") && !output.contains("▸ running"),
         "{output}"
@@ -297,8 +292,8 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
     let mut held = running("held");
     held.section = Section::NeedsYou;
     held.attention = Some(Attention::Held);
-    let output = frame(&room(vec![held]), 100, 24, true);
-    assert_eq!(output.lines().next(), Some("loop · ✗ 1 needs you"));
+    let output = frame(&room(vec![held]), 100, 24);
+    assert_eq!(output.lines().next(), Some("loop · ✗ 1 needs you · q quit"));
 
     let mut mixed = row("mixed");
     mixed.capacity = vec![
@@ -307,7 +302,7 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
     ];
     (mixed.attention, mixed.reason) = attention(&mixed, 0);
     mixed.section = Section::NeedsYou;
-    let output = frame(&room(vec![mixed]), 100, 24, true);
+    let output = frame(&room(vec![mixed]), 100, 24);
     assert!(
         output.contains("○ 1 held") && output.contains("✗ free disk 1 GB < 20 GB at /repo"),
         "a needs-a-fix row names its cause under the self-clearing count: {output}"
@@ -321,7 +316,7 @@ fn capacity_holds_count_as_held_until_a_fix_is_needed() {
     )];
     (lone.attention, lone.reason) = attention(&lone, 0);
     lone.section = Section::NeedsYou;
-    let output = frame(&room(vec![lone]), 100, 24, true);
+    let output = frame(&room(vec![lone]), 100, 24);
     assert_eq!(
         output.matches("free disk").count(),
         1,
@@ -347,7 +342,7 @@ fn order_is_attention_running_clocks_rest_then_held() {
         running("aaa-run"),
         attention_row("aaa-bad", Attention::Failing),
     ]);
-    let output = frame(&room, 100, 30, true);
+    let output = frame(&room, 100, 30);
     let names = output
         .lines()
         .skip(3)
@@ -401,7 +396,7 @@ fn done_fold_shares_retired_and_launched_history_not_running_rows() {
     active.launch = Some(mark(now()));
     let mut room = room(vec![launched, active, running("rowless")]);
     room.retired.push(retired("retired", 2));
-    let output = frame(&room, 100, 24, true);
+    let output = frame(&room, 100, 24);
     assert!(
         output.contains("  done      2 one-offs · newest launched 1h ago\n"),
         "{output}"
@@ -412,7 +407,7 @@ fn done_fold_shares_retired_and_launched_history_not_running_rows() {
     );
     assert!(!output.contains("dont-show-me"), "{output}");
     room.retired.push(retired("newest-retired", 0));
-    assert!(frame(&room, 100, 24, true).contains("3 one-offs · newest newest-retired 0s ago"));
+    assert!(frame(&room, 100, 24).contains("3 one-offs · newest newest-retired 0s ago"));
 }
 
 #[test]
@@ -425,7 +420,7 @@ fn wake_fold_excludes_attention_and_running_wakes() {
     active.section = Section::WakeUps;
     let mut lost = attention_row("lost-wake", Attention::Lost);
     lost.kind = TaskKind::WakeUp;
-    let output = frame(&room(vec![quiet, active, lost]), 100, 24, true);
+    let output = frame(&room(vec![quiet, active, lost]), 100, 24);
     assert!(
         output.contains("  wake-ups  1 subscription · rimz loop list --all\n"),
         "{output}"
@@ -447,16 +442,16 @@ fn folds_alone_have_no_header_or_next() {
     done.kind = TaskKind::OneOff;
     history(&mut done, 3600, true);
     assert_eq!(
-        frame(&room(vec![wake, done]), 100, 24, true),
-        "loop\n\n  done      1 one-off · newest folded-done 1h ago\n  wake-ups  1 subscription · rimz loop list --all\n"
+        frame(&room(vec![wake, done]), 100, 24),
+        "loop · q quit\n\n  done      1 one-off · newest folded-done 1h ago\n  wake-ups  1 subscription · rimz loop list --all\n"
     );
 }
 
 #[test]
 fn empty_room() {
     assert_eq!(
-        frame(&room(Vec::new()), 64, 24, true),
-        "loop\n\nno loop tasks; add one with `rimz loop add …`\n"
+        frame(&room(Vec::new()), 64, 24),
+        "loop · q quit\n\nno loop tasks; add one with `rimz loop add …`\n"
     );
 }
 
@@ -468,7 +463,6 @@ macro_rules! reason_test {
                 &room(vec![attention_row("task", Attention::$attention)]),
                 64,
                 24,
-                true,
             );
             assert!(
                 output
@@ -510,7 +504,6 @@ fn failing_and_held_have_no_separate_reason_line() {
         ]),
         64,
         24,
-        true,
     );
     assert_eq!(output.lines().count(), 5);
     assert!(
@@ -552,7 +545,6 @@ fn last_run_is_history_even_when_running_or_disabled() {
         ]),
         100,
         24,
-        true,
     );
     for (name, last) in [
         ("good", "✓ 2m ago"),
@@ -601,10 +593,10 @@ fn held_states_sort_last_and_do_not_supply_next() {
     ];
     tasks[2].state = TaskState::NotEnabled;
     tasks[3].state = TaskState::WaitsForRoom;
-    let output = frame(&room(tasks), 100, 24, true);
+    let output = frame(&room(tasks), 100, 24);
     assert_eq!(
         output.lines().next(),
-        Some("loop · next: live in 42s · ○ 4 held")
+        Some("loop · next: live in 42s · ○ 4 held · q quit")
     );
     let names = output
         .lines()
@@ -632,10 +624,10 @@ fn running_clock_retains_scheduled_next_through_pause() {
     );
     row.state = TaskState::Running;
     row.in_progress = Some(InProgress::Locked(None));
-    let output = frame(&room(vec![row]), 100, 24, true);
+    let output = frame(&room(vec![row]), 100, 24);
     assert_eq!(
         output.lines().next(),
-        Some("loop · ▸ 1 running · next: running-clock in 13m")
+        Some("loop · ▸ 1 running · next: running-clock in 13m · q quit")
     );
 }
 
@@ -644,10 +636,10 @@ fn a_lock_free_run_reads_running_from_its_start() {
     let mut row = clock("retrying", 5 * 60);
     row.state = TaskState::Running;
     row.running_since = Some(now() - SignedDuration::from_mins(3));
-    let output = frame(&room(vec![row]), 100, 24, true);
+    let output = frame(&room(vec![row]), 100, 24);
     assert_eq!(
         output.lines().next(),
-        Some("loop · ▸ 1 running · next: retrying in 5m"),
+        Some("loop · ▸ 1 running · next: retrying in 5m · q quit"),
         "{output}"
     );
     assert_eq!(output.matches("▸ running 3m").count(), 1, "{output}");
@@ -670,17 +662,17 @@ fn blocked_clocks_never_supply_next() {
         row.attention = Some(attention);
         row.reason = "not ready".into();
     }
-    let output = frame(&room(tasks), 100, 24, true);
+    let output = frame(&room(tasks), 100, 24);
     assert_eq!(
         output.lines().next(),
-        Some("loop · ✗ 3 need you · next: live in 42s")
+        Some("loop · ✗ 3 need you · next: live in 42s · q quit")
     );
 }
 
 #[test]
 fn height_cuts_whole_rows_from_end_and_keeps_folds() {
     let room = mock(true);
-    let output = frame(&room, 64, 8, true);
+    let output = frame(&room, 64, 8);
     assert!(output.contains("+7 more"), "{output}");
     assert!(output.contains("  build-janitor"), "{output}");
     assert!(!output.contains("  wait-brave-frame"), "{output}");
@@ -688,7 +680,7 @@ fn height_cuts_whole_rows_from_end_and_keeps_folds() {
         output.contains("  task ") && output.contains("  done ") && output.contains("  wake-ups "),
         "{output}"
     );
-    let output = frame(&room, 64, 11, true);
+    let output = frame(&room, 64, 11);
     assert!(
         output.contains("  wait-brave-frame") && output.contains("✗ watcher gone"),
         "{output}"
@@ -706,14 +698,14 @@ fn narrow_frames_wrap_then_clip_without_exceeding_bounds() {
     room.tasks[1].reason = "a long reason · with several details && more explanation".into();
     for cols in [1, 2, 8, 16, 32, 44, 64, 100] {
         for rows in [1, 2, 3, 4, 5, 8, 24] {
-            let output = frame(&room, cols, rows, true);
+            let output = frame(&room, cols, rows);
             assert!(!output.is_empty());
             if rows <= 2 {
                 assert_eq!(output.lines().count(), 1);
             }
         }
     }
-    let output = frame(&room, 32, 24, true);
+    let output = frame(&room, 32, 24);
     assert!(output.contains('…'), "{output}");
 }
 
@@ -723,13 +715,12 @@ fn a_closed_pull_request_counts_as_needing_you() {
         &room(vec![attention_row("closed", Attention::PrClosed)]),
         100,
         24,
-        true,
     );
     assert!(
         output
             .lines()
             .next()
-            .is_some_and(|line| line == "loop · ✗ 1 needs you"),
+            .is_some_and(|line| line == "loop · ✗ 1 needs you · q quit"),
         "{output}"
     );
 }

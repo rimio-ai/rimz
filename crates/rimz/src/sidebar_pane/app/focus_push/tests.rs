@@ -1470,7 +1470,7 @@ fn the_hosts_owner_set_is_the_peer_rule_for_every_subscriber() {
         ],
         &[peers[0].pane(), peers[1].pane(), peers[3].pane()],
     );
-    frame.tabs[2].name = Some(crate::pane::VIEW_NAME.to_owned());
+    frame.tabs[2].name = Some(crate::pane::DAEMONS_VIEW_NAME.to_owned());
     place_frame(&rig.plane, frame.clone());
     let targets = frame
         .tabs

@@ -58,7 +58,7 @@ sleep 600
             Some((240, 60)),
         ))
         .unwrap();
-    server.backend.open_sidebar(&opts, None).unwrap();
+    server.backend.open_sidebar(&opts, &[]).unwrap();
     let mut sidebar = wait_for_sidebar_pane(&server, &opts.session_name, None);
     server.tmux(&["resize-pane", "-t", sidebar.raw(), "-x", "90"]);
     assert_eq!(server.display(sidebar.raw(), "#{pane_width}"), "90");
@@ -122,7 +122,7 @@ fn fallback_sidebar_starts_in_session_directory() {
     require_tmux!();
     let (server, room, _tab, _stub, opts) = sidebar_cwd_fixture();
     assert!(!opts.pristine_birth);
-    server.backend.open_sidebar(&opts, None).unwrap();
+    server.backend.open_sidebar(&opts, &[]).unwrap();
     let sidebar = wait_for_sidebar_pane(&server, &opts.session_name, None);
     assert_eq!(
         Path::new(&server.display(sidebar.raw(), "#{pane_start_path}"))
@@ -136,7 +136,7 @@ fn fallback_sidebar_starts_in_session_directory() {
 fn hook_sidebar_starts_in_session_directory() {
     require_tmux!();
     let (server, room, tab, _stub, opts) = sidebar_cwd_fixture();
-    server.backend.open_sidebar(&opts, None).unwrap();
+    server.backend.open_sidebar(&opts, &[]).unwrap();
     // Keep a different current-window cwd so pane_current_path cannot pass.
     server.tmux(&[
         "respawn-pane",
@@ -179,7 +179,7 @@ fn hook_sidebar_starts_in_session_directory() {
 fn recovered_sidebar_starts_in_session_directory() {
     require_tmux!();
     let (server, room, _tab, _stub, opts) = sidebar_cwd_fixture();
-    server.backend.open_sidebar(&opts, None).unwrap();
+    server.backend.open_sidebar(&opts, &[]).unwrap();
     let sidebar = wait_for_sidebar_pane(&server, &opts.session_name, None);
     server.tmux(&["kill-pane", "-t", sidebar.raw()]);
     let report = server
@@ -211,7 +211,7 @@ fn reconcile_without_client_or_probe_leaves_width_seed_alone() {
     let opts = sidebar_opts(server._tempdir.path(), session, stub, None);
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     let sidebar = wait_for_sidebar_pane(&server, session, None);
     let option_before = server.show_option(&["-t", session], "@rimz_sidebar_cols");
@@ -370,7 +370,7 @@ fn reconcile_normalizes_detached_geometry_from_the_attach_probe() {
     let opts = sidebar_opts(server._tempdir.path(), session, stub, Some(212));
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     let sidebar = wait_for_sidebar_pane(&server, session, None);
 
@@ -459,7 +459,7 @@ fn reconcile_repairs_sidebar_width_outside_the_shared_band() {
     let opts = sidebar_opts(server._tempdir.path(), session, stub, Some(240));
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     let sidebar = wait_for_sidebar_pane(&server, session, None);
     let liveness = rimz::mux::SidebarLiveness {
@@ -501,7 +501,7 @@ fn mount_scope_leaves_an_off_width_sidebar_alone_with_a_client_attached() {
     let opts = sidebar_opts(server._tempdir.path(), session, stub, Some(240));
     server
         .backend
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     let sidebar = wait_for_sidebar_pane(&server, session, None);
     let _client = AttachedTmuxClient::attach(&server.socket, session, 240, 50);
@@ -541,11 +541,11 @@ fn reconcile_sidebars_ignores_other_tmux_sessions() {
     let opts_b = sidebar_opts(server._tempdir.path(), session_b, stub, Some(80));
     server
         .backend
-        .open_sidebar(&opts_a, None)
+        .open_sidebar(&opts_a, &[])
         .expect("open_sidebar a");
     server
         .backend
-        .open_sidebar(&opts_b, None)
+        .open_sidebar(&opts_b, &[])
         .expect("open_sidebar b");
     let a_claimed = wait_for_sidebar_pane(&server, session_a, None);
     let b_sidebar_before = wait_for_sidebar_pane(&server, session_b, None);

@@ -36,7 +36,6 @@ mod attention;
 mod auto_redeem;
 mod capabilities;
 mod color;
-mod daemon;
 pub mod definitions;
 mod diagnosis;
 mod display;
@@ -96,7 +95,6 @@ pub use auto_redeem::{AutoRedeemConfig, RedeemLevel, RedeemPolicy, SpendOrder};
 pub use capabilities::RimzEntry;
 pub use color::{ColorDepth, ThemeColor, ThemeMode};
 pub(crate) use color::{PaletteRole, Semantic, nearest_xterm_index, parse_hex, xterm_rgb};
-pub(crate) use daemon::{DaemonConfig, DaemonPane};
 pub use diagnosis::ConfigFileDiagnosis;
 pub use display::{
     BudgetBarConfig, ContextMeterConfig, ContextMeterScale, PixelMode, ProviderTabsMode,
@@ -649,7 +647,6 @@ pub struct MachineConfig {
     pub accounts: AccountsConfig,
     pub remote_control: RemoteControlConfig,
     pub remote: RemoteConfig,
-    pub daemon: DaemonConfig,
     pub notifications: NotificationsPrefs,
     pub sidebar: SidebarConfig,
     pub zellij: ZellijConfig,
@@ -920,7 +917,6 @@ impl MachineConfig {
             accounts: core.accounts,
             remote_control: core.remote_control,
             remote: core.remote,
-            daemon: core.daemon,
             notifications: core.notifications,
             sidebar: core.sidebar,
             zellij: core.zellij,
@@ -1413,7 +1409,6 @@ struct CoreConfig {
     accounts: AccountsConfig,
     remote_control: RemoteControlConfig,
     remote: RemoteConfig,
-    daemon: DaemonConfig,
     notifications: NotificationsPrefs,
     sidebar: SidebarConfig,
     zellij: ZellijConfig,

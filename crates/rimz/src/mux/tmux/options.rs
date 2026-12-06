@@ -572,7 +572,7 @@ mod tests {
             "rimz",
             "rimz sidebar",
             "rimz sidebar snapshot",
-            "rimz loop watch --hold",
+            "rimz loop watch",
             "rimz codex app-server serve",
             "'rimz sidebar serve",
             "\"'rimz sidebar serve\"",

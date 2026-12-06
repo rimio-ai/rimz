@@ -3,60 +3,99 @@ use std::time::{Duration, Instant};
 
 use rimz::ids::WorkspaceId;
 use rimz::mux::{DaemonView, HostPane, MuxBackend, SidebarPaneOptions, ZellijBackend};
-use rimz::pane::PaneRef;
+use rimz::pane::{DAEMONS_VIEW_NAME, DASHBOARD_VIEW_NAME, PaneRef};
 use tempfile::TempDir;
 
 use crate::common::CommandTimeoutExt;
 
 use super::support::*;
 
-/// A `BackgroundViewOptions` for a session whose content and runtime panes are
-/// long-lived `sleep` commands and whose sidebar runs the alive-keeping `stub`,
-/// so the launched tab is a faithful `sidebar | content | runtime`.
-fn background_view_opts(session: &str, stub: &Path) -> rimz::mux::BackgroundViewOptions {
-    rimz::mux::BackgroundViewOptions {
-        view: DaemonView {
-            name: "rimzd".to_owned(),
-            content: vec![rimz::mux::HostPane {
-                argv: vec!["sleep".to_owned(), "120".to_owned()],
-                cwd: std::env::temp_dir(),
-            }],
-            hosts: vec![rimz::mux::HostPane {
-                argv: vec!["sleep".to_owned(), "120".to_owned()],
-                cwd: std::env::temp_dir(),
-            }],
-            loop_panel: rimz::mux::HostPane {
-                argv: vec!["sleep".to_owned(), "120".to_owned()],
-                cwd: std::env::temp_dir(),
-            },
-        },
-        sidebar: SidebarPaneOptions {
-            runtime: rimz::RuntimePaths::for_state_under(
-                &rimz::StatePaths::under(
-                    WorkspaceId::from_project_root(Path::new("/tmp/rimz-bgview")),
-                    stub.parent().expect("stub directory"),
-                )
-                .expect("fixture state"),
+fn held_managed_pane(stub_dir: &Path, program: &str, args: &[&str]) -> HostPane {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = stub_dir.join(program);
+    if !path.exists() {
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 600\n").expect("write held pane stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod held pane stub");
+    }
+    let mut argv = vec![path.to_string_lossy().into_owned()];
+    argv.extend(args.iter().map(|arg| (*arg).to_owned()));
+    HostPane {
+        argv,
+        cwd: std::env::temp_dir(),
+    }
+}
+
+fn fixture_sidebar(session: &str, stub: &Path, cwd: &Path) -> SidebarPaneOptions {
+    SidebarPaneOptions {
+        runtime: rimz::RuntimePaths::for_state_under(
+            &rimz::StatePaths::under(
+                WorkspaceId::from_project_root(Path::new("/tmp/rimz-bgview")),
                 stub.parent().expect("stub directory"),
-            ),
-            session_name: session.to_owned(),
-            workspace_id: WorkspaceId::from_project_root(Path::new("/tmp/rimz-bgview")),
-            project_root: std::env::temp_dir(),
-            extra_env: Default::default(),
-            cwd: std::env::temp_dir(),
-            target: rimz::mux::SidebarTarget {
-                share: rimz::mux::WidthPermille::from_percent(25),
-                max_cols: std::num::NonZeroU16::new(30).expect("nonzero test width"),
-                pinned: false,
-            },
-            max_percent: 50,
-            detected_view_size: None,
-            rimz_bin: stub.to_path_buf(),
-            pristine_birth: false,
-            config: rimz::config::MultiplexerConfig::default(),
-            resume_tabs: Vec::new(),
-            refresh_ms: None,
+            )
+            .expect("fixture state"),
+            stub.parent().expect("stub directory"),
+        ),
+        session_name: session.to_owned(),
+        workspace_id: WorkspaceId::from_project_root(Path::new("/tmp/rimz-bgview")),
+        project_root: cwd.to_path_buf(),
+        extra_env: Default::default(),
+        cwd: cwd.to_path_buf(),
+        target: rimz::mux::SidebarTarget {
+            share: rimz::mux::WidthPermille::from_percent(25),
+            max_cols: std::num::NonZeroU16::new(30).expect("nonzero test width"),
+            pinned: false,
         },
+        max_percent: 50,
+        detected_view_size: None,
+        rimz_bin: stub.to_path_buf(),
+        pristine_birth: false,
+        config: rimz::config::MultiplexerConfig::default(),
+        resume_tabs: Vec::new(),
+        refresh_ms: None,
+    }
+}
+
+fn dashboard_fixture_view(stub_dir: &Path) -> DaemonView {
+    DaemonView {
+        name: DASHBOARD_VIEW_NAME.to_owned(),
+        panes: vec![held_managed_pane(
+            stub_dir,
+            "rimz",
+            &[
+                "daemon",
+                "content",
+                "--workspace-id",
+                "ws_0123456789abcdef01234567",
+            ],
+        )],
+        lead: true,
+    }
+}
+
+fn daemons_fixture_view(stub_dir: &Path) -> DaemonView {
+    DaemonView {
+        name: DAEMONS_VIEW_NAME.to_owned(),
+        panes: vec![
+            held_managed_pane(stub_dir, "rimz", &["codex", "app-server", "serve"]),
+            held_managed_pane(
+                stub_dir,
+                "rimz",
+                &[
+                    "daemon",
+                    "host",
+                    "--workspace-id",
+                    "ws_0123456789abcdef01234567",
+                    "--",
+                    "claude",
+                    "remote-control",
+                    "--spawn",
+                    "worktree",
+                ],
+            ),
+        ],
+        lead: false,
     }
 }
 
@@ -66,8 +105,11 @@ fn open_background_view_defers_when_the_session_is_detached() {
     let room = LiveZellijSession::new("bgdefer");
     let cwd = TempDir::new().unwrap();
     room.create_plain_background(cwd.path(), "120");
-    let (_stub_dir, stub) = sidebar_command_stub();
-    let opts = background_view_opts(room.name(), &stub);
+    let (stub_dir, stub) = sidebar_command_stub();
+    let opts = rimz::mux::BackgroundViewOptions {
+        view: dashboard_fixture_view(stub_dir.path()),
+        sidebar: fixture_sidebar(room.name(), &stub, cwd.path()),
+    };
     let before = PaneSnapshot::expect(room.path(), room.name());
     let launch = room.backend().open_background_view(&opts);
     assert!(
@@ -92,7 +134,7 @@ fn open_background_view_defers_when_the_session_is_detached() {
 }
 
 #[test]
-fn explicit_repair_reopens_a_closed_daemon_view_without_moving_focus() {
+fn explicit_repair_reopens_a_closed_dashboard_without_moving_focus() {
     require_zellij!();
     let room = LiveZellijSession::new("bgreopen");
     let name = room.name().to_owned();
@@ -100,14 +142,17 @@ fn explicit_repair_reopens_a_closed_daemon_view_without_moving_focus() {
     room.create_plain_background(cwd.path(), "120");
     let client = AttachedClient::attach(&room, 120, 40);
     let backend = ZellijBackend::with_runtime_dir(room.path());
-    let (_stub_dir, stub) = sidebar_command_stub();
-    let opts = background_view_opts(&name, &stub);
+    let (stub_dir, stub) = sidebar_command_stub();
+    let opts = rimz::mux::BackgroundViewOptions {
+        view: dashboard_fixture_view(stub_dir.path()),
+        sidebar: fixture_sidebar(&name, &stub, cwd.path()),
+    };
     backend.open_background_view(&opts).unwrap();
-    wait_for_tab_pane_count(room.path(), &name, "rimzd", 4);
+    wait_for_tab_pane_count(room.path(), &name, DASHBOARD_VIEW_NAME, 2);
     let tab = PaneSnapshot::expect(room.path(), &name)
         .panes
         .into_iter()
-        .find(|pane| pane.tab_name.as_deref() == Some("rimzd"))
+        .find(|pane| pane.tab_name.as_deref() == Some(DASHBOARD_VIEW_NAME))
         .unwrap()
         .tab_id;
     let output = room
@@ -126,7 +171,7 @@ fn explicit_repair_reopens_a_closed_daemon_view_without_moving_focus() {
         Duration::from_secs(10),
         || list_panes(room.path(), &name),
         |snapshot| !snapshot.panes.iter().any(|pane| pane.tab_id == tab),
-        "closed daemon tab",
+        "closed dashboard tab",
     );
     open_new_tab(room.path(), &name);
     let snapshot = PaneSnapshot::expect(room.path(), &name);
@@ -152,18 +197,19 @@ fn explicit_repair_reopens_a_closed_daemon_view_without_moving_focus() {
         rimz::daemon_view::reopen_daemon_view(
             &backend,
             &opts.sidebar,
+            rimz::daemon_view::ReopenTarget::Dashboard,
             || Some((record.clone(), opts.sidebar.rimz_bin.clone())),
             &rimz::config::MachineConfig::default(),
         ),
         rimz::daemon_view::ReopenOutcome::Reopened,
-        "explicit repair must reopen a wholly closed view",
+        "explicit repair must reopen a wholly closed dashboard",
     );
-    wait_for_tab_pane_count(room.path(), &name, "rimzd", 3);
+    wait_for_tab_pane_count(room.path(), &name, DASHBOARD_VIEW_NAME, 2);
     assert_eq!(client.view().viewed_panes, vec![source]);
 }
 
-/// `open_background_view` opens a dedicated, named tab born `sidebar | content |
-/// runtime`, and is idempotent on that tab name: a second call launches nothing.
+/// `open_background_view` opens a dedicated named tab with flat side-by-side
+/// panes (`sidebar | pane_0 | pane_1 ...`) and is idempotent on that tab name.
 #[test]
 fn open_background_view_creates_named_tab_idempotently() {
     require_zellij!();
@@ -172,352 +218,251 @@ fn open_background_view_creates_named_tab_idempotently() {
     let name = room.name().to_owned();
     let cwd = TempDir::new().expect("cwd tempdir");
     room.create_plain_background(cwd.path(), "120");
-    let _client = AttachedClient::attach(&room, 80, 24);
+    let _client = AttachedClient::attach(&room, 120, 30);
     let backend = ZellijBackend::with_runtime_dir(room.path());
-    let (_stub_dir, stub) = sidebar_command_stub();
+    let (stub_dir, stub) = sidebar_command_stub();
 
-    let mut opts = background_view_opts(&name, &stub);
-    opts.view = shape_view();
+    let opts = rimz::mux::BackgroundViewOptions {
+        view: daemons_fixture_view(stub_dir.path()),
+        sidebar: fixture_sidebar(&name, &stub, cwd.path()),
+    };
 
     let first = backend.open_background_view(&opts).expect("first launch");
     assert_eq!(first, rimz::mux::BackgroundViewLaunch::Launched);
-    let panes = wait_for_tab_pane_count(room.path(), &name, "rimzd", 4);
-    let geometry = backend
-        .view_geometry(&name, &panes[0].pane_id, Duration::from_secs(3))
-        .expect("view geometry");
-    assert!(geometry.is_some(), "a fresh daemon tab has tiled geometry");
-    let geometry = geometry.unwrap();
-    assert_eq!(geometry.gap, 0);
-    assert_eq!(geometry.panes.len(), 4, "the compact bar is not a terminal");
+    wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 3);
     let native = PaneSnapshot::load(room.path(), &name).unwrap();
-    for rect in &geometry.panes {
-        let pane = native
-            .panes
-            .iter()
-            .find(|pane| pane.pane_ref(&name).pane_id == rect.pane_id && !pane.is_plugin)
-            .expect("native terminal");
-        assert_eq!(
-            (rect.x, rect.y, rect.cols, rect.rows),
-            (pane.pane_x, pane.pane_y, pane.pane_columns, pane.pane_rows),
-        );
-    }
+    let mut daemon_panes: Vec<_> = native
+        .panes
+        .iter()
+        .filter(|pane| !pane.is_plugin && pane.tab_name.as_deref() == Some(DAEMONS_VIEW_NAME))
+        .collect();
+    daemon_panes.sort_by_key(|pane| pane.pane_x);
+    assert_eq!(daemon_panes.len(), 3, "{daemon_panes:?}");
+    assert!(
+        daemon_panes.iter().all(|pane| pane.pane_y == 0),
+        "sidebar and both daemons tile side by side in one row: {daemon_panes:?}",
+    );
+    assert!(
+        daemon_panes[0].pane_x < daemon_panes[1].pane_x
+            && daemon_panes[1].pane_x < daemon_panes[2].pane_x,
+        "panes must occupy distinct horizontal columns: {daemon_panes:?}",
+    );
 
     let second = backend.open_background_view(&opts).expect("second launch");
-    assert_eq!(
-        rimz::daemon_view::inspect_daemon_shape(&backend, &name, &opts.sidebar.workspace_id)
-            .unwrap(),
-        Some(rimz::daemon_view::DaemonShape::Healthy),
-    );
     assert_eq!(
         second,
         rimz::mux::BackgroundViewLaunch::AlreadyRunning,
         "relaunching into a session that already carries the view is a no-op",
     );
-    let anchor = &panes
-        .iter()
-        .find(|pane| pane.title.as_deref() != Some(rimz::pane::SIDEBAR_CHROME_TITLE))
-        .unwrap()
-        .pane_id;
-    let toggle_fullscreen = || {
-        let output = room
-            .command()
-            .args([
-                "--session",
-                &name,
-                "action",
-                "toggle-fullscreen",
-                "--pane-id",
-                anchor.raw(),
-            ])
-            .bounded_output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    toggle_fullscreen();
-    poll_until(
-        Duration::from_secs(5),
-        || {
-            backend
-                .view_geometry(&name, anchor, Duration::from_secs(3))
-                .map_err(|err| err.to_string())
-        },
-        |geometry| geometry.is_none(),
-        "fullscreen is not plain tiling",
-    );
-    toggle_fullscreen();
 }
 
-fn held_managed_pane(marker: &[&str]) -> HostPane {
-    let mut argv = vec![
-        "sh".to_owned(),
-        "-c".to_owned(),
-        "exec sleep 600".to_owned(),
-    ];
-    argv.extend(marker.iter().map(|arg| (*arg).to_owned()));
-    HostPane {
-        argv,
-        cwd: std::env::temp_dir(),
-    }
-}
-
-fn shape_view() -> DaemonView {
-    DaemonView {
-        name: rimz::pane::VIEW_NAME.to_owned(),
-        content: vec![held_managed_pane(&[
-            "rimz", "daemon", "content", "--slot", "0",
-        ])],
-        hosts: vec![held_managed_pane(&["rimz", "codex", "app-server", "serve"])],
-        loop_panel: held_managed_pane(&["rimz", "loop", "watch", "--hold"]),
-    }
-}
-
+/// Automatic repair opens an absent `rimzd` tab when a host is scheduled, while
+/// leaving a wholly closed `dashboard` closed; and restores a missing host pane
+/// side by side inside `rimzd`.
 #[test]
-fn daemon_shape_repairs_only_the_spanning_loop_and_preserves_the_app_server() {
-    daemon_shape_case(true);
-}
-
-#[test]
-fn daemon_shape_leaves_content_over_loop_beside_a_full_height_app_server() {
-    daemon_shape_case(false);
-}
-
-fn daemon_shape_case(repairable: bool) {
-    use rimz::daemon_view::{DaemonShape, RepairOutcome, inspect_daemon_shape, repair_daemon_view};
-    use rimz::mux::{
-        LayoutColumn, LayoutPanes, PaneCmd, SplitDirection, SplitPaneOptions, SplitPlacement,
-        SplitTarget, TabOptions,
-    };
-
+fn repair_opens_absent_daemons_tab_when_a_host_is_scheduled() {
     require_zellij!();
-    let room = LiveZellijSession::new("daemon-shape");
-    room.create_background();
-    let backend = room.backend();
-    if backend
-        .version()
-        .unwrap()
-        .split('.')
-        .nth(1)
-        .and_then(|v| v.parse::<u32>().ok())
-        .is_none_or(|v| v < 45)
-    {
-        crate::common::skip("zellij below 0.45");
-        return;
-    }
-    let _client = AttachedClient::attach(&room, 256, 81);
+
+    let room = LiveZellijSession::new("bgautoopen");
+    let name = room.name().to_owned();
+    let cwd = TempDir::new().expect("cwd tempdir");
+    room.create_plain_background(cwd.path(), "120");
+    let _client = AttachedClient::attach(&room, 140, 36);
+    let backend = ZellijBackend::with_runtime_dir(room.path());
     let (stub_dir, stub) = sidebar_command_stub();
-    let opts = background_view_opts(room.name(), &stub);
-    let mut view = shape_view();
-    let broker_pid_file = stub_dir.path().join("broker.pid");
-    view.hosts[0].argv = vec![
-        "sh".to_owned(),
-        "-c".to_owned(),
-        "printf '%s' \"$$\" > \"$1\"; exec sleep 600".to_owned(),
-        "rimz codex app-server serve".to_owned(),
-        broker_pid_file.to_string_lossy().into_owned(),
-    ];
-    backend
-        .open_tab(&TabOptions {
-            env: Default::default(),
-            title: view.name.clone(),
-            panes: LayoutPanes {
-                columns: vec![LayoutColumn {
-                    panes: vec![PaneCmd {
-                        argv: view.content[0].argv.clone(),
-                        name: None,
-                    }],
-                    stacked: false,
-                }],
-                focused_pane: 0,
-            },
-            focus: false,
-            dock_sidebar: true,
-            after: None,
-            sidebar: opts.sidebar.clone(),
-        })
-        .unwrap();
-    let panes = wait_for_tab_pane_count(room.path(), room.name(), "rimzd", 2);
-    let content = panes
-        .iter()
-        .find(|pane| pane.title.as_deref() != Some(rimz::pane::SIDEBAR_CHROME_TITLE))
-        .unwrap()
-        .pane_id
-        .clone();
-    let tab_id = PaneSnapshot::load(room.path(), room.name())
-        .unwrap()
-        .panes
-        .iter()
-        .find(|pane| !pane.is_plugin && pane.pane_ref(room.name()).pane_id == content)
-        .unwrap()
-        .tab_id;
-    let split = |pane: &HostPane, direction| {
-        backend
-            .split_pane(SplitPaneOptions {
-                target: SplitTarget::SessionPane {
-                    session_name: room.name().to_owned(),
-                    pane_id: content.clone(),
-                },
-                cwd: Some(pane.cwd.to_string_lossy().into_owned()),
-                command: Some(pane.argv.clone()),
-                title: Some(pane.argv.join(" ").into()),
-                close_on_exit: true,
-                placement: SplitPlacement::Directional(direction),
-                focus: false,
-                ..Default::default()
-            })
-            .unwrap()
-    };
-    if repairable {
-        split(&view.loop_panel, SplitDirection::Down);
-        split(&view.hosts[0], SplitDirection::Right);
-    } else {
-        split(&view.hosts[0], SplitDirection::Right);
-        split(&view.loop_panel, SplitDirection::Down);
-    }
-    let before = poll_until(
-        Duration::from_secs(10),
-        || list_panes(room.path(), room.name()),
-        |snapshot| {
-            snapshot
-                .panes
-                .iter()
-                .filter(|pane| pane.tab_id == tab_id && !pane.is_plugin)
-                .count()
-                == 4
-        },
-        "daemon shape fixture",
-    );
-    let terminals = |snapshot: &PaneSnapshot| {
-        let mut panes = snapshot
-            .panes
-            .iter()
-            .filter(|pane| pane.tab_id == tab_id && !pane.is_plugin)
-            .map(|pane| pane.geometry())
-            .collect::<Vec<_>>();
-        panes.sort_by_key(|pane| pane.id);
-        panes
-    };
-    let broker = before
-        .panes
-        .iter()
-        .find(|pane| {
-            !pane.is_plugin
-                && pane.tab_id == tab_id
-                && pane
-                    .terminal_command
-                    .as_deref()
-                    .is_some_and(|cmd| cmd.contains("app-server"))
-        })
-        .unwrap();
-    let broker_id = broker.id;
-    let broker_pid = poll_until(
-        Duration::from_secs(5),
-        || Ok(std::fs::read_to_string(&broker_pid_file).unwrap_or_default()),
-        |pid| pid.parse::<u32>().is_ok(),
-        "app-server process id",
-    );
-    let shape = inspect_daemon_shape(backend, room.name(), &opts.sidebar.workspace_id).unwrap();
-    if repairable {
-        assert!(
-            matches!(shape, Some(DaemonShape::Repairable { .. })),
-            "{shape:?}; native rectangles: {:?}",
-            terminals(&before)
-        );
-    } else {
-        assert!(
-            matches!(shape, Some(DaemonShape::Misshapen { .. })),
-            "{shape:?}; native rectangles: {:?}",
-            terminals(&before)
-        );
-    }
+    let sidebar = fixture_sidebar(&name, &stub, cwd.path());
+
+    // Wholly closed dashboard stays closed under automatic repair.
     assert_eq!(
-        repair_daemon_view(backend, room.name(), &opts.sidebar.workspace_id, &view),
-        RepairOutcome::Converged
+        rimz::daemon_view::repair_daemon_view(
+            &backend,
+            &sidebar,
+            &dashboard_fixture_view(stub_dir.path()),
+        ),
+        rimz::daemon_view::RepairOutcome::Converged,
     );
-    let after = PaneSnapshot::load(room.path(), room.name()).unwrap();
-    let broker_after = after
-        .panes
-        .iter()
-        .find(|pane| !pane.is_plugin && pane.tab_id == tab_id && pane.id == broker_id)
-        .unwrap();
     assert!(
-        broker_after.is_live_terminal(),
-        "close-on-exit app server process survives"
+        !tab_names_in_order(&room)
+            .iter()
+            .any(|tab| tab == DASHBOARD_VIEW_NAME),
+        "closed dashboard must stay closed on auto-repair",
     );
-    assert_eq!(broker_after.terminal_command, broker.terminal_command);
+
+    // Absent daemons tab opens when a host is scheduled, trailing the working tab.
+    let daemons = daemons_fixture_view(stub_dir.path());
     assert_eq!(
-        std::fs::read_to_string(&broker_pid_file).unwrap(),
-        broker_pid,
-        "app server process is never restarted"
+        rimz::daemon_view::repair_daemon_view(&backend, &sidebar, &daemons),
+        rimz::daemon_view::RepairOutcome::Converged,
     );
-    if !repairable {
-        assert_eq!(
-            terminals(&after),
-            terminals(&before),
-            "report-only must not touch panes"
-        );
-        return;
-    }
+    let panes = wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 3);
     assert_eq!(
-        inspect_daemon_shape(backend, room.name(), &opts.sidebar.workspace_id).unwrap(),
-        Some(DaemonShape::Healthy)
+        tab_names_in_order(&room).last().map(String::as_str),
+        Some(DAEMONS_VIEW_NAME),
+        "auto-opened rimzd must not lead: {:?}",
+        tab_names_in_order(&room),
     );
-    let content_after = after
-        .panes
-        .iter()
-        .find(|pane| !pane.is_plugin && pane.pane_ref(room.name()).pane_id == content)
-        .unwrap();
-    let panel = after
-        .panes
+
+    // Close one host pane and verify repair recreates it side by side.
+    let claude = panes
         .iter()
         .find(|pane| {
-            !pane.is_plugin
-                && pane.tab_id == tab_id
-                && pane
-                    .terminal_command
+            pane.title
+                .as_deref()
+                .is_some_and(|title| title.contains("remote-control"))
+                || pane
+                    .spawn_command
                     .as_deref()
-                    .is_some_and(|cmd| cmd.contains("loop watch"))
+                    .is_some_and(|cmd| cmd.contains("remote-control"))
         })
-        .unwrap();
-    assert_eq!((content_after.pane_y, content_after.pane_rows), (0, 80));
+        .expect("Claude host pane");
+    backend.close_pane(&name, &claude.pane_id).unwrap();
+    wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 2);
+
     assert_eq!(
-        (broker_after.pane_x, broker_after.pane_columns),
-        (panel.pane_x, panel.pane_columns)
+        rimz::daemon_view::repair_daemon_view(&backend, &sidebar, &daemons),
+        rimz::daemon_view::RepairOutcome::Converged,
     );
-    assert_eq!(broker_after.pane_y, 0);
-    assert_eq!(broker_after.pane_rows, panel.pane_y);
-    assert_eq!(panel.pane_y + panel.pane_rows, 80);
-    assert!(panel.pane_x >= content_after.pane_x + content_after.pane_columns);
+    wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 3);
 }
 
-/// `open_sidebar` with a daemon view leads the session with the daemon tab.
-/// Zellij can't reorder tabs after birth, so the session is born from a two-tab
-/// layout — the daemon (`rimzd`) tab first, the focused working tab second — and
-/// this asserts `rimzd` leads the resulting tab list.
+/// Killing only the leading Codex broker while the Claude host survives repairs
+/// the broker by splitting the surviving Claude host rather than the narrow
+/// sidebar. Because Zellij cannot insert a split to the left of an anchor
+/// (v0.45.0 source / 0.46.1 live probe), the broker lands to Claude's right at
+/// full height and half of Claude's width, preserving the surviving Claude pane
+/// without restarting it.
 #[test]
-fn open_sidebar_with_a_daemon_leads_with_the_daemon_tab() {
+fn repair_restores_missing_leading_broker_beside_surviving_claude() {
+    require_zellij!();
+
+    let room = LiveZellijSession::new("bgleadrep");
+    let name = room.name().to_owned();
+    let cwd = TempDir::new().expect("cwd tempdir");
+    room.create_plain_background(cwd.path(), "140");
+    let _client = AttachedClient::attach(&room, 140, 36);
+    let backend = ZellijBackend::with_runtime_dir(room.path());
+    let (stub_dir, stub) = sidebar_command_stub();
+    let sidebar = fixture_sidebar(&name, &stub, cwd.path());
+    let daemons = daemons_fixture_view(stub_dir.path());
+
+    assert_eq!(
+        backend
+            .open_background_view(&rimz::mux::BackgroundViewOptions {
+                view: daemons.clone(),
+                sidebar: sidebar.clone(),
+            })
+            .expect("open rimzd"),
+        rimz::mux::BackgroundViewLaunch::Launched,
+    );
+    wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 3);
+
+    let is_broker = |pane: &ListedPane| {
+        pane.title
+            .as_deref()
+            .is_some_and(|title| title.contains("app-server"))
+            || pane
+                .terminal_command
+                .as_deref()
+                .is_some_and(|cmd| cmd.contains("app-server"))
+    };
+    let is_claude = |pane: &ListedPane| {
+        pane.title
+            .as_deref()
+            .is_some_and(|title| title.contains("remote-control"))
+            || pane
+                .terminal_command
+                .as_deref()
+                .is_some_and(|cmd| cmd.contains("remote-control"))
+    };
+
+    let before = PaneSnapshot::expect(room.path(), &name);
+    let before_rimzd: Vec<_> = before
+        .panes
+        .iter()
+        .filter(|pane| !pane.is_plugin && pane.tab_name.as_deref() == Some(DAEMONS_VIEW_NAME))
+        .collect();
+    let broker_pane = before_rimzd
+        .iter()
+        .copied()
+        .find(|pane| is_broker(pane))
+        .expect("initial Codex broker")
+        .pane_ref(&name)
+        .pane_id;
+    let original_claude_id = before_rimzd
+        .iter()
+        .copied()
+        .find(|pane| is_claude(pane))
+        .expect("initial Claude host")
+        .id;
+
+    backend.close_pane(&name, &broker_pane).unwrap();
+    wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 2);
+
+    assert_eq!(
+        rimz::daemon_view::repair_daemon_view(&backend, &sidebar, &daemons),
+        rimz::daemon_view::RepairOutcome::Converged,
+    );
+    wait_for_tab_pane_count(room.path(), &name, DAEMONS_VIEW_NAME, 3);
+
+    let after = PaneSnapshot::expect(room.path(), &name);
+    let after_rimzd: Vec<_> = after
+        .panes
+        .iter()
+        .filter(|pane| !pane.is_plugin && pane.tab_name.as_deref() == Some(DAEMONS_VIEW_NAME))
+        .collect();
+    assert_eq!(after_rimzd.len(), 3, "{after_rimzd:?}");
+    assert!(
+        after_rimzd
+            .iter()
+            .all(|pane| pane.pane_y == 0 && pane.pane_rows == after_rimzd[0].pane_rows),
+        "repaired rimzd panes must stay full height in one row: {after_rimzd:?}",
+    );
+    let sidebar_pane = after_rimzd
+        .iter()
+        .copied()
+        .find(|pane| pane.is_sidebar())
+        .expect("sidebar pane");
+    let claude_pane = after_rimzd
+        .iter()
+        .copied()
+        .find(|pane| is_claude(pane))
+        .expect("surviving Claude host");
+    let broker_pane = after_rimzd
+        .iter()
+        .copied()
+        .find(|pane| is_broker(pane))
+        .expect("repaired Codex broker");
+    assert_eq!(
+        claude_pane.id, original_claude_id,
+        "repair must preserve the surviving Claude host without restarting it",
+    );
+    assert!(
+        sidebar_pane.pane_x < claude_pane.pane_x && claude_pane.pane_x < broker_pane.pane_x,
+        "Zellij right-split fallback must place sidebar < claude < broker: {after_rimzd:?}",
+    );
+    assert!(
+        broker_pane.pane_columns >= 20
+            && broker_pane.pane_columns.abs_diff(claude_pane.pane_columns) <= 1,
+        "broker must split Claude's width rather than the narrow sidebar: {after_rimzd:?}",
+    );
+}
+
+/// `open_sidebar` with both managed background views places `dashboard` first,
+/// the working tab in the middle, and `rimzd` last.
+#[test]
+fn open_sidebar_leads_with_dashboard_and_trails_with_daemons() {
     require_zellij!();
 
     let room = LiveZellijSession::new("bgfirst");
     let xdg = room.path();
     let name = room.name().to_owned();
     let cwd = TempDir::new().expect("cwd tempdir");
-    let (_stub_dir, stub) = sidebar_command_stub();
+    let (stub_dir, stub) = sidebar_command_stub();
 
-    let daemon = DaemonView {
-        name: "rimzd".to_owned(),
-        content: vec![HostPane {
-            argv: vec!["sleep".to_owned(), "120".to_owned()],
-            cwd: cwd.path().to_path_buf(),
-        }],
-        hosts: vec![HostPane {
-            argv: vec!["sleep".to_owned(), "120".to_owned()],
-            cwd: cwd.path().to_path_buf(),
-        }],
-        loop_panel: HostPane {
-            argv: vec!["sleep".to_owned(), "120".to_owned()],
-            cwd: cwd.path().to_path_buf(),
-        },
-    };
+    let background_views = vec![
+        dashboard_fixture_view(stub_dir.path()),
+        daemons_fixture_view(stub_dir.path()),
+    ];
     let backend = ZellijBackend::with_runtime_dir(xdg);
     let sidebar = SidebarPaneOptions {
         runtime: rimz::RuntimePaths::for_state_under(
@@ -548,36 +493,47 @@ fn open_sidebar_with_a_daemon_leads_with_the_daemon_tab() {
     };
     publish_room_bin(xdg, &sidebar);
     backend
-        .open_sidebar(&sidebar, Some(&daemon))
-        .expect("open_sidebar with daemon");
+        .open_sidebar(&sidebar, &background_views)
+        .expect("open_sidebar with background views");
 
     assert!(
-        wait_for_tab_named(&room, "rimzd"),
+        wait_for_tab_named(&room, DASHBOARD_VIEW_NAME),
+        "expected a dashboard tab after birth",
+    );
+    assert!(
+        wait_for_tab_named(&room, DAEMONS_VIEW_NAME),
         "expected a rimzd tab after birth",
     );
     assert!(
-        wait_for_first_tab(&room, "rimzd"),
-        "daemon tab must lead the session; saw {:?}",
+        wait_for_first_tab(&room, DASHBOARD_VIEW_NAME),
+        "dashboard tab must lead the session; saw {:?}",
         tab_names_in_order(&room),
     );
-    wait_for_tab_count(xdg, &name, 2);
-    // Two tabs: the daemon tab and the working tab born beside it.
+    wait_for_tab_count(xdg, &name, 3);
     let tab_names = poll_until(
         Duration::from_secs(10),
         || Ok(tab_names_in_order(&room)),
-        |names| names.len() >= 2,
-        "daemon and working tab names",
+        |names| names.len() >= 3,
+        "dashboard, working, and rimzd tab names",
     );
+    assert_eq!(tab_names.len(), 3, "expected 3 tabs: {tab_names:?}");
+    assert_eq!(tab_names[0], DASHBOARD_VIEW_NAME, "{tab_names:?}");
     assert_eq!(
-        tab_names.len(),
+        tab_names[2], DAEMONS_VIEW_NAME,
+        "rimzd must trail: {tab_names:?}"
+    );
+
+    let dashboard_panes = wait_for_tab_pane_count(xdg, &name, DASHBOARD_VIEW_NAME, 2);
+    assert_eq!(
+        dashboard_panes.len(),
         2,
-        "birth layout should produce exactly the daemon + working tabs: {tab_names:?}",
+        "dashboard should be born sidebar | stats: {dashboard_panes:?}",
     );
-    let panes = wait_for_tab_pane_count(xdg, &name, "rimzd", 4);
+    let daemon_panes = wait_for_tab_pane_count(xdg, &name, DAEMONS_VIEW_NAME, 3);
     assert_eq!(
-        panes.len(),
-        4,
-        "rimzd should be born sidebar | content | runtime: {panes:?}",
+        daemon_panes.len(),
+        3,
+        "rimzd should be born sidebar | codex | claude: {daemon_panes:?}",
     );
 }
 

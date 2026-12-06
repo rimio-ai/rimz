@@ -16,7 +16,7 @@ fn attached_terminal_title_ignores_shell_osc_title() {
     let opts = sidebar_opts(room.name(), cwd.path(), stub, 120);
     publish_room_bin(room.path(), &opts);
     let backend = ZellijBackend::with_runtime_dir(room.path());
-    backend.open_sidebar(&opts, None).expect("open_sidebar");
+    backend.open_sidebar(&opts, &[]).expect("open_sidebar");
 
     let panes = wait_for_pane_count(room.path(), room.name(), 2);
     let work_pane = panes

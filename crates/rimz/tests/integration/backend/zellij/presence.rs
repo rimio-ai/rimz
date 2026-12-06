@@ -49,7 +49,7 @@ fn assert_detached_writer_handoff(reuse_client: bool) {
     );
     publish_room_bin(room.path(), &opts);
     opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), room.path()).unwrap();
-    room.backend().open_sidebar(&opts, None).unwrap();
+    room.backend().open_sidebar(&opts, &[]).unwrap();
     wait_for_pane_count(room.path(), room.name(), 2);
     let first = AttachedClient::attach(&room, 160, 45);
     let state = rimz::StatePaths::for_project_root_under(cwd.path(), room.path()).unwrap();
@@ -291,7 +291,7 @@ fn live_work_boundary_resize_is_audited() {
     let sidebar = sidebar_opts(&name, cwd.path(), stub, VIEW_COLS);
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
     wait_for_pane_count(xdg, &name, 2);
     let _client = AttachedClient::attach(&room, VIEW_COLS, 60);
     backend
@@ -615,7 +615,7 @@ fn birth_keeps_presence_suppressed_across_attach_floating_toggle_and_reentry() {
     let backend = ZellijBackend::with_runtime_dir(room.path());
     assert!(!room.path().join("zellij/permissions.kdl").exists());
     backend
-        .open_sidebar(&sidebar, None)
+        .open_sidebar(&sidebar, &[])
         .expect("birth seeds its own grant");
     let machine = rimz::config::MachineConfig::load_lenient();
     // The test runner's machine config is the default; match birth's identity.
@@ -1485,7 +1485,7 @@ fn tab_switch_repairs_sidebar_focus_from_attached_client_views() {
     publish_room_bin(xdg, &sidebar);
     sidebar.runtime =
         rimz::RuntimePaths::under(sidebar.workspace_id.clone(), xdg).expect("runtime paths");
-    backend.open_sidebar(&sidebar, None).expect("open sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
     wait_for_pane_count(xdg, &name, 2);
 
     let mut client = AttachedClient::attach(&room, 160, 45);

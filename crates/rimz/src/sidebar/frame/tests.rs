@@ -1125,17 +1125,23 @@ fn own_view_daemon_detection_matches_host_panes() {
     .expect("own pane present");
     assert!(zellij.own_view_is_daemon);
 
-    // tmux: daemon infrastructure is recognised by the window-name fallback
-    // even when its command carries no marker.
-    let tmux = own_view(
-        "terminal_0",
-        vec![
-            pane_named("terminal_0", "rimzd", "rimz-sidebar", "rimzd"),
-            pane_named("terminal_1", "rimzd", "claude", "rimzd"),
-        ],
-    )
-    .expect("own pane present");
-    assert!(tmux.own_view_is_daemon);
+    // tmux: both managed background views (`dashboard` and `rimzd`) are
+    // recognised by the window-name fallback even when their commands carry no
+    // host marker.
+    for view_name in [
+        crate::pane::DASHBOARD_VIEW_NAME,
+        crate::pane::DAEMONS_VIEW_NAME,
+    ] {
+        let tmux = own_view(
+            "terminal_0",
+            vec![
+                pane_named("terminal_0", view_name, "rimz-sidebar", view_name),
+                pane_named("terminal_1", view_name, "claude", view_name),
+            ],
+        )
+        .expect("own pane present");
+        assert!(tmux.own_view_is_daemon, "{view_name}");
+    }
 
     let working = own_view(
         "terminal_0",

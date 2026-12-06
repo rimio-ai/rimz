@@ -23,7 +23,7 @@ fn renderer_hidden_tabs_follow_one_client_without_reveal() {
     sidebar.runtime = rimz::RuntimePaths::under(sidebar.workspace_id.clone(), xdg).unwrap();
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).unwrap();
+    backend.open_sidebar(&sidebar, &[]).unwrap();
     wait_for_pane_count(xdg, &name, 2);
     let client = AttachedClient::attach(&room, VIEW_COLS, 80);
     let target = sidebar
@@ -182,7 +182,7 @@ fn renderer_width_keys_hold_their_live_zellij_step() {
     publish_room_bin(xdg, &sidebar);
     sidebar.runtime =
         rimz::RuntimePaths::under(sidebar.workspace_id.clone(), xdg).expect("runtime paths");
-    backend.open_sidebar(&sidebar, None).expect("open sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
     wait_for_pane_count(xdg, &name, 2);
     let _client = AttachedClient::attach(&room, VIEW_COLS, VIEW_ROWS);
     write_topology_cache_from_list_panes(xdg, &sidebar.workspace_id, &name);
@@ -260,7 +260,7 @@ fn renderer_repicks_the_viewport_after_a_wider_attach() {
     publish_room_bin(xdg, &sidebar);
     sidebar.runtime =
         rimz::RuntimePaths::under(sidebar.workspace_id.clone(), xdg).expect("runtime paths");
-    backend.open_sidebar(&sidebar, None).expect("open sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
     wait_for_pane_count(xdg, &name, 2);
 
     // Outlast the real plugin's 60-second keepalive and the renderer's first backstop.
@@ -365,7 +365,7 @@ fn sidebar_width_steps_resize_birth_and_explicit_layout_panes() {
     let sidebar = sidebar_opts(&name, cwd.path(), stub, 120);
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
     wait_for_pane_count(xdg, &name, 2);
     let _client = AttachedClient::attach(&room, 120, 40);
     let listed = raw_sidebar_pane(xdg, &name);
@@ -483,7 +483,7 @@ fn sidebar_widths_converge_after_resize_new_tab_and_shared_target() {
     let sidebar = sidebar_opts(&name, cwd.path(), stub, 340);
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open_sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
 
     // The launch seed came from a 340-column terminal, but this attached client
@@ -591,7 +591,7 @@ fn sidebar_widths_agree_across_tabs_after_a_pinned_retarget() {
     let mut sidebar = sidebar_opts(&name, cwd.path(), stub, VIEW_COLS);
     let backend = ZellijBackend::with_runtime_dir(xdg);
     publish_room_bin(xdg, &sidebar);
-    backend.open_sidebar(&sidebar, None).expect("open sidebar");
+    backend.open_sidebar(&sidebar, &[]).expect("open sidebar");
     wait_for_pane_count(xdg, &name, 2);
     let _client = AttachedClient::attach(&room, VIEW_COLS, VIEW_ROWS);
 

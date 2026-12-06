@@ -24,7 +24,7 @@ fn a_workflow_agent_step_closes_its_pane_and_preserves_unrelated_panes() {
         .extra_env
         .insert("RIMZ_HOME".into(), env.rimz_home().display().to_string());
     publish_room_bin(room.path(), &sidebar);
-    room.backend().open_sidebar(&sidebar, None).unwrap();
+    room.backend().open_sidebar(&sidebar, &[]).unwrap();
     let unrelated = wait_for_pane_count(room.path(), room.name(), 2)
         .into_iter()
         .find(|pane| pane.title.as_deref() != Some("rimz-sidebar"))

@@ -26,7 +26,7 @@ fn sidebar_focus_command_targets_session_from_outside_room() {
     let backend = ZellijBackend::with_runtime_dir(xdg);
     let opts = sidebar_opts(&name, cwd.path(), stub, 200);
     publish_room_bin(xdg, &opts);
-    backend.open_sidebar(&opts, None).expect("open_sidebar");
+    backend.open_sidebar(&opts, &[]).expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
 
     let sidebar = raw_sidebar_pane(xdg, &name);
@@ -172,7 +172,7 @@ fn pane_zoom_toggles_once_with_two_attached_clients() {
     publish_room_bin(xdg, &opts);
     opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), xdg).expect("runtime");
     room.backend()
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     wait_for_pane_count(xdg, &name, 2);
 

@@ -595,14 +595,20 @@ fn waiting_loop_tab_gets_a_glyph_but_daemon_view_does_not() {
     );
     assert_eq!(renames.len(), 1);
     assert_eq!(renames[0].desired_name, "loop rimzd ?");
-    assert!(
-        desired_tab_renames(
-            &snapshot,
-            &named_frame("rimzd", &["rimz-sidebar", "claude"]),
-            "zsh",
-        )
-        .is_empty()
-    );
+    for name in [
+        crate::pane::DASHBOARD_VIEW_NAME,
+        crate::pane::DAEMONS_VIEW_NAME,
+    ] {
+        assert!(
+            desired_tab_renames(
+                &snapshot,
+                &named_frame(name, &["rimz-sidebar", "claude"]),
+                "zsh",
+            )
+            .is_empty(),
+            "{name}",
+        );
+    }
 }
 
 #[test]

@@ -104,7 +104,7 @@ fn keys_room(name: &str) -> KeysRoom {
     opts.runtime = rimz::RuntimePaths::for_state_under(&state, room.path());
     publish_room_bin(room.path(), &opts);
     room.backend()
-        .open_sidebar(&opts, None)
+        .open_sidebar(&opts, &[])
         .expect("open_sidebar");
     let config = "[room]\nstyle='rimz'\n[keys.bind.normal]\n\"Alt+m\"='mode.move'\n";
     let machine: rimz::config::MachineConfig = toml::from_str(config).unwrap();

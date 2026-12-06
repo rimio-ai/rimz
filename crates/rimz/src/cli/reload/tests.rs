@@ -283,7 +283,7 @@ room_case!(
 );
 room_case!(
     failed_daemon_names_repair,
-    "rimzd tab could not be reopened",
+    "dashboard or daemons tab could not be reopened",
     "rimz reload --repair",
     |r| r.repair = Some(ReloadOutcome {
         daemon_reopen_failed: 1,
