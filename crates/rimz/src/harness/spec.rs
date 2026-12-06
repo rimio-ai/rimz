@@ -3115,6 +3115,9 @@ fn address_grammar_clash(name: &str) -> Option<&'static str> {
     if name == "me" {
         return Some("`@me` is the calling agent");
     }
+    if name == "leader" {
+        return Some("`@leader` addresses a team cohort's leader");
+    }
     if is_kind_ordinal_shape(name) {
         return Some("it reads as a kind ordinal like `@claude-2`");
     }

@@ -149,7 +149,7 @@ fn check_row_preconditions(
         ));
     }
     super::refuse_embedded_reference(path, name)?;
-    check_definition_name(path, name, Some(&TeamsConfig::default()))?;
+    check_definition_name(path, name, &TeamsConfig::default())?;
     if let Some(extends) = meta.extends.as_deref() {
         super::refuse_embedded_reference(path, extends)?;
     }

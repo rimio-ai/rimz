@@ -5546,6 +5546,8 @@ fn launch_identity_requests_reject_envelope_handles() {
     for name in crate::agents::petname::HEADER_PSEUDO_HANDLES {
         assert!(validate_agent_name(name).is_err());
     }
+    assert!(validate_agent_name("leader").is_err());
+    assert!(crate::agents::petname::valid_agent_name("leader"));
 }
 
 #[test]
@@ -5718,7 +5720,7 @@ fn layout_panes_put_the_prompt_only_on_the_leader_agent() {
         run_id: None,
         prompt: None,
     };
-    let mut identities = [identity("claude", "first"), identity("codex", "leader")];
+    let mut identities = [identity("claude", "first"), identity("codex", "lead")];
     identities[1].prompt = Some("lead this".to_owned());
     let panes = compile_layout_panes(
         &layout,

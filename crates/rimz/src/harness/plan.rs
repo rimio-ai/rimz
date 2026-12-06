@@ -2939,6 +2939,9 @@ pub fn run_exit_policy(self_cleanup_on_completion: bool) -> (bool, bool) {
 }
 
 pub fn validate_agent_name(name: &str) -> Result<()> {
+    if name == "leader" {
+        bail!("invalid agent name `{name}`; `@leader` addresses a team cohort's leader");
+    }
     if !crate::agents::petname::valid_agent_name(name)
         || crate::agents::petname::HEADER_PSEUDO_HANDLES.contains(&name)
     {

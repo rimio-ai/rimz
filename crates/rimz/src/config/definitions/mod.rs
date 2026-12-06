@@ -936,12 +936,11 @@ fn refuse_embedded_frontmatter(path: &Path, fm: &AgentFrontmatter) -> Result<(),
 }
 
 /// Shared name check for ordinary definitions (Markdown and project TOML): safe identifier,
-/// not a provider runtime name, and (when `validate_teams` is `Some`) valid in the launch
-/// namespace against `validate_teams`.
+/// not a provider runtime name, and valid in the launch namespace against `validate_teams`.
 fn check_definition_name(
     path: &Path,
     name: &str,
-    validate_teams: Option<&TeamsConfig>,
+    validate_teams: &TeamsConfig,
 ) -> Result<(), DefinitionErr> {
     if !is_safe_name(name) {
         return Err(DefinitionErr::new(
@@ -955,17 +954,15 @@ fn check_definition_name(
             "takes the name of an agent runtime; rename it",
         ));
     }
-    if let Some(teams) = validate_teams {
-        crate::harness::spec::validate_config(
-            &ProfilesConfig::from(BTreeMap::from([(
-                name.to_owned(),
-                agent::empty_profile(""),
-            )])),
-            &CommandsConfig::default(),
-            teams,
-        )
-        .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
-    }
+    crate::harness::spec::validate_config(
+        &ProfilesConfig::from(BTreeMap::from([(
+            name.to_owned(),
+            agent::empty_profile(""),
+        )])),
+        &CommandsConfig::default(),
+        validate_teams,
+    )
+    .map_err(|error| DefinitionErr::new(path, error.to_string()))?;
     Ok(())
 }
 
@@ -1047,7 +1044,7 @@ fn load_embedded_workflows(
                             ),
                         ));
                     }
-                    check_definition_name(&path, &bare_name, Some(&validate_teams))?;
+                    check_definition_name(&path, &bare_name, &validate_teams)?;
                     if let Some(previous) = names.get(&stored_key) {
                         tree.failed.insert(stored_key.clone());
                         loaded
@@ -1313,11 +1310,8 @@ fn load_resolved(
                     });
                     return Ok(());
                 }
-                let validate_teams = item
-                    .pack
-                    .is_some()
-                    .then(|| super::AgentsConfig::default().teams);
-                check_definition_name(path, name, validate_teams.as_ref())?;
+                let validate_teams = super::AgentsConfig::default().teams;
+                check_definition_name(path, name, &validate_teams)?;
                 for key in &keys {
                     if let Some(previous) = names.get(key) {
                         tree.failed.insert(key.clone());
