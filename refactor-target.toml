@@ -1387,7 +1387,7 @@ upward-dependencies = [
 # RimzEntry carries a `capabilities:` grant's entries through ToolSet to the launch (+1).
 # prompt_references, PromptReference, and PromptReferenceKind share positional rimz(x), skill(x), and subagent(x) scanning between launch rewrite and `rimz agents validate` (+3).
 # DefinitionSource with its build and keeps_inherited_model rebuild Markdown definitions on demand.
-# LaunchAgents::block_failed_override shares failed-override checks with the launch planner (+1).
+# LaunchAgents::block_failed_harness_base shares failed-harness checks with the launch planner.
 # resolve_seat_setting resolves after-launch profile settings in launch chain order (+1).
 # AutoCompactWindow and AutoCompactDefault carry `[harness] auto_compact`'s tri-state machine
 # setting and its default through definitions, launch resolution, and CLI config (+2).

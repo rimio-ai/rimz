@@ -679,36 +679,33 @@ impl LaunchAgents {
         Ok(())
     }
 
-    /// Refuse failed definitions or harness bases referenced by `name`, checking `own`, the table
-    /// of `scope`, then `fallback`, the agents table, and pinning a kindless `model: inherit` row
-    /// to `target_kind` when supplied.
-    pub(crate) fn block_failed_override(
+    /// Refuse a failed harness base or kind-named row for an explicit `--harness` pin, checking
+    /// `scope`'s table first with the agents table as fallback on subagent launches.
+    pub(crate) fn block_failed_harness_base(
         &self,
-        name: &str,
-        target_kind: Option<&str>,
         scope: ProfileScope,
-        own: &ProfilesConfig,
-        fallback: Option<&ProfilesConfig>,
+        harness: crate::agents::Runtime,
     ) -> Result<()> {
-        let name = name.trim();
+        let name = harness.name();
+        let own = self.profiles_for(scope);
         if let Some(detail) = own.failed(name) {
             return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
         }
         let (scope, table) = if own.0.contains_key(own.key(name)) {
             (scope, own)
-        } else if let Some(fb) = fallback {
-            if let Some(detail) = fb.failed(name) {
+        } else if scope == ProfileScope::Subagents {
+            if let Some(detail) = self.profiles.failed(name) {
                 return Err(EffectiveConfigErr::FailedDefinition(detail.to_owned()));
             }
-            if fb.0.contains_key(fb.key(name)) {
-                (ProfileScope::Agents, fb)
+            if self.profiles.0.contains_key(self.profiles.key(name)) {
+                (ProfileScope::Agents, &self.profiles)
             } else {
                 (scope, own)
             }
         } else {
             (scope, own)
         };
-        self.block_failed_profile(name, target_kind, scope, table)
+        self.block_failed_profile(name, None, scope, table)
     }
 
     /// Refuse failed definitions consumed by a launch in `scope`, leaving legacy bare rows alone:

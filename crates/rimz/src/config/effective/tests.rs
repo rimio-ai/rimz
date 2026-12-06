@@ -772,6 +772,77 @@ fn failed_profile_gate_follows_the_supplied_table_without_replacing_resolution_e
 }
 
 #[test]
+fn failed_harness_base_checks_scope_table_variant_fallback_and_subagent_shadowing() {
+    let project = tempdir().unwrap();
+    let mut launch = super::load_with_roots(
+        &MachineConfig::default(),
+        project.path(),
+        &project.path().join("empty-home"),
+    )
+    .unwrap();
+    let opencode_project_err = ".rimz/config.toml: broken opencode project base";
+    let amp_machine_err = "/definitions/agents/amp.md: broken amp machine base";
+    let claude_agents_err = "/definitions/agents/claude.md: broken agents base";
+    let pi_subagent_err = ".rimz/config.toml: broken pi subagent row";
+    launch.profiles.set_failed_rows(BTreeMap::from([(
+        "opencode".into(),
+        opencode_project_err.into(),
+    )]));
+    launch
+        .subagent_profiles
+        .set_failed_rows(BTreeMap::from([("pi".into(), pi_subagent_err.into())]));
+    launch
+        .failed_definitions
+        .insert("amp".into(), amp_machine_err.into());
+    launch
+        .failed_definitions
+        .insert("claude".into(), claude_agents_err.into());
+    // A healthy subagent row shadows a failed agents base of the same kind.
+    launch.subagent_profiles.0.insert(
+        "claude".into(),
+        Profile {
+            agent: "claude".into(),
+            ..Default::default()
+        },
+    );
+
+    let check = |scope, name| {
+        launch
+            .block_failed_harness_base(scope, crate::agents::resolve_harness(name).unwrap())
+            .err()
+            .map(|error| error.to_string())
+    };
+    assert_eq!(
+        [
+            check(ProfileScope::Agents, "opencode"),
+            check(ProfileScope::Agents, "opencode-mini"),
+            check(ProfileScope::Subagents, "opencode-mini"),
+            check(ProfileScope::Agents, "amp"),
+            check(ProfileScope::Subagents, "amp"),
+            check(ProfileScope::Agents, "claude"),
+            check(ProfileScope::Subagents, "claude"),
+            check(ProfileScope::Agents, "pi"),
+            check(ProfileScope::Subagents, "pi"),
+            check(ProfileScope::Agents, "codex"),
+            check(ProfileScope::Subagents, "codex"),
+        ],
+        [
+            Some(opencode_project_err.to_owned()),
+            Some(opencode_project_err.to_owned()),
+            Some(opencode_project_err.to_owned()),
+            Some(amp_machine_err.to_owned()),
+            Some(amp_machine_err.to_owned()),
+            Some(claude_agents_err.to_owned()),
+            None,
+            None,
+            Some(pi_subagent_err.to_owned()),
+            None,
+            None,
+        ]
+    );
+}
+
+#[test]
 fn harness_resolver_refuses_unknown_and_profile_names_listing_runtimes() {
     for bad in ["bogus", "broken", "sub-only", "main-only"] {
         let err = crate::agents::resolve_harness(bad)
