@@ -52,8 +52,7 @@ pub fn non_room_account_in<'a>(
     room_accounts: Option<&crate::agents::RoomAccounts>,
     login: &'a crate::agents::ProviderLogin,
 ) -> Option<&'a crate::ids::LoginName> {
-    let room_default = room_accounts.and_then(|logins| logins.name(login.kind()).ok());
-    (room_default.as_ref() != Some(login.name())).then_some(login.name())
+    room_accounts.map_or(Some(login.name()), |logins| logins.non_room_account(login))
 }
 
 pub fn preflight_hooks(

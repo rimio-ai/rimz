@@ -684,38 +684,128 @@ fn rebirth_routes_recordless_session_on_its_own_account_availability() {
 
 #[test]
 fn rebirth_skips_untrusted_hooks_with_a_user_resume_fix() {
-    for (team, profile, fix) in [
-        (false, None, "rimz agents resume @lost"),
+    for (team, kind, role, profile, seat_account, room_account, fix) in [
+        (
+            false,
+            "codex",
+            None,
+            None,
+            None,
+            None,
+            "rimz agents resume @lost",
+        ),
+        (
+            false,
+            "codex",
+            None,
+            None,
+            Some("work"),
+            None,
+            "rimz agents resume @lost",
+        ),
         (
             true,
+            "codex",
+            Some("coder"),
             Some("codex-code"),
-            "rimz agents forge.coder --continue",
+            None,
+            None,
+            "rimz agents codex",
         ),
         (
             true,
+            "codex",
+            Some("coder"),
             Some("missing.worker"),
-            "rimz agents forge.coder --continue",
+            None,
+            None,
+            "rimz agents codex",
         ),
-        (true, None, "rimz agents forge.coder --continue"),
+        (
+            true,
+            "codex",
+            Some("coder"),
+            None,
+            None,
+            None,
+            "rimz agents codex",
+        ),
+        (
+            true,
+            "codex",
+            Some("coder"),
+            Some("codex-code"),
+            Some("work"),
+            None,
+            "rimz agents codex --account work",
+        ),
+        (
+            true,
+            "codex",
+            Some("coder"),
+            Some("codex-code"),
+            None,
+            Some("work"),
+            "rimz agents codex --account default",
+        ),
+        // Recorded Claude planner with untrusted Codex default hooks refills `coder` fresh.
+        (
+            true,
+            "claude",
+            Some("planner"),
+            Some("claude-plan"),
+            None,
+            None,
+            "rimz agents codex",
+        ),
     ] {
         let fixture = Fixture::new(&[]);
-        let config = PathBuf::from(&fixture.ambient["HOME"]).join(".codex/config.toml");
-        let mut table: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
-        table
-            .get_mut("hooks")
-            .unwrap()
-            .as_table_mut()
-            .unwrap()
-            .remove("state");
-        std::fs::write(&config, toml::to_string(&table).unwrap()).unwrap();
+        let mut machine = if team {
+            team_machine()
+        } else {
+            MachineConfig::default()
+        };
+        let work_home = PathBuf::from(&fixture.ambient["HOME"]).join("codex-work");
+        if seat_account.is_some() || room_account.is_some() {
+            std::fs::create_dir_all(&work_home).unwrap();
+            let mut work_ambient = fixture.ambient.clone();
+            work_ambient.insert("CODEX_HOME".into(), work_home.display().to_string());
+            crate::agents::find_definition("codex")
+                .unwrap()
+                .install_hooks(&work_ambient, Default::default())
+                .unwrap();
+            machine.accounts =
+                toml::from_str(&format!("[codex.work]\nhome = '{}'\n", work_home.display()))
+                    .unwrap();
+        }
+        if let Some(pin) = room_account {
+            let mut record =
+                crate::workspace::record::read(&fixture.paths.workspace_record).unwrap();
+            record
+                .pins
+                .insert(AgentKind::new_unchecked("codex"), pin.parse().unwrap());
+            crate::workspace::record::write(&fixture.paths, &record).unwrap();
+        }
+        if seat_account.is_none() {
+            let config = PathBuf::from(&fixture.ambient["HOME"]).join(".codex/config.toml");
+            let mut table: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
+            table
+                .get_mut("hooks")
+                .unwrap()
+                .as_table_mut()
+                .unwrap()
+                .remove("state");
+            std::fs::write(&config, toml::to_string(&table).unwrap()).unwrap();
+        }
         let transcript = fixture.project.join("lost.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
         let mut observation =
             AgentLifecycleObservation::new(Some("lost".into()), LifecycleSignal::Registered);
         observation.agent_name = Some("lost".into());
+        observation.launch.login = seat_account.map(|name| name.parse().unwrap());
         if team {
             observation.launch.team = Some("forge".into());
-            observation.launch.role = Some("coder".into());
+            observation.launch.role = role.map(str::to_owned);
             observation.launch.profile = profile.map(str::to_owned);
         }
         observation.worktree_path = Some(fixture.project.display().to_string());
@@ -725,18 +815,13 @@ fn rebirth_skips_untrusted_hooks_with_a_user_resume_fix() {
             .append_event(&crate::EventEnvelope::agent_lifecycle(
                 fixture.paths.workspace_id.clone(),
                 "rimz-test",
-                "codex",
+                kind,
                 "SessionStart",
                 &observation,
             ))
             .unwrap();
-        let key = (AgentKind::new_unchecked("codex"), "lost".into());
+        let key = (AgentKind::new_unchecked(kind), "lost".into());
         live_roster::publish(&fixture.paths.live_roster, BTreeSet::from([key.clone()])).unwrap();
-        let machine = if team {
-            team_machine()
-        } else {
-            MachineConfig::default()
-        };
         let plan = fixture.inspect_with(&machine, false);
         assert_eq!(plan.preview().pane_count(), 0);
         assert_eq!(
@@ -744,19 +829,26 @@ fn rebirth_skips_untrusted_hooks_with_a_user_resume_fix() {
             Some(ResumeSkipReason::AccountUnavailable)
         );
         let text = plan.planned.warnings.join("\n");
+        let label = format!(
+            "team={team} kind={kind} role={role:?} profile={profile:?} seat={seat_account:?} room={room_account:?}"
+        );
         for expected in [
             "only you can trust them",
             &format!("run `{fix}` from your own shell"),
             "choose \"Trust all and continue\"",
         ] {
-            assert!(text.contains(expected), "{text}");
+            assert!(text.contains(expected), "{label}: {text}");
+        }
+        if team {
+            assert!(!text.contains("forge.coder --continue"), "{label}: {text}");
+            assert!(!text.contains("rimz agents codex-code"), "{label}: {text}");
         }
         for excluded in [
             fixture.ambient["HOME"].as_str(),
             "SessionStart",
             "CODEX_HOME",
         ] {
-            assert!(!text.contains(excluded), "{text}");
+            assert!(!text.contains(excluded), "{label}: {text}");
         }
         park_roster(&fixture.paths).unwrap();
         plan.settle(RebirthDisposition::RecoverKeep, "rimz-test")

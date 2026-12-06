@@ -107,13 +107,13 @@ Codex gates each installed hook behind its own per-hash trust state and silently
 
 It reports every installed but untrusted event, outdated trust included, to `rimz start` and `rimz doctor`. Hook-driven launch preflights (`untrusted_preflight_hooks`) require the same set minus `Interrupt`, which is `optional_for_preflight` because older Codex versions ignore the key and the rollout marker covers them.
 
-Codex opts into `InstallationCapability::hook_trust_choice`: its startup review comes before any hook-dependent event and offers **Trust all and continue**. `ProviderLogin::health` still reports untrusted hooks, for account rows, doctor, and account selection. The CLI's `folder_trust::preflight_hooks` then decides by launch class ([the account check at launch](../../reference/cli/agents.md#the-account-check-at-launch) defines the classes):
+Codex opts into `InstallationCapability::hook_trust_choice`: its startup review comes before any hook-dependent event and offers **Trust all and continue**. `ProviderLogin::health` still reports untrusted hooks, for account rows, doctor, and account selection. The CLI's `launcher::trust::preflight_hooks` then decides by launch class ([the account check at launch](../../reference/cli/agents.md#the-account-check-at-launch) defines the classes):
 
 | Launch | Untrusted Codex hooks |
 | --- | --- |
 | watched agent launch or relaunch | proceeds, with one stderr notice per account per command naming the trust choice |
 | unattended launch | refuses with a short user-action fix |
-| rebirth | skips the agent with a short user-run fix: `rimz agents <team>.<role> --continue` for a resumed roled seat, `rimz agents resume @handle` for other resumed sessions, and for a fresh seat its base agent profile when that profile resolves to an active, non-base, non-tiered row on the refused kind, otherwise the provider kind |
+| rebirth | skips the agent with a short user-run fix: `rimz agents resume @handle` for flat resumed sessions, and `rimz agents <kind>` for a resumed or fresh team seat, appending `--account <name>` when the seat's account differs from (or cannot be confirmed against) the room default |
 
 The Environment listing stays in the launch prompt when untrusted hooks fail `launch_plan::compile`'s check, and trusting later adds no duplicate prompt-submit listing.
 

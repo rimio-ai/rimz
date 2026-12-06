@@ -22,21 +22,29 @@ pub fn trust_codex_preflight_hooks(env: &Env) {
 /// Record `project` as trusted in the Codex config, replacing any
 /// `[projects]` table already there.
 pub fn trust_codex_project(env: &Env, project: &Path) {
-    let config = env.agent_config_path("codex");
-    let mut table: toml::Table = std::fs::read_to_string(&config)
+    trust_codex_projects_at(&env.agent_config_path("codex"), &[project]);
+}
+
+/// Record each path in `projects` as trusted in `config`, replacing any
+/// `[projects]` table already there.
+pub fn trust_codex_projects_at(config: &Path, projects: &[&Path]) {
+    let mut table: toml::Table = std::fs::read_to_string(config)
         .expect("read codex config")
         .parse()
         .expect("parse codex config");
-    table.insert(
-        "projects".to_owned(),
-        toml::Value::Table(toml::Table::from_iter([(
+    let entries = projects.iter().map(|project| {
+        (
             project.display().to_string(),
             toml::Value::Table(toml::Table::from_iter([(
                 "trust_level".to_owned(),
                 toml::Value::String("trusted".to_owned()),
             )])),
-        )])),
+        )
+    });
+    table.insert(
+        "projects".to_owned(),
+        toml::Value::Table(toml::Table::from_iter(entries)),
     );
-    std::fs::write(&config, toml::to_string(&table).expect("serialize trust"))
+    std::fs::write(config, toml::to_string(&table).expect("serialize trust"))
         .expect("write project trust");
 }

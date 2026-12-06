@@ -609,7 +609,8 @@ upward-dependencies = [
 # redeemer fn pointer on AccountCapability::reset_credit_redeemer (+1).
 # agents::{action_report, ActionFamily, ActionVariant, ActionSupport, UnsupportedReason} expose the
 # pure typed action support report across the nine action families from private mod action_report (+5).
-surface-budget = 1508
+# RoomAccounts::non_room_account shares the fail-safe non-room-default account guard with rebirth and launcher::trust (+1).
+surface-budget = 1509
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"

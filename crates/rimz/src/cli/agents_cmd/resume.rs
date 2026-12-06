@@ -549,29 +549,22 @@ fn resume_selected(
                 .as_ref()
                 .map(|_| rimz::launcher::trust::Unattended::Agent)
         },
-        || match source {
-            ResumeSource::Recorded(agent) => rimz::config::definitions::hook_trust_fix(
-                kind,
-                agent.profile.as_deref(),
-                None,
-                args.overrides.account.as_ref(),
-                Some((agent, "resume")),
-            ),
-            ResumeSource::Provider(_, profile) => {
-                let account = rimz::launcher::trust::non_room_account(
-                    &store.paths().workspace_record,
-                    &workspace.project_root,
-                    &machine,
-                    &provider_login,
-                );
-                rimz::config::definitions::hook_trust_fix(
-                    kind,
-                    profile,
-                    Some(&config.profiles),
-                    account,
+        || {
+            let (profile, profiles, relaunch) = match source {
+                ResumeSource::Recorded(agent) => (
+                    agent.profile.as_deref(),
                     None,
-                )
-            }
+                    Some((agent, "resume", args.overrides.account.as_ref())),
+                ),
+                ResumeSource::Provider(_, profile) => (profile, Some(&config.profiles), None),
+            };
+            let account = rimz::launcher::trust::non_room_account(
+                &store.paths().workspace_record,
+                &workspace.project_root,
+                &machine,
+                &provider_login,
+            );
+            rimz::config::definitions::hook_trust_fix(kind, profile, profiles, account, relaunch)
         },
         &mut Default::default(),
         &mut crate::cli::render::err(),
@@ -793,7 +786,6 @@ pub(super) fn resume_lane(
     let mut preflight_target = |target_cwd: &Path,
                                 target_repo_root: Option<&Path>,
                                 login: &rimz::agents::ProviderLogin,
-                                profile: Option<&str>,
                                 agent: Option<&rimz::agents::AgentState>|
      -> Result<()> {
         let kind = login.kind();
@@ -815,30 +807,16 @@ pub(super) fn resume_lane(
                     .as_ref()
                     .map(|_| rimz::launcher::trust::Unattended::Agent)
             },
-            || match agent {
-                Some(agent) => rimz::config::definitions::hook_trust_fix(
+            || {
+                let account =
+                    rimz::launcher::trust::non_room_account_in(room_accounts.as_ref().ok(), login);
+                rimz::config::definitions::hook_trust_fix(
                     kind,
-                    profile,
+                    agent.and_then(|agent| agent.profile.as_deref()),
                     None,
-                    None,
-                    Some((agent, "resume")),
-                ),
-                None => {
-                    let loaded = profile.and_then(|_| {
-                        rimz::config::effective::load(&machine_config, &workspace.project_root).ok()
-                    });
-                    let account = rimz::launcher::trust::non_room_account_in(
-                        room_accounts.as_ref().ok(),
-                        login,
-                    );
-                    rimz::config::definitions::hook_trust_fix(
-                        kind,
-                        profile,
-                        loaded.as_ref().map(|effective| &effective.profiles),
-                        account,
-                        None,
-                    )
-                }
+                    account,
+                    agent.map(|agent| (agent, "resume", None)),
+                )
             },
             &mut noticed_hook_trust,
             &mut crate::cli::render::err(),
@@ -875,26 +853,20 @@ pub(super) fn resume_lane(
         } else {
             (cwd.as_path(), repo_root.as_deref())
         };
-        preflight_target(
-            target_cwd,
-            target_repo_root,
-            &login,
-            agent.profile.as_deref(),
-            Some(agent),
-        )?;
+        preflight_target(target_cwd, target_repo_root, &login, Some(agent))?;
     }
     if let LaneResumeAction::RestoreClosed { plan, .. } = &mut action {
         for (kind, login_name) in plan.discovered_logins() {
             let login =
                 rimz::agents::session_login(kind, login_name.as_ref(), &machine_config.accounts)?;
-            preflight_target(&cwd, repo_root.as_deref(), &login, None, None)?;
+            preflight_target(&cwd, repo_root.as_deref(), &login, None)?;
         }
-        plan.pin_fresh_logins(|kind, profile| {
+        plan.pin_fresh_logins(|kind| {
             let logins = room_accounts
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             let login = logins.login(kind, &machine_config.accounts)?;
-            preflight_target(&cwd, repo_root.as_deref(), &login, profile, None)?;
+            preflight_target(&cwd, repo_root.as_deref(), &login, None)?;
             Ok(login.name().clone())
         })?;
     }
