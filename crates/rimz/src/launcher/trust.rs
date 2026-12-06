@@ -35,15 +35,24 @@ impl std::fmt::Display for Unattended {
 
 /// Returns `login`'s name when it differs from (or cannot be confirmed against) the room's default
 /// account for `login.kind()`, so a standalone fix command pins `--account <name>`.
-pub(super) fn non_room_account<'a>(
+pub fn non_room_account<'a>(
     workspace_record: &std::path::Path,
     project_root: &std::path::Path,
     machine: &crate::config::MachineConfig,
     login: &'a crate::agents::ProviderLogin,
 ) -> Option<&'a crate::ids::LoginName> {
-    let room_default = crate::agents::room_accounts(workspace_record, Some(project_root), machine)
-        .and_then(|logins| logins.name(login.kind()))
-        .ok();
+    let room_accounts =
+        crate::agents::room_accounts(workspace_record, Some(project_root), machine).ok();
+    non_room_account_in(room_accounts.as_ref(), login)
+}
+
+/// Returns `login`'s name when it differs from (or cannot be confirmed against) `room_accounts`
+/// for `login.kind()`, so a standalone fix command pins `--account <name>`.
+pub fn non_room_account_in<'a>(
+    room_accounts: Option<&crate::agents::RoomAccounts>,
+    login: &'a crate::agents::ProviderLogin,
+) -> Option<&'a crate::ids::LoginName> {
+    let room_default = room_accounts.and_then(|logins| logins.name(login.kind()).ok());
     (room_default.as_ref() != Some(login.name())).then_some(login.name())
 }
 
@@ -660,5 +669,92 @@ mod tests {
         }
         assert!(!text.contains("rimz trust grant"));
         assert!(!text.contains("in the pane"));
+    }
+
+    #[test]
+    fn non_room_account_pins_mismatch_and_load_errors() {
+        let codex = crate::ids::AgentKind::new_unchecked("codex");
+        let default_login = crate::agents::ProviderLogin::default_for(codex.clone());
+        let work_name: crate::ids::LoginName = "work".parse().unwrap();
+        let other_name: crate::ids::LoginName = "other".parse().unwrap();
+        let work_login = crate::agents::ProviderLogin::named(
+            codex.clone(),
+            work_name.clone(),
+            "/accounts/work".into(),
+        )
+        .unwrap();
+        let other_login = crate::agents::ProviderLogin::named(
+            codex.clone(),
+            other_name.clone(),
+            "/accounts/other".into(),
+        )
+        .unwrap();
+
+        let default_room = crate::agents::RoomAccounts::default();
+        assert_eq!(
+            super::non_room_account_in(Some(&default_room), &default_login),
+            None
+        );
+        assert_eq!(
+            super::non_room_account_in(Some(&default_room), &work_login),
+            Some(&work_name)
+        );
+
+        let work_room = crate::agents::RoomAccounts::from(crate::ids::RoomLogins::from([(
+            codex,
+            work_name.clone(),
+        )]));
+        assert_eq!(
+            super::non_room_account_in(Some(&work_room), &work_login),
+            None
+        );
+        assert_eq!(
+            super::non_room_account_in(Some(&work_room), &default_login),
+            Some(default_login.name())
+        );
+        assert_eq!(
+            super::non_room_account_in(Some(&work_room), &other_login),
+            Some(&other_name)
+        );
+
+        let unavailable =
+            crate::agents::RoomAccounts::unavailable(crate::agents::RoomLoginErr::Blocked {
+                state: crate::trust::TrustState::Untrusted,
+            });
+        assert_eq!(
+            super::non_room_account_in(Some(&unavailable), &default_login),
+            Some(default_login.name())
+        );
+        assert_eq!(
+            super::non_room_account_in(None, &default_login),
+            Some(default_login.name())
+        );
+        assert_eq!(
+            super::non_room_account_in(None, &work_login),
+            Some(&work_name)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing_record = dir.path().join("workspace.json");
+        let machine = crate::config::MachineConfig::default();
+        assert_eq!(
+            super::non_room_account(&missing_record, dir.path(), &machine, &default_login),
+            None
+        );
+        assert_eq!(
+            super::non_room_account(&missing_record, dir.path(), &machine, &work_login),
+            Some(&work_name)
+        );
+
+        let corrupt_record = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt_record, b"{not valid json").unwrap();
+        assert_eq!(
+            super::non_room_account(&corrupt_record, dir.path(), &machine, &default_login),
+            Some(default_login.name())
+        );
+        assert_eq!(
+            super::non_room_account(&corrupt_record, dir.path(), &machine, &work_login),
+            Some(&work_name)
+        );
     }
 }

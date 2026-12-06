@@ -558,15 +558,12 @@ fn resume_selected(
                 Some((agent, "resume")),
             ),
             ResumeSource::Provider(_, profile) => {
-                let room_default = rimz::agents::room_accounts(
+                let account = rimz::launcher::trust::non_room_account(
                     &store.paths().workspace_record,
-                    Some(&workspace.project_root),
+                    &workspace.project_root,
                     &machine,
-                )
-                .and_then(|logins| logins.name(kind))
-                .ok();
-                let account = (room_default.as_ref() != Some(provider_login.name()))
-                    .then_some(provider_login.name());
+                    &provider_login,
+                );
                 rimz::config::definitions::hook_trust_fix(
                     kind,
                     profile,
@@ -830,12 +827,10 @@ pub(super) fn resume_lane(
                     let loaded = profile.and_then(|_| {
                         rimz::config::effective::load(&machine_config, &workspace.project_root).ok()
                     });
-                    let room_default = room_accounts
-                        .as_ref()
-                        .ok()
-                        .and_then(|logins| logins.name(kind).ok());
-                    let account =
-                        (room_default.as_ref() != Some(login.name())).then_some(login.name());
+                    let account = rimz::launcher::trust::non_room_account_in(
+                        room_accounts.as_ref().ok(),
+                        login,
+                    );
                     rimz::config::definitions::hook_trust_fix(
                         kind,
                         profile,
