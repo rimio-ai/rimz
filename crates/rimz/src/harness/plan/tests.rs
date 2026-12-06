@@ -8095,7 +8095,7 @@ fn model_inherit_supervised_launch_rules() {
     let planned_codex_empty = run(&req, Some(&codex_empty)).expect("rule 3 codex no base");
     assert_eq!(planned_cell(&planned_codex_empty).kind.as_str(), "codex");
 
-    // Rule 4: pinned mismatched kind refuses; launch-time --agent mismatched kind refuses.
+    // Rule 4: pinned mismatched kind refuses; launch-time --harness mismatched kind refuses.
     let req_mismatch = subagent_req("pinned_codex");
     let err_pinned = run(&req_mismatch, Some(&claude_parent))
         .expect_err("rule 4 pinned mismatch")
