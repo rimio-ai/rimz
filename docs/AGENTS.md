@@ -48,7 +48,7 @@ How to find the sentences a change made false.
 - A renumbered list moves every citation by number (`check 13`). A page that gains a new kind of content updates its one-line summary on each page that links to it.
 - A renamed identifier's stem is also grepped over test function names without `-w` (`rg -n 'fn <stem>_'`), since `rg -w` cannot match `fn agent_breakdown_folds_tail`.
 - A test whose body a change edits is grepped by name across `docs/` (`rg -n '<test_name>' docs`): a contributing page can cite it as the shape of a rule the edit breaks.
-- A change that adds, removes, or resizes snapshots or a test sweep rereads the Tests section of its subsystem's internals page (`rg -n '^## Tests' docs/internals`), which counts snapshot sizes and sweep widths in prose that no test-name or symbol grep reaches.
+- A change that adds, removes, or resizes snapshots or a test sweep rereads the Tests section of its subsystem's internals page (`rg -n '^## Tests' docs/internals`). That section counts snapshot sizes and sweep widths in prose that no test-name or symbol grep reaches.
 - A changed argv is grepped with any separator between its tokens (`'attach.{1,4}--create'`): a test joins them with a tab or lists them as array elements.
 - A sentence a new general rule covers (a refusal, a default, an accepted key) is false only where it contradicts the rule: where the rule's own wording settles its case, leave the sentence as written.
 - Every `rg` names its path (`rg PATTERN .`): in an agent shell stdin is not a terminal, so a pathless `rg` reads stdin and hangs.
