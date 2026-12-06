@@ -589,7 +589,7 @@ fn stage_notices_carry_the_channel_rule_for_a_non_leader_owner() {
     );
 }
 
-/// A roleless team's resumed member records the kind `--agent` or `--tier` routed its cell to,
+/// A roleless team's resumed member records the kind `--harness` or `--tier` routed its cell to,
 /// so its seat is matched by its order in the layout as written, and one seat at most leads.
 #[test]
 fn only_the_seat_written_as_leader_takes_the_resume_continue() {
@@ -604,7 +604,8 @@ fn only_the_seat_written_as_leader_takes_the_resume_continue() {
         agent.role = role.map(str::to_owned);
         agent
     };
-    // `--agent claude` and `--tier principal` route both cells to claude, `--agent codex` to codex.
+    // `--harness claude` and `--tier principal` route both cells to claude, and `--harness codex`
+    // routes both to codex.
     for kind in ["claude", "codex"] {
         let leads = [Some(0), Some(1), None].map(|ordinal| {
             leads_resumed_team(&teams.0["peer"], || Some(0), &seat(kind, ordinal, None))

@@ -3477,7 +3477,7 @@ fn staged_team_roles_with_a_base_prompt_carry_the_team_layer() {
     assert_eq!(
         layer(&role_spec, 0),
         built_in,
-        "an --agent base that supplies the prompt brings the layer"
+        "a --harness whose base supplies the prompt brings the layer"
     );
 
     let mut unstaged = staged.clone();
@@ -3710,7 +3710,7 @@ fn team_leader_validation_accepts_one_target() {
     );
 }
 
-/// `peer`'s leader is the cell written `claude`, whichever kind `--agent` or `--tier` routes
+/// `peer`'s leader is the cell written `claude`, whichever kind `--harness` or `--tier` routes
 /// each cell to.
 #[test]
 fn the_built_in_peer_team_is_led_by_its_claude_cell_under_any_selection() {

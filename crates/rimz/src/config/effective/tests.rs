@@ -377,7 +377,7 @@ fn a_project_team_without_a_leader_fails_alone_and_warns() {
 }
 
 /// A launch whose final harness base comes from the tables rather than from a definition built for
-/// that kind (a bare name or a harness base, under no `--agent` definition) reads that base as a
+/// that kind (a bare name or a harness base, with or without `--harness`) reads that base as a
 /// definition does: a failed one is excluded from a tier walk and refuses a launch with no walk,
 /// and a failed project row named after a runtime is not the base a walk lands on. A failed
 /// reference refuses ahead of a tier error, wherever it sits in the layout.
@@ -442,7 +442,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     assert_eq!(
         run("claude", "junior", Some("claude")),
         Ok(("claude".to_owned(), Some("opus".to_owned()))),
-        "a harness-base --agent excludes the failed base, so the walk climbs past it"
+        "a --harness pin excludes the failed base, so the walk climbs past it"
     );
     assert_eq!(
         run("droid", "senior", None),
@@ -540,7 +540,7 @@ fn a_failed_kind_base_is_read_on_every_bare_path_and_refuses_ahead_of_a_tier_err
     }
 }
 
-/// A `team.role` launch applies `--agent` to the one role it starts: a sibling role it does not
+/// A `team.role` launch applies `--harness` to the one role it starts: a sibling role it does not
 /// start resolves with no flags, while a launch of the whole team applies them to every role.
 #[test]
 fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
@@ -5093,12 +5093,12 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_harness_and_
         assert_eq!(
             replay.launch.discarded_legacy_agent.as_deref(),
             Some(ov),
-            "replay {profile} --agent {ov}"
+            "replay {profile} record.agent={ov}"
         );
         assert_eq!(
             read_pieces(&replay.launch.append_system_prompt_files),
             expected,
-            "replay {profile} --agent {ov}"
+            "replay {profile} record.agent={ov}"
         );
     }
 }
@@ -5390,12 +5390,12 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         if expect_err {
             assert!(
                 gate.as_ref().is_err_and(|text| text.contains(&cause)),
-                "{kind} {profile:?} --agent {agent:?}: {gate:?}"
+                "{kind} {profile:?} record.agent={agent:?}: {gate:?}"
             );
         } else {
             assert!(
                 gate.is_ok(),
-                "{kind} {profile:?} --agent {agent:?} must ignore legacy record.agent: {gate:?}"
+                "{kind} {profile:?} legacy record.agent={agent:?} must be ignored: {gate:?}"
             );
         }
     }
@@ -5474,8 +5474,8 @@ fn launch_first_line(
 /// failure, its project row over the machine file it shadows. A spec the launch resolves (a
 /// `-fast` name, a fast cell, a permission-mode cell) launches beside a failed subagent row that
 /// another reading of the spec names. A healthy row in the other table shadows its broken
-/// machine file there, so a launch of that name, or an `--agent` of it, gets the wrong-doorway
-/// refusal rather than that file's error.
+/// machine file there, so a launch of that name gets the wrong-doorway refusal rather than
+/// that file's error.
 #[test]
 fn a_launch_reads_failures_only_from_the_tables_its_scope_resolves_from() {
     let home = tempdir().unwrap();
@@ -5684,7 +5684,7 @@ fn a_subagents_alias_entry_fails_with_the_failed_row_of_its_kind() {
 
 /// A failed tier walk lists the reasons of the kinds it tried and no other, under `--tier` and in a
 /// `tier:` definition's load: on a codex-only tier table, the engine kinds that no tier row
-/// reaches stay out of the error, and a walk that reaches one, through `--agent`, lists it.
+/// reaches stay out of the error, and a walk that reaches one, through `--harness`, lists it.
 #[test]
 fn a_failed_tier_walk_lists_only_the_kinds_it_tried() {
     let home = tempdir().unwrap();
@@ -5956,7 +5956,9 @@ fn block_failed_launch_refuses_failed_kind_base_for_kindless_inheriting_subagent
             Some(&record),
             ProfileScope::Subagents,
         )
-        .expect_err("failed claude base must refuse kindless inheriting --agent override on claude")
+        .expect_err(
+            "failed claude base must refuse recorded launch with legacy record.agent on claude",
+        )
         .to_string();
     assert!(via_override.contains("claude.md"), "{via_override}");
 }
