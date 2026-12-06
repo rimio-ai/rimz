@@ -441,13 +441,45 @@ pub fn load_with_roots(
     });
     let mut project_definition_errors: Vec<String> =
         resolved.errors.iter().map(ToString::to_string).collect();
-    for (team_name, team) in repo.teams.0 {
-        match agents_spec::validate_team(
-            &team_name,
-            &team,
-            &loaded_repo_profiles,
-            &CommandsConfig::default(),
-        ) {
+    let repo_commands = CommandsConfig::default();
+    for (team_name, mut team) in repo.teams.0 {
+        let validated = if team.leader.is_none() {
+            match agents_spec::default_team_leader(
+                &team.roles,
+                team.layout.as_deref(),
+                &loaded_repo_profiles,
+                &repo_commands,
+            ) {
+                Ok(Some(leader)) => {
+                    team.leader = Some(leader);
+                    agents_spec::validate_team(
+                        &team_name,
+                        &team,
+                        &loaded_repo_profiles,
+                        &repo_commands,
+                    )
+                    .map_err(|error| match error {
+                        LayoutErr::AmbiguousPromptLeader { token } => {
+                            LayoutErr::DefaultLeaderAmbiguous {
+                                team: team_name.clone(),
+                                token,
+                            }
+                        }
+                        LayoutErr::NoPromptTarget => LayoutErr::DefaultLeaderUnavailable {
+                            team: team_name.clone(),
+                        },
+                        other => other,
+                    })
+                }
+                Ok(None) => Err(LayoutErr::DefaultLeaderUnavailable {
+                    team: team_name.clone(),
+                }),
+                Err(error) => Err(error),
+            }
+        } else {
+            agents_spec::validate_team(&team_name, &team, &loaded_repo_profiles, &repo_commands)
+        };
+        match validated {
             Ok(()) => {
                 failed_teams.remove(&team_name);
                 teams.0.insert(team_name, team);
@@ -461,9 +493,12 @@ pub fn load_with_roots(
                 teams.0.remove(&team_name);
                 failed_teams.insert(team_name, error.to_string());
             }
-            // A team without a leader fails alone, and room entry warns about it as it does
-            // about a project row that did not load.
-            Err(error @ LayoutErr::MissingLeader { .. }) => {
+            // A team whose omitted leader cannot default fails alone, and room entry warns about
+            // it as it does about a project row that did not load.
+            Err(
+                error @ (LayoutErr::DefaultLeaderUnavailable { .. }
+                | LayoutErr::DefaultLeaderAmbiguous { .. }),
+            ) => {
                 let detail = format!("{}: {error}", config_path.display());
                 teams.0.remove(&team_name);
                 project_definition_errors.push(detail.clone());

@@ -59,7 +59,7 @@ fn teams_show_refuses_a_failed_team_with_its_failure_detail() {
     );
     fixture.env.write_config(
         &fixture.env.project_root,
-        "[profiles.hand]\ndescription = 'Hand'\nharness = 'claude'\n\
+        "[profiles.hand]\nharness = 'claude'\n\
          [agents.teams.crew]\nroles = [{role = 'lead', profile = 'hand'}]\n",
     );
     let grant = fixture
@@ -77,7 +77,7 @@ fn teams_show_refuses_a_failed_team_with_its_failure_detail() {
     };
     for (team, cause) in [
         ("broken", "selects unknown profile 'ghost'"),
-        ("crew", "team `crew` must declare a `leader`"),
+        ("crew", "has no non-empty `description =`"),
     ] {
         let stop = fixture
             .env

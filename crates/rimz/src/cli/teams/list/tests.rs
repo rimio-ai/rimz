@@ -88,7 +88,7 @@ fn keep_warm_reports_use_resolved_role_over_team_fields() {
 }
 
 #[test]
-fn a_team_report_names_only_the_declared_leader() {
+fn a_team_report_names_only_the_stored_leader() {
     let report = |team: &str| {
         let team: Team = toml::from_str(team).unwrap();
         let report = definition_report(
@@ -105,18 +105,12 @@ fn a_team_report_names_only_the_declared_leader() {
         report("leader = 'codex'\nlayout = 'claude,codex'"),
         (Some("codex".to_owned()), true, None)
     );
+    // Raw un-loaded teams with `leader: None` do not synthesize a fallback in `definition_report`.
     for leaderless in [
         "layout = 'claude,codex'",
         "roles = [{ role = 'planner', profile = 'claude' }]",
     ] {
-        let (leader, valid, error) = report(leaderless);
-        assert_eq!((leader, valid), (None, false), "{leaderless}");
-        assert!(
-            error
-                .as_deref()
-                .is_some_and(|error| error.contains("must declare a `leader`")),
-            "{leaderless}: {error:?}"
-        );
+        assert_eq!(report(leaderless), (None, true, None), "{leaderless}");
     }
 }
 

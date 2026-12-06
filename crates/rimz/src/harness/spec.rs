@@ -699,14 +699,20 @@ pub enum LayoutErr {
         leader: String,
         valid_roles: String,
     },
-    #[error("team `{team}` must declare a `leader`; {fix}")]
-    MissingLeader { team: String, fix: String },
     #[error(
         "the launch prompt leader `{token}` is ambiguous because this layout has several `{token}` cells; give the first cell an inline role (`{token}:lead,{token}`), use a unique profile plus `leader` on a named team, or launch without a prompt and `rimz message` the right agent"
     )]
     AmbiguousPromptLeader { token: String },
     #[error("this layout has no agent cell to receive a prompt")]
     NoPromptTarget,
+    #[error(
+        "team `{team}` omits `leader`, and its first layout agent `{token}` appears on several cells; give the first agent a distinct profile and set `leader`, or set `leader` explicitly"
+    )]
+    DefaultLeaderAmbiguous { team: String, token: String },
+    #[error(
+        "team `{team}` omits `leader`, and its layout has no agent cell; add an agent cell or set `leader` explicitly"
+    )]
+    DefaultLeaderUnavailable { team: String },
     #[error("invalid team name `{name}`; team names cannot contain `.` or `/`")]
     InvalidTeamName { name: String },
     #[error(
@@ -1065,7 +1071,7 @@ pub(crate) fn validate_team_roster(
     profiles: &ProfilesConfig,
     commands: &CommandsConfig,
 ) -> Result<()> {
-    let prepared = prepare_team(name, team, profiles, commands, no_flags(), None)?;
+    let prepared = prepare_team(name, team, profiles, no_flags(), None)?;
     if team.layout.is_some() {
         compile_team(name, prepared, profiles, commands, no_flags())?;
     }
@@ -1352,7 +1358,7 @@ fn resolve_team_with_selection(
         .0
         .get(name)
         .expect("team resolution called with a known team name");
-    let mut prepared = prepare_team(name, team, profiles, commands, selection, None)?;
+    let mut prepared = prepare_team(name, team, profiles, selection, None)?;
     resolve_team_prompts(name, &mut prepared)?;
     validate_flip_compact(
         name,
@@ -1411,6 +1417,52 @@ fn written_token(
         Cell::Agent(cell) => prompt_leader_token(&cell).map(str::to_owned),
         Cell::Command { .. } => None,
     })
+}
+
+/// First declared role placed in `layout`, falling back to `first` when no layout is written or
+/// none of its cells parse as a declared role.
+pub(crate) fn default_role_leader<'a>(
+    first: &'a RoleBinding,
+    rest: &'a [RoleBinding],
+    layout: Option<&str>,
+) -> &'a str {
+    let roles = std::iter::once(first).chain(rest);
+    layout
+        .and_then(|raw| parse_layout_structure(raw).ok())
+        .and_then(|structure| {
+            structure.cells().find_map(|cell| {
+                roles
+                    .clone()
+                    .find(|binding| binding.role == cell)
+                    .map(|binding| binding.role.as_str())
+            })
+        })
+        .unwrap_or(first.role.as_str())
+}
+
+/// Default `leader` for a team that omits one: the first declared role placed in `layout` (or the
+/// first declared role when no layout is written or none of its cells parse as a role), or for a
+/// roleless team the first agent cell's [`written_token`]. Returns `Ok(None)` when a team has
+/// neither roles nor an agent cell in its layout.
+pub(crate) fn default_team_leader(
+    roles: &[RoleBinding],
+    layout: Option<&str>,
+    profiles: &ProfilesConfig,
+    commands: &CommandsConfig,
+) -> Result<Option<String>> {
+    if let Some((first, rest)) = roles.split_first() {
+        return Ok(Some(default_role_leader(first, rest, layout).to_owned()));
+    }
+    let Some(raw) = layout else {
+        return Ok(None);
+    };
+    let structure = parse_layout_structure(raw)?;
+    for word in structure.cells() {
+        if let Some(token) = written_token(word, profiles, commands)? {
+            return Ok(Some(token));
+        }
+    }
+    Ok(None)
 }
 
 /// Mark the one cell of `layout` that holds team `team_name`'s leader seat
@@ -1480,14 +1532,7 @@ fn resolve_team_role(
         .0
         .get(team_name)
         .expect("team role resolution called with a known team name");
-    let mut prepared = prepare_team(
-        team_name,
-        team,
-        profiles,
-        commands,
-        selection,
-        Some(role_name),
-    )?;
+    let mut prepared = prepare_team(team_name, team, profiles, selection, Some(role_name))?;
     resolve_team_prompts(team_name, &mut prepared)?;
     validate_flip_compact(
         team_name,
@@ -3328,14 +3373,10 @@ fn prepare_team<'a>(
     name: &str,
     team: &'a Team,
     profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
     selection: &Selection,
     launched_role: Option<&str>,
 ) -> Result<PreparedTeam<'a>> {
     validate_team_header(name, team)?;
-    if team.leader.is_none() {
-        return Err(missing_leader(name, team, profiles, commands));
-    }
     let unlaunched = selection.without_flags();
     let mut roles = Vec::with_capacity(team.roles.len());
     for binding in &team.roles {
@@ -3616,53 +3657,6 @@ fn wrap_choices<'a>(label: &str, names: impl IntoIterator<Item = &'a str>) -> St
         width += name.width();
     }
     wrapped
-}
-
-/// The refusal of a team that declares no `leader`, naming what its `leader` may name: one of its
-/// roles, or for a roleless team a [`written_token`] that only one of its cells carries.
-fn missing_leader(
-    name: &str,
-    team: &Team,
-    profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
-) -> LayoutErr {
-    let fix = match team.layout.as_deref() {
-        Some(layout) if team.roles.is_empty() => {
-            let tokens = parse_layout_structure(layout)
-                .map(|structure| {
-                    structure
-                        .cells()
-                        .filter_map(|word| written_token(word, profiles, commands).ok().flatten())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            let unique = tokens
-                .iter()
-                .filter(|token| tokens.iter().filter(|other| other == token).count() == 1)
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-            if unique.is_empty() {
-                format!(
-                    "no cell of its layout {layout} has a profile or kind of its own, so give one \
-                     cell a profile no other cell carries and add `leader = \"<profile>\"` naming it"
-                )
-            } else {
-                format!(
-                    "add `leader = \"<profile>\"` naming the profile or kind that only one of its \
-                     layout cells carries: {}",
-                    unique.join(", ")
-                )
-            }
-        }
-        _ => format!(
-            "add `leader = \"<role>\"` naming one of its roles: {}",
-            valid_team_roles(team)
-        ),
-    };
-    LayoutErr::MissingLeader {
-        team: name.to_owned(),
-        fix,
-    }
 }
 
 pub(super) fn valid_team_roles(team: &Team) -> String {

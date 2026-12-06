@@ -355,6 +355,10 @@ pub(super) struct TeamFrontmatter {
     #[serde(rename = "description")]
     _description: Option<String>,
     pub layout: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "crate::config::agents::deserialize_optional_nonempty"
+    )]
     pub leader: Option<String>,
     #[serde(default, deserialize_with = "list")]
     pub stages: Option<Vec<String>>,

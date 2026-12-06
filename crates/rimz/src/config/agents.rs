@@ -1097,7 +1097,11 @@ pub struct Team {
     pub keep_warm: Option<super::KeepWarmPolicy>,
     #[serde(default)]
     pub roles: Vec<RoleBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_nonempty",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub leader: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<String>,
@@ -1129,6 +1133,14 @@ pub struct Team {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub append_system_prompt_files: Vec<PromptSource>,
+}
+
+/// Reads an optional string field treating blank/whitespace-only text as absent (`None`),
+/// so omitted and blank values normalize once at deserialization.
+pub(crate) fn deserialize_optional_nonempty<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.filter(|value| !value.trim().is_empty()))
 }
 
 pub const DONE_STAGE: &str = "Done";
