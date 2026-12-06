@@ -30,7 +30,7 @@ pub(crate) struct SendFlags {
     pub(crate) all: bool,
     /// Launch the agent if the address matches none: a kind (`@codex`) or a profile
     /// (`@planner`) opens a fresh agent in the channel with this text as its first
-    /// prompt. An instance handle (pet name, ordinal) cannot create.
+    /// prompt. An instance handle (pet name, ordinal) and `@leader` cannot create.
     #[arg(long)]
     pub(crate) create: bool,
     /// Use RimZ's smart compact-first send when a resting agent's context window is at

@@ -50,8 +50,9 @@ const LONG_ABOUT: &str = r#"Send text to an agent, and manage what you have sent
 pub struct MessageArgs {
     #[command(subcommand)]
     command: Option<MessageSubcmd>,
-    /// Agent mention for the bare message form, or `-` to read one address per line from
-    /// stdin; with `--filter`, the message instead.
+    /// Agent mention (`@handle`, `@leader`, `@me`, `@all`, or `@handle#lane`) for the bare
+    /// message form, or `-` to read one address per line from stdin; with `--filter`, the message
+    /// instead.
     #[arg(add = clap_complete::ArgValueCandidates::new(
         crate::cli::complete::message_targets
     ))]

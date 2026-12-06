@@ -160,7 +160,7 @@ The transition prints in the accent tone and the note faint, with further note l
 
 ## What the human view hides
 
-Channel and room human views (`#<channel>`, `@all`, `@all#<channel>`, or no target) leave out RimZ's own deliveries, so a multi-agent conversation shows the work and not the wakeups that resumed it. One-agent views (`@<handle>`, `@<handle>#<channel>`, `@me`, a pane id, a session id, or `run_<id>`) keep every one of them, rendering each RimZ-origin entry with the `rimz` chip and threading its turn's replies beneath it. `--json` keeps every entry in every scope.
+Channel and room human views (`#<channel>`, `@all`, `@all#<channel>`, or no target) leave out RimZ's own deliveries, so a multi-agent conversation shows the work and not the wakeups that resumed it. One-agent views (`@<handle>`, `@<handle>#<channel>`, `@me`, `@leader`, `@leader#<channel>`, a pane id, a session id, or `run_<id>`) keep every one of them, rendering each RimZ-origin entry with the `rimz` chip and threading its turn's replies beneath it. `--json` keeps every entry in every scope.
 
 | Hidden in channel and room views | Source |
 | --- | --- |
