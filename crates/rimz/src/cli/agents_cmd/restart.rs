@@ -50,7 +50,7 @@ pub(super) fn restart_agent(
                 )
                 .into());
             };
-            if !all {
+            if !all || rimz::address::is_leader(reference) {
                 let snapshot = ctx.fold_agent_context(ctx.alive_snapshot()?);
                 let agent = crate::cli::resolve_agent_one(
                     &ctx.store,

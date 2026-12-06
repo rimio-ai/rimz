@@ -107,6 +107,168 @@ fn paste_addresses_round_trip_from_every_reader() {
 }
 
 #[test]
+fn instance_address_pins_the_agent_instance_across_peer_arrivals() {
+    let mut snapshot = empty_snapshot();
+    let mut roled = agent("claude", "sess-roled", Some("pair"), "terminal_1");
+    roled.role = Some("coder".into());
+    roled.name = Some("swift-otter".into());
+
+    let mut roleless = agent("codex", "sess-roleless", Some("pair"), "terminal_2");
+    roleless.name = Some("calm-owl".into());
+
+    let mut profiled = agent("claude", "sess-profiled", Some("pair"), "terminal_3");
+    profiled.profile = Some("fast".into());
+    profiled.name = Some("bold-fox".into());
+
+    let mut provisional = agent("claude", "launch_provisional", Some("pair"), "terminal_4");
+    provisional.pane = None;
+    provisional.name = Some("neat-jay".into());
+
+    let mut loose = agent("claude", "sess-loose", None, "terminal_5");
+    loose.name = Some("lucid-atlas".into());
+
+    let mut legacy_leader = agent("claude", "sess-legacy", Some("pair"), "terminal_6");
+    legacy_leader.name = Some("leader".into());
+    legacy_leader.name_explicit = true;
+
+    let mut role_named = agent("claude", "sess-role-named", Some("pair"), "terminal_7");
+    role_named.role = Some("reviewer".into());
+    role_named.name = Some("reviewer".into());
+
+    let unnamed = agent("claude", "sess-unnamed", Some("pair"), "terminal_8");
+    let unnamed_prov_pane = agent("claude", "launch_prov_pane", Some("pair"), "terminal_9");
+    let mut unnamed_prov_bare = agent("claude", "launch_prov_bare", Some("pair"), "terminal_10");
+    unnamed_prov_bare.pane = None;
+
+    snapshot.agents = vec![
+        roled.clone(),
+        roleless.clone(),
+        profiled.clone(),
+        provisional.clone(),
+        loose.clone(),
+        legacy_leader.clone(),
+        role_named.clone(),
+        unnamed.clone(),
+        unnamed_prov_pane.clone(),
+        unnamed_prov_bare.clone(),
+    ]
+    .into();
+
+    // Arrival snapshot: add peers sharing kind, role, and profile in `#pair`.
+    let mut peer_roled = agent("claude", "sess-peer-roled", Some("pair"), "terminal_11");
+    peer_roled.role = Some("coder".into());
+    peer_roled.name = Some("keen-wren".into());
+    let mut peer_roleless = agent("codex", "sess-peer-roleless", Some("pair"), "terminal_12");
+    peer_roleless.name = Some("warm-lynx".into());
+    let mut peer_profiled = agent("claude", "sess-peer-profiled", Some("pair"), "terminal_13");
+    peer_profiled.profile = Some("fast".into());
+    peer_profiled.name = Some("cool-hare".into());
+    let mut peer_role_named = agent(
+        "claude",
+        "sess-peer-role-named",
+        Some("pair"),
+        "terminal_14",
+    );
+    peer_role_named.role = Some("reviewer".into());
+    peer_role_named.name = Some("brisk-vole".into());
+
+    let mut after_arrivals = snapshot.clone();
+    std::sync::Arc::make_mut(&mut after_arrivals.agents).extend([
+        peer_roled,
+        peer_roleless,
+        peer_profiled,
+        peer_role_named,
+    ]);
+
+    for reader in [context(None), context(Some("pair")), context(Some("other"))] {
+        for pinned in [
+            &roled,
+            &roleless,
+            &profiled,
+            &provisional,
+            &legacy_leader,
+            &role_named,
+            &unnamed,
+            &unnamed_prov_pane,
+        ] {
+            let pin = instance_address(pinned, &snapshot, &reader);
+            let resolved = resolve_many(&after_arrivals, &pin, None, &reader);
+            assert!(
+                matches!(&resolved, Ok(matches) if matches.as_slice() == [pinned]),
+                "pin {pin} for {} from {reader:?} must survive peer arrivals: {resolved:?}",
+                pinned.agent_id
+            );
+
+            // Once the pinned instance leaves while its same-kind/role/profile peers remain,
+            // the pin must stop matching rather than following a peer.
+            let mut without_pinned = after_arrivals.clone();
+            std::sync::Arc::make_mut(&mut without_pinned.agents)
+                .retain(|candidate| candidate.agent_id != pinned.agent_id);
+            assert!(
+                resolve_many(&without_pinned, &pin, None, &reader).is_err(),
+                "pin {pin} for {} must not follow a peer after exit",
+                pinned.agent_id
+            );
+        }
+    }
+
+    assert_eq!(
+        instance_address(&roled, &snapshot, &context(Some("pair"))),
+        "@swift-otter#pair"
+    );
+    assert_eq!(
+        instance_address(&provisional, &snapshot, &context(Some("pair"))),
+        "@neat-jay#pair"
+    );
+    assert_eq!(
+        instance_address(&loose, &snapshot, &context(None)),
+        "@lucid-atlas"
+    );
+    assert_eq!(
+        instance_address(&loose, &snapshot, &context(Some("pair"))),
+        "@sess-loose"
+    );
+    assert_eq!(
+        instance_address(&legacy_leader, &snapshot, &context(Some("pair"))),
+        "@sess-legacy"
+    );
+    assert_eq!(
+        instance_address(&role_named, &snapshot, &context(Some("pair"))),
+        "@sess-role-named"
+    );
+    assert_eq!(
+        instance_address(&unnamed, &snapshot, &context(Some("pair"))),
+        "@sess-unnamed"
+    );
+    assert_eq!(
+        instance_address(&unnamed_prov_pane, &snapshot, &context(Some("pair"))),
+        "zellij:terminal_9"
+    );
+    assert_eq!(
+        instance_address(&unnamed_prov_bare, &snapshot, &context(Some("pair"))),
+        "@launch_prov_bare"
+    );
+
+    // Absent rows fall back without needing membership in the live roster.
+    let absent_reg = agent("claude", "sess-absent", Some("pair"), "terminal_20");
+    assert_eq!(
+        instance_address(&absent_reg, &snapshot, &context(None)),
+        "@sess-absent"
+    );
+    let mut absent_prov = agent("claude", "launch_absent", Some("pair"), "terminal_21");
+    absent_prov.name = Some("quiet-dove".into());
+    assert_eq!(
+        instance_address(&absent_prov, &snapshot, &context(None)),
+        "@quiet-dove#pair"
+    );
+    absent_prov.name = None;
+    assert_eq!(
+        instance_address(&absent_prov, &snapshot, &context(None)),
+        "@launch_absent"
+    );
+}
+
+#[test]
 fn resolve_prefers_name_ordinal_kind_then_session_prefix() {
     let mut snapshot = empty_snapshot();
     let mut alpha = agent("claude", "session-alpha", Some("main"), "terminal_1");
@@ -3136,4 +3298,562 @@ fn replaced_row_yields_its_name_to_its_holder_while_keeping_session_id() {
         ));
     }
     assert_eq!(results, expected);
+}
+
+fn team_agent(
+    kind: &str,
+    id: &str,
+    channel: Option<&str>,
+    pane: &str,
+    team: &str,
+    role: Option<&str>,
+) -> AgentState {
+    let mut row = agent(kind, id, channel, pane);
+    row.team = Some(team.to_owned());
+    row.role = role.map(str::to_owned);
+    row
+}
+
+fn role_seat(role: &str) -> crate::config::effective::TeamLeaderSeat {
+    crate::config::effective::TeamLeaderSeat::Role(role.to_owned())
+}
+
+fn ordinal_seat(label: &str, index: usize) -> crate::config::effective::TeamLeaderSeat {
+    crate::config::effective::TeamLeaderSeat::Ordinal {
+        label: label.to_owned(),
+        index,
+    }
+}
+
+#[test]
+fn leader_grammar_is_single_agent_non_broadcast_non_create_and_never_matches_stored_name() {
+    assert!(is_leader("@leader"));
+    assert!(is_leader("leader"));
+    assert!(is_leader("@leader#feat-x"));
+    assert!(!is_leader("@coder"));
+    assert!(!is_leader("tmux:%1"));
+    assert!(!is_broadcast("@leader"));
+    assert!(!is_broadcast("@leader#feat-x"));
+    assert_eq!(create_mention("@leader", None, None), Ok(None));
+    assert_eq!(create_mention("@leader#feat-x", None, None), Ok(None));
+    assert_eq!(
+        parse_selector("@leader#feat-x"),
+        Ok(("leader".to_owned(), Some("feat-x".to_owned())))
+    );
+
+    let mut legacy = agent("claude", "sess-legacy", Some("feat"), "terminal_1");
+    legacy.name = Some("leader".to_owned());
+    legacy.name_explicit = true;
+    let mut snapshot = empty_snapshot();
+    snapshot.agents = vec![legacy].into();
+    assert!(matches!(
+        resolve_many(&snapshot, "@leader", None, &context(Some("feat"))),
+        Err(TargetErr::NoMatchInChannel { .. } | TargetErr::NoMatch { .. })
+    ));
+    let peers = addressable_agents(&snapshot);
+    assert_ne!(agent_handle(peers[0], &peers, false), "@leader");
+}
+
+#[test]
+fn resolve_leader_finds_roled_roleless_and_molted_leaders() {
+    let planner = team_agent(
+        "claude",
+        "sess-plan",
+        Some("feat"),
+        "terminal_1",
+        "forge",
+        Some("planner"),
+    );
+    let coder = team_agent(
+        "codex",
+        "sess-code",
+        Some("feat"),
+        "terminal_2",
+        "forge",
+        Some("coder"),
+    );
+    let mut snapshot = empty_snapshot();
+    snapshot.agents = vec![planner, coder].into();
+    let forge = role_seat("planner");
+
+    // Bare in caller's lane, explicit #lane, flag scope, and unscoped single cohort.
+    for (raw, flag, ctx) in [
+        ("@leader", None, context(Some("feat"))),
+        ("@leader#feat", None, context(Some("other"))),
+        ("@leader", Some("feat"), context(Some("other"))),
+        ("@leader", None, context(None)),
+    ] {
+        let resolved = resolve_leader(&snapshot, raw, flag, &ctx, |_| Ok(Some(forge.clone())))
+            .unwrap_or_else(|err| panic!("{raw} {flag:?} {ctx:?}: {err}"));
+        assert_eq!(resolved.agent_id.as_str(), "sess-plan");
+    }
+
+    // Molt successor replaces predecessor, and claimed beats unclaimed.
+    let mut old_leader = team_agent(
+        "claude",
+        "sess-old",
+        Some("feat"),
+        "terminal_1",
+        "forge",
+        Some("planner"),
+    );
+    old_leader.replaced = true;
+    let mut unclaimed = team_agent(
+        "claude",
+        "sess-unclaimed",
+        Some("feat"),
+        "terminal_9",
+        "forge",
+        Some("planner"),
+    );
+    unclaimed.pane = None;
+    unclaimed.agent_id = AgentSessionId::from("launch_unclaimed");
+    let claimed = team_agent(
+        "claude",
+        "sess-new",
+        Some("feat"),
+        "terminal_3",
+        "forge",
+        Some("planner"),
+    );
+    snapshot.agents = vec![old_leader, unclaimed, claimed].into();
+    let resolved = resolve_leader(&snapshot, "@leader", None, &context(Some("feat")), |_| {
+        Ok(Some(forge.clone()))
+    })
+    .unwrap();
+    assert_eq!(resolved.agent_id.as_str(), "sess-new");
+
+    // Roleless team (peer): matches written leader cell ordinal, even when
+    // `--harness`/`--tier` or `molt --harness` reroutes a cell's kind.
+    let mut peer_claude = team_agent(
+        "claude",
+        "sess-claude",
+        Some("pair"),
+        "terminal_1",
+        "peer",
+        None,
+    );
+    peer_claude.launch_ordinal = Some(0);
+    let mut peer_codex = team_agent(
+        "codex",
+        "sess-codex",
+        Some("pair"),
+        "terminal_2",
+        "peer",
+        None,
+    );
+    peer_codex.launch_ordinal = Some(1);
+    let mut peer_snapshot = empty_snapshot();
+    peer_snapshot.agents = vec![peer_claude, peer_codex].into();
+    let peer_seat = ordinal_seat("claude", 0);
+    let resolved = resolve_leader(
+        &peer_snapshot,
+        "@leader",
+        None,
+        &context(Some("pair")),
+        |_| Ok(Some(peer_seat.clone())),
+    )
+    .unwrap();
+    assert_eq!(resolved.agent_id.as_str(), "sess-claude");
+
+    // `--harness codex` reroutes both cells to codex; cell 0 still leads.
+    let mut rerouted_a = team_agent(
+        "codex",
+        "sess-codex-0",
+        Some("pair"),
+        "terminal_1",
+        "peer",
+        None,
+    );
+    rerouted_a.launch_ordinal = Some(0);
+    let mut rerouted_b = team_agent(
+        "codex",
+        "sess-codex-1",
+        Some("pair"),
+        "terminal_2",
+        "peer",
+        None,
+    );
+    rerouted_b.launch_ordinal = Some(1);
+    let mut rerouted_codex = empty_snapshot();
+    rerouted_codex.agents = vec![rerouted_a, rerouted_b].into();
+    let resolved = resolve_leader(
+        &rerouted_codex,
+        "@leader",
+        None,
+        &context(Some("pair")),
+        |_| Ok(Some(peer_seat.clone())),
+    )
+    .unwrap();
+    assert_eq!(resolved.agent_id.as_str(), "sess-codex-0");
+
+    // `--harness claude` routes both cells to claude; only cell 0 leads.
+    let mut both_claude_a = team_agent(
+        "claude",
+        "sess-claude-0",
+        Some("pair"),
+        "terminal_1",
+        "peer",
+        None,
+    );
+    both_claude_a.launch_ordinal = Some(0);
+    let mut both_claude_b = team_agent(
+        "claude",
+        "sess-claude-1",
+        Some("pair"),
+        "terminal_2",
+        "peer",
+        None,
+    );
+    both_claude_b.launch_ordinal = Some(1);
+    let mut rerouted_claude = empty_snapshot();
+    rerouted_claude.agents = vec![both_claude_a, both_claude_b].into();
+    let resolved = resolve_leader(
+        &rerouted_claude,
+        "@leader",
+        None,
+        &context(Some("pair")),
+        |_| Ok(Some(peer_seat.clone())),
+    )
+    .unwrap();
+    assert_eq!(resolved.agent_id.as_str(), "sess-claude-0");
+
+    // `molt --harness codex` on cell 0: successor keeps launch_ordinal 0 and leads.
+    let mut molted_old = team_agent(
+        "claude",
+        "sess-old-0",
+        Some("pair"),
+        "terminal_1",
+        "peer",
+        None,
+    );
+    molted_old.launch_ordinal = Some(0);
+    molted_old.replaced = true;
+    let mut molted_new = team_agent(
+        "codex",
+        "sess-molted-0",
+        Some("pair"),
+        "terminal_3",
+        "peer",
+        None,
+    );
+    molted_new.launch_ordinal = Some(0);
+    let mut peer_member = team_agent(
+        "codex",
+        "sess-peer-1",
+        Some("pair"),
+        "terminal_2",
+        "peer",
+        None,
+    );
+    peer_member.launch_ordinal = Some(1);
+    let mut molted_snapshot = empty_snapshot();
+    molted_snapshot.agents = vec![molted_old, molted_new, peer_member].into();
+    let resolved = resolve_leader(
+        &molted_snapshot,
+        "@leader",
+        None,
+        &context(Some("pair")),
+        |_| Ok(Some(peer_seat.clone())),
+    )
+    .unwrap();
+    assert_eq!(resolved.agent_id.as_str(), "sess-molted-0");
+
+    // Roleless team with second cell as leader: matches cell ordinal 1 vs 0.
+    let mut bare = team_agent(
+        "claude",
+        "sess-bare",
+        Some("pair"),
+        "terminal_1",
+        "duo",
+        None,
+    );
+    bare.launch_ordinal = Some(0);
+    let mut profiled = team_agent(
+        "claude",
+        "sess-writer",
+        Some("pair"),
+        "terminal_2",
+        "duo",
+        None,
+    );
+    profiled.profile = Some("writer".to_owned());
+    profiled.launch_ordinal = Some(1);
+    let mut duo_snapshot = empty_snapshot();
+    duo_snapshot.agents = vec![bare, profiled].into();
+    assert_eq!(
+        resolve_leader(
+            &duo_snapshot,
+            "@leader",
+            None,
+            &context(Some("pair")),
+            |_| Ok(Some(ordinal_seat("writer", 1)))
+        )
+        .unwrap()
+        .agent_id
+        .as_str(),
+        "sess-writer"
+    );
+    assert_eq!(
+        resolve_leader(
+            &duo_snapshot,
+            "@leader",
+            None,
+            &context(Some("pair")),
+            |_| Ok(Some(ordinal_seat("claude", 0)))
+        )
+        .unwrap()
+        .agent_id
+        .as_str(),
+        "sess-bare"
+    );
+}
+
+#[test]
+fn resolve_leader_returns_typed_refusals_with_fixes() {
+    let forge = role_seat("planner");
+
+    // 1. No cohort in scope (empty room, and scoped lane with cohort elsewhere).
+    let empty = empty_snapshot();
+    let err = resolve_leader(&empty, "@leader", None, &context(None), |_| Ok(None)).unwrap_err();
+    assert!(matches!(err, TargetErr::NoTeamCohort { .. }), "{err:?}");
+    assert!(err.is_leader_refusal());
+    assert!(err.to_string().contains("rimz teams"), "{err}");
+
+    let mut elsewhere = empty_snapshot();
+    elsewhere.agents = vec![team_agent(
+        "claude",
+        "sess-b",
+        Some("feat-b"),
+        "terminal_1",
+        "forge",
+        Some("planner"),
+    )]
+    .into();
+    let err = resolve_leader(
+        &elsewhere,
+        "@leader",
+        None,
+        &context(Some("feat-a")),
+        |_| Ok(Some(forge.clone())),
+    )
+    .unwrap_err();
+    assert!(matches!(err, TargetErr::NoTeamCohort { .. }), "{err:?}");
+    assert!(err.to_string().contains("#feat-a"), "{err}");
+    assert!(err.to_string().contains("@leader#feat-b"), "{err}");
+
+    // 1b. No cohort in scope while two cohorts share another lane -> lists member handles,
+    // never unpasteable `<team>#<lane>` instance ids.
+    let mut shared_elsewhere = empty_snapshot();
+    shared_elsewhere.agents = vec![
+        team_agent(
+            "claude",
+            "sess-a",
+            Some("other"),
+            "terminal_1",
+            "forge",
+            Some("planner"),
+        ),
+        team_agent(
+            "codex",
+            "sess-b",
+            Some("other"),
+            "terminal_2",
+            "recon",
+            Some("scout"),
+        ),
+    ]
+    .into();
+    let err = resolve_leader(
+        &shared_elsewhere,
+        "@leader#empty",
+        None,
+        &context(None),
+        |_| panic!("NoTeamCohort must not load team definitions"),
+    )
+    .unwrap_err();
+    assert!(matches!(err, TargetErr::NoTeamCohort { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("@planner#other") && text.contains("@scout#other"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("forge#other") && !text.contains("recon#other"),
+        "elsewhere hint must list pasteable member handles, not team instances: {text}"
+    );
+
+    // 2a. Multiple cohorts across channels (unscoped caller -> lists @leader#<lane>).
+    let mut multi_lane = empty_snapshot();
+    multi_lane.agents = vec![
+        team_agent(
+            "claude",
+            "sess-a",
+            Some("feat-a"),
+            "terminal_1",
+            "forge",
+            Some("planner"),
+        ),
+        team_agent(
+            "claude",
+            "sess-b",
+            Some("feat-b"),
+            "terminal_2",
+            "recon",
+            Some("scout"),
+        ),
+    ]
+    .into();
+    let err =
+        resolve_leader(&multi_lane, "@leader", None, &context(None), |_| Ok(None)).unwrap_err();
+    assert!(matches!(err, TargetErr::AmbiguousCohort { .. }), "{err:?}");
+    assert!(err.is_leader_refusal());
+    let text = err.to_string();
+    assert!(
+        text.contains("@leader#feat-a") && text.contains("@leader#feat-b"),
+        "{text}"
+    );
+
+    // 2b. Two cohorts in ONE channel -> names live members without loading team definitions.
+    let mut same_lane = empty_snapshot();
+    same_lane.agents = vec![
+        team_agent(
+            "claude",
+            "sess-a",
+            Some("feat"),
+            "terminal_1",
+            "forge",
+            Some("planner"),
+        ),
+        team_agent(
+            "codex",
+            "sess-b",
+            Some("feat"),
+            "terminal_2",
+            "recon",
+            Some("scout"),
+        ),
+    ]
+    .into();
+    let err = resolve_leader(&same_lane, "@leader#feat", None, &context(None), |_| {
+        panic!("AmbiguousCohort must not load team definitions")
+    })
+    .unwrap_err();
+    assert!(matches!(err, TargetErr::AmbiguousCohort { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("forge#feat")
+            && text.contains("recon#feat")
+            && text.contains("@planner#feat")
+            && text.contains("@scout#feat"),
+        "{text}"
+    );
+
+    // 2c. Mixed lanes across room -> unique lane suggests @leader#<lane>, shared lane names
+    // members.
+    let mut mixed_agents = same_lane.agents.as_ref().clone();
+    mixed_agents.push(team_agent(
+        "claude",
+        "sess-c",
+        Some("solo"),
+        "terminal_3",
+        "forge",
+        Some("planner"),
+    ));
+    let mut mixed = empty_snapshot();
+    mixed.agents = mixed_agents.into();
+    let err = resolve_leader(&mixed, "@leader", None, &context(None), |_| {
+        panic!("AmbiguousCohort must not load team definitions")
+    })
+    .unwrap_err();
+    assert!(matches!(err, TargetErr::AmbiguousCohort { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("@planner#feat")
+            && text.contains("@scout#feat")
+            && text.contains("@leader#solo"),
+        "{text}"
+    );
+
+    // 3. Team not configured or failed to load.
+    let mut one_cohort = empty_snapshot();
+    one_cohort.agents = vec![team_agent(
+        "codex",
+        "sess-code",
+        Some("feat"),
+        "terminal_2",
+        "forge",
+        Some("coder"),
+    )]
+    .into();
+    let err = resolve_leader(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
+        Ok(None)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, TargetErr::TeamLeaderUnavailable { .. }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("no longer configured"), "{err}");
+    assert!(err.to_string().contains("@coder#feat"), "{err}");
+
+    let err = resolve_leader(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
+        Err("bad yaml".to_owned())
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, TargetErr::TeamLeaderUnavailable { .. }),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("bad yaml"), "{err}");
+
+    // 4. Leader seat not live -> wording matches reconcile and names live members.
+    let err = resolve_leader(&one_cohort, "@leader", None, &context(Some("feat")), |_| {
+        Ok(Some(forge.clone()))
+    })
+    .unwrap_err();
+    assert!(matches!(err, TargetErr::LeaderNotLive { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("forge#feat")
+            && text.contains("is not live; message a live member:")
+            && text.contains("rimz message '@coder#feat' '<text>'"),
+        "{text}"
+    );
+
+    // 5. Two live holders of the leader role -> names concrete addresses.
+    let mut dup_a = team_agent(
+        "claude",
+        "sess-a",
+        Some("feat"),
+        "terminal_1",
+        "forge",
+        Some("planner"),
+    );
+    dup_a.name = Some("swift-otter".to_owned());
+    let mut dup_b = team_agent(
+        "claude",
+        "sess-b",
+        Some("feat"),
+        "terminal_2",
+        "forge",
+        Some("planner"),
+    );
+    dup_b.name = Some("calm-pine".to_owned());
+    let mut dup_snapshot = empty_snapshot();
+    dup_snapshot.agents = vec![dup_a, dup_b].into();
+    let err = resolve_leader(
+        &dup_snapshot,
+        "@leader",
+        None,
+        &context(Some("feat")),
+        |_| Ok(Some(forge.clone())),
+    )
+    .unwrap_err();
+    assert!(matches!(err, TargetErr::AmbiguousLeader { .. }), "{err:?}");
+    let text = err.to_string();
+    assert!(
+        text.contains("@swift-otter#feat") && text.contains("@calm-pine#feat"),
+        "{text}"
+    );
 }

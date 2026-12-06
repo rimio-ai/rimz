@@ -748,8 +748,8 @@ pub fn rewake_resumed(
     else {
         return Ok(ResumeWake::Nobody);
     };
-    let team = match load_member_team(workspace, name) {
-        Ok(team) => team,
+    let loaded = match load_member_team(workspace, name) {
+        Ok(loaded) => loaded,
         Err(err) => {
             warn!(error = %err, "resume: failed to load team configuration");
             return Ok(ResumeWake::Nobody);
@@ -763,7 +763,7 @@ pub fn rewake_resumed(
         workspace,
         store,
         name,
-        &team,
+        &loaded.team,
         member,
         &members,
         Path::new(worktree),
@@ -789,7 +789,17 @@ pub fn rewake_resumed(
     Ok(match rewake {
         Rewake::Woken(receipt) => ResumeWake::Stage(Box::new(receipt)),
         Rewake::Closed
-            if leads_resumed_team(&team, || written_leader_index(workspace, name), member) =>
+            if leads_resumed_team(
+                loaded
+                    .leader_seat()
+                    .inspect_err(|err| {
+                        warn!(error = %err, "resume: failed to resolve the team's leader seat")
+                    })
+                    .ok()
+                    .flatten()
+                    .as_ref(),
+                member,
+            ) =>
         {
             ResumeWake::Leader
         }
@@ -797,48 +807,14 @@ pub fn rewake_resumed(
     })
 }
 
-/// Whether resumed `member` holds `team`'s leader seat. A team with roles is led by the role its
-/// `leader` names. A roleless team's member records the kind `--harness` or `--tier` routed its cell
-/// to, not the cell as written, so it leads when its launch ordinal (its agent-cell index) is
-/// `written_leader`, the leader cell's index in the layout as written. A member with no ordinal
-/// leads nobody, nor does any member while that layout does not resolve.
+/// Whether resumed `member` holds the team's leader seat (`TeamLeaderSeat`: the
+/// declared role on a roled team, or the leader cell's launch ordinal in the
+/// layout as written on a roleless team). Returns `false` when no seat resolved.
 fn leads_resumed_team(
-    team: &Team,
-    written_leader: impl FnOnce() -> Option<usize>,
+    seat: Option<&crate::config::effective::TeamLeaderSeat>,
     member: &AgentState,
 ) -> bool {
-    if !team.roles.is_empty() {
-        return member.role.is_some() && member.role == team.leader;
-    }
-    member.launch_ordinal.is_some_and(|ordinal| {
-        written_leader().is_some_and(|index| usize::try_from(ordinal) == Ok(index))
-    })
-}
-
-/// The agent-cell index of team `name`'s leader in its layout as written, resolved with no
-/// `--harness` or flags; `None`, logged, when the team no longer resolves.
-fn written_leader_index(workspace: &ResolvedWorkspace, name: &str) -> Option<usize> {
-    let resolve = || -> Result<usize, MemberTeamErr> {
-        let machine = MachineConfig::load()?;
-        let effective = crate::config::effective::load(&machine, &workspace.project_root)?;
-        if !effective.teams.0.contains_key(name) {
-            return Err(MemberTeamErr::Effective(
-                crate::config::effective::EffectiveConfigErr::FailedDefinition(format!(
-                    "team `{name}` is no longer configured"
-                )),
-            ));
-        }
-        let layout = super::spec::resolve_team(
-            name,
-            &effective.teams,
-            &effective.profiles,
-            &machine.agents.commands,
-        )?;
-        Ok(super::spec::prompt_leader(&layout)?)
-    };
-    resolve()
-        .inspect_err(|err| warn!(error = %err, "resume: failed to resolve the team's leader seat"))
-        .ok()
+    seat.is_some_and(|seat| seat.matches_member(member.role.as_deref(), member.launch_ordinal))
 }
 
 /// The live members of `member`'s team cohort on its channel.
@@ -954,9 +930,9 @@ fn react_lifecycle(
                 .ok()
         });
         let member = member.filter(|member| member.team.is_some());
-        if let (Some(audit), Some(member), Some(team)) =
+        if let (Some(audit), Some(member), Some(loaded)) =
             (&audit, registered_member, registered_team.as_ref())
-            && let Err(err) = team::arm_member(workspace, &audit.agents, member, team)
+            && let Err(err) = team::arm_member(workspace, &audit.agents, member, &loaded.team)
         {
             warn!(error = %err, "lifecycle: failed to arm team signal bindings");
         }
@@ -1012,7 +988,7 @@ fn react_lifecycle(
                 }
             }
         }
-        if let (Some(audit), Some(member), Some(team)) =
+        if let (Some(audit), Some(member), Some(loaded)) =
             (&audit, registered_member, registered_team.as_ref())
             && let (Some(name), Some(worktree)) =
                 (member.team.as_deref(), member.worktree_path.as_deref())
@@ -1025,7 +1001,7 @@ fn react_lifecycle(
                 workspace,
                 store,
                 name,
-                team,
+                &loaded.team,
                 member,
                 &members,
                 Path::new(worktree),
@@ -1057,29 +1033,20 @@ pub(super) enum MemberTeamErr {
     Machine(#[from] crate::config::ConfigErr),
     #[error(transparent)]
     Effective(#[from] crate::config::effective::EffectiveConfigErr),
-    #[error(transparent)]
-    Layout(#[from] super::spec::LayoutErr),
 }
 
 pub(super) fn load_member_team(
     workspace: &ResolvedWorkspace,
     name: &str,
-) -> Result<Team, MemberTeamErr> {
+) -> Result<crate::config::effective::LoadedTeam, MemberTeamErr> {
     let machine = MachineConfig::load()?;
-    let effective = crate::config::effective::load(&machine, &workspace.project_root)?;
-    effective.block_untrusted_reference(
-        crate::config::effective::ProfileScope::Agents,
-        Some(name),
-        &machine.agents.commands,
-    )?;
-    let team = effective.teams.0.get(name).ok_or_else(|| {
-        crate::config::effective::EffectiveConfigErr::FailedDefinition(
-            effective
-                .definition_failure_for(name)
-                .unwrap_or_else(|| format!("team `{name}` is no longer configured")),
-        )
-    })?;
-    Ok(team.clone())
+    crate::config::effective::load_effective_team(&machine, Some(&workspace.project_root), name)?
+        .ok_or_else(|| {
+            crate::config::effective::EffectiveConfigErr::FailedDefinition(format!(
+                "team `{name}` is no longer configured"
+            ))
+            .into()
+        })
 }
 
 /// The pipeline as every human surface prints it: `A → [current] → Done`, terminal stage included.

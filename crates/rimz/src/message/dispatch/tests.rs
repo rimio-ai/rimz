@@ -990,6 +990,7 @@ fn resolution<'a>(
         durable_agents,
         scope: None,
         channel,
+        project_root: None,
         rollup_only,
     }
 }
@@ -1659,5 +1660,167 @@ fn room_wide_hibernate_error_aborts_fanout_wake() {
         store.list_pending_messages().unwrap().len(),
         1,
         "second target must not be enqueued after room-wide abort"
+    );
+}
+
+#[test]
+fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
+    let mut claude = agent("sess-leader", AgentStatus::Running);
+    claude.kind = AgentKind::new_unchecked("claude");
+    claude.name = Some("swift-otter".to_owned());
+    claude.team = Some("peer".to_owned());
+    claude.launch_ordinal = Some(0);
+    crate::testkit::set_lane(&mut claude, "pair");
+
+    let mut codex = agent("sess-member", AgentStatus::Idle);
+    codex.kind = AgentKind::new_unchecked("codex");
+    codex.name = Some("calm-pine".to_owned());
+    codex.team = Some("peer".to_owned());
+    codex.launch_ordinal = Some(1);
+    crate::testkit::set_lane(&mut codex, "pair");
+
+    let pane = PaneAgent {
+        checkout: None,
+        pane_id: PaneId::parse("zellij:terminal_1").unwrap(),
+        kind: AgentKind::new_unchecked("claude"),
+        agent_id: Some(claude.agent_id.clone()),
+        channel: Some("pair".to_owned()),
+        root_lane: false,
+        lane: claude.lane.clone(),
+        name: claude.name.clone(),
+        name_explicit: false,
+        profile: None,
+        role: None,
+        kind_ordinal: Some(1),
+        pane_pid: None,
+        worktree_path: None,
+        worktree_branch: None,
+    };
+    let snapshot = snapshot_with_panes(vec![claude.clone(), codex.clone()], vec![pane]);
+    let channel = context(Some("pair"));
+    let view = resolution(&snapshot, &[], &channel, false);
+
+    // 1. Resolution binds the concrete leader and its live pane, rendering the real handle.
+    let (targets, recorded) = view
+        .resolve("@leader")
+        .expect("@leader resolves peer claude");
+    assert!(!recorded);
+    assert_eq!(targets.len(), 1);
+    assert_eq!(
+        targets[0].agent.as_ref().map(|a| a.agent_id.as_str()),
+        Some("sess-leader")
+    );
+    assert!(targets[0].pane.is_some());
+    assert!(!targets[0].label(&snapshot).contains("@leader"));
+
+    // 2. --after and --when bind the concrete leader identity.
+    let after = view
+        .condition_target(ConditionKind::After, "@leader", "@leader")
+        .expect("--after @leader resolves");
+    assert_eq!(
+        after.agent.as_ref().map(|a| a.agent_id.as_str()),
+        Some("sess-leader")
+    );
+    let when = view
+        .condition_target(ConditionKind::When, "@leader", "@leader idle 5s")
+        .expect("--when @leader resolves");
+    assert_eq!(
+        when.agent.as_ref().map(|a| a.agent_id.as_str()),
+        Some("sess-leader")
+    );
+
+    // 3. Durable fallback must NOT swallow a @leader refusal even when a durable agent named
+    //    `leader` exists in the channel.
+    let mut durable_leader = agent("sess-durable-leader", AgentStatus::Idle);
+    durable_leader.name = Some("leader".to_owned());
+    durable_leader.name_explicit = true;
+    crate::testkit::set_lane(&mut durable_leader, "pair");
+    let no_leader_snapshot = snapshot_with_panes(vec![codex.clone()], Vec::new());
+    let durable_agents = vec![claude.clone(), durable_leader];
+    let refusal_view = resolution(&no_leader_snapshot, &durable_agents, &channel, false);
+    let err = refusal_view
+        .resolve("@leader")
+        .expect_err("missing leader must refuse instead of falling back to durable");
+    assert!(
+        matches!(err, TargetErr::LeaderNotLive { .. }),
+        "expected LeaderNotLive, got {err:?}"
+    );
+
+    // 4. Full dispatch parks to the concrete leader agent_id with its real handle in receipts.
+    let dir = tempfile::tempdir().unwrap();
+    let claude_config = dir.path().join("claude");
+    let claude_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), dir.path().to_string_lossy().into_owned()),
+        (
+            "CLAUDE_CONFIG_DIR".to_owned(),
+            claude_config.to_string_lossy().into_owned(),
+        ),
+        ("PATH".to_owned(), String::new()),
+    ]);
+    crate::agents::find_definition("claude")
+        .unwrap()
+        .install_hooks(&claude_env, Default::default())
+        .unwrap();
+    #[expect(
+        unsafe_code,
+        reason = "nextest runs each test in its own process, so process env edits are isolated"
+    )]
+    unsafe {
+        std::env::set_var("CLAUDE_CONFIG_DIR", &claude_config);
+    }
+    let (workspace, store) = wake_test_store(dir.path());
+    let mut cached = store.snapshot().unwrap();
+    cached.agents = vec![claude.clone(), codex.clone()].into();
+    crate::disk::atomic::write_temp_then_rename_cache(
+        &store.paths().latest_snapshot().unwrap(),
+        &cached,
+    )
+    .unwrap();
+    let result = dispatch(
+        &workspace,
+        &store,
+        DispatchRequest {
+            about_run: None,
+            selected: Vec::new(),
+            reply_wanted: false,
+            premises: crate::store::message::Premise::NONE,
+            resuming_recipient: None,
+            target: "@leader".into(),
+            text: "check the diff".into(),
+            target_scope: None,
+            current_channel: channel.clone(),
+            caller: None,
+            sender: MessageSender::Human,
+            automated: false,
+            allow_fanout: false,
+            mux: None,
+            force: false,
+            auto_compact: None,
+            mode: DispatchMode::Boundary {
+                gate: DeliveryGate::Done,
+                not_before: None,
+                after: vec!["@codex".into()],
+                when: Vec::new(),
+            },
+        },
+    )
+    .expect("dispatch to @leader parks");
+    assert_eq!(result.outcomes.len(), 1);
+    match &result.outcomes[0] {
+        DispatchOutcome::Queued { label, .. } => {
+            assert!(!label.contains("@leader"), "receipt kept alias: {label}");
+            assert!(label.contains("#pair"), "{label}");
+        }
+        other => panic!("expected Queued outcome, got {other:?}"),
+    }
+    let pending = store.list_pending_messages().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].agent_id.as_str(), "sess-leader");
+    assert!(
+        !pending[0]
+            .address
+            .as_deref()
+            .unwrap_or_default()
+            .contains("@leader")
     );
 }

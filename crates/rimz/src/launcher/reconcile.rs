@@ -85,9 +85,9 @@ pub(super) fn reconcile_cohort_launch(
                             projection.agents.iter().find(|agent| &agent.agent_id == id)
                         })
                         .map(|member| {
-                            message_member_hint(
+                            crate::address::message_member_hint(
                                 &crate::address::agent_handle(member, &peers, true),
-                                prompt,
+                                Some(prompt),
                             )
                         })
                         .collect::<Vec<_>>()
@@ -241,15 +241,6 @@ fn focus_existing(
     Ok(true)
 }
 
-fn message_member_hint(handle: &str, prompt: &str) -> String {
-    let mut args = vec!["rimz", "message", handle];
-    if prompt.starts_with('-') {
-        args.push("--");
-    }
-    args.push(prompt);
-    shell_command(args)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,15 +248,15 @@ mod tests {
     #[test]
     fn message_member_hint_escapes_hyphen_prompts() {
         assert_eq!(
-            message_member_hint("@reviewer#topic", "try again"),
+            crate::address::message_member_hint("@reviewer#topic", Some("try again")),
             "rimz message '@reviewer#topic' 'try again'"
         );
         assert_eq!(
-            message_member_hint("@reviewer#topic", "--steer"),
+            crate::address::message_member_hint("@reviewer#topic", Some("--steer")),
             "rimz message '@reviewer#topic' -- --steer"
         );
         assert_eq!(
-            message_member_hint("@reviewer#topic", "- Review"),
+            crate::address::message_member_hint("@reviewer#topic", Some("- Review")),
             "rimz message '@reviewer#topic' -- '- Review'"
         );
     }

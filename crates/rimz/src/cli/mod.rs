@@ -609,6 +609,29 @@ fn resolve_agent_one_unhinted<'a>(
         let store = store.ok_or_else(rimz::launcher::context::me_unidentified)?;
         return rimz::launcher::context::resolve_me(store, snapshot);
     }
+    if rimz::address::is_leader(raw) {
+        let project_root = snapshot.project_root.clone().or_else(|| {
+            store.and_then(|store| {
+                rimz::workspace::record::read(&store.paths().workspace_record)
+                    .ok()
+                    .map(|record| record.project_root)
+            })
+        });
+        let machine = machine_config();
+        return Ok(rimz::address::resolve_leader(
+            snapshot,
+            raw,
+            worktree_flag,
+            current_channel,
+            |team| {
+                rimz::config::effective::load_team_leader_seat(
+                    &machine,
+                    project_root.as_deref(),
+                    team,
+                )
+            },
+        )?);
+    }
     let matches = rimz::address::resolve_many(snapshot, raw, worktree_flag, current_channel)?;
     if let [agent] = matches.as_slice() {
         return Ok(agent);

@@ -86,6 +86,14 @@ pub(super) fn send_message_to(
     let (target, selected) = match recipients {
         Recipients::Target(target) => {
             rimz::address::require_mention(&target)?;
+            if create {
+                refuse_create_leader(
+                    &target,
+                    worktree.as_deref(),
+                    channel_flag.as_deref(),
+                    ctx.channel(),
+                )?;
+            }
             (target, Vec::new())
         }
         Recipients::Selected(selected) => (String::new(), selected),
@@ -358,6 +366,9 @@ fn recipient_miss(
     globals: &GlobalFlags,
     resume: Option<DispatchRequest>,
 ) -> Result<RecipientMissOutcome> {
+    if err.is_leader_refusal() {
+        return Err(map_queue_target_err(miss.target, err));
+    }
     let (workspace, store) = (&ctx.workspace, &ctx.store);
     if miss.create {
         return crate::cli::agents_cmd::create_on_miss(
@@ -555,5 +566,56 @@ pub(super) fn map_queue_target_err(target: &str, err: TargetErr) -> anyhow::Erro
     match mapped {
         Ok(_) => unreachable!("mapping an error cannot succeed"),
         Err(mapped) => mapped,
+    }
+}
+
+/// `--create` starts one standalone agent, never a team cohort, so `@leader`
+/// refuses before dispatch and points at `rimz teams`.
+fn refuse_create_leader(
+    target: &str,
+    worktree: Option<&str>,
+    channel_flag: Option<&str>,
+    current_channel: Option<&LaneName>,
+) -> Result<()> {
+    if !rimz::address::is_leader(target) {
+        return Ok(());
+    }
+    let (_, inline) = rimz::address::parse_selector(target)?;
+    let channel = rimz::address::reconcile_channel(
+        target,
+        inline.as_deref(),
+        worktree.or(channel_flag),
+        current_channel.map(LaneName::as_str),
+    )?;
+    let lane = channel.as_deref().unwrap_or("<lane>");
+    bail!(
+        "`{target}` cannot be used with --create: `--create` launches a single agent, not a team cohort; start a team with `rimz teams <team>#{lane}`"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_refuses_leader_before_send_with_teams_fix() {
+        let feat = LaneName::dashed("feat-x");
+        let unscoped = refuse_create_leader("@leader", None, None, None)
+            .expect_err("@leader with --create must refuse")
+            .to_string();
+        assert!(unscoped.contains("--create"), "{unscoped}");
+        assert!(unscoped.contains("rimz teams <team>#<lane>"), "{unscoped}");
+
+        let inline = refuse_create_leader("@leader#feat-x", None, None, None)
+            .expect_err("@leader#feat-x with --create must refuse")
+            .to_string();
+        assert!(inline.contains("rimz teams <team>#feat-x"), "{inline}");
+
+        let ambient = refuse_create_leader("@leader", None, None, Some(&feat))
+            .expect_err("ambient @leader with --create must refuse")
+            .to_string();
+        assert!(ambient.contains("rimz teams <team>#feat-x"), "{ambient}");
+
+        assert!(refuse_create_leader("@coder", None, None, None).is_ok());
     }
 }

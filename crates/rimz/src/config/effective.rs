@@ -154,6 +154,149 @@ pub(crate) fn load_seat_tables(
     }
 }
 
+/// Which live cohort member holds a team's leader seat.
+///
+/// A team with roles is led by the role its `leader` names. A roleless team's
+/// member records the kind `--harness` or `--tier` routed its cell to, not the
+/// cell as written, so it leads when its launch ordinal matches the leader
+/// cell's index in the layout as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TeamLeaderSeat {
+    Role(String),
+    Ordinal { label: String, index: usize },
+}
+
+impl TeamLeaderSeat {
+    /// Whether a cohort member holds this leader seat.
+    pub(crate) fn matches_member(&self, role: Option<&str>, launch_ordinal: Option<u32>) -> bool {
+        match self {
+            Self::Role(expected) => role == Some(expected.as_str()),
+            Self::Ordinal { index, .. } => {
+                launch_ordinal.is_some_and(|ordinal| usize::try_from(ordinal) == Ok(*index))
+            }
+        }
+    }
+}
+
+/// One effective team definition paired with the tables needed to resolve its
+/// written leader seat without reloading configuration.
+pub(crate) struct LoadedTeam {
+    name: String,
+    pub team: super::Team,
+    profiles: ProfilesConfig,
+    commands: CommandsConfig,
+}
+
+impl LoadedTeam {
+    /// The seat rule identifying which live cohort member leads this team.
+    pub(crate) fn leader_seat(&self) -> agents_spec::Result<Option<TeamLeaderSeat>> {
+        let Some(leader) = self.team.leader.as_deref() else {
+            return Ok(None);
+        };
+        if !self.team.roles.is_empty() {
+            return Ok(Some(TeamLeaderSeat::Role(leader.to_owned())));
+        }
+        let teams = TeamsConfig(BTreeMap::from([(self.name.clone(), self.team.clone())]));
+        let layout = agents_spec::resolve_team(&self.name, &teams, &self.profiles, &self.commands)?;
+        let index = agents_spec::prompt_leader(&layout)?;
+        Ok(Some(TeamLeaderSeat::Ordinal {
+            label: leader.to_owned(),
+            index,
+        }))
+    }
+}
+
+/// Load one effective team definition by name with the trust and failure rules
+/// shared by stage delivery and `@leader`: a project load error or an untrusted
+/// project reference fails instead of falling back to a machine namesake.
+pub(crate) fn load_effective_team(
+    machine: &MachineConfig,
+    project_root: Option<&Path>,
+    name: &str,
+) -> Result<Option<LoadedTeam>> {
+    load_effective_team_with_roots(
+        machine,
+        project_root,
+        &crate::disk::paths::rimz_home(),
+        name,
+    )
+}
+
+fn load_effective_team_with_roots(
+    machine: &MachineConfig,
+    project_root: Option<&Path>,
+    config_root: &Path,
+    name: &str,
+) -> Result<Option<LoadedTeam>> {
+    if let Some(root) = project_root {
+        let effective = load_with_roots(machine, root, config_root)?;
+        effective.block_untrusted_reference(
+            ProfileScope::Agents,
+            Some(name),
+            &machine.agents.commands,
+        )?;
+        if let Some(team) = effective.teams.0.get(name) {
+            return Ok(Some(LoadedTeam {
+                name: name.to_owned(),
+                team: team.clone(),
+                profiles: effective.profiles,
+                commands: machine.agents.commands.clone(),
+            }));
+        }
+        if let Some(detail) = effective.failed_teams.get(name) {
+            return Err(EffectiveConfigErr::FailedDefinition(detail.clone()));
+        }
+        return Ok(None);
+    }
+    if let Some(team) = machine.agents.teams.0.get(name) {
+        return Ok(Some(LoadedTeam {
+            name: name.to_owned(),
+            team: team.clone(),
+            profiles: machine.agents.profiles.clone(),
+            commands: machine.agents.commands.clone(),
+        }));
+    }
+    if machine.notices.failed_teams.contains(name)
+        && let Some(detail) = machine.definition_failure_for(name)
+    {
+        return Err(EffectiveConfigErr::FailedDefinition(detail));
+    }
+    Ok(None)
+}
+
+/// Resolve one effective team's leader seat rule by name, keeping load, trust,
+/// and layout failures as errors rather than falling back to a machine namesake.
+pub fn load_team_leader_seat(
+    machine: &MachineConfig,
+    project_root: Option<&Path>,
+    name: &str,
+) -> std::result::Result<Option<TeamLeaderSeat>, String> {
+    load_team_leader_seat_with_roots(
+        machine,
+        project_root,
+        &crate::disk::paths::rimz_home(),
+        name,
+    )
+}
+
+fn load_team_leader_seat_with_roots(
+    machine: &MachineConfig,
+    project_root: Option<&Path>,
+    config_root: &Path,
+    name: &str,
+) -> std::result::Result<Option<TeamLeaderSeat>, String> {
+    let Some(loaded) = load_effective_team_with_roots(machine, project_root, config_root, name)
+        .map_err(|err| err.to_string())?
+    else {
+        return Ok(None);
+    };
+    let seat = loaded
+        .leader_seat()
+        .map_err(|err| err.to_string())?
+        .ok_or_else(|| "declares no `leader`".to_owned())?;
+    Ok(Some(seat))
+}
+
 /// `trust::status_with_roots` parses `.rimz/config.toml` before anything here reads it, so a malformed project file fails at trust status whatever the trust state.
 pub fn load_with_roots(
     machine: &MachineConfig,

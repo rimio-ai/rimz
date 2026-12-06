@@ -75,6 +75,27 @@ fn handles_from_agents(agents: &[AgentState], now: jiff::Timestamp) -> Vec<Compl
             )
         })
         .collect();
+    let cohorts = rimz::address::team_cohorts(peers.iter().copied());
+    match cohorts.as_slice() {
+        [] => {}
+        [only] => {
+            candidates.push(candidate(
+                "@leader",
+                format!("team leader · {}", only.instance),
+            ));
+        }
+        many => {
+            candidates.push(candidate("@leader", "team leader in current lane"));
+            for cohort in many {
+                if let Some(handle) = cohort.unique_leader_address(many) {
+                    candidates.push(candidate(
+                        handle,
+                        format!("team leader · {}", cohort.instance),
+                    ));
+                }
+            }
+        }
+    }
     candidates.push(candidate("@all", "every live agent"));
     candidates
 }
@@ -496,6 +517,34 @@ mod tests {
             .map(|candidate| candidate.get_value().to_string_lossy().into_owned())
             .collect();
         assert_eq!(values, ["@coder", "@all"]);
+    }
+
+    #[test]
+    fn handles_include_leader_for_live_team_cohorts() {
+        let mut forge = lane_agent(Some("feat-a"), "/repo/.worktrees/feat-a");
+        forge.agent_id = "sess-a".into();
+        forge.team = Some("forge".to_owned());
+        forge.role = Some("planner".to_owned());
+        let one = values(&handles_from_agents(
+            std::slice::from_ref(&forge),
+            jiff::Timestamp::UNIX_EPOCH,
+        ));
+        assert!(one.contains(&"@leader".to_owned()), "{one:?}");
+
+        let mut recon = lane_agent(Some("feat-b"), "/repo/.worktrees/feat-b");
+        recon.agent_id = "sess-b".into();
+        recon.team = Some("recon".to_owned());
+        recon.role = Some("scout".to_owned());
+        let two = values(&handles_from_agents(
+            &[forge, recon],
+            jiff::Timestamp::UNIX_EPOCH,
+        ));
+        assert!(
+            two.contains(&"@leader".to_owned())
+                && two.contains(&"@leader#feat-a".to_owned())
+                && two.contains(&"@leader#feat-b".to_owned()),
+            "{two:?}"
+        );
     }
 
     fn lane_agent(channel: Option<&str>, worktree_path: &str) -> AgentState {

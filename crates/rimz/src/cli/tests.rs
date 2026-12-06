@@ -1491,3 +1491,35 @@ fn check_forwarded_cli_argv_surfaces_retired_agent_and_unknown_harness_only() {
     }
     assert_eq!(bad, Vec::<String>::new());
 }
+
+#[test]
+fn resolve_agent_one_resolves_leader_for_cli_verbs() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = rimz::WorkspaceId::from_project_root(dir.path());
+    let store = rimz::Store::open(
+        rimz::StatePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+        rimz::RuntimePaths::under(workspace_id.clone(), dir.path()).unwrap(),
+    )
+    .unwrap();
+    let now = jiff::Timestamp::from_second(1_000).unwrap();
+    let mut claude = rimz::testkit::agent_state("claude", "sess-claude", now);
+    claude.team = Some("peer".to_owned());
+    claude.launch_ordinal = Some(0);
+    rimz::testkit::set_lane(&mut claude, "pair");
+    let mut codex = rimz::testkit::agent_state("codex", "sess-codex", now);
+    codex.team = Some("peer".to_owned());
+    codex.launch_ordinal = Some(1);
+    rimz::testkit::set_lane(&mut codex, "pair");
+    let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
+        workspace_id,
+        vec![claude, codex],
+        now,
+    );
+    let channel = rimz::address::AddressContext {
+        channel: Some("pair".parse().unwrap()),
+        origin: rimz::address::ChannelOrigin::Stamped,
+    };
+    let resolved = resolve_agent_one(&store, &snapshot, "@leader", None, &channel)
+        .expect("resolve_agent_one must resolve @leader");
+    assert_eq!(resolved.agent_id.as_str(), "sess-claude");
+}
