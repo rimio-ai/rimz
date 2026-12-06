@@ -460,7 +460,7 @@ Historical tool statistics count the `tool_use` blocks on the usage-bearing assi
 
 ## Remote control
 
-RimZ hosts `claude remote-control --spawn worktree` in the room's `rimzd` view when `[remote_control] claude = true` ([rimzd.md](../rimzd.md)). The host argv always carries an env prefix: `env CLAUDE_CONFIG_DIR=<home>` when the room's login sets one, else `env -u CLAUDE_CONFIG_DIR` (`crates/rimz/src/agents/adapters/claude/remote_control.rs::host_argv_with_login`). Passing `--spawn` also skips Claude's spawn-mode chooser. The provider side has three parts, and the upstream gates behind them are in [claude-reference.md](../../externals/agent-adapter/claude-reference.md#remote-control).
+RimZ hosts `claude remote-control --spawn worktree` in the room's `rimzd` daemons tab when `[remote_control] claude = true` ([rimzd.md](../rimzd.md)). The host argv always carries an env prefix: `env CLAUDE_CONFIG_DIR=<home>` when the room's login sets one, else `env -u CLAUDE_CONFIG_DIR` (`crates/rimz/src/agents/adapters/claude/remote_control.rs::host_argv_with_login`). Passing `--spawn` also skips Claude's spawn-mode chooser. The provider side has three parts, and the upstream gates behind them are in [claude-reference.md](../../externals/agent-adapter/claude-reference.md#remote-control).
 
 ### Hooks from remote sessions
 
@@ -468,7 +468,7 @@ A remote session's SDK child inherits the user's Claude hooks, but its events ar
 
 ### Readiness
 
-[`remote_control.rs`](../../../crates/rimz/src/agents/adapters/claude/remote_control.rs) returns one provider-neutral readiness result that room start, `rimz doctor`, daemon-view reconciliation, and runtime toggles all consume. It checks in order and stops at the first block:
+[`remote_control.rs`](../../../crates/rimz/src/agents/adapters/claude/remote_control.rs) returns one provider-neutral readiness result that room start, `rimz doctor`, background-view reconciliation, and runtime toggles all consume. It checks in order and stops at the first block:
 
 | Check | Blocks when |
 | --- | --- |

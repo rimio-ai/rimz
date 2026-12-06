@@ -91,6 +91,6 @@ Runtime shape and the single-binary rationale live in [ARCHITECTURE.md](./ARCHIT
 - `address`: agent-address grammar, pane binding, launch-instance grouping, and the `agents list` selector. `workspace`: resolution and the room identity pin. `web`, `worktree`, `forge` (with PR state).
 - `transcript`, `pane` (identity and classification), `pixel_wire` (kitty placeholder encoding), `sock`, `ids`, `trust`, `wakeup` (the sidebar wire).
 - `utils::{time, path, parallel, tokens, env}`, `fs_watch`, `theme`.
-- Daemon view: `daemon_view`, `daemon_content`, `reload`, `remote_control`.
+- Background views (`dashboard` and `rimzd`): `daemon_view`, `daemon_content`, `reload`, `remote_control`.
 - `observability`, `agent_activity`, `lane`, `proc`, `osc`, `build_id`, `child_process`, `tui`, `testkit`.
 - `blocker` (start preconditions), `update` and `uninstall` (install lifecycle), `packs/` (pack sources), `lsp/` (shared language servers), `mcp_tools` (the `rimz mcp serve` tool runner).

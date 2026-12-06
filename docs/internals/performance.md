@@ -52,7 +52,7 @@ Heavy-lane external reads also single-flight across processes through [`disk::si
 
 Smoothness and freshness run on separate clocks, so tuning one never taxes the other.
 
-The base frame grid is set by `[theme.display] refresh_ms` (100 ms by default), and a wheel glide briefly uses a finer grid. A frame redraws from the cached snapshot. The data clock is event-driven, and it folds new truth when a wakeup says there is some. The fetch worker's idle backstop is the shortest subscriber's data tick (`rimz sidebar serve --tick-seconds`, 1 s by default) while any sidebar in the room is watched, or `max(tick, 5 s)` otherwise, counted from the last cycle's return ([state.md → Requests](./sidebar/state.md#requests)). Requests remain prompt, and pending notification flushes and room reminders wake it at their due. The worker rests `FOLD_FLOOR` (250 ms) after each cycle returns before starting the next, whatever the request, bounding its duty cycle. The cache refresher consumes that worker's fold rather than folding again. It accepts a sample strictly younger than its own backstop interval plus one tick (6 s unwatched, 2 s watched by default); otherwise it requests one ordinary cycle and waits at most one tick for a post-request sample. Failure or timeout skips heavy lanes for that pass, not due tasks, messages or daemon-view repair. Heavy lanes use the sampled clock; those timers and repair use fresh wall time. The clamps, animation cadences, and hidden-tab paint rules are [state.md → The paint clock](./sidebar/state.md#the-paint-clock).
+The base frame grid is set by `[theme.display] refresh_ms` (100 ms by default), and a wheel glide briefly uses a finer grid. A frame redraws from the cached snapshot. The data clock is event-driven, and it folds new truth when a wakeup says there is some. The fetch worker's idle backstop is the shortest subscriber's data tick (`rimz sidebar serve --tick-seconds`, 1 s by default) while any sidebar in the room is watched, or `max(tick, 5 s)` otherwise, counted from the last cycle's return ([state.md → Requests](./sidebar/state.md#requests)). Requests remain prompt, and pending notification flushes and room reminders wake it at their due. The worker rests `FOLD_FLOOR` (250 ms) after each cycle returns before starting the next, whatever the request, bounding its duty cycle. The cache refresher consumes that worker's fold rather than folding again. It accepts a sample strictly younger than its own backstop interval plus one tick (6 s unwatched, 2 s watched by default); otherwise it requests one ordinary cycle and waits at most one tick for a post-request sample. Failure or timeout skips heavy lanes for that pass, not due tasks, messages or background-view repair. Heavy lanes use the sampled clock; those timers and repair use fresh wall time. The clamps, animation cadences, and hidden-tab paint rules are [state.md → The paint clock](./sidebar/state.md#the-paint-clock).
 
 Durable truth and the pane roster are split the same way. Every fold reads the store rollup event-fresh, so a status flip repaints within one wakeup. The pane roster sits behind a TTL cache, so discovery stays cheap. A writer that knows about a change posts a typed wakeup, and polling only backs up a missed one.
 
@@ -111,7 +111,7 @@ This section gives each lane's cost and the bound that holds it down. Reproducib
 
 ### The host cache refresher
 
-The heavy-lane table covers passes that acquire a worker fold. A failed acquisition postpones these lanes, while due tasks, messages and daemon-view repair keep their own cadence.
+The heavy-lane table covers passes that acquire a worker fold. A failed acquisition postpones these lanes, while due tasks, messages and background-view repair keep their own cadence.
 
 | Operation | Cost | Bound |
 | --- | --- | --- |
@@ -391,7 +391,7 @@ Three layers hold the cost map in place: a live meter in every renderer, exact c
 
 ### The tick budget
 
-The fetch worker and the cache refresher each meter their ticks against budgets in [`sidebar/meter.rs`](../../crates/rimz/src/sidebar/meter.rs). The refresher meters its heavy-lane refresh alone: the wait for the worker's fold is the worker's own metered cost, and a pass that acquires no fold records no tick. Due tasks, messages and daemon-view repair run unmetered after it:
+The fetch worker and the cache refresher each meter their ticks against budgets in [`sidebar/meter.rs`](../../crates/rimz/src/sidebar/meter.rs). The refresher meters its heavy-lane refresh alone: the wait for the worker's fold is the worker's own metered cost, and a pass that acquires no fold records no tick. Due tasks, messages and background-view repair run unmetered after it:
 
 | Budget | Limit |
 | --- | --- |

@@ -106,7 +106,7 @@ The bell is bound to current unread attention. A BEL sets a tab or window marker
 | --- | --- |
 | Notifications are enabled (checked before `bell_decision`) | `notifications_disabled` |
 | The renderer has an own view (it sits in a tab with working panes) | `no_own_view` |
-| The view is not a daemon-only view, whose siblings are infrastructure panes | `daemon_view` |
+| The view is not a background view (`dashboard` or `rimzd`), whose siblings are infrastructure panes | `daemon_view` |
 | A target pane is one of the view's working panes | `pane_not_in_view` |
 | With `recheck_unread`, a target pane in the view maps to a row with `SidebarRow::unread` set | `not_unread` |
 

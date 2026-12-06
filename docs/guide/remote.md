@@ -189,7 +189,7 @@ Codex's own updater owns daemon upgrades, and one of its passes can disconnect d
 
 Undo is the same toggle set back to `false`: it closes the RimZ-managed Claude host panes in every running room, or stops the Codex daemon. One known gap: a session you spawn from the phone runs headless in its worktree with no local pane, and the sidebar does not render these remote agents.
 
-What a live toggle does to a running room, and where the hosts sit in the daemon view, are in [configuration → remote control](./configuration.md#remote-control); which providers carry the surface at all is the `remote` row of the [wiring matrix](../reference/agent-support.md#the-wiring-matrix).
+What a live toggle does to a running room, and where the hosts sit in the `rimzd` tab, are in [configuration → remote control](./configuration.md#remote-control); which providers carry the surface at all is the `remote` row of the [wiring matrix](../reference/agent-support.md#the-wiring-matrix).
 
 ## See also
 

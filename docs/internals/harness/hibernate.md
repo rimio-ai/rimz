@@ -204,7 +204,7 @@ A later successful wake withdraws the entry and its `wake_error` together, so a 
 | `rimz agents stop` | `crates/rimz/src/launcher/stop.rs::Stopper::close` (`thaw_pane`) | re-reads hosting after the thaw/withdrawal, then closes the pane |
 | Supervised run cleanup | `crates/rimz/src/cli/supervised/pane.rs::close_run_pane` (`thaw_pane`) | closes the run's pane |
 | Orphaned subagent repair | `crates/rimz/src/cli/agents_cmd/orphan_subagent.rs::repair_orphan` | closes the pane |
-| Daemon view | `crates/rimz/src/daemon_view.rs::close_surplus_panes`, `repair_daemon_shape` (`thaw_pane_at`) | closes the pane. A failed thaw ends the pass with `Retry`. |
+| Background views | `crates/rimz/src/daemon_view.rs::close_surplus_panes` (`thaw_pane_at`) | closes the pane. A failed thaw ends the pass with `Retry`. |
 | Exec wrapper exit | `crates/rimz/src/cli/agents_cmd/exec.rs::close_own_pane` (`thaw_pane_at`) | closes its own pane. A thaw failure is logged and the pane still closes. |
 | Session retirement | `crates/rimz/src/harness/schedule/arm.rs::retire_session_in` (`thaw_pane_in`) | retires the session's wait rows. A thaw failure is logged. |
 
