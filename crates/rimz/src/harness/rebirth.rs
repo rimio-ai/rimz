@@ -1325,6 +1325,8 @@ fn plan_recovery(
                             crate::config::definitions::hook_trust_fix(
                                 &agent.kind,
                                 agent.profile.as_deref(),
+                                None,
+                                None,
                                 Some((agent, "resume")),
                             )
                         }
@@ -1332,6 +1334,8 @@ fn plan_recovery(
                             crate::config::definitions::hook_trust_fix(
                                 &cell.kind,
                                 cell.launch.profile.as_deref(),
+                                Some(profiles),
+                                None,
                                 None,
                             )
                         }
@@ -1392,6 +1396,8 @@ fn plan_recovery(
             crate::config::definitions::hook_trust_fix(
                 &agent.kind,
                 agent.profile.as_deref(),
+                None,
+                None,
                 Some((agent, "resume")),
             )
         }) else {

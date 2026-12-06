@@ -268,6 +268,7 @@ fn prepare(
         .and_then(|(channel, snapshot)| {
             crate::address::channel_team(&snapshot.agents, channel).map(|team| (channel, team))
         });
+    let mut loaded_effective = None;
     let (layout, team_name, inferred_lane, leader_index) = if let Some((args, _)) = &run_layout {
         let embedded = args.embedded_workflow.as_deref().map_or(
             crate::harness::plan::EmbeddedAdmission::None,
@@ -321,6 +322,7 @@ fn prepare(
                 }
             }
         }
+        loaded_effective = Some(effective);
         (layout, None, finalized.inferred_lane, leader_index)
     } else {
         let mut warnings = Vec::new();
@@ -473,9 +475,27 @@ fn prepare(
         requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?
     };
     let hook_fix = || {
+        let fallback_effective =
+            if loaded_effective.is_none() && agent_cell.launch.profile.is_some() {
+                crate::config::effective::load(&machine_config, &workspace.project_root).ok()
+            } else {
+                None
+            };
+        let profiles = loaded_effective
+            .as_ref()
+            .or(fallback_effective.as_ref())
+            .map(|effective| &effective.profiles);
+        let account = trust::non_room_account(
+            &store.paths().workspace_record,
+            &workspace.project_root,
+            &machine_config,
+            &login,
+        );
         crate::config::definitions::hook_trust_fix(
             &agent_cell.kind,
             agent_cell.launch.profile.as_deref(),
+            profiles,
+            account,
             None,
         )
     };
@@ -528,7 +548,13 @@ fn prepare(
         companion_logins = check_companions(
             launch_worktree.as_ref().unwrap_or(&prospective),
             store.runtime_paths(),
-            (&layout, leader_index),
+            (
+                &layout,
+                leader_index,
+                loaded_effective
+                    .as_ref()
+                    .map(|effective| &effective.profiles),
+            ),
             &machine_config,
             (&mut checked_folder_trust, &mut noticed_hook_trust),
             (
@@ -888,7 +914,7 @@ fn prepare(
 fn check_companions(
     workspace: &crate::ResolvedWorkspace,
     runtime: &crate::RuntimePaths,
-    (layout, leader_index): (&LayoutSpec, usize),
+    (layout, leader_index, profiles): (&LayoutSpec, usize, Option<&crate::config::ProfilesConfig>),
     machine_config: &crate::config::MachineConfig,
     (checked_folder_trust, noticed_hook_trust): (
         &mut HashSet<(crate::ids::LoginKey, PathBuf)>,
@@ -925,6 +951,8 @@ fn check_companions(
                 crate::config::definitions::hook_trust_fix(
                     &cell.kind,
                     cell.launch.profile.as_deref(),
+                    profiles,
+                    cell.launch.login.as_ref(),
                     None,
                 )
             },

@@ -251,6 +251,8 @@ pub(in crate::cli) fn restart_resolved(
             rimz::config::definitions::hook_trust_fix(
                 &agent.kind,
                 agent.profile.as_deref(),
+                None,
+                flag_account,
                 Some((agent, "restart")),
             )
         },

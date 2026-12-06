@@ -33,6 +33,20 @@ impl std::fmt::Display for Unattended {
     }
 }
 
+/// Returns `login`'s name when it differs from (or cannot be confirmed against) the room's default
+/// account for `login.kind()`, so a standalone fix command pins `--account <name>`.
+pub(super) fn non_room_account<'a>(
+    workspace_record: &std::path::Path,
+    project_root: &std::path::Path,
+    machine: &crate::config::MachineConfig,
+    login: &'a crate::agents::ProviderLogin,
+) -> Option<&'a crate::ids::LoginName> {
+    let room_default = crate::agents::room_accounts(workspace_record, Some(project_root), machine)
+        .and_then(|logins| logins.name(login.kind()))
+        .ok();
+    (room_default.as_ref() != Some(login.name())).then_some(login.name())
+}
+
 pub fn preflight_hooks(
     health: Result<(), crate::agents::BirthLoginErr>,
     unattended: impl FnOnce() -> Option<Unattended>,

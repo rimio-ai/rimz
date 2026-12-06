@@ -447,3 +447,48 @@ fn restart_of_antigravity_whose_profile_is_gone_degrades_to_bare() {
         "{output:?}"
     );
 }
+
+#[test]
+fn molt_reroute_hook_trust_fix_advises_refused_kind() {
+    let launch = LaunchParams {
+        profile: Some("worker".to_owned()),
+        ..LaunchParams::default()
+    };
+    let (env, output) = molt_over(&[1], false, launch, &["--harness", "codex"], |env| {
+        env.install_agent_hooks("codex");
+        crate::common::trust_codex_project(env, &env.project_root);
+        crate::common::write_definition(
+            env,
+            "agents",
+            "claude",
+            "description: Claude base\nharness: claude",
+            "Base instructions for claude.",
+        );
+        crate::common::write_definition(
+            env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\ntools: []",
+            "",
+        );
+    });
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    for expected in [
+        "agent-started launch refused",
+        "codex account `default` has untrusted RimZ hooks",
+        "ask the user to run `rimz agents codex` once",
+        "choose \"Trust all and continue\"",
+    ] {
+        assert!(
+            stderr.contains(expected),
+            "missing {expected:?} in:\n{stderr}"
+        );
+    }
+    assert!(
+        !stderr.contains("rimz agents worker"),
+        "unexpected worker advice in:\n{stderr}"
+    );
+    assert!(!mux_log(&env).contains("new-pane"), "{}", mux_log(&env));
+    assert!(!replacement_recorded(&env));
+}

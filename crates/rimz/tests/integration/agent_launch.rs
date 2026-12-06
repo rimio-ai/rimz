@@ -10683,6 +10683,118 @@ fn fresh_launch_hook_trust_depends_on_the_starter() {
 
 #[cfg(unix)]
 #[test]
+fn rerouted_team_hook_trust_fix_advises_refused_kind_and_account() {
+    for (spec, account, expected_fix, excluded_fix) in [
+        ("peer", None, "rimz agents codex", "rimz agents claude"),
+        ("forge", None, "rimz agents codex", "rimz agents worker"),
+        (
+            "peer",
+            Some("work"),
+            "rimz agents codex --account work",
+            "rimz agents claude",
+        ),
+    ] {
+        let env = Env::new();
+        let mut config = "[agents]\nisolation = 'host'\n".to_owned();
+        if let Some(name) = account {
+            let work_home = env.home_root.join(format!("codex-{name}"));
+            std::fs::create_dir_all(&work_home).unwrap();
+            let install = env
+                .rimz()
+                .args(["hooks", "install", "codex"])
+                .env("CODEX_HOME", &work_home)
+                .bounded_output()
+                .unwrap();
+            assert!(
+                install.status.success(),
+                "{}",
+                String::from_utf8_lossy(&install.stderr)
+            );
+            config.push_str(&format!(
+                "\n[accounts.codex.{name}]\nhome = '{}'\n",
+                work_home.display()
+            ));
+        } else {
+            env.install_agent_hooks("codex");
+            crate::common::trust_codex_project(&env, &env.project_root);
+        }
+        std::fs::write(env.rimz_home().join("config.toml"), config).unwrap();
+        crate::common::write_definition(
+            &env,
+            "agents",
+            "claude",
+            "description: Claude base\nharness: claude",
+            "Base instructions for claude.",
+        );
+        crate::common::write_definition(
+            &env,
+            "agents",
+            "worker",
+            "description: Worker\nharness: claude\ntools: []",
+            "",
+        );
+        crate::common::write_definition(
+            &env,
+            "teams",
+            "forge",
+            "layout: coder\nleader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}",
+            "Complete the work.",
+        );
+        let shim = write_env_dump_shim(&env, "codex");
+        let workspace = env.resolve_workspace(&env.project_root);
+        env.store().record_workspace(&workspace).unwrap();
+        let log = env.home_root.join("mux.log");
+        let mut command = env.rimz();
+        command.args([
+            "--mux",
+            "zellij",
+            "agents",
+            spec,
+            "--harness",
+            "codex",
+            "--bg",
+        ]);
+        if let Some(name) = account {
+            command.args(["--account", name]);
+        }
+        let output = command
+            .env("PATH", path_with_front(&shim))
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{spec} ({account:?}): {stderr}");
+        for expected in [
+            "team launch refused",
+            &format!(
+                "codex account `{}` has untrusted RimZ hooks",
+                account.unwrap_or("default")
+            ),
+            &format!("ask the user to run `{expected_fix}` once"),
+            "choose \"Trust all and continue\"",
+        ] {
+            assert!(
+                stderr.contains(expected),
+                "spec={spec} account={account:?} missing {expected:?} in:\n{stderr}"
+            );
+        }
+        assert!(
+            !stderr.contains(excluded_fix),
+            "spec={spec} account={account:?} unexpectedly contained {excluded_fix:?} in:\n{stderr}"
+        );
+        assert!(!log.exists(), "a refused launch must not reach the mux");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
     let kind = AgentKind::new_unchecked("codex");
     // An in-place root, a shell-dropping root, and a supervised child.

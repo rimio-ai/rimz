@@ -813,6 +813,8 @@ pub fn prepare_layout(
                     crate::config::definitions::hook_trust_fix(
                         &cell.kind,
                         cell.launch.profile.as_deref(),
+                        Some(&effective.profiles),
+                        cell.launch.login.as_ref(),
                         None,
                     )
                 },
@@ -1840,6 +1842,8 @@ fn launch_resume_layout(
                     crate::config::definitions::hook_trust_fix(
                         &agent.kind,
                         agent.profile.as_deref(),
+                        None,
+                        args.launch.overrides.login.as_ref(),
                         Some((agent, "resume")),
                     )
                 }
@@ -1847,6 +1851,8 @@ fn launch_resume_layout(
                     crate::config::definitions::hook_trust_fix(
                         &cell.kind,
                         cell.launch.profile.as_deref(),
+                        Some(&effective.profiles),
+                        cell.launch.login.as_ref(),
                         None,
                     )
                 }
