@@ -553,10 +553,27 @@ fn resume_selected(
             ResumeSource::Recorded(agent) => rimz::config::definitions::hook_trust_fix(
                 kind,
                 agent.profile.as_deref(),
+                None,
+                args.overrides.account.as_ref(),
                 Some((agent, "resume")),
             ),
             ResumeSource::Provider(_, profile) => {
-                rimz::config::definitions::hook_trust_fix(kind, profile, None)
+                let room_default = rimz::agents::room_accounts(
+                    &store.paths().workspace_record,
+                    Some(&workspace.project_root),
+                    &machine,
+                )
+                .and_then(|logins| logins.name(kind))
+                .ok();
+                let account = (room_default.as_ref() != Some(provider_login.name()))
+                    .then_some(provider_login.name());
+                rimz::config::definitions::hook_trust_fix(
+                    kind,
+                    profile,
+                    Some(&config.profiles),
+                    account,
+                    None,
+                )
             }
         },
         &mut Default::default(),
@@ -801,12 +818,32 @@ pub(super) fn resume_lane(
                     .as_ref()
                     .map(|_| rimz::launcher::trust::Unattended::Agent)
             },
-            || {
-                rimz::config::definitions::hook_trust_fix(
+            || match agent {
+                Some(agent) => rimz::config::definitions::hook_trust_fix(
                     kind,
                     profile,
-                    agent.map(|agent| (agent, "resume")),
-                )
+                    None,
+                    None,
+                    Some((agent, "resume")),
+                ),
+                None => {
+                    let loaded = profile.and_then(|_| {
+                        rimz::config::effective::load(&machine_config, &workspace.project_root).ok()
+                    });
+                    let room_default = room_accounts
+                        .as_ref()
+                        .ok()
+                        .and_then(|logins| logins.name(kind).ok());
+                    let account =
+                        (room_default.as_ref() != Some(login.name())).then_some(login.name());
+                    rimz::config::definitions::hook_trust_fix(
+                        kind,
+                        profile,
+                        loaded.as_ref().map(|effective| &effective.profiles),
+                        account,
+                        None,
+                    )
+                }
             },
             &mut noticed_hook_trust,
             &mut crate::cli::render::err(),

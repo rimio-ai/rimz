@@ -113,7 +113,7 @@ Codex opts into `InstallationCapability::hook_trust_choice`: its startup review 
 | --- | --- |
 | watched agent launch or relaunch | proceeds, with one stderr notice per account per command naming the trust choice |
 | unattended launch | refuses with a short user-action fix |
-| rebirth | skips the agent with a short user-run fix, using a team role's base agent profile or the provider kind, never a generated seat profile or a solo resume |
+| rebirth | skips the agent with a short user-run fix: `rimz agents <team>.<role> --continue` for a resumed roled seat, `rimz agents resume @handle` for other resumed sessions, and for a fresh seat its base agent profile when that profile resolves to an active, non-base, non-tiered row on the refused kind, otherwise the provider kind |
 
 The Environment listing stays in the launch prompt when untrusted hooks fail `launch_plan::compile`'s check, and trusting later adds no duplicate prompt-submit listing.
 

@@ -43,49 +43,84 @@ use crate::config::effective::ProfileScope;
 use crate::packs::{ClaimResolution, ItemFate, PackItem, PackName, Problem, ResolvedPacks};
 use frontmatter::AgentFrontmatter;
 
-/// A user-shell launch that can reach a provider's hook-trust prompt.
+/// A user-shell launch that can reach a provider account's hook-trust prompt.
+///
+/// For a fresh launch (`relaunch` is `None`), `profile` (or a Markdown team seat's base profile)
+/// stays only when it resolves in `profiles` to a non-failed, non-base, non-tiered agent row whose
+/// kind matches `kind`; otherwise the command falls back to the canonical `kind`. When `account`
+/// is set, `--account <account>` is appended so the command targets the refused account instead of
+/// the room or recorded default.
 pub fn hook_trust_fix(
     kind: &crate::ids::AgentKind,
     profile: Option<&str>,
+    profiles: Option<&ProfilesConfig>,
+    account: Option<&crate::ids::LoginName>,
     relaunch: Option<(&crate::agents::AgentState, &str)>,
 ) -> String {
-    if let Some((agent, action)) = relaunch {
+    let mut command = if let Some((agent, action)) = relaunch {
         if action == "resume" {
             if let (Some(team), Some(role)) = (agent.team.as_deref(), agent.role.as_deref()) {
-                return format!("rimz agents {team}.{role} --continue");
+                format!("rimz agents {team}.{role} --continue")
+            } else if let Some(team_role) = profile.filter(|profile| profile.contains('.')) {
+                format!("rimz agents {team_role} --continue")
+            } else {
+                format!(
+                    "rimz agents {action} @{}",
+                    agent.name.as_deref().unwrap_or(agent.agent_id.as_str())
+                )
             }
-            if let Some(team_role) = profile.filter(|profile| profile.contains('.')) {
-                return format!("rimz agents {team_role} --continue");
-            }
+        } else {
+            format!(
+                "rimz agents {action} @{}",
+                agent.name.as_deref().unwrap_or(agent.agent_id.as_str())
+            )
         }
-        return format!(
-            "rimz agents {action} @{}",
-            agent.name.as_deref().unwrap_or(agent.agent_id.as_str())
-        );
+    } else {
+        let standalone = profile
+            .zip(profiles)
+            .and_then(|(profile, profiles)| standalone_profile(kind, profile, profiles));
+        format!("rimz agents {}", standalone.unwrap_or(kind.as_str()))
+    };
+    if let Some(account) = account {
+        command.push_str(" --account ");
+        command.push_str(account.as_str());
     }
-    let profile = profile.and_then(standalone_profile);
-    format!(
-        "rimz agents {}",
-        profile.as_deref().unwrap_or(kind.as_str())
-    )
+    command
 }
 
-fn standalone_profile(profile: &str) -> Option<String> {
+fn standalone_profile<'a>(
+    kind: &crate::ids::AgentKind,
+    profile: &'a str,
+    profiles: &'a ProfilesConfig,
+) -> Option<&'a str> {
     if super::split_embedded_profile(profile).is_some() {
         return None;
     }
-    let Some((team, role)) = profile.split_once('.') else {
-        return Some(profile.to_owned());
+    let candidate = if profile.contains('.') {
+        profiles
+            .0
+            .get(profile)?
+            .definition
+            .as_ref()?
+            .seat_profile()?
+    } else {
+        profile
     };
-    let (_, sources) = super::MachineConfig::load_with_agent_spec_sources().ok()?;
-    let path = sources.team(team)?;
-    let text = std::fs::read_to_string(path).ok()?;
-    let (yaml, _) = frontmatter::split(path, &text).ok()?;
-    let team: frontmatter::TeamFrontmatter = frontmatter::parse(path, yaml).ok()?;
-    team.roles
-        .into_iter()
-        .find(|binding| binding.role.as_deref().unwrap_or(&binding.profile) == role)
-        .map(|binding| binding.profile)
+    if candidate.contains('.')
+        || super::split_embedded_profile(candidate).is_some()
+        || profiles.failed(candidate).is_some()
+    {
+        return None;
+    }
+    let row = profiles.0.get(profiles.key(candidate))?;
+    // Tiered profiles walk across providers when launched without `--harness`, so their bare
+    // command is not guaranteed to reach `kind`.
+    let tiered = row.model_tier.is_some()
+        || row
+            .definition
+            .as_ref()
+            .is_some_and(|def| def.written_tier().is_some());
+    (row.agent == kind.as_str() && !row.kind_base && !tiered).then_some(candidate)
 }
 
 /// Whether enforced skill lists resolve against the provider root under `env`, then the

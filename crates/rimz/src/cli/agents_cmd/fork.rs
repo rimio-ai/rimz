@@ -133,6 +133,8 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
             rimz::config::definitions::hook_trust_fix(
                 &source.kind,
                 source.profile.as_deref(),
+                None,
+                None,
                 Some((&source, "fork")),
             )
         },

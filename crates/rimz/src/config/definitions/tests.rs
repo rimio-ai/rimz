@@ -5367,35 +5367,326 @@ fn yaml_comments_quotes_and_null_tools_are_supported() {
 
 #[test]
 fn hook_trust_fix_keeps_team_members_out_of_solo_resume() {
+    let root = fixture();
+    definition(
+        root.path(),
+        "agents/sol.md",
+        "harness: codex\ntools: []",
+        "",
+    );
+    let loaded = clean(root.path());
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let default = crate::ids::LoginName::default();
     let mut agent = crate::testkit::agent_state("codex", "session", jiff::Timestamp::UNIX_EPOCH);
     agent.name = Some("worker".into());
     agent.profile = Some("sol".into());
-    let fix = |agent: &crate::agents::AgentState, action| {
-        hook_trust_fix(&agent.kind, agent.profile.as_deref(), Some((agent, action)))
+    let fix = |agent: &crate::agents::AgentState, action, account| {
+        hook_trust_fix(
+            &agent.kind,
+            agent.profile.as_deref(),
+            None,
+            account,
+            Some((agent, action)),
+        )
     };
     for action in ["resume", "restart", "fork"] {
-        assert_eq!(fix(&agent, action), format!("rimz agents {action} @worker"));
+        assert_eq!(
+            fix(&agent, action, None),
+            format!("rimz agents {action} @worker")
+        );
     }
+    assert_eq!(
+        fix(&agent, "restart", Some(&work)),
+        "rimz agents restart @worker --account work"
+    );
+    assert_eq!(
+        fix(&agent, "resume", Some(&default)),
+        "rimz agents resume @worker --account default"
+    );
     agent.team = Some("forge".into());
     agent.role = Some("coder".into());
-    assert_eq!(fix(&agent, "resume"), "rimz agents forge.coder --continue");
+    assert_eq!(
+        fix(&agent, "resume", None),
+        "rimz agents forge.coder --continue"
+    );
+    assert_eq!(
+        fix(&agent, "resume", Some(&work)),
+        "rimz agents forge.coder --continue --account work"
+    );
     for action in ["restart", "fork"] {
-        assert_eq!(fix(&agent, action), format!("rimz agents {action} @worker"));
+        assert_eq!(
+            fix(&agent, action, None),
+            format!("rimz agents {action} @worker")
+        );
     }
     agent.profile = None;
-    assert_eq!(fix(&agent, "resume"), "rimz agents forge.coder --continue");
+    assert_eq!(
+        fix(&agent, "resume", None),
+        "rimz agents forge.coder --continue"
+    );
     agent.team = None;
     agent.role = None;
     agent.profile = Some("forge.coder".into());
-    assert_eq!(fix(&agent, "resume"), "rimz agents forge.coder --continue");
     assert_eq!(
-        hook_trust_fix(&agent.kind, Some("sol"), None),
+        fix(&agent, "resume", None),
+        "rimz agents forge.coder --continue"
+    );
+    assert_eq!(
+        hook_trust_fix(
+            &agent.kind,
+            Some("sol"),
+            Some(&loaded.agent_profiles),
+            None,
+            None,
+        ),
         "rimz agents sol"
     );
     assert_eq!(
-        hook_trust_fix(&agent.kind, Some("land~triager"), None),
+        hook_trust_fix(
+            &agent.kind,
+            Some("land~triager"),
+            Some(&loaded.agent_profiles),
+            None,
+            None,
+        ),
         "rimz agents codex"
     );
+}
+
+#[test]
+fn hook_trust_fix_falls_back_to_refused_kind_and_pins_account() {
+    let root = fixture();
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\nharness: claude\n---\nBase.",
+    );
+    write(
+        root.path(),
+        "agents/codex.md",
+        "---\ndescription: Codex base\nharness: codex\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "agents/sol.md",
+        "harness: codex\ntools: []",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/worker.md",
+        "harness: claude\ntools: []",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/routed.md",
+        "harness: codex\ntier: senior\ntools: []",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/shadowed.md",
+        "harness: codex\ntools: []",
+        "",
+    );
+    definition(
+        root.path(),
+        "agents/broken.md",
+        "harness: no-such-harness\ntools: []",
+        "",
+    );
+    definition(
+        root.path(),
+        "subagents/scout.md",
+        "harness: codex\ntools: []",
+        "",
+    );
+    write(
+        root.path(),
+        "teams/solo.md",
+        "---\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: sol, owns: [Build]}\n---\nWork.",
+    );
+    write(
+        root.path(),
+        "teams/forge.md",
+        "---\nlayout: coder\nleader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: worker, owns: [Build]}\n---\nWork.",
+    );
+    write(
+        root.path(),
+        "teams/routed_team.md",
+        "---\nlayout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: routed, owns: [Build]}\n---\nWork.",
+    );
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(project.path().join(".rimz")).unwrap();
+    std::fs::write(
+        project.path().join(".rimz/config.toml"),
+        "[profiles.shadowed]\ndescription = 'Shadow.'\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(project.path(), root.path()).unwrap();
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), root.path()).unwrap();
+    assert!(
+        !effective.profiles.0.contains_key("broken")
+            && effective.definition_failure_for("broken").is_some(),
+        "expected broken profile failure, got notices: {:?}",
+        machine.notices.definition_errors
+    );
+    assert!(
+        effective.profiles.failed("shadowed").is_some(),
+        "expected failed repo shadow for shadowed"
+    );
+    assert_eq!(effective.profiles.0["routed"].agent, "codex");
+    assert!(effective.subagent_profiles.0.contains_key("scout"));
+    let codex = crate::ids::AgentKind::new_unchecked("codex");
+    let work: crate::ids::LoginName = "work".parse().unwrap();
+    let default = crate::ids::LoginName::default();
+    let profiles = &effective.profiles;
+    for (label, profile, table, account, expected) in [
+        (
+            "same-kind profile",
+            Some("sol"),
+            Some(profiles),
+            None,
+            "rimz agents sol",
+        ),
+        (
+            "same-kind profile with account",
+            Some("sol"),
+            Some(profiles),
+            Some(&work),
+            "rimz agents sol --account work",
+        ),
+        (
+            "cross-harness profile",
+            Some("worker"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "cross-harness profile with named account",
+            Some("worker"),
+            Some(profiles),
+            Some(&work),
+            "rimz agents codex --account work",
+        ),
+        (
+            "cross-harness profile with default account",
+            Some("worker"),
+            Some(profiles),
+            Some(&default),
+            "rimz agents codex --account default",
+        ),
+        (
+            "other harness base",
+            Some("claude"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "same harness base",
+            Some("codex"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "tiered same-kind profile",
+            Some("routed"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "matching seat",
+            Some("solo.lead"),
+            Some(profiles),
+            None,
+            "rimz agents sol",
+        ),
+        (
+            "mismatched seat",
+            Some("forge.coder"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "tiered seat",
+            Some("routed_team.lead"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "subagent-only profile",
+            Some("scout"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "failed machine profile",
+            Some("broken"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "failed repo shadow",
+            Some("shadowed"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "unknown profile",
+            Some("missing"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "unknown seat",
+            Some("missing.seat"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "embedded profile",
+            Some("land~triager"),
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "no profile",
+            None,
+            Some(profiles),
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "no profiles table",
+            Some("sol"),
+            None,
+            None,
+            "rimz agents codex",
+        ),
+    ] {
+        assert_eq!(
+            hook_trust_fix(&codex, profile, table, account, None),
+            expected,
+            "{label}"
+        );
+    }
 }
 
 #[test]

@@ -199,6 +199,10 @@ impl DefinitionSource {
         self.inner.frontmatter.inherit_model
     }
 
+    pub(super) fn seat_profile(&self) -> Option<&str> {
+        self.inner.seat.as_ref().map(|seat| seat.agent.as_str())
+    }
+
     pub(crate) fn written_tier(&self) -> Option<ModelTier> {
         self.inner
             .frontmatter

@@ -368,24 +368,25 @@ fn launch_replacement(
         .as_deref()
         .map_or_else(|| workspace.worktree_root.clone(), PathBuf::from);
     let fresh_overrides = !overrides.is_empty();
-    let (kind, posture) = if fresh_overrides {
+    let (kind, posture, loaded_effective) = if fresh_overrides {
         let effective = crate::config::effective::load(machine, &workspace.project_root)
             .map_err(MoltErr::other)?;
         effective.block_set_failure().map_err(MoltErr::other)?;
-        replacement_posture(
+        let (kind, posture) = replacement_posture(
             source,
             machine,
             &effective,
             &overrides,
             Some((store.runtime_paths(), store.paths())),
             report,
-        )?
+        )?;
+        (kind, posture, Some(effective))
     } else {
         let (posture, warning) = plain_molt_posture(source, workspace, machine)?;
         if let Some(warning) = warning {
             report(warning)?;
         }
-        (source.kind.clone(), posture)
+        (source.kind.clone(), posture, None)
     };
     let mut agent = source.clone();
     agent.kind = kind.clone();
@@ -426,12 +427,32 @@ fn launch_replacement(
         provider_login.health(&agents::ambient_env()),
         || Some(trust::Unattended::Agent),
         || {
+            let fallback_effective = if loaded_effective.is_none() && source.profile.is_some() {
+                crate::config::effective::load(machine, &workspace.project_root).ok()
+            } else {
+                None
+            };
+            let profiles = loaded_effective
+                .as_ref()
+                .or(fallback_effective.as_ref())
+                .map(|effective| &effective.profiles);
+            // Cross-kind molt selects the room's account for `kind`; same-kind molt stays on the
+            // source agent's recorded account, which can differ from the room default.
+            let account = (kind == source.kind)
+                .then(|| {
+                    trust::non_room_account(
+                        &store.paths().workspace_record,
+                        &workspace.project_root,
+                        machine,
+                        &provider_login,
+                    )
+                })
+                .flatten();
             crate::config::definitions::hook_trust_fix(
                 &kind,
-                source
-                    .profile
-                    .as_deref()
-                    .or_else(|| overrides.harness.map(agents::Runtime::name)),
+                source.profile.as_deref(),
+                profiles,
+                account,
                 None,
             )
         },

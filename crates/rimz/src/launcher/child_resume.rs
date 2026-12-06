@@ -338,6 +338,8 @@ fn prepare_child_resume(
             crate::config::definitions::hook_trust_fix(
                 &child.kind,
                 child.profile.as_deref(),
+                None,
+                account,
                 Some((child, "resume")),
             )
         },
