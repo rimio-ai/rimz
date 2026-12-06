@@ -2,7 +2,7 @@
 # toolset. The apt layer below explicitly adds the packages consumers need.
 FROM node:26-trixie-slim
 
-ARG ZELLIJ_VERSION=0.45.0
+ARG ZELLIJ_VERSION=0.46.1
 ARG TTYD_VERSION=1.7.7
 ARG TTYD_SHA256=8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55
 ARG TMUX_VERSION=3.7c
