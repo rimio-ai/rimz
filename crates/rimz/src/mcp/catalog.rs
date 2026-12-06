@@ -1396,7 +1396,7 @@ pub enum MessageMode {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MessageArgs {
-    /// Receiver: `@handle`, or `@handle#channel` in another channel.
+    /// Receiver: `@handle`, `@leader`, or `@handle#channel` in another channel.
     pub to: String,
     /// Message body, delivered as written.
     pub text: String,

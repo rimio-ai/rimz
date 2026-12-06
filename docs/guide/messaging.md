@@ -33,6 +33,7 @@ A handle resolves through the shortest unique name for a running agent:
 
 - **`@codex`** is a kind. It reaches the one Codex in your channel, and is ambiguous only when several share it.
 - **`@planner`** is a profile or team role you defined in Markdown, so it reaches the right member wherever its pane sits.
+- **`@leader`** is the live leader of the team cohort in your channel (or `@leader#feat-a` in another channel), without needing to know what role or profile leads that team. It always resolves to one live member and never fans out or creates.
 - **`@swift-otter`** is the pet name RimZ gives every launch. A handle column shows it in place of a kind that is not unique enough, and receipts, refusals, and warnings print it beside a handle it differs from, as `@coder (@swift-otter)`, and tables such as `rimz agents list` show it in a `NAME` column beside the handle; either one addresses the agent. The ordinal `@codex-2` remains typeable too; either names one specific instance.
 - **`@all`** is every agent in the channel, minus the caller when an agent sends the message.
 
@@ -186,7 +187,7 @@ Each fan-out delivery is prefixed with the selector you typed, so what lands in 
 
 When an agent sends `@all`, RimZ drops that caller and sends to its peers; with no peers it errors rather than talking to itself. An exact handle still permits a deliberate self-message, and an explicit selector fan-out such as `--all @claude` keeps every match, sender included.
 
-`--create` launches an agent when the address matches none: a kind (`@codex`) or a profile (`@planner`) opens fresh with your text as its first prompt. `--worktree feat-a` launches it in that worktree, while an inline `#feat-a` or `--channel feat-a` launches into that lane.
+`--create` launches an agent when the address matches none: a kind (`@codex`) or a profile (`@planner`) opens fresh with your text as its first prompt. `--worktree feat-a` launches it in that worktree, while an inline `#feat-a` or `--channel feat-a` launches into that lane. `@leader` refuses `--create` and points to `rimz teams`, because `--create` starts one standalone agent rather than a team cohort.
 
 ## Compact before the message lands
 
