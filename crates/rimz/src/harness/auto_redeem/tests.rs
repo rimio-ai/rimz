@@ -2708,3 +2708,16 @@ fn projection_marks_a_lit_login_waiting_only_for_its_own_limit_stopped_agent() {
         assert_eq!(snapshot.providers[1].redeem_forecast, None, "scoped panel");
     }
 }
+
+#[test]
+fn every_auto_redeemer_has_a_registered_reset_credit_redeemer() {
+    for redeemer in REDEEMERS {
+        let definition = crate::agents::find_definition(redeemer.kind)
+            .unwrap_or_else(|| panic!("REDEEMERS kind `{}` is not registered", redeemer.kind));
+        assert!(
+            definition.reset_credit_redeemer().is_some(),
+            "REDEEMERS kind `{}` has no reset_credit_redeemer",
+            redeemer.kind
+        );
+    }
+}
