@@ -1131,6 +1131,26 @@ pub(crate) fn test(root: &Path, args: &[String]) -> Result<()> {
     run_named_tests(root, command, &sandbox, &denied_skips, &invocation)
 }
 
+const SUPPORT_REPORT_TEST: &str = "checked_in_support_report_matches_replay";
+
+pub(crate) fn support_report(root: &Path) -> Result<()> {
+    let sandbox =
+        HostSandbox::for_tests_with_env(root, crate::sandbox::SUPPORT_REPORT_ENV, "update")?;
+    let command = TestCommand {
+        names: vec![SUPPORT_REPORT_TEST.to_owned()],
+        forwarded: Vec::new(),
+        list: false,
+        deny_skips: false,
+    };
+    run_named_tests(
+        root,
+        command,
+        &sandbox,
+        &|| None,
+        "cargo xtask support-report",
+    )
+}
+
 fn str_refs(keys: &[String]) -> Vec<&str> {
     keys.iter().map(String::as_str).collect()
 }
