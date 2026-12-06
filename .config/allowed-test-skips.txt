@@ -18,4 +18,4 @@ bubblewrap unusable:
 # pre-0.46 live job, so
 # `backend/zellij/presence.rs::reused_client_writer_hands_off_focus_and_new_panes`
 # proves its client-id reuse contract only on a host with Zellij below 0.46.
-zellij 0.46+ retires client ids
+zellij 0.46+ retires client ids and unloads detached clients' plugin copies
