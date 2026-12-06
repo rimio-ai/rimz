@@ -1867,6 +1867,47 @@ fn team_signal_bindings_preserve_matches_and_trim_prompts() {
 }
 
 #[test]
+fn omitted_leader_defaults_to_first_role_in_layout() {
+    for (fields, expected_leader) in [
+        ("stages: [Plan, Implement, Review]", "lead"),
+        ("leader: \"\"\nstages: [Plan, Implement, Review]", "lead"),
+        ("leader: \"   \"\nstages: [Plan, Implement, Review]", "lead"),
+        (
+            "layout: judge,lead\nstages: [Plan, Implement, Review]",
+            "judge",
+        ),
+        (
+            "layout: term,judge+lead\nstages: [Plan, Implement, Review]",
+            "judge",
+        ),
+        (
+            "leader: lead\nlayout: judge,lead\nstages: [Plan, Implement, Review]",
+            "lead",
+        ),
+    ] {
+        let root = team_fixture();
+        team_definition(root.path(), fields, TEAM_ROLES, "Pipeline.");
+        let loaded = clean(root.path());
+        let team = &loaded.teams.0["probe"];
+        assert_eq!(
+            team.leader.as_deref(),
+            Some(expected_leader),
+            "fields:\n{fields}"
+        );
+        for role in &team.roles {
+            assert_eq!(
+                tool_args(&loaded, &role.profile)
+                    .iter()
+                    .any(|arg| arg.contains("AskUserQuestion")),
+                role.role == expected_leader,
+                "fields:\n{fields}\nrole: {}",
+                role.role
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_teams_publish_neither_roster_nor_seats() {
     let cases = [
         (
@@ -1874,12 +1915,6 @@ fn invalid_teams_publish_neither_roster_nor_seats() {
             TEAM_ROLES.to_owned(),
             "Pipeline.",
             "declares no `stages:`",
-        ),
-        (
-            "stages: [Plan, Implement, Review]",
-            TEAM_ROLES.to_owned(),
-            "Pipeline.",
-            "no `leader:`",
         ),
         (
             "leader: nobody\nstages: [Plan, Implement, Review]",

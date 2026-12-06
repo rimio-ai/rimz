@@ -289,11 +289,6 @@ fn roster(
     if stages.is_empty() {
         return Err(fail("declares no `stages:`; rimz gives an unstaged team neither the consensus nor its pipeline".to_owned()));
     }
-    let leader = fm
-        .leader
-        .as_deref()
-        .filter(|leader| !leader.is_empty())
-        .ok_or_else(|| fail("sets `stages:` but no `leader:`".to_owned()))?;
     let mut handles = BTreeSet::new();
     let mut owners = BTreeMap::new();
     let mut roles = Vec::new();
@@ -349,11 +344,23 @@ fn roster(
             args: None,
         });
     }
-    if !handles.contains(leader) {
-        return Err(fail(format!(
-            "names leader '{leader}', not a declared role"
-        )));
-    }
+    let leader = match fm.leader.as_deref() {
+        Some(leader) => {
+            if !handles.contains(leader) {
+                return Err(fail(format!(
+                    "names leader '{leader}', not a declared role"
+                )));
+            }
+            leader.to_owned()
+        }
+        None => {
+            let (first_role, rest_roles) = roles
+                .split_first()
+                .expect("fm.roles was checked non-empty above");
+            crate::harness::spec::default_role_leader(first_role, rest_roles, fm.layout.as_deref())
+                .to_owned()
+        }
+    };
     for stage in &stages {
         if !owners.contains_key(stage) {
             return Err(fail(format!("stage '{stage}' has no owner")));
@@ -423,7 +430,7 @@ fn roster(
     let team = Team {
         keep_warm: fm.keep_warm.clone(),
         roles,
-        leader: Some(leader.to_owned()),
+        leader: Some(leader),
         layout: fm.layout.clone(),
         stages,
         scratch_files: None,

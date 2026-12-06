@@ -293,7 +293,7 @@ fn a_role_that_cannot_run_on_the_kind_its_model_picks_fails_only_its_team() {
 }
 
 #[test]
-fn a_project_team_without_a_leader_fails_alone_and_warns() {
+fn a_project_team_without_a_leader_defaults_to_the_first_layout_agent() {
     let home = tempdir().unwrap();
     let project = tempdir().unwrap();
     let (machine, launch) = load_trusted_project(
@@ -301,11 +301,22 @@ fn a_project_team_without_a_leader_fails_alone_and_warns() {
         project.path(),
         "",
         "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
+         [profiles.broken]\nharness = 'claude'\n\
          [agents.teams.crew]\n\
          roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
+         [agents.teams.ordered]\n\
+         layout = 'term,coder,planner'\n\
+         roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
          [agents.teams.pair]\nlayout = 'claude,writer'\n\
+         [agents.teams.blank_leader]\nleader = ''\nlayout = 'claude,writer'\n\
+         [agents.teams.spaced_leader]\nleader = '   '\nlayout = 'claude,writer'\n\
+         [agents.teams.shifted]\nlayout = 'term,claude-fast,writer'\n\
          [agents.teams.twin]\nlayout = 'claude,claude-fast'\n\
-         [agents.teams.led]\nleader = 'planner'\nroles = [{ role = 'planner', profile = 'writer' }]\n",
+         [agents.teams.shell_only]\nlayout = 'term'\n\
+         [agents.teams.broken_first]\nlayout = 'broken,claude'\n\
+         [agents.teams.led]\nleader = 'coder'\n\
+         roles = [{ role = 'planner', profile = 'writer' }, { role = 'coder', profile = 'writer' }]\n\
+         [agents.teams.explicit_pair]\nleader = 'writer'\nlayout = 'claude,writer'\n",
     );
     let resolve = |spec: &str| {
         launch_under(
@@ -321,59 +332,78 @@ fn a_project_team_without_a_leader_fails_alone_and_warns() {
         .map(drop)
         .map_err(|err| err.to_string())
     };
-    assert_eq!([resolve("led"), resolve("writer")], [Ok(()), Ok(())]);
-    let crew = "team `crew` must declare a `leader`; add `leader = \"<role>\"` naming one of its \
-                roles: planner, coder";
-    let pair = "team `pair` must declare a `leader`; add `leader = \"<profile>\"` naming the \
-                profile or kind that only one of its layout cells carries: claude, writer";
-    let twin = "team `twin` must declare a `leader`; no cell of its layout claude,claude-fast \
-                has a profile or kind of its own, so give one cell a profile no other cell carries \
-                and add `leader = \"<profile>\"` naming it";
-    for (spec, message) in [
-        ("crew", crew),
-        ("crew.coder", crew),
-        ("pair", pair),
-        ("twin", twin),
+    for (team, expected_leader) in [
+        ("crew", "planner"),
+        ("ordered", "coder"),
+        ("pair", "claude"),
+        ("blank_leader", "claude"),
+        ("spaced_leader", "claude"),
+        ("shifted", "claude"),
+        ("led", "coder"),
+        ("explicit_pair", "writer"),
     ] {
-        let error = resolve(spec).unwrap_err();
-        assert!(error.contains(message), "{spec}: {error}");
+        assert_eq!(
+            launch
+                .teams
+                .0
+                .get(team)
+                .and_then(|entry| entry.leader.as_deref()),
+            Some(expected_leader),
+            "{team}"
+        );
+        assert_eq!(resolve(team), Ok(()), "{team}");
     }
-    assert_eq!(
-        ["crew", "pair", "twin", "led"].map(|team| launch.teams.0.contains_key(team)),
-        [false, false, false, true]
-    );
-    assert!(launch.block_failed_team("crew.planner").is_err());
-    let config = project.path().join(".rimz/config.toml");
-    assert_eq!(
-        launch.project_definition_errors(),
-        [crew, pair, twin].map(|message| format!("{}: {message}", config.display()))
-    );
+    assert_eq!(resolve("writer"), Ok(()));
 
-    // Each value the message offers, once written, loads and launches.
-    for leader in ["claude", "writer"] {
-        let project = tempdir().unwrap();
-        let (machine, launch) = load_trusted_project(
-            home.path(),
-            project.path(),
-            "",
-            &format!(
-                "[profiles.writer]\ndescription = 'Writer'\nharness = 'claude'\n\
-                 [agents.teams.pair]\nleader = '{leader}'\nlayout = 'claude,writer'\n"
-            ),
+    // Omitted leaders that cannot default fail their team alone and warn at room entry with
+    // defaulting-specific advice (never inline-role or promptless-launch hints).
+    let config = project.path().join(".rimz/config.toml");
+    let twin_detail = format!(
+        "{}: team `twin` omits `leader`, and its first layout agent `claude` appears on several cells; give the first agent a distinct profile and set `leader`, or set `leader` explicitly",
+        config.display(),
+    );
+    let shell_detail = format!(
+        "{}: team `shell_only` omits `leader`, and its layout has no agent cell; add an agent cell or set `leader` explicitly",
+        config.display(),
+    );
+    for (team, detail) in [("twin", &twin_detail), ("shell_only", &shell_detail)] {
+        assert!(!launch.teams.0.contains_key(team), "{team}");
+        assert!(launch.block_failed_team(team).is_err(), "{team}");
+        let error = resolve(team).unwrap_err();
+        assert!(error.contains(detail), "{team}: {error}");
+        assert!(!error.contains("inline role"), "{team}: {error}");
+        assert!(!error.contains("without a prompt"), "{team}: {error}");
+        assert!(
+            launch.project_definition_errors().contains(detail),
+            "{team}: {:?}",
+            launch.project_definition_errors()
         );
-        let launched = launch_under(
-            &launch,
-            &machine.tiers,
-            ProfileScope::Agents,
-            "pair",
-            None,
-            None,
-            None,
-            |_, _| None,
-        );
-        assert!(launched.is_ok(), "{leader}: {:?}", launched.err());
-        assert_eq!(launch.project_definition_errors(), [] as [String; 0]);
     }
+    assert!(!launch.teams.0.contains_key("broken_first"));
+    assert!(launch.block_failed_team("broken_first").is_err());
+
+    // An explicit leader with an ambiguous layout still fails the project load.
+    let explicit_project = tempdir().unwrap();
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
+    std::fs::create_dir_all(explicit_project.path().join(".rimz")).unwrap();
+    std::fs::write(
+        explicit_project.path().join(".rimz/config.toml"),
+        "[agents.teams.twin]\nleader = 'claude'\nlayout = 'claude,claude-fast'\n",
+    )
+    .unwrap();
+    crate::trust::grant_with_roots(explicit_project.path(), home.path()).unwrap();
+    let err = load_with_roots(&machine, explicit_project.path(), home.path())
+        .err()
+        .expect("explicit ambiguous leader must refuse project load");
+    assert!(matches!(
+        err,
+        EffectiveConfigErr::Agents {
+            source: LayoutErr::AmbiguousPromptLeader { token },
+            ..
+        } if token == "claude"
+    ));
 }
 
 /// A launch whose final harness base comes from the tables rather than from a definition built for

@@ -314,14 +314,7 @@ fn keep_warm_while_is_admitted_only_for_staged_team_readings() {
                 )
             };
             let team: Team = toml::from_str(&raw).unwrap();
-            let result = prepare_team(
-                "mill",
-                &team,
-                &ProfilesConfig::default(),
-                &no_commands(),
-                no_flags(),
-                None,
-            );
+            let result = prepare_team("mill", &team, &ProfilesConfig::default(), no_flags(), None);
             assert!(result.is_err(), "invalid while {value} must be refused");
             let error = result.err().unwrap().to_string();
             assert!(error.contains("mill") && error.contains(value), "{error}");
@@ -335,30 +328,13 @@ fn keep_warm_while_is_admitted_only_for_staged_team_readings() {
         "keep-warm = {while = 'off'}\nroles = [{role = 'lead', profile = 'claude'}]",
     ] {
         let team: Team = toml::from_str(raw).unwrap();
-        let result = prepare_team(
-            "mill",
-            &team,
-            &ProfilesConfig::default(),
-            &no_commands(),
-            no_flags(),
-            None,
-        );
+        let result = prepare_team("mill", &team, &ProfilesConfig::default(), no_flags(), None);
         assert!(result.is_err(), "an unstaged team has no board");
         assert!(result.err().unwrap().to_string().contains("no board"));
     }
     for clause in ["team.stage=Plan", "team.stage!=Done"] {
         let team: Team = toml::from_str(&format!("leader = 'lead'\nstages = ['Plan']\nkeep-warm = {{while = '{clause}'}}\nroles = [{{role = 'lead', profile = 'claude', owns = ['Plan']}}]")).unwrap();
-        assert!(
-            prepare_team(
-                "mill",
-                &team,
-                &ProfilesConfig::default(),
-                &no_commands(),
-                no_flags(),
-                None
-            )
-            .is_ok()
-        );
+        assert!(prepare_team("mill", &team, &ProfilesConfig::default(), no_flags(), None).is_ok());
     }
     for value in ["team.stage!=Done", "ci=passed", "off"] {
         let profiles: ProfilesConfig = toml::from_str(&format!(
@@ -1027,17 +1003,8 @@ fn team_signal_validation_checks_role_selectors_and_matches() {
         matches: BTreeMap::new(),
         prompt: None,
     });
-    let validate = |team: &Team| {
-        prepare_team(
-            "forge",
-            team,
-            &no_profiles(),
-            &no_commands(),
-            no_flags(),
-            None,
-        )
-        .map(|_| ())
-    };
+    let validate =
+        |team: &Team| prepare_team("forge", team, &no_profiles(), no_flags(), None).map(|_| ());
     assert_eq!(validate(&declared), Ok(()));
     let repeated = declared.roles[1].signals[0].clone();
     declared.roles[1].signals.push(repeated);
@@ -2078,23 +2045,16 @@ fn role_values_survive_defaults_in_both_rebase_orders() {
         let selection =
             Selection::default().harness(Some(crate::agents::resolve_harness(target).unwrap()));
         let configured = team(vec![binding.clone()]);
-        let prepared = prepare_team(
-            "forge",
-            &configured,
-            &profiles,
-            &no_commands(),
-            &selection,
-            None,
-        )
-        .map(|team| {
-            let resolved = &team.roles[0].resolved;
-            (
-                resolved.launch.mode,
-                resolved.launch.effort.clone(),
-                resolved.fast.and_then(Toggle::enabled),
-            )
-        })
-        .map_err(|error| error.to_string());
+        let prepared = prepare_team("forge", &configured, &profiles, &selection, None)
+            .map(|team| {
+                let resolved = &team.roles[0].resolved;
+                (
+                    resolved.launch.mode,
+                    resolved.launch.effort.clone(),
+                    resolved.fast.and_then(Toggle::enabled),
+                )
+            })
+            .map_err(|error| error.to_string());
         let replayed = profile_cell_with_selection("worker", &profiles, &selection, Some(&binding))
             .map(|cell| (cell.launch.mode, cell.launch.effort, cell.launch.fast))
             .map_err(|error| error.to_string());
@@ -3285,14 +3245,7 @@ fn flip_compact_preflight_uses_effective_policy_and_resolved_launch_kind() {
     let preflight = |candidate: &Team, base: Option<&str>, default| {
         let selection =
             Selection::default().harness(base.map(|n| crate::agents::resolve_harness(n).unwrap()));
-        let prepared = prepare_team(
-            "forge",
-            candidate,
-            &empty_profiles,
-            &no_commands(),
-            &selection,
-            None,
-        )?;
+        let prepared = prepare_team("forge", candidate, &empty_profiles, &selection, None)?;
         validate_flip_compact("forge", &prepared, default)
     };
     let mut candidate = team(vec![role("coder", "claude")]);
@@ -3672,41 +3625,40 @@ fn team_leader_validation_accepts_one_target() {
         })
     );
 
-    let mut leaderless = team(vec![role("planner", "planner"), role("coder", "coder")]);
-    leaderless.leader = None;
-    let roleless = |layout: &str| Team {
-        leader: None,
-        ..layout_only("claude", layout)
-    };
-    let offered = |cells: &str| {
-        format!(
-            "team `forge` must declare a `leader`; add `leader = \"<profile>\"` naming the \
-             profile or kind that only one of its layout cells carries: {cells}"
-        )
-    };
+    let roled = vec![role("planner", "planner"), role("coder", "coder")];
     assert_eq!(
-        [
-            leaderless,
-            roleless("claude,codex"),
-            roleless("claude,claude-fast,codex"),
-            roleless("claude,claude"),
-        ]
-        .map(|team| validate(team).map_err(|error| error.to_string())),
-        [
-            Err(
-                "team `forge` must declare a `leader`; add `leader = \"<role>\"` naming one of \
-                 its roles: planner, coder"
-                    .to_owned()
-            ),
-            Err(offered("claude, codex")),
-            Err(offered("codex")),
-            Err(
-                "team `forge` must declare a `leader`; no cell of its layout claude,claude has \
-                 a profile or kind of its own, so give one cell a profile no other cell carries \
-                 and add `leader = \"<profile>\"` naming it"
-                    .to_owned()
-            ),
-        ]
+        default_team_leader(&roled, None, &profiles, &no_commands()),
+        Ok(Some("planner".to_owned()))
+    );
+    assert_eq!(
+        default_team_leader(
+            &roled,
+            Some("term,coder,planner"),
+            &profiles,
+            &no_commands()
+        ),
+        Ok(Some("coder".to_owned()))
+    );
+    assert_eq!(
+        default_team_leader(&[], Some("claude,codex"), &profiles, &no_commands()),
+        Ok(Some("claude".to_owned()))
+    );
+    assert_eq!(
+        default_team_leader(
+            &[],
+            Some("term,claude-fast,codex"),
+            &profiles,
+            &no_commands()
+        ),
+        Ok(Some("claude".to_owned()))
+    );
+    assert_eq!(
+        default_team_leader(&[], Some("term"), &profiles, &no_commands()),
+        Ok(None)
+    );
+    assert_eq!(
+        default_team_leader(&[], None, &profiles, &no_commands()),
+        Ok(None)
     );
 }
 
@@ -4120,23 +4072,16 @@ fn kind_base_tuning_fills_below_written_values_and_follows_the_final_kind() {
             ..role("coder", "toml")
         };
         let configured = team(vec![binding.clone()]);
-        let seat = prepare_team(
-            "forge",
-            &configured,
-            &profiles,
-            &no_commands(),
-            no_flags(),
-            None,
-        )
-        .map(|team| {
-            let resolved = &team.roles[0].resolved;
-            (
-                resolved.fast.and_then(crate::agents::Toggle::enabled),
-                resolved.code_mode.and_then(crate::agents::Toggle::enabled),
-                resolved.launch.effort.clone(),
-            )
-        })
-        .map_err(|error| error.to_string());
+        let seat = prepare_team("forge", &configured, &profiles, no_flags(), None)
+            .map(|team| {
+                let resolved = &team.roles[0].resolved;
+                (
+                    resolved.fast.and_then(crate::agents::Toggle::enabled),
+                    resolved.code_mode.and_then(crate::agents::Toggle::enabled),
+                    resolved.launch.effort.clone(),
+                )
+            })
+            .map_err(|error| error.to_string());
         let replayed = profile_cell_with_selection("toml", &profiles, no_flags(), Some(&binding))
             .map(|cell| (cell.launch.fast, cell.launch.code_mode, cell.launch.effort))
             .map_err(|error| error.to_string());
@@ -4470,15 +4415,8 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
         ..role("coder", "toml_l")
     };
     let toml_team = team(vec![toml_binding.clone()]);
-    let prepared = prepare_team(
-        "toml_t",
-        &toml_team,
-        &profiles,
-        &no_commands(),
-        &pi_sel,
-        None,
-    )
-    .expect("fresh toml team");
+    let prepared =
+        prepare_team("toml_t", &toml_team, &profiles, &pi_sel, None).expect("fresh toml team");
     let fresh_toml = &prepared.roles[0].resolved;
     let replay_toml =
         profile_cell_with_selection("toml_l", &profiles, &pi_sel, Some(&toml_binding))
