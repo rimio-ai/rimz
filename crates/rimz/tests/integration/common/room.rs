@@ -94,6 +94,10 @@ pub struct ShimRoom {
 }
 
 impl ShimRoom {
+    /// Publish the renderer's first heartbeat after birth (not before the
+    /// rebirth purge), and answer topology requests as the presence plugin
+    /// would.
+    ///
     /// Always answers with [`MATERIALIZED_ROOM_PANES`], for the topology reads
     /// that follow birth; the layout wait itself reads the shim's `list-panes`.
     pub fn watch(env: &super::Env, trace: &std::path::Path) -> Self {
