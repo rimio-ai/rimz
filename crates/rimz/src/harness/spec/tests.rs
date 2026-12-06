@@ -2828,7 +2828,7 @@ fn config_names_reject_grammar_clashes() {
         Err(LayoutErr::ReservedCommandName { name }) if name == "user"
     ));
 
-    for name in ["all", "claude-2", "a:b", "a#b"] {
+    for name in ["all", "leader", "claude-2", "a:b", "a#b"] {
         assert!(matches!(
             parse_layout_spec(
                 "term",
@@ -2838,6 +2838,20 @@ fn config_names_reject_grammar_clashes() {
             Err(LayoutErr::ProfileShadowsAddress { name: actual, .. }) if actual == name
         ));
     }
+    assert!(matches!(
+        parse_layout_spec("claude:leader", &no_profiles(), &no_commands()),
+        Err(LayoutErr::InlineRoleShadowsAddress { name, .. }) if name == "leader"
+    ));
+    let leader_role_team: Team =
+        toml::from_str("leader = 'leader'\nroles = [{role = 'leader', profile = 'claude'}]")
+            .unwrap();
+    assert!(matches!(
+        validate_team("forge", &leader_role_team, &no_profiles(), &no_commands()),
+        Err(LayoutErr::RoleShadowsAddress { name, .. }) if name == "leader"
+    ));
+    let team_named_leader: Team =
+        toml::from_str("leader = 'lead'\nroles = [{role = 'lead', profile = 'claude'}]").unwrap();
+    assert!(validate_team("leader", &team_named_leader, &no_profiles(), &no_commands()).is_ok());
     assert!(matches!(
         parse_layout_spec(
             "bad-command",

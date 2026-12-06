@@ -1344,7 +1344,7 @@ fn team_seats_materialize_launch_settings_and_route_questions_to_leader() {
         root.path(),
         TEAM_STAGES,
         TEAM_ROLES,
-        "Pipeline. @lead @judge @all @rimz @codex ${literal}",
+        "Pipeline. @lead @judge @all @rimz @leader @codex ${literal}",
     );
     let loaded = clean(root.path());
     let team = &loaded.teams.0["probe"];
@@ -1405,7 +1405,7 @@ fn team_seats_materialize_launch_settings_and_route_questions_to_leader() {
         team.append_system_prompt_files,
         [PromptSource::Text {
             origin: root.path().join("teams/probe.md"),
-            text: "Pipeline. @lead @judge @all @rimz @codex ${literal}".to_owned()
+            text: "Pipeline. @lead @judge @all @rimz @leader @codex ${literal}".to_owned()
         }]
     );
 }
@@ -2247,7 +2247,7 @@ fn unsupported_tuning_fields_load_for_launch_time_normalization() {
     );
     definition(
         root.path(),
-        "agents/compact.md",
+        "agents/compacted.md",
         "harness: pi\nauto-compact: 200k",
         "",
     );
@@ -2299,7 +2299,7 @@ fn unsupported_tuning_fields_load_for_launch_time_normalization() {
     use crate::agents::Toggle;
     assert_eq!(loaded.agent_profiles.0["quick"].fast, Some(Toggle::On));
     assert_eq!(
-        loaded.agent_profiles.0["compact"].auto_compact.as_deref(),
+        loaded.agent_profiles.0["compacted"].auto_compact.as_deref(),
         Some("200k")
     );
     assert_eq!(
@@ -6128,7 +6128,7 @@ fn capabilities_lower_to_tool_bases_and_the_nearest_writer_decides_the_form() {
     }
     for (path, fields) in [
         (
-            "agents/all.md",
+            "agents/every.md",
             "harness: claude\ncapabilities: [bash, read, write, ask, web, rimz-lsp:deferred, \
              rimz-message, read]",
         ),
@@ -6145,11 +6145,11 @@ fn capabilities_lower_to_tool_bases_and_the_nearest_writer_decides_the_form() {
             "harness: claude\ncapabilities: [read]\nskills: [review]\nmcps: [github]",
         ),
         ("agents/added.md", "harness: claude\nskills: [+review]"),
-        ("agents/heir.md", "extends: all"),
-        ("agents/back.md", "extends: all\ntools: [Bash, Skill]"),
+        ("agents/heir.md", "extends: every"),
+        ("agents/back.md", "extends: every\ntools: [Bash, Skill]"),
         (
             "agents/more.md",
-            "extends: all\ncapabilities: [+rimz-lsp, +rimz-watch:always]",
+            "extends: every\ncapabilities: [+rimz-lsp, +rimz-watch:always]",
         ),
         ("agents/old.md", "harness: codex\ntools: [Bash]"),
         ("agents/new.md", "extends: old\ncapabilities: [bash]"),
@@ -6182,13 +6182,13 @@ fn capabilities_lower_to_tool_bases_and_the_nearest_writer_decides_the_form() {
     let every = "Bash,Read,Grep,Glob,LS,Edit,Write,AskUserQuestion,WebSearch,WebFetch,Skill";
     let grant = |names: &[&str]| Some(names.iter().map(|name| (*name).to_owned()).collect());
     assert_eq!(
-        form("all"),
+        form("every"),
         (
             every.to_owned(),
             grant(&["rimz-lsp:deferred", "rimz-message"])
         )
     );
-    assert_eq!(form("heir"), form("all"));
+    assert_eq!(form("heir"), form("every"));
     assert_eq!(
         form("more"),
         (
@@ -10891,5 +10891,52 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
         err.message
             .contains("runs on 'codex' but model 'opus' runs on 'claude'"),
         "{err}"
+    );
+}
+
+#[test]
+fn home_reserved_profile_name_fails_alone_without_blocking_other_launches() {
+    let root = fixture();
+    let project = tempfile::tempdir().unwrap();
+    for (path, fields) in [
+        ("agents/leader.md", "harness: claude\ncapabilities: [read]"),
+        ("agents/me.md", "harness: claude\ncapabilities: [read]"),
+        ("agents/helper.md", "harness: claude\ncapabilities: [read]"),
+    ] {
+        definition(root.path(), path, fields, "Role.");
+    }
+    let machine =
+        crate::config::MachineConfig::parse_text(&root.path().join("config.toml"), "", root.path())
+            .expect("machine config with reserved home definitions must load");
+    let launch = crate::config::effective::load(&machine, project.path())
+        .expect("effective config must load");
+
+    assert!(
+        launch.block_set_failure().is_ok(),
+        "reserved home profile names must fail alone, not set-wide: {:?}",
+        launch.block_set_failure()
+    );
+    assert!(
+        launch.profiles.0.contains_key("helper"),
+        "profiles: {:?}, errors: {:?}",
+        launch.profiles.0.keys().collect::<Vec<_>>(),
+        machine.notices.definition_errors
+    );
+    assert!(!launch.profiles.0.contains_key("leader"));
+    assert!(!launch.profiles.0.contains_key("me"));
+
+    let leader_detail = launch
+        .definition_failure_for("leader")
+        .expect("leader profile failure must be attributed to leader");
+    assert!(
+        leader_detail.contains("agents/leader.md") && leader_detail.contains("@leader"),
+        "{leader_detail}"
+    );
+    let me_detail = launch
+        .definition_failure_for("me")
+        .expect("me profile failure must be attributed to me");
+    assert!(
+        me_detail.contains("agents/me.md") && me_detail.contains("@me"),
+        "{me_detail}"
     );
 }

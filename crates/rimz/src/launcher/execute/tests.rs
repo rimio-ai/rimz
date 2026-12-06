@@ -69,7 +69,7 @@ impl Fixture {
                 layout,
                 launch,
                 checkout: None,
-                name: Some("leader".into()),
+                name: Some("lead".into()),
                 generated_name: None,
                 team: None,
                 lane: crate::ids::Lane::own(crate::ids::LaneHome::Trunk, "/repo"),
@@ -545,7 +545,7 @@ fn subagent_pane_title_names_its_parent() {
     let tabs = backend.tabs.lock().unwrap();
     assert_eq!(
         tabs[1].panes.columns[0].panes[0].name.as_deref(),
-        Some("claude (@leader) › claude subagent (@child)")
+        Some("claude (@lead) › claude subagent (@child)")
     );
 }
 
@@ -593,7 +593,7 @@ fn launch_child(
     });
     let mut leader = fixture.leader();
     leader.subagent = true;
-    leader.reader = Some("leader".into());
+    leader.reader = Some("lead".into());
     let LaunchOutcome::Opened(opened) =
         open_fresh(child, Some(leader), &mut Unattended, backend).unwrap()
     else {
@@ -608,7 +608,7 @@ fn a_subagent_is_told_its_result_file_in_its_launchers_unit_as_it_sees_it() {
     let store = fixture.fresh.context.store.clone();
     let host = store
         .paths()
-        .temp_unit_dir(Some("leader"))
+        .temp_unit_dir(Some("lead"))
         .join("child.output");
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
     std::fs::write(&host, "an earlier child's result").unwrap();

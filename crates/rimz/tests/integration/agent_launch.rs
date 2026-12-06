@@ -8510,7 +8510,7 @@ fn explain_prints_the_plan_without_side_effects() {
     crate::common::write_definition(
         &env,
         "agents",
-        "leader",
+        "captain",
         "description: Team leader\nharness: claude\ntools: [Skill]",
         "",
     );
@@ -8518,7 +8518,7 @@ fn explain_prints_the_plan_without_side_effects() {
         &env,
         "teams",
         "duo",
-        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: leader, owns: [Build]}",
+        "layout: lead\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: captain, owns: [Build]}",
         "Complete the work.",
     );
     crate::common::write_definition(
@@ -8585,7 +8585,7 @@ fn explain_prints_the_plan_without_side_effects() {
     );
     let leader: serde_json::Value = serde_json::from_slice(
         &env.rimz()
-            .args(["agents", "explain", "leader", "--json"])
+            .args(["agents", "explain", "captain", "--json"])
             .assert()
             .success()
             .get_output()

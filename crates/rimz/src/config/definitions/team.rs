@@ -415,7 +415,7 @@ fn roster(
                 .unwrap_or(tail.len());
             let handle = &tail[..end];
             if !handles.contains(handle)
-                && !matches!(handle, "all" | "rimz")
+                && !matches!(handle, "all" | "rimz" | "leader")
                 && agents::find_definition(handle).is_none()
             {
                 return Err(fail(format!("references undeclared handle '@{handle}'")));

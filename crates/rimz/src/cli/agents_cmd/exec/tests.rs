@@ -1904,6 +1904,71 @@ fn exec_argv_round_trips_identity_actions_and_bindings() {
         "--launch-id requires --agent-name"
     );
 
+    let mut stored_resume = minimal_exec_request(
+        "claude",
+        ExecAction::Resume {
+            session_id: "sess-legacy-leader".to_owned(),
+            extra_args: Vec::new(),
+        },
+    );
+    stored_resume.identity.launch_id = Some("launch_legacy".to_owned());
+    stored_resume.identity.name = Some("leader".to_owned());
+    stored_resume.identity.name_explicit = true;
+    let resumed_leader = exec_launch_identity(&stored_resume)
+        .expect("resuming a stored agent named leader must succeed")
+        .expect("resumed identity");
+    assert_eq!(resumed_leader.name, "leader");
+
+    let mut stored_swap = minimal_exec_request(
+        "claude",
+        ExecAction::Launch {
+            prompt: None,
+            extra_args: Vec::new(),
+        },
+    );
+    stored_swap.identity.launch_id = Some("launch_swap".to_owned());
+    stored_swap.identity.name = Some("leader".to_owned());
+    stored_swap.identity.params.epoch = Some(1);
+    let swapped_leader = exec_launch_identity(&stored_swap)
+        .expect("swapping a stored agent named leader must succeed")
+        .expect("swapped identity");
+    assert_eq!(swapped_leader.name, "leader");
+
+    for action in [
+        ExecAction::Launch {
+            prompt: None,
+            extra_args: Vec::new(),
+        },
+        ExecAction::Fork {
+            session_id: "sess-source".to_owned(),
+            extra_args: Vec::new(),
+        },
+    ] {
+        let mut fresh = minimal_exec_request("claude", action);
+        fresh.identity.launch_id = Some("launch_fresh".to_owned());
+        fresh.identity.name = Some("leader".to_owned());
+        let err = exec_launch_identity(&fresh)
+            .expect_err("fresh launch or fork with name leader must refuse")
+            .to_string();
+        assert!(err.contains("@leader"), "{err}");
+    }
+
+    for invalid in ["bad name", "rimz"] {
+        let mut bad_resume = minimal_exec_request(
+            "claude",
+            ExecAction::Resume {
+                session_id: "sess-bad".to_owned(),
+                extra_args: Vec::new(),
+            },
+        );
+        bad_resume.identity.launch_id = Some("launch_bad".to_owned());
+        bad_resume.identity.name = Some(invalid.to_owned());
+        assert!(
+            exec_launch_identity(&bad_resume).is_err(),
+            "stored resume still refuses invalid name `{invalid}`"
+        );
+    }
+
     let binding = rimz::agents::ProviderAccountBinding::decode(
         r#"{"scope":{"kind":"sub_provider","provider":"alibaba","variant":"international"},"account_key":"owner"}"#,
     )
