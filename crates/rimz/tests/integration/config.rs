@@ -1089,7 +1089,7 @@ fn agents_home_definitions_feed_both_profile_catalogues_without_kind_rows() {
         "---\nharness: codex\ntools: []\ndescription: Maps a delegated workspace\n---\n",
     );
 
-    for (doorway, expected_name, expected_agent, expected_description) in [
+    for (doorway, expected_name, expected_harness, expected_description) in [
         ("agents", "explorer", "claude", "Maps the main workspace"),
         (
             "subagents",
@@ -1115,13 +1115,17 @@ fn agents_home_definitions_feed_both_profile_catalogues_without_kind_rows() {
             "{doorway} profiles must omit built-in kind rows: {entries:?}"
         );
         assert!(
+            entries.iter().all(|entry| entry.get("agent").is_none()),
+            "{doorway} profiles must not emit retired `agent` key: {entries:?}"
+        );
+        assert!(
             entries.iter().any(|entry| {
                 entry["name"] == expected_name
                     && entry["source"] == "profile"
                     && entry["origin"] == "mine"
                     && entry.get("pack").is_none()
                     && entry.get("inherits").is_none()
-                    && entry["agent"] == expected_agent
+                    && entry["harness"] == expected_harness
                     && entry["description"] == expected_description
             }),
             "{doorway} profiles must include its Markdown definition: {entries:?}"

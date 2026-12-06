@@ -10,7 +10,7 @@ fn mini_profiles_follow_the_canonical_base_and_provider_brand() {
         ProfileScope::Agents,
     );
     assert!(reports.iter().any(|report| report.name == "opencode-mini"
-        && report.agent.as_deref() == Some("opencode")
+        && report.harness.as_deref() == Some("opencode")
         && report.brand_kind.as_deref() == Some("opencode")));
     assert_eq!(provider_brand_kind("opencode-mini", &profiles), "opencode");
 }
@@ -55,6 +55,8 @@ fn tier_profiles_show_concrete_models_and_fallback_in_cards_and_json() {
         ProfileScope::Agents,
     );
     let json = serde_json::to_value(&reports).unwrap();
+    assert_eq!(json[0]["harness"], "claude");
+    assert!(json[0].get("agent").is_none());
     assert_eq!(json[0]["tier"], "senior");
     assert_eq!(json[0]["model"], "fable");
     let mut output = Vec::new();
@@ -75,7 +77,7 @@ fn profiles_render_as_cards_with_independent_model_and_effort_segments() {
             source: "profile",
             origin: DefinitionOrigin::default(),
             brand_kind: Some("codex".to_owned()),
-            agent: Some("codex".to_owned()),
+            harness: Some("codex".to_owned()),
             model: Some("gpt-5.6".to_owned()),
             effort: Some("high".to_owned()),
             fast: true,
@@ -90,7 +92,7 @@ fn profiles_render_as_cards_with_independent_model_and_effort_segments() {
             source: "profile",
             origin: DefinitionOrigin::default(),
             brand_kind: Some("claude".to_owned()),
-            agent: Some("claude".to_owned()),
+            harness: Some("claude".to_owned()),
             model: None,
             effort: Some("max".to_owned()),
             fast: false,
@@ -105,7 +107,7 @@ fn profiles_render_as_cards_with_independent_model_and_effort_segments() {
             source: "profile",
             origin: DefinitionOrigin::default(),
             brand_kind: Some("codex".to_owned()),
-            agent: Some("codex".to_owned()),
+            harness: Some("codex".to_owned()),
             model: Some("gpt-5.6".to_owned()),
             effort: None,
             fast: false,
@@ -120,7 +122,7 @@ fn profiles_render_as_cards_with_independent_model_and_effort_segments() {
             source: "command",
             origin: DefinitionOrigin::default(),
             brand_kind: None,
-            agent: None,
+            harness: None,
             model: None,
             effort: None,
             fast: false,
@@ -164,7 +166,7 @@ fn paths_are_opt_in_for_json() {
         source: "profile",
         origin: DefinitionOrigin::default(),
         brand_kind: Some("codex".to_owned()),
-        agent: Some("codex".to_owned()),
+        harness: Some("codex".to_owned()),
         model: None,
         effort: None,
         fast: false,
@@ -173,6 +175,8 @@ fn paths_are_opt_in_for_json() {
     }];
 
     let json = serde_json::to_value(&reports).expect("serialize profile reports with paths");
+    assert_eq!(json[0]["harness"], "codex");
+    assert!(json[0].get("agent").is_none());
     assert_eq!(json[0]["path"], "/tmp/.agents/agents/planner.md");
 
     apply_path_visibility(&mut reports, false);
@@ -269,6 +273,8 @@ fn allowed_tools_cards_and_json_follow_profile_and_subagent_catalogs() {
             ),
         ] {
             let json = serde_json::to_value(&reports).unwrap();
+            assert_eq!(json[0]["harness"], "claude");
+            assert!(json[0].get("agent").is_none());
             let mut output = Vec::new();
             profile_cards(&reports, listing, &mut output).unwrap();
             let output = String::from_utf8(output).unwrap();
@@ -322,14 +328,12 @@ fn chained_profiles_resolve_the_provider_for_brand_tint() {
         .iter()
         .find(|report| report.name == "deep")
         .expect("deep profile");
-    assert_eq!(deep.agent.as_deref(), Some("claude"));
+    assert_eq!(deep.harness.as_deref(), Some("claude"));
     assert_eq!(deep.brand_kind.as_deref(), Some("claude"));
-    assert!(
-        serde_json::to_value(deep)
-            .expect("serialize profile")
-            .get("brand_kind")
-            .is_none()
-    );
+    let deep_json = serde_json::to_value(deep).expect("serialize profile");
+    assert_eq!(deep_json["harness"], "claude");
+    assert!(deep_json.get("agent").is_none());
+    assert!(deep_json.get("brand_kind").is_none());
 
     let chained = rimz::config::ProfilesConfig::from(std::collections::BTreeMap::from([
         ("deep".to_owned(), profile("planner")),
@@ -367,6 +371,18 @@ fn team_role_profiles_split_from_standalone_profiles() {
     };
     assert_eq!(names(&team), ["forge.coder"]);
     assert_eq!(names(&standalone), ["coder", "gone.coder", "forge.lint"]);
+    let team_json = serde_json::to_value(&team).expect("serialize team profiles");
+    assert_eq!(team_json[0]["harness"], "claude");
+    assert!(team_json[0].get("agent").is_none());
+    let standalone_json = serde_json::to_value(&standalone).expect("serialize standalone profiles");
+    let command_json = standalone_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "forge.lint")
+        .unwrap();
+    assert!(command_json.get("harness").is_none());
+    assert!(command_json.get("agent").is_none());
 }
 
 #[test]
@@ -485,4 +501,7 @@ fn subagent_reports_read_embedded_path_origin_and_tuning_under_bare_name() {
     assert!(report.fast);
     assert_eq!(report.effort.as_deref(), Some("high"));
     assert_eq!(report.allowed_tools, vec!["Read".parse().unwrap()]);
+    let report_json = serde_json::to_value(report).expect("serialize embedded subagent report");
+    assert_eq!(report_json["harness"], "codex");
+    assert!(report_json.get("agent").is_none());
 }

@@ -778,7 +778,8 @@ fn customize_sets_fields_on_several_inheriting_overrides_without_opening_an_edit
         .iter()
         .find(|row| row["name"] == "writer")
         .unwrap();
-    assert_eq!(row["agent"], "codex", "{row}");
+    assert_eq!(row["harness"], "codex", "{row}");
+    assert!(row.get("agent").is_none(), "{row}");
 }
 
 #[test]
