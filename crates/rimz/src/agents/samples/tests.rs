@@ -9,14 +9,7 @@ use super::{
     parse_sample, resolve_provider_home,
 };
 use crate::agents::state::AgentStatus;
-
-const CORE_SCENARIOS: [&str; 5] = [
-    "turn_starts",
-    "turn_ends",
-    "permission_waiting",
-    "question_waiting",
-    "context_fill",
-];
+use crate::agents::support_catalog;
 
 fn valid_sample_json() -> Value {
     json!({
@@ -118,6 +111,16 @@ fn rejects_missing_empty_and_invalid_metadata() {
         &err,
         "unknown field `element_id`, expected one of `adapter`, `version`, `scenario`, `provenance`, `citation`, `clock_epoch`, `workspace`, `steps`",
     );
+
+    for bad_workspace in ["", "relative/workspace", "./sample"] {
+        let mut rel_ws = valid_sample_json();
+        rel_ws["workspace"] = json!(bad_workspace);
+        let err = parse_value(&rel_ws).expect_err("non-absolute workspace must fail");
+        assert!(
+            err.contains("`workspace` must be an absolute path"),
+            "unexpected workspace error for {bad_workspace:?}: {err}"
+        );
+    }
 }
 
 #[test]
@@ -166,6 +169,14 @@ fn rejects_invalid_steps_and_dangling_joins() {
         "invalid sample: step 1: offset_ms (1000) must be >= previous (2000)"
     );
 
+    let mut zero_fill = valid_sample_json();
+    zero_fill["steps"][1] = json!({ "kind": "checkpoint", "context_fill_pct": 0 });
+    let err = parse_value(&zero_fill).expect_err("zero context_fill_pct checkpoint must fail");
+    assert!(
+        err.contains("step 1") && err.contains("`context_fill_pct` must be nonzero"),
+        "unexpected zero-fill error: {err}"
+    );
+
     let mut dangling_join = valid_sample_json();
     dangling_join["steps"][0]["channel"]["payload"]["transcript_path"] =
         json!(format!("{PROVIDER_HOME_TOKEN}/sessions/missing.jsonl"));
@@ -174,6 +185,45 @@ fn rejects_invalid_steps_and_dangling_joins() {
         err,
         "invalid sample: step 0: `transcript_path` references `sessions/missing.jsonl`, which no file step materializes"
     );
+
+    let mut dangling_child = valid_sample_json();
+    dangling_child["steps"][0]["channel"]["payload"]["agent_transcript_path"] = json!(format!(
+        "{PROVIDER_HOME_TOKEN}/sessions/missing-child.jsonl"
+    ));
+    let err =
+        parse_value(&dangling_child).expect_err("dangling agent_transcript_path join must fail");
+    assert_eq!(
+        err,
+        "invalid sample: step 0: `agent_transcript_path` references `sessions/missing-child.jsonl`, which no file step materializes"
+    );
+
+    for field in ["transcript_path", "transcriptPath", "agent_transcript_path"] {
+        let mut abs_hook = valid_sample_json();
+        abs_hook["steps"][0]["channel"]["payload"][field] = json!("/tmp/host-transcript.jsonl");
+        let err = parse_value(&abs_hook)
+            .expect_err(&format!("literal absolute `{field}` in hook must fail"));
+        assert!(
+            err.contains("step 0")
+                && err.contains(&format!("`{field}`"))
+                && err.contains(PROVIDER_HOME_TOKEN),
+            "unexpected absolute-path hook error for `{field}`: {err}"
+        );
+
+        let mut abs_statusline = valid_sample_json();
+        abs_statusline["steps"][0]["channel"] = json!({
+            "type": "statusline",
+            "payload": { field: "/tmp/host-statusline.jsonl" }
+        });
+        let err = parse_value(&abs_statusline).expect_err(&format!(
+            "literal absolute `{field}` in statusline must fail"
+        ));
+        assert!(
+            err.contains("step 0")
+                && err.contains(&format!("`{field}`"))
+                && err.contains(PROVIDER_HOME_TOKEN),
+            "unexpected absolute-path statusline error for `{field}`: {err}"
+        );
+    }
 }
 
 #[test]
@@ -189,8 +239,18 @@ fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
                 "payload": {
                     "session_id": "s1",
                     "transcript_path": format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"),
+                    "agent_transcript_path": format!("{PROVIDER_HOME_TOKEN}/sessions/s1-child.jsonl"),
                     "nested": [format!("{PROVIDER_HOME_TOKEN}/sessions/s1.jsonl"), 42]
                 }
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 1000,
+            "channel": {
+                "type": "transcript",
+                "path": "sessions/s1-child.jsonl",
+                "rows": [{ "type": "assistant" }]
             }
         },
         {
@@ -222,10 +282,14 @@ fn accepts_valid_sample_and_resolves_clock_and_provider_home() {
     assert_eq!(event, "UserPromptSubmit");
     let resolved = resolve_provider_home(payload, Path::new("/tmp/home-1"));
     assert_eq!(resolved["transcript_path"], "/tmp/home-1/sessions/s1.jsonl");
+    assert_eq!(
+        resolved["agent_transcript_path"],
+        "/tmp/home-1/sessions/s1-child.jsonl"
+    );
     assert_eq!(resolved["nested"][0], "/tmp/home-1/sessions/s1.jsonl");
     assert_eq!(resolved["nested"][1], 42);
 
-    let Step::Checkpoint(checkpoint) = &sample.steps[2] else {
+    let Step::Checkpoint(checkpoint) = &sample.steps[3] else {
         panic!("expected checkpoint step");
     };
     assert_eq!(checkpoint.status, Some(AgentStatus::Running));
@@ -262,6 +326,17 @@ fn corpus_from_reports_offending_file_path_on_invalid_or_mismatched_sample() {
             bad_path.display()
         )
     );
+
+    let mut rel_workspace = valid_sample_json();
+    rel_workspace["workspace"] = json!("relative/workspace");
+    fs::write(&bad_path, rel_workspace.to_string()).unwrap();
+    assert_eq!(
+        corpus_from(dir.path()).unwrap_err().to_string(),
+        format!(
+            "{}: invalid sample: `workspace` must be an absolute path, got `relative/workspace`",
+            bad_path.display()
+        )
+    );
 }
 
 #[test]
@@ -278,8 +353,10 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
             .insert(entry.sample.scenario.clone());
     }
 
-    let expected_scenarios: BTreeSet<String> =
-        CORE_SCENARIOS.iter().map(|s| (*s).to_owned()).collect();
+    let expected_scenarios: BTreeSet<String> = support_catalog::usable_check_scenarios()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     for (adapter, expected_version) in [
         ("claude", "2.1.296"),
         ("codex", "0.163.0"),
