@@ -1,16 +1,18 @@
 # Tab
 
-`rimz tab` shows the room's fixed views: the dashboard, and nine numbered terminals. A RimZ-style room binds them to keys (see the [room keymap](../../guide/configuration.md#room-keymap)); the commands work in any room when you run them yourself.
+`rimz tab` shows the room's fixed views: the dashboard, the daemons tab, and nine numbered terminals. A RimZ-style room binds the dashboard and terminals to keys (see the [room keymap](../../guide/configuration.md#room-keymap)); `rimz tab daemons` has no default keybinding. All three work in any room when you run them yourself.
 
 ```sh
 rimz tab dashboard
+rimz tab daemons
 rimz tab terminal 3
 rimz tab terminal 3 --session-name myroom
 ```
 
 | Command | What it shows |
 | --- | --- |
-| `rimz tab dashboard` | The dashboard tab, `rimzd`. When you closed it, the command reopens it first, then shows it. |
+| `rimz tab dashboard` | The `dashboard` tab (sidebar plus live stats). When you closed it, the command reopens it first, then shows it. |
+| `rimz tab daemons` | The `rimzd` daemons tab (Codex app-server broker and Claude remote-control host, side by side beside the sidebar). When absent and at least one room daemon is scheduled, the command opens it first, then shows it; when no daemon is scheduled, it refuses. |
 | `rimz tab terminal N` | Terminal `N`, for `N` from 1 to 9: a tab named `term-N` holding a shell beside the sidebar. The first call opens it at the room's main checkout, whatever pane you are in; every later call shows the same tab, idle or running a command. |
 
 | Flag | Meaning |
@@ -42,6 +44,7 @@ Calls that race for the same number (a held key) leave one tab: opening a termin
 | `N` outside 1 to 9, or missing | 2 | the usage error |
 | The session is not a live RimZ room | 1 | the error, naming the session |
 | Another repair held the session past 60 seconds | 1 | `another repair holds session S; press again` |
-| The dashboard reopen or a multiplexer command failed | 1 | the error; a failed reopen names `rimz sidebar repair` |
+| `rimz tab daemons` with no daemon scheduled for the room | 1 | `no room daemon is scheduled for session S: Codex is not installed and Claude remote control is not active` |
+| The dashboard or daemons reopen or a multiplexer command failed | 1 | the error; a failed reopen names `rimz sidebar repair` |
 
 On tmux, showing a tab moves the session's current window, so every client attached to the session follows, as every RimZ jump does. On Zellij the command passes no client, so with several clients attached, Zellij picks which one switches tabs.

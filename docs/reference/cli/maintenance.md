@@ -10,7 +10,7 @@ These commands inspect, upgrade, repair, clean up, and remove RimZ. Which ones w
 | [`workspace rotate-events`](#rotate-the-event-log) | The current workspace | Archives the event log, prunes old archives | No |
 | [`update`](#update-rimz) | The installed binary and unpinned pack sources | Replaces the binary, reloads, then updates unpinned packs | Widening pack updates, on a terminal |
 | [`reload`](#reload-running-sidebars) | The whole machine | Publishes build targets and retires outdated language-server brokers | No |
-| [`sidebar repair`](#repair-sidebars) | Every live room on the machine | Adds, closes, or replaces sidebar panes, and reopens a closed `rimzd` tab | No |
+| [`sidebar repair`](#repair-sidebars) | Every live room on the machine | Adds, closes, or replaces sidebar panes, and reopens closed `dashboard` or scheduled `rimzd` tabs | No |
 | [`reset`](#reset-a-wedged-room) | The current workspace's room | Tears the room down, archives its records, rebuilds | Yes |
 | [`gc`](#sweep-stale-state) | The current room; `--all` adds the machine | Removes stale state and landed worktrees; `--all` also prunes dead stores | No |
 | [`uninstall`](#uninstall-rimz) | The whole machine | Removes hooks, rooms, runtime and cache, binaries; `--state` and `--config` add durable state and config | Yes |
@@ -185,15 +185,15 @@ rimz reload [--repair]
 - upgrades a room's Zellij presence plugin when its build or configuration differs, and leaves a current one alone;
 - mounts a sidebar in each window or tab of a live room that has none, counting it only once it reports in on the new build; on a Zellij room with no attached client the mount waits for one. Docking the new sidebar narrows the work panes of its window or tab, and on Zellij can move them to its right or stack them into one column;
 - re-applies `[tmux]` room options, `[mux] status_bar` and the whole room keymap to each live tmux room, removing the previous marked bindings and reconciling the copy-mode key style, reporting any failed apply while continuing with other rooms;
-- moves the `rimzd` loop panel, Codex broker, content supervisors and their configured commands onto the room's new build in place, and restarts the Claude remote-control host (an open phone session drops);
-- restarts standalone `rimz stats --refresh` dashboards and stats children of older, non-following content supervisors;
+- moves the `dashboard` stats supervisor, `rimzd` Codex broker, and any standalone `rimz loop watch` onto the room's new build in place, and restarts the Claude remote-control host (an open phone session drops);
+- restarts standalone `rimz stats --refresh` dashboards;
 - retires outdated language-server brokers without interrupting running servers or attached editors;
 - reaps sidebar processes whose pane is gone, and sweeps leftover processes and runtime files from stopped sessions;
 - restarts the shared [web](./web.md) daemon if it is running. A stopped daemon stays stopped; a failed restart appears in the report's closing block.
 
-It never starts a stopped session, closes or replaces a pane, moves or resizes an existing sidebar or any pane of another window or tab, or touches an agent wrapper, loop run, or `rimz shell` watcher. If the new build fails to start, the sidebar and following rimzd processes keep running on their old build. A content slot restarts its configured command, even when that command is not RimZ.
+It never starts a stopped session, closes or replaces a pane, moves or resizes an existing sidebar or any pane of another window or tab, or touches an agent wrapper, loop run, or `rimz shell` watcher. If the new build fails to start, the sidebar and following background-view processes keep running on their old build.
 
-The rimzd processes follow a verified build change in the room record, normally within about one second; an unchanged build restarts nothing. Panes launched before this support do not follow: after upgrading, close the `rimzd` tab and run `rimz sidebar repair` once to recreate them.
+The background-view processes follow a verified build change in the room record, normally within about one second; an unchanged build restarts nothing. A room born before the `dashboard` and `rimzd` split still holds the old combined `rimzd` tab (and panes launched before build following do not follow): after upgrading, close that old `rimzd` tab (RimZ reopens a clean `rimzd` tab when a daemon should run; see [background-view repair](../../internals/rimzd.md#repair)), then press `Alt+0` or run `rimz tab dashboard` to open the `dashboard` tab.
 
 A drainer that cannot stop within the bounded wait keeps its old build until it goes idle or a later reload succeeds. Reload reports it and continues with the other surfaces and rooms. Pending hooks stay queued across a restart.
 
@@ -224,7 +224,7 @@ The closing block starts with `! K need you`. Each `! SESSION: problem` (or `! m
 | `tmux room options not applied: ERROR` | `rimz reload` |
 | `presence plugin not upgraded: ERROR` | `rimz doctor --root PATH` (check plugin availability before retrying reload) |
 | `sidebar could not be repaired`, `repair waits for an attached client` | `rimz attach --root PATH`, then `rimz reload --repair` |
-| `rimzd tab could not be reopened` | `rimz reload --repair` |
+| `dashboard or daemons tab could not be reopened` | `rimz reload --repair` |
 | `another repair holds the room` | `rimz reload --repair once it finishes` |
 | `presence plugin silent` | `rimz attach --root PATH` |
 | `N language-server brokers too old to retire` | `rimz reload once idle` |
@@ -233,7 +233,7 @@ The closing block starts with `! K need you`. Each `! SESSION: problem` (or `! m
 
 Zellij settings that cannot apply live appear in muted `Applies when the room next starts:` or `Applies when you next attach:` blocks, comparing your effective machine config with what RimZ last asserted. Each room gets a targeted reset or attach command. Reset closes the room's agents. Rooms started before settings tracking instead get `N rooms started before RimZ tracked room settings; changes there show after their next start.` No setting is inferred for those rooms. tmux has no pending settings; before tmux 3.7, a `history_limit` change still affects only new panes, not existing panes' scrollback. These notices do not count as problems; see [multiplexer settings](../../guide/multiplexer.md#change-what-the-room-asserts) for the classes.
 
-Exit status is 1 exactly when the closing block has an entry, after the whole report is printed: `reload left 1 item that needs you; see the fixes above`, or `reload left K items that need you; see the fixes above` for several items. Settling and pending settings alone exit 0. `--repair` runs structural repair in place of the mount, also replacing, closing and re-docking sidebars, and reopens wholly closed `rimzd` tabs before the report, so rows show the repair result. When the reload changed a room's build, repair first waits for that room's sidebars to report again: until the count of reporting sidebars is above zero and has not changed, up or down, for 5 seconds, at most 30 seconds, after which it repairs whatever it finds. A completed repair replaces the mount and protocol problems and the settling of a room with no reporting sidebar; incomplete repairs name their own problem. Repair never undoes the published build. Standalone [`rimz sidebar repair`](#repair-sidebars) retains its own report and exit rules. How a sidebar hands over to a new build is in [sidebar internals](../../internals/sidebar/sidebar.md#build-promotion).
+Exit status is 1 exactly when the closing block has an entry, after the whole report is printed: `reload left 1 item that needs you; see the fixes above`, or `reload left K items that need you; see the fixes above` for several items. Settling and pending settings alone exit 0. `--repair` runs structural repair in place of the mount, also replacing, closing and re-docking sidebars, and reopens wholly closed `dashboard` and scheduled `rimzd` tabs before the report, so rows show the repair result. When the reload changed a room's build, repair first waits for that room's sidebars to report again: until the count of reporting sidebars is above zero and has not changed, up or down, for 5 seconds, at most 30 seconds, after which it repairs whatever it finds. A completed repair replaces the mount and protocol problems and the settling of a room with no reporting sidebar; incomplete repairs name their own problem. Repair never undoes the published build. Standalone [`rimz sidebar repair`](#repair-sidebars) retains its own report and exit rules. How a sidebar hands over to a new build is in [sidebar internals](../../internals/sidebar/sidebar.md#build-promotion).
 
 ## Repair sidebars
 
@@ -241,7 +241,7 @@ Exit status is 1 exactly when the closing block has an entry, after the whole re
 rimz sidebar repair
 ```
 
-`sidebar repair` fixes the sidebar panes themselves, in every live room: it adds a missing sidebar, closes duplicate or unresponsive ones, and restores a sidebar's docking and width. A replacement pane must start and report on the current build before the old one closes. Each view with a successfully added or closed pane leaves a [`sidebar_view_repaired` diagnostic](../../internals/diagnostics.md#event-taxonomy) naming those panes; `rimz doctor` shows it as recovered information. After sidebar repair it also reopens a wholly closed `rimzd` tab, including in rooms opened by supervised runs. A tab still present is left to automatic daemon-pane repair. It publishes no build; use [`reload`](#reload-running-sidebars) for that.
+`sidebar repair` fixes the sidebar panes themselves, in every live room: it adds a missing sidebar, closes duplicate or unresponsive ones, and restores a sidebar's docking and width. A replacement pane must start and report on the current build before the old one closes. Each view with a successfully added or closed pane leaves a [`sidebar_view_repaired` diagnostic](../../internals/diagnostics.md#event-taxonomy) naming those panes; `rimz doctor` shows it as recovered information. After sidebar repair it also reopens wholly closed `dashboard` and scheduled `rimzd` tabs, including in rooms opened by supervised runs. A tab still present is left to automatic background-view repair. It publishes no build; use [`reload`](#reload-running-sidebars) for that.
 
 The report prints one line per outcome that occurred, in this order:
 
@@ -251,18 +251,18 @@ The report prints one line per outcome that occurred, in this order:
 | `Recovered N sidebars in place.` | Sidebars added to a view that had none, or whose only sidebar was unresponsive. |
 | `Closed N duplicate or unresponsive sidebars.` | Extra or dead sidebar panes removed. |
 | `Repaired N sidebars geometry.` | Kept sidebars moved back to the full-height left dock. |
-| `Reopened the rimzd tab in N sessions.` | Wholly closed daemon tabs reopened from their room's recorded build. |
-| ``Deferred reopening the rimzd tab in N sessions (no attached client); attach and re-run `rimz sidebar repair`.`` | A detached Zellij session needs a client before its daemon tab can be reopened; no tab or sidebar was created. |
-| ``Could not reopen the rimzd tab in N sessions; re-run `rimz sidebar repair`.`` | Reopening the daemon tab failed this pass. |
+| `Reopened the dashboard or daemons tab in N sessions.` | Wholly closed `dashboard` or scheduled `rimzd` tabs reopened from their room's recorded build. |
+| ``Deferred reopening the dashboard or daemons tab in N sessions (no attached client); attach and re-run `rimz sidebar repair`.`` | A detached Zellij session needs a client before its `dashboard` or `rimzd` tab can be reopened; no tab or sidebar was created. |
+| ``Could not reopen the dashboard or daemons tab in N sessions; re-run `rimz sidebar repair`.`` | Reopening the `dashboard` or `rimzd` tab failed this pass. |
 | `Reaped N orphaned sidebar processes.` | Sidebar processes whose pane is gone were stopped. |
 | `N sidebars still working but not docked.` | Running, but still outside the left dock after repair. |
 | ``Deferred N sidebar repairs (no attached client); attach and re-run `rimz sidebar repair`.`` | A detached Zellij session cannot take a new pane or geometry change until a client attaches. |
 | ``N sidebars could not be repaired; attach and re-run `rimz sidebar repair`.`` | The add or repair did not complete this pass. |
-| ``Repair busy in N sessions (another repair holds the lock); re-run `rimz sidebar repair` when it finishes.`` | Another pass held the per-session lock beyond the sixty-second wait. A busy session skips its daemon-tab reopen. |
+| ``Repair busy in N sessions (another repair holds the lock); re-run `rimz sidebar repair` when it finishes.`` | Another pass held the per-session lock beyond the sixty-second wait. A busy session skips its background-tab reopen. |
 | `Sidebar structure is healthy across N sessions.` | Nothing above occurred. |
 | `No running sidebars to repair.` | No live room. This line is printed alone. |
 
-After the full report, the command exits 1 with `Sidebar repair is incomplete; see the report above.` if a sidebar repair or daemon-tab reopen failed or was deferred, a sidebar remained misdocked, or a session was busy. Otherwise it exits 0. A silent or stale plugin alone does not fail this standalone command; `rimz reload --repair` also names it in its closing block. The repair rules are in [sidebar internals](../../internals/sidebar/sidebar.md#structural-repair).
+After the full report, the command exits 1 with `Sidebar repair is incomplete; see the report above.` if a sidebar repair or background-tab reopen failed or was deferred, a sidebar remained misdocked, or a session was busy. Otherwise it exits 0. A silent or stale plugin alone does not fail this standalone command; `rimz reload --repair` also names it in its closing block. The repair rules are in [sidebar internals](../../internals/sidebar/sidebar.md#structural-repair).
 
 ## Reset a wedged room
 

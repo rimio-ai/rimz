@@ -29,7 +29,7 @@ Every held room has the same contents:
 - a Git repository at `<root>/home/room`, the room's project
 - the team `forge` launched on the worktree `<root>/home/room-worktrees/probe`, with `@coder#probe` and `@reviewer#probe`
 - a board on the `Build` stage, owned by `coder`
-- three tabs, each with a sidebar: `rimzd` (the daemon tab), a shell tab, and `#probe` (the team)
+- three tabs, each with a sidebar: `dashboard`, a shell tab, and `#probe` (the team); when `codex` is on `PATH`, a `rimzd` daemons tab opens at birth between the shell tab and `#probe`
 - one terminal client, 200 columns by 50 rows, attached from a detached tmux session named `room-client` on the sandbox's own tmux server. To watch the room yourself, run `target/debug/xtask sandbox in "$ROOT" -- tmux attach -t room-client` in a terminal.
 - a state directory at `$ROOT/home/.rimz/ws/<session>/`, which holds `audit/` and `log/`, and a runtime directory at `$ROOT/runtime/rimz/ws/<session>/`, which holds `live/` and `lanes/`, with `<session>` the card's `Session:` value
 - a stub `claude` (`xtask/assets/sandbox-room/claude`) in place of the real provider: it answers `--version`, reports a `SessionStart` on `--resume <id>`, and never takes a turn
@@ -44,7 +44,7 @@ The room card has one block per sidebar and one per agent. A tmux card reads lik
 Sandbox root: /tmp/rimz-sandbox-AcUCxg
 Mux: tmux  Session: room-6e59
 Worktree: /tmp/rimz-sandbox-AcUCxg/home/room-worktrees/probe
-Sidebar: tmux:%3  Tab: rimzd
+Sidebar: tmux:%3  Tab: dashboard
   Look: target/debug/xtask sandbox in '/tmp/rimz-sandbox-AcUCxg' -- '…/target/debug/rimz' '--tmux' 'pane' 'focus' 'tmux:%3'
   Capture: target/debug/xtask sandbox in '/tmp/rimz-sandbox-AcUCxg' -- '…/target/debug/rimz' --tmux pane capture 'tmux:%3'
   Click: target/debug/xtask sandbox in '/tmp/rimz-sandbox-AcUCxg' -- '…/target/debug/rimz' --tmux sidebar click 'tmux:%3' 2 "${ROOM_ROW:?set ROOM_ROW to the 0-based pipeline row from a fresh capture}"

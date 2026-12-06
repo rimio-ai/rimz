@@ -7,7 +7,7 @@ The command has four surfaces, and most rules on this page differ between them:
 | Surface | Command | Renderer |
 | --- | --- | --- |
 | One-shot report | `rimz stats`, or one of `--agents`, `--teams`, `--subagents` for an explicit view | `panel::render_spend`, printed once as a scrollable report |
-| Held dashboard | `rimz stats --refresh` | `dashboard::Dashboard`, repainted on the alternate screen, and the default middle-column content of the [`rimzd` view](./rimzd.md#what-the-view-contains) |
+| Held dashboard | `rimz stats --refresh` | `dashboard::Dashboard`, repainted on the alternate screen, and the managed pane of the [`dashboard` view](./rimzd.md#what-the-views-contain) |
 | JSON | `--json`, alone or with an explicit view, and `--assists --json` | `json.rs`, and `assists.rs` for the assist timeline |
 | Saved-day rebuild | `rimz stats --rebuild` | `rebuild.rs`, reporting rebuilt UTC days and before/after dollars, unchanged account-days, and kept-day and deferred-day warnings |
 
@@ -182,9 +182,9 @@ A history with no usage and no profile activity paints the wordmark (collapsing 
 | `r` / `R` | reload the binary in place |
 | `q`, `Ctrl-C` | quit, unless `--hold` is set |
 
-Reload re-execs `reload::current_reexec_target()` with the original arguments through `reload::exec_current_args`. A failed exec ends the dashboard with `failed to reload stats: re-exec <path> failed: <error>`. The `r` key returns the reload outcome directly. A terminal event read or poll error also ends the loop, as a reload when a `SIGUSR1` is pending and as a quit otherwise. `SIGUSR1` sets a flag that the cycle reads and clears, and registering that handler replaces `SIGUSR1`'s default terminate disposition. `rimz reload` signals standalone dashboards and stats children of non-following content supervisors. A following content supervisor instead stops its stats child, execs the room's recorded build, and starts stats fresh from that image ([rimzd.md](./rimzd.md#following-the-room-build)). When no re-exec target resolves, the dashboard keeps running.
+Reload re-execs `reload::current_reexec_target()` with the original arguments through `reload::exec_current_args`. A failed exec ends the dashboard with `failed to reload stats: re-exec <path> failed: <error>`. The `r` key returns the reload outcome directly. A terminal event read or poll error also ends the loop, as a reload when a `SIGUSR1` is pending and as a quit otherwise. `SIGUSR1` sets a flag that the cycle reads and clears, and registering that handler replaces `SIGUSR1`'s default terminate disposition. `rimz reload` signals standalone dashboards and stats children whose parent is not a following supervisor. A following stats supervisor instead stops its stats child, execs the room's recorded build, and starts stats fresh from that image ([rimzd.md](./rimzd.md#following-the-room-build)). When no re-exec target resolves, the dashboard keeps running.
 
-The final hint is `←/→ range · t/w/m/y jump · r reload · q quit`. `--hold` is a hidden flag that requires `--refresh` and exists for the daemon view: the hint omits `q quit`, `q` and `Ctrl-C` become no-ops, and closing the pane still ends the process. `daemon_content::stats_argv` is exactly the resolved `rimz` binary followed by `stats --refresh --hold`. How `[daemon]` panes replace it, and how a pane-count change reaches a running room, are in [rimzd.md](./rimzd.md#the-content-supervisor).
+The final hint is `←/→ range · t/w/m/y jump · r reload · q quit`. `--hold` is a hidden flag that requires `--refresh` and exists for the `dashboard` view: the hint omits `q quit`, `q` and `Ctrl-C` become no-ops, and closing the pane still ends the process. `daemon_content::stats_argv` is exactly the resolved `rimz` binary followed by `stats --refresh --hold` ([rimzd.md](./rimzd.md#the-stats-supervisor)).
 
 ## Machine-readable surfaces
 
@@ -278,6 +278,6 @@ cargo xtask test 'cli::stats'
 
 - [spending.md](./agents/spending.md): the walk, the incremental cache, the spending service, and the pricing behind every figure.
 - [loops.md](./harness/loops.md#the-assist-log): the assist log and its writers.
-- [rimzd.md](./rimzd.md): the daemon view that holds the dashboard.
+- [rimzd.md](./rimzd.md): the `dashboard` and `rimzd` background views, including the stats supervisor.
 - [theme.md](./theme.md): the palette and glyph resolution the panel uses.
 - [Token Insight guide](../guide/insight.md): what the figures mean, for someone using RimZ.

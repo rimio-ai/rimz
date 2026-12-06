@@ -466,7 +466,7 @@ prefix = "Ctrl+a"
 z = "pane.zoom"
 ```
 
-Every bundled keymap gives the room fixed tabs in normal mode. `Alt+0` shows the dashboard, the `rimzd` tab, and reopens it first if you closed it. `Alt+1` through `Alt+9` show terminals 1 to 9: the first press of `Alt+3` opens a tab named `term-3` with a shell at the project root beside the sidebar, and every later press returns to that same shell, idle or running a command, until you close it. A terminal is not an agent: an agent you launch inside one takes over its tab, and the next press opens a fresh shell. [`rimz tab`](../reference/cli/tab.md) is the command behind these keys. To jump to sidebar cards by number on those chords instead, bind them back, for example `"Alt+3" = "card.slot.3"` under `[keys.bind.normal]`.
+Every bundled keymap gives the room fixed tabs in normal mode. `Alt+0` shows the `dashboard` tab and reopens it first if you closed it. `Alt+1` through `Alt+9` show terminals 1 to 9: the first press of `Alt+3` opens a tab named `term-3` with a shell at the project root beside the sidebar, and every later press returns to that same shell, idle or running a command, until you close it. A terminal is not an agent: an agent you launch inside one takes over its tab, and the next press opens a fresh shell. [`rimz tab`](../reference/cli/tab.md) is the command behind these keys, plus `rimz tab daemons` (with no default keybinding) for the `rimzd` daemons tab. To jump to sidebar cards by number on those chords instead, bind them back, for example `"Alt+3" = "card.slot.3"` under `[keys.bind.normal]`.
 
 The `rimz` keymap also puts its most frequent actions on single Alt chords, so they skip the prefix: `Alt+P` opens the command palette and `Alt+/` the card palette, `Alt+z` zooms the pane, `Alt+x` closes the card of the pane you pressed it in, `Alt+X` closes the tab of the pane you pressed it in with every card in it, and `Alt+T` reopens the last closed agent, beside `Alt+t` for a new tab. Case matters, so `Alt+p` stays the prefix. The prefix keys for the same actions stay bound, and `Alt+.` and `Alt+d` stay free for your shell and agents.
 
@@ -650,11 +650,11 @@ claude = false
 codex = false
 ```
 
-These two switches opt the machine into the host each provider's official mobile app talks to: with a host up, a remotely reachable agent's ask pushes to your phone and you answer it in that app ([remote → answer asks from your phone](./remote.md#answer-asks-from-your-phone)). Both default to false. Claude's host runs in the `rimzd` daemon view; Codex's toggle keeps its daemon up for sessions started from the phone or outside RimZ. Codex agents RimZ launches run embedded (`--no-daemon`) and do not appear in the app.
+These two switches opt the machine into the host each provider's official mobile app talks to: with a host up, a remotely reachable agent's ask pushes to your phone and you answer it in that app ([remote → answer asks from your phone](./remote.md#answer-asks-from-your-phone)). Both default to false. Claude's host runs in the `rimzd` daemons tab; Codex's toggle keeps its daemon up for sessions started from the phone or outside RimZ. Codex agents RimZ launches run embedded (`--no-daemon`) and do not appear in the app.
 
-Set either one with `rimz config set`, not by editing the file, because `set` also applies the change to the rooms already running. `rimz config set remote_control.claude true` adds `claude remote-control` to every running room's `rimzd` view at once when `claude` is on `PATH`, and `false` closes those host panes; a whole view you closed on purpose stays closed until the next room start, `rimz sidebar repair`, or [`rimz tab dashboard`](../reference/cli/tab.md). `rimz config set remote_control.codex true` starts the Codex daemon at once and `false` stops it. Either way the running sidebars wake so the provider dashboard's flag follows the file.
+Set either one with `rimz config set`, not by editing the file, because `set` also applies the change to the rooms already running. `rimz config set remote_control.claude true` adds `claude remote-control` to every running room's `rimzd` tab at once when `claude` is on `PATH`, and `false` closes those host panes ([background-view repair](../internals/rimzd.md#repair) covers how RimZ opens or closes `rimzd`). `rimz config set remote_control.codex true` starts the Codex daemon at once and `false` stops it. Either way the running sidebars wake so the provider dashboard's flag follows the file.
 
-A hand edit does not reach a running room the same way. A Claude host catches up on the daemon view's next repair pass, within about thirty seconds. A Codex edit only changes what the next room start decides, so a daemon already running keeps running.
+A hand edit does not reach a running room the same way. A Claude host catches up on the background view's next repair pass, within about thirty seconds. A Codex edit only changes what the next room start decides, so a daemon already running keeps running.
 
 A `codex` CLI on `PATH` adds its per-session app-server broker whatever this toggle says. When an enabled host is installed but misconfigured, such as an incompatible Claude version, room start warns and runs that host off for this run without asking or editing the file. The dashboard shows a muted `rc off`, and `rimz doctor` keeps the warning and fixes visible. When the host's account is unavailable, the remote-control warning points at the account warning instead of repeating it. Re-entering a live room warns without changing its applied policy. An enabled host whose agent is not installed at all is skipped, and `rimz doctor` reports the install fix. The live Claude enable command still refuses a blocked host. The security boundary is in [security.md](./security.md).
 
@@ -668,23 +668,14 @@ paste_max = "1GiB"
 
 These settings live on the machine you run `rimz remote connect` from, not on the host. With `paste` on, a supervised attach relays your keystrokes to `ssh` through RimZ ([what crosses the link](./remote.md#what-crosses-the-link)); `paste = false` leaves `ssh` reading the terminal itself. `paste_max` caps the total size of one upload and takes the same sizes as `gc.tmp_floor_min`; `GiB` is binary, `G` decimal. Each `rimz remote connect` reads both once at its start. An invalid `paste_max` makes `config.toml` unreadable, which [falls back to defaults](#when-a-file-is-broken) with a warning.
 
-### Daemon view
+### Dashboard and daemons tabs
 
-```toml
-[daemon]
-[[daemon.pane]]
-command = "stats"
+RimZ owns two background tabs with fixed panes:
 
-[[daemon.pane]]
-command = "btop"
-cwd = "/var/log"
-```
+- `dashboard` leads the tab order and holds the sidebar beside one live stats pane (`rimz stats --refresh --hold`). Its range and reload keys work normally, while the hint omits quit and `q` and `Ctrl-C` are ignored. Press `Alt+0` or run [`rimz tab dashboard`](../reference/cli/tab.md) to show it or reopen it after closing it.
+- `rimzd` opens after the tabs that exist when it opens, so tabs you open later follow it. It holds the sidebar beside any scheduled room daemons (the Codex app-server broker and Claude remote-control host), tiled side by side. It exists only while at least one room daemon is scheduled; run [`rimz tab daemons`](../reference/cli/tab.md) to show it ([background-view repair](../internals/rimzd.md#repair)).
 
-`[daemon]` fills the middle column of the `rimzd` view, beside the sidebar and any provider hosts. Left unset or empty it holds one live stats pane, `rimz stats --refresh --hold`. A list of `[[daemon.pane]]` entries replaces that default outright, so include `command = "stats"` when you want live stats plus something else.
-
-The reserved token `"stats"` expands to that built-in command. Its range and reload keys work normally, but the hint omits quit and `q` and `Ctrl-C` are ignored. Any other `command` is split into words and run directly, with no shell, so pipes and globs do not work. `cwd` is optional: absent runs from the worktree root, an absolute path is used as written, and a relative path is joined onto the worktree root.
-
-Edits reach a running room unevenly. A changed `command` or `cwd` reloads when you save `config.toml`. Each configured command also restarts when `rimz reload` moves the room onto a different build. A newly added entry gets its pane within about thirty seconds, or at the next `rimz start`. A removed entry's pane stays open, showing live stats, until the room restarts. A pane whose command is empty or unparseable is skipped, and if every configured pane is skipped, RimZ falls back to the built-in stats pane.
+There is no `[daemon]` or `[[daemon.pane]]` configuration table. A leftover `[daemon]` section in `~/.rimz/config.toml` triggers the generic unknown-key warning and is ignored; run `rimz setup` to remove it cleanly.
 
 ### Agent start limits
 

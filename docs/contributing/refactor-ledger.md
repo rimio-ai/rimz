@@ -91,7 +91,6 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `config/animation` | holds | `2a9ec66e5` | 30 | `MachineConfig` field type; `is_unset` is a live serde predicate. |
 | `config/attention` | holds | `2a9ec66e5` | 30 | `MachineConfig` field type. |
 | `config/color` | holds; landed pass-24a | `2a9ec66e5` | 30 | `Semantic::DEFAULT` test-gated; production reads the embedded catalog. |
-| `config/daemon` | holds | `2a9ec66e5` | 30 | `MachineConfig` field type. |
 | `config/definitions` | holds; landed pass-24a; pass-31d | `2f84d791a` | 30 | one private load scope feeds every resolver; one safe-name predicate. |
 | `config/diagnosis` | holds; landed pass-24a | `2a9ec66e5` | 30 | two test-gated accessors pin `1862840`. |
 | `config/display` | holds; landed pass-24a | `2a9ec66e5` | 30 | section record; `is_unset` is a live serde predicate. |
@@ -116,7 +115,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `config/tool_rules` | holds | `8169df102` | 30 | one validated rule newtype; `ToolRuleErr` stays `pub` as `FromStr::Err`. |
 | `config/web` | holds | `2a9ec66e5` | 30 | `WebPrefs` left the façade. |
 | `config/worktree` | holds; landed pass-24a | `2a9ec66e5` | 30 | base parse errors left the façade. |
-| `daemon_view` | holds; landed pass-15c | `944c8120e` | 30 | loop-panel acquisition is one operation; both cycles held by intent. |
+| `daemon_view` | holds; landed pass-15c | `944c8120e` | 30 | background-view specs and repair; both cycles held by intent. |
 | `diag` | holds; landed pass-16 | `b90a229cb` | 30 | evidence vocabulary and append mechanics at L3 below store; one sink admission point. |
 | `disk` | holds; landed pass-31e | `6581643a3` | 30 | the constructor family holds as ambient and explicit-root pairs; the raw runtime builder is private. |
 | `harness` | landed pass-5; pass-7; pass-8; pass-14; pass-20a; pass-23b; pass-25; pass-32c | — | — | policy reaching down; never reaches `sidebar`: usage refresh returns, its CLI entry publishes; the supervised launch plan and verify settlement are harness calls. |
@@ -253,7 +252,7 @@ One row per module at the granularity `survey` ranks. `holds` carries the review
 | `build_id` | holds; landed pass-8; pass-24c | `e083557ba` | 30 | `current_if_ready` deferred. |
 | `(root)` | holds; landed pass-24c | `e083557ba` | 30 | `lib.rs` declarations and public re-exports. |
 | `channel` | holds; landed pass-24c | `e083557ba` | 30 | record types named by `cli/channel.rs`. |
-| `daemon_content` | holds; landed pass-24c | `e083557ba` | 30 | `resolve_content` at crate reach for the host. |
+| `daemon_content` | holds; landed pass-24c | `e083557ba` | 30 | stats supervisor and Claude host wrapper. |
 | `lane` | holds; landed pass-24c | `e083557ba` | 30 | counters are the observability lane's vocabulary. |
 | `observability` | holds; landed pass-24c | `e083557ba` | 30 | entry points reached from `main.rs`. |
 | `sock` | holds; landed pass-24c | `e083557ba` | 30 | `SocketPathTooLong` is a `disk::paths` error variant. |
@@ -280,7 +279,6 @@ One row per intended upward edge, `` `from` → `to` `` with an optional `to::{a
 | `config` → `harness::team_prompt` | 2 | keep | the harness owns the built-in consensus text and its copy path |
 | `agents` → `address` | 1 | keep | `agent_handle` is the canonical routable address |
 | `daemon_view` → `sidebar::timing` | 1 | keep | `EVENT_PANE_TTL` is the sidebar's event-mode cadence |
-| `daemon_view` → `daemon_content` | 1 | keep | slot cardinality and pane policy stay one decision |
 | `daemon_view` → `sidebar::frame` | 1 | keep | the host reads the published `PaneFrame` as disposable topology truth |
 | `daemon_view` → `sidebar::cache` | 2 | keep | a stale frame never suppresses repair |
 | `room` → `sidebar` | 3 | keep | birth purges rebirth heartbeats; teardown orders the orphan sweep |
