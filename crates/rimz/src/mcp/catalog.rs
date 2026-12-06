@@ -1040,7 +1040,8 @@ pub struct SubagentArgs {
     pub description: Option<String>,
     /// Checkout directory; defaults to yours.
     pub cwd: Option<PathBuf>,
-    /// Cut off after this duration (`90m`, `2h`; default profile's or `30m`).
+    /// Cut off after this duration: one number and one unit (`90m`, `150m`, `2h`; not `2h30m`;
+    /// default profile's or `30m`).
     pub timeout: Option<String>,
     /// Override the profile's model; omit unless asked.
     pub model: Option<String>,
@@ -1102,7 +1103,7 @@ struct AgentArgs {
     /// once nothing is owed, or a rest like `"10m"` closes after idle rest.
     #[serde(default)]
     pub stay: Stay,
-    /// Stop after this duration (`90m`, `2h`, `3d`).
+    /// Stop after this duration: one number and one unit (`90m`, `150m`, `2h`, `3d`; not `2h30m`).
     pub timeout: Option<String>,
     /// Send an `AGENT_REPORT` when finished (`true`, or default with `stay: false`).
     pub report: Option<bool>,
