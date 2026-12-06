@@ -53,6 +53,8 @@ Escalate when the change touches the matching surface:
 
 After a change to the presence plugin, run `cargo xtask plugin-refresh` before a live Zellij verification. The `backend::zellij::presence::` tests that load `presence_wasm_artifact` read the vendored `crates/rimz/presence/rimz-presence-zellij.wasm`. `cargo xtask build-plugin` compiles the plugin and leaves that file as it is.
 
+`cargo xtask support-report` regenerates the checked-in adapter support report and appends new keys to its baseline; when to run it and how to accept a loss live in [agent-adapters.md](./agent-adapters.md#coverage-and-conformance). The drift and loss tests run in `cargo xtask gate` (`agents::support_report`).
+
 ## Run budgets
 
 Two wall clocks bound a run, so a wedged compile, test process, or multiplexer costs a bounded wait.

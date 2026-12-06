@@ -3,6 +3,7 @@
 //! Single home for the sample schema, provenance meanings, citation contract, and sanitization
 //! rules. Samples live at `crates/rimz/tests/samples/<adapter>/<version>/<scenario>.json`, outside
 //! the shipped crate package, and are read at runtime from `CARGO_MANIFEST_DIR`.
+//! Replayed into `crates/rimz/tests/support-report/report.json` by `cargo xtask support-report`.
 //!
 //! # Schema
 //!
