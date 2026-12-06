@@ -61,8 +61,8 @@ CAPABILITY       TOOL               TOKENS
 rimz-lsp         lsp                  ~546
 rimz-shell       shell                ~391
 rimz-watch       watch                ~313
-rimz-subagents   subagent             ~476
-rimz-agents      agent                ~682
+rimz-subagents   subagent             ~493
+rimz-agents      agent                ~699
 rimz-teams       team                 ~458
 rimz-workflow    workflow             ~456
 rimz-loop        schedule             ~677
@@ -79,7 +79,7 @@ rimz-blackboard  blackboard_flip      ~145
 rimz-blackboard  blackboard_record     ~77
 rimz-submit      submit               ~149
 -                guide                 ~70
-total: ~7005 tokens in 21 tools
+total: ~7039 tokens in 21 tools
 ```
 
 Every command a tool stands for is on the [routine list](../agent-support.md) an installed agent runs without asking, so a tool does nothing such an agent may not do unasked, with two exceptions, which run unasked all the same: a `stop` of a schedule removes its booking, and `schedule` makes one, in the caller's room, for an agent, team, workflow, or shell command, which `rimz loop add` does only with a permission prompt. The commands themselves are documented on their own pages: [Language servers](./lsp.md), [Shell](./shell.md), [Watch](./watch.md), [Subagents](./subagents.md), [Workflow](./workflow.md), [Message](./message.md), [Asks](./asks.md), [Agents](./agents.md), [Teams](./teams.md), and [Notes](./notes.md).
