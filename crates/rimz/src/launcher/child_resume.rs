@@ -339,8 +339,8 @@ fn prepare_child_resume(
                 &child.kind,
                 child.profile.as_deref(),
                 None,
-                account,
-                Some((child, "resume")),
+                None,
+                Some((child, "resume", account)),
             )
         },
         &mut Default::default(),

@@ -809,7 +809,7 @@ pub fn prepare_layout(
                 },
                 &mut checked_folder_trust,
                 &mut noticed_hook_trust,
-                || {
+                |_| {
                     crate::config::definitions::hook_trust_fix(
                         &cell.kind,
                         cell.launch.profile.as_deref(),
@@ -1426,7 +1426,7 @@ fn check_cell(
     start: CellStart<'_>,
     checked_folder_trust: &mut HashSet<(crate::ids::LoginKey, PathBuf)>,
     noticed_hook_trust: &mut HashSet<crate::ids::LoginKey>,
-    hook_fix: impl FnOnce() -> String,
+    hook_fix: impl FnOnce(&crate::agents::ProviderLogin) -> String,
     unattended: Option<trust::Unattended>,
     account_move_resumes: Option<bool>,
     empty_dir: Option<(&[AgentState], Option<&str>)>,
@@ -1520,7 +1520,7 @@ fn check_cell(
             adapter,
             &login,
             Some((cwd, folder_hint)),
-            hook_fix,
+            || hook_fix(&login),
         );
         if !problems.is_empty() {
             return Err(trust::TrustRefusal(problems).into());
@@ -1528,7 +1528,7 @@ fn check_cell(
     } else if let Some(notice) = trust::preflight_hooks(
         login.health(&crate::agents::ambient_env()),
         || unattended,
-        hook_fix,
+        || hook_fix(&login),
         noticed_hook_trust,
     )
     .map_err(|err| {
@@ -1837,24 +1837,35 @@ fn launch_resume_layout(
             CellStart::Launch(None),
             &mut checked_folder_trust,
             &mut noticed_hook_trust,
-            || match seed {
-                crate::harness::plan::CohortSeed::Resume(agent) => {
-                    crate::config::definitions::hook_trust_fix(
-                        &agent.kind,
-                        agent.profile.as_deref(),
-                        None,
-                        args.launch.overrides.login.as_ref(),
-                        Some((agent, "resume")),
-                    )
-                }
-                crate::harness::plan::CohortSeed::Fresh => {
-                    crate::config::definitions::hook_trust_fix(
-                        &cell.kind,
-                        cell.launch.profile.as_deref(),
-                        Some(&effective.profiles),
-                        cell.launch.login.as_ref(),
-                        None,
-                    )
+            |login| {
+                let account = trust::non_room_account(
+                    &store.paths().workspace_record,
+                    &workspace.project_root,
+                    machine_config,
+                    login,
+                );
+                match seed {
+                    crate::harness::plan::CohortSeed::Resume(agent) => {
+                        crate::config::definitions::hook_trust_fix(
+                            &agent.kind,
+                            agent.profile.as_deref(),
+                            None,
+                            account,
+                            Some((agent, "resume", args.launch.overrides.login.as_ref())),
+                        )
+                    }
+                    crate::harness::plan::CohortSeed::Fresh => {
+                        // A team seat's fix names the bare kind so running it in a live team's
+                        // lane cannot be lane-qualified back to the team or refused as ambiguous.
+                        let profiles = team_name.is_none().then_some(&effective.profiles);
+                        crate::config::definitions::hook_trust_fix(
+                            &cell.kind,
+                            profiles.and(cell.launch.profile.as_deref()),
+                            profiles,
+                            account,
+                            None,
+                        )
+                    }
                 }
             },
             ancestry

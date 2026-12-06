@@ -947,7 +947,7 @@ fn check_companions(
             CellStart::Launch(None),
             checked_folder_trust,
             noticed_hook_trust,
-            || {
+            |_| {
                 crate::config::definitions::hook_trust_fix(
                     &cell.kind,
                     cell.launch.profile.as_deref(),

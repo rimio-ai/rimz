@@ -674,8 +674,9 @@ mod agent_ref {
     use super::*;
     use crate::common::room::seed_live_zellij_room;
     use crate::common::{
-        CommandTimeoutExt, Env, path_with_front, resumed_pane, write_definition,
-        write_env_dump_shim, write_fake_login_shell, zellij_trace_shim,
+        CommandTimeoutExt, Env, path_with_front, resumed_pane, trust_codex_hooks,
+        trust_codex_projects_at, write_definition, write_env_dump_shim, write_fake_login_shell,
+        zellij_trace_shim,
     };
     use rimz::agents::PermissionMode;
     use rimz::store::event::{AgentLaunchPayload, AgentLaunchState};
@@ -726,13 +727,16 @@ mod agent_ref {
                 "[agents]\nisolation = 'host'\n",
             )
             .unwrap();
+            let model_line = if kind == "codex" {
+                ""
+            } else {
+                "model: sonnet\n"
+            };
             write_definition(
                 &env,
                 "agents",
                 "worker",
-                &format!(
-                    "description: Worker\nharness: {kind}\nmode: ask\nmodel: sonnet\ntools: []"
-                ),
+                &format!("description: Worker\nharness: {kind}\nmode: ask\n{model_line}tools: []"),
                 "Work.",
             );
             let shim = write_env_dump_shim(&env, kind);
@@ -762,7 +766,7 @@ mod agent_ref {
                         agent_name: NAME.into(),
                         agent_name_explicit: true,
                         launch: LaunchParams {
-                            profile: Some("worker".into()),
+                            profile: launch.profile.or_else(|| Some("worker".into())),
                             lane: Some(crate::common::wait::stamped_lane(
                                 &env,
                                 &cwd,
@@ -773,7 +777,7 @@ mod agent_ref {
                             isolation: Some(rimz::config::Isolation::Host),
                             record: Some(rimz::agents::LaunchRecord::replay_or_new(
                                 None,
-                                Some("sonnet"),
+                                (kind != "codex").then_some("sonnet"),
                                 None,
                                 None,
                             )),
@@ -1933,6 +1937,412 @@ mod agent_ref {
             format!("forked claude:{NAME} ({SESSION}) → @twin\n")
         );
         assert!(!stderr.contains("forked "), "{stderr}");
+    }
+
+    fn extract_hook_trust_fix(stderr: &str) -> String {
+        let after = stderr
+            .split_once("ask the user to run `")
+            .unwrap_or_else(|| panic!("missing hook-trust fix in:\n{stderr}"))
+            .1;
+        after
+            .split_once("` once")
+            .unwrap_or_else(|| panic!("unterminated hook-trust fix in:\n{stderr}"))
+            .0
+            .to_owned()
+    }
+
+    fn install_named_codex_account(fixture: &Fixture, name: &str) -> PathBuf {
+        let home = fixture.env.home_root.join(format!("codex-{name}"));
+        std::fs::create_dir_all(&home).unwrap();
+        let install = fixture
+            .env
+            .rimz()
+            .args(["hooks", "install", "codex"])
+            .env("CODEX_HOME", &home)
+            .bounded_output()
+            .unwrap();
+        assert!(
+            install.status.success(),
+            "{}",
+            String::from_utf8_lossy(&install.stderr)
+        );
+        let config = home.join("config.toml");
+        trust_codex_projects_at(&config, &[&fixture.env.project_root, &fixture.cwd]);
+        std::fs::write(
+            fixture.env.rimz_home().join("config.toml"),
+            format!(
+                "[agents]\nisolation = 'host'\n[accounts.codex.{name}]\nhome = '{}'\n",
+                home.display()
+            ),
+        )
+        .unwrap();
+        config
+    }
+
+    #[test]
+    fn team_seat_continue_advises_standalone_fix_and_resumes_after_trust() {
+        if crate::common::git::git_missing() {
+            return;
+        }
+        for (account, expected_fix) in [
+            (None, "rimz agents codex"),
+            (Some("work"), "rimz agents codex --account work"),
+        ] {
+            let env = Env::new();
+            crate::common::git::init_repo(&env.project_root);
+            let cwd = env.home_root.join("worktree-forge");
+            crate::common::git::git(
+                &env.project_root,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    "forge",
+                    cwd.to_str().unwrap(),
+                ],
+            );
+            let lane = rimz::harness::lanes::directory_channel(&env.project_root, &cwd)
+                .expect("linked worktree resolves a non-trunk lane");
+            let fixture = Fixture::at_cwd(
+                env,
+                cwd,
+                LaunchParams {
+                    team: Some("forge".into()),
+                    role: Some("worker".into()),
+                    profile: Some("forge.worker".into()),
+                    channel: Some(lane.as_str().into()),
+                    login: account.map(|name| name.parse().unwrap()),
+                    ..Default::default()
+                },
+                false,
+                None,
+                "codex",
+            );
+            fixture.env.install_agent_hooks("claude");
+            // Seed a live teammate in the team's linked worktree lane so running a bare role
+            // or profile name from that checkout hits channel qualification. Leave
+            // `runtime_owner` unset so ancestry checks never treat the test runner as the caller.
+            let workspace = fixture.env.resolve_workspace(&fixture.env.project_root);
+            let store = fixture.env.store();
+            store
+                .append_event(&EventEnvelope::agent_launched(
+                    workspace.workspace_id.clone(),
+                    &workspace.session_name,
+                    &AgentKind::new_unchecked("claude"),
+                    AgentLaunchPayload {
+                        system_prompt_digest: None,
+                        agent_id: "live-scout".into(),
+                        launch_id: Some("live-scout-launch".into()),
+                        agent_name: "scout".into(),
+                        agent_name_explicit: true,
+                        launch: LaunchParams {
+                            team: Some("forge".into()),
+                            role: Some("scout".into()),
+                            profile: Some("forge.scout".into()),
+                            lane: Some(crate::common::wait::stamped_lane(
+                                &fixture.env,
+                                &fixture.cwd,
+                                lane.as_str(),
+                            )),
+                            mode: Some(PermissionMode::Auto),
+                            isolation: Some(rimz::config::Isolation::Host),
+                            ..Default::default()
+                        },
+                        state: AgentLaunchState::Bound,
+                        run_id: None,
+                        pane_id: Some(PaneId::from_parts(MuxName::Zellij, "terminal_9")),
+                        runtime_owner: None,
+                        worktree_path: Some(fixture.cwd.display().to_string()),
+                        worktree_branch: Some("forge".into()),
+                        prompt: None,
+                        description: None,
+                    },
+                ))
+                .unwrap();
+            let scout_obs = AgentLifecycleObservation::new(
+                Some("live-scout".into()),
+                LifecycleSignal::Registered,
+            );
+            store
+                .append_event(&EventEnvelope::agent_lifecycle(
+                    workspace.workspace_id,
+                    &workspace.session_name,
+                    "claude",
+                    "SessionStart",
+                    &scout_obs,
+                ))
+                .unwrap();
+            assert_eq!(
+                rimz::address::channel_team(&store.snapshot_cached().unwrap().agents, &lane,),
+                Some("forge"),
+                "live teammate must pin the worktree lane to team `forge`"
+            );
+
+            let default_config = fixture.env.agent_config_path("codex");
+            trust_codex_projects_at(&default_config, &[&fixture.env.project_root, &fixture.cwd]);
+            let target_config = if let Some(name) = account {
+                // Trust `default` so reaching the watched notice proves the printed fix
+                // opened the named account's trust prompt rather than the room default.
+                trust_codex_hooks(&fixture.env);
+                install_named_codex_account(&fixture, name)
+            } else {
+                default_config
+            };
+            write_definition(
+                &fixture.env,
+                "agents",
+                "scout",
+                "description: Scout\nharness: claude\nmode: ask\ntools: []",
+                "Scout.",
+            );
+            write_definition(
+                &fixture.env,
+                "teams",
+                "forge",
+                "description: Forge\nleader: scout\nlayout: scout,worker\nstages: [Plan, Build]\nroles:\n  - {profile: scout, owns: [Plan]}\n  - {profile: worker, owns: [Build]}",
+                "Work.",
+            );
+            let account_label = account.unwrap_or("default");
+
+            // 1. Human seat resume from the team's worktree lane refuses with a bare-kind fix.
+            let refused = fixture
+                .command_args(&["forge.worker", "--continue"])
+                .current_dir(&fixture.cwd)
+                .bounded_output()
+                .unwrap();
+            let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+            assert!(
+                !refused.status.success(),
+                "account={account_label}: {refused_stderr}"
+            );
+            assert!(
+                refused_stderr.contains(&format!(
+                    "team launch refused: codex account `{account_label}` has untrusted RimZ hooks, and only the user can trust them."
+                )),
+                "account={account_label} stderr:\n{refused_stderr}"
+            );
+            assert!(
+                !refused_stderr.contains("forge.worker --continue"),
+                "account={account_label} must not advise the refused seat command:\n{refused_stderr}"
+            );
+            assert!(
+                !fixture.trace.exists(),
+                "account={account_label}: a refused seat resume must not reach the mux"
+            );
+
+            // 2. Running the printed fix from the team's worktree lane while `@scout` is live
+            //    must open the watched pane for that account rather than hitting lane
+            //    qualification (`AmbiguousInChannel`) or looping back into the Team class.
+            let printed = extract_hook_trust_fix(&refused_stderr);
+            let mut fix_args: Vec<&str> = printed
+                .strip_prefix("rimz agents ")
+                .unwrap_or_else(|| panic!("expected `rimz agents ...` fix, got `{printed}`"))
+                .split_whitespace()
+                .collect();
+            fix_args.extend(["--bg", "--new-pane"]);
+            let watched = fixture
+                .command_args(&fix_args)
+                .current_dir(&fixture.cwd)
+                .env("ZELLIJ_PANE_ID", "1")
+                .bounded_output()
+                .unwrap();
+            let watched_stderr = String::from_utf8_lossy(&watched.stderr);
+            assert!(
+                watched.status.success(),
+                "account={account_label} printed fix `{printed}` failed in live team lane:\n{watched_stderr}"
+            );
+            assert_eq!(printed, expected_fix, "account={account_label}");
+            assert!(
+                refused_stderr.contains(&format!(
+                    "ask the user to run `{expected_fix}` once and choose \"Trust all and continue\"."
+                )),
+                "account={account_label} stderr:\n{refused_stderr}"
+            );
+            assert!(
+                watched_stderr.contains(&format!(
+                    "rimz: codex account `{account_label}` has untrusted RimZ hooks. Codex will ask you to trust them in the new pane: choose \"Trust all and continue\", or RimZ cannot track this agent."
+                )),
+                "account={account_label} watched stderr:\n{watched_stderr}"
+            );
+            assert!(
+                !watched_stderr.contains("launch refused"),
+                "account={account_label} watched stderr:\n{watched_stderr}"
+            );
+            assert!(
+                fixture.trace().contains("new-pane"),
+                "account={account_label} watched launch must open a pane:\n{}",
+                fixture.trace()
+            );
+
+            // 3. Agent-started seat resume still refuses under the Agent class with the same fix.
+            if account.is_none() {
+                std::fs::remove_file(&fixture.trace).unwrap();
+                crate::common::wait::register_calling_agent(&fixture.env);
+                let agent_refused = fixture
+                    .command_args(&["forge.worker", "--continue"])
+                    .current_dir(&fixture.cwd)
+                    .env("RIMZ_AGENT_KIND", "claude")
+                    .env("RIMZ_AGENT_ID", "launch-session")
+                    .bounded_output()
+                    .unwrap();
+                let agent_stderr = String::from_utf8_lossy(&agent_refused.stderr);
+                assert!(
+                    !agent_refused.status.success(),
+                    "agent-started seat resume must refuse:\n{agent_stderr}"
+                );
+                assert!(
+                    agent_stderr.contains(
+                        "agent-started launch refused: codex account `default` has untrusted RimZ hooks, and only the user can trust them."
+                    ),
+                    "{agent_stderr}"
+                );
+                assert!(
+                    agent_stderr.contains(&format!(
+                        "ask the user to run `{expected_fix}` once and choose \"Trust all and continue\"."
+                    )),
+                    "{agent_stderr}"
+                );
+                assert!(
+                    !agent_stderr.contains("forge.worker --continue"),
+                    "{agent_stderr}"
+                );
+                assert!(
+                    !fixture.trace.exists(),
+                    "an agent-started refused seat resume must not reach the mux"
+                );
+            } else {
+                std::fs::remove_file(&fixture.trace).unwrap();
+            }
+
+            // 4. Once that account's hooks are trusted, the seat resume succeeds.
+            rimz::agents::trust_hook_config_for_test(&target_config, &[]).unwrap();
+            let resumed = fixture
+                .command_args(&["forge.worker", "--continue"])
+                .current_dir(&fixture.cwd)
+                .bounded_output()
+                .unwrap();
+            let resumed_stderr = String::from_utf8_lossy(&resumed.stderr);
+            assert!(
+                resumed.status.success(),
+                "account={account_label} seat resume after trust failed:\n{resumed_stderr}"
+            );
+            assert!(
+                !resumed_stderr.contains("untrusted RimZ hooks"),
+                "account={account_label} stderr:\n{resumed_stderr}"
+            );
+            let request = fixture.request();
+            assert_eq!(
+                request.identity.params.role.as_deref(),
+                Some("worker"),
+                "account={account_label}"
+            );
+            assert_eq!(
+                request.identity.params.login.as_ref().map(|l| l.as_str()),
+                account,
+                "account={account_label}"
+            );
+        }
+    }
+
+    #[test]
+    fn whole_team_resume_advises_standalone_fix_for_untrusted_seat() {
+        for (fresh_codex_seat, expected_account, expected_fix) in [
+            (false, "work", "rimz agents codex --account work"),
+            (true, "default", "rimz agents codex"),
+        ] {
+            let env = Env::new();
+            let cwd = env.project_root.join("checkout");
+            let fixture = Fixture::at_cwd(
+                env,
+                cwd,
+                LaunchParams {
+                    team: Some("forge".into()),
+                    role: Some(if fresh_codex_seat { "planner" } else { "coder" }.into()),
+                    login: (!fresh_codex_seat).then(|| "work".parse().unwrap()),
+                    ..Default::default()
+                },
+                false,
+                None,
+                if fresh_codex_seat { "claude" } else { "codex" },
+            );
+            if fresh_codex_seat {
+                fixture.env.install_agent_hooks("codex");
+                trust_codex_projects_at(
+                    &fixture.env.agent_config_path("codex"),
+                    &[&fixture.env.project_root, &fixture.cwd],
+                );
+                write_definition(
+                    &fixture.env,
+                    "agents",
+                    "worker",
+                    "description: Worker\nharness: codex\nmode: ask\ntools: []",
+                    "Work.",
+                );
+            } else {
+                fixture.env.install_agent_hooks("claude");
+                trust_codex_hooks(&fixture.env);
+                trust_codex_projects_at(
+                    &fixture.env.agent_config_path("codex"),
+                    &[&fixture.env.project_root, &fixture.cwd],
+                );
+                install_named_codex_account(&fixture, "work");
+            }
+            write_definition(
+                &fixture.env,
+                "agents",
+                "planner",
+                "description: Planner\nharness: claude\nmode: ask\ntools: []",
+                "Plan.",
+            );
+            write_definition(
+                &fixture.env,
+                "teams",
+                "forge",
+                "description: Forge\nleader: planner\nlayout: planner,coder\nstages: [Plan, Build]\nroles:\n  - {role: planner, profile: planner, owns: [Plan]}\n  - {role: coder, profile: worker, owns: [Build]}",
+                "Work.",
+            );
+
+            for (label, mut command) in [
+                (
+                    "agents --continue",
+                    fixture.command_args(&["forge", "--continue"]),
+                ),
+                ("teams resume", fixture.teams_args(&["resume", "forge"])),
+            ] {
+                let output = command.bounded_output().unwrap();
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    !output.status.success(),
+                    "fresh={fresh_codex_seat} {label}: {stderr}"
+                );
+                for expected in [
+                    format!(
+                        "team launch refused: codex account `{expected_account}` has untrusted RimZ hooks, and only the user can trust them."
+                    ),
+                    format!(
+                        "ask the user to run `{expected_fix}` once and choose \"Trust all and continue\"."
+                    ),
+                ] {
+                    assert!(
+                        stderr.contains(&expected),
+                        "fresh={fresh_codex_seat} {label} missing {expected:?} in:\n{stderr}"
+                    );
+                }
+                assert!(
+                    !stderr.contains("forge.coder --continue"),
+                    "fresh={fresh_codex_seat} {label} must not advise the refused seat command:\n{stderr}"
+                );
+                assert!(
+                    !stderr.contains("rimz agents worker"),
+                    "fresh={fresh_codex_seat} {label} must name the bare kind, not a profile:\n{stderr}"
+                );
+                assert!(
+                    !fixture.trace.exists(),
+                    "fresh={fresh_codex_seat} {label}: a refused whole-team resume must not reach the mux"
+                );
+            }
+        }
     }
 
     #[test]

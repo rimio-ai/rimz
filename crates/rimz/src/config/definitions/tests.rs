@@ -5366,7 +5366,7 @@ fn yaml_comments_quotes_and_null_tools_are_supported() {
 }
 
 #[test]
-fn hook_trust_fix_keeps_team_members_out_of_solo_resume() {
+fn hook_trust_fix_uses_standalone_launch_for_team_seat_resumes() {
     let root = fixture();
     definition(
         root.path(),
@@ -5374,62 +5374,119 @@ fn hook_trust_fix_keeps_team_members_out_of_solo_resume() {
         "harness: codex\ntools: []",
         "",
     );
+    write(
+        root.path(),
+        "teams/forge.md",
+        "---\nlayout: coder\nleader: coder\nstages: [Build]\nroles:\n  - {role: coder, profile: sol, owns: [Build]}\n---\nWork.",
+    );
     let loaded = clean(root.path());
     let work: crate::ids::LoginName = "work".parse().unwrap();
     let default = crate::ids::LoginName::default();
     let mut agent = crate::testkit::agent_state("codex", "session", jiff::Timestamp::UNIX_EPOCH);
     agent.name = Some("worker".into());
     agent.profile = Some("sol".into());
-    let fix = |agent: &crate::agents::AgentState, action, account| {
-        hook_trust_fix(
-            &agent.kind,
-            agent.profile.as_deref(),
-            None,
-            account,
-            Some((agent, action)),
-        )
-    };
+    let fix =
+        |agent: &crate::agents::AgentState, profiles, action, standalone_account, flag_account| {
+            hook_trust_fix(
+                &agent.kind,
+                agent.profile.as_deref(),
+                profiles,
+                standalone_account,
+                Some((agent, action, flag_account)),
+            )
+        };
     for action in ["resume", "restart", "fork"] {
         assert_eq!(
-            fix(&agent, action, None),
+            fix(&agent, Some(&loaded.agent_profiles), action, None, None),
             format!("rimz agents {action} @worker")
         );
     }
     assert_eq!(
-        fix(&agent, "restart", Some(&work)),
+        fix(&agent, None, "restart", None, Some(&work)),
         "rimz agents restart @worker --account work"
     );
     assert_eq!(
-        fix(&agent, "resume", Some(&default)),
+        fix(&agent, None, "resume", None, Some(&default)),
         "rimz agents resume @worker --account default"
+    );
+    // Flat resume uses the session's recorded account unless `--account` was passed,
+    // so a standalone non-room-default pin does not leak onto `@handle`.
+    assert_eq!(
+        fix(
+            &agent,
+            Some(&loaded.agent_profiles),
+            "resume",
+            Some(&work),
+            None
+        ),
+        "rimz agents resume @worker"
     );
     agent.team = Some("forge".into());
     agent.role = Some("coder".into());
     assert_eq!(
-        fix(&agent, "resume", None),
-        "rimz agents forge.coder --continue"
+        fix(&agent, Some(&loaded.agent_profiles), "resume", None, None),
+        "rimz agents codex"
     );
     assert_eq!(
-        fix(&agent, "resume", Some(&work)),
-        "rimz agents forge.coder --continue --account work"
+        fix(
+            &agent,
+            Some(&loaded.agent_profiles),
+            "resume",
+            Some(&work),
+            None,
+        ),
+        "rimz agents codex --account work"
     );
+    // A team-seat resume follows the standalone non-room-default pin, not a flag override alone.
+    assert_eq!(
+        fix(
+            &agent,
+            Some(&loaded.agent_profiles),
+            "resume",
+            None,
+            Some(&work),
+        ),
+        "rimz agents codex"
+    );
+    assert_eq!(fix(&agent, None, "resume", None, None), "rimz agents codex");
     for action in ["restart", "fork"] {
         assert_eq!(
-            fix(&agent, action, None),
+            fix(
+                &agent,
+                Some(&loaded.agent_profiles),
+                action,
+                Some(&work),
+                None
+            ),
             format!("rimz agents {action} @worker")
         );
     }
     agent.profile = None;
     assert_eq!(
-        fix(&agent, "resume", None),
-        "rimz agents forge.coder --continue"
+        fix(&agent, Some(&loaded.agent_profiles), "resume", None, None),
+        "rimz agents codex"
     );
     agent.team = None;
     agent.role = None;
     agent.profile = Some("forge.coder".into());
     assert_eq!(
-        fix(&agent, "resume", None),
-        "rimz agents forge.coder --continue"
+        fix(&agent, Some(&loaded.agent_profiles), "resume", None, None),
+        "rimz agents codex"
+    );
+    assert_eq!(
+        fix(
+            &agent,
+            Some(&loaded.agent_profiles),
+            "resume",
+            Some(&work),
+            None,
+        ),
+        "rimz agents codex --account work"
+    );
+    agent.profile = Some("missing.seat".into());
+    assert_eq!(
+        fix(&agent, Some(&loaded.agent_profiles), "resume", None, None),
+        "rimz agents codex"
     );
     assert_eq!(
         hook_trust_fix(

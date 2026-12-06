@@ -1041,6 +1041,12 @@ impl RoomAccounts {
         self.account(kind).map(|account| account.name)
     }
 
+    /// Returns `login`'s name when it differs from (or cannot be confirmed against) this room's
+    /// default account for `login.kind()`, so a standalone fix command pins `--account <name>`.
+    pub(crate) fn non_room_account<'a>(&self, login: &'a ProviderLogin) -> Option<&'a LoginName> {
+        (self.name(login.kind()).ok().as_ref() != Some(login.name())).then_some(login.name())
+    }
+
     pub fn source(&self, kind: &AgentKind) -> Result<LoginSource, RoomLoginErr> {
         self.account(kind).map(|account| account.source)
     }

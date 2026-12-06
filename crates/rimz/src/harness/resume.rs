@@ -225,7 +225,7 @@ impl LaneRestorePlan {
     /// before [`Self::materialize`] allocates durable identities.
     pub fn pin_fresh_logins(
         &mut self,
-        mut resolve: impl FnMut(&AgentKind, Option<&str>) -> anyhow::Result<LoginName>,
+        mut resolve: impl FnMut(&AgentKind) -> anyhow::Result<LoginName>,
     ) -> anyhow::Result<()> {
         for entry in &mut self.recovery.entries {
             let RecoveryEntry::Team(planned) = entry else {
@@ -234,7 +234,7 @@ impl LaneRestorePlan {
             let mut fresh_logins = Vec::new();
             for (cell, seed) in planned.layout.agent_cells().zip(&planned.cohort.seeds) {
                 if matches!(seed, CohortSeed::Fresh) {
-                    fresh_logins.push(resolve(&cell.kind, cell.launch.profile.as_deref())?);
+                    fresh_logins.push(resolve(&cell.kind)?);
                 }
             }
             planned.fresh_logins = fresh_logins;

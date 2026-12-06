@@ -39,7 +39,9 @@ use std::sync::{Arc, Mutex};
 #[cfg(unix)]
 use std::time::Duration;
 
-pub use codex::{trust_codex_hooks, trust_codex_preflight_hooks, trust_codex_project};
+pub use codex::{
+    trust_codex_hooks, trust_codex_preflight_hooks, trust_codex_project, trust_codex_projects_at,
+};
 pub use command::{COMMAND_TIMEOUT, CommandTimeoutExt, ScrubSessionEnvExt};
 pub use env::{Env, af_unix_bind_sandboxed, canonical, tmux_pane};
 pub use harness::Harness;

@@ -252,8 +252,8 @@ pub(in crate::cli) fn restart_resolved(
                 &agent.kind,
                 agent.profile.as_deref(),
                 None,
-                flag_account,
-                Some((agent, "restart")),
+                None,
+                Some((agent, "restart", flag_account)),
             )
         },
         &mut Default::default(),
