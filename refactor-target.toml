@@ -1124,7 +1124,7 @@ reason = "MachineConfig retains both namespace load contexts from one definition
 [[verdict]]
 kind = "item"
 key = "config::definitions::hook_trust_fix"
-reason = "CLI launch refusals and rebirth share one user-run fix, resolving team seats to a standalone base profile or kind."
+reason = "CLI launch refusals and rebirth share one user-run fix, naming the bare kind for every team seat and a standalone profile or kind otherwise."
 
 [[verdict]]
 kind = "item"

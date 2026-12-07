@@ -253,6 +253,7 @@ pub(in crate::cli) fn restart_resolved(
                 agent.profile.as_deref(),
                 None,
                 None,
+                false,
                 Some((agent, "restart", flag_account)),
             )
         },

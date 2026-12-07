@@ -340,6 +340,7 @@ fn prepare_child_resume(
                 child.profile.as_deref(),
                 None,
                 None,
+                false,
                 Some((child, "resume", account)),
             )
         },

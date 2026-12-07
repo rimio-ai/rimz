@@ -45,15 +45,15 @@ use frontmatter::AgentFrontmatter;
 
 /// A user-shell launch that can reach a provider account's hook-trust prompt.
 ///
-/// Fresh non-team launches (`relaunch` is `None`, non-dotted `profile`) keep `profile` only when
-/// it resolves in `profiles` to a non-failed, non-base, non-tiered agent row matching `kind`;
-/// otherwise they fall back to `kind`, with `--account <account>` when set. Team seats (resumed
-/// seats where `relaunch` is `Some((agent, "resume", _))` with team and role on `agent`, fresh or
-/// resumed seats with a dotted `profile`, or callers that omit `profile` for a team launch) always
-/// use the bare `kind` with `--account <account>` when set: a team launch or seat resume takes the
-/// unattended `Team` launch class and refuses untrusted hooks again, and a bare profile or role
-/// name run in a live team's lane is lane-qualified back to the team spec or refused as ambiguous,
-/// while a built-in kind cannot be a role handle. Other relaunches keep
+/// Team seats always use the bare `kind` with `--account <account>` when set: a team launch or
+/// seat resume takes the unattended `Team` launch class and refuses untrusted hooks again, and a
+/// bare profile or role name run in a live team's lane is lane-qualified back to the team spec or
+/// refused as ambiguous, while a built-in kind cannot be a role handle. A launch is a team seat
+/// when `team` is set (the caller launches, molts, or resumes it as a team seat), or when
+/// `relaunch` is `Some((agent, "resume", _))` with team and role on `agent` or a dotted
+/// `profile`. Fresh non-team launches (`relaunch` is `None`) keep a non-dotted `profile` only
+/// when it resolves in `profiles` to a non-failed, non-base, non-tiered agent row matching `kind`;
+/// otherwise they fall back to `kind`, with `--account <account>` when set. Other relaunches keep
 /// `rimz agents <action> @<handle>`, adding `--account` only when `relaunch` carries an explicit
 /// override.
 pub fn hook_trust_fix(
@@ -61,19 +61,21 @@ pub fn hook_trust_fix(
     profile: Option<&str>,
     profiles: Option<&ProfilesConfig>,
     account: Option<&crate::ids::LoginName>,
+    team: bool,
     relaunch: Option<(
         &crate::agents::AgentState,
         &str,
         Option<&crate::ids::LoginName>,
     )>,
 ) -> String {
-    let team_seat_resume = matches!(
-        relaunch,
-        Some((agent, "resume", _))
-            if (agent.team.is_some() && agent.role.is_some())
-                || profile.is_some_and(|profile| profile.contains('.'))
-    );
-    let (mut command, pin) = if team_seat_resume {
+    let team_seat = team
+        || matches!(
+            relaunch,
+            Some((agent, "resume", _))
+                if (agent.team.is_some() && agent.role.is_some())
+                    || profile.is_some_and(|profile| profile.contains('.'))
+        );
+    let (mut command, pin) = if team_seat {
         (format!("rimz agents {}", kind.as_str()), account)
     } else if let Some((agent, action, flag_account)) = relaunch {
         (

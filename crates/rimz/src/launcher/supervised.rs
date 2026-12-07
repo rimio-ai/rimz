@@ -475,12 +475,7 @@ fn prepare(
         requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?
     };
     let hook_fix = || {
-        // A team seat's fix names the bare kind so running it in a live team's lane cannot be
-        // lane-qualified back to the team or refused as ambiguous.
-        let profile = team_name
-            .is_none()
-            .then_some(agent_cell.launch.profile.as_deref())
-            .flatten();
+        let profile = agent_cell.launch.profile.as_deref();
         let fallback_effective = if loaded_effective.is_none() && profile.is_some() {
             crate::config::effective::load(&machine_config, &workspace.project_root).ok()
         } else {
@@ -501,6 +496,7 @@ fn prepare(
             profile,
             profiles,
             account,
+            team_name.is_some(),
             None,
         )
     };
@@ -957,6 +953,9 @@ fn check_companions(
                     cell.launch.profile.as_deref(),
                     profiles,
                     cell.launch.login.as_ref(),
+                    // A run-bearing layout refuses a team in `prepare`, so no companion is a
+                    // team seat.
+                    false,
                     None,
                 )
             },
