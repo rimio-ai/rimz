@@ -31,7 +31,7 @@ A new gate task is documented in two places: the row of each composite that runs
 - The steps are ordered for speed. The instant text gates (`fmt`, `invariants`, the conform ratchet, `docs-links`) run first and fail fast.
 - `deps` runs on its own thread beside the compile gates.
 - The compile gates (`build-plugin`, its `plugin-provenance` byte comparison, `lint`, `doc`) run one after another, because concurrent cargo builds serialize on the target-dir lock.
-- Outside CI, `plugin-provenance` skips the byte comparison when the local rustc differs from the one the vendored plugin records.
+- `plugin-provenance` is an internal step of `checks` (and `ci`), not a standalone `cargo xtask` subcommand; outside CI, it skips the byte comparison when the local rustc differs from the one the vendored plugin records.
 - It prints a per-gate timing summary to stderr.
 
 `cargo xtask check` (singular) is a different task: the fast `cargo check --workspace --all-targets --all-features --locked` compile pass, for early iteration.
