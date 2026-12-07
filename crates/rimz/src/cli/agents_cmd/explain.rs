@@ -1413,6 +1413,9 @@ fn applied_overrides(
     if overrides.ask {
         flags.push("--ask".to_owned());
     }
+    if overrides.auto_approve {
+        flags.push("--auto-approve".to_owned());
+    }
     if overrides.yolo {
         flags.push("--yolo".to_owned());
     }
@@ -1839,6 +1842,13 @@ mod tests {
         assert_eq!(
             applied_overrides(&args, &["--foo".to_owned()], "claude", Some("opus"), None),
             ["--account rimio", "--model opus", "--yolo", "-- --foo"]
+        );
+        let aa_args = ParserArgs::try_parse_from(["explain", "claude", "--auto-approve"])
+            .unwrap()
+            .explain;
+        assert_eq!(
+            applied_overrides(&aa_args, &[], "claude", None, None),
+            ["--auto-approve"]
         );
         for conflict in [
             ["--json", "--prompt"],

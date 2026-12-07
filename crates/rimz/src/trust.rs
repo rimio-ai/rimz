@@ -1086,6 +1086,7 @@ struct ExecutableTask<'a> {
 fn permission_mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::Auto => "auto",
+        PermissionMode::AutoApprove => "auto-approve",
         PermissionMode::Ask => "ask",
         PermissionMode::Yolo => "yolo",
         PermissionMode::Plan => "plan",

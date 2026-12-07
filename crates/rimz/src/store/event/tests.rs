@@ -755,3 +755,94 @@ fn signal_names_pin_the_public_grammar() {
         assert!(invalid.parse::<SignalName>().is_err());
     }
 }
+
+#[test]
+fn launch_and_attach_events_encode_auto_approve_for_four_mode_downgrade() {
+    #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyPermissionMode {
+        Auto,
+        Ask,
+        Yolo,
+        Plan,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyModePayload {
+        #[serde(default)]
+        mode: Option<LegacyPermissionMode>,
+    }
+
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    let launch = EventEnvelope::agent_launched(
+        workspace(),
+        "session",
+        &claude,
+        AgentLaunchPayload {
+            agent_id: AgentSessionId::from("launch-1"),
+            launch_id: Some(AgentSessionId::from("launch-1")),
+            system_prompt_digest: None,
+            agent_name: "claude".to_owned(),
+            agent_name_explicit: false,
+            launch: LaunchParams {
+                mode: Some(crate::agents::PermissionMode::AutoApprove),
+                ..LaunchParams::default()
+            },
+            state: AgentLaunchState::Starting,
+            run_id: None,
+            pane_id: Some(PaneId::from_parts(MuxName::Tmux, "%1")),
+            runtime_owner: None,
+            worktree_path: None,
+            worktree_branch: None,
+            prompt: None,
+            description: None,
+        },
+    );
+    let launch_json = serde_json::to_value(&launch).unwrap();
+    assert_eq!(launch_json["params"]["mode"], "auto");
+    assert_eq!(launch_json["params"]["auto_approve"], true);
+    let legacy_launch: LegacyModePayload =
+        serde_json::from_value(launch_json["params"].clone()).unwrap();
+    assert_eq!(legacy_launch.mode, Some(LegacyPermissionMode::Auto));
+    let decoded_launch: EventEnvelope = serde_json::from_value(launch_json).unwrap();
+    let EventKind::AgentLaunch(payload) = decoded_launch.kind() else {
+        panic!("expected AgentLaunch");
+    };
+    assert_eq!(
+        payload.launch.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+
+    let attach = EventEnvelope::agent_attached(
+        workspace(),
+        "session",
+        &claude,
+        AgentAttachPayload {
+            record: None,
+            tier: None,
+            mode: Some(crate::agents::PermissionMode::AutoApprove),
+            agent_id: AgentSessionId::from("launch-1"),
+            isolation: None,
+            effective_isolation: None,
+            launch_id: Some(AgentSessionId::from("launch-1")),
+            epoch: None,
+            login: None,
+            pane_id: PaneId::from_parts(MuxName::Tmux, "%1"),
+            pane_pid: None,
+            runtime_owner: RuntimeOwner::new(RuntimeOwnerKind::Agent, "claude", 1, None),
+        },
+    );
+    let attach_json = serde_json::to_value(&attach).unwrap();
+    assert_eq!(attach_json["params"]["mode"], "auto");
+    assert_eq!(attach_json["params"]["auto_approve"], true);
+    let legacy_attach: LegacyModePayload =
+        serde_json::from_value(attach_json["params"].clone()).unwrap();
+    assert_eq!(legacy_attach.mode, Some(LegacyPermissionMode::Auto));
+    let decoded_attach: EventEnvelope = serde_json::from_value(attach_json).unwrap();
+    let EventKind::AgentAttach(payload) = decoded_attach.kind() else {
+        panic!("expected AgentAttach");
+    };
+    assert_eq!(
+        payload.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+}

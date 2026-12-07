@@ -5119,3 +5119,81 @@ fn inherit_model_with_harness_follows_a6_rules() {
         Ok(("pi".into(), Some("anthropic/claude-opus-4-6".into())))
     );
 }
+
+#[test]
+fn auto_approve_virtual_cells_parse_and_respect_adapter_support() {
+    let claude = agent_cell("claude-auto-approve", &no_profiles(), &no_commands());
+    assert_eq!(claude.kind.as_str(), "claude");
+    assert_eq!(claude.launch.mode, Some(PermissionMode::AutoApprove));
+    assert_eq!(
+        claude.args,
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(PermissionMode::Auto)
+    );
+
+    let claude_fast = agent_cell("claude-auto-approve-fast", &no_profiles(), &no_commands());
+    assert_eq!(claude_fast.kind.as_str(), "claude");
+    assert_eq!(claude_fast.launch.mode, Some(PermissionMode::AutoApprove));
+    assert_eq!(claude_fast.launch.fast, Some(true));
+
+    for spec in [
+        "codex-auto-approve",
+        "opencode-auto-approve",
+        "pi-auto-approve",
+        "deepseek-auto-approve",
+        "agy-auto-approve",
+    ] {
+        for suffix in ["", "-fast"] {
+            let layout =
+                parse_layout_spec(&format!("{spec}{suffix}"), &no_profiles(), &no_commands());
+            assert!(layout.is_ok(), "{spec}{suffix}: {layout:?}");
+            let cell = layout.unwrap().agent_cells().next().unwrap().clone();
+            assert_eq!(
+                cell.launch.mode,
+                Some(PermissionMode::AutoApprove),
+                "{spec}{suffix}"
+            );
+        }
+    }
+
+    for spec in [
+        "amp-auto-approve",
+        "kiro-auto-approve",
+        "hermes-auto-approve",
+        "minimax-auto-approve",
+    ] {
+        for suffix in ["", "-fast"] {
+            let layout =
+                parse_layout_spec(&format!("{spec}{suffix}"), &no_profiles(), &no_commands());
+            assert!(
+                layout.is_err(),
+                "{spec}{suffix} must be rejected without auto support"
+            );
+        }
+    }
+
+    assert_eq!(
+        auto_approve_cell_in_layout("claude-auto-approve", |_| false),
+        Some("claude-auto-approve")
+    );
+    assert_eq!(
+        auto_approve_cell_in_layout("codex,claude-auto-approve-fast:lead", |_| false),
+        Some("claude-auto-approve-fast:lead")
+    );
+    assert_eq!(
+        auto_approve_cell_in_layout("agy-auto-approve+term", |_| false),
+        Some("agy-auto-approve")
+    );
+    assert_eq!(auto_approve_cell_in_layout("claude-auto", |_| false), None);
+    assert_eq!(
+        auto_approve_cell_in_layout("pack:claude-auto-approve", |_| false),
+        None
+    );
+    assert_eq!(
+        auto_approve_cell_in_layout("claude-auto-approve", |name| name == "claude-auto-approve"),
+        None
+    );
+}

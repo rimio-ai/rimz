@@ -295,31 +295,31 @@ Qwen requires 0.25.1 or newer. Launch refuses an older readable version with `np
 
 ### Permission modes
 
-A permission mode comes from the `mode` profile field, the `--ask` and `--yolo` flags, or a `<kind>-<mode>` cell such as `claude-plan`. With no mode set, Claude Code, Codex, OpenCode, and Pi default to Auto, mapped to the provider's available mode. OpenCode maps Ask, Auto, and Plan to Auto (its own permission rules), Pi maps every mode to Yolo (it has no permission system), and DeepSeek maps Auto to Ask (its `auto` preset is reserved and refused). Other kinds have no default. Whenever a requested mode (explicit or a supervised run's Auto default, not a bare kind's own default) settles to a different mode, launch warns on stderr and names the mode it starts in. RimZ appends the arguments or sets the environment pair below. `none` means no arguments or env variable, and a mode name before a cell is the mapped mode RimZ records. Empty Auto or Yolo vectors with no env transport have no corresponding cell except for OpenCode's and Pi's mapped modes ([permission-mode cells](./cli/agents.md#permission-mode-cells)).
+A permission mode comes from the `mode` profile field, the `--ask`, `--auto-approve`, and `--yolo` flags, or a `<kind>-<mode>` cell such as `claude-plan`. With no mode set, Claude Code, Codex, OpenCode, and Pi default to Auto, mapped to the provider's available mode. OpenCode maps Ask, Auto, Auto-approve, and Plan to Auto (its own permission rules), Pi maps every mode to Yolo (it has no permission system), and DeepSeek maps Auto and Auto-approve to Ask (its `auto` preset is reserved and refused). Other kinds have no default. `auto-approve` launches with Auto's arguments on every provider and stays stamped as `auto-approve` only on adapters that declare eligibility (Claude Code today); every other adapter maps `auto-approve` to Auto's resolution and warns that it stays manual. Whenever a requested mode (explicit or a supervised run's Auto default, not a bare kind's own default) settles to a different mode, launch warns on stderr and names the mode it starts in. RimZ appends the arguments or sets the environment pair below. `none` means no arguments or env variable, and a mode name before a cell is the mapped mode RimZ records. Empty Auto or Yolo vectors with no env transport have no corresponding cell except for OpenCode's and Pi's mapped modes ([permission-mode cells](./cli/agents.md#permission-mode-cells)). Repository `.rimz/config.toml` refuses `auto-approve` in profiles, subagent profiles, team roles, team layouts, and project loop tasks.
 
 The recorded mode is what RimZ requested, not what the provider granted. Claude Code can start in Manual when Auto is unavailable. Raw permission flags in profile `args` or provider passthrough make the recorded mode unknown: defaults yield to those flags, while an explicitly requested mode still renders its arguments. Restart, resume, and rebirth settle an unknown mode again, including the kind default unless raw flags still make it unknown. RimZ does not read provider configuration to choose or infer a permission mode.
 
-| Agent | Ask | Auto | Plan | Yolo |
-| --- | --- | --- | --- | --- |
-| Claude Code | `--permission-mode default` | `--permission-mode auto` | `--permission-mode plan` | `--dangerously-skip-permissions` |
-| Codex | `--ask-for-approval on-request -c approvals_reviewer="user"` | `--ask-for-approval on-request -c approvals_reviewer="auto_review"` | none | `--dangerously-bypass-approvals-and-sandbox` |
-| Pi | yolo: none | yolo: none | yolo: none | none |
-| OpenCode | auto: none | none | auto: none | `--auto` |
-| Antigravity | `--settings {"agentMode":""}` | `--mode auto` | `--mode plan` | `--dangerously-skip-permissions` |
-| Copilot | `--mode interactive` | `--autopilot` | `--plan` | `--allow-all` |
-| Droid | none | `--auto medium` | `--use-spec` | none |
-| Amp | none | none | none | none |
-| Kiro | none | none | none | `--trust-all-tools` |
-| Qwen | `--approval-mode default` | `--approval-mode auto-edit` | `--approval-mode plan` | `--approval-mode yolo` |
-| Qoder | `--permission-mode default` | `--permission-mode auto` | `--permission-mode plan` | `--dangerously-skip-permissions` |
-| Kimi | none | `--auto` | `--plan` | `--yolo` |
-| Grok | `--permission-mode default` | `--permission-mode auto` | `--permission-mode plan` | `--yolo` |
-| Hermes | none | none | none | `--yolo` |
-| OMP | `--approval-mode always-ask` | `--approval-mode write` | `--approval-mode always-ask` | `--approval-mode yolo` |
-| Muse | `--permission-profile :ask-me` | `--permission-profile :auto-review` | `--permission-profile :read-only` | `--yolo` |
-| MiniMax Code | none | none | none | none |
-| DeepSeek | `DSH_PERMISSION_MODE=workspace-write` | ask: `DSH_PERMISSION_MODE=workspace-write` | `DSH_PERMISSION_MODE=read-only` | `DSH_PERMISSION_MODE=danger-full-access` |
-| Process plugin | declared by bundle | declared by bundle | declared by bundle | declared by bundle |
+| Agent | Ask | Auto | Auto-approve | Plan | Yolo |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | `--permission-mode default` | `--permission-mode auto` | `--permission-mode auto` | `--permission-mode plan` | `--dangerously-skip-permissions` |
+| Codex | `--ask-for-approval on-request -c approvals_reviewer="user"` | `--ask-for-approval on-request -c approvals_reviewer="auto_review"` | auto: `--ask-for-approval on-request -c approvals_reviewer="auto_review"` | none | `--dangerously-bypass-approvals-and-sandbox` |
+| Pi | yolo: none | yolo: none | yolo: none | yolo: none | none |
+| OpenCode | auto: none | none | auto: none | auto: none | `--auto` |
+| Antigravity | `--settings {"agentMode":""}` | `--mode auto` | auto: `--mode auto` | `--mode plan` | `--dangerously-skip-permissions` |
+| Copilot | `--mode interactive` | `--autopilot` | auto: `--autopilot` | `--plan` | `--allow-all` |
+| Droid | none | `--auto medium` | auto: `--auto medium` | `--use-spec` | none |
+| Amp | none | none | auto: none | none | none |
+| Kiro | none | none | auto: none | none | `--trust-all-tools` |
+| Qwen | `--approval-mode default` | `--approval-mode auto-edit` | auto: `--approval-mode auto-edit` | `--approval-mode plan` | `--approval-mode yolo` |
+| Qoder | `--permission-mode default` | `--permission-mode auto` | auto: `--permission-mode auto` | `--permission-mode plan` | `--dangerously-skip-permissions` |
+| Kimi | none | `--auto` | auto: `--auto` | `--plan` | `--yolo` |
+| Grok | `--permission-mode default` | `--permission-mode auto` | auto: `--permission-mode auto` | `--permission-mode plan` | `--yolo` |
+| Hermes | none | none | auto: none | none | `--yolo` |
+| OMP | `--approval-mode always-ask` | `--approval-mode write` | auto: `--approval-mode write` | `--approval-mode always-ask` | `--approval-mode yolo` |
+| Muse | `--permission-profile :ask-me` | `--permission-profile :auto-review` | auto: `--permission-profile :auto-review` | `--permission-profile :read-only` | `--yolo` |
+| MiniMax Code | none | none | auto: none | none | none |
+| DeepSeek | `DSH_PERMISSION_MODE=workspace-write` | ask: `DSH_PERMISSION_MODE=workspace-write` | ask: `DSH_PERMISSION_MODE=workspace-write` | `DSH_PERMISSION_MODE=read-only` | `DSH_PERMISSION_MODE=danger-full-access` |
+| Process plugin | declared by bundle | declared by bundle | auto: declared by bundle | declared by bundle | declared by bundle |
 
 Antigravity Ask pins agy's Default mode, which asks before a write or a command: with no mode argument agy 1.5.7 and later start in Auto. RimZ merges the pin into the launch's one `--settings` document, over any `agentMode` a `--settings` in the profile's `args` sets. Auto lets agy's reviewer model clear a command to run outside agy's terminal sandbox without asking, also at sandbox isolation, which adds no RimZ view, so there nothing bounds a command the reviewer cleared. Under scoped isolation RimZ's view still confines it. Where agy offers no Auto mode, `--mode auto` falls back to agy's Default. A saved `toolPermission: strict` in agy's settings outranks Auto and still asks before edits.
 

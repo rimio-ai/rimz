@@ -6860,3 +6860,176 @@ layout = "claude,codex"
         })
     );
 }
+
+#[test]
+fn repo_config_refuses_auto_approve_in_profiles_subagents_teams_and_tasks() {
+    // 1. Repo [profiles.<name>] mode = "auto-approve"
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(
+        &project,
+        "[profiles.dev]\ndescription = \"Dev\"\nharness = \"claude\"\nmode = \"auto-approve\"\n",
+    );
+    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+    let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
+        .expect_err("repo profile auto-approve must refuse");
+    assert!(err.to_string().contains("--auto-approve"), "{err}");
+    assert!(
+        matches!(
+            err,
+            EffectiveConfigErr::Agents {
+                source: LayoutErr::RepoProfileSetsAutoApprove { ref profile },
+                ..
+            } if profile == "dev"
+        ),
+        "{err:?}"
+    );
+
+    // 2. Repo [subagents.profiles.<name>] mode = "auto-approve"
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(
+        &project,
+        "[subagents.profiles.child]\ndescription = \"Child\"\nharness = \"claude\"\nmode = \"auto-approve\"\n",
+    );
+    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+    let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
+        .expect_err("repo subagent profile auto-approve must refuse");
+    assert!(err.to_string().contains("--auto-approve"), "{err}");
+    assert!(
+        matches!(
+            err,
+            EffectiveConfigErr::Agents {
+                source: LayoutErr::RepoSubagentProfileSetsAutoApprove { ref profile },
+                ..
+            } if profile == "child"
+        ),
+        "{err:?}"
+    );
+
+    // 3. Repo team role mode = "auto-approve"
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    write_project_config(
+        &project,
+        "[profiles.dev]\ndescription = \"Dev\"\nharness = \"claude\"\n\
+         [agents.teams.squad]\nleader = \"lead\"\nlayout = \"lead\"\n\
+         roles = [{ role = \"lead\", profile = \"dev\", mode = \"auto-approve\" }]\n",
+    );
+    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+    let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
+        .expect_err("repo team role auto-approve must refuse");
+    assert!(err.to_string().contains("--auto-approve"), "{err}");
+    assert!(
+        matches!(
+            err,
+            EffectiveConfigErr::Agents {
+                source: LayoutErr::RepoTeamRoleSetsAutoApprove { ref team, ref role },
+                ..
+            } if team == "squad" && role == "lead"
+        ),
+        "{err:?}"
+    );
+
+    // 4. Repo team layout cells (<kind>-auto-approve, -fast, :role, alias)
+    for (layout, expected_cell) in [
+        ("claude-auto-approve", "claude-auto-approve"),
+        ("claude-auto-approve-fast", "claude-auto-approve-fast"),
+        ("codex,claude-auto-approve:lead", "claude-auto-approve:lead"),
+        ("agy-auto-approve", "agy-auto-approve"),
+    ] {
+        let project = tempdir().unwrap();
+        let config = tempdir().unwrap();
+        write_project_config(
+            &project,
+            &format!("[agents.teams.squad]\nlayout = \"{layout}\"\n"),
+        );
+        crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+        let err = effective_profiles(&ProfilesConfig::default(), project.path(), config.path())
+            .expect_err("repo team layout auto-approve cell must refuse");
+        assert!(
+            err.to_string().contains("--auto-approve"),
+            "{layout}: {err}"
+        );
+        assert!(
+            matches!(
+                err,
+                EffectiveConfigErr::Agents {
+                    source: LayoutErr::RepoTeamLayoutSetsAutoApprove { ref team, ref cell },
+                    ..
+                } if team == "squad" && cell == expected_cell
+            ),
+            "{layout}: {err:?}"
+        );
+    }
+
+    // 5. Repo loop task targeting an auto-approve cell
+    for target in [
+        "claude-auto-approve",
+        "claude-auto-approve-fast",
+        "codex,claude-auto-approve:lead",
+    ] {
+        let project = tempdir().unwrap();
+        let config = tempdir().unwrap();
+        write_project_config(
+            &project,
+            &format!(
+                "[tasks.sweep]\nkind = \"agent\"\ntarget = \"{target}\"\ncron = \"0 * * * *\"\n"
+            ),
+        );
+        crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+        let err = load_project_tasks(project.path(), config.path())
+            .expect_err("repo task targeting auto-approve cell must refuse");
+        assert!(
+            err.to_string().contains("--auto-approve"),
+            "{target}: {err}"
+        );
+        assert!(
+            matches!(
+                err,
+                EffectiveConfigErr::Tasks {
+                    source: ProjectTasksErr::AutoApprove { ref task },
+                    ..
+                } if task == "sweep"
+            ),
+            "{target}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn local_profiles_harness_bases_and_packs_may_set_auto_approve() {
+    let project = tempdir().unwrap();
+    let config = tempdir().unwrap();
+    seed_definition_home(config.path());
+    // Local user harness base sets mode: auto-approve; repo profile on claude inherits it.
+    std::fs::write(
+        config.path().join("agents/claude.md"),
+        "---\ndescription: Claude base\ntools: [Read, Skill]\nmode: auto-approve\n---\nClaude house.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config.path().join("agents/local-aa.md"),
+        "---\ndescription: Local auto-approve\nharness: claude\nmode: auto-approve\n---\nLocal craft.\n",
+    )
+    .unwrap();
+    write_project_config(
+        &project,
+        "[profiles.repo_dev]\ndescription = \"Repo dev\"\nharness = \"claude\"\n",
+    );
+    crate::trust::grant_with_roots(project.path(), config.path()).unwrap();
+
+    let cfg_path = config.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = MachineConfig::parse_text(&cfg_path, "", config.path()).unwrap();
+    let effective = load_with_roots(&machine, project.path(), config.path()).unwrap();
+    assert_eq!(
+        effective.profiles.0["local-aa"].mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+    assert_eq!(
+        effective.profiles.0["repo_dev"].mode,
+        Some(crate::agents::PermissionMode::AutoApprove),
+        "repo profile inherits user's local claude.md opt-in"
+    );
+}

@@ -390,7 +390,7 @@ pub struct LaunchParams {
     pub login: Option<crate::ids::LoginName>,
     /// The requested permission mode after the kind's mapping, not the provider's granted mode.
     /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "crate::agents::definition::durable_opt_mode")]
     pub mode: Option<PermissionMode>,
     /// A per-launch `--isolation` override of machine `agents.isolation`.
     /// Stored at launch and re-stamped by the resume wrapper's attach, so

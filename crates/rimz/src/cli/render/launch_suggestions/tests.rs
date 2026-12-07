@@ -91,7 +91,7 @@ fn no_match_block_matches_the_scene_contract() {
             &argv(&["rimz", "agents", "xyz"]),
             &agents_home()
         )),
-        "error: no team, profile, or command named `xyz`\n  teams:        peer\n  profiles:     build, perf\n  kinds:        claude, codex, term\n                (each also as <kind>-plan, -ask, -auto, -yolo, -fast where supported)\n  details:      rimz agents profiles · rimz teams list\n  new team:     ~/.rimz/teams/xyz.md\n  new profile:  ~/.rimz/agents/xyz.md\n"
+        "error: no team, profile, or command named `xyz`\n  teams:        peer\n  profiles:     build, perf\n  kinds:        claude, codex, term\n                (each also as <kind>-plan, -ask, -auto, -auto-approve, -yolo,\n                 -fast where supported)\n  details:      rimz agents profiles · rimz teams list\n  new team:     ~/.rimz/teams/xyz.md\n  new profile:  ~/.rimz/agents/xyz.md\n"
     );
 }
 

@@ -8648,3 +8648,233 @@ fn harness_pin_refuses_incompatible_adapter_default_model() {
         Some("opus")
     );
 }
+
+#[test]
+fn auto_approve_child_ceiling_enforces_rank_between_auto_and_yolo() {
+    use PermissionMode::{Auto, AutoApprove, Yolo};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = MachineConfig::default();
+    machine.subagents.profiles.0.insert(
+        "aa_worker".into(),
+        configured_profile("claude", Some(AutoApprove), None, None, None, None),
+    );
+    machine.subagents.profiles.0.insert(
+        "yolo_worker".into(),
+        configured_profile("claude", Some(Yolo), None, None, None, None),
+    );
+
+    // Auto parent refuses explicit --auto-approve on Claude and names --auto-approve in the fix.
+    let mut auto_parent = crate::agents::AgentState::stub("claude", "parent", AgentStatus::Running);
+    auto_parent.mode = Some(Auto);
+    let mut explicit_aa = supervised_request("claude", "work");
+    explicit_aa.subagent = true;
+    explicit_aa.permission_mode = Some(AutoApprove);
+    let (planned, _) = SupervisedPlan {
+        request: &explicit_aa,
+        caller: Some(&auto_parent),
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    let err = planned.unwrap_err().to_string();
+    assert!(
+        err.contains("requested auto-approve mode exceeds parent mode auto")
+            && err.contains("--auto-approve or a mode: auto-approve definition"),
+        "{err}"
+    );
+
+    // Auto parent clamps default mode: auto-approve and claude-auto-approve cell to Auto.
+    for (spec, source) in [
+        ("aa_worker", PermissionClampSource::ProfileDefault),
+        ("claude-auto-approve", PermissionClampSource::ModeCell),
+    ] {
+        let mut req = supervised_request(spec, "work");
+        req.subagent = true;
+        let (planned, _) = SupervisedPlan {
+            request: &req,
+            caller: Some(&auto_parent),
+            lane: None,
+            parent_isolation: None,
+            machine: &machine,
+        }
+        .run(dir.path());
+        let launch = planned.unwrap();
+        assert_eq!(planned_cell(&launch).launch.mode, Some(Auto), "{spec}");
+        assert_eq!(
+            launch.permission_clamp,
+            Some(PermissionClamp {
+                mode: Auto,
+                requested: AutoApprove,
+                source,
+            }),
+            "{spec}"
+        );
+    }
+
+    // AutoApprove parent allows Claude --auto-approve, refuses explicit --yolo, and clamps
+    // default yolo.
+    let mut aa_parent =
+        crate::agents::AgentState::stub("claude", "parent-aa", AgentStatus::Running);
+    aa_parent.mode = Some(AutoApprove);
+    let (planned, _) = SupervisedPlan {
+        request: &explicit_aa,
+        caller: Some(&aa_parent),
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.unwrap();
+    assert_eq!(planned_cell(&launch).launch.mode, Some(AutoApprove));
+    assert_eq!(launch.permission_clamp, None);
+
+    let mut explicit_yolo = supervised_request("claude", "work");
+    explicit_yolo.subagent = true;
+    explicit_yolo.permission_mode = Some(Yolo);
+    let (planned, _) = SupervisedPlan {
+        request: &explicit_yolo,
+        caller: Some(&aa_parent),
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    let err = planned.unwrap_err().to_string();
+    assert!(
+        err.contains("requested yolo mode exceeds parent mode auto-approve")
+            && err.contains("--yolo or a mode: yolo definition"),
+        "{err}"
+    );
+
+    let mut default_yolo = supervised_request("yolo_worker", "work");
+    default_yolo.subagent = true;
+    let (planned, _) = SupervisedPlan {
+        request: &default_yolo,
+        caller: Some(&aa_parent),
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.unwrap();
+    assert_eq!(planned_cell(&launch).launch.mode, Some(AutoApprove));
+    assert_eq!(
+        launch.permission_clamp,
+        Some(PermissionClamp {
+            mode: AutoApprove,
+            requested: Yolo,
+            source: PermissionClampSource::ProfileDefault,
+        })
+    );
+
+    // Yolo parent allows Claude --auto-approve.
+    let mut yolo_parent =
+        crate::agents::AgentState::stub("claude", "parent-y", AgentStatus::Running);
+    yolo_parent.mode = Some(Yolo);
+    let (planned, _) = SupervisedPlan {
+        request: &explicit_aa,
+        caller: Some(&yolo_parent),
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    assert_eq!(
+        planned_cell(&planned.unwrap()).launch.mode,
+        Some(AutoApprove)
+    );
+
+    // Child resume check enforces the same rank order.
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    assert!(check_child_permission_mode(&claude, Some(Auto), Some(AutoApprove)).is_err());
+    assert!(check_child_permission_mode(&claude, Some(AutoApprove), Some(AutoApprove)).is_ok());
+    assert!(check_child_permission_mode(&claude, Some(AutoApprove), Some(Yolo)).is_err());
+    assert!(check_child_permission_mode(&claude, Some(Yolo), Some(AutoApprove)).is_ok());
+}
+
+#[test]
+fn auto_approve_launch_keeps_claude_and_warns_ineligible_kinds() {
+    use PermissionMode::{Ask, Auto, AutoApprove, Yolo};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = MachineConfig::default();
+    machine.agents.isolation = crate::config::Isolation::Sandbox;
+
+    // Claude stamps AutoApprove, emits no remap warning, uses Auto argv, and is not yolo_sandbox.
+    let mut req = supervised_request("claude", "work");
+    req.permission_mode = Some(AutoApprove);
+    let (planned, warnings) = SupervisedPlan {
+        request: &req,
+        caller: None,
+        lane: None,
+        parent_isolation: None,
+        machine: &machine,
+    }
+    .run(dir.path());
+    let launch = planned.unwrap();
+    assert_eq!(planned_cell(&launch).launch.mode, Some(AutoApprove));
+    assert_eq!(
+        planned_cell(&launch).args,
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+    assert!(!launch.yolo_sandbox);
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| matches!(w, LaunchFinalizeWarning::PermissionModeRemapped { .. })),
+        "Claude should not emit remap warning: {warnings:?}"
+    );
+
+    // Ineligible kinds remap to Auto's resolution and emit the manual warning with reason.
+    for (kind, expected_mode) in [
+        ("codex", Auto),
+        ("deepseek", Ask),
+        ("pi", Yolo),
+        ("antigravity", Auto),
+        ("grok", Auto),
+    ] {
+        let mut req = supervised_request(kind, "work");
+        req.permission_mode = Some(AutoApprove);
+        let (planned, warnings) = SupervisedPlan {
+            request: &req,
+            caller: None,
+            lane: None,
+            parent_isolation: None,
+            machine: &MachineConfig::default(),
+        }
+        .run(dir.path());
+        let launch = planned.unwrap();
+        assert_eq!(
+            planned_cell(&launch).launch.mode,
+            Some(expected_mode),
+            "{kind}"
+        );
+        let rendered: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+        if expected_mode == Yolo {
+            assert!(
+                rendered.iter().any(|line| {
+                    line.contains(kind)
+                        && !line.contains("stays manual")
+                        && line.contains("has no permission prompts")
+                        && line.contains("launching in yolo mode")
+                }),
+                "{kind}: expected yolo remap warning without 'stays manual', got {rendered:?}"
+            );
+        } else {
+            assert!(
+                rendered.iter().any(|line| {
+                    line.contains(kind)
+                        && line.contains("stays manual")
+                        && line.contains(&format!("launching in {expected_mode} mode"))
+                }),
+                "{kind}: expected manual remap warning, got {rendered:?}"
+            );
+        }
+    }
+}

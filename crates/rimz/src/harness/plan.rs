@@ -704,8 +704,9 @@ impl fmt::Display for PermissionClampSource {
 #[derive(Debug, thiserror::Error)]
 pub enum ChildPermissionErr {
     #[error(
-        "requested {requested} mode exceeds parent mode {parent}: a subagent never runs looser than its parent; launch the parent with --yolo or a mode: yolo definition",
-        parent = parent_permission_label(*.parent)
+        "requested {requested} mode exceeds parent mode {parent}: a subagent never runs looser than its parent; {fix}",
+        parent = parent_permission_label(*.parent),
+        fix = parent_launch_fix(*.requested)
     )]
     Explicit {
         requested: PermissionMode,
@@ -726,6 +727,18 @@ fn parent_permission_label(mode: Option<PermissionMode>) -> String {
         || "unrecorded (treated as auto)".to_owned(),
         |mode| mode.to_string(),
     )
+}
+
+fn parent_launch_fix(requested: PermissionMode) -> String {
+    match requested {
+        PermissionMode::AutoApprove => {
+            "launch the parent with --auto-approve or a mode: auto-approve definition".to_owned()
+        }
+        PermissionMode::Yolo => {
+            "launch the parent with --yolo or a mode: yolo definition".to_owned()
+        }
+        other => format!("launch the parent in {other} mode or looser"),
+    }
 }
 
 fn cap_child_permission(
@@ -1767,6 +1780,14 @@ impl fmt::Display for LaunchFinalizeWarning {
                 PermissionMode::Auto => write!(
                     formatter,
                     "warning: `{profile}`: {agent} has no automatic-approval mode under RimZ; launching in {effective} mode"
+                ),
+                PermissionMode::AutoApprove if matches!(effective, PermissionMode::Yolo) => write!(
+                    formatter,
+                    "warning: `{profile}`: {agent} has no permission prompts to review or auto-approve; launching in {effective} mode"
+                ),
+                PermissionMode::AutoApprove => write!(
+                    formatter,
+                    "warning: `{profile}`: {agent} does not support auto-approve (requires an automatic-approval mode and a declared once-allow permission action) and stays manual; launching in {effective} mode"
                 ),
                 _ => write!(
                     formatter,

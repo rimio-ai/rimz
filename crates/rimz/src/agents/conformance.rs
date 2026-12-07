@@ -2659,6 +2659,18 @@ fn permission_mode_table_matches_the_declared_arguments() {
             (label.as_str(), mode)
         })
         .collect();
+    for expected in [
+        PermissionMode::Ask,
+        PermissionMode::Auto,
+        PermissionMode::AutoApprove,
+        PermissionMode::Plan,
+        PermissionMode::Yolo,
+    ] {
+        assert!(
+            modes.iter().any(|(_, mode)| *mode == expected),
+            "{DOC} Permission modes is missing a column for {expected}"
+        );
+    }
     let body: Vec<&Vec<String>> = body
         .iter()
         .filter(|row| !row.iter().all(|cell| cell.chars().all(|c| c == '-')))
@@ -2713,6 +2725,57 @@ fn permission_mode_table_matches_the_declared_arguments() {
             );
         }
     }
+}
+
+#[test]
+fn auto_approve_eligibility_requires_once_allow_and_auto_argv() {
+    use super::PermissionDecision;
+
+    let mut eligible_kinds = Vec::new();
+    for adapter in BUILTINS {
+        let kind = adapter.spec().kind;
+        let launch = adapter.spec().launch;
+        if launch.permission.auto_approve_eligible() {
+            eligible_kinds.push(kind);
+            let offer = adapter.answer_actions().permission.unwrap_or_else(|| {
+                panic!("{kind}: auto-approve eligibility requires a declared permission action")
+            });
+            assert_eq!(
+                offer.decision,
+                PermissionDecision::Allow,
+                "{kind}: auto-approve requires a once-allow permission action"
+            );
+            assert!(
+                !launch.permission.auto.is_empty(),
+                "{kind}: auto-approve requires non-empty Auto argv"
+            );
+            assert_eq!(
+                launch.permission.resolve_mode(Some(PermissionMode::Auto)),
+                Some(PermissionMode::Auto),
+                "{kind}: auto-approve requires Auto to resolve to Auto"
+            );
+            assert_eq!(
+                launch
+                    .permission
+                    .resolve_mode(Some(PermissionMode::AutoApprove)),
+                Some(PermissionMode::AutoApprove),
+                "{kind}: eligible adapter must resolve AutoApprove to AutoApprove"
+            );
+        } else {
+            assert_eq!(
+                launch
+                    .permission
+                    .resolve_mode(Some(PermissionMode::AutoApprove)),
+                launch.permission.resolve_mode(Some(PermissionMode::Auto)),
+                "{kind}: ineligible adapter must map AutoApprove like Auto"
+            );
+        }
+    }
+    assert_eq!(
+        eligible_kinds,
+        vec!["claude"],
+        "only Claude qualifies for auto-approve today"
+    );
 }
 
 #[test]
@@ -2852,6 +2915,7 @@ fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
     };
     let all_permission_modes = [
         PermissionMode::Auto,
+        PermissionMode::AutoApprove,
         PermissionMode::Ask,
         PermissionMode::Yolo,
         PermissionMode::Plan,
@@ -2859,6 +2923,7 @@ fn action_report_matches_typed_planners_and_facts_for_every_builtin() {
     for mode in all_permission_modes {
         match mode {
             PermissionMode::Auto
+            | PermissionMode::AutoApprove
             | PermissionMode::Ask
             | PermissionMode::Yolo
             | PermissionMode::Plan => {}

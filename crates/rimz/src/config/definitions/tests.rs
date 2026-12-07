@@ -3336,7 +3336,7 @@ fn frontmatter_rejects_bad_shapes_unknown_and_retired_keys() {
         ),
         (
             "---\ndescription: Probe\nmode: wrong\n---",
-            "malformed frontmatter at line 3, column 7: unknown variant `wrong`, expected one of auto, ask, yolo, plan",
+            "malformed frontmatter at line 3, column 7: unknown variant `wrong`, expected one of auto, auto-approve, ask, yolo, plan",
         ),
         (
             "---\ndescription: Probe\nidle-compact: bogus\n---",

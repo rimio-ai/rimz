@@ -1153,3 +1153,19 @@ fn unconverted_profiles_and_profileless_configs_keep_pinned_hashes() {
         );
     }
 }
+
+#[test]
+fn auto_approve_role_mode_hashes_apart_from_auto() {
+    let auto: ProjectConfig = toml::from_str(
+        "[agents.teams.dev]\nlayout = \"lead\"\nroles = [{ role = \"lead\", profile = \"claude\", mode = \"auto\" }]\n",
+    )
+    .unwrap();
+    let auto_approve: ProjectConfig = toml::from_str(
+        "[agents.teams.dev]\nlayout = \"lead\"\nroles = [{ role = \"lead\", profile = \"claude\", mode = \"auto-approve\" }]\n",
+    )
+    .unwrap();
+    assert_ne!(
+        executable_surface_hash(&auto),
+        executable_surface_hash(&auto_approve)
+    );
+}

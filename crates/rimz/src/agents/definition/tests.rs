@@ -6,14 +6,14 @@ use crate::agents::{AskKind, ToolEffect};
 
 #[test]
 fn permission_settlement_defaults_and_maps_each_kind() {
-    use super::PermissionMode::{Ask, Auto, Plan, Yolo};
+    use super::PermissionMode::{Ask, Auto, AutoApprove, Plan, Yolo};
     for (kind, default, mapped) in [
-        ("claude", Some(Auto), [Plan, Ask, Auto, Yolo]),
-        ("codex", Some(Auto), [Plan, Ask, Auto, Yolo]),
-        ("opencode", Some(Auto), [Auto, Auto, Auto, Yolo]),
-        ("pi", Some(Yolo), [Yolo; 4]),
-        ("amp", None, [Plan, Ask, Auto, Yolo]),
-        ("deepseek", None, [Plan, Ask, Ask, Yolo]),
+        ("claude", Some(Auto), [Plan, Ask, Auto, AutoApprove, Yolo]),
+        ("codex", Some(Auto), [Plan, Ask, Auto, Auto, Yolo]),
+        ("opencode", Some(Auto), [Auto, Auto, Auto, Auto, Yolo]),
+        ("pi", Some(Yolo), [Yolo; 5]),
+        ("amp", None, [Plan, Ask, Auto, Auto, Yolo]),
+        ("deepseek", None, [Plan, Ask, Ask, Ask, Yolo]),
     ] {
         let launch = crate::agents::spec_by_kind(kind).unwrap().launch;
         assert_eq!(
@@ -32,7 +32,7 @@ fn permission_settlement_defaults_and_maps_each_kind() {
             expected.extend(launch.permission_args(mode));
         }
         assert_eq!(args, expected, "{kind} default argv");
-        for (requested, mapped) in [Plan, Ask, Auto, Yolo].into_iter().zip(mapped) {
+        for (requested, mapped) in [Plan, Ask, Auto, AutoApprove, Yolo].into_iter().zip(mapped) {
             let mut args = launch.permission_args(requested);
             assert_eq!(
                 launch.settle_permission_mode(&mut args, Some(requested), Some(Yolo)),
@@ -42,10 +42,76 @@ fn permission_settlement_defaults_and_maps_each_kind() {
             assert_eq!(args, launch.permission_args(mapped), "{kind} {requested}");
         }
     }
-    for requested in [None, Some(Plan), Some(Ask), Some(Auto), Some(Yolo)] {
+    for (requested, expected) in [
+        (None, None),
+        (Some(Plan), Some(Plan)),
+        (Some(Ask), Some(Ask)),
+        (Some(Auto), Some(Auto)),
+        (Some(AutoApprove), Some(Auto)),
+        (Some(Yolo), Some(Yolo)),
+    ] {
         assert_eq!(
             super::LaunchPermissionArgs::of_kind("missing-kind").resolve_mode(requested),
-            requested
+            expected
+        );
+    }
+}
+
+#[test]
+fn auto_approve_mode_spelling_rank_and_adapter_eligibility() {
+    use super::PermissionMode::{Ask, Auto, AutoApprove, Plan, Yolo};
+
+    assert_eq!(AutoApprove.to_string(), "auto-approve");
+    assert_eq!(
+        "auto-approve".parse::<super::PermissionMode>().unwrap(),
+        AutoApprove
+    );
+    assert_eq!(
+        serde_json::to_value(AutoApprove).unwrap(),
+        json!("auto-approve")
+    );
+    assert_eq!(
+        serde_json::from_value::<super::PermissionMode>(json!("auto-approve")).unwrap(),
+        AutoApprove
+    );
+    let err = "bogus".parse::<super::PermissionMode>().unwrap_err();
+    assert!(
+        err.contains("auto-approve"),
+        "FromStr error must list auto-approve: {err}"
+    );
+    assert!(Plan.rank() < Ask.rank());
+    assert!(Ask.rank() < Auto.rank());
+    assert!(Auto.rank() < AutoApprove.rank());
+    assert!(AutoApprove.rank() < Yolo.rank());
+
+    assert!(super::LaunchPermissionArgs::of_kind("claude").auto_approve_eligible());
+    for kind in [
+        "codex",
+        "antigravity",
+        "grok",
+        "deepseek",
+        "pi",
+        "opencode",
+        "missing",
+    ] {
+        assert!(
+            !super::LaunchPermissionArgs::of_kind(kind).auto_approve_eligible(),
+            "{kind} must not be auto-approve eligible"
+        );
+    }
+    for adapter in BUILTINS {
+        let launch = adapter.spec().launch;
+        assert_eq!(
+            launch.permission_args(AutoApprove),
+            launch.permission_args(Auto),
+            "{}: auto-approve must render Auto argv",
+            adapter.spec().kind
+        );
+        assert_eq!(
+            launch.permission_env(AutoApprove),
+            launch.permission_env(Auto),
+            "{}: auto-approve must render Auto env",
+            adapter.spec().kind
         );
     }
 }

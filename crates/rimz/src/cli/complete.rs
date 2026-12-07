@@ -256,7 +256,7 @@ fn launch_specs_from(
         }));
     }
     for base in suffix_bases {
-        for mode in ["auto", "ask", "plan", "yolo"] {
+        for mode in ["auto", "auto-approve", "ask", "plan", "yolo"] {
             candidates.push(candidate(format!("{base}-{mode}"), "permission mode").hide(true));
         }
     }
@@ -677,6 +677,12 @@ mod tests {
         );
         assert!(candidates.iter().any(|candidate| {
             candidate.get_value() == "writer-yolo" && candidate.is_hide_set()
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate.get_value() == "writer-auto-approve" && candidate.is_hide_set()
+        }));
+        assert!(candidates.iter().any(|candidate| {
+            candidate.get_value() == "claude-auto-approve" && candidate.is_hide_set()
         }));
         assert_eq!(
             team_names_from(&config)[0].get_value().to_string_lossy(),

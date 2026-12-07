@@ -101,6 +101,8 @@ fn context_owner_start_with(
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     Auto,
+    #[serde(rename = "auto-approve")]
+    AutoApprove,
     Ask,
     Yolo,
     Plan,
@@ -112,7 +114,8 @@ impl PermissionMode {
             Self::Plan => 0,
             Self::Ask => 1,
             Self::Auto => 2,
-            Self::Yolo => 3,
+            Self::AutoApprove => 3,
+            Self::Yolo => 4,
         }
     }
 }
@@ -123,11 +126,12 @@ impl std::str::FromStr for PermissionMode {
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw {
             "auto" => Ok(Self::Auto),
+            "auto-approve" => Ok(Self::AutoApprove),
             "ask" => Ok(Self::Ask),
             "yolo" => Ok(Self::Yolo),
             "plan" => Ok(Self::Plan),
             _ => Err(format!(
-                "unknown permission mode `{raw}`; expected auto, ask, plan, or yolo"
+                "unknown permission mode `{raw}`; expected auto, auto-approve, ask, plan, or yolo"
             )),
         }
     }
@@ -137,10 +141,113 @@ impl std::fmt::Display for PermissionMode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Auto => "auto",
+            Self::AutoApprove => "auto-approve",
             Self::Ask => "ask",
             Self::Yolo => "yolo",
             Self::Plan => "plan",
         })
+    }
+}
+
+/// Downgrade-safe durable wire codec for `Option<PermissionMode>` fields named `mode`.
+///
+/// Writes `AutoApprove` as `"mode": "auto", "auto_approve": true` so older four-mode binaries
+/// still decode `agent.launched`, `agent.attached`, and `records/agents-carryover.json` as
+/// `Auto` instead of dropping events to `Other` or failing unversioned carryover reads. All
+/// other modes keep their exact existing wire keys with no `auto_approve` key.
+pub(crate) mod durable_opt_mode {
+    use super::PermissionMode;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<PermissionMode>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_approve: bool,
+    }
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &Option<PermissionMode>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let wire = match *value {
+            Some(PermissionMode::AutoApprove) => Wire {
+                mode: Some(PermissionMode::Auto),
+                auto_approve: true,
+            },
+            mode => Wire {
+                mode,
+                auto_approve: false,
+            },
+        };
+        wire.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PermissionMode>, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.auto_approve
+            && matches!(
+                wire.mode,
+                None | Some(PermissionMode::Auto | PermissionMode::AutoApprove)
+            )
+        {
+            Ok(Some(PermissionMode::AutoApprove))
+        } else {
+            Ok(wire.mode)
+        }
+    }
+}
+
+/// Downgrade-safe durable wire codec for `PermissionMode` fields named `permission_mode`.
+///
+/// Writes `AutoApprove` as `"permission_mode": "auto", "auto_approve": true` so older
+/// four-mode binaries still decode `owned/runs/<run_id>.json` as `Auto` instead of failing
+/// run listing.
+pub(crate) mod durable_permission_mode {
+    use super::PermissionMode;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Wire {
+        permission_mode: PermissionMode,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto_approve: bool,
+    }
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &PermissionMode,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let wire = match *value {
+            PermissionMode::AutoApprove => Wire {
+                permission_mode: PermissionMode::Auto,
+                auto_approve: true,
+            },
+            permission_mode => Wire {
+                permission_mode,
+                auto_approve: false,
+            },
+        };
+        wire.serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PermissionMode, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        if wire.auto_approve
+            && matches!(
+                wire.permission_mode,
+                PermissionMode::Auto | PermissionMode::AutoApprove
+            )
+        {
+            Ok(PermissionMode::AutoApprove)
+        } else {
+            Ok(wire.permission_mode)
+        }
     }
 }
 
@@ -298,7 +405,7 @@ impl LaunchSpec {
     pub fn permission_args(self, mode: PermissionMode) -> Vec<String> {
         let args = match mode {
             PermissionMode::Ask => self.permission.ask,
-            PermissionMode::Auto => self.permission.auto,
+            PermissionMode::Auto | PermissionMode::AutoApprove => self.permission.auto,
             PermissionMode::Yolo => self.permission.yolo,
             PermissionMode::Plan => self.permission.plan,
         };
@@ -842,7 +949,7 @@ impl PermissionEnv {
     const fn value(self, mode: PermissionMode) -> Option<&'static str> {
         match mode {
             PermissionMode::Ask => self.ask,
-            PermissionMode::Auto => self.auto,
+            PermissionMode::Auto | PermissionMode::AutoApprove => self.auto,
             PermissionMode::Yolo => self.yolo,
             PermissionMode::Plan => self.plan,
         }
@@ -858,6 +965,7 @@ pub struct LaunchPermissionArgs {
     pub(super) env: Option<PermissionEnv>,
     pub(super) default: Option<PermissionMode>,
     pub(super) mapped_modes: [PermissionMode; 4],
+    pub(super) auto_approve_eligible: bool,
     pub(super) flags: &'static [&'static str],
     pub(super) config_keys: &'static [&'static str],
 }
@@ -876,9 +984,15 @@ impl LaunchPermissionArgs {
             PermissionMode::Auto,
             PermissionMode::Yolo,
         ],
+        auto_approve_eligible: false,
         flags: &[],
         config_keys: &[],
     };
+
+    /// Whether this adapter qualifies for `auto-approve` mode.
+    pub const fn auto_approve_eligible(self) -> bool {
+        self.auto_approve_eligible
+    }
 
     /// The kind's permission table, or identity mapping without a default for an unknown kind.
     pub fn of_kind(kind: &str) -> Self {
@@ -887,9 +1001,16 @@ impl LaunchPermissionArgs {
 
     /// Resolve a requested mode or the provider default to an available mode.
     pub fn resolve_mode(self, requested: Option<PermissionMode>) -> Option<PermissionMode> {
-        requested
-            .or(self.default)
-            .map(|mode| self.mapped_modes[usize::from(mode.rank())])
+        requested.or(self.default).map(|mode| match mode {
+            PermissionMode::Plan => self.mapped_modes[0],
+            PermissionMode::Ask => self.mapped_modes[1],
+            PermissionMode::Auto => self.mapped_modes[2],
+            PermissionMode::AutoApprove if self.auto_approve_eligible => {
+                PermissionMode::AutoApprove
+            }
+            PermissionMode::AutoApprove => self.mapped_modes[2],
+            PermissionMode::Yolo => self.mapped_modes[3],
+        })
     }
 }
 

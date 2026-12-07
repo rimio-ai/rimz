@@ -251,7 +251,7 @@ pub struct AgentAttachPayload {
     pub tier: Option<crate::agents::TierStamp>,
     /// The requested permission mode after the kind's mapping, not the provider's granted mode.
     /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "crate::agents::definition::durable_opt_mode")]
     pub mode: Option<crate::agents::PermissionMode>,
     pub agent_id: AgentSessionId,
     /// The recorded launch override, not the profile default.
