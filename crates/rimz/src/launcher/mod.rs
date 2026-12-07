@@ -159,7 +159,6 @@ pub enum RoomEntry {
 pub enum Starter {
     Human,
     Agent,
-    Team,
     Workflow,
 }
 
@@ -759,7 +758,6 @@ pub fn prepare_layout(
     let unattended = match args.starter {
         Starter::Workflow => Some(trust::Unattended::Workflow),
         Starter::Agent => Some(trust::Unattended::Agent),
-        Starter::Team => Some(trust::Unattended::Team),
         Starter::Human => None,
     }
     .or_else(|| caller.as_ref().map(|_| trust::Unattended::Agent))
