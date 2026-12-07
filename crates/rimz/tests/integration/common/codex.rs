@@ -48,3 +48,15 @@ pub fn trust_codex_projects_at(config: &Path, projects: &[&Path]) {
     std::fs::write(config, toml::to_string(&table).expect("serialize trust"))
         .expect("write project trust");
 }
+
+/// Extract the standalone command from a hook-trust refusal message.
+#[track_caller]
+pub fn extract_hook_trust_fix(stderr: &str) -> String {
+    let Some((_, after)) = stderr.split_once("ask the user to run `") else {
+        panic!("missing hook-trust fix in:\n{stderr}");
+    };
+    let Some((command, _)) = after.split_once("` once") else {
+        panic!("unterminated hook-trust fix in:\n{stderr}");
+    };
+    command.to_owned()
+}

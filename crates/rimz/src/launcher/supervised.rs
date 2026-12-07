@@ -475,12 +475,17 @@ fn prepare(
         requested_login.resolve(&agent_cell.kind, &logins, &machine_config.accounts)?
     };
     let hook_fix = || {
-        let fallback_effective =
-            if loaded_effective.is_none() && agent_cell.launch.profile.is_some() {
-                crate::config::effective::load(&machine_config, &workspace.project_root).ok()
-            } else {
-                None
-            };
+        // A team seat's fix names the bare kind so running it in a live team's lane cannot be
+        // lane-qualified back to the team or refused as ambiguous.
+        let profile = team_name
+            .is_none()
+            .then_some(agent_cell.launch.profile.as_deref())
+            .flatten();
+        let fallback_effective = if loaded_effective.is_none() && profile.is_some() {
+            crate::config::effective::load(&machine_config, &workspace.project_root).ok()
+        } else {
+            None
+        };
         let profiles = loaded_effective
             .as_ref()
             .or(fallback_effective.as_ref())
@@ -493,7 +498,7 @@ fn prepare(
         );
         crate::config::definitions::hook_trust_fix(
             &agent_cell.kind,
-            agent_cell.launch.profile.as_deref(),
+            profile,
             profiles,
             account,
             None,
