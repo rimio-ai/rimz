@@ -88,6 +88,7 @@ Every builder that runs `rimz` or creates a mux server scrubs the ambient sessio
 - Closing an agent's pane or window in a managed worktree makes its wrapper spawn a detached `rimz worktree cleanup <path> --non-interactive` with null stdio. Cleanup waits 300 ms, then removes a clean, landed checkout that has no agent, pane, armed loop-task holder, team board short of `Done`, or unfinished workflow run.
 - An unreadable task or workflow-run source keeps the checkout, as does a board read that fails for a reason other than not-found.
 - The wrapper writes the agent's end record before it starts cleanup, so waiting for that record does not wait for cleanup. Before you change the checkout or relaunch, wait for the wrappers to exit and their cleanup helpers to finish through `rimz::testkit::sandbox::sandbox_processes`, filtered by argv.
+- A test that proves a printed fix command works runs it from the refusing command's checkout and lane, with the room's live agents in place: a bare role or profile name typed in a lane a live team owns is qualified to that team's role or refused as ambiguous (`crates/rimz/src/harness/spec.rs::qualify_spec_in_channel`).
 
 ## Hooks and message delivery
 
