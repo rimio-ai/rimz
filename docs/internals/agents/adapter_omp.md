@@ -94,7 +94,7 @@ An empty `OMP_PROFILE` still wins over `PI_PROFILE`, as in OMP itself ([upstream
 | System-prompt replacement | `--system-prompt <text>` |
 | Manual compaction | `/compact [instructions]`, typed into the pane |
 
-Importing an unrecorded session by id is unsupported. Plan maps to conservative approval because OMP has no plan permission mode: `--plan` selects a model role. A launch without a permission mode keeps OMP's native yolo default ([upstream](../../externals/agent-adapter/omp-reference.md#executable-and-launch-arguments)). `conformance.rs` pins the four permission rows against the [Permission modes table](../../reference/agent-support.md#permission-modes), so a change to one updates that table too.
+Importing an unrecorded session by id is unsupported. Plan maps to conservative approval because OMP has no plan permission mode: `--plan` selects a model role. A launch without a permission mode keeps OMP's native yolo default ([upstream](../../externals/agent-adapter/omp-reference.md#executable-and-launch-arguments)). `conformance.rs` pins the permission rows against the [Permission modes table](../../reference/agent-support.md#permission-modes), so a change to one updates that table too.
 
 The skill root is `<HOME>/.omp/agent/skills`, and OMP marks a skill user-only in its frontmatter (`ManualSkill::Frontmatter`). In scoped isolation, a profile's skill list applies through the scoped view, which rewrites unlisted skills as user-only ([sandbox.md](../sandbox.md#profile-skill-views)). On the host, OMP has no restriction switch (`HostSkills::Unsupported`), so the launch warns `HostSkillsUnenforced` and runs with every skill callable.
 

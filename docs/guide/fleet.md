@@ -343,7 +343,7 @@ rimz agents codex-yolo      # codex --dangerously-bypass-approvals-and-sandbox
 rimz agents claude --yolo   # the same mode as a flag
 ```
 
-The same choice is `--ask` or `--yolo` on the command line, and the `mode` field in a profile, where it becomes that profile's default. Without a selected mode, Claude, Codex and OpenCode launch Auto; Pi always maps to Yolo without flags because it has no permission system. Other kinds keep their existing defaults. Every kind takes `-ask` and `-plan`; OpenCode also takes `-auto`, and Pi takes `-auto` and `-yolo`, even though those cells need no flag. Availability is in the [cell reference](../reference/cli/agents.md#permission-mode-cells), and the exact flags and mappings are in the [permission-mode table](../reference/agent-support.md#permission-modes).
+The same choice is `--ask`, `--auto-approve`, or `--yolo` on the command line, and the `mode` field in a profile, where it becomes that profile's default (`auto-approve` is local-only and refused in repository `.rimz/config.toml`). Without a selected mode, Claude, Codex and OpenCode launch Auto; Pi always maps to Yolo without flags because it has no permission system. Other kinds keep their existing defaults. Every kind takes `-ask` and `-plan`; OpenCode also takes `-auto` and `-auto-approve`, and Pi takes `-auto`, `-auto-approve`, and `-yolo`, even though those cells need no flag. Availability is in the [cell reference](../reference/cli/agents.md#permission-mode-cells), and the exact flags and mappings are in the [permission-mode table](../reference/agent-support.md#permission-modes).
 
 ## See also
 
