@@ -176,8 +176,8 @@ user-login = "Spxg"
 user-name = "Noz Wu"
 
 [[publisher.sysinfo]]
-version = "0.40.4"
-when = "2026-11-16"
+version = "0.40.5"
+when = "2026-11-30"
 user-id = 111
 user-login = "GuillaumeGomez"
 user-name = "Guillaume Gomez"
