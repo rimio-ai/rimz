@@ -35,6 +35,11 @@ pub(super) struct Hello {
     pub(super) tick_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) refresh_ms: Option<u16>,
+    /// The supervisor's event forwarder recognizes in-band kitty graphics query
+    /// replies on the pane input stream and emits dedicated input words instead
+    /// of leaking them as keystrokes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) kitty_query_replies: bool,
 }
 
 #[derive(Debug)]
@@ -205,6 +210,7 @@ mod tests {
             supervisor_build: Some("build-a".to_owned()),
             tick_seconds: 2,
             refresh_ms: Some(250),
+            kitty_query_replies: true,
         }
     }
 
@@ -222,6 +228,7 @@ mod tests {
             std::collections::BTreeSet::from([
                 "baseline_pane",
                 "instance_id",
+                "kitty_query_replies",
                 "pane_id",
                 "protocol",
                 "refresh_ms",
@@ -229,6 +236,26 @@ mod tests {
                 "tick_seconds",
             ])
         );
+    }
+
+    #[test]
+    fn an_older_hello_without_kitty_query_replies_defaults_false() {
+        let (supervisor, host) = UnixStream::pair().unwrap();
+        let (pane, _far_end) = UnixStream::pair().unwrap();
+        let mut line = serde_json::to_value(hello()).unwrap();
+        line.as_object_mut().unwrap().remove("kitty_query_replies");
+        let legacy: Hello = serde_json::from_value(line).unwrap();
+        assert!(!legacy.kitty_query_replies);
+        let omitted = serde_json::to_value(&legacy).unwrap();
+        assert!(
+            omitted.get("kitty_query_replies").is_none(),
+            "false is omitted on the wire: {omitted}"
+        );
+        send_hello(&supervisor, &legacy, pane.as_fd()).unwrap();
+        let Introduction::Pane(received, _) = recv_hello(&host).unwrap().expect("hello") else {
+            panic!("pane hello");
+        };
+        assert!(!received.kitty_query_replies);
     }
 
     #[test]

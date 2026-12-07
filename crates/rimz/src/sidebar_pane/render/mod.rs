@@ -181,6 +181,9 @@ fn draw_into(
         let start = usize::from(rect.y - area.y);
         let end = usize::from(rect.bottom() - area.y);
         ui.sections[start..end].fill(SectionLabel("chrome".to_owned()));
+        if let Some(pixels) = &mut ui.meter_pixels {
+            pixels.occlude_rect(rect, area);
+        }
     }
 }
 

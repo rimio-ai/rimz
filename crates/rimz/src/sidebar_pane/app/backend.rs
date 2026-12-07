@@ -81,6 +81,30 @@ impl PaneBackend {
         Ok(true)
     }
 
+    /// Ask the pane's terminal/mux whether it supports kitty graphics; return
+    /// `false` while the unsized backend drops writes.
+    pub(super) fn send_kitty_query(&mut self) -> io::Result<bool> {
+        if self.is_unsized() {
+            let _ = self.read_window();
+            if self.is_unsized() {
+                return Ok(false);
+            }
+        }
+        self.write_all(crate::sidebar_pane::pixel::probe::KITTY_GRAPHICS_QUERY)?;
+        Write::flush(self)?;
+        Ok(true)
+    }
+
+    /// Whether the current held frame emitted a whole-pane clear (`CSI 2 J`/`3 J`).
+    pub(super) fn frame_cleared(&self) -> bool {
+        self.frame.as_ref().is_some_and(|frame| frame.cleared)
+    }
+
+    /// Current terminal window dimensions including pixel dimensions when reported.
+    pub(super) fn window_size_snapshot(&self) -> Option<WindowSize> {
+        self.read_window().ok()
+    }
+
     pub(super) fn begin_frame(&mut self) {
         self.frame = Some(PendingFrame::default());
     }

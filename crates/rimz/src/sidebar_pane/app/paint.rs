@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
+use ratatui::backend::WindowSize;
 use tracing::warn;
 
 use crate::MuxName;
@@ -16,7 +17,7 @@ use crate::sidebar_pane::pixel::logo::{LogoPainter, LogoReserve};
 use crate::sidebar_pane::pixel::meter::{MeterPainter, MeterPixels};
 use crate::sidebar_pane::pixel::probe::CAPS_REFRESH_INTERVAL;
 use crate::sidebar_pane::pixel::{
-    BEGIN_SYNC, END_SYNC, ImagePermit, PixelLease, PixelRenderCaps, PixelSlot,
+    BEGIN_SYNC, END_SYNC, ImagePermit, PixelLease, PixelRenderCaps, PixelSlot, PlacementMode,
 };
 use crate::sidebar_pane::render::{self, UiState, ViewState};
 use crate::store::snapshot::SidebarSnapshot;
@@ -57,13 +58,18 @@ enum Retire {
 }
 
 impl HeldSlot {
-    fn new(slot: PixelSlot, lease: Option<PixelLease>, wrap: bool, client_attaches: u64) -> Self {
+    fn new(
+        slot: PixelSlot,
+        lease: Option<PixelLease>,
+        placement_mode: PlacementMode,
+        client_attaches: u64,
+    ) -> Self {
         Self {
             slot,
             _lease: lease,
-            pet: PixelPainter::with_slot(slot, wrap),
-            meter: MeterPainter::new(wrap),
-            logo: LogoPainter::new(wrap),
+            pet: PixelPainter::with_slot(slot, placement_mode.wrap()),
+            meter: MeterPainter::with_mode(placement_mode),
+            logo: LogoPainter::with_mode(placement_mode),
             swept: false,
             retire: Retire::Kept,
             client_attaches,
@@ -105,12 +111,25 @@ pub(super) enum PaintKind<'a> {
 pub(super) struct FramePainter {
     assets: PetAssets,
     caps: PixelRenderCaps,
+    /// Per-attachment Zellij kitty graphics capability from in-band `a=q`
+    /// replies. Kept separate from `caps` so pets stay cell art under Zellij
+    /// and `RoomCaps::detect` never clobbers it.
+    zellij_kitty: bool,
     last_caps_refresh: Instant,
     probed_aspect: Option<CellAspect>,
+    last_window_size: Option<WindowSize>,
+    /// Next cursor-addressed paint re-places visible placements without
+    /// retransmitting PNG data (winsize change, capability on, client attach).
+    replace_pending: bool,
+    /// Cursor-addressed mode sweeps the 512-id slot once per attachment to
+    /// clear any transmitted-only images left by a SIGKILL'd host; subsequent
+    /// slot takes on the same attachment skip the sweep because every
+    /// pixel-to-cell exit deletes its own pane-local ids.
+    cursor_swept: bool,
     /// The runtime whose shared root holds the user-wide slot locks.
     slot_pool: RuntimePaths,
     slot: SlotState,
-    pixel_wrap: bool,
+    placement_mode: PlacementMode,
     client_attaches: u64,
     #[cfg(test)]
     _slot_pool_dir: Option<tempfile::TempDir>,
@@ -157,7 +176,12 @@ impl FramePainter {
         let mut painter = Self::new(caps, pixel_wrap, pool);
         painter.assets = assets;
         if let Some(slot) = slot {
-            painter.slot = SlotState::Held(Box::new(HeldSlot::new(slot, None, pixel_wrap, 0)));
+            painter.slot = SlotState::Held(Box::new(HeldSlot::new(
+                slot,
+                None,
+                painter.placement_mode,
+                0,
+            )));
         }
         painter._slot_pool_dir = Some(dir);
         painter
@@ -168,35 +192,147 @@ impl FramePainter {
         self.assets = assets;
     }
 
-    pub(super) fn new(caps: PixelRenderCaps, pixel_wrap: bool, slot_pool: RuntimePaths) -> Self {
+    pub(super) fn with_mode(
+        caps: PixelRenderCaps,
+        placement_mode: PlacementMode,
+        slot_pool: RuntimePaths,
+    ) -> Self {
         Self {
             assets: PetAssets::default(),
             caps,
+            zellij_kitty: false,
             last_caps_refresh: Instant::now(),
             probed_aspect: None,
+            last_window_size: None,
+            replace_pending: false,
+            cursor_swept: false,
             slot_pool,
             slot: SlotState::Free {
                 retry_at: None,
                 warned: false,
             },
-            pixel_wrap,
+            placement_mode,
             client_attaches: 0,
             #[cfg(test)]
             _slot_pool_dir: None,
         }
     }
 
+    #[cfg(feature = "testkit")]
+    pub(super) fn set_placement_mode(&mut self, mode: PlacementMode) {
+        self.placement_mode = mode;
+    }
+
+    /// Record a Zellij `a=q` capability reply. Returns `true` only when the
+    /// capability changed.
+    pub(super) fn set_zellij_kitty(&mut self, supported: bool) -> bool {
+        if self.zellij_kitty == supported {
+            return false;
+        }
+        self.zellij_kitty = supported;
+        if supported {
+            self.replace_pending = true;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn zellij_kitty(&self) -> bool {
+        self.zellij_kitty
+    }
+
+    pub(super) fn mark_caps_refreshed(&mut self, now: Instant) {
+        self.last_caps_refresh = self.last_caps_refresh.max(now);
+    }
+
+    /// Whether Zellij's 10s capability backstop re-query is due.
+    pub(super) fn take_zellij_query_due(&mut self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.last_caps_refresh) < CAPS_REFRESH_INTERVAL {
+            return false;
+        }
+        self.last_caps_refresh = now;
+        true
+    }
+
+    /// Track terminal cell and pixel geometry; any change (including pixel-only)
+    /// schedules a cursor-addressed re-place without clearing or retransmitting.
+    fn note_window_size(&mut self, window: WindowSize) {
+        if self.last_window_size.is_some_and(|prev| prev != window) {
+            self.replace_pending = true;
+        }
+        self.last_window_size = Some(window);
+    }
+
+    /// Seed the host's client attach count on attachment startup without
+    /// treating pre-existing attaches as a new arrival.
+    pub(super) fn seed_client_attaches(&mut self, attaches: u64) {
+        self.client_attaches = attaches;
+        if let SlotState::Held(held) = &mut self.slot {
+            held.client_attaches = attaches;
+        }
+    }
+
+    /// Record the host's client attach count. Returns `(grew, needs_repaint)`:
+    /// `grew` is true whenever the count increased; `needs_repaint` is true
+    /// when a held slot's images predate the new count.
+    pub(super) fn observe_client_attaches(&mut self, attaches: u64) -> (bool, bool) {
+        let previous = std::mem::replace(&mut self.client_attaches, attaches);
+        let grew = attaches > previous;
+        let needs_repaint = previous != attaches
+            && matches!(&self.slot, SlotState::Held(held) if held.client_attaches != attaches);
+        (grew, needs_repaint)
+    }
+
+    /// Release the held slot, deleting any pane-local cursor-addressed
+    /// placements first because no other pane's sweep can reach a Zellij pane.
+    pub(super) fn release_slot_clearing_pane_local<W: Write>(
+        &mut self,
+        backend: &mut W,
+        ui: &mut UiState,
+    ) -> io::Result<()> {
+        if !self.holds_slot() {
+            return Ok(());
+        }
+        let mut graphics = Vec::new();
+        if self.placement_mode.is_cursor_addressed()
+            && let SlotState::Held(held) = &mut self.slot
+        {
+            held.meter.clear_pane_local(&mut graphics)?;
+            held.logo.clear_pane_local(&mut graphics)?;
+        }
+        self.release_slot(ui);
+        if graphics.is_empty() {
+            return Ok(());
+        }
+        backend.write_all(BEGIN_SYNC)?;
+        let body_result = backend.write_all(&graphics);
+        let end_result = backend.write_all(END_SYNC);
+        let flush_result = backend.flush();
+        body_result.and(end_result).and(flush_result)
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(caps: PixelRenderCaps, pixel_wrap: bool, slot_pool: RuntimePaths) -> Self {
+        Self::with_mode(
+            caps,
+            PlacementMode::Placeholders { wrap: pixel_wrap },
+            slot_pool,
+        )
+    }
+
     /// Record the host's client attach count. A client new to the session has
     /// received no image, so a held slot whose images went out under an older
     /// count is due one resend of each visible image in place. Returns true only
     /// on the call that first sees a new count, so a held-back paint asks once.
+    #[cfg(test)]
     pub(super) fn note_client_attaches(&mut self, attaches: u64) -> bool {
-        let moved = std::mem::replace(&mut self.client_attaches, attaches) != attaches;
-        moved && matches!(&self.slot, SlotState::Held(held) if held.client_attaches != attaches)
+        self.observe_client_attaches(attaches).1
     }
 
     /// Forget what the held slot sent before a client attached, so this frame
-    /// sends each visible image again under its id, without a delete.
+    /// sends each visible image again under its id, without a delete. Under
+    /// Zellij cursor-addressed placement, re-places visible placements without
+    /// retransmitting PNG data.
     fn resend_after_client_attach(&mut self) {
         let SlotState::Held(held) = &mut self.slot else {
             return;
@@ -205,6 +341,10 @@ impl FramePainter {
             return;
         }
         held.client_attaches = self.client_attaches;
+        if self.placement_mode.is_cursor_addressed() {
+            self.replace_pending = true;
+            return;
+        }
         held.pet.resend_in_place();
         held.meter.resend_in_place();
         held.logo.resend_in_place();
@@ -261,7 +401,7 @@ impl FramePainter {
                 self.slot = SlotState::Held(Box::new(HeldSlot::new(
                     lease.slot,
                     Some(lease),
-                    self.pixel_wrap,
+                    self.placement_mode,
                     self.client_attaches,
                 )));
                 ui.meter_pixels = None;
@@ -355,9 +495,13 @@ impl FramePainter {
             self.caps,
             !snapshot.providers.is_empty() && pet_body_enabled,
         );
-        let meter_surface = self.caps.pixel_transport
-            && self.caps.kitty_clients
-            && snapshot.theme.display.pixel == PixelMode::Auto;
+        let meter_surface = snapshot.theme.display.pixel == PixelMode::Auto
+            && match self.placement_mode {
+                PlacementMode::Placeholders { .. } => {
+                    self.caps.pixel_transport && self.caps.kitty_clients
+                }
+                PlacementMode::CursorAddressed => self.zellij_kitty,
+            };
         let pixel_surface =
             meter_surface || (snapshot.theme.pets.enabled && tier == PetRenderTier::Pixel);
         let permit = match kind {
@@ -430,9 +574,10 @@ impl FramePainter {
         }
         match id_base.filter(|_| meter_surface) {
             Some(base) => {
+                let mode = self.placement_mode;
                 let pixels = ui
                     .meter_pixels
-                    .get_or_insert_with(|| MeterPixels::new(base));
+                    .get_or_insert_with(|| MeterPixels::with_mode(base, mode));
                 pixels.begin_frame();
                 pixels.logos.prepare(&snapshot.theme, cell_aspect.ratio());
             }
@@ -468,6 +613,11 @@ impl FramePainter {
         ui: &mut UiState,
         kind: PaintKind<'_>,
     ) -> (io::Result<()>, BufferedFrame) {
+        if self.placement_mode.is_cursor_addressed()
+            && let Some(window) = terminal.backend().window_size_snapshot()
+        {
+            self.note_window_size(window);
+        }
         terminal.backend_mut().begin_frame();
         let mut graphics = Vec::new();
         let mut bracket = false;
@@ -487,8 +637,16 @@ impl FramePainter {
                 graphics.clear();
             }
             render::draw_to_terminal(terminal, snapshot, alert, view, ui)?;
+            let screen_cleared = terminal.backend().frame_cleared();
             if let Some(permit) = permit {
-                self.ensure_meters_transmitted(&mut graphics, ui, permit)?;
+                self.ensure_meters_transmitted_with_clear(
+                    &mut graphics,
+                    ui,
+                    permit,
+                    screen_cleared,
+                )?;
+            } else if self.placement_mode.is_cursor_addressed() {
+                self.clear_pane_local_meters(&mut graphics)?;
             }
             bracket |= !graphics.is_empty();
             terminal.backend_mut().write_all(&graphics)
@@ -518,18 +676,29 @@ impl FramePainter {
         else {
             return Ok(());
         };
-        held.sweep_once(writer, self.pixel_wrap, permit)?;
+        held.sweep_once(writer, self.placement_mode.wrap(), permit)?;
         if let Some(png) = self.assets.pixel_frame(&pixel.pet_id, pixel.sprite_index) {
             held.pet.ensure_transmitted(writer, pixel, png, permit)?;
         }
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn ensure_meters_transmitted<W: Write>(
         &mut self,
         writer: &mut W,
         ui: &UiState,
         permit: &ImagePermit,
+    ) -> io::Result<()> {
+        self.ensure_meters_transmitted_with_clear(writer, ui, permit, false)
+    }
+
+    fn ensure_meters_transmitted_with_clear<W: Write>(
+        &mut self,
+        writer: &mut W,
+        ui: &UiState,
+        permit: &ImagePermit,
+        screen_cleared: bool,
     ) -> io::Result<()> {
         let SlotState::Held(held) = &mut self.slot else {
             return Ok(());
@@ -538,7 +707,23 @@ impl FramePainter {
             held.logo.clear(writer, permit)?;
             return held.meter.clear(writer, permit);
         };
-        held.sweep_once(writer, self.pixel_wrap, permit)?;
+        if self.placement_mode.is_cursor_addressed() {
+            if !self.cursor_swept {
+                held.sweep_once(writer, false, permit)?;
+                self.cursor_swept = true;
+            }
+            let force_replace = std::mem::take(&mut self.replace_pending);
+            held.meter
+                .sync_cursor(writer, pixels, screen_cleared, force_replace, permit)?;
+            return held.logo.sync_cursor(
+                writer,
+                &pixels.logos,
+                screen_cleared,
+                force_replace,
+                permit,
+            );
+        }
+        held.sweep_once(writer, self.placement_mode.wrap(), permit)?;
         for (image_id, raster) in pixels.visible_images() {
             held.meter
                 .ensure_transmitted(writer, image_id, raster, permit)?;
@@ -546,9 +731,18 @@ impl FramePainter {
         held.logo.ensure_transmitted(writer, &pixels.logos, permit)
     }
 
+    fn clear_pane_local_meters<W: Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        let SlotState::Held(held) = &mut self.slot else {
+            return Ok(());
+        };
+        held.logo.clear_pane_local(writer)?;
+        held.meter.clear_pane_local(writer)
+    }
+
     /// Delete every resident image under a permit, then return the slot. Without
-    /// one, return the slot and write nothing; its next holder's sweep retires
-    /// the images left behind.
+    /// a permit, return the slot and write nothing in placeholder mode (its next
+    /// holder's sweep retires the images left behind), or delete this pane's
+    /// tracked cursor-addressed ids in Zellij where ids are strictly pane-local.
     pub(super) fn clear<W: Write>(
         &mut self,
         backend: &mut W,
@@ -562,6 +756,9 @@ impl FramePainter {
             held.pet.clear(&mut graphics, permit)?;
             held.meter.clear(&mut graphics, permit)?;
             held.logo.clear(&mut graphics, permit)?;
+        } else if self.placement_mode.is_cursor_addressed() {
+            held.meter.clear_pane_local(&mut graphics)?;
+            held.logo.clear_pane_local(&mut graphics)?;
         }
         self.slot = SlotState::Free {
             retry_at: None,

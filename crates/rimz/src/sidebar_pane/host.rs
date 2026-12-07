@@ -536,6 +536,7 @@ impl Host {
                 reload,
                 hello.baseline_pane.clone(),
                 baseline_changed,
+                hello.kitty_query_replies,
             )
         }));
         self.release(&hello);

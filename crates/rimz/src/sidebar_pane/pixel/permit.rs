@@ -1,9 +1,12 @@
 //! The host's image permit, alone in its file.
 
 /// The room host's leave for one paint pass to take a pixel slot and write kitty
-/// graphics. Every exit that does either requires one; a pass mints it, and nothing
-/// stores it. It has this file to itself so that no sibling can name its private
-/// field: `cargo xtask invariants` holds the rest of the boundary.
+/// graphics. Every exit that does either requires one, except pane-local Zellij
+/// cleanup in [`super::CursorResidency::clear_pane_local`] (Zellij image ids are
+/// per pane, so an unpermitted exit must still delete its own placements); a
+/// pass mints it, and nothing stores it. It has this file to itself so that no
+/// sibling can name its private field: `cargo xtask invariants` holds the rest
+/// of the boundary.
 pub(in crate::sidebar_pane) struct ImagePermit(());
 
 impl ImagePermit {

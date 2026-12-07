@@ -42,13 +42,23 @@ impl Pty {
     }
 
     pub(in crate::sidebar_pane) fn resize(&self, cols: u16, rows: u16) {
+        self.resize_pixels(cols, rows, cols * 8, rows * 16);
+    }
+
+    pub(in crate::sidebar_pane) fn resize_pixels(
+        &self,
+        cols: u16,
+        rows: u16,
+        xpixel: u16,
+        ypixel: u16,
+    ) {
         rustix::termios::tcsetwinsize(
             self.master.as_fd(),
             rustix::termios::Winsize {
                 ws_col: cols,
                 ws_row: rows,
-                ws_xpixel: cols * 8,
-                ws_ypixel: rows * 16,
+                ws_xpixel: xpixel,
+                ws_ypixel: ypixel,
             },
         )
         .expect("tcsetwinsize");
@@ -471,4 +481,33 @@ fn the_fixture_sizes_from_its_terminal_wherever_its_output_goes() {
         terminal.backend().pane_size(),
         Some(SidebarSize { cols: 40, rows: 12 })
     );
+}
+
+#[test]
+fn send_kitty_query_waits_for_size_and_frame_cleared_tracks_clear() {
+    use crate::sidebar_pane::pixel::probe::KITTY_GRAPHICS_QUERY;
+    use ratatui::backend::ClearType;
+
+    let mut pty = Pty::open(0, 0);
+    let mut backend = PaneBackend::for_fd(pty.slave()).unwrap();
+    assert!(!backend.send_kitty_query().unwrap());
+    assert!(pty.drain().is_empty());
+
+    pty.resize_pixels(40, 12, 400, 240);
+    assert_eq!(
+        backend.window_size_snapshot(),
+        Some(WindowSize {
+            columns_rows: Size::new(40, 12),
+            pixels: Size::new(400, 240),
+        })
+    );
+    assert!(backend.send_kitty_query().unwrap());
+    assert_eq!(pty.drain(), KITTY_GRAPHICS_QUERY);
+
+    backend.begin_frame();
+    assert!(!backend.frame_cleared());
+    backend.clear_region(ClearType::All).unwrap();
+    assert!(backend.frame_cleared());
+    backend.end_frame(false, 40).unwrap();
+    assert!(!backend.frame_cleared());
 }

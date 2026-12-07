@@ -6,13 +6,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, Write};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
-use ratatui::style::Color;
+use ratatui::layout::Rect;
 use ratatui::text::Line;
 use resvg::tiny_skia::NonZeroRect;
 
 use super::{
-    ImagePermit, ImageRequest, ImageResidency, LOGO_ID_CAPACITY, RgbaImage, encode_png,
-    logo_image_id,
+    CursorResidency, ImagePermit, ImageRequest, ImageResidency, LOGO_ID_CAPACITY, PlacementMode,
+    PlacementTarget, RgbaImage, SourceCrop, encode_png, logo_image_id, observe_placeholder_spans,
+    occlude_placements,
 };
 use crate::config::ThemeConfig;
 use crate::theme::ProviderLogo;
@@ -326,6 +327,7 @@ pub(in crate::sidebar_pane) struct LogoPixels {
     marks: BTreeMap<MarkKey, Option<Arc<RgbaImage>>>,
     wanted: BTreeSet<MarkKey>,
     table: BTreeMap<LogoImage, u32>,
+    placements: BTreeMap<u32, Vec<PlacementTarget>>,
 }
 
 impl LogoPixels {
@@ -337,6 +339,7 @@ impl LogoPixels {
             marks: BTreeMap::new(),
             wanted: BTreeSet::new(),
             table: BTreeMap::new(),
+            placements: BTreeMap::new(),
         }
     }
 
@@ -420,22 +423,136 @@ impl LogoPixels {
         Some(logo_image_id(self.id_base, index))
     }
 
-    /// Keep the ids the composed frame shows; the rest are free again.
-    pub(in crate::sidebar_pane) fn observe_visible(&mut self, lines: &[Line<'static>]) {
-        let visible = lines
+    /// Observe logo placeholders on the composed frame. When `blank_cells` is
+    /// set (cursor-addressed placement), records cell-coordinate placement
+    /// targets (with source-rect crops when clipped) and blanks the spans.
+    pub(super) fn observe_frame(
+        &mut self,
+        lines: &mut [Line<'static>],
+        width: u16,
+        height: u16,
+        blank_cells: bool,
+    ) {
+        let allocated: BTreeMap<u32, (u16, u16, u32)> = self
+            .table
             .iter()
-            .flat_map(|line| &line.spans)
-            .filter(|span| span.content.contains('\u{10eeee}'))
-            .filter_map(|span| match span.style.fg {
-                Some(Color::Rgb(red, green, blue)) => {
-                    Some(u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue))
-                }
-                _ => None,
+            .map(|(image, index)| {
+                (
+                    logo_image_id(self.id_base, *index),
+                    (image.cols, image.rows(), image.cell_h),
+                )
             })
-            .collect::<BTreeSet<_>>();
+            .collect();
+        let (visible, slices) =
+            observe_placeholder_spans(lines, width, height, blank_cells, |id| {
+                allocated.contains_key(&id)
+            });
         let id_base = self.id_base;
         self.table
             .retain(|_, index| visible.contains(&logo_image_id(id_base, *index)));
+        self.placements.clear();
+        if !blank_cells {
+            return;
+        }
+
+        struct LogoRun {
+            image_id: u32,
+            col: u16,
+            row: u16,
+            cols: u16,
+            rows: u16,
+            first_img_col: u16,
+            first_img_row: u16,
+        }
+
+        let mut open: Vec<LogoRun> = Vec::new();
+        let mut row_open: Vec<LogoRun> = Vec::new();
+        let mut finished: Vec<LogoRun> = Vec::new();
+        let mut prev_row: Option<u16> = None;
+        for slice in slices {
+            if prev_row != Some(slice.row) {
+                finished.extend(open);
+                open = std::mem::take(&mut row_open);
+                prev_row = Some(slice.row);
+            }
+            if let Some(pos) = open.iter().position(|run| {
+                run.image_id == slice.image_id
+                    && run.col == slice.col
+                    && run.cols == slice.cols
+                    && run.first_img_col == slice.first_img_col
+                    && run.row + run.rows == slice.row
+                    && run.first_img_row + run.rows == slice.img_row
+            }) {
+                let mut run = open.remove(pos);
+                run.rows += 1;
+                row_open.push(run);
+            } else {
+                row_open.push(LogoRun {
+                    image_id: slice.image_id,
+                    col: slice.col,
+                    row: slice.row,
+                    cols: slice.cols,
+                    rows: 1,
+                    first_img_col: slice.first_img_col,
+                    first_img_row: slice.img_row,
+                });
+            }
+        }
+        finished.extend(open);
+        finished.extend(row_open);
+
+        for run in finished {
+            let Some(&(full_cols, full_rows, cell_h)) = allocated.get(&run.image_id) else {
+                continue;
+            };
+            let cropped = run.first_img_col > 0
+                || run.cols < full_cols
+                || run.first_img_row > 0
+                || run.rows < full_rows;
+            let crop = cropped.then(|| {
+                let full_w = u32::from(full_cols) * CELL_W;
+                let full_h = u32::from(full_rows) * cell_h;
+                let x = u32::from(run.first_img_col) * CELL_W;
+                let y = u32::from(run.first_img_row) * cell_h;
+                let w = (u32::from(run.cols) * CELL_W).min(full_w.saturating_sub(x));
+                let h = (u32::from(run.rows) * cell_h).min(full_h.saturating_sub(y));
+                SourceCrop { x, y, w, h }
+            });
+            if crop.is_some_and(|c| c.w == 0 || c.h == 0) {
+                continue;
+            }
+            self.placements
+                .entry(run.image_id)
+                .or_default()
+                .push(PlacementTarget {
+                    col: run.col,
+                    row: run.row,
+                    cols: run.cols,
+                    rows: run.rows,
+                    crop,
+                });
+        }
+    }
+
+    pub(super) fn occlude_rect(&mut self, rel: Rect) {
+        let id_base = self.id_base;
+        let table = &self.table;
+        occlude_placements(&mut self.placements, rel, |image_id| {
+            table.iter().find_map(|(image, index)| {
+                (logo_image_id(id_base, *index) == image_id).then_some((CELL_W, image.cell_h))
+            })
+        });
+    }
+
+    pub(super) fn visible_placements(
+        &self,
+    ) -> impl Iterator<Item = (u32, &LogoImage, &Arc<RgbaImage>, &[PlacementTarget])> {
+        self.table.iter().filter_map(|(image, index)| {
+            let image_id = logo_image_id(self.id_base, *index);
+            let mark = self.marks.get(&image.mark)?.as_ref()?;
+            let targets = self.placements.get(&image_id)?;
+            (!targets.is_empty()).then_some((image_id, image, mark, targets.as_slice()))
+        })
     }
 
     pub(in crate::sidebar_pane) fn visible_images(
@@ -498,26 +615,45 @@ impl LogoReserve {
     }
 }
 
+#[derive(Debug)]
+enum LogoResidency {
+    Placeholders {
+        residency: ImageResidency<u32, LogoImage>,
+        /// The next frame sends every logo it shows again, after deleting the rest.
+        resend: bool,
+    },
+    Cursor(CursorResidency<LogoImage>),
+}
+
 /// Logo residency for one held slot.
 #[derive(Debug)]
 pub(in crate::sidebar_pane) struct LogoPainter {
-    residency: ImageResidency<u32, LogoImage>,
-    /// The next frame sends every logo it shows again, after deleting the rest.
-    resend: bool,
+    residency: LogoResidency,
 }
 
 impl LogoPainter {
+    #[cfg(test)]
     pub(in crate::sidebar_pane) fn new(wrap: bool) -> Self {
-        Self {
-            residency: ImageResidency::new(wrap),
-            resend: false,
-        }
+        Self::with_mode(PlacementMode::Placeholders { wrap })
+    }
+
+    pub(in crate::sidebar_pane) fn with_mode(mode: PlacementMode) -> Self {
+        let residency = match mode {
+            PlacementMode::Placeholders { wrap } => LogoResidency::Placeholders {
+                residency: ImageResidency::new(wrap),
+                resend: false,
+            },
+            PlacementMode::CursorAddressed => LogoResidency::Cursor(CursorResidency::new()),
+        };
+        Self { residency }
     }
 
     /// Send each logo the next frame shows again under its id. The residency
     /// forgets them only after that frame's deletes, which read what it holds.
     pub(in crate::sidebar_pane) fn resend_in_place(&mut self) {
-        self.resend = true;
+        if let LogoResidency::Placeholders { resend, .. } = &mut self.residency {
+            *resend = true;
+        }
     }
 
     /// Transmit each visible logo once (and again when its box changes), and
@@ -528,17 +664,19 @@ impl LogoPainter {
         logos: &LogoPixels,
         permit: &ImagePermit,
     ) -> io::Result<()> {
+        let LogoResidency::Placeholders { residency, resend } = &mut self.residency else {
+            return Ok(());
+        };
         let visible = logos
             .visible_images()
             .map(|(image_id, _, _)| image_id)
             .collect::<BTreeSet<_>>();
-        self.residency
-            .delete_absent(writer, |image_id| visible.contains(image_id), permit)?;
-        if std::mem::take(&mut self.resend) {
-            self.residency.invalidate();
+        residency.delete_absent(writer, |image_id| visible.contains(image_id), permit)?;
+        if std::mem::take(resend) {
+            residency.invalidate();
         }
         for (image_id, image, mark) in logos.visible_images() {
-            self.residency.ensure(
+            residency.ensure(
                 writer,
                 ImageRequest {
                     key: image_id,
@@ -557,12 +695,55 @@ impl LogoPainter {
         Ok(())
     }
 
+    pub(in crate::sidebar_pane) fn sync_cursor<W: Write>(
+        &mut self,
+        writer: &mut W,
+        logos: &LogoPixels,
+        screen_cleared: bool,
+        force_replace: bool,
+        permit: &ImagePermit,
+    ) -> io::Result<()> {
+        let LogoResidency::Cursor(residency) = &mut self.residency else {
+            return Ok(());
+        };
+        let mut desired: BTreeMap<u32, (&LogoImage, &[PlacementTarget])> = BTreeMap::new();
+        let mut marks: BTreeMap<u32, &Arc<RgbaImage>> = BTreeMap::new();
+        for (image_id, image, mark, targets) in logos.visible_placements() {
+            desired.insert(image_id, (image, targets));
+            marks.insert(image_id, mark);
+        }
+        residency.sync(
+            writer,
+            &desired,
+            |image_id, image| {
+                let boxed = image.boxed(marks[&image_id]);
+                Arc::from(encode_png(boxed.width, boxed.height, &boxed.data))
+            },
+            screen_cleared,
+            force_replace,
+            permit,
+        )
+    }
+
     pub(in crate::sidebar_pane) fn clear<W: Write>(
         &mut self,
         writer: &mut W,
         permit: &ImagePermit,
     ) -> io::Result<()> {
-        self.residency.clear(writer, permit)
+        match &mut self.residency {
+            LogoResidency::Placeholders { residency, .. } => residency.clear(writer, permit),
+            LogoResidency::Cursor(residency) => residency.clear(writer, permit),
+        }
+    }
+
+    pub(in crate::sidebar_pane) fn clear_pane_local<W: Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> io::Result<()> {
+        match &mut self.residency {
+            LogoResidency::Placeholders { .. } => Ok(()),
+            LogoResidency::Cursor(residency) => residency.clear_pane_local(writer),
+        }
     }
 }
 
