@@ -116,7 +116,7 @@ tiktoken-rs = "0.12"
 # module resolver/loader traits and `relative-path`, pure Rust with no deps): the
 # bundled bindings cover every release target, so no `bindgen` (libclang), and no
 # `futures`, `macro`, `classes`, `dyn-load`, or `rust-alloc`.
-rquickjs = { version = "=0.14.0", features = ["loader"] }
+rquickjs = { version = "=0.15.0", features = ["loader"] }
 
 # Error handling
 thiserror = "2"
