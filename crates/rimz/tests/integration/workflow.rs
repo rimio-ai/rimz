@@ -1436,3 +1436,87 @@ fn script_schedule_books_agent_schema_as_raw_type_string() {
     );
     assert!(tasks.get("json-schema-agent").is_none(), "{tasks:#}");
 }
+
+#[cfg(unix)]
+#[test]
+fn workflow_toml_team_seat_hook_trust_refusal_advises_bare_kind() {
+    let env = room();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.install_agent_hooks("codex");
+    crate::common::trust_codex_project(&env, &env.project_root);
+    fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    env.write_config(
+        &env.project_root,
+        "[profiles.scout]\ndescription = 'Scout.'\nharness = 'claude'\nmode = 'ask'\n\n\
+         [profiles.worker]\ndescription = 'Worker.'\nharness = 'codex'\nmode = 'ask'\n\n\
+         [agents.teams.forge]\nleader = 'scout'\nlayout = 'scout,worker'\n\n\
+         [[agents.teams.forge.roles]]\nrole = 'scout'\nprofile = 'scout'\n\n\
+         [[agents.teams.forge.roles]]\nrole = 'worker'\nprofile = 'worker'\n",
+    );
+    let trust_grant = command(&env, &["trust", "grant"]);
+    assert!(trust_grant.status.success(), "{}", text(&trust_grant));
+
+    let shim = crate::common::write_env_dump_shim(&env, "codex");
+    let shell = crate::common::write_fake_login_shell(&env, "workflow-team-seat-shell", &[]);
+    let mux_log = env.home_root.join("workflow-team-seat-mux.log");
+
+    install(
+        &env,
+        "team-seat-trust",
+        "try {\n\
+           await agent({ profile: 'forge.worker', prompt: 'work' })\n\
+           return { unexpected: true }\n\
+         } catch (e) {\n\
+           return { cause: e.cause, reason: e.reason }\n\
+         }",
+    );
+
+    let started = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "run", "team-seat-trust"])
+        .env("PATH", crate::common::path_with_front(&shim))
+        .env("SHELL", &shell)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &mux_log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{}", text(&started));
+    let id = String::from_utf8_lossy(&started.stdout)
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("the receipt names the run: {}", text(&started)))
+        .to_owned();
+
+    let (code, waited) = wait(&env, &id, "60s");
+    let shown = show(&env, &id);
+    assert_eq!(code, Some(0), "{waited}\n{shown:#}");
+    let result = &shown["record"]["ended"]["ending"]["result"];
+    assert_eq!(result["cause"], "invalid", "{result:#}");
+    let reason = result["reason"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected string refusal reason: {result:#}"));
+    assert_eq!(
+        reason,
+        "codex account `default` has untrusted RimZ hooks, and only the user can trust them: \
+         run `rimz agents codex` once and choose \"Trust all and continue\"",
+        "TOML team-seat workflow refusal must advise the bare kind:\n{reason}"
+    );
+    assert!(
+        !reason.contains("rimz agents worker"),
+        "refusal must not advise the seat profile:\n{reason}"
+    );
+    let trace = fs::read_to_string(&mux_log).unwrap_or_default();
+    assert!(
+        !trace.contains("new-pane") && !trace.contains("new-tab"),
+        "refused workflow launch must not open a mux pane or tab:\n{trace}"
+    );
+}
