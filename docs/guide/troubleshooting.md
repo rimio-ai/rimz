@@ -167,7 +167,7 @@ The `MULTIPLEXER` section's `log` row names the server log, how far back the sca
 
 ### Zellij or tmux is missing or too old
 
-RimZ needs Zellij 0.44.2 or newer, or tmux 3.5 or newer ([install one](./installation.md#install-zellij-or-tmux)); pixel pets add tmux 3.6. The `MULTIPLEXER` section reports the backend RimZ resolved and its version against the floor, as `tmux floor: ✓ OK (>= 3.5.0 required)` or `TOO OLD`. Install or upgrade the multiplexer when the row flags it.
+RimZ needs Zellij 0.44.2 or newer, or tmux 3.5 or newer ([install one](./installation.md#install-zellij-or-tmux)); pixel graphics add tmux 3.6 (or Zellij 0.45 for meters, budget bars, and logos). The `MULTIPLEXER` section reports the backend RimZ resolved and its version against the floor, as `tmux floor: ✓ OK (>= 3.5.0 required)` or `TOO OLD`. Install or upgrade the multiplexer when the row flags it.
 
 RimZ refuses to open a room on either backend below its floor and names the upgrade, and the same check runs when you attach to a room that already exists, so upgrading the multiplexer is the way back in. An unrecognised tmux version, including a development build, also refuses: install a supported release build, or start a new room with `--mux zellij`. When both backends are installed and RimZ resolved the one you did not want, pick explicitly with `--zellij`, `--tmux`, or `--mux <name>`.
 
@@ -383,7 +383,7 @@ rimz config set theme.style modern        # truecolor plus Nerd Font icons
 rimz config set theme.pets.enabled true   # an animated companion on the dashboard
 ```
 
-`modern` needs a Nerd Font installed in the terminal. Pets render as crisp pixels only in Ghostty, kitty, and a browser tab served by RimZ, and inside tmux that also needs tmux 3.6 or newer with `allow-passthrough on`. In a tmux room every attached client has to qualify, so one plain terminal attaching drops the room to cell art within ten seconds. Zellij rooms are always cell art. When the probe finds host-terminal support, `rimz doctor`'s `zellij kitty graphics` row says so, but also explains that Zellij rooms still draw cell art because Zellij rejects the placement the pixel tier uses.
+`modern` needs a Nerd Font installed in the terminal. Pets render as crisp pixels only in Ghostty, kitty, and a browser tab served by RimZ, and inside tmux that also needs tmux 3.6 or newer with `allow-passthrough on`. In a tmux room every attached client has to qualify, so one plain terminal attaching drops the room to cell art within ten seconds. In a Zellij room (0.45 or newer) with a kitty-capable terminal, context meters, budget bars, and provider logos render as pixels while pets stay on cell art. When the probe finds host-terminal support, `rimz doctor`'s `zellij kitty graphics` row reports that the sidebar draws meters, budget bars, and logos as pixels and pets as cells, or that it draws cells when `[theme.display] pixel = "off"`.
 
 The full appearance model is [theming](./theme.md), and the per-terminal pet notes are in the [pets guide](./pets.md#crisp-pixels-and-cell-art).
 

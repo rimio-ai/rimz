@@ -82,7 +82,7 @@ The same sheet draws two ways. RimZ calls them tiers, and which one you get depe
 
 The `pixel` tier sends the sprite through the kitty graphics protocol and draws it at the terminal's own resolution. It needs Ghostty or kitty, and inside a tmux room it also needs tmux 3.6 or newer with `allow-passthrough` set to `on` or `all`. A browser tab counts as a qualifying terminal, because the [RimZ browser page](./web.md#browser-appearance-and-input) speaks the same protocol.
 
-The `sextant` tier draws the sprite as cell art, splitting each terminal cell into a 2x3 grid of blocks. It asks nothing of the terminal beyond color, so it works under Zellij, over SSH, on a stock ttyd page, and in any terminal that renders the block characters. Zellij rooms are always on this tier: Zellij does not accept the way RimZ places kitty images, whatever the host terminal supports.
+The `sextant` tier draws the sprite as cell art, splitting each terminal cell into a 2x3 grid of blocks. It asks nothing of the terminal beyond color, so it works under Zellij, over SSH, on a stock ttyd page, and in any terminal that renders the block characters. Pets in Zellij rooms always stay on this tier: pixel pets use kitty Unicode placeholders that Zellij rejects, whereas context meters, budget bars, and provider logos use Zellij's cursor-addressed pixel placement when the host terminal supports kitty graphics ([display](./theme.md#display)).
 
 <p align="center">
   <img src="../rimz-pets-sexant.png" alt="rimz list-pets in Alacritty: the same built-in pets rendered as sextant cell art" width="100%">
