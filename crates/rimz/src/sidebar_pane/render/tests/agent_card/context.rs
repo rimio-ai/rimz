@@ -978,9 +978,9 @@ fn expired_truecolor_context_meter_interns_one_flat_raster() {
     let ctx = test_row_ctx(&snapshot, &theme, 46, 0, 0, &cost_rolls);
     let mut pixels = MeterPixels::new(0x120000);
     pixels.begin_frame();
-    let lines =
+    let mut lines =
         worktree_group_block(&ctx, &snapshot.worktree_groups[0], false, Some(&mut pixels)).lines;
-    pixels.observe_visible(&lines);
+    pixels.observe_frame(&mut lines, 46, u16::MAX);
     let rasters = pixels.visible_rasters().collect::<Vec<_>>();
     assert_eq!(rasters.len(), 1);
     let raster = rasters[0].1;
@@ -1753,8 +1753,8 @@ fn truecolor_context_bar_collects_pixel_spec_and_other_themes_fall_back() {
 
     let mut pixels = MeterPixels::new(0x120000);
     pixels.begin_frame();
-    let lines = render(&truecolor_sidebar_theme(), &mut pixels);
-    pixels.observe_visible(&lines);
+    let mut lines = render(&truecolor_sidebar_theme(), &mut pixels);
+    pixels.observe_frame(&mut lines, 44, u16::MAX);
     let first_id = pixels
         .visible_rasters()
         .map(|(image_id, _)| image_id)
@@ -1782,7 +1782,7 @@ fn truecolor_context_bar_collects_pixel_spec_and_other_themes_fall_back() {
         Style::default().fg(crate::sidebar_pane::pixel::image_id_color(earlier_id)),
     ))];
     repeated.extend(render(&truecolor_sidebar_theme(), &mut pixels));
-    pixels.observe_visible(&repeated);
+    pixels.observe_frame(&mut repeated, 44, u16::MAX);
     assert_eq!(
         pixels
             .visible_rasters()
@@ -1795,8 +1795,8 @@ fn truecolor_context_bar_collects_pixel_spec_and_other_themes_fall_back() {
     for theme in [Theme::fixed(false), Theme::fixed(true)] {
         let mut pixels = MeterPixels::new(0x120000);
         pixels.begin_frame();
-        let lines = render(&theme, &mut pixels);
-        pixels.observe_visible(&lines);
+        let mut lines = render(&theme, &mut pixels);
+        pixels.observe_frame(&mut lines, 44, u16::MAX);
         assert!(pixels.visible_rasters().next().is_none());
         assert!(lines.iter().any(|line| line.to_string().contains('━')));
         assert!(
@@ -2625,14 +2625,14 @@ fn post_compaction_estimates_use_fractional_pixel_fill() {
                 let ctx = test_row_ctx(&snapshot, &theme, width, 0, 0, &cost_rolls);
                 let mut pixels = MeterPixels::new(0x120000);
                 pixels.begin_frame();
-                let lines = worktree_group_block(
+                let mut lines = worktree_group_block(
                     &ctx,
                     &snapshot.worktree_groups[0],
                     false,
                     Some(&mut pixels),
                 )
                 .lines;
-                pixels.observe_visible(&lines);
+                pixels.observe_frame(&mut lines, width as u16, u16::MAX);
                 let rasters = pixels.visible_rasters().collect::<Vec<_>>();
                 assert_eq!(rasters.len(), 1);
                 let raster = rasters[0].1;

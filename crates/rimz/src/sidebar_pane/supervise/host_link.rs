@@ -166,6 +166,7 @@ pub(super) fn hello_for(
         supervisor_build: supervisor_build.map(str::to_owned),
         tick_seconds: config.tick_seconds,
         refresh_ms: config.refresh_ms_override,
+        kitty_query_replies: true,
     }
 }
 

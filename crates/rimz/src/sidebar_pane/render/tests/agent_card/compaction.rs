@@ -452,10 +452,10 @@ fn compaction_pixel_meters_keep_the_wall_including_an_empty_compaction() {
         let cost_rolls = CostRolls::default();
         let ctx = test_row_ctx(&snapshot, &theme, 58, 0, 0, &cost_rolls);
         let mut pixels = MeterPixels::new(0x120000);
-        let lines =
+        let mut lines =
             worktree_group_block(&ctx, &snapshot.worktree_groups[0], false, Some(&mut pixels))
                 .lines;
-        pixels.observe_visible(&lines);
+        pixels.observe_frame(&mut lines, 58, u16::MAX);
         let rasters = pixels.visible_rasters().collect::<Vec<_>>();
         assert_eq!(rasters.len(), 1, "{state} keeps a pixel meter");
         let raster = rasters[0].1;

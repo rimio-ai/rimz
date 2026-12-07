@@ -2,16 +2,19 @@
 //! the card's context meter and the dashboard's budget bars.
 
 mod budget;
+#[cfg(test)]
+mod cursor_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
-use ratatui::style::Color;
+use ratatui::layout::Rect;
 use ratatui::text::Line;
 
 use super::{
-    ImagePermit, ImageRequest, ImageResidency, METER_ID_CAPACITY, RgbaImage, encode_png,
-    meter_image_id,
+    CursorResidency, ImagePermit, ImageRequest, ImageResidency, METER_ID_CAPACITY, PlacementMode,
+    PlacementTarget, RgbaImage, SourceCrop, encode_png, meter_image_id, observe_placeholder_spans,
+    occlude_placements,
 };
 
 pub(in crate::sidebar_pane) use budget::{BudgetRaster, BudgetTick};
@@ -39,6 +42,13 @@ impl MeterImage {
         match self {
             Self::Context(raster) => rasterize(raster),
             Self::Budget(raster) => budget::rasterize(raster),
+        }
+    }
+
+    fn cell_pixel_size(&self) -> (u32, u32) {
+        match self {
+            Self::Context(_) => (CELL_W, CELL_H),
+            Self::Budget(_) => (budget::CELL_W, budget::CELL_H),
         }
     }
 }
@@ -129,23 +139,33 @@ struct Entry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::sidebar_pane) struct MeterPixels {
     pub(in crate::sidebar_pane) id_base: u32,
+    cursor_addressed: bool,
     table: BTreeMap<MeterImage, Entry>,
     clock: u64,
     /// Image ids referenced by the terminal's previous frame. They stay
     /// protected until composition identifies the next visible set.
     visible: BTreeSet<u32>,
+    /// Active cursor-addressed placements observed on the current frame.
+    placements: BTreeMap<u32, Vec<PlacementTarget>>,
     next_index: u32,
     /// The dashboard's provider logos, on their own ids in the same slot.
     pub(in crate::sidebar_pane) logos: super::logo::LogoPixels,
 }
 
 impl MeterPixels {
+    #[cfg(test)]
     pub(in crate::sidebar_pane) fn new(id_base: u32) -> Self {
+        Self::with_mode(id_base, PlacementMode::Placeholders { wrap: false })
+    }
+
+    pub(in crate::sidebar_pane) fn with_mode(id_base: u32, mode: PlacementMode) -> Self {
         Self {
             id_base,
+            cursor_addressed: mode.is_cursor_addressed(),
             table: BTreeMap::new(),
             clock: 0,
             visible: BTreeSet::new(),
+            placements: BTreeMap::new(),
             next_index: 0,
             logos: super::logo::LogoPixels::new(id_base),
         }
@@ -195,29 +215,64 @@ impl MeterPixels {
         Some(meter_image_id(self.id_base, index))
     }
 
-    /// Replace the previous-frame protection set with ids referenced by the
-    /// final viewport. This pass observes placeholders without rewriting them.
-    pub(in crate::sidebar_pane) fn observe_visible(&mut self, lines: &[Line<'static>]) {
-        self.logos.observe_visible(lines);
-        let interned = self
+    /// Observe placeholders on the composed viewport. Under cursor-addressed
+    /// placement (Zellij), records cell-coordinate placement targets and blanks
+    /// the placeholder spans so no U+10EEEE reaches the terminal.
+    pub(in crate::sidebar_pane) fn observe_frame(
+        &mut self,
+        lines: &mut [Line<'static>],
+        width: u16,
+        height: u16,
+    ) {
+        self.logos
+            .observe_frame(lines, width, height, self.cursor_addressed);
+        let interned: BTreeMap<u32, (u16, u32, u32)> = self
             .table
-            .values()
-            .map(|entry| meter_image_id(self.id_base, entry.index))
-            .collect::<BTreeSet<_>>();
-        let mut visible = BTreeSet::new();
-        for line in lines {
-            for span in &line.spans {
-                if !span.content.contains('\u{10eeee}') {
-                    continue;
-                }
-                let Some(Color::Rgb(red, green, blue)) = span.style.fg else {
-                    continue;
-                };
-                let image_id = u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue);
-                if interned.contains(&image_id) {
-                    visible.insert(image_id);
-                }
+            .iter()
+            .map(|(image, entry)| {
+                let (cell_w, cell_h) = image.cell_pixel_size();
+                (
+                    meter_image_id(self.id_base, entry.index),
+                    (image.width_cells(), cell_w, cell_h),
+                )
+            })
+            .collect();
+        let (visible, slices) =
+            observe_placeholder_spans(lines, width, height, self.cursor_addressed, |id| {
+                interned.contains_key(&id)
+            });
+        self.placements.clear();
+        for slice in slices {
+            if slice.img_row != 0 {
+                continue;
             }
+            let Some(&(full_cols, cell_w, cell_h)) = interned.get(&slice.image_id) else {
+                continue;
+            };
+            let crop = (slice.first_img_col > 0 || slice.cols < full_cols).then(|| {
+                let full_w = u32::from(full_cols.max(1)) * cell_w;
+                let x = u32::from(slice.first_img_col) * cell_w;
+                let w = (u32::from(slice.cols) * cell_w).min(full_w.saturating_sub(x));
+                SourceCrop {
+                    x,
+                    y: 0,
+                    w,
+                    h: cell_h,
+                }
+            });
+            if crop.is_some_and(|c| c.w == 0) {
+                continue;
+            }
+            self.placements
+                .entry(slice.image_id)
+                .or_default()
+                .push(PlacementTarget {
+                    col: slice.col,
+                    row: slice.row,
+                    cols: slice.cols,
+                    rows: 1,
+                    crop,
+                });
         }
         for entry in self.table.values_mut() {
             if visible.contains(&meter_image_id(self.id_base, entry.index)) {
@@ -225,6 +280,38 @@ impl MeterPixels {
             }
         }
         self.visible = visible;
+    }
+
+    /// Drop or trim cursor-addressed meter and logo placements covered by a
+    /// floating overlay such as the help box.
+    pub(in crate::sidebar_pane) fn occlude_rect(&mut self, rect: Rect, area: Rect) {
+        if !self.cursor_addressed || rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        let rel = Rect {
+            x: rect.x.saturating_sub(area.x),
+            y: rect.y.saturating_sub(area.y),
+            width: rect.width,
+            height: rect.height,
+        };
+        self.logos.occlude_rect(rel);
+        let id_base = self.id_base;
+        let table = &self.table;
+        occlude_placements(&mut self.placements, rel, |image_id| {
+            table.iter().find_map(|(image, entry)| {
+                (meter_image_id(id_base, entry.index) == image_id).then(|| image.cell_pixel_size())
+            })
+        });
+    }
+
+    pub(super) fn visible_placements(
+        &self,
+    ) -> impl Iterator<Item = (u32, &MeterImage, &[PlacementTarget])> {
+        self.table.iter().filter_map(|(image, entry)| {
+            let image_id = meter_image_id(self.id_base, entry.index);
+            let targets = self.placements.get(&image_id)?;
+            (!targets.is_empty()).then_some((image_id, image, targets.as_slice()))
+        })
     }
 
     pub(in crate::sidebar_pane) fn visible_images(
@@ -329,15 +416,30 @@ fn clear_rect(image: &mut RgbaImage, x: u32, y: u32, width: u32, height: u32) {
 }
 
 #[derive(Debug)]
+enum MeterResidency {
+    Placeholders(ImageResidency<u32, MeterImage>),
+    Cursor(CursorResidency<MeterImage>),
+}
+
+#[derive(Debug)]
 pub(in crate::sidebar_pane) struct MeterPainter {
-    residency: ImageResidency<u32, MeterImage>,
+    residency: MeterResidency,
 }
 
 impl MeterPainter {
+    #[cfg(test)]
     pub(in crate::sidebar_pane) fn new(wrap: bool) -> Self {
-        Self {
-            residency: ImageResidency::new(wrap),
-        }
+        Self::with_mode(PlacementMode::Placeholders { wrap })
+    }
+
+    pub(in crate::sidebar_pane) fn with_mode(mode: PlacementMode) -> Self {
+        let residency = match mode {
+            PlacementMode::Placeholders { wrap } => {
+                MeterResidency::Placeholders(ImageResidency::new(wrap))
+            }
+            PlacementMode::CursorAddressed => MeterResidency::Cursor(CursorResidency::new()),
+        };
+        Self { residency }
     }
 
     pub(in crate::sidebar_pane) fn ensure_transmitted<W: Write>(
@@ -347,9 +449,12 @@ impl MeterPainter {
         raster: &(impl Clone + Into<MeterImage>),
         permit: &ImagePermit,
     ) -> io::Result<()> {
+        let MeterResidency::Placeholders(residency) = &mut self.residency else {
+            return Ok(());
+        };
         let content: MeterImage = raster.clone().into();
         let cols = content.width_cells();
-        self.residency.ensure(
+        residency.ensure(
             writer,
             ImageRequest {
                 key: image_id,
@@ -367,9 +472,39 @@ impl MeterPainter {
         Ok(())
     }
 
+    pub(in crate::sidebar_pane) fn sync_cursor<W: Write>(
+        &mut self,
+        writer: &mut W,
+        pixels: &MeterPixels,
+        screen_cleared: bool,
+        force_replace: bool,
+        permit: &ImagePermit,
+    ) -> io::Result<()> {
+        let MeterResidency::Cursor(residency) = &mut self.residency else {
+            return Ok(());
+        };
+        let desired: BTreeMap<u32, (&MeterImage, &[PlacementTarget])> = pixels
+            .visible_placements()
+            .map(|(id, image, targets)| (id, (image, targets)))
+            .collect();
+        residency.sync(
+            writer,
+            &desired,
+            |_, image| {
+                let rgba = image.rasterize();
+                std::sync::Arc::from(encode_png(rgba.width, rgba.height, &rgba.data))
+            },
+            screen_cleared,
+            force_replace,
+            permit,
+        )
+    }
+
     /// Send each meter image again under its id at its next show.
     pub(in crate::sidebar_pane) fn resend_in_place(&mut self) {
-        self.residency.invalidate();
+        if let MeterResidency::Placeholders(residency) = &mut self.residency {
+            residency.invalidate();
+        }
     }
 
     pub(in crate::sidebar_pane) fn clear<W: Write>(
@@ -377,7 +512,20 @@ impl MeterPainter {
         writer: &mut W,
         permit: &ImagePermit,
     ) -> io::Result<()> {
-        self.residency.clear(writer, permit)
+        match &mut self.residency {
+            MeterResidency::Placeholders(residency) => residency.clear(writer, permit),
+            MeterResidency::Cursor(residency) => residency.clear(writer, permit),
+        }
+    }
+
+    pub(in crate::sidebar_pane) fn clear_pane_local<W: Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> io::Result<()> {
+        match &mut self.residency {
+            MeterResidency::Placeholders(_) => Ok(()),
+            MeterResidency::Cursor(residency) => residency.clear_pane_local(writer),
+        }
     }
 }
 
@@ -647,7 +795,7 @@ mod tests {
         let ids = (0..METER_ID_CAPACITY)
             .map(|index| pixels.intern(distinct_raster(index)).expect("free id"))
             .collect::<Vec<_>>();
-        pixels.observe_visible(&[Line::from(placeholder(ids[0]))]);
+        pixels.observe_frame(&mut [Line::from(placeholder(ids[0]))], u16::MAX, u16::MAX);
 
         pixels.begin_frame();
         assert_eq!(pixels.intern(distinct_raster(1)), Some(ids[1]));
@@ -684,14 +832,14 @@ mod tests {
     }
 
     #[test]
-    fn observe_visible_collects_only_allocated_meter_placeholders() {
+    fn observe_frame_collects_only_allocated_meter_placeholders() {
         let mut pixels = MeterPixels::new(0x120000);
         pixels.begin_frame();
         let visible_id = pixels.intern(raster(0.5)).expect("visible id");
         let hidden_id = pixels.intern(raster(0.75)).expect("hidden id");
         let unallocated_meter_id = meter_image_id(0x120000, 10);
         let pet_id = 0x120000;
-        let lines = vec![
+        let mut lines = vec![
             Line::from(placeholder(visible_id)),
             Line::from(Span::styled(
                 "ordinary",
@@ -701,7 +849,7 @@ mod tests {
             Line::from(placeholder(pet_id)),
         ];
 
-        pixels.observe_visible(&lines);
+        pixels.observe_frame(&mut lines, u16::MAX, u16::MAX);
 
         assert_eq!(
             pixels

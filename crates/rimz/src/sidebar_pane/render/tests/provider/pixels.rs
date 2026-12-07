@@ -88,7 +88,7 @@ fn pixel_budget_bars_take_the_text_bars_cells_on_every_row_kind() {
         let text = dashboard.lines();
         let mut pixels = MeterPixels::new(0x120000);
         pixels.begin_frame();
-        let drawn = dashboard.block_with(Some(&mut pixels)).lines;
+        let mut drawn = dashboard.block_with(Some(&mut pixels)).lines;
         assert_eq!(drawn.len(), text.len(), "{name}: the same line count");
         let mut ids = std::collections::BTreeSet::new();
         let mut bars = 0;
@@ -113,7 +113,7 @@ fn pixel_budget_bars_take_the_text_bars_cells_on_every_row_kind() {
             bars += usize::from(!glyphs.is_empty());
         }
         assert!(bars > 0, "{name} draws a bar");
-        pixels.observe_visible(&drawn);
+        pixels.observe_frame(&mut drawn, u16::MAX, u16::MAX);
         let visible = pixels
             .visible_images()
             .map(|(id, _)| id)
@@ -203,8 +203,8 @@ fn a_spent_pixel_bar_wears_the_exhausted_tone_while_its_text_bar_stays_alarm() {
     let dashboard = Dashboard::stacked(&theme, std::slice::from_ref(&panel)).width(40);
     let mut pixels = MeterPixels::new(0x120000);
     pixels.begin_frame();
-    let drawn = dashboard.block_with(Some(&mut pixels)).lines;
-    pixels.observe_visible(&drawn);
+    let mut drawn = dashboard.block_with(Some(&mut pixels)).lines;
+    pixels.observe_frame(&mut drawn, u16::MAX, u16::MAX);
     let exhausted = theme
         .pixel_rgb(theme.component(Component::BudgetExhausted))
         .expect("a truecolor tone");

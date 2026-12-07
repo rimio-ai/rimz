@@ -12,8 +12,8 @@ use super::super::RgbaImage;
 /// Raster pixels per cell. Fine enough that the strip's inset is about a
 /// pixel and a half and the lean several; coverage sampling smooths the
 /// slanted edges.
-const CELL_W: u32 = 24;
-const CELL_H: u32 = 48;
+pub(super) const CELL_W: u32 = 24;
+pub(super) const CELL_H: u32 = 48;
 const SAMPLES: u32 = 4;
 
 const UNITS_W: f64 = 1200.0;

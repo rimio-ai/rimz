@@ -29,7 +29,7 @@ use crate::sidebar::timing::SELF_CLOSE_WATCHDOG;
 use crate::sidebar::timing::TAB_READ_DWELL;
 use crate::sidebar::timing::{FOCUS_STRANDED_EVENT_TTL, LAYOUT_FREEZE};
 use crate::sidebar::unread::{self, UnreadClearCause};
-use crate::sidebar_pane::pixel::{ImagePermit, PixelRenderCaps};
+use crate::sidebar_pane::pixel::{ImagePermit, PixelRenderCaps, PlacementMode};
 use crate::sidebar_pane::render::{self, UiState, ViewState};
 use crate::sidebar_pane::view::BodyLens;
 use crate::store::snapshot::{SidebarOwnView, SidebarSnapshot};
@@ -309,6 +309,8 @@ pub(super) struct PaneState {
     heartbeat_failing: bool,
     prev_width: Option<u16>,
     caps_refresh_deadline: Option<Instant>,
+    kitty_query_replies: bool,
+    kitty_query_sent: bool,
     width_control: WidthController,
     pub(super) titled: bool,
     pub(super) should_exit: bool,
@@ -408,7 +410,8 @@ pub(super) fn handle_wakeup(
         | Wakeup::FocusDispatched { .. }
         | Wakeup::FocusAnchorCleared { .. }
         | Wakeup::Notice(_)
-        | Wakeup::ReopenFinished { .. } => InputOutcome::default(),
+        | Wakeup::ReopenFinished { .. }
+        | Wakeup::KittyQueryReply { .. } => InputOutcome::default(),
     };
     outcome.redraw |= pending_moved;
     outcome
@@ -573,6 +576,9 @@ impl LoopState {
     #[cfg(feature = "testkit")]
     pub(super) fn play_on_own_screen(&mut self) {
         self.pane.play_own_screen = true;
+        self.pane
+            .paint
+            .set_placement_mode(PlacementMode::Placeholders { wrap: false });
     }
 
     #[cfg(feature = "testkit")]
@@ -625,16 +631,16 @@ impl LoopState {
         pixel_slots: RuntimePaths,
     ) -> Self {
         let snapshot_now = clock.timestamp();
-        let current = SidebarSnapshot::build_with_agents(
+        let machine = crate::config::MachineConfig::load_lenient();
+        let mut current = SidebarSnapshot::build_with_agents(
             config.room.workspace_id.clone(),
             Vec::new(),
             snapshot_now,
         );
+        current.theme.display.pixel = machine.theme.display.pixel;
         let now = clock.now();
-        let pixel_wrap = config.room.mux == MuxName::Tmux;
-        let width = crate::mux::SidebarWidth::from_config(
-            &crate::config::MachineConfig::load_lenient().theme,
-        );
+        let placement_mode = PlacementMode::for_mux(config.room.mux);
+        let width = crate::mux::SidebarWidth::from_config(&machine.theme);
         let width_control = WidthController::new(
             runtime.clone(),
             config.room.session_name.clone(),
@@ -695,7 +701,7 @@ impl LoopState {
                 observe_tx,
                 self_close: SelfCloseState::default(),
                 ui: UiState::default(),
-                paint: FramePainter::new(pet_render_caps, pixel_wrap, pixel_slots),
+                paint: FramePainter::with_mode(pet_render_caps, placement_mode, pixel_slots),
                 room_caps: Arc::default(),
                 effects: super::view_effects::ViewEffectsHandle::new(),
                 focus: super::focus::FocusWorkerHandle::new(),
@@ -712,6 +718,8 @@ impl LoopState {
                 heartbeat_failing: false,
                 prev_width: initial_width,
                 caps_refresh_deadline: None,
+                kitty_query_replies: false,
+                kitty_query_sent: false,
                 width_control,
                 titled: false,
                 should_exit: false,
@@ -768,8 +776,13 @@ impl LoopState {
         }
 
         self.run_maintenance(terminal);
+        if !self.pixel_enabled() {
+            self.pane.kitty_query_sent = false;
+        } else if !self.pane.kitty_query_sent && self.pane.kitty_query_replies {
+            self.pane.kitty_query_sent = self.send_zellij_kitty_query(terminal);
+        }
         self.run_width_control_backstop(terminal);
-        self.repaint_for_client_attach();
+        self.repaint_for_client_attach(terminal);
         let (active, _) = self.frame_timing();
         self.paint_frame_if_due(terminal, active)?;
         let (_, timeout) = self.frame_timing();
@@ -848,11 +861,20 @@ impl LoopState {
         self.watched()
     }
 
-    /// A client new to the session has received no image from this pane, so a
-    /// watched pane holding a slot paints now and resends them in place.
-    fn repaint_for_client_attach(&mut self) {
+    fn sync_client_attaches(&mut self, terminal: &mut Terminal<PaneBackend>) -> bool {
         let attaches = self.views.record().client_attaches;
-        if self.pane.paint.note_client_attaches(attaches) && self.watched() {
+        let (grew, needs_repaint) = self.pane.paint.observe_client_attaches(attaches);
+        if grew && self.send_zellij_kitty_query(terminal) {
+            self.pane.kitty_query_sent = true;
+        }
+        needs_repaint
+    }
+
+    /// A client new to the session has received no image from this pane, so a
+    /// watched pane holding a slot paints now (resending under placeholders, or
+    /// re-placing without retransmit under Zellij) and re-asks the Zellij query.
+    fn repaint_for_client_attach(&mut self, terminal: &mut Terminal<PaneBackend>) {
+        if self.sync_client_attaches(terminal) && self.watched() {
             self.pane.dirty = true;
             self.pane.next_frame = self.pane.clock.now();
         }
@@ -892,8 +914,9 @@ impl LoopState {
     }
 
     /// A hidden pane in a room with no painted view has no mirror to blank its
-    /// frame with, so it returns its pixel slot at once and repaints nothing.
-    fn release_slot_without_mirror(&mut self) {
+    /// frame with, so it returns its pixel slot at once (deleting any pane-local
+    /// cursor-addressed placements first under Zellij).
+    fn release_slot_without_mirror(&mut self, terminal: &mut Terminal<PaneBackend>) {
         if !self.pane.paint.holds_slot() || self.watched() {
             return;
         }
@@ -903,7 +926,13 @@ impl LoopState {
             return;
         }
         drop(record);
-        self.pane.paint.release_slot(&mut self.pane.ui);
+        if let Err(err) = self
+            .pane
+            .paint
+            .release_slot_clearing_pane_local(terminal.backend_mut(), &mut self.pane.ui)
+        {
+            debug!(error = %err, "pane-local pixel clear failed on slot release");
+        }
     }
 
     fn mirror_size(terminal: &mut Terminal<PaneBackend>) -> ratatui::layout::Size {
@@ -1052,6 +1081,40 @@ impl LoopState {
         self.pane.width_control.tmux_geometry = tmux_geometry;
     }
 
+    pub(super) fn enable_kitty_query_replies(&mut self, supported: bool) {
+        self.pane.kitty_query_replies = supported;
+    }
+
+    pub(super) fn seed_client_attaches(&mut self) {
+        let attaches = self.views.record().client_attaches;
+        self.pane.paint.seed_client_attaches(attaches);
+    }
+
+    fn pixel_enabled(&self) -> bool {
+        self.inspect_view(|_, view| view.current.theme.display.pixel)
+            == crate::config::PixelMode::Auto
+    }
+
+    fn send_zellij_kitty_query(&mut self, terminal: &mut Terminal<PaneBackend>) -> bool {
+        if self.pane.config.room.mux != MuxName::Zellij
+            || !self.pane.kitty_query_replies
+            || !self.pixel_enabled()
+        {
+            return false;
+        }
+        match terminal.backend_mut().send_kitty_query() {
+            Ok(true) => {
+                self.pane.paint.mark_caps_refreshed(self.pane.clock.now());
+                true
+            }
+            Ok(false) => false,
+            Err(err) => {
+                debug!(error = %err, "Zellij kitty capability query write failed");
+                false
+            }
+        }
+    }
+
     /// The pane's cell aspect as its terminal reports it, read by whoever
     /// holds the pane's output.
     pub(super) fn set_probed_aspect(&mut self, aspect: Option<crate::config::CellAspect>) {
@@ -1130,6 +1193,15 @@ impl LoopState {
             // pane's idle tick elapsed. Maintenance checks view deadlines, and
             // the frame phase advances animation and paints.
             Wakeup::Tick => Ok(()),
+            Wakeup::KittyQueryReply { supported } => {
+                if self.pane.config.room.mux == MuxName::Zellij
+                    && self.pane.paint.set_zellij_kitty(supported)
+                {
+                    self.pane.dirty = true;
+                    self.pane.next_frame = self.pane.clock.now();
+                }
+                Ok(())
+            }
             Wakeup::Resize => {
                 let settled_width = terminal.size().map(|s| s.width).ok();
                 self.on_resize(terminal, settled_width)?;
@@ -1834,7 +1906,7 @@ impl LoopState {
         mux: MuxName,
         session_name: &str,
         now: Instant,
-        terminal: &Terminal<PaneBackend>,
+        terminal: &mut Terminal<PaneBackend>,
         detect: impl FnOnce(MuxName, &str, PixelRenderCaps) -> PixelRenderCaps,
     ) -> bool {
         let changed = if let Some(deadline) = self.pane.caps_refresh_deadline {
@@ -1842,12 +1914,27 @@ impl LoopState {
                 return false;
             }
             self.pane.caps_refresh_deadline = None;
-            self.pane.paint.refresh_caps_with(
+            let changed = self.pane.paint.refresh_caps_with(
                 mux,
                 session_name,
                 terminal.backend().cell_aspect(),
                 detect,
-            )
+            );
+            if mux == MuxName::Zellij {
+                self.pane.paint.mark_caps_refreshed(now);
+                if self.send_zellij_kitty_query(terminal) {
+                    self.pane.kitty_query_sent = true;
+                }
+            }
+            changed
+        } else if mux == MuxName::Zellij {
+            if self.pixel_enabled()
+                && self.pane.paint.take_zellij_query_due(now)
+                && self.send_zellij_kitty_query(terminal)
+            {
+                self.pane.kitty_query_sent = true;
+            }
+            false
         } else {
             self.pane
                 .paint
@@ -2528,7 +2615,7 @@ impl LoopState {
         terminal: &mut Terminal<PaneBackend>,
         allowed: bool,
     ) -> Result<()> {
-        self.release_slot_without_mirror();
+        self.release_slot_without_mirror(terminal);
         let offered = self.views.mirror_offer.load(Ordering::Acquire);
         if !allowed || terminal.backend().is_unsized() {
             if offered {
@@ -2725,8 +2812,7 @@ impl LoopState {
                 )
             });
             let permit = self.image_permit(now);
-            let attaches = self.views.record().client_attaches;
-            self.pane.paint.note_client_attaches(attaches);
+            self.sync_client_attaches(terminal);
             self.pane.paint.refresh_view(
                 &mut self.pane.ui,
                 &view,
@@ -3067,6 +3153,8 @@ impl PaneState {
             departed_seen: _,
             prev_width: _,
             caps_refresh_deadline: _,
+            kitty_query_replies: _,
+            kitty_query_sent: _,
             width_control: _,
             observer: _,
             clicked_row: _,

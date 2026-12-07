@@ -10,6 +10,9 @@ use crate::config::keys::sidebar::{
     SequenceMatch, SidebarAction, SidebarChord, SidebarKey, SidebarKeymap,
 };
 
+pub(super) const KITTY_QUERY_OK: &str = "kitty-query:ok";
+pub(super) const KITTY_QUERY_UNSUPPORTED: &str = "kitty-query:unsupported";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::sidebar_pane) enum Wakeup {
     Tick,
@@ -58,6 +61,10 @@ pub(in crate::sidebar_pane) enum Wakeup {
     /// selection; the view then stays anchored to the cards it shows.
     Scroll {
         down: bool,
+    },
+    /// A kitty graphics query (`a=q`) reply recognized by the pane supervisor.
+    KittyQueryReply {
+        supported: bool,
     },
     /// Select one visible roster row directly during scenario playback.
     #[cfg(feature = "testkit")]
@@ -364,6 +371,8 @@ pub(in crate::sidebar_pane) fn decode_wakeup(bytes: &[u8]) -> Wakeup {
         "resize" => Wakeup::Resize,
         "scroll:up" => Wakeup::Scroll { down: false },
         "scroll:down" => Wakeup::Scroll { down: true },
+        KITTY_QUERY_OK => Wakeup::KittyQueryReply { supported: true },
+        KITTY_QUERY_UNSUPPORTED => Wakeup::KittyQueryReply { supported: false },
         _ => Wakeup::Tick,
     }
 }

@@ -104,6 +104,7 @@ impl Attachment {
         request_reload: Box<dyn Fn() + Send>,
         baseline_pane: Option<crate::ids::PaneId>,
         baseline_changed: BaselineReporter,
+        kitty_query_replies: bool,
     ) -> Result<AttachmentExit> {
         let subscription = plane.subscribe(&self.config, self.wake.clone());
         let Self {
@@ -163,6 +164,8 @@ impl Attachment {
         state.views.events = plane.events.clone();
         state.room_events = Some(plane.room_events(&runtime));
         state.share_views(plane.views.clone(), subscription.revision);
+        state.enable_kitty_query_replies(kitty_query_replies);
+        state.seed_client_attaches();
         state.pane.effects = plane.effects.clone();
         state.pane.focus = plane.focus.clone();
         state.pane.focus_peers = Some(plane.focus_peers(config.instance_id.clone(), diag.clone()));

@@ -343,7 +343,11 @@ pub(super) fn compose_lines_with_meter(
     }
     frame.append(bottom);
     if let Some(pixels) = meter_pixels {
-        pixels.observe_visible(&frame.lines);
+        pixels.observe_frame(
+            &mut frame.lines,
+            width,
+            u16::try_from(height).unwrap_or(u16::MAX),
+        );
     }
     ComposedFrame {
         lines: frame.lines,

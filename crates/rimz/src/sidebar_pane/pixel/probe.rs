@@ -9,7 +9,10 @@ const MIN_PIXEL_TMUX_VERSION: (u32, u32, u32) = (3, 6, 0);
 const MIN_PIXEL_ZELLIJ_VERSION: (u32, u32, u32) = (0, 45, 0);
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(500);
 const KITTY_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
-const KITTY_PROBE_ID: u32 = 0x52_49_4d;
+pub(in crate::sidebar_pane) const KITTY_PROBE_ID: u32 = 0x52_49_4d;
+pub(in crate::sidebar_pane) const KITTY_GRAPHICS_QUERY: &[u8] =
+    b"\x1b_Ga=q,i=5392717,s=1,v=1,t=d,f=24;AAAA\x1b\\";
+const _: () = assert!(KITTY_PROBE_ID == 5_392_717);
 pub(in crate::sidebar_pane) const CAPS_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -60,9 +63,8 @@ fn probe_zellij_kitty_with(
         return ZellijKittySupport::BelowMinimum;
     }
 
-    let query = format!("\x1b_Ga=q,i={KITTY_PROBE_ID},s=1,v=1,t=d,f=24;AAAA\x1b\\");
     if source
-        .write_all(query.as_bytes())
+        .write_all(KITTY_GRAPHICS_QUERY)
         .and_then(|()| source.flush())
         .is_err()
     {

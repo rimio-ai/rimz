@@ -17,7 +17,340 @@ use std::sync::Arc;
 
 use ratatui::style::Color;
 
+use crate::MuxName;
 use crate::pixel_wire::{PLACEHOLDER, ROW_COLUMN_DIACRITICS};
+
+/// How pane-local meters and logos are placed in the terminal.
+///
+/// Tmux and standalone kitty/Ghostty use kitty unicode placeholders (`U=1` +
+/// U+10EEEE cells); Zellij does not support `U=1`, so it places images at cell
+/// coordinates with `C=1` and renders the underlying cells blank.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::sidebar_pane) enum PlacementMode {
+    Placeholders { wrap: bool },
+    CursorAddressed,
+}
+
+impl PlacementMode {
+    pub(in crate::sidebar_pane) fn for_mux(mux: MuxName) -> Self {
+        match mux {
+            MuxName::Tmux => Self::Placeholders { wrap: true },
+            MuxName::Zellij => Self::CursorAddressed,
+        }
+    }
+
+    pub(in crate::sidebar_pane) fn wrap(self) -> bool {
+        matches!(self, Self::Placeholders { wrap: true })
+    }
+
+    pub(in crate::sidebar_pane) fn is_cursor_addressed(self) -> bool {
+        matches!(self, Self::CursorAddressed)
+    }
+}
+
+/// Source-pixel sub-rectangle passed as kitty `x`/`y`/`w`/`h` keys when a
+/// cursor-addressed placement is clipped at a viewport or overlay edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct SourceCrop {
+    pub(super) x: u32,
+    pub(super) y: u32,
+    pub(super) w: u32,
+    pub(super) h: u32,
+}
+
+/// One cursor-addressed placement rectangle on screen (0-based cell origin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct PlacementTarget {
+    pub(super) col: u16,
+    pub(super) row: u16,
+    pub(super) cols: u16,
+    pub(super) rows: u16,
+    pub(super) crop: Option<SourceCrop>,
+}
+
+/// One contiguous horizontal run of placeholder cells on a screen row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RowSlice {
+    pub(super) image_id: u32,
+    pub(super) row: u16,
+    pub(super) col: u16,
+    pub(super) cols: u16,
+    pub(super) first_img_col: u16,
+    pub(super) img_row: u16,
+}
+
+/// Scan composed lines for placeholder cells whose image id `owns` accepts.
+/// Returns the visible image ids and, when `blank_cells` is set, blanks every
+/// owned placeholder span and merges contiguous horizontal runs per row.
+pub(super) fn observe_placeholder_spans(
+    lines: &mut [ratatui::text::Line<'static>],
+    width: u16,
+    height: u16,
+    blank_cells: bool,
+    owns: impl Fn(u32) -> bool,
+) -> (BTreeSet<u32>, Vec<RowSlice>) {
+    let mut visible = BTreeSet::new();
+    let mut slices = Vec::new();
+    for (row_idx, line) in lines.iter_mut().enumerate() {
+        let on_screen_row = row_idx < usize::from(height);
+        let row = row_idx as u16;
+        let mut col = 0usize;
+        let mut current: Option<RowSlice> = None;
+
+        for span in &mut line.spans {
+            let span_w = span.width();
+            if let Some(image_id) = placeholder_image_id(span.style.fg).filter(|id| owns(*id))
+                && let Some((img_row, img_col)) = parse_placeholder_cluster(span.content.as_ref())
+            {
+                if blank_cells {
+                    span.content = std::borrow::Cow::Borrowed(" ");
+                    span.style.fg = None;
+                }
+                if on_screen_row && col < usize::from(width) {
+                    visible.insert(image_id);
+                    if blank_cells {
+                        if let Some(slice) = current.as_mut().filter(|slice| {
+                            slice.image_id == image_id
+                                && slice.img_row == img_row
+                                && usize::from(slice.col) + usize::from(slice.cols) == col
+                                && slice.first_img_col + slice.cols == img_col
+                        }) {
+                            slice.cols += 1;
+                        } else {
+                            slices.extend(current.replace(RowSlice {
+                                image_id,
+                                row,
+                                col: col as u16,
+                                cols: 1,
+                                first_img_col: img_col,
+                                img_row,
+                            }));
+                        }
+                    }
+                } else {
+                    slices.extend(current.take());
+                }
+            } else {
+                slices.extend(current.take());
+            }
+            col += span_w;
+        }
+        slices.extend(current);
+    }
+    (visible, slices)
+}
+
+/// Trim or drop every placement rectangle overlapping `occluder`.
+pub(super) fn occlude_placements(
+    placements: &mut BTreeMap<u32, Vec<PlacementTarget>>,
+    occluder: ratatui::layout::Rect,
+    cell_size: impl Fn(u32) -> Option<(u32, u32)>,
+) {
+    let previous = std::mem::take(placements);
+    for (image_id, targets) in previous {
+        let Some((cell_w, cell_h)) = cell_size(image_id) else {
+            continue;
+        };
+        let trimmed: Vec<PlacementTarget> = targets
+            .into_iter()
+            .flat_map(|target| subtract_rect(target, occluder, cell_w, cell_h))
+            .collect();
+        if !trimmed.is_empty() {
+            placements.insert(image_id, trimmed);
+        }
+    }
+}
+
+/// Trim or split `target` so no placed cell overlaps `occluder`.
+fn subtract_rect(
+    target: PlacementTarget,
+    occluder: ratatui::layout::Rect,
+    cell_w: u32,
+    cell_h: u32,
+) -> Vec<PlacementTarget> {
+    let t_left = target.col;
+    let t_right = target.col.saturating_add(target.cols);
+    let t_top = target.row;
+    let t_bottom = target.row.saturating_add(target.rows);
+    let o_left = occluder.x;
+    let o_right = occluder.right();
+    let o_top = occluder.y;
+    let o_bottom = occluder.bottom();
+    if occluder.width == 0
+        || occluder.height == 0
+        || t_right <= o_left
+        || o_right <= t_left
+        || t_bottom <= o_top
+        || o_bottom <= t_top
+    {
+        return vec![target];
+    }
+
+    let base_x = target.crop.map_or(0, |crop| crop.x);
+    let base_y = target.crop.map_or(0, |crop| crop.y);
+    let slice = |col: u16, row: u16, cols: u16, rows: u16| PlacementTarget {
+        col,
+        row,
+        cols,
+        rows,
+        crop: Some(SourceCrop {
+            x: base_x + u32::from(col - target.col) * cell_w,
+            y: base_y + u32::from(row - target.row) * cell_h,
+            w: u32::from(cols) * cell_w,
+            h: u32::from(rows) * cell_h,
+        }),
+    };
+
+    let mut out = Vec::new();
+    if t_top < o_top {
+        out.push(slice(t_left, t_top, target.cols, o_top - t_top));
+    }
+    let mid_top = t_top.max(o_top);
+    let mid_bottom = t_bottom.min(o_bottom);
+    let mid_rows = mid_bottom.saturating_sub(mid_top);
+    if mid_rows > 0 {
+        if t_left < o_left {
+            out.push(slice(t_left, mid_top, o_left - t_left, mid_rows));
+        }
+        if t_right > o_right {
+            out.push(slice(o_right, mid_top, t_right - o_right, mid_rows));
+        }
+    }
+    if t_bottom > o_bottom {
+        out.push(slice(t_left, o_bottom, target.cols, t_bottom - o_bottom));
+    }
+    out
+}
+
+/// Pane-local cursor-addressed image residency for Zellij.
+///
+/// Tracks transmitted image content separately from active on-screen
+/// placements so unchanged placements emit zero bytes, moved placements are
+/// deleted before re-placing, retransmitting an image id re-places every
+/// visible instance, absent images are freed with `d=I` so Zellij's
+/// session-wide store cannot silently evict a refcount-0 image out from under
+/// `resident`, and every pixel-to-cell transition deletes this pane's ids.
+#[derive(Debug)]
+pub(super) struct CursorResidency<C> {
+    resident: BTreeMap<u32, C>,
+    active: BTreeMap<u32, Vec<(u32, PlacementTarget)>>,
+}
+
+impl<C: Clone + Eq> CursorResidency<C> {
+    pub(super) fn new() -> Self {
+        Self {
+            resident: BTreeMap::new(),
+            active: BTreeMap::new(),
+        }
+    }
+
+    pub(super) fn sync<W: Write>(
+        &mut self,
+        writer: &mut W,
+        desired: &BTreeMap<u32, (&C, &[PlacementTarget])>,
+        mut png_for: impl FnMut(u32, &C) -> Arc<[u8]>,
+        screen_cleared: bool,
+        force_replace: bool,
+        _permit: &ImagePermit,
+    ) -> io::Result<()> {
+        if screen_cleared {
+            // Zellij's `CSI 2 J` / `CSI 3 J` frees image data when a clear
+            // removes an image's last placement, so forget both residency and
+            // active placements and retransmit every visible image.
+            self.resident.clear();
+            self.active.clear();
+        }
+        let wanted: BTreeSet<u32> = desired
+            .iter()
+            .filter(|(_, (_, targets))| !targets.is_empty())
+            .map(|(&image_id, _)| image_id)
+            .collect();
+
+        let absent: Vec<u32> = self
+            .resident
+            .keys()
+            .chain(self.active.keys())
+            .copied()
+            .filter(|id| !wanted.contains(id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for image_id in absent {
+            self.resident.remove(&image_id);
+            self.active.remove(&image_id);
+            write_graphics(writer, &delete(image_id))?;
+        }
+
+        for (&image_id, &(content, targets)) in desired {
+            if targets.is_empty() {
+                continue;
+            }
+            if self.resident.get(&image_id) != Some(content) {
+                let png = png_for(image_id, content);
+                write_graphics(writer, &transmit_png(image_id, &png))?;
+                self.resident.insert(image_id, content.clone());
+                // Zellij drops all prior placements of an id when that id is retransmitted.
+                self.active.remove(&image_id);
+            }
+
+            let mut current = self.active.remove(&image_id).unwrap_or_default();
+            if force_replace {
+                for (old_p, _) in current.drain(..) {
+                    write_graphics(writer, &delete_placement(image_id, old_p))?;
+                }
+            }
+
+            let mut kept = Vec::new();
+            let mut to_place = Vec::new();
+            for &target in targets {
+                if let Some(pos) = current.iter().position(|(_, existing)| *existing == target) {
+                    kept.push(current.remove(pos));
+                } else {
+                    to_place.push(target);
+                }
+            }
+            // Delete vanished or moved placements before placing replacements.
+            for (old_p, _) in current {
+                write_graphics(writer, &delete_placement(image_id, old_p))?;
+            }
+            let mut used: BTreeSet<u32> = kept.iter().map(|(p, _)| *p).collect();
+            let mut next_p = 1u32;
+            for target in to_place {
+                while used.contains(&next_p) {
+                    next_p += 1;
+                }
+                let placement_id = next_p;
+                next_p += 1;
+                used.insert(placement_id);
+                write_graphics(writer, &cursor_place(image_id, placement_id, target))?;
+                kept.push((placement_id, target));
+            }
+            self.active.insert(image_id, kept);
+        }
+        Ok(())
+    }
+
+    /// Delete every image and placement tracked for this pane without requiring
+    /// a fresh host permit. Zellij image ids are strictly pane-local, so no
+    /// other pane's sweep can clean up placements left by a lost permit, mirror
+    /// frame, slot release, or unpermitted teardown.
+    pub(super) fn clear_pane_local<W: Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        let mut ids: BTreeSet<u32> = std::mem::take(&mut self.resident).into_keys().collect();
+        ids.extend(std::mem::take(&mut self.active).into_keys());
+        for image_id in ids {
+            write_graphics(writer, &delete(image_id))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn clear<W: Write>(
+        &mut self,
+        writer: &mut W,
+        _permit: &ImagePermit,
+    ) -> io::Result<()> {
+        self.clear_pane_local(writer)
+    }
+}
 
 const ESC: u8 = 0x1b;
 pub(super) const BEGIN_SYNC: &[u8] = b"\x1b[?2026h";
@@ -322,6 +655,48 @@ fn delete(image_id: u32) -> Vec<u8> {
     kitty_escape(&format!("a=d,d=I,i={image_id},q=2"), &[])
 }
 
+pub(super) fn delete_placement(image_id: u32, placement_id: u32) -> Vec<u8> {
+    kitty_escape(&format!("a=d,d=i,i={image_id},p={placement_id},q=2"), &[])
+}
+
+pub(super) fn cursor_place(image_id: u32, placement_id: u32, target: PlacementTarget) -> Vec<u8> {
+    debug_assert!(placement_id >= 1);
+    let row = u32::from(target.row) + 1;
+    let col = u32::from(target.col) + 1;
+    let mut out = format!("\x1b[{row};{col}H").into_bytes();
+    let control = match target.crop {
+        Some(SourceCrop { x, y, w, h }) => format!(
+            "a=p,i={image_id},p={placement_id},c={},r={},x={x},y={y},w={w},h={h},C=1,q=2",
+            target.cols, target.rows
+        ),
+        None => format!(
+            "a=p,i={image_id},p={placement_id},c={},r={},C=1,q=2",
+            target.cols, target.rows
+        ),
+    };
+    out.extend_from_slice(&kitty_escape(&control, &[]));
+    out
+}
+
+fn parse_placeholder_cluster(text: &str) -> Option<(u16, u16)> {
+    let mut chars = text.chars();
+    if chars.next()? != PLACEHOLDER {
+        return None;
+    }
+    let row = ROW_COLUMN_DIACRITICS.binary_search(&chars.next()?).ok()? as u16;
+    let col = ROW_COLUMN_DIACRITICS.binary_search(&chars.next()?).ok()? as u16;
+    chars.next().is_none().then_some((row, col))
+}
+
+fn placeholder_image_id(color: Option<Color>) -> Option<u32> {
+    match color {
+        Some(Color::Rgb(red, green, blue)) => {
+            Some(u32::from(red) << 16 | u32::from(green) << 8 | u32::from(blue))
+        }
+        _ => None,
+    }
+}
+
 fn kitty_escape(control: &str, payload: &[u8]) -> Vec<u8> {
     let mut out = b"\x1b_G".to_vec();
     out.extend_from_slice(control.as_bytes());
@@ -534,5 +909,256 @@ mod tests {
         assert!(text.contains("\u{10eeee}\u{030d}\u{0305}"));
         assert!(text.contains("\u{10eeee}\u{030d}\u{030d}"));
         assert!(text.ends_with("\x1b[0m"));
+    }
+
+    #[test]
+    fn cursor_place_and_delete_placement_encode_exact_zellij_bytes() {
+        let target = PlacementTarget {
+            col: 3,
+            row: 7,
+            cols: 12,
+            rows: 1,
+            crop: None,
+        };
+        assert_eq!(
+            cursor_place(42, 1, target),
+            b"\x1b[8;4H\x1b_Ga=p,i=42,p=1,c=12,r=1,C=1,q=2;\x1b\\".to_vec()
+        );
+        let cropped = PlacementTarget {
+            col: 1,
+            row: 0,
+            cols: 9,
+            rows: 2,
+            crop: Some(SourceCrop {
+                x: 0,
+                y: 64,
+                w: 288,
+                h: 128,
+            }),
+        };
+        assert_eq!(
+            cursor_place(99, 2, cropped),
+            b"\x1b[1;2H\x1b_Ga=p,i=99,p=2,c=9,r=2,x=0,y=64,w=288,h=128,C=1,q=2;\x1b\\".to_vec()
+        );
+        assert_eq!(
+            delete_placement(42, 2),
+            b"\x1b_Ga=d,d=i,i=42,p=2,q=2;\x1b\\".to_vec()
+        );
+    }
+
+    #[test]
+    fn placeholder_cluster_round_trips_row_and_col_and_rejects_garbage() {
+        assert!(ROW_COLUMN_DIACRITICS.windows(2).all(|w| w[0] < w[1]));
+        for (row, col) in [(0, 0), (0, 1), (1, 0), (3, 8), (296, 296)] {
+            assert_eq!(
+                parse_placeholder_cluster(&placeholder_cluster(row, col)),
+                Some((row, col))
+            );
+        }
+        assert_eq!(parse_placeholder_cluster(" "), None);
+        assert_eq!(parse_placeholder_cluster("\u{10eeee}"), None);
+        assert_eq!(parse_placeholder_cluster("\u{10eeee}\u{0305}"), None);
+        assert_eq!(
+            parse_placeholder_cluster("\u{10eeee}\u{0305}\u{0305}x"),
+            None
+        );
+        assert_eq!(
+            placeholder_image_id(Some(image_id_color(0x52_0100))),
+            Some(0x52_0100)
+        );
+        assert_eq!(placeholder_image_id(None), None);
+        assert_eq!(placeholder_image_id(Some(Color::Red)), None);
+    }
+
+    #[test]
+    fn cursor_residency_handles_steady_move_duplicate_retransmit_clear_and_resize() {
+        let permit = ImagePermit::for_test();
+        let png: Arc<[u8]> = Arc::from(encode_png(1, 1, &[1, 2, 3, 255]));
+        let mut residency = CursorResidency::<u8>::new();
+        let t1 = PlacementTarget {
+            col: 2,
+            row: 4,
+            cols: 8,
+            rows: 1,
+            crop: None,
+        };
+        let t2 = PlacementTarget {
+            col: 2,
+            row: 10,
+            cols: 8,
+            rows: 1,
+            crop: None,
+        };
+        let t2_moved = PlacementTarget { row: 11, ..t2 };
+
+        // 1. First frame: duplicate id gets one transmit and two distinct placement ids.
+        let targets = [t1, t2];
+        let mut desired = BTreeMap::new();
+        desired.insert(10, (&1u8, targets.as_slice()));
+        let mut out = Vec::new();
+        let mut renders = 0;
+        residency
+            .sync(
+                &mut out,
+                &desired,
+                |_, _| {
+                    renders += 1;
+                    Arc::clone(&png)
+                },
+                false,
+                false,
+                &permit,
+            )
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(renders, 1);
+        assert_eq!(text.matches("a=t,").count(), 1, "{text}");
+        assert!(text.contains("\x1b[5;3H\x1b_Ga=p,i=10,p=1,c=8,r=1,C=1,q=2;\x1b\\"));
+        assert!(text.contains("\x1b[11;3H\x1b_Ga=p,i=10,p=2,c=8,r=1,C=1,q=2;\x1b\\"));
+        assert!(!text.contains("U=1"));
+
+        // 2. Unchanged frame emits zero bytes.
+        let mut out = Vec::new();
+        residency
+            .sync(
+                &mut out,
+                &desired,
+                |_, _| panic!("cached"),
+                false,
+                false,
+                &permit,
+            )
+            .unwrap();
+        assert!(out.is_empty());
+
+        // 3. Moving one instance deletes its old placement first, leaves untouched instance alone.
+        let moved_targets = [t1, t2_moved];
+        let mut desired_moved = BTreeMap::new();
+        desired_moved.insert(10, (&1u8, moved_targets.as_slice()));
+        let mut out = Vec::new();
+        residency
+            .sync(
+                &mut out,
+                &desired_moved,
+                |_, _| panic!("no retransmit"),
+                false,
+                false,
+                &permit,
+            )
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("a=t,"), "{text}");
+        let del_pos = text.find("a=d,d=i,i=10,p=2,q=2;").expect("delete old p=2");
+        let place_pos = text
+            .find("\x1b[12;3H\x1b_Ga=p,i=10,p=2,c=8,r=1,C=1,q=2;\x1b\\")
+            .expect("place moved");
+        assert!(del_pos < place_pos, "delete precedes re-place: {text}");
+        assert!(!text.contains("p=1"), "unchanged p=1 untouched: {text}");
+
+        // 4. Content change retransmits and re-places EVERY visible instance (Zellij drops on retransmit).
+        let mut desired_new = BTreeMap::new();
+        desired_new.insert(10, (&2u8, moved_targets.as_slice()));
+        let mut out = Vec::new();
+        residency
+            .sync(
+                &mut out,
+                &desired_new,
+                |_, _| Arc::clone(&png),
+                false,
+                false,
+                &permit,
+            )
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.matches("a=t,").count(), 1, "{text}");
+        assert!(text.contains("\x1b[5;3H\x1b_Ga=p,i=10,p=1,c=8,r=1,C=1,q=2;\x1b\\"));
+        assert!(text.contains("\x1b[12;3H\x1b_Ga=p,i=10,p=2,c=8,r=1,C=1,q=2;\x1b\\"));
+
+        // 5. Whole-pane clear frees Zellij's image store, so sync retransmits and re-places.
+        let mut out = Vec::new();
+        let mut clear_renders = 0;
+        residency
+            .sync(
+                &mut out,
+                &desired_new,
+                |_, _| {
+                    clear_renders += 1;
+                    Arc::clone(&png)
+                },
+                true,
+                false,
+                &permit,
+            )
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(clear_renders, 1, "clear retransmits image data");
+        assert_eq!(text.matches("a=t,").count(), 1, "{text}");
+        assert!(!text.contains("a=d,"), "{text}");
+        assert_eq!(text.matches("a=p,").count(), 2, "{text}");
+        assert!(
+            text.find("a=t,").unwrap() < text.find("a=p,").unwrap(),
+            "transmit precedes place after clear: {text}"
+        );
+
+        // 6. Force re-place (pixel-only winsize) deletes then re-places without retransmit.
+        let mut out = Vec::new();
+        residency
+            .sync(
+                &mut out,
+                &desired_new,
+                |_, _| panic!("no retransmit on resize"),
+                false,
+                true,
+                &permit,
+            )
+            .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("a=t,"), "{text}");
+        assert_eq!(text.matches("a=d,d=i,").count(), 2, "{text}");
+        assert_eq!(text.matches("a=p,").count(), 2, "{text}");
+
+        // 7. Disappearing image frees its image data with d=I so Zellij cannot
+        // silently evict a refcount-0 entry; returning with the same content
+        // retransmits before placing.
+        let empty = BTreeMap::new();
+        let mut out = Vec::new();
+        residency
+            .sync(
+                &mut out,
+                &empty,
+                |_, _| panic!("none"),
+                false,
+                false,
+                &permit,
+            )
+            .unwrap();
+        assert_eq!(out, b"\x1b_Ga=d,d=I,i=10,q=2;\x1b\\".to_vec());
+
+        let mut return_out = Vec::new();
+        residency
+            .sync(
+                &mut return_out,
+                &desired_new,
+                |_, _| Arc::clone(&png),
+                false,
+                false,
+                &permit,
+            )
+            .unwrap();
+        let return_text = String::from_utf8(return_out).unwrap();
+        assert_eq!(return_text.matches("a=t,").count(), 1, "{return_text}");
+        assert_eq!(return_text.matches("a=p,").count(), 2, "{return_text}");
+        assert!(
+            return_text.find("a=t,").unwrap() < return_text.find("a=p,").unwrap(),
+            "retransmit precedes place on return: {return_text}"
+        );
+
+        // 8. clear_pane_local frees resident image data (d=I), then emits 0 bytes when empty.
+        let mut out = Vec::new();
+        residency.clear_pane_local(&mut out).unwrap();
+        assert_eq!(out, b"\x1b_Ga=d,d=I,i=10,q=2;\x1b\\".to_vec());
+        let mut again = Vec::new();
+        residency.clear_pane_local(&mut again).unwrap();
+        assert!(again.is_empty());
     }
 }

@@ -195,6 +195,7 @@ fn hello(instance_id: &SidebarInstanceId) -> Hello {
         supervisor_build: Some("build-a".to_owned()),
         tick_seconds: 1,
         refresh_ms: None,
+        kitty_query_replies: false,
     }
 }
 
@@ -1665,4 +1666,39 @@ fn host_startup_raises_a_default_open_file_limit() {
     raise_open_file_limit();
     let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
     assert_eq!(soft, open_file_soft_target(1_024, hard, OPEN_FILE_TARGET));
+}
+
+#[test]
+fn zellij_host_sends_kitty_query_only_when_supervisor_advertises_reply_recognition() {
+    use crate::sidebar_pane::pixel::probe::KITTY_GRAPHICS_QUERY;
+
+    let room = Room::new();
+    let mut old_pty = Pty::open(40, 12);
+    let old_id = SidebarInstanceId::new();
+    let mut old_hello = hello(&old_id);
+    old_hello.kitty_query_replies = false;
+    let _old_pane = room.attach_hello(&old_pty, old_hello, room.connect());
+    eventually("old supervisor heartbeat", || {
+        room.heartbeat(&old_id).is_some()
+    });
+    let old_bytes = old_pty.drain();
+    assert!(
+        !old_bytes
+            .windows(KITTY_GRAPHICS_QUERY.len())
+            .any(|window| window == KITTY_GRAPHICS_QUERY),
+        "older supervisor must not receive kitty query bytes"
+    );
+
+    let mut new_pty = Pty::open(40, 12);
+    let new_id = SidebarInstanceId::new();
+    let mut new_hello = hello(&new_id);
+    new_hello.kitty_query_replies = true;
+    let _new_pane = room.attach_hello(&new_pty, new_hello, room.connect());
+    let mut new_bytes = Vec::new();
+    eventually("new supervisor receives kitty query on attach", || {
+        new_bytes.extend(new_pty.drain());
+        new_bytes
+            .windows(KITTY_GRAPHICS_QUERY.len())
+            .any(|window| window == KITTY_GRAPHICS_QUERY)
+    });
 }

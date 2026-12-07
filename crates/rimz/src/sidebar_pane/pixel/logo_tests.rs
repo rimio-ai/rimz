@@ -349,7 +349,7 @@ fn logo_ids_stay_between_the_sprites_and_the_meters_and_free_when_unseen() {
     );
     assert!(super::super::sprite_image_id(BASE, 71) < BASE + LOGO_ID_OFFSET);
 
-    logos.observe_visible(&[placeholder(held[3])]);
+    logos.observe_frame(&mut [placeholder(held[3])], u16::MAX, u16::MAX, false);
     assert_eq!(
         logos
             .visible_images()
@@ -373,8 +373,8 @@ fn a_logo_transmits_once_moves_with_its_box_and_is_deleted_when_gone() {
     let mut painter = LogoPainter::new(false);
     let frame = |logos: &mut LogoPixels, painter: &mut LogoPainter, logo_box| {
         let image_id = logos.intern(shipped("codex"), RGB, 9, logo_box);
-        let lines = image_id.map(placeholder).into_iter().collect::<Vec<_>>();
-        logos.observe_visible(&lines);
+        let mut lines = image_id.map(placeholder).into_iter().collect::<Vec<_>>();
+        logos.observe_frame(&mut lines, u16::MAX, u16::MAX, false);
         let mut out = Vec::new();
         painter
             .ensure_transmitted(&mut out, logos, &permit)
@@ -398,7 +398,7 @@ fn a_logo_transmits_once_moves_with_its_box_and_is_deleted_when_gone() {
     );
 
     let mut out = Vec::new();
-    logos.observe_visible(&[]);
+    logos.observe_frame(&mut [], u16::MAX, u16::MAX, false);
     painter
         .ensure_transmitted(&mut out, &logos, &permit)
         .expect("write");
@@ -587,4 +587,143 @@ fn every_shipped_logo_meets_one_limit_at_the_default_aspect() {
             image.height
         );
     }
+}
+
+fn logo_row(prefix: &str, image_id: u32, img_row: u16, cols: u16) -> Line<'static> {
+    let style = Style::default().fg(super::super::image_id_color(image_id));
+    let mut spans = Vec::new();
+    if !prefix.is_empty() {
+        spans.push(Span::raw(prefix.to_owned()));
+    }
+    spans.extend(
+        (0..cols).map(|col| Span::styled(super::super::placeholder_cluster(img_row, col), style)),
+    );
+    Line::from(spans)
+}
+
+#[test]
+fn cursor_addressed_logo_blanks_cells_and_crops_clipped_rows_without_retransmit() {
+    let permit = ImagePermit::for_test();
+    let logo_box = LogoBox::centred_on(4); // 4 rows, cell_h = 64
+    let mut logos = ready(&[(shipped("codex"), RGB)], logo_box);
+    let image_id = logos
+        .intern(shipped("codex"), RGB, 9, logo_box)
+        .expect("logo id");
+    let mut painter = LogoPainter::with_mode(super::super::PlacementMode::CursorAddressed);
+
+    // Full 4-row logo starting at row 1, col 1.
+    let mut lines = vec![
+        Line::from("header"),
+        logo_row(" ", image_id, 0, 9),
+        logo_row(" ", image_id, 1, 9),
+        logo_row(" ", image_id, 2, 9),
+        logo_row(" ", image_id, 3, 9),
+    ];
+    logos.observe_frame(&mut lines, 40, 10, true);
+    for line in &lines {
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            !text.contains('\u{10eeee}'),
+            "no U+10EEEE in Zellij: {text:?}"
+        );
+    }
+    let mut first = Vec::new();
+    painter
+        .sync_cursor(&mut first, &logos, false, false, &permit)
+        .unwrap();
+    let first_text = String::from_utf8(first).unwrap();
+    assert_eq!(first_text.matches("a=t,").count(), 1, "{first_text}");
+    assert!(!first_text.contains("U=1"), "{first_text}");
+    assert!(
+        first_text.contains(&format!(
+            "\x1b[2;2H\x1b_Ga=p,i={image_id},p=1,c=9,r=4,C=1,q=2;\x1b\\"
+        )),
+        "{first_text}"
+    );
+
+    // Clipped at the top: only image rows 1 and 2 appear on screen rows 0..2.
+    let mut clipped = vec![logo_row(" ", image_id, 1, 9), logo_row(" ", image_id, 2, 9)];
+    logos.observe_frame(&mut clipped, 40, 10, true);
+    let mut second = Vec::new();
+    painter
+        .sync_cursor(&mut second, &logos, false, false, &permit)
+        .unwrap();
+    let second_text = String::from_utf8(second).unwrap();
+    assert!(
+        !second_text.contains("a=t,"),
+        "no retransmit on crop: {second_text}"
+    );
+    let del = second_text
+        .find(&format!("a=d,d=i,i={image_id},p=1,q=2;"))
+        .expect("old placement deleted first");
+    let crop_place = second_text
+        .find(&format!(
+            "\x1b[1;2H\x1b_Ga=p,i={image_id},p=1,c=9,r=2,x=0,y=64,w=288,h=128,C=1,q=2;\x1b\\"
+        ))
+        .expect("cropped placement emitted");
+    assert!(
+        del < crop_place,
+        "delete precedes cropped place: {second_text}"
+    );
+}
+
+#[test]
+fn cursor_addressed_stacked_duplicate_logos_get_distinct_placement_ids() {
+    let permit = ImagePermit::for_test();
+    let logo_box = LogoBox::centred_on(3); // 3 rows
+    let mut logos = ready(&[(shipped("claude"), RGB)], logo_box);
+    let image_id = logos
+        .intern(shipped("claude"), RGB, 9, logo_box)
+        .expect("logo id");
+    let mut painter = LogoPainter::with_mode(super::super::PlacementMode::CursorAddressed);
+
+    // Two stacked blocks immediately adjacent (0 blank lines between) sharing image_id.
+    let mut lines = vec![
+        logo_row(" ", image_id, 0, 9),
+        logo_row(" ", image_id, 1, 9),
+        logo_row(" ", image_id, 2, 9),
+        logo_row(" ", image_id, 0, 9),
+        logo_row(" ", image_id, 1, 9),
+        logo_row(" ", image_id, 2, 9),
+    ];
+    logos.observe_frame(&mut lines, 40, 10, true);
+    let mut out = Vec::new();
+    painter
+        .sync_cursor(&mut out, &logos, false, false, &permit)
+        .unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.matches("a=t,").count(), 1, "{text}");
+    assert!(text.contains(&format!(
+        "\x1b[1;2H\x1b_Ga=p,i={image_id},p=1,c=9,r=3,C=1,q=2;\x1b\\"
+    )));
+    assert!(text.contains(&format!(
+        "\x1b[4;2H\x1b_Ga=p,i={image_id},p=2,c=9,r=3,C=1,q=2;\x1b\\"
+    )));
+
+    // Remove the second block: deletes only p=2, leaves p=1 untouched.
+    let mut one = vec![
+        logo_row(" ", image_id, 0, 9),
+        logo_row(" ", image_id, 1, 9),
+        logo_row(" ", image_id, 2, 9),
+    ];
+    logos.observe_frame(&mut one, 40, 10, true);
+    let mut out = Vec::new();
+    painter
+        .sync_cursor(&mut out, &logos, false, false, &permit)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("\x1b_Ga=d,d=i,i={image_id},p=2,q=2;\x1b\\")
+    );
+
+    // Remove both: frees image id with d=I.
+    logos.observe_frame(&mut [], 40, 10, true);
+    let mut out = Vec::new();
+    painter
+        .sync_cursor(&mut out, &logos, false, false, &permit)
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("\x1b_Ga=d,d=I,i={image_id},q=2;\x1b\\")
+    );
 }

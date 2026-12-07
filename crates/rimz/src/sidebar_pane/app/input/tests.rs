@@ -558,6 +558,8 @@ fn control_words_never_start_with_brace() {
         RELOAD_CONTROL_WORD.to_owned(),
         "scroll:up".to_owned(),
         "scroll:down".to_owned(),
+        KITTY_QUERY_OK.to_owned(),
+        KITTY_QUERY_UNSUPPORTED.to_owned(),
     ];
     for (code, mods) in [
         (KeyCode::Up, KeyModifiers::NONE),
@@ -828,4 +830,17 @@ fn the_effect_defaults_reach_their_actions() {
     ] {
         assert_eq!(press_all(&keymap, &[key]), [action], "{key:?}");
     }
+}
+
+#[test]
+fn kitty_query_reply_words_decode_to_typed_wakeups() {
+    assert_eq!(
+        decode_wakeup(KITTY_QUERY_OK.as_bytes()),
+        Wakeup::KittyQueryReply { supported: true }
+    );
+    assert_eq!(
+        decode_wakeup(KITTY_QUERY_UNSUPPORTED.as_bytes()),
+        Wakeup::KittyQueryReply { supported: false }
+    );
+    assert_eq!(decode_wakeup(b"kitty-query:other"), Wakeup::Tick);
 }

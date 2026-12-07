@@ -87,8 +87,8 @@ fn without_logos(dashboard: &Dashboard<'_>) -> Vec<Line<'static>> {
 
 fn draw(dashboard: &Dashboard<'_>, pixels: &mut MeterPixels) -> Vec<Line<'static>> {
     pixels.begin_frame();
-    let lines = dashboard.block_with(Some(pixels)).lines;
-    pixels.observe_visible(&lines);
+    let mut lines = dashboard.block_with(Some(pixels)).lines;
+    pixels.observe_frame(&mut lines, u16::MAX, u16::MAX);
     lines
 }
 

@@ -40,7 +40,15 @@ impl Room {
     fn hello(&self) -> Hello {
         hello_for(&self.config, Some("build-a"), None)
     }
+}
 
+#[test]
+fn hello_for_advertises_kitty_query_reply_recognition() {
+    let room = Room::new();
+    assert!(room.hello().kitty_query_replies);
+}
+
+impl Room {
     fn recorded() -> (Self, crate::StatePaths, std::path::PathBuf) {
         let mut room = Self::new();
         let root = room._dir.path().join("project");

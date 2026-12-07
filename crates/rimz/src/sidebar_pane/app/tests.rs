@@ -60,7 +60,7 @@ fn kitty_commands(bytes: &[u8]) -> Vec<std::collections::BTreeMap<String, String
 
 fn compose_test_meters(ui: &mut UiState, frame: u32) {
     let pixels = ui.meter_pixels.as_mut().expect("pixels enabled");
-    let lines = (0..4)
+    let mut lines = (0..4)
         .map(|meter| {
             let id = pixels
                 .intern(crate::sidebar_pane::pixel::meter::MeterRaster::new(
@@ -78,7 +78,7 @@ fn compose_test_meters(ui: &mut UiState, frame: u32) {
             ))
         })
         .collect::<Vec<_>>();
-    pixels.observe_visible(&lines);
+    pixels.observe_frame(&mut lines, u16::MAX, u16::MAX);
 }
 
 #[test]
@@ -1324,7 +1324,7 @@ fn meter_transmission_paints_visible_rasters_once() {
     ui.meter_pixels
         .as_mut()
         .expect("meter pixels")
-        .observe_visible(&[placeholder]);
+        .observe_frame(&mut [placeholder], u16::MAX, u16::MAX);
 
     let mut first = Vec::new();
     painter
