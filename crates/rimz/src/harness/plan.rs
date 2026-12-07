@@ -869,7 +869,8 @@ pub struct ProfilePromptFileError {
     path: PathBuf,
 }
 
-/// The one cell of a multi-cell spec that failed to resolve, so a failed definition refuses by name.
+/// The one cell of a multi-cell spec that failed to resolve, so a failed definition refuses by
+/// name.
 fn unknown_cell(err: &crate::harness::spec::LayoutErr) -> Option<&str> {
     match err {
         crate::harness::spec::LayoutErr::UnknownCell(unknown) => Some(&unknown.word),

@@ -1,4 +1,5 @@
-//! Integration coverage for interactive peer launches and the supervised agent launch shell wrapper.
+//! Integration coverage for interactive peer launches and the supervised agent launch shell
+//! wrapper.
 
 #[cfg(unix)]
 #[path = "opencode_session_step.rs"]
@@ -376,7 +377,8 @@ fn child_resolves_parent_temp_unit_when_runtime_projection_drops_parent() {
             None => None,
         };
 
-        // 1. Launch (`rimz agents exec`): resolves the parent's temp unit without ParentUnitMissing.
+        // 1. Launch (`rimz agents exec`): resolves the parent's temp unit without
+        //    ParentUnitMissing.
         let mut request = fresh_exec("codex", None);
         request.subagent = true;
         request.identity.name = Some("fox".into());
@@ -9943,7 +9945,8 @@ fn subagents_prepare_checks_only_the_launched_spec_and_follows_caller_kind_base(
         .collect();
     assert_eq!(names, vec!["advisor"], "listed={listed}");
 
-    // Through `supervised::prepare`: L listed (`advisor`) with `--harness codex` passes the allowlist.
+    // Through `supervised::prepare`: L listed (`advisor`) with `--harness codex` passes the
+    // allowlist.
     let mut allowed_cmd = live_rimz(&env);
     allowed_cmd.args(["subagents", "advisor", "--harness", "codex", "Check."]);
     for (k, v) in caller_env {
@@ -11006,8 +11009,8 @@ fn fresh_team_hook_trust_fix_works_from_live_team_lane_and_room_root() {
             launch_args.extend(["--account", name]);
         }
 
-        // 1. Fresh team launch from the live team worktree lane refuses under the Team class
-        //    with a bare-kind fix rather than a role or profile name.
+        // 1. Fresh team launch from the live team worktree lane refuses under the Team class with a
+        //    bare-kind fix rather than a role or profile name.
         let refused = run_agents(&cwd, &launch_args);
         let refused_stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(
@@ -11977,8 +11980,9 @@ esac"#,
         .watch(&store.paths().runs_dir, notify::RecursiveMode::NonRecursive)
         .unwrap();
     let run_file = store.paths().runs_dir.join(format!("{}.json", run.run_id));
-    // After provider registration there is at most one setup read. Without the hold, the first poll and exit settlement add only four reads (no parent/report fleet).
-    // Six opens therefore prove repeated live monitor polls, not just spawn or teardown.
+    // After provider registration there is at most one setup read. Without the hold, the first poll
+    // and exit settlement add only four reads (no parent/report fleet). Six opens therefore
+    // prove repeated live monitor polls, not just spawn or teardown.
     let mut opens = 0;
     while opens < 6 && wrapper.try_wait().unwrap().is_none() {
         assert!(
@@ -13130,8 +13134,8 @@ fn existing_worktree_without_work_is_entered_without_asking() {
     }
 }
 
-/// A tree `rimz worktree new --from-pr` made is entered without `--existing` while its `HEAD` is the
-/// PR head, whichever way it was checked out: same-repository, fork, review-only, or external
+/// A tree `rimz worktree new --from-pr` made is entered without `--existing` while its `HEAD` is
+/// the PR head, whichever way it was checked out: same-repository, fork, review-only, or external
 /// after `--allow-external`. A commit only the tree has makes each refuse until `--existing` is
 /// passed.
 #[cfg(unix)]
@@ -16473,7 +16477,8 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
         "Pinned worker.",
     );
 
-    // Kindless inherit profile has no parent on `agents explain --subagent-profile`: refuses with fix.
+    // Kindless inherit profile has no parent on `agents explain --subagent-profile`: refuses with
+    // fix.
     let refused = env
         .rimz()
         .args(["agents", "explain", "general", "--subagent-profile"])
@@ -16768,8 +16773,8 @@ fn legacy_agent_override_diagnostic_emits_only_at_real_launch_and_never_on_secon
         "preflight, plan, and hold must emit zero discard diagnostics"
     );
 
-    // 3. Actual relaunch through `rimz agents exec` emits exactly one diagnostic after spawn
-    //    and writes the converted record on attach.
+    // 3. Actual relaunch through `rimz agents exec` emits exactly one diagnostic after spawn and
+    //    writes the converted record on attach.
     let shim_path = write_env_dump_shim(&env, "claude");
     let shim_dir = shim_path.parent().expect("shim dir");
     let dump = env.home_root.join("legacy-diag-env.dump");

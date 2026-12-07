@@ -1550,7 +1550,8 @@ fn uninstall_validates_config_and_record_before_touching_hooks_and_cycle_keeps_h
         "malformed config.toml must leave hooks/rimz.json untouched on uninstall"
     );
 
-    // Malformed displaced-table record fails uninstall before mutating hooks/rimz.json or config.toml.
+    // Malformed displaced-table record fails uninstall before mutating hooks/rimz.json or
+    // config.toml.
     let home = GrokHome::new_named();
     let env = home.env();
     std::fs::write(
@@ -1706,8 +1707,8 @@ fn mcp_server_table_installs_restores_displaced_user_table_and_tracks_shipped_st
         ShippedMcpState::Missing
     );
 
-    // 2. Displaced user `[mcp_servers.rimz]` (including nested subtable and comments) is saved
-    //    to mode-0600 `rimz-mcp-server.toml`, kept across reinstall, and restored byte-for-byte.
+    // 2. Displaced user `[mcp_servers.rimz]` (including nested subtable and comments) is saved to
+    //    mode-0600 `rimz-mcp-server.toml`, kept across reinstall, and restored byte-for-byte.
     let home = GrokHome::new_named();
     let user_mcp = concat!(
         "# User config\n",

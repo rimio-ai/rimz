@@ -1,4 +1,5 @@
-//! Wakeup codec: the pure mapping between crossterm events, input words, room event envelopes, and the [`Wakeup`] an attachment dispatches. Selection and focus handling stay in [`super`].
+//! Wakeup codec: the pure mapping between crossterm events, input words, room event envelopes, and
+//! the [`Wakeup`] an attachment dispatches. Selection and focus handling stay in [`super`].
 
 use crate::diag::record::SidebarKeyAction;
 use crate::sidebar_pane::render::PaneNotice;

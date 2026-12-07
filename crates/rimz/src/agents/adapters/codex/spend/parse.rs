@@ -1,6 +1,7 @@
 //! Stateful Codex spend parser.
 //!
-//! This module classifies JSONL lines, tracks cumulative totals and current model across resume cursors, and emits raw token events for pricing.
+//! This module classifies JSONL lines, tracks cumulative totals and current model across resume
+//! cursors, and emits raw token events for pricing.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;

@@ -3161,7 +3161,8 @@ fn balance_completes_carries_forward_drops_on_owner_switch_and_projects_on_unmet
     let now = jiff::Timestamp::from_millisecond(1_000).unwrap();
     assert!(!cache.paid_usage_carries(&key, now));
 
-    // Fresh balance projects onto a signed-in, decided unmetered panel while preserving API extra_credits spend.
+    // Fresh balance projects onto a signed-in, decided unmetered panel while preserving API
+    // extra_credits spend.
     let (_dir, runtime) = runtime();
     let mut decided = panel("deepseek", false);
     decided.logged_in = true;
@@ -3300,9 +3301,8 @@ fn sign_out_hides_cached_deepseek_balance_and_no_credentials_clears_cache() {
     );
     assert_eq!(signed_in.providers[0].balance.as_ref(), Some(&wallets));
 
-    // 2. Sign out (both empty probed record and logged-out version-only stub):
-    //    even before a refresh runs, the cached balance must not project, while
-    //    API spend stays visible.
+    // 2. Sign out (both empty probed record and logged-out version-only stub): even before a
+    //    refresh runs, the cached balance must not project, while API spend stays visible.
     for (label, probed) in [
         ("absent record", BTreeMap::new()),
         (
@@ -3336,8 +3336,8 @@ fn sign_out_hides_cached_deepseek_balance_and_no_credentials_clears_cache() {
         );
     }
 
-    // 3. Claim after sign-out with no hint and complete with NoCredentials:
-    //    credits.json must drop the prior balance instead of carrying it forward.
+    // 3. Claim after sign-out with no hint and complete with NoCredentials: credits.json must drop
+    //    the prior balance instead of carrying it forward.
     let later = 1_000 + OAUTH_USAGE_TTL.as_millis() as u64 + 1_000;
     let signed_out_claim =
         claim_provider_account_usage_with_hint_at(&runtime, &key, None, later, nonce(2))

@@ -234,7 +234,8 @@ fn git_block(worktree: &Path, budget: usize) -> Option<String> {
     Some(git_fence(&status, &log, budget))
 }
 
-/// The git fence, with status lines past `budget` characters collapsed into a count. Only the lines that can fit are sampled, so a huge status costs the budget and not its length.
+/// The git fence, with status lines past `budget` characters collapsed into a count. Only the lines
+/// that can fit are sampled, so a huge status costs the budget and not its length.
 fn git_fence(status: &str, log: &str, budget: usize) -> String {
     const STATUS_HEAD: &str = "```\n$ git status --short --branch\n";
     const LOG_HEAD: &str = "$ git log -5 --oneline\n";
@@ -272,7 +273,8 @@ fn git_fence(status: &str, log: &str, budget: usize) -> String {
     text
 }
 
-/// One git line, escaped and then capped: escaping grows `&`, `<`, and `>`, so a cap on the raw text would not bound what the block spends.
+/// One git line, escaped and then capped: escaping grows `&`, `<`, and `>`, so a cap on the raw
+/// text would not bound what the block spends.
 fn sampled_line(line: &str) -> String {
     let escaped = escape_reminder_text(line);
     if escaped.chars().count() <= LINE_CAP {

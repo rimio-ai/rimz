@@ -1,6 +1,9 @@
 //! Codex daemon-mode session reap cache.
 //!
-//! The refresh lane probes daemon PIDs and Codex's loaded-thread list when daemon-hooked sessions need reaping or the remote-control badge needs a health signal. Readers accept publications beyond the producer's re-probe TTL so replacement probes overlap the previous evidence. The fold applies the published inputs without proc scans or app-server reads.
+//! The refresh lane probes daemon PIDs and Codex's loaded-thread list when daemon-hooked sessions
+//! need reaping or the remote-control badge needs a health signal. Readers accept publications
+//! beyond the producer's re-probe TTL so replacement probes overlap the previous evidence. The fold
+//! applies the published inputs without proc scans or app-server reads.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -33,7 +36,9 @@ fn write_codex_daemon_reap(
     crate::disk::atomic::write_temp_then_rename_cache(&codex_daemon_reap_path(runtime), cache)
 }
 
-/// Read the publication within the reader's stale bound of `now_ms`; absent, unreadable, or stale records return `None`, so readers keep every session. Saturating age treats a clock-ahead stamp as fresh, like `snapshot_cache_is_fresh`.
+/// Read the publication within the reader's stale bound of `now_ms`; absent, unreadable, or stale
+/// records return `None`, so readers keep every session. Saturating age treats a clock-ahead stamp
+/// as fresh, like `snapshot_cache_is_fresh`.
 pub(in crate::sidebar) fn read_codex_daemon_reap(
     runtime: &RuntimePaths,
     now_ms: u64,
@@ -86,7 +91,8 @@ fn refresh_codex_daemon_reap_cache_with(
     codex_rc_enabled: bool,
     evidence: impl Fn(&BTreeMap<String, String>) -> crate::agents::session::DaemonSessionEvidence,
 ) {
-    // Re-probe before the reader's stale bound so replacement probes overlap the previous publication.
+    // Re-probe before the reader's stale bound so replacement probes overlap the previous
+    // publication.
     let current = crate::disk::atomic::read_json_cache(&codex_daemon_reap_path(runtime));
     if !should_probe_codex_daemon_reap(agents, codex_rc_enabled)
         || !daemon_reap_due(&current, now_ms)

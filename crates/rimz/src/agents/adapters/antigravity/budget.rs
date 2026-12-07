@@ -513,7 +513,8 @@ mod tests {
         )
         .unwrap();
 
-        // `app_data/skills` overrides `config/skills` on duplicate `shared`; manual skill is skipped.
+        // `app_data/skills` overrides `config/skills` on duplicate `shared`; manual skill is
+        // skipped.
         std::fs::create_dir_all(app_data.join("skills/shared")).unwrap();
         let winner_skill = app_data.join("skills/shared/SKILL.md");
         std::fs::write(

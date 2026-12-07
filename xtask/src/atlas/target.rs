@@ -1,4 +1,5 @@
-//! Target loading, in-place tightening that preserves untouched TOML text, and rule measurement: layer direction, admissions, and strangler counts.
+//! Target loading, in-place tightening that preserves untouched TOML text, and rule measurement:
+//! layer direction, admissions, and strangler counts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

@@ -82,7 +82,9 @@ pub(crate) const TAB_READ_DWELL: Duration = Duration::from_millis(2500);
 /// alone decays so an old completion never reads as current indefinitely.
 pub(super) const TAB_SUCCESS_STATUS_TTL: SignedDuration = SignedDuration::from_mins(5);
 
-/// Poll-mode TTL for the host's retained pane frame, just below the default 1s data tick so unannounced pane drift surfaces within a tick. Fresh presence or an unwatched prior selects [`EVENT_PANE_TTL`]; carried panes remain capped here.
+/// Poll-mode TTL for the host's retained pane frame, just below the default 1s data tick so
+/// unannounced pane drift surfaces within a tick. Fresh presence or an unwatched prior selects
+/// [`EVENT_PANE_TTL`]; carried panes remain capped here.
 pub(super) const SNAPSHOT_CACHE_TTL: Duration = Duration::from_millis(750);
 
 /// Pane-cache TTL while the presence push channel is alive (the presence stamp
@@ -244,7 +246,8 @@ pub(super) const PROCESS_D_STATE_STUCK_AFTER: Duration = Duration::from_secs(10)
 /// one coarse cache stamp and the fetch lane only reads it.
 pub(super) const CODEX_DAEMON_REAP_TTL: Duration = Duration::from_secs(30);
 
-/// Reader acceptance allows two missed re-probes plus slack before frozen daemon-reap evidence falls back to keeping every session.
+/// Reader acceptance allows two missed re-probes plus slack before frozen daemon-reap evidence
+/// falls back to keeping every session.
 pub(super) const CODEX_DAEMON_REAP_STALE: Duration = Duration::from_secs(90);
 
 /// Link stats are stale after three missed two-second publishes plus slack.
@@ -254,9 +257,9 @@ pub(super) const CODEX_DAEMON_REAP_STALE: Duration = Duration::from_secs(90);
 pub(super) const LINK_STATS_STALE: Duration = Duration::from_secs(10);
 
 /// How often a renderer re-stamps its heartbeat. 2s keeps two missed writes of
-/// slack under [`SIDEBAR_HEARTBEAT_TTL`](crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL) — the same 2.5× ratio
-/// [`PRESENCE_STAMP_FRESH`](crate::mux::PRESENCE_STAMP_FRESH) keeps over the plugin keepalive — while avoiding an
-/// atomic file write for every store-delta fetch in a busy fleet.
+/// slack under [`SIDEBAR_HEARTBEAT_TTL`](crate::wakeup::heartbeat::SIDEBAR_HEARTBEAT_TTL) — the
+/// same 2.5× ratio [`PRESENCE_STAMP_FRESH`](crate::mux::PRESENCE_STAMP_FRESH) keeps over the plugin
+/// keepalive — while avoiding an atomic file write for every store-delta fetch in a busy fleet.
 pub(crate) const HEARTBEAT_WRITE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// How long `rimz reload` waits for signaled renderers to publish a heartbeat

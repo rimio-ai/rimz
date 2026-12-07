@@ -297,7 +297,8 @@ fn load_team_leader_seat_with_roots(
     Ok(Some(seat))
 }
 
-/// `trust::status_with_roots` parses `.rimz/config.toml` before anything here reads it, so a malformed project file fails at trust status whatever the trust state.
+/// `trust::status_with_roots` parses `.rimz/config.toml` before anything here reads it, so a
+/// malformed project file fails at trust status whatever the trust state.
 pub fn load_with_roots(
     machine: &MachineConfig,
     project_root: &Path,

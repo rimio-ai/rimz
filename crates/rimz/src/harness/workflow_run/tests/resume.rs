@@ -1080,7 +1080,8 @@ fn malformed_display_log_keeps_good_lines_and_does_not_grow_on_later_passes() {
     let calls_path = paths.calls(generation);
     let good = std::fs::read(&calls_path).unwrap();
     // Put a malformed line right beside the good line and advance record.display_log to cover both
-    // directly on disk (`edit_record` commits and truncates the display log back to the old length).
+    // directly on disk (`edit_record` commits and truncates the display log back to the old
+    // length).
     let mut mixed = b"{not-valid-json\n".to_vec();
     mixed.extend_from_slice(&good);
     std::fs::write(&calls_path, &mixed).unwrap();

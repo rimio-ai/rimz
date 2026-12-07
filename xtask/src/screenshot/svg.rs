@@ -316,7 +316,8 @@ mod tests {
     #[test]
     fn svg_applies_ghostty_style_rules_cell_placement_and_xml_escaping() {
         // Bold (no brightening of ANSI 0), dim (fg opacity only, bg untouched), italic,
-        // underline, reverse (swaps defaults), dim+reverse, adjacent ligature pair `->`, and XML chars.
+        // underline, reverse (swaps defaults), dim+reverse, adjacent ligature pair `->`, and XML
+        // chars.
         let ansi = concat!(
             "\x1b[0;1;30mB",
             "\x1b[0;2;38;2;122;162;247;48;2;40;52;87mD",
@@ -334,7 +335,8 @@ mod tests {
             svg.contains(r##"<tspan x="4" fill="#15161e" font-weight="bold">B</tspan>"##),
             "bold cell mismatch: {svg}"
         );
-        // Dim applies fill-opacity="0.5" to foreground text, never bare opacity=, and background rect stays opaque.
+        // Dim applies fill-opacity="0.5" to foreground text, never bare opacity=, and background
+        // rect stays opaque.
         assert!(
             svg.contains(r##"<rect x="19" y="4" width="15" height="32" fill="#283457"/>"##),
             "dim must not touch background rect: {svg}"
@@ -367,12 +369,14 @@ mod tests {
             svg.contains(r##"<tspan x="64" fill="#1a1b26">R</tspan>"##),
             "reverse default fg mismatch: {svg}"
         );
-        // Dim after reverse applies fill-opacity="0.5" to swapped fg (#1a1b26), leaving #c0caf5 bg untouched.
+        // Dim after reverse applies fill-opacity="0.5" to swapped fg (#1a1b26), leaving #c0caf5 bg
+        // untouched.
         assert!(
             svg.contains(r##"<tspan x="79" fill="#1a1b26" fill-opacity="0.5">S</tspan>"##),
             "dim+reverse cell mismatch: {svg}"
         );
-        // Adjacent `->` sits in separate positioned tspans (cols 6 and 7) so Cascadia never ligates.
+        // Adjacent `->` sits in separate positioned tspans (cols 6 and 7) so Cascadia never
+        // ligates.
         assert!(
             svg.contains(r##"<tspan x="94" fill="#c0caf5">-</tspan>"##)
                 && svg.contains(r##"<tspan x="109" fill="#c0caf5">&gt;</tspan>"##),

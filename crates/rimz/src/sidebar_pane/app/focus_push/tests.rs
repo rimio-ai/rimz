@@ -1805,7 +1805,8 @@ fn source_non_destination_and_same_tab_jumps_never_gate_paints() {
     assert!(destination.accepts(None, clicked));
     assert!(destination.paint_hold_until(None, clicked).is_none());
 
-    // Same-tab jump: no attachment's paints are gated, and the recorded nonce passes intent fencing.
+    // Same-tab jump: no attachment's paints are gated, and the recorded nonce passes intent
+    // fencing.
     let same = rig
         .peers
         .clone()

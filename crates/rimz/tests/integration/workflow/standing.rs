@@ -836,8 +836,8 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
         "expected team seat row for `squad`: {door_agents:#?}"
     );
 
-    // 2. Full depth chain: step (depth 0) -> agent -> workflow (depth 1) -> agent ->
-    //    workflow (depth 2) -> agent -> workflow (depth 3 REFUSED at max-workflow-depth = 2).
+    // 2. Full depth chain: step (depth 0) -> agent -> workflow (depth 1) -> agent -> workflow
+    //    (depth 2) -> agent -> workflow (depth 3 REFUSED at max-workflow-depth = 2).
     let mut seen_ids: std::collections::HashSet<String> = door_agents
         .iter()
         .filter_map(|agent| agent.launch_id.as_ref().map(|id| id.as_str().to_owned()))
@@ -1047,7 +1047,8 @@ fn a_step_command_launch_carries_workflow_automation_and_bounds_depth_chain() {
         "workflow started by agent from task-started workflow step must sit at depth 1"
     );
 
-    // 5. Fail-fast when RIMZ_WORKFLOW_RUN is malformed or names no readable run on both launch doors.
+    // 5. Fail-fast when RIMZ_WORKFLOW_RUN is malformed or names no readable run on both launch
+    //    doors.
     let agents_before_fail = audit_agents(&env).len();
     let unknown_id = "wf_0190b8172c0070008000000000000099";
     for (door, args) in [
@@ -1190,8 +1191,8 @@ return {{ path: pathAttempt.stdout, child: childId }}"#,
         "hand chain depth 2 must be refused: {hand_middle_out}"
     );
 
-    // 2. Agent chain: path start refused, copied Starter::Agent, depth 1, parent_run set,
-    //    report false, depth 2 refused, only parent's WORKFLOW_REPORT delivered to `@planner`.
+    // 2. Agent chain: path start refused, copied Starter::Agent, depth 1, parent_run set, report
+    //    false, depth 2 refused, only parent's WORKFLOW_REPORT delivered to `@planner`.
     let agent_out = env
         .rimz()
         .current_dir(&env.project_root)
@@ -1526,8 +1527,8 @@ fn a_command_host_and_loop_launch_strip_workflow_run_from_non_step_children() {
     #[cfg(target_os = "linux")]
     crate::common::wait::wait_for_workflow_run_to_exit(&env, &throttle_run);
 
-    // 2. When a step command (carrying `RIMZ_WORKFLOW_RUN`) runs a workflow loop task via
-    //    `rimz loop run`, the loop launch child (`schedule::launch::spawn`) must carry no
+    // 2. When a step command (carrying `RIMZ_WORKFLOW_RUN`) runs a workflow loop task via `rimz
+    //    loop run`, the loop launch child (`schedule::launch::spawn`) must carry no
     //    `RIMZ_WORKFLOW_RUN` into the launched `rimz workflow run` or its worktree created hook.
     install(&env, "launch-child", "return 'child-done'");
     let rimz_bin = env.rimz_bin().display().to_string();
@@ -1639,7 +1640,8 @@ return {{ path: pathAttempt.stdout, child: childId }}"#,
     );
 
     // 1. Hand starter in room A targeting room B via --root: path start allowed, child lives in B,
-    //    carries hand starter, parent_run = room A's run, depth = 1, report = false, depth 2 refused.
+    //    carries hand starter, parent_run = room A's run, depth = 1, report = false, depth 2
+    //    refused.
     let hand_parent = start(&env, "cross-parent");
     let (code, waited) = wait(&env, &hand_parent, "60s");
     let hand_shown = show(&env, &hand_parent);

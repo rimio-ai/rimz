@@ -908,7 +908,8 @@ impl MessageId {
     }
 
     pub(crate) fn successor(&self) -> Self {
-        // Constructors validate the 80-bit token; 48-bit milliseconds cannot wrap in the supported wall-clock range.
+        // Constructors validate the 80-bit token; 48-bit milliseconds cannot wrap in the supported
+        // wall-clock range.
         let value = u128::from_str_radix(&self.0[MESSAGE_ID_PREFIX.len()..], 32)
             .expect("MessageId contains 16 base32hex digits");
         Self(encode_short_id(MESSAGE_ID_PREFIX, value + 1))
@@ -1406,7 +1407,8 @@ impl fmt::Display for LoginKey {
     }
 }
 
-/// A room's defaults for future launches. A kind absent from the map defaults to `default`; existing sessions keep their own stamps.
+/// A room's defaults for future launches. A kind absent from the map defaults to `default`;
+/// existing sessions keep their own stamps.
 pub type RoomLogins = std::collections::BTreeMap<AgentKind, LoginName>;
 
 /// Agent-supplied session identifier — the `agent_id` half of the rollup key

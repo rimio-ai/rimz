@@ -130,7 +130,8 @@ pub fn spending_scope_from_warm_walker(
         .scoped
 }
 
-/// Minimal idle [`crate::agents::AgentState`] for fixtures: identity + clocks, everything else absent.
+/// Minimal idle [`crate::agents::AgentState`] for fixtures: identity + clocks, everything else
+/// absent.
 pub fn agent_state(kind: &str, agent_id: &str, at: jiff::Timestamp) -> crate::agents::AgentState {
     crate::agents::AgentState::seed(
         crate::ids::AgentKind::new_unchecked(kind),

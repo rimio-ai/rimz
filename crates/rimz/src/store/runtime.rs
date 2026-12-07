@@ -97,15 +97,14 @@ pub(crate) fn audit_rows(paths: &crate::StatePaths) -> crate::store::snapshot::R
 /// Process liveness for an agent session record relative to the observer's PID
 /// namespace.
 ///
-/// - [`AgentLiveness::Live`]: the recorded non-daemon owner is verified live in the
-///   observer's PID namespace (same PID and compatible start token).
-/// - [`AgentLiveness::Dead`]: the recorded owner is proven dead in the observer's PID
-///   namespace.
+/// - [`AgentLiveness::Live`]: the recorded non-daemon owner is verified live in the observer's PID
+///   namespace (same PID and compatible start token).
+/// - [`AgentLiveness::Dead`]: the recorded owner is proven dead in the observer's PID namespace.
 /// - [`AgentLiveness::Unknown`]: no owner is recorded, or the owner is a shared
 ///   [`RuntimeOwnerKind::Daemon`] whose process is not proven dead.
-/// - [`AgentLiveness::ForeignNamespace`]: the recorded non-daemon owner carries a
-///   PID-namespace tag from a different Linux PID namespace, so this observer cannot
-///   prove whether the process is still running.
+/// - [`AgentLiveness::ForeignNamespace`]: the recorded non-daemon owner carries a PID-namespace tag
+///   from a different Linux PID namespace, so this observer cannot prove whether the process is
+///   still running.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentLiveness {
     Live { pid: u32 },

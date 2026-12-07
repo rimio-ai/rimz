@@ -1687,7 +1687,8 @@ fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_whe
         unbuildable: Vec::new(),
         skipped: Vec::new(),
     }));
-    // `planner` writes a Claude-owned model, so `--harness codex` refuses without a replacement model.
+    // `planner` writes a Claude-owned model, so `--harness codex` refuses without a replacement
+    // model.
     let err = resolve_spec_with_selection(
         Some("planner"),
         &profiles,
@@ -1703,7 +1704,8 @@ fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_whe
         "{err}"
     );
 
-    // Without an incompatible model, `--harness codex` carries portable fields and drops provider args.
+    // Without an incompatible model, `--harness codex` carries portable fields and drops provider
+    // args.
     let spec = resolve_spec_with_selection(
         Some("portable"),
         &profiles,
@@ -4446,7 +4448,8 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     assert_eq!(replay_toml.launch.fast, Some(false));
     assert!(!replay_toml.args.iter().any(|arg| arg == "--claude-only"));
 
-    // TOML L under `--harness codex --model astra` keeps L's effort and drops raw args across kind switch.
+    // TOML L under `--harness codex --model astra` keeps L's effort and drops raw args across kind
+    // switch.
     let toml_l_cell = profile_cell_with_selection("toml_l", &profiles, &codex_astra, None)
         .expect("toml_l --harness codex --model astra");
     assert_eq!(toml_l_cell.kind.as_str(), "codex");
@@ -4999,7 +5002,8 @@ fn pinned_tier_walk_climbs_to_eligible_row_and_refuses_when_none_qualify() {
     assert_eq!(fallback_cell.kind.as_str(), "codex");
     assert_eq!(fallback_cell.launch.model.as_deref(), Some("gpt-5"));
 
-    // Variant pin (`opencode-mini`) keeps its variant args alongside the chosen model and tier stamp.
+    // Variant pin (`opencode-mini`) keeps its variant args alongside the chosen model and tier
+    // stamp.
     let mini_layout = resolve_spec_in_scope(
         Some("worker"),
         &profiles,

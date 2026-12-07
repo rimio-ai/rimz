@@ -53,7 +53,8 @@ fn remove_root(path: &Path) -> RemovalOutcome {
     }
 }
 
-/// Remove everything under `root` except the named children, which hold files RimZ does not own; the root stays while any kept child exists.
+/// Remove everything under `root` except the named children, which hold files RimZ does not own;
+/// the root stays while any kept child exists.
 pub fn remove_root_keeping(root: &Path, keep: &[&str]) -> Vec<RemovalOutcome> {
     if !keep
         .iter()

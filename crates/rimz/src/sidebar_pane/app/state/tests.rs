@@ -1171,7 +1171,8 @@ fn provider_native_delegated_wait_reads_on_parent_pane_focus_and_tab_dwell() {
         });
     };
 
-    // Focusing the parent's pane clears a provider-native delegated wait (whose answering pane is the parent's pane).
+    // Focusing the parent's pane clears a provider-native delegated wait (whose answering pane is
+    // the parent's pane).
     {
         let (_dir, runtime) = runtime_for(&ws);
         let mut harness = ApplyHarness::for_runtime(&ws, runtime.clone(), SidebarInstanceId::new());

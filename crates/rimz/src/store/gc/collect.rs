@@ -92,7 +92,9 @@ pub(super) fn collect_runtime_classes(
     Ok(())
 }
 
-/// The live class expires by mtime, except birth-published hibernation admission and live-room agent telemetry. The exporter holds its inode open and has no verified reopen contract. With no class TTL, only dead renderer claims expire at the heartbeat protocol TTL.
+/// The live class expires by mtime, except birth-published hibernation admission and live-room
+/// agent telemetry. The exporter holds its inode open and has no verified reopen contract. With no
+/// class TTL, only dead renderer claims expire at the heartbeat protocol TTL.
 fn collect_live(
     workspace_root: &Path,
     class_ttl: Option<Duration>,

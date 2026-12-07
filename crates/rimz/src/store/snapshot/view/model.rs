@@ -677,7 +677,8 @@ enum CalmCarrier {
 }
 
 impl UnitStatus {
-    /// Pure verdict over `(attention status, is owner, row ID)`; unfinished boards without owners use the unstaged rule.
+    /// Pure verdict over `(attention status, is owner, row ID)`; unfinished boards without owners
+    /// use the unstaged rule.
     pub fn from_members<'a>(
         members: impl IntoIterator<Item = (AgentStatus, bool, &'a str)>,
         pipeline: Option<&SidebarPipeline>,

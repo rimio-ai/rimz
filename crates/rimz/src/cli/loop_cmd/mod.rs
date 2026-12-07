@@ -231,7 +231,8 @@ struct AddArgs {
     #[arg(long, value_name = "N")]
     overlap_limit: Option<usize>,
     /// Cap for a shell task's command; a command that outlives it fails. Default
-    /// `loop.default-timeout`, else 2h. Refused beside the other kinds, which keep their own bound.
+    /// `loop.default-timeout`, else 2h. Refused beside the other kinds, which keep their own
+    /// bound.
     #[arg(long, value_name = "DUR")]
     timeout: Option<String>,
     /// Each fire runs the tail as a command, word for word with no shell (the default kind).
@@ -304,7 +305,8 @@ struct PauseArgs {
         crate::cli::complete::loop_tasks
     ))]
     name: String,
-    /// Lift the pause automatically after a duration such as `2h`; use disable for indefinite holds.
+    /// Lift the pause automatically after a duration such as `2h`; use disable for indefinite
+    /// holds.
     #[arg(long = "for", value_name = "DUR", required = true)]
     pause_for: String,
 }

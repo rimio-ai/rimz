@@ -37,8 +37,8 @@ fn signal_branch(
 }
 
 /// Checkout scopes and branch selectors needed by live loops and the open watch steps of live
-/// workflow runs, each at the place its step reads. A live forge signal binding holds the branch its `branch`
-/// match names under the project root.
+/// workflow runs, each at the place its step reads. A live forge signal binding holds the branch
+/// its `branch` match names under the project root.
 pub(crate) fn probe_demand(
     runtime: &crate::RuntimePaths,
     project_root: Option<&Path>,

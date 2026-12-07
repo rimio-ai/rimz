@@ -355,7 +355,8 @@ fn is_empty_codex_stub(entry: &fs::DirEntry) -> Result<bool, EmptyDirErr> {
     Ok(contents.next().transpose().map_err(io_err)?.is_none())
 }
 
-/// Prepare a fresh cwd from retained room rows. Use a requested name as explicit at the mint, otherwise use the returned candidate as soft.
+/// Prepare a fresh cwd from retained room rows. Use a requested name as explicit at the mint,
+/// otherwise use the returned candidate as soft.
 fn prepare(
     paths: &StatePaths,
     agents: &[&AgentState],

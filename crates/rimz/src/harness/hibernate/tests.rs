@@ -2138,7 +2138,8 @@ fn producer_selects_deepest_due_stage_across_all_three_host_classes() {
     );
     clear_unload_wake_pending(runtime, &pane);
 
-    // End-to-end producer loop spawns and paces on swapless/off-Linux admission, and respects enabled = false.
+    // End-to-end producer loop spawns and paces on swapless/off-Linux admission, and respects
+    // enabled = false.
     let unload_only = Admission {
         available: false,
         reason: Some("Linux cgroup freezing is unavailable".into()),

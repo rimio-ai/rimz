@@ -1,4 +1,5 @@
-//! Terminal backend for one sidebar pane, bound to an owned output fd rather than the process terminal, so the room host can paint a pane whose tty it does not hold.
+//! Terminal backend for one sidebar pane, bound to an owned output fd rather than the process
+//! terminal, so the room host can paint a pane whose tty it does not hold.
 //!
 //! Drawing goes through crossterm's encoder; geometry is read from the fd, and the cursor query
 //! is answered from the last position set, because crossterm's own answers round-trip the
@@ -109,7 +110,8 @@ impl PaneBackend {
         self.frame = Some(PendingFrame::default());
     }
 
-    /// Detach the composed frame without writing, so its owner can release view state before output.
+    /// Detach the composed frame without writing, so its owner can release view state before
+    /// output.
     pub(super) fn take_frame(
         &mut self,
         bracket: bool,
@@ -167,7 +169,8 @@ impl PaneBackend {
         backend
     }
 
-    /// A backend with no terminal behind it: geometry reads fail, as they do for a process whose output is a pipe.
+    /// A backend with no terminal behind it: geometry reads fail, as they do for a process whose
+    /// output is a pipe.
     #[cfg(test)]
     pub(in crate::sidebar_pane) fn headless(writer: impl Write + Send + 'static) -> Self {
         Self {

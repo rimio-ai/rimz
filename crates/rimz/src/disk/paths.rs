@@ -109,7 +109,8 @@ pub(crate) fn require_layout(path: &Path, layout: u32) -> Result<()> {
     Ok(())
 }
 
-/// Check an existing room before reading or mutating its class directories; return whether its identity record exists.
+/// Check an existing room before reading or mutating its class directories; return whether its
+/// identity record exists.
 pub(crate) fn check_workspace_layout(root: &Path) -> Result<bool> {
     #[derive(serde::Deserialize)]
     struct Layout {

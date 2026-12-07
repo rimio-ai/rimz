@@ -1073,7 +1073,8 @@ fn workflow_show_step_view_r4_2_omits_stale_dropped_steps_from_timed_out_child_a
     );
 
     let id = start(&env, "r4-2");
-    // Expire call 1 deterministically without sleeping, then advance so it records `dropped: [2, 3]`.
+    // Expire call 1 deterministically without sleeping, then advance so it records `dropped: [2,
+    // 3]`.
     let run_id = WorkflowRunId::parse(&id).unwrap();
     let paths = env.state_path_for(&env.project_root).workflow_run(&run_id);
     let mut record = store::load(&paths).unwrap().unwrap();

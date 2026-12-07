@@ -691,7 +691,8 @@ fn footer_is_always_the_last_painted_row_in_every_state_with_and_without_pet() {
             rows.join("\n")
         );
 
-        // 2. Chips present (drainer, drain lag, truth, gate, throttle, skipped, failed key, failed upload)
+        // 2. Chips present (drainer, drain lag, truth, gate, throttle, skipped, failed key, failed
+        //    upload)
         let (mut chips_snap, mut chips_ui) = make_base(with_pet);
         chips_snap.upload = Some(SidebarUpload::Failed {
             reason: "over limit".into(),

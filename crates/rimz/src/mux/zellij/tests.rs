@@ -6048,9 +6048,9 @@ exit 1
     let stale_clients_ms =
         now_ms.saturating_sub(super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64 + 1_000);
 
-    // 1. 0.46.1 with non-empty clients older than CLIENT_SCOPED_CACHED_CLIENTS_FRESH:
-    //    keep the cached pane roster, drop client_view and session_focus so the
-    //    producer samples live list-clients and detects full detach.
+    // 1. 0.46.1 with non-empty clients older than CLIENT_SCOPED_CACHED_CLIENTS_FRESH: keep the
+    //    cached pane roster, drop client_view and session_focus so the producer samples live
+    //    list-clients and detects full detach.
     let room = TestRoom::new();
     room.write_cache(
         stale_clients_ms,
@@ -6110,8 +6110,8 @@ exit 1
         shim_log(&fresh_temp)
     );
 
-    // 3. 0.46.1 with older empty clients revalidates through list-clients and,
-    //    when that probe fails, retains the zero-client view.
+    // 3. 0.46.1 with older empty clients revalidates through list-clients and, when that probe
+    //    fails, retains the zero-client view.
     let room = TestRoom::new();
     room.write_cache(
         stale_clients_ms,
@@ -6215,9 +6215,9 @@ exit 0
         now_ms.saturating_sub(super::CLIENT_SCOPED_CACHED_CLIENTS_FRESH.as_millis() as u64 + 1_000);
     let live_panes_json = r#"[{"id":7,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"zsh","pane_columns":60,"pane_x":0},{"id":8,"tab_id":0,"tab_position":0,"tab_name":"Tab #1","title":"detached-new","pane_columns":60,"pane_x":60}]"#;
 
-    // 1. Detached 0.46.1 with a fresh cache (> 3 s, well inside 150 s) holding an
-    //    older roster returns the authoritative listing regardless of whether the
-    //    cache held non-empty clients, empty clients, or none.
+    // 1. Detached 0.46.1 with a fresh cache (> 3 s, well inside 150 s) holding an older roster
+    //    returns the authoritative listing regardless of whether the cache held non-empty clients,
+    //    empty clients, or none.
     for (label, cached_clients) in [
         ("non-empty clients", Some(non_empty_clients.clone())),
         ("empty clients", Some(empty_clients)),
@@ -6272,9 +6272,9 @@ exit 0
         );
     }
 
-    // 2. Attached 0.46.1 with a cache > 3 s old revalidates once with list-clients,
-    //    keeps the cached pane roster without running list-panes, and carries the
-    //    live client view so downstream does not run list-clients a second time.
+    // 2. Attached 0.46.1 with a cache > 3 s old revalidates once with list-clients, keeps the
+    //    cached pane roster without running list-panes, and carries the live client view so
+    //    downstream does not run list-clients a second time.
     let room = TestRoom::new();
     room.write_cache(
         revalidation_ms,
@@ -6566,8 +6566,8 @@ exit 0
         ))
     };
 
-    // 1. Both 0.45.1 and 0.46.1 clear a previous incarnation's pane-topology.json
-    //    and presence-desired.json at birth (normal load_plugins path).
+    // 1. Both 0.45.1 and 0.46.1 clear a previous incarnation's pane-topology.json and
+    //    presence-desired.json at birth (normal load_plugins path).
     for (version, is_046) in [("0.45.1", false), ("0.46.1", true)] {
         let room = TestRoom::new();
         room.write_cache(
@@ -6626,10 +6626,10 @@ exit 0
         }
     }
 
-    // 2. 0.46.1 rebirth when background_plugins::resolve returns None (explicit
-    //    missing ZELLIJ_CONFIG_FILE, so birth layout carries no load_plugins):
-    //    clearing the previous incarnation's matching presence-desired.json makes
-    //    the boot-pipe fallback fire once, and a follow-up ensure defers.
+    // 2. 0.46.1 rebirth when background_plugins::resolve returns None (explicit missing
+    //    ZELLIJ_CONFIG_FILE, so birth layout carries no load_plugins): clearing the previous
+    //    incarnation's matching presence-desired.json makes the boot-pipe fallback fire once, and a
+    //    follow-up ensure defers.
     let room = TestRoom::new();
     let (temp, shim) = make_shim("0.46.1");
     let backend = room.backend(&shim);

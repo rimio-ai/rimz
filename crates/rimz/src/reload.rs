@@ -815,11 +815,10 @@ fn upgrade_live(
     if !awaiting.is_empty() {
         wait_for_convergence(runtime, *mux, &ws.session_name, &awaiting, build);
     }
-    // 2. Converge the session's presence plugin onto the current wasm — reload
-    //    is the explicit upgrade verb. Stale instances retire only after the
-    //    replacement publishes topology from its new writer generation; a
-    //    detached or degraded session keeps its prior plugin and retries on a
-    //    later reload. Best-effort like every step here.
+    // 2. Converge the session's presence plugin onto the current wasm — reload is the explicit
+    //    upgrade verb. Stale instances retire only after the replacement publishes topology from
+    //    its new writer generation; a detached or degraded session keeps its prior plugin and
+    //    retries on a later reload. Best-effort like every step here.
     if *mux == MuxName::Zellij {
         let upgrade = presence_options(ws, room_bin, machine_config).and_then(|presence| {
             crate::mux::ZellijBackend::default()

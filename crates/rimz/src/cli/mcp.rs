@@ -1,4 +1,5 @@
-//! `rimz mcp` — the stdio MCP server a Claude, Codex, Antigravity, OpenCode, Pi, or Grok launch starts.
+//! `rimz mcp` — the stdio MCP server a Claude, Codex, Antigravity, OpenCode, Pi, or Grok launch
+//! starts.
 
 use std::io::{IsTerminal, Write};
 

@@ -744,8 +744,8 @@ fn remove_birth_prompt_dismissal(path: &Path) {
 /// field order is fixed, `BTreeMap` keys sort, and `Option::None` serializes
 /// as `null`. Empty subagent profiles are omitted for compatibility with
 /// grants made before that collection existed. The wire format is
-/// `sha256:<hex>`. Changing this projection is a product-invariant change that must land alongside a doc update in
-/// [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
+/// `sha256:<hex>`. Changing this projection is a product-invariant change that must land alongside
+/// a doc update in [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
 pub fn executable_surface_hash(config: &ProjectConfig) -> String {
     surface_snapshot(config).hash
 }
@@ -1126,7 +1126,8 @@ impl<'a> From<&'a ProjectConfig> for ExecutableSurface<'a> {
                     command: &server.command,
                     editor_check_on_save: server.editor_check_on_save,
                     init_options: server.init_options.as_ref().map(|value| {
-                        // JSON values always serialize; recursively sorting also covers preserve_order builds.
+                        // JSON values always serialize; recursively sorting also covers
+                        // preserve_order builds.
                         let mut value = value.clone();
                         value.sort_all_objects();
                         value.to_string()

@@ -20,10 +20,11 @@ impl SidebarSnapshot {
     /// the room's current login per kind for display, every in-use login for
     /// the producer's cache writes. Reported Pi backing credentials become
     /// alternates inside the same block, with whole-login stats and spend.
-    /// A login in the set needs a session on it or a substantive probed account; an account-only block needs a metered login, a non-empty identity, or recorded spend, so the dashboard shows substantive accounts and budgets between turns.
-    /// Sums each login's spend, tokens, and edited lines. Plan, metering,
-    /// account id and version come only from `probed_accounts`, the login's
-    /// fused record in `accounts.json` that every reading (probe, live session,
+    /// A login in the set needs a session on it or a substantive probed account; an account-only
+    /// block needs a metered login, a non-empty identity, or recorded spend, so the dashboard shows
+    /// substantive accounts and budgets between turns. Sums each login's spend, tokens, and
+    /// edited lines. Plan, metering, account id and version come only from `probed_accounts`,
+    /// the login's fused record in `accounts.json` that every reading (probe, live session,
     /// usage read) merges into; no live context is read here, and windows stay
     /// empty until the rate-limit cache projects them (the producer gathers
     /// live windows with [`SidebarSnapshot::gather_live_windows`] first). A

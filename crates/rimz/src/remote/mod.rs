@@ -434,7 +434,8 @@ impl SshAttachPlan {
             .args(["--", self.options.target.ssh_destination().as_str()])
     }
 
-    /// Probe an explicit path before tty attach; sessions need no directory and automatic targets retain their session fallback.
+    /// Probe an explicit path before tty attach; sessions need no directory and automatic targets
+    /// retain their session fallback.
     pub fn path_preflight(&self, control_path: &Path) -> Option<(CommandSpec, &str)> {
         let path = self.options.target.remote_path()?;
         let spec = CommandSpec::new(ssh_program())

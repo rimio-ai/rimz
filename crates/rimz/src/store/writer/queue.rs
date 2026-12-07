@@ -522,8 +522,8 @@ fn withdraw_if(
 
 /// The record a sender was handed holds the live record when the ids match, the live record is
 /// `Claimed`, and the claim stamp (`attempts`, `last_attempt_at`) is equal. Every attempt holds a
-/// claim, including a fresh send. Retry and release clear the stamp, so an unclaimed record is held by
-/// nobody.
+/// claim, including a fresh send. Retry and release clear the stamp, so an unclaimed record is held
+/// by nobody.
 ///
 /// Giving up (retry, error, release) needs the hold, so one sender cannot end another's attempt.
 /// Recording a landed write needs none, because the text is already in the pane. A terminal record
@@ -651,7 +651,9 @@ fn condition_stamp_reason(after: &[String], when: &[String]) -> String {
 impl Store {
     /// Rearm the delivery sweep after the clock passes a queued record's schedule floor.
     ///
-    /// Only the sweep needs this clock-only refresh; queue commits refresh their own writes. Reads and refreshes hold the workspace lock (or the open hook transaction's lock). Failures warn without changing queue truth.
+    /// Only the sweep needs this clock-only refresh; queue commits refresh their own writes. Reads
+    /// and refreshes hold the workspace lock (or the open hook transaction's lock). Failures warn
+    /// without changing queue truth.
     pub fn rearm_message_wake(&self, now: Timestamp) {
         if let Err(error) = self.commit(|txn| {
             let messages = message::read_queue(&txn.paths.messages_dir)?;
@@ -824,7 +826,8 @@ impl Store {
         queue.finish(self)
     }
 
-    /// Queue a resume follow-up and return its stored record and attempt outcome; a live card returns `None` without writing.
+    /// Queue a resume follow-up and return its stored record and attempt outcome; a live card
+    /// returns `None` without writing.
     #[must_use = "durability barrier; check the result"]
     pub fn queue_resuming_message(
         &self,
@@ -1236,8 +1239,9 @@ impl Store {
         })
     }
 
-    /// Marks live `Queued`, `Claimed`, or `Sent` records `Sent`. A record that is not live is skipped
-    /// and absent from the result. A command keeps the text the supplied copy says was typed.
+    /// Marks live `Queued`, `Claimed`, or `Sent` records `Sent`. A record that is not live is
+    /// skipped and absent from the result. A command keeps the text the supplied copy says was
+    /// typed.
     #[must_use = "durability barrier; check the result"]
     pub fn record_sent_batch(
         &self,
@@ -1511,7 +1515,9 @@ impl Store {
             .collect())
     }
 
-    /// Observe the exact selection under the workspace lock, before the queue write. The callback must not acquire that lock again; enrichment errors belong to the caller and must not fail acknowledgment.
+    /// Observe the exact selection under the workspace lock, before the queue write. The callback
+    /// must not acquire that lock again; enrichment errors belong to the caller and must not fail
+    /// acknowledgment.
     ///
     /// A prompt-carrying `TurnStarted` ack walks the prompt from the front and selects every
     /// aligned in-flight prompt batch in one transaction before premise withdrawal runs, returning
@@ -2161,7 +2167,8 @@ impl Store {
         )
     }
 
-    /// Cancel selected open messages under the workspace lock, preserving terminal history and audit events.
+    /// Cancel selected open messages under the workspace lock, preserving terminal history and
+    /// audit events.
     #[must_use = "durability barrier; check the result"]
     pub fn clear_messages_matching(
         &self,

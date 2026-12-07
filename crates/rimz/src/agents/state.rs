@@ -204,7 +204,8 @@ impl BudgetPark {
     }
 }
 
-/// A pending `stop --when-idle` request for this session, read from the idle-stop record. Never folded from the log.
+/// A pending `stop --when-idle` request for this session, read from the idle-stop record. Never
+/// folded from the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdleStop {
     pub after_secs: u64,
@@ -214,7 +215,8 @@ pub struct IdleStop {
     pub requested_by: Option<String>,
 }
 
-/// A session's pending idle stop as enrichment projects it: the request, and when it falls due while the agent rests and its clock runs.
+/// A session's pending idle stop as enrichment projects it: the request, and when it falls due
+/// while the agent rests and its clock runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingIdleStop {
     #[serde(flatten)]
@@ -241,7 +243,8 @@ impl PendingIdleStop {
     }
 }
 
-/// One pending wake aimed at this session, projected from the loop catalog or launched runs during enrichment. Never folded from the log.
+/// One pending wake aimed at this session, projected from the loop catalog or launched runs during
+/// enrichment. Never folded from the log.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingWait {
     pub name: String,
@@ -313,7 +316,8 @@ pub struct PendingWaitTarget {
 }
 
 impl PendingWait {
-    /// The waiting-for-work card's sentence: `wakes in 12m`, `wakes now`, `wakes after cargo test`, `wakes when app.log changes`, or `wakes on pr.merged`.
+    /// The waiting-for-work card's sentence: `wakes in 12m`, `wakes now`, `wakes after cargo test`,
+    /// `wakes when app.log changes`, or `wakes on pr.merged`.
     pub fn label(&self, now: Timestamp) -> String {
         let headline = self.trigger.headline(now);
         match &self.trigger {
@@ -511,7 +515,9 @@ pub enum TurnCompletion {
 
 impl TurnCompletion {
     /// Decide from an effective status and the current turn's start stamp.
-    /// `Idle`/`Success` without a stamp is a promptless launch or registration that never opened a turn. A prompted launch stamps the clock at launch, and registration restamps it, so a stamp alone does not prove a first turn ran.
+    /// `Idle`/`Success` without a stamp is a promptless launch or registration that never opened a
+    /// turn. A prompted launch stamps the clock at launch, and registration restamps it, so a stamp
+    /// alone does not prove a first turn ran.
     pub fn of(status: AgentStatus, turn_started_at: Option<Timestamp>) -> Self {
         match status {
             AgentStatus::Failed => Self::Failed,
@@ -589,7 +595,13 @@ impl ContextSeverity {
 /// [`quiet_since`], the one a child's silence check takes too, so a menu or wait answered past the
 /// window restarts silence from the request or wait release instead of stalling immediately.
 ///
-/// A `running` agent that has merely delegated to subagents is *not* stalled — its work is the children's heartbeats, not its own — so the projection caller suppresses this while a child holds its delegated turn (see the sidebar's "waiting for subagents" derivation). A silent native or launched child no longer holds it; the child silence predicate also covers a prompted launched child whose first turn never started, without widening this root-row rule. A clean turn parked on background work settles to success in the sidebar projection before this predicate becomes relevant.
+/// A `running` agent that has merely delegated to subagents is *not* stalled — its work is the
+/// children's heartbeats, not its own — so the projection caller suppresses this while a child
+/// holds its delegated turn (see the sidebar's "waiting for subagents" derivation). A silent native
+/// or launched child no longer holds it; the child silence predicate also covers a prompted
+/// launched child whose first turn never started, without widening this root-row rule. A clean turn
+/// parked on background work settles to success in the sidebar projection before this predicate
+/// becomes relevant.
 fn is_stalled(
     status: AgentStatus,
     last_activity: Timestamp,
@@ -1635,7 +1647,8 @@ pub struct AgentState {
     /// Profile lookup doorway retained when a fork no longer has its source's parentage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_scope: Option<crate::config::effective::ProfileScope>,
-    /// The provider account stamped by the launch event and carried forward like `profile`; `None` is the provider's own `default` home, including legacy rows.
+    /// The provider account stamped by the launch event and carried forward like `profile`; `None`
+    /// is the provider's own `default` home, including legacy rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<LoginName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1890,34 +1903,50 @@ pub struct AgentState {
     /// `None` for a root agent or before the first render.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_started_at: Option<Timestamp>,
-    /// When the current provider turn began, stamped from `opened_turn` or a context reset that rests a session after a turn opened (manual `/compact` or `/clear`). Used for budgets, delivery, and status; child retention uses `user_turn_started_at`.
+    /// When the current provider turn began, stamped from `opened_turn` or a context reset that
+    /// rests a session after a turn opened (manual `/compact` or `/clear`). Used for budgets,
+    /// delivery, and status; child retention uses `user_turn_started_at`.
     ///
-    /// A prompted launch stamps it at launch, and registration restamps an existing start clock. A promptless launch's first registration leaves it `None` until a turn opens. Stop, automatic mid-turn compaction, and a prompt waking a parked running row carry the stamp forward.
+    /// A prompted launch stamps it at launch, and registration restamps an existing start clock. A
+    /// promptless launch's first registration leaves it `None` until a turn opens. Stop, automatic
+    /// mid-turn compaction, and a prompt waking a parked running row carry the stamp forward.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_started_at: Option<Timestamp>,
-    /// When the last provider request completed: a turn end, interruption, or successful compaction close. Carried across registration so resume does not move the idle-compaction clock.
+    /// When the last provider request completed: a turn end, interruption, or successful
+    /// compaction close. Carried across registration so resume does not move the idle-compaction
+    /// clock.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_ended_at: Option<Timestamp>,
     /// Best-effort last root tool timestamp, folded from the activity heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_tool_at: Option<Timestamp>,
-    /// The user-task boundary used to retire older finished children. Follows `turn_started_at` except that agent and harness prompt headers carry it forward; context resets advance both stamps.
+    /// The user-task boundary used to retire older finished children. Follows `turn_started_at`
+    /// except that agent and harness prompt headers carry it forward; context resets advance both
+    /// stamps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_turn_started_at: Option<Timestamp>,
     /// Latest non-keepalive submitted prompt, including steers and prompts
     /// resuming parked work. Registration and state observations carry it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_prompt_at: Option<Timestamp>,
-    /// The agent's last request before the open run of keepalive-only turns, the clock `harness.cache_keepalive_max` caps. `None` when the latest opened turn was not a keepalive ping; a context reset clears it.
+    /// The agent's last request before the open run of keepalive-only turns, the clock
+    /// `harness.cache_keepalive_max` caps. `None` when the latest opened turn was not a keepalive
+    /// ping; a context reset clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keepalive_since: Option<Timestamp>,
-    /// A ping-only turn is open: a prompt whose every section is a cache-keepalive ping opened it from rest. Its close clears it; any other signal clears it and folds as the work the ping became.
+    /// A ping-only turn is open: a prompt whose every section is a cache-keepalive ping opened it
+    /// from rest. Its close clears it; any other signal clears it and folds as the work the ping
+    /// became.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ping_turn: bool,
-    /// When the last ping-only turn closed: the key pacing names the ping by (`request_key`). It trails the ping's request by up to tens of seconds, so the cache clock counts from the ping's open instead.
+    /// When the last ping-only turn closed: the key pacing names the ping by (`request_key`). It
+    /// trails the ping's request by up to tens of seconds, so the cache clock counts from the
+    /// ping's open instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinged_at: Option<Timestamp>,
-    /// When the last ping-only turn opened: the ping's prompt, the input its request follows. A recorded request older than it predates the ping. While it is no later than `pinged_at` (its ping has closed), the estimate `last_request_at` returns counts from it.
+    /// When the last ping-only turn opened: the ping's prompt, the input its request follows. A
+    /// recorded request older than it predates the ping. While it is no later than `pinged_at`
+    /// (its ping has closed), the estimate `last_request_at` returns counts from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ping_opened_at: Option<Timestamp>,
     /// The turn stamps the row held when its current turn opened, kept across a run of errored

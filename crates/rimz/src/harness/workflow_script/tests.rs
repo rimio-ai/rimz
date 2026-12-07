@@ -3220,7 +3220,8 @@ fn invalid_module_forms_do_not_load() {
         );
     }
 
-    // A non-function default export beside or behind a top-level `await` fails `loads` / `validate`.
+    // A non-function default export beside or behind a top-level `await` fails `loads` /
+    // `validate`.
     let non_fn_before_await = format!("{META}export default 7\nawait 0\n");
     for reason in [
         refused(&non_fn_before_await),
@@ -5588,7 +5589,8 @@ fn replayed_agent_call_with_retired_agent_key_halts_even_when_caught_while_new_c
          }",
     );
 
-    // New call (empty log): catchable `invalid` taking no step number, naming `harness` and `model`.
+    // New call (empty log): catchable `invalid` taking no step number, naming `harness` and
+    // `model`.
     let fresh = replay(&pass(&script_src, &Log::Recorded(Vec::new()))).unwrap();
     assert_eq!(fresh.calls, []);
     match &fresh.end {

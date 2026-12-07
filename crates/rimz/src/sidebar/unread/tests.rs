@@ -656,8 +656,8 @@ fn delegated_wait_opens_reopens_dedupes_refreshes_hands_over_and_persists_after_
         own_turn_running: false,
     };
 
-    // 1. Parent already has an open episode from its own finished turn (Success at 100);
-    //    child starts waiting at 200 -> must reopen a new episode.
+    // 1. Parent already has an open episode from its own finished turn (Success at 100); child
+    //    starts waiting at 200 -> must reopen a new episode.
     let mut s1 = snapshot(vec![row("parent", AgentStatus::Success, 100)]);
     assert_eq!(episodes.reconcile(&mut s1, &marks, false).opened.len(), 1);
 
@@ -780,8 +780,8 @@ fn delegated_wait_masked_by_parent_own_wait_opens_after_parent_receipt_and_notif
         .unwrap()
     };
 
-    // 1. Parent waits on its own question at 100s while @scout already waits at 95s:
-    //    parent's own Waiting masks @scout's mark.
+    // 1. Parent waits on its own question at 100s while @scout already waits at 95s: parent's own
+    //    Waiting masks @scout's mark.
     let mut masked = snapshot(vec![row("lead", AgentStatus::Waiting, 100_000)]);
     masked.now = focus_at;
     std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut masked.worktree_groups)[0].rows)[0]

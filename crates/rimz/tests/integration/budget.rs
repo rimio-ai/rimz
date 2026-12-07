@@ -556,7 +556,8 @@ fn budget_arms_unconfigured_daily_caps_parks_and_lifts() {
             .assert()
             .failure()
             .stderr(contains(raise_hint));
-        // At zero dollars, a zero cap meets the boundary exactly, without a clock-sensitive transcript fixture.
+        // At zero dollars, a zero cap meets the boundary exactly, without a clock-sensitive
+        // transcript fixture.
         env.rimz()
             .args(&args)
             .args(["0/day", "--no-continue"])

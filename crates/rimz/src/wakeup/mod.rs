@@ -60,7 +60,9 @@ pub fn wake_store_delta(
     Ok(())
 }
 
-/// Nudge every fresh sidebar to observe the durable build target. The host drains attachments on a changed build; supervisors own their later exec. Reload uses the bare control word to reach older typed-event schemas.
+/// Nudge every fresh sidebar to observe the durable build target. The host drains attachments on a
+/// changed build; supervisors own their later exec. Reload uses the bare control word to reach
+/// older typed-event schemas.
 pub fn reload_all(rt: &RuntimePaths) -> std::result::Result<usize, WakeupErr> {
     let sidebars = collect_fresh_sidebars(rt)?;
     let signaled = sidebars.len();

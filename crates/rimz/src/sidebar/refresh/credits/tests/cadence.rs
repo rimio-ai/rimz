@@ -473,7 +473,8 @@ fn automatic_triggers_respect_the_ten_minute_floor_and_shorten_longer_waits() {
         results.push(("realtime-stamp-move", state_ok, blocked_before, due_at));
     }
 
-    // 4. Legacy cache entry without oauth_floor_at_ms still enforces 10m floor from oauth_read_at_ms.
+    // 4. Legacy cache entry without oauth_floor_at_ms still enforces 10m floor from
+    //    oauth_read_at_ms.
     {
         let (_dir, runtime) = runtime();
         let legacy: CreditsCache = serde_json::from_value(serde_json::json!({

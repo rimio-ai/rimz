@@ -84,7 +84,8 @@ pub(super) struct ModelUsage {
 }
 
 /// Parse Grok 2.0.x spend from either `$GROK_HOME/agent-host/sessions/<id>/usage.json`
-/// or a unified root transcript `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
+/// or a unified root transcript
+/// `$GROK_HOME/agent-host/projects/<slug>/agent-transcripts/<id>/<id>.jsonl`.
 ///
 /// `usage.json` is rewritten whole each turn, so every valid parse returns
 /// `SpendUpdate::Replace` with an anchored cursor (`anchor = Some(1)`) so the

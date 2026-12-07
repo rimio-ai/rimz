@@ -1,6 +1,7 @@
 //! Elected hook ingress draining, recovery, and the local drain-through wire.
 //!
-//! Drain-through callers poll the socket and lifetime lock until their deadline, requesting the elected drainer's result or applying inline as soon as the lock is free.
+//! Drain-through callers poll the socket and lifetime lock until their deadline, requesting the
+//! elected drainer's result or applying inline as soon as the lock is free.
 //!
 //! A change here keeps these:
 //!
@@ -8,10 +9,10 @@
 //!   socket before its final drain and releases the lifetime lock last.
 //! - An apply child applies only frames whose captured environment and cwd equal the ones it was
 //!   spawned with.
-//! - Frames stamped with an earlier boot are dropped with diagnostic evidence before application
-//!   or recovery. Claimed frames recover by ingress ID: existing lifecycle records are not
-//!   appended again, keyed repairs can repeat, and signal firing and unkeyed transcript writes
-//!   are at-most-once, never replayed.
+//! - Frames stamped with an earlier boot are dropped with diagnostic evidence before application or
+//!   recovery. Claimed frames recover by ingress ID: existing lifecycle records are not appended
+//!   again, keyed repairs can repeat, and signal firing and unkeyed transcript writes are
+//!   at-most-once, never replayed.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -199,7 +200,8 @@ pub fn capture_env() -> BTreeMap<String, String> {
         })
 }
 
-/// Spawn a refresh helper with fresh null stdio and the captured hook environment, handing it to the shared reaper without waiting for completion.
+/// Spawn a refresh helper with fresh null stdio and the captured hook environment, handing it to
+/// the shared reaper without waiting for completion.
 pub fn spawn_refresh_detached(
     spawn: &crate::agents::RefreshSpawn,
     label: &'static str,

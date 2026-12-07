@@ -133,7 +133,8 @@ pub struct DisplayConfig {
     /// Resolved producer-side onto the snapshot like the rest of
     /// `[theme.display]`.
     pub card_density: CardDensityMode,
-    /// Read idle and done cards quiet past this many seconds shrink to one line. `0` disables shrinking; expanded density never shrinks cards.
+    /// Read idle and done cards quiet past this many seconds shrink to one line. `0` disables
+    /// shrinking; expanded density never shrinks cards.
     pub stale_after_secs: u64,
     /// The context meter's color stops - where the card's context read leaves
     /// calm green and reaches yellow, amber, and red. Display-only; it tunes the

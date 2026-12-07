@@ -1,5 +1,6 @@
 //! Hibernation admission, read-only selection, pacing, and record projection.
-//! Detached freeze, reclaim, and unload writes live in the helper module; the exec wrapper stays live.
+//! Detached freeze, reclaim, and unload writes live in the helper module; the exec wrapper stays
+//! live.
 
 use crate::config::HibernateConfig;
 use crate::ids::WorkspaceId;
@@ -964,7 +965,8 @@ pub fn is_pane_marked_closing(paths: &crate::StatePaths, pane: &PaneId) -> bool 
 /// Upper bound on an ephemeral unload-wake hold before a stale marker is discarded.
 const UNLOAD_WAKE_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// Ephemeral wake-in-progress marker bridging withdrawal of `Stage::Unloaded` and provider readiness.
+/// Ephemeral wake-in-progress marker bridging withdrawal of `Stage::Unloaded` and provider
+/// readiness.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UnloadWakePending {
     pub(crate) kind: AgentKind,

@@ -623,7 +623,8 @@ fn initialize_and_run(
         params["workspaceFolders"].clone(),
         messages_tx,
     );
-    // Initialize from the broker's settings, the same state the transport answers configuration from.
+    // Initialize from the broker's settings, the same state the transport answers configuration
+    // from.
     let settings = shared.settings.lock().unwrap_or_else(|e| e.into_inner());
     params["initializationOptions"] = settings.options();
     params["capabilities"] = client_capabilities(settings.kind);

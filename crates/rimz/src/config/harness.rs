@@ -408,7 +408,8 @@ impl<'de> Deserialize<'de> for KeepWarm {
     }
 }
 
-/// A declared keep-warm shorthand or block, retaining shorthand `off` so solo profiles can distinguish it from an explicit `while`.
+/// A declared keep-warm shorthand or block, retaining shorthand `off` so solo profiles can
+/// distinguish it from an explicit `while`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum KeepWarmPolicy {
@@ -507,7 +508,8 @@ pub struct HarnessConfig {
     /// Enable the stall nudge suite: automated stall interrupts, silent-subagent
     /// parent notices, and stalled-team nudges.
     pub stall_nudge: bool,
-    /// Stop keepalive pings that would start this long after the agent's last request of its own; `None` (`off`) never stops them.
+    /// Stop keepalive pings that would start this long after the agent's last request of its own;
+    /// `None` (`off`) never stops them.
     #[serde(with = "cache_keepalive_max_serde")]
     pub cache_keepalive_max: Option<Duration>,
     #[serde(
@@ -541,7 +543,8 @@ pub struct HarnessConfig {
     /// overrides it, and `off` disables it.
     #[serde(default)]
     pub idle_compact: IdleCompact,
-    /// Compact a team member on hand-off: the role's `flip-compact` overrides this setting, then unset falls back to 120k for a Plan owner or 180k otherwise; `off` disables compaction.
+    /// Compact a team member on hand-off: the role's `flip-compact` overrides this setting, then
+    /// unset falls back to 120k for a Plan owner or 180k otherwise; `off` disables compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flip_compact: Option<FlipCompact>,
     /// Default idle keep-warm maximum; profiles, teams, and roles override it.

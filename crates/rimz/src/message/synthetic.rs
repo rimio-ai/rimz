@@ -38,7 +38,8 @@ impl SyntheticMessage<'_> {
 
 /// Queue `message`, attempt one boundary delivery on the multiplexer of `pane`, the card's pane as
 /// the caller read it, and record a miss under `on_miss`.
-/// Returns whether the text reached the pane now (a miss whose record has meanwhile turned `Sent` counts as delivered).
+/// Returns whether the text reached the pane now (a miss whose record has meanwhile turned `Sent`
+/// counts as delivered).
 pub fn deliver_now(
     workspace: &ResolvedWorkspace,
     store: &Store,

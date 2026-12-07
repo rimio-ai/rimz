@@ -947,7 +947,8 @@ fn straggler_hosting_matches_strictly_by_containment_without_exposing_ended_rows
     );
     let parent_pid = std::os::unix::process::parent_id();
 
-    // Ended live straggler: invisible in `fold` / `session_hosting`, matched strictly by containment.
+    // Ended live straggler: invisible in `fold` / `session_hosting`, matched strictly by
+    // containment.
     let mut straggler = fixture.agent("claude", "straggler", Some("terminal_1"));
     straggler.ended_at = Some(Timestamp::UNIX_EPOCH);
     straggler.runtime_owner = Some(owner.clone());
@@ -978,7 +979,8 @@ fn straggler_hosting_matches_strictly_by_containment_without_exposing_ended_rows
         }
     );
 
-    // 2. Ancestor containment `owner.ancestors.contains(&pane_pid)` matches when `pane_pid` is ancestor.
+    // 2. Ancestor containment `owner.ancestors.contains(&pane_pid)` matches when `pane_pid` is
+    //    ancestor.
     let read = fixture.read(
         vec![straggler.clone()],
         vec![ancestor_pane.clone(), unrelated_pane.clone()],
@@ -1058,7 +1060,8 @@ fn pane_owner_resolves_contained_straggler_when_no_unended_row_owns_the_pane() {
     );
     assert_eq!(owner_id(&read, "terminal_2"), Ok(None));
 
-    // When an unended row holds the pane (e.g. same-PID `/clear`), pane_owner returns the unended row.
+    // When an unended row holds the pane (e.g. same-PID `/clear`), pane_owner returns the unended
+    // row.
     let mut successor = fixture.agent("claude", "successor", Some("terminal_1"));
     successor.runtime_owner = Some(owner);
     let read = fixture.read(vec![straggler, successor], vec![held_pane]);

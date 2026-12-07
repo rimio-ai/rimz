@@ -1248,7 +1248,8 @@ pub trait MuxBackend: Send + Sync {
         None
     }
     fn list_panes(&self, opts: PaneListOptions) -> Result<PaneListing>;
-    /// Read live content geometry within the caller's budget; absent panes return `None`, zero dimensions pass through.
+    /// Read live content geometry within the caller's budget; absent panes return `None`, zero
+    /// dimensions pass through.
     fn pane_content_size(
         &self,
         pane: &PaneId,

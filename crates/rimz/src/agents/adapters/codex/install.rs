@@ -1,6 +1,7 @@
 //! Codex hook and routine-command rules installer.
 //!
-//! This module owns the non-destructive TOML merge/uninstall path, RimZ hook command detection, and Codex trust-state reporting for managed hooks.
+//! This module owns the non-destructive TOML merge/uninstall path, RimZ hook command detection, and
+//! Codex trust-state reporting for managed hooks.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -274,9 +275,14 @@ pub(super) fn managed_artifacts_at(path: &Path) -> bool {
     })
 }
 
-/// RimZ-installed hook events Codex has not trusted for their current definition. Codex records trust per hook-definition hash under `[hooks.state]` (`"<config-path>:<event_token>:<i>:<j>"` keys) and silently skips an untrusted hook, so only the user can open that channel (`/hooks` inside Codex).
+/// RimZ-installed hook events Codex has not trusted for their current definition. Codex records
+/// trust per hook-definition hash under `[hooks.state]` (`"<config-path>:<event_token>:<i>:<j>"`
+/// keys) and silently skips an untrusted hook, so only the user can open that channel (`/hooks`
+/// inside Codex).
 ///
-/// Trust requires an exact raw group/handler slot for a current RimZ command, with a string `trusted_hash` matching the on-disk handler's normalized hash and `enabled` not false. Unsupported handler fields yield no hash and therefore no trust.
+/// Trust requires an exact raw group/handler slot for a current RimZ command, with a string
+/// `trusted_hash` matching the on-disk handler's normalized hash and `enabled` not false.
+/// Unsupported handler fields yield no hash and therefore no trust.
 pub(super) fn untrusted_hook_events_at(path: &Path) -> Vec<String> {
     untrusted_hook_events(path, |_| true)
 }

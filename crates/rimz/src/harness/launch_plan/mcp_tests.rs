@@ -1437,7 +1437,8 @@ fn seat(kind: &str, mcps: Option<&[&str]>) -> ExecRequest {
 /// recorded `rimz-blackboard:deferred` entry, and a seat with no team prompt layer, as a recorded
 /// single resume carries it. Every other launch is served neither tool, a team prompt layer
 /// notwithstanding: a solo launch, a roleless cell of the staged team's layout, a seat of an
-/// unstaged team or of a team that no longer resolves, a child, and an old recorded `mcps` entry or grant naming `rimz-blackboard`. No kind warns.
+/// unstaged team or of a team that no longer resolves, a child, and an old recorded `mcps` entry or
+/// grant naming `rimz-blackboard`. No kind warns.
 #[test]
 fn a_staged_seat_loads_the_board_tools_up_front_and_no_other_launch_is_served_them() {
     use crate::mcp::catalog::Capability;
@@ -3005,8 +3006,8 @@ fn seat_added_rimz_message_is_settled_at_launch() {
         );
     }
 
-    // 2. `--agent codex` rebase where only Claude's root has rimz-message: Codex compiles and
-    //    drops rimz-message; when only Codex's root has it, Codex keeps and names it.
+    // 2. `--agent codex` rebase where only Claude's root has rimz-message: Codex compiles and drops
+    //    rimz-message; when only Codex's root has it, Codex keeps and names it.
     let claude_msg = Path::new(&ambient["CLAUDE_CONFIG_DIR"]).join("skills/rimz-message");
     let codex_msg = home.join(".agents/skills/rimz-message");
     write_skill(
@@ -3066,8 +3067,8 @@ fn seat_added_rimz_message_is_settled_at_launch() {
     }
     std::fs::remove_dir_all(&codex_msg).unwrap();
 
-    // 3. `--login work` where only the default login's root has rimz-message drops it, and
-    //    where only `work`'s root has it lists it.
+    // 3. `--login work` where only the default login's root has rimz-message drops it, and where
+    //    only `work`'s root has it lists it.
     let work_msg = named_claude.join("skills/rimz-message");
     write_skill(
         claude_msg.clone(),

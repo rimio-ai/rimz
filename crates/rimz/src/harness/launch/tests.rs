@@ -5337,7 +5337,8 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
         }])),
         ..LaunchReminders::default()
     };
-    // `capabilities: [read, ask, rimz]` grants every listed capability, `rimz-ask` included, then `rimz`.
+    // `capabilities: [read, ask, rimz]` grants every listed capability, `rimz-ask` included, then
+    // `rimz`.
     let all_with_ask: Vec<crate::config::RimzEntry> = Capability::LISTED
         .into_iter()
         .map(|capability| crate::config::RimzEntry::new(capability, None))

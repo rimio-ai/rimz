@@ -562,7 +562,8 @@ fn fold_tracks_approval_open_decided_and_ignores_decision_across_settle() {
     assert_eq!(resumed.state.waiting_since, None);
     assert_eq!(resumed.state.native_prompt_detail, None);
 
-    // Ask across a settle: turn/end clears pending ask and a later approval/decided must not reopen Running.
+    // Ask across a settle: turn/end clears pending ask and a later approval/decided must not reopen
+    // Running.
     let settled_then_decided = fold_lines(
         "across-settle",
         &[
@@ -1449,7 +1450,8 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         ),
     ];
 
-    // Every non-user MessageSourceMap kind declared across dsh packages must never render as the user.
+    // Every non-user MessageSourceMap kind declared across dsh packages must never render as the
+    // user.
     let non_user_kinds = [
         "agent-instructions",
         "runtime-context",
@@ -1542,7 +1544,8 @@ fn history_golden_filters_all_non_user_sources_and_replace_records_and_keeps_vis
         ]),
         None,
     ));
-    // Replacement records (compaction checkpoint, replaced user, replaced assistant) must never render.
+    // Replacement records (compaction checkpoint, replaced user, replaced assistant) must never
+    // render.
     lines.push(surface_event_line(
         "user/message",
         next_seq(),
@@ -2096,7 +2099,8 @@ fn local_context_refresh_distinguishes_fresh_zero_torn_tail_and_unreadable_unkno
     let login_env = BTreeMap::from([("DSH_HOME".into(), dsh_home.to_string_lossy().into_owned())]);
     let t0 = 1_760_000_000_000_i64;
 
-    // 1. Fresh complete session with window and no assistant usage yet -> 0%, preserving any established fill.
+    // 1. Fresh complete session with window and no assistant usage yet -> 0%, preserving any
+    //    established fill.
     let fresh_dir = dsh_home.join("sessions/--work-repo--/sess-fresh");
     fs::create_dir_all(&fresh_dir).unwrap();
     let fresh_path = fresh_dir.join(ZSTD_LOG_FILENAME);
@@ -3206,7 +3210,8 @@ fn reader_decodes_single_frame_beyond_old_cap_and_header_reads_first_line() {
         many_folded.state.latest_prompt.as_deref(),
         Some("all lines in one frame")
     );
-    // 3. Header-only reader caps line 1 at MAX_HEADER_LINE_BYTES (256 KiB) while returning Ok(None).
+    // 3. Header-only reader caps line 1 at MAX_HEADER_LINE_BYTES (256 KiB) while returning
+    //    Ok(None).
     let oversized_hdr_path = dir.path().join("oversized-hdr.v4.jsonl.zstd");
     let mut oversized_hdr = header_line("sess-oversized-hdr", t0, "/work/repo");
     oversized_hdr["extra"] = json!("h".repeat(300 * 1024));
@@ -3351,7 +3356,8 @@ fn reader_skips_oversized_line_inside_frame_and_rolls_back_corrupt_final_frame()
     assert_eq!(rolled_folded.state.status, AgentStatus::Running);
     assert_eq!(rolled_folded.state.latest_prompt, None);
 
-    // 4. A corrupt first frame rolls back the header too (both full and header readers return None).
+    // 4. A corrupt first frame rolls back the header too (both full and header readers return
+    //    None).
     let bad_first_path = dir.path().join("corrupt-first.v4.jsonl.zstd");
     let mut bad_first = frame(&[
         header_line("sess-bad-first", t0, "/work/repo"),
@@ -3982,8 +3988,8 @@ fn hook_lifecycle_sequences_turn_tools_compaction_and_session_end() {
     assert_eq!(t1.next.status, AgentStatus::Running);
     assert_eq!(t1.next.phase, TurnPhase::Reasoning);
 
-    // 3. tool_start (edit) moves phase to Acting; tool_end (ok) records name + Editing;
-    //    tool_end (error) records Observed
+    // 3. tool_start (edit) moves phase to Acting; tool_end (ok) records name + Editing; tool_end
+    //    (error) records Observed
     let mut tool_start = decode(
         "tool_start",
         json!({

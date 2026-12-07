@@ -90,7 +90,9 @@ pub(super) fn has_members<'a>(
     !reporting_fleet(agents, launcher).is_empty()
 }
 
-/// Newest non-peer run and all open or unclaimed peer turns per member, deduplicated by run id and ordered as [`reporting_fleet`] orders its members. A member whose selected run reports to nobody has no row.
+/// Newest non-peer run and all open or unclaimed peer turns per member, deduplicated by run id and
+/// ordered as [`reporting_fleet`] orders its members. A member whose selected run reports to nobody
+/// has no row.
 pub struct FleetRuns<'a>(Vec<(&'a AgentState, &'a RunRecord)>);
 
 type AgentKey = (AgentKind, AgentSessionId);

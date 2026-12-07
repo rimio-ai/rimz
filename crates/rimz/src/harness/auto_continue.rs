@@ -8,17 +8,26 @@
 //! fire so the decision never depends on the ephemeral per-session context
 //! surviving the wait:
 //!
-//! - **Arm.** On each due agent check with a resumable park certificate
-//!   ([`resume_park`]), the producer writes a durable [`ParkRecord`]
-//!   capturing the park class and the agent's frozen `last_activity`. A
-//!   rate-limit record captures the limit's refill as its deadline
-//!   ([`AgentState::limit_refill`]); a backoff record carries the turn-error
-//!   marker time and retry state.
-//! - **Fire.** Once the refill deadline or retry backoff is due and the
-//!   agent is still idle (`last_activity` has not advanced), the producer
-//!   spawns the detached `rimz agents auto-continue` helper that queues and
-//!   delivers a gated message record (Done for budget resets, Resume otherwise).
-//! - **Clear.** A rate-limit or overload record whose activity advanced is held while the reply is unclassified (Running or Failed with no displayed error), even before the resume message becomes visible. With a matching resume message, no root tool timestamp strictly after resume enqueue and at or after the provider turn start (when known) identifies a bare reply. A tool reopening the turn may equal its start, but an enqueue-time tie does not prove post-nudge work. A same-class limit or overload reply then carries the activity baseline forward, preserving the attempt anchor and retry state. An observed tool meeting those boundaries earns a fresh allowance even if another limit follows; text-only work still counts as a reply. A settled status with no marker or a delivered message with no turn start clears the record. Every retained terminal outcome and the live resume queue evidence exhaustion, while helper spawns only pace retries.
+//! - **Arm.** On each due agent check with a resumable park certificate ([`resume_park`]), the
+//!   producer writes a durable [`ParkRecord`] capturing the park class and the agent's frozen
+//!   `last_activity`. A rate-limit record captures the limit's refill as its deadline
+//!   ([`AgentState::limit_refill`]); a backoff record carries the turn-error marker time and retry
+//!   state.
+//! - **Fire.** Once the refill deadline or retry backoff is due and the agent is still idle
+//!   (`last_activity` has not advanced), the producer spawns the detached `rimz agents
+//!   auto-continue` helper that queues and delivers a gated message record (Done for budget resets,
+//!   Resume otherwise).
+//! - **Clear.** A rate-limit or overload record whose activity advanced is held while the reply is
+//!   unclassified (Running or Failed with no displayed error), even before the resume message
+//!   becomes visible. With a matching resume message, no root tool timestamp strictly after resume
+//!   enqueue and at or after the provider turn start (when known) identifies a bare reply. A tool
+//!   reopening the turn may equal its start, but an enqueue-time tie does not prove post-nudge
+//!   work. A same-class limit or overload reply then carries the activity baseline forward,
+//!   preserving the attempt anchor and retry state. An observed tool meeting those boundaries earns
+//!   a fresh allowance even if another limit follows; text-only work still counts as a reply. A
+//!   settled status with no marker or a delivered message with no turn start clears the record.
+//!   Every retained terminal outcome and the live resume queue evidence exhaustion, while helper
+//!   spawns only pace retries.
 //!
 //! This module owns only the durable record, the pane join, and the spawn — the
 //! arm decision is the pure, unit-tested [`resume_park`].
@@ -208,7 +217,9 @@ fn read_refusals(
 
 /// Read durable park evidence for the sidebar and rowless CLI projections.
 ///
-/// Resolves room logins, reads cached capacity and park records, and merges every retained terminal resume outcome with the live message queue. No store write or subprocess is needed, including before the room has a pane frame.
+/// Resolves room logins, reads cached capacity and park records, and merges every retained terminal
+/// resume outcome with the live message queue. No store write or subprocess is needed, including
+/// before the room has a pane frame.
 pub fn park_demotion(
     store: Option<&crate::Store>,
     state: &crate::StatePaths,
@@ -304,7 +315,8 @@ impl AutoContinueRequest {
 struct ParkRecord {
     /// The park class and its durable resume facts.
     kind: ParkKind,
-    /// Current activity baseline; a nudge's bare limit or overload reply advances it without starting a new park.
+    /// Current activity baseline; a nudge's bare limit or overload reply advances it without
+    /// starting a new park.
     parked_at_activity: Timestamp,
     /// Original baseline when a bare limit or overload reply rebases the activity stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]

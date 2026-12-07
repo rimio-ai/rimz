@@ -498,7 +498,8 @@ fn evaluate_wake_readiness_tracks_pending_stamp_provider_start_and_failures() {
         WakeReadiness::Failed(reason) if reason.contains("ended")
     ));
 
-    // Lazy provider (codex, reports_start_on_resume == false) waits one delivery_window after stamped_at.
+    // Lazy provider (codex, reports_start_on_resume == false) waits one delivery_window after
+    // stamped_at.
     let lazy_kind = AgentKind::new_unchecked("codex");
     let mut lazy_agent = crate::testkit::agent_state("codex", "sess-lazy", t0);
     lazy_agent.resumed_at = Some(t2);

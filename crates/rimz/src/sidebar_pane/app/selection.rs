@@ -131,7 +131,9 @@ impl InputOutcome {
     }
 }
 
-/// Step the inbox triage list `forward` or backward from the current selection and focus its attention pane: the `n`/`N` walk through rows that need you in the visible roster, oldest episode first. A walk with nothing to triage does nothing.
+/// Step the inbox triage list `forward` or backward from the current selection and focus its
+/// attention pane: the `n`/`N` walk through rows that need you in the visible roster, oldest
+/// episode first. A walk with nothing to triage does nothing.
 fn inbox_jump(ui: &mut ViewState, snapshot: &SidebarSnapshot, forward: bool) -> InputOutcome {
     let roster = ui.visible_roster(snapshot);
     if let Some(index) = step_attention_in(&roster, ui.selected_index, forward)
@@ -1020,7 +1022,10 @@ pub(super) fn select_row_in(ui: &mut ViewState, roster: &VisibleRoster<'_>, inde
     .then_some(index);
 }
 
-/// The id and unread bit of the visible agent row at `index`: the read/unread toggle target, unlike attention jumps, which may focus a waiting child's pane. `m` acts on inbox rows only, so a process row (no status) and an out-of-range index both yield `None`, making the key a no-op rather than a durable write the unread path would have to reject.
+/// The id and unread bit of the visible agent row at `index`: the read/unread toggle target, unlike
+/// attention jumps, which may focus a waiting child's pane. `m` acts on inbox rows only, so a
+/// process row (no status) and an out-of-range index both yield `None`, making the key a no-op
+/// rather than a durable write the unread path would have to reject.
 struct RowMarkTarget {
     row_id: String,
     unread: bool,
@@ -1093,30 +1098,26 @@ pub(super) fn unseat_selection(ui: &mut ViewState) {
 /// non-sidebar row. Sidebar focus, disagreement and non-row focus derive `None`.
 ///
 /// Ordered rules:
-/// 0. **Make-up filter.** The status filter clears when its bucket's
-///    full-roster unit count drops to zero — the body's twin of a dashboard-tab
-///    pick ending when its panel leaves. A held layout freeze defers the clear
-///    only when deferred inactive admissions would keep that count nonzero.
-///    The releasing pass checks final membership and reconciles selection
-///    again after clearing. Otherwise first, because every rule below walks
-///    the filtered universe.
-/// 1. **Hold-last baseline.** A `Some` derivation advances `baseline_pane`; a
-///    `None` holds it, so a momentary "no active row" gap (the sidebar itself
-///    focused) never blanks or moves the highlight.
-/// 2. **Browse.** A live browse pins its pick while the card baseline and agreed
-///    working-pane focus hold; sibling-child focus changes end it too.
+/// 0. **Make-up filter.** The status filter clears when its bucket's full-roster unit count drops
+///    to zero — the body's twin of a dashboard-tab pick ending when its panel leaves. A held layout
+///    freeze defers the clear only when deferred inactive admissions would keep that count nonzero.
+///    The releasing pass checks final membership and reconciles selection again after clearing.
+///    Otherwise first, because every rule below walks the filtered universe.
+/// 1. **Hold-last baseline.** A `Some` derivation advances `baseline_pane`; a `None` holds it, so a
+///    momentary "no active row" gap (the sidebar itself focused) never blanks or moves the
+///    highlight.
+/// 2. **Browse.** A live browse pins its pick while the card baseline and agreed working-pane focus
+///    hold; sibling-child focus changes end it too.
 /// 3. **Follow the baseline** — the steady state.
-/// 4. **Reanchor.** State whose pane left the room is dropped, and
-///    `anchor_selection` re-derives `selected_index` by identity. A frameless
-///    fold (`panes_produced_at_ms == None`) holds the selection, browse pick,
-///    and baseline by pane identity; the index is withheld until a frame
+/// 4. **Reanchor.** State whose pane left the room is dropped, and `anchor_selection` re-derives
+///    `selected_index` by identity. A frameless fold (`panes_produced_at_ms == None`) holds the
+///    selection, browse pick, and baseline by pane identity; the index is withheld until a frame
 ///    returns, and the entry cursor, which needs it, drops.
-/// 5. **Dashboard hold-last.** A selection-derived provider kind with a
-///    dashboard panel advances the remembered dashboard default; non-agent
-///    rows hold it.
-/// 6. **Dashboard tab.** A manual tab pick ends when the selection-derived
-///    provider kind genuinely changes from the value captured at pick time —
-///    the dashboard's twin of the browse end-condition.
+/// 5. **Dashboard hold-last.** A selection-derived provider kind with a dashboard panel advances
+///    the remembered dashboard default; non-agent rows hold it.
+/// 6. **Dashboard tab.** A manual tab pick ends when the selection-derived provider kind genuinely
+///    changes from the value captured at pick time — the dashboard's twin of the browse
+///    end-condition.
 pub(super) fn reconcile_selection(
     ui: &mut ViewState,
     snapshot: &SidebarSnapshot,
@@ -1340,7 +1341,8 @@ fn anchor_selection_in(ui: &mut ViewState, roster: &VisibleRoster<'_>) {
         .and_then(|index| roster.pane_at_ordinal(index));
 }
 
-/// The visible-row index backing `pane_id` under the lens. Pass an empty lens for room membership regardless of body narrowing, and the active lens for rendered membership.
+/// The visible-row index backing `pane_id` under the lens. Pass an empty lens for room membership
+/// regardless of body narrowing, and the active lens for rendered membership.
 pub(super) fn row_index_of_pane(
     snapshot: &SidebarSnapshot,
     filter: &BodyLens,

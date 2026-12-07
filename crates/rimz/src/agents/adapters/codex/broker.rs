@@ -12,40 +12,35 @@
 //! no opt-in — and degrades to nothing when it isn't.
 //!
 //! Lifecycle and ownership (the risk [`docs/internals/performance.md`] flags):
-//! - **Startup**: spawn + handshake. If `codex` is absent or won't handshake,
-//!   exit cleanly (return `Ok`) — the pane closes and enrichment cold-spawns.
-//! - **Serving**: a fixed `BROKER_WORKERS` scoped worker pool drains a bounded
-//!   `BROKER_QUEUE_CAP` channel, dropping overflow connections cleanly, and
-//!   enforces per-frame wall-clock deadlines (`CLIENT_IO_TIMEOUT`) and
-//!   `MAX_FRAME_BYTES` line limits. Only allowlisted read-only methods are
-//!   forwarded (unlisted methods return `-32601` without `rimzServedBy`; all
-//!   notifications are dropped). One mutex serializes child access, so each
-//!   client request is an atomic round-trip — no id demux across in-flight
-//!   requests is needed (enrichment is single-flight per the refresh throttle).
-//!   Every request, `initialize` included, first re-resolves the login and
-//!   respawns the child when its home or credentials moved; a resolver error
-//!   keeps the child. A client `initialize` is then answered from the cached
-//!   result while the child is live, and respawns it first otherwise.
-//! - **Identity**: every child-produced response frame (result or JSON-RPC
-//!   error) carries a top-level `rimzServedBy` member naming the canonical Codex
-//!   home and auth stamp of the child that produced it, read under the same lock
-//!   hold as the round-trip. Broker-originated refusals and transport errors omit
-//!   it so clients fall through. The broker reports and the client decides: a
-//!   client accepts a response only when that identity is the one it expects,
-//!   and an older broker, which never adds the member, is therefore not accepted.
-//! - **Child death**: a round-trip that hits EOF/IO respawns the child once and
-//!   retries; a wedged child times out and is stopped immediately so the next
-//!   request respawns cleanly while the timed-out client falls back. The child
-//!   reads JSON-RPC on stdin, so when this process dies its stdin pipe closes
-//!   and the child exits — no orphan.
-//! - **Build handoff**: the caller's stop callback sets `stopping` before
-//!   dropping the listener and worker channel so active and queued clients exit
-//!   promptly; an in-flight request finishes before the broker kills and reaps
-//!   its app-server and removes its socket.
+//! - **Startup**: spawn + handshake. If `codex` is absent or won't handshake, exit cleanly (return
+//!   `Ok`) — the pane closes and enrichment cold-spawns.
+//! - **Serving**: a fixed `BROKER_WORKERS` scoped worker pool drains a bounded `BROKER_QUEUE_CAP`
+//!   channel, dropping overflow connections cleanly, and enforces per-frame wall-clock deadlines
+//!   (`CLIENT_IO_TIMEOUT`) and `MAX_FRAME_BYTES` line limits. Only allowlisted read-only methods
+//!   are forwarded (unlisted methods return `-32601` without `rimzServedBy`; all notifications are
+//!   dropped). One mutex serializes child access, so each client request is an atomic round-trip —
+//!   no id demux across in-flight requests is needed (enrichment is single-flight per the refresh
+//!   throttle). Every request, `initialize` included, first re-resolves the login and respawns the
+//!   child when its home or credentials moved; a resolver error keeps the child. A client
+//!   `initialize` is then answered from the cached result while the child is live, and respawns it
+//!   first otherwise.
+//! - **Identity**: every child-produced response frame (result or JSON-RPC error) carries a
+//!   top-level `rimzServedBy` member naming the canonical Codex home and auth stamp of the child
+//!   that produced it, read under the same lock hold as the round-trip. Broker-originated refusals
+//!   and transport errors omit it so clients fall through. The broker reports and the client
+//!   decides: a client accepts a response only when that identity is the one it expects, and an
+//!   older broker, which never adds the member, is therefore not accepted.
+//! - **Child death**: a round-trip that hits EOF/IO respawns the child once and retries; a wedged
+//!   child times out and is stopped immediately so the next request respawns cleanly while the
+//!   timed-out client falls back. The child reads JSON-RPC on stdin, so when this process dies its
+//!   stdin pipe closes and the child exits — no orphan.
+//! - **Build handoff**: the caller's stop callback sets `stopping` before dropping the listener and
+//!   worker channel so active and queued clients exit promptly; an in-flight request finishes
+//!   before the broker kills and reaps its app-server and removes its socket.
 //! - **Socket**: bound on a per-session path derived from the workspace id
-//!   ([`crate::disk::paths::RuntimePaths::codex_app_server_socket_path`]); a
-//!   stale file is unlinked first, and a [`SocketGuard`] removes it on a graceful
-//!   exit. A leftover socket is harmless — the next broker unlinks it on bind.
+//!   ([`crate::disk::paths::RuntimePaths::codex_app_server_socket_path`]); a stale file is unlinked
+//!   first, and a [`SocketGuard`] removes it on a graceful exit. A leftover socket is harmless —
+//!   the next broker unlinks it on bind.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};

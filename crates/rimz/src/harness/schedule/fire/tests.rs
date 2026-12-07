@@ -3401,7 +3401,8 @@ fn shell_statuses_repeat_at_boundaries_collapse_downtime_and_retry_failed_starts
     );
     assert_eq!(retry.len(), 1, "failed start must retry on later tick");
     next = next_retry;
-    // Simulate LaunchOutcome::Started advancing the sent boundary & resetting the window accumulator.
+    // Simulate LaunchOutcome::Started advancing the sent boundary & resetting the window
+    // accumulator.
     next.get_mut("shell-a").unwrap().record_sent(
         retry[0].boundary,
         at_20m + jiff::SignedDuration::from_secs(10),
@@ -3988,7 +3989,8 @@ fn shell_statuses_omit_unmeasured_cpu_and_anchor_idle_at_first_baseline() {
     );
     actual.push(("late_baseline_19m_to_20m", state_of(&due)));
 
-    // 5. Late baseline at +59m (boundary 2 unmeasured) -> boundary 3 at +60m reports 1m idle, not 1h.
+    // 5. Late baseline at +59m (boundary 2 unmeasured) -> boundary 3 at +60m reports 1m idle, not
+    //    1h.
     let (due_59, mut cache) = plan_shell_statuses(
         &tasks,
         &arming,
@@ -4016,7 +4018,8 @@ fn shell_statuses_omit_unmeasured_cpu_and_anchor_idle_at_first_baseline() {
     );
     actual.push(("late_baseline_59m_to_60m", state_of(&due_60)));
 
-    // 6. Late baseline at +19m after earlier output at +5m -> boundary 2 at +40m reports 21m, not 35m.
+    // 6. Late baseline at +19m after earlier output at +5m -> boundary 2 at +40m reports 21m, not
+    //    35m.
     let (_, cache) = plan_shell_statuses(
         &tasks,
         &arming,

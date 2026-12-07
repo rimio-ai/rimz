@@ -32,7 +32,8 @@ pub(crate) fn worktree(verdict: rimz::worktree::LandedVerdict) -> anstyle::Style
     }
 }
 
-/// A shared language server's registry state. Returns the role because verdict glyphs and doctor's health tally both start from it.
+/// A shared language server's registry state. Returns the role because verdict glyphs and doctor's
+/// health tally both start from it.
 pub(crate) fn lsp(state: &rimz::lsp::registry::State) -> StateRole {
     use rimz::lsp::registry::{State, StopReason};
     match state {

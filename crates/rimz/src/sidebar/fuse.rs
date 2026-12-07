@@ -103,7 +103,8 @@ fn apply_fusion(
         })
         .max_by_key(|(sent_at_ms, _, _)| *sent_at_ms);
     if let Some(focus) = focus {
-        // An observed single-client switch replaces its old view; pending intents below stay additive.
+        // An observed single-client switch replaces its old view; pending intents below stay
+        // additive.
         if fused.client_views.len() == 1 && focus.1.len() == 1 {
             fused.viewed_panes.clear();
         }

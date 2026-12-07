@@ -1,8 +1,11 @@
-//! Per-machine settings, loaded from `~/.rimz/config.toml`, `theme.toml`, and `loop.toml`. [`MachineConfigFiles`] is the ordered file registry, and [`ConfigEditor`] provides strict effective reads plus comment-preserving writes and template merges. This module also owns selectable theme-scheme lookup and validation.
+//! Per-machine settings, loaded from `~/.rimz/config.toml`, `theme.toml`, and `loop.toml`.
+//! [`MachineConfigFiles`] is the ordered file registry, and [`ConfigEditor`] provides strict
+//! effective reads plus comment-preserving writes and template merges. This module also owns
+//! selectable theme-scheme lookup and validation.
 //!
 //! Full machine-config loads populate profiles and teams from Markdown definitions under the agents
-//! home; config.toml owns machine launch preferences. Core-only attention, account, dispatch-default
-//! and Sentry reads skip definitions, theme.toml, and loop.toml.
+//! home; config.toml owns machine launch preferences. Core-only attention, account,
+//! dispatch-default and Sentry reads skip definitions, theme.toml, and loop.toml.
 //!
 //! This is the personal, never-committed tier. The project-committed tier is
 //! `<root>/.rimz/config.toml`, parsed for the executable-surface hash in
@@ -13,9 +16,10 @@
 //! A missing file is the default config, and unknown keys are ignored with a
 //! visible warning so an older binary tolerates a newer file. Runtime entry
 //! points use [`MachineConfig::load_lenient`], which degrades a broken machine
-//! file to built-in defaults. A broken Markdown definition drops only that definition from read-only views and blocks launches with its source error.
-//! Strict [`MachineConfig::load`] backs config inspection and reports precise errors.
-//! Room judgment checks [`broken_machine_files`] and records warnings; commands that consume a broken launch setting still refuse it.
+//! file to built-in defaults. A broken Markdown definition drops only that definition from
+//! read-only views and blocks launches with its source error. Strict [`MachineConfig::load`] backs
+//! config inspection and reports precise errors. Room judgment checks [`broken_machine_files`] and
+//! records warnings; commands that consume a broken launch setting still refuse it.
 
 use std::collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
@@ -1195,8 +1199,10 @@ impl MachineConfig {
     }
 }
 
-/// Diagnose parse, I/O, and semantic failures across the per-machine config files and Markdown definitions.
-/// The core check covers TOML, removed keys, accounts, account budgets, and a switched-on `[notifications]` table; the theme check validates every configured palette source. Runtime loading remains lenient; this feeds room judgment and `rimz doctor`.
+/// Diagnose parse, I/O, and semantic failures across the per-machine config files and Markdown
+/// definitions. The core check covers TOML, removed keys, accounts, account budgets, and a
+/// switched-on `[notifications]` table; the theme check validates every configured palette source.
+/// Runtime loading remains lenient; this feeds room judgment and `rimz doctor`.
 pub fn broken_machine_files() -> Vec<ConfigErr> {
     broken_machine_files_in(&MachineConfigFiles::machine())
 }

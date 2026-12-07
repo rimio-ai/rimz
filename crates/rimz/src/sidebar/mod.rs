@@ -3,7 +3,6 @@
 //! The sidebar heartbeat remains a latency hint. A stale, unreadable, or
 //! protocol-mismatched heartbeat never blocks a fresh launch.
 //! One room host owns the data plane and paints every subscribed pane.
-//!
 pub mod agent_projection;
 mod attention;
 pub(crate) mod body_filter;

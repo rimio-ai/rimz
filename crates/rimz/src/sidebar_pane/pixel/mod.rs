@@ -1055,7 +1055,8 @@ mod tests {
         assert!(del_pos < place_pos, "delete precedes re-place: {text}");
         assert!(!text.contains("p=1"), "unchanged p=1 untouched: {text}");
 
-        // 4. Content change retransmits and re-places EVERY visible instance (Zellij drops on retransmit).
+        // 4. Content change retransmits and re-places EVERY visible instance (Zellij drops on
+        //    retransmit).
         let mut desired_new = BTreeMap::new();
         desired_new.insert(10, (&2u8, moved_targets.as_slice()));
         let mut out = Vec::new();

@@ -1,4 +1,6 @@
-//! One system reminder carrying team context, model identity, the loop fire that launched the agent, launch environment (cwd, worktree provenance, shell), scoped view, subagent policy, and shared language servers.
+//! One system reminder carrying team context, model identity, the loop fire that launched the
+//! agent, launch environment (cwd, worktree provenance, shell), scoped view, subagent policy, and
+//! shared language servers.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -16,7 +18,8 @@ pub(super) struct LaunchReminders {
     /// The Environment bullets (cwd, worktree, and shell) are on.
     pub env: bool,
     pub worktree: Option<crate::worktree::LinkedWorktree>,
-    /// The launch gets its memory-file listing and sampled git state at prompt submit, so the reminder carries neither.
+    /// The launch gets its memory-file listing and sampled git state at prompt submit, so the
+    /// reminder carries neither.
     pub runtime_env: bool,
     pub long_cache: bool,
     pub disable_native_idle_compaction: bool,

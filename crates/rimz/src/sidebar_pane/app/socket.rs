@@ -694,7 +694,8 @@ mod tests {
             "no keys may leak after a split reply"
         );
 
-        // 4. Lone Esc (no `_` follows) reaches the sidebar unchanged after at most APC_REPLY_TIMEOUT.
+        // 4. Lone Esc (no `_` follows) reaches the sidebar unchanged after at most
+        //    APC_REPLY_TIMEOUT.
         pty.master.write_all(b"\x1b").unwrap();
         let mut reader = TerminalWordReader::new(read_terminal_event);
         assert_eq!(

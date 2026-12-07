@@ -2162,8 +2162,8 @@ fn next_prompt_kind_folds_command_and_continue_at_turn_end_and_on_steer() {
         );
     }
 
-    // 3. Steering a queued compaction with a live tail into an open turn types the folded line
-    //    and presses send_now (Enter then Alt+M on Antigravity).
+    // 3. Steering a queued compaction with a live tail into an open turn types the folded line and
+    //    presses send_now (Enter then Alt+M on Antigravity).
     {
         let fixture = Fixture::new("antigravity");
         fixture.compact(&[]);
@@ -2304,8 +2304,8 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
     };
 
     // 1. Due on fresh state: hard-compacts through the same path a person's `--hard` takes,
-    //    steering the folded line with send_now, records Sent on both with the ceiling's premise
-    //    on the command, and logs a delivered ceiling_compact assist under compacts.
+    //    steering the folded line with send_now, records Sent on both with the ceiling's premise on
+    //    the command, and logs a delivered ceiling_compact assist under compacts.
     {
         let fixture = Fixture::new("antigravity");
         stamp_ceiling(&fixture, 100_000);
@@ -2388,9 +2388,9 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
         assert_eq!(fixture.stats()["events"].as_array().unwrap().len(), 0);
     }
 
-    // 4. A kind whose command does not steer: the interrupt key, then, once the stop it made
-    //    shows, the command typed into the rested row, since the premise ends at RimZ's key; the
-    //    continue owed past that stop is typed after the compaction.
+    // 4. A kind whose command does not steer: the interrupt key, then, once the stop it made shows,
+    //    the command typed into the rested row, since the premise ends at RimZ's key; the continue
+    //    owed past that stop is typed after the compaction.
     for kind in ["pi", "grok"] {
         let fixture = Fixture::new(kind);
         stamp_ceiling(&fixture, 100_000);
@@ -2455,8 +2455,8 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
         );
     }
 
-    // 5. The premise breaks before RimZ's first key (the turn ends, or the reading falls below
-    //    the line, while the write waits for the pane lock): nothing is pressed or typed, neither
+    // 5. The premise breaks before RimZ's first key (the turn ends, or the reading falls below the
+    //    line, while the write waits for the pane lock): nothing is pressed or typed, neither
     //    command nor continue stays queued, and the assist records the miss.
     for kind in ["antigravity", "pi", "grok"] {
         for drop_context in [false, true] {
@@ -2511,9 +2511,9 @@ fn ceiling_compact_helper_hard_compacts_only_while_its_premise_holds_and_records
         }
     }
 
-    // 6. The agent's own compaction already waits for its turn end: the ceiling hard-attempts
-    //    that command, folding the continue onto its line, queues nothing of its own, and records
-    //    the firing against the agent's command.
+    // 6. The agent's own compaction already waits for its turn end: the ceiling hard-attempts that
+    //    command, folding the continue onto its line, queues nothing of its own, and records the
+    //    firing against the agent's command.
     {
         let fixture = Fixture::new("antigravity");
         stamp_ceiling(&fixture, 100_000);
@@ -3208,10 +3208,10 @@ fn continue_is_owed_only_to_a_self_request_and_not_to_a_person_peer_or_unresolve
         "person request must owe no continue"
     );
 
-    // 2. A peer's request queues no continue; `--no-continue` from a peer is accepted and
-    //    changes nothing; a caller with no row owes no continue; then the agent's own `@me`
-    //    request joins and adds the continue; then a peer joining after sees
-    //    `then continues it if nothing else is waiting`.
+    // 2. A peer's request queues no continue; `--no-continue` from a peer is accepted and changes
+    //    nothing; a caller with no row owes no continue; then the agent's own `@me` request joins
+    //    and adds the continue; then a peer joining after sees `then continues it if nothing else
+    //    is waiting`.
     let fixture = seed_busy("target-agent", "launch-target");
     let peer_env = [
         ("RIMZ_AGENT_KIND", "claude"),

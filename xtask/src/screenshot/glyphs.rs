@@ -653,7 +653,8 @@ fn draw_braille(out: &mut String, ch: char, cell: CellPaint) {
         return;
     }
     let (w, h) = (cell.w, cell.h);
-    // 2x4 symmetric dot grid (for 15x32: 3x4px dots, 3px horizontal margins/gap, 4px vertical gaps).
+    // 2x4 symmetric dot grid (for 15x32: 3x4px dots, 3px horizontal margins/gap, 4px vertical
+    // gaps).
     let dot_w = (w / 4).max(2);
     let dot_h = (h / 8).max(2);
     let margin_x = (w.saturating_sub(2 * dot_w)) / 3;
@@ -776,7 +777,8 @@ mod tests {
                 if rendered.svg.contains("<text") || rendered.svg.contains("<tspan") {
                     bad_text.push(format!("U+{cp:04X}"));
                 }
-                // Canvas background is one `<rect`; any non-blank geometric glyph emits at least one more primitive.
+                // Canvas background is one `<rect`; any non-blank geometric glyph emits at least
+                // one more primitive.
                 let primitive_count =
                     rendered.svg.matches("<rect ").count() + rendered.svg.matches("<path ").count();
                 if cp != 0x2800 && primitive_count <= 1 {

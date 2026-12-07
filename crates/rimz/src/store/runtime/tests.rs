@@ -749,7 +749,8 @@ fn straggler_liveness_ignores_provider_subagents_replaced_rows_and_missing_start
     ended_parent.agent_id = AgentSessionId::from("sess-parent");
     ended_parent.ended_at = Some(Timestamp::UNIX_EPOCH);
 
-    // 1. Active provider-native subagent sharing the parent's RuntimeOwner must not hide the parent.
+    // 1. Active provider-native subagent sharing the parent's RuntimeOwner must not hide the
+    //    parent.
     let mut active_subagent = agent(Some(current_owner.clone()));
     active_subagent.agent_id = AgentSessionId::from("subagent-active");
     active_subagent.parent_agent_id = Some(ended_parent.agent_id.clone());
@@ -807,7 +808,8 @@ fn straggler_liveness_ignores_provider_subagents_replaced_rows_and_missing_start
         "a replaced unended row must not suppress an unreplaced straggler"
     );
 
-    // 4. An ended Agent row without a process_start token is never a straggler (weak PID-only proof).
+    // 4. An ended Agent row without a process_start token is never a straggler (weak PID-only
+    //    proof).
     let mut no_start_straggler = ended_parent;
     no_start_straggler.agent_id = AgentSessionId::from("sess-no-start");
     no_start_straggler.runtime_owner = Some(RuntimeOwner::new(

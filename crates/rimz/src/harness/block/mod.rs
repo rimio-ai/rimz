@@ -1076,7 +1076,8 @@ impl Booked for Agent {
                     .then(|| "`arguments.profile` is a profile, not an address or scope".to_owned())
             })
             .or_else(|| {
-                // `launch` is the verb a launch spec may follow, so a spec named that is a verb too.
+                // `launch` is the verb a launch spec may follow, so a spec named that is a verb
+                // too.
                 let launches = profile != "launch"
                     && crate::pane::command_is_launch_chrome(&format!(
                         "rimz agents {profile} prompt"

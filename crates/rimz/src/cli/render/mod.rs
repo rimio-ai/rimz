@@ -923,8 +923,8 @@ pub(crate) fn window_pace_cell(
 }
 
 /// Paid usage beyond the subscription as one table cell: what is left, else
-/// what was used, `∞` for unlimited credit, `off`, or a faint `–` without a figure. `paying` marks an
-/// account whose spend ladder is drawing on it now.
+/// what was used, `∞` for unlimited credit, `off`, or a faint `–` without a figure. `paying` marks
+/// an account whose spend ladder is drawing on it now.
 pub(crate) fn extra_credits_cell(extra: Option<&rimz::agents::ExtraCredits>, paying: bool) -> Cell {
     use rimz::agents::ExtraCredits;
     let money = |usd: f64| cell(rimz::theme::fmt::dollars2(usd)).fg(palette::money());

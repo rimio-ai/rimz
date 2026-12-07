@@ -216,7 +216,8 @@ pub(in crate::sidebar_pane) struct ViewState {
     /// The armed layout freeze, or `None` while rows
     /// rank and cap live.
     pub(in crate::sidebar_pane) freeze: Option<LayoutFreeze>,
-    /// Preserve the last painted order until the arriving pane's first composition, even when its hold has expired.
+    /// Preserve the last painted order until the arriving pane's first composition, even when its
+    /// hold has expired.
     pub(in crate::sidebar_pane) arrival_pending: bool,
     /// Target first scroll-zone content line of the agent-cards viewport.
     /// Resolved around the previous target window's selected or topmost card, or the
@@ -231,7 +232,8 @@ pub(in crate::sidebar_pane) struct ViewState {
     /// write-back, translated by card corrections, and snapped by selection changes
     /// and explicit jumps.
     pub(in crate::sidebar_pane) scroll_ease: ScrollEase,
-    /// Previous target-window placements relative to the scroll zone, independent of the wheel's painted position.
+    /// Previous target-window placements relative to the scroll zone, independent of the wheel's
+    /// painted position.
     pub(in crate::sidebar_pane) anchored_rows: Vec<(String, isize)>,
     /// Whether the anchored frame had a banner; a banner toggle preserves the card's pane row.
     pub(in crate::sidebar_pane) anchor_banner_shown: bool,
@@ -393,7 +395,8 @@ pub(in crate::sidebar_pane) struct PresentationToggles {
     pub(in crate::sidebar_pane) dashboard_tab: Option<DashboardTab>,
     /// Shared room-runtime lens narrowing the body through one `VisibleRoster` projection.
     ///
-    /// Cockpit counts remain full-fleet. Toggling a pick or auto-clearing its empty bucket preserves the query; a zero-match query stays set.
+    /// Cockpit counts remain full-fleet. Toggling a pick or auto-clearing its empty bucket
+    /// preserves the query; a zero-match query stays set.
     pub(in crate::sidebar_pane) make_up_filter: BodyLens,
     pub(in crate::sidebar_pane) search_draft: Option<String>,
     /// Worktree groups unfolded by the user in this client view.

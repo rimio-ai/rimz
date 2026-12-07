@@ -1985,8 +1985,9 @@ fn discovered_lane_refuses_undeclared_recorded_root_and_skips_other_account_root
         "{text}"
     );
 
-    // Declared recorded root on `personal` whose transcript path is missing (`session_backed = false`),
-    // discovered under the room's `default` login: skipped rather than launched on `default`.
+    // Declared recorded root on `personal` whose transcript path is missing (`session_backed =
+    // false`), discovered under the room's `default` login: skipped rather than launched on
+    // `default`.
     let accounts: AccountsConfig =
         toml::from_str("[claude.personal]\nhome = '/srv/claude-personal'\n").unwrap();
     let mut other = agent("claude", "sess-other", "/lane", 1);

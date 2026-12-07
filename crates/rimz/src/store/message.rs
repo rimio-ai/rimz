@@ -804,8 +804,8 @@ fn is_zero(epoch: &u32) -> bool {
 }
 
 /// A smart-compaction record's role. `WrapUp` is the steer-only reminder to compact that only an
-/// older binary sharing the store still queues; `Continue` is the continue queued behind a compaction
-/// command. Both spellings stay, since records and events on disk carry them.
+/// older binary sharing the store still queues; `Continue` is the continue queued behind a
+/// compaction command. Both spellings stay, since records and events on disk carry them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoftCompactStep {
@@ -1961,7 +1961,8 @@ pub(crate) fn prompt_is_harness_delivered(prompt: &str) -> bool {
         .all(|section| section.origin != SectionOrigin::Human)
 }
 
-/// True when every section of a non-blank prompt is a `CACHE_KEEPALIVE` notice, so the turn it opens is no work of the agent's.
+/// True when every section of a non-blank prompt is a `CACHE_KEEPALIVE` notice, so the turn it
+/// opens is no work of the agent's.
 pub fn prompt_is_keepalive_only(prompt: &str) -> bool {
     !prompt.trim().is_empty()
         && split_batched_prompt(prompt).into_iter().all(|section| {

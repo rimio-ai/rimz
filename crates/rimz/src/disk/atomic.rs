@@ -2,14 +2,12 @@
 //!
 //! Write shapes cover every disk write in the project:
 //!
-//! - [`write_temp_then_rename`] (cold-path durable) and
-//!   [`write_temp_then_rename_cache`] (rename-atomic, no fsync) for whole
-//!   files.
+//! - [`write_temp_then_rename`] (cold-path durable) and [`write_temp_then_rename_cache`]
+//!   (rename-atomic, no fsync) for whole files.
 //! - `publish_staged_no_replace` for already-synced staged files or directories.
 //! - `publish_staged_replace` for staged files needing a durable replacement.
-//! - [`append_record_bytes`] for the event log — one `write()` per record,
-//!   no fsync; durability rides the write tail's debounced `sync_file_data`
-//!   group barrier and the pre-rotation sync.
+//! - [`append_record_bytes`] for the event log — one `write()` per record, no fsync; durability
+//!   rides the write tail's debounced `sync_file_data` group barrier and the pre-rotation sync.
 //!
 //! No module hand-rolls its own atomic dance, and every fsync syscall in the
 //! project lives in this file (CI grep), counted through `testkit`. Frame
@@ -54,7 +52,8 @@ pub(crate) type Result<T> = std::result::Result<T, AtomicErr>;
 /// atomic rename. fsync is applied to the temp file before the rename.
 /// Used by writers (TOML, anything pre-serialised) that own their own
 /// encoding; JSON callers prefer [`write_temp_then_rename`].
-/// Renaming over `path` replaces a symlink with a regular file; resolve the link first to write through it.
+/// Renaming over `path` replaces a symlink with a regular file; resolve the link first to write
+/// through it.
 #[must_use = "durability barrier; check the result"]
 pub fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     replace_whole_file(path, Fsync::Durable, None, |writer, tmp| {

@@ -213,7 +213,8 @@ pub(super) fn run(args: ExplainArgs, globals: &GlobalFlags) -> Result<()> {
         if args.subagent_profile {
             params.profile_scope = Some(scope);
         }
-        // A preview has no allocating batch; resolve its prospective account without writing a launch.
+        // A preview has no allocating batch; resolve its prospective account without writing a
+        // launch.
         let accounts = rimz::agents::room_accounts(
             &state.workspace_record,
             Some(&workspace.project_root),

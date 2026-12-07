@@ -2494,7 +2494,8 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
         Some(&unseen_pane)
     );
 
-    // 2. A hook-registered (unbound) non-provisional session still folds Starting and its first Bound.
+    // 2. A hook-registered (unbound) non-provisional session still folds Starting and its first
+    //    Bound.
     let unbound_setup = vec![
         raw_lifecycle_at(
             "claude",
@@ -2600,7 +2601,8 @@ fn duplicate_or_stale_bound_for_bound_session_is_ignored() {
     );
     let ended_at = before.ended_at.expect("ended timestamp");
 
-    // 3. Duplicate (same epoch) and stale (lower / omitted epoch) Bounds for the same launch are ignored.
+    // 3. Duplicate (same epoch) and stale (lower / omitted epoch) Bounds for the same launch are
+    //    ignored.
     let mut replay = setup.clone();
     for (offset, epoch_val) in [(10, Some(2)), (11, Some(1)), (12, None)] {
         let mut bound = launch_event(

@@ -2154,7 +2154,9 @@ fn diagnostics_name_link_alerts() {
     ));
 }
 
-/// One forced cycle folds retained inputs, then produces on the same warm cursor and delivers the final reconciling outcome. The pane producer is seeded in memory and heavy lanes are pre-published fresh, so the hermetic cycle forks nothing.
+/// One forced cycle folds retained inputs, then produces on the same warm cursor and delivers the
+/// final reconciling outcome. The pane producer is seeded in memory and heavy lanes are
+/// pre-published fresh, so the hermetic cycle forks nothing.
 #[test]
 fn forced_cycle_retains_the_reconciling_produce_for_a_stalled_renderer() {
     let dir = tempfile::tempdir().unwrap();

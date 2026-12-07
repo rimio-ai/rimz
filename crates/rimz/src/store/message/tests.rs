@@ -2279,8 +2279,8 @@ fn compaction_continue_never_batches_or_blocks_fresh_sends_while_queued() {
         "a claimed continue must stop the follower walk"
     );
 
-    // A fresh send is not parked behind a queued continue, but still parks behind one claimed or sent,
-    // or behind a higher-ranked queued record beside it.
+    // A fresh send is not parked behind a queued continue, but still parks behind one claimed or
+    // sent, or behind a higher-ranked queued record beside it.
     assert_eq!(
         fresh_boundary_blocker([&continuation].into_iter(), card, now),
         None

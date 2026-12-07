@@ -196,7 +196,8 @@ enum SidebarSubcmd {
         #[arg(long)]
         json: bool,
     },
-    /// Click a sidebar at 0-based cells of the captured frame. Use a fresh capture for the row: selecting a row expands it and shifts every row below it.
+    /// Click a sidebar at 0-based cells of the captured frame. Use a fresh capture for the row:
+    /// selecting a row expands it and shifts every row below it.
     #[cfg(feature = "testkit")]
     #[command(hide = true)]
     Click { pane_id: PaneId, col: u16, row: u16 },

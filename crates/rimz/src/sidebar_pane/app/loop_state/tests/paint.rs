@@ -499,7 +499,8 @@ fn zellij_kitty_query_enables_cursor_addressed_meters_and_logos_while_pets_stay_
             .settle(Duration::from_secs(10))
     );
     let _ = pty.drain();
-    // Force a full clear + repaint so text, context meter, budget bar, and logo all appear in one frame.
+    // Force a full clear + repaint so text, context meter, budget bar, and logo all appear in one
+    // frame.
     rig.state.pane.ui.clear_pending = true;
     rig.state.draw_frame(&mut rig.terminal, now, false).unwrap();
     let frame = String::from_utf8_lossy(&pty.drain()).into_owned();
@@ -742,7 +743,8 @@ fn zellij_pixel_only_resize_replaces_and_whole_clear_retransmits() {
         "steady frame emits no graphics: {steady}"
     );
 
-    // Pixel-only winsize change: same cols/rows, new pixels -> re-places without clear or retransmit.
+    // Pixel-only winsize change: same cols/rows, new pixels -> re-places without clear or
+    // retransmit.
     set_zellij_test_window(44, 24, 528, 576);
     rig.state
         .on_wakeup(&mut rig.terminal, Wakeup::Resize)

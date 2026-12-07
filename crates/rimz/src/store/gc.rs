@@ -1,6 +1,9 @@
 //! Lifetime-class garbage collection for known rooms, plus orphan write temps and dead workspaces.
 //!
-//! [`collect_classes`] previews or applies state and runtime retention, reporting files and bytes per room and class. Runtime exporter protection and the renderer claim clock live beside the shared class sweeps. Watcher liveness is supplied by the harness caller; store owns the file removals.
+//! [`collect_classes`] previews or applies state and runtime retention, reporting files and bytes
+//! per room and class. Runtime exporter protection and the renderer claim clock live beside the
+//! shared class sweeps. Watcher liveness is supplied by the harness caller; store owns the file
+//! removals.
 //!
 //! [`collect_orphan_temps`] removes or previews atomic-write temp siblings left
 //! behind by a process killed between create and rename.
@@ -10,8 +13,11 @@
 //! exists, or an abandoned `rimz start` scaffold with no history. A dir whose
 //! record is unreadable but still holds history is kept and reported, never
 //! deleted — durable history stays the correctness source.
-//! It also sweeps orphan empty-dir trees left by rooms removed now or earlier, applying the per-agent owned grace and removing each room directory once empty.
-//! Every sweep over the workspaces area (the dead-workspace prune, orphan empty-dir sweep, and per-room class sweep) isolates I/O errors per entry, so one bad entry is skipped rather than disabling machine GC; the prune also reports a workspace it cannot remove as a failed row.
+//! It also sweeps orphan empty-dir trees left by rooms removed now or earlier, applying the
+//! per-agent owned grace and removing each room directory once empty. Every sweep over the
+//! workspaces area (the dead-workspace prune, orphan empty-dir sweep, and per-room class sweep)
+//! isolates I/O errors per entry, so one bad entry is skipped rather than disabling machine GC; the
+//! prune also reports a workspace it cannot remove as a failed row.
 
 use std::collections::BTreeSet;
 use std::fs::ReadDir;

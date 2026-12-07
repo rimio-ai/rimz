@@ -1,4 +1,5 @@
-//! Producer-published keep-warm horizons, admitted by the TTL floor and stage condition each heavy pass. The card shares that gate without reading definitions or boards per tick.
+//! Producer-published keep-warm horizons, admitted by the TTL floor and stage condition each heavy
+//! pass. The card shares that gate without reading definitions or boards per tick.
 
 use std::collections::BTreeMap;
 use std::path::Path;

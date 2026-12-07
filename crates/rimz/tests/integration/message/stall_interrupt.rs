@@ -158,7 +158,8 @@ fn stalled_agent_gets_one_interrupt_note_assist_and_mark_and_resists_repeat_move
         assert_eq!(env.store().list_messages().unwrap().len(), 1);
         assert_eq!(assist_stats(&env)["rollup"]["stall_interrupts"], 1);
 
-        // Unconfirmed Sent note is finalized as TimedOut (never requeued or typed twice) and keeps the mark.
+        // Unconfirmed Sent note is finalized as TimedOut (never requeued or typed twice) and keeps
+        // the mark.
         let workspace = env.resolve_workspace(&env.project_root);
         let far_future = jiff::Timestamp::now() + Duration::from_secs(600);
         let report = env
@@ -270,7 +271,8 @@ fn stalled_agent_gets_one_interrupt_note_assist_and_mark_and_resists_repeat_move
         assert_eq!(agent_row(&env, "codex").stall_interrupt, None);
     }
 
-    // 4. Typing-held attempt withdraws the note at once, leaves no mark, and logs held NotSent assist.
+    // 4. Typing-held attempt withdraws the note at once, leaves no mark, and logs held NotSent
+    //    assist.
     {
         let env = Env::new();
         env.record(&env.project_root);

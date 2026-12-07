@@ -100,7 +100,8 @@ pub(super) struct StageReport {
     pub name: String,
     pub owner: Option<String>,
     pub owner_live: Option<bool>,
-    /// When the latest durable flip into this stage landed; `None` for a hand-edited board or a rotated event log.
+    /// When the latest durable flip into this stage landed; `None` for a hand-edited board or a
+    /// rotated event log.
     pub since: Option<jiff::Timestamp>,
 }
 

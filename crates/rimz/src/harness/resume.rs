@@ -122,7 +122,8 @@ pub struct LaneResumeRequest<'a> {
     pub max: usize,
     pub rimz_bin: &'a Path,
     pub runtime: &'a RuntimePaths,
-    /// The machine's account declarations, used to resolve each recorded session's stamped account.
+    /// The machine's account declarations, used to resolve each recorded session's stamped
+    /// account.
     pub accounts: &'a AccountsConfig,
 }
 
@@ -334,7 +335,8 @@ pub enum ResumeSkipReason {
     /// ([`crate::ids::AgentSessionId::is_provisional`]): the provider has not reported a
     /// session yet, so there is none to resume.
     SessionNotRecorded,
-    /// The agent's kind has no resume CLI (`crate::agents::capabilities::LaunchCapability::resume_command`).
+    /// The agent's kind has no resume CLI
+    /// (`crate::agents::capabilities::LaunchCapability::resume_command`).
     NoResumeSupport,
     /// The session id names a conversation the provider never persisted, so
     /// there is nothing to resume.
@@ -389,7 +391,8 @@ pub struct ResumeSkip {
     pub reason: ResumeSkipReason,
 }
 
-/// The planner's launch posture a relaunched session replays, with the reason it degraded when its stored profile no longer applies.
+/// The planner's launch posture a relaunched session replays, with the reason it degraded when its
+/// stored profile no longer applies.
 ///
 /// A profile is durable, named configuration, so a session that launched as
 /// `@planner` comes back as a planner. A launch with a durable record replays
@@ -990,7 +993,8 @@ pub(super) struct PlannedTeamTab {
     pub team: String,
     pub layout: LayoutSpec,
     pub cohort: CohortResumePlan,
-    /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at materialization.
+    /// Resolved accounts for each [`CohortSeed::Fresh`] seat in cell order, pinned at
+    /// materialization.
     pub fresh_logins: Vec<LoginName>,
     pub freshest: Timestamp,
     /// The seed index of the leader that resumes with its held workflow step's run, and that run.
@@ -2695,7 +2699,8 @@ pub struct ResumeContext<'a> {
     /// A launch with no flags under the room's tier availability.
     pub selection: &'a crate::config::Selection,
     pub max: usize,
-    /// The machine's account declarations, used to resolve each recorded session's stamped account.
+    /// The machine's account declarations, used to resolve each recorded session's stamped
+    /// account.
     pub accounts: &'a AccountsConfig,
 }
 
@@ -3947,7 +3952,8 @@ fn cohort_admits(
 
 /// Match one launch layout to its newest prior cohort.
 ///
-/// Named teams match by team and role, single-agent inline specs match by kind and by profile when named, and multi-agent inline specs match by launch group and cell identity.
+/// Named teams match by team and role, single-agent inline specs match by kind and by profile when
+/// named, and multi-agent inline specs match by launch group and cell identity.
 fn match_cohort<'a>(
     candidates: &[&'a AgentState],
     cells: &[CohortCell],

@@ -303,7 +303,8 @@ fn shell_status_renders_healthy_idle_stopped_and_degraded_wording() {
          Stop it: rimz shell cancel shell-clever-stone"
     );
 
-    // Unreadable target or zero live command processes omits process lines while keeping output growth.
+    // Unreadable target or zero live command processes omits process lines while keeping output
+    // growth.
     let degraded = Signal {
         watch: Some(WatchOutcome {
             verdict: WatchVerdict::Running {

@@ -813,7 +813,8 @@ fn full_four_half_title_degrades_through_every_drop_width() {
             "long fits with full fix and widest summary at {width}: {line:?}"
         );
     }
-    // One column below long_drop: short halves take over without losing the summary or clipping fix.
+    // One column below long_drop: short halves take over without losing the summary or clipping
+    // fix.
     let below_long = title(long_drop - 1);
     assert!(
         below_long.starts_with(&format!("{short_halves} · {fix_full}"))
@@ -821,7 +822,8 @@ fn full_four_half_title_degrades_through_every_drop_width() {
         "short halves below long_drop keep full fix and widest summary: {below_long:?}"
     );
 
-    // 2. Booking summary steps down: `1 running · 2 ended, no PR` -> `2 ended, no PR` -> `2 no PR` -> none.
+    // 2. Booking summary steps down: `1 running · 2 ended, no PR` -> `2 ended, no PR` -> `2 no PR`
+    //    -> none.
     let fixed_short = text_width(short_halves) + 3;
     let sum_full_drop = fixed_short + text_width(fix_full) + 1 + text_width(&sum_full) + 2;
     for width in [sum_full_drop, sum_full_drop + 1] {

@@ -714,8 +714,8 @@ pub struct SidebarAwaitedAgent {
 }
 
 /// How long a card's prompt cache stays warm: the resolved agent lifetime and
-/// last request (`AgentState::last_request_at`, pings included), plus the finite maximum while keep-warm holds.
-/// A stage condition can release the hold before that maximum.
+/// last request (`AgentState::last_request_at`, pings included), plus the finite maximum while
+/// keep-warm holds. A stage condition can release the hold before that maximum.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CacheClock {
     pub ceiling_secs: u32,

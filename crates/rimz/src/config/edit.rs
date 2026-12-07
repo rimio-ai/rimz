@@ -718,7 +718,8 @@ struct PendingKey {
 fn collect_explicit_keys(kind: MachineConfigFileKind, doc: &DocumentMut) -> Vec<PendingKey> {
     let mut found = Vec::new();
     walk_table(kind, &[], doc.as_table(), &mut found);
-    // Template headers change traversal order after the first merge; append blocks in stable key order.
+    // Template headers change traversal order after the first merge; append blocks in stable key
+    // order.
     found.sort_by(|left, right| left.logical.cmp(&right.logical));
     found
 }
@@ -1032,7 +1033,8 @@ fn is_whole_struct_table(path: &[String]) -> bool {
         || matches!(path, [root, capacity, _, _] if root == "accounts" && capacity == "capacity")
 }
 
-/// An empty `[accounts.<kind>.<name>]` declares the account at its default home, so the table itself is the setting.
+/// An empty `[accounts.<kind>.<name>]` declares the account at its default home, so the table
+/// itself is the setting.
 fn is_empty_named_account(path: &[String], empty: bool) -> bool {
     empty && matches!(path, [root, kind, _] if root == "accounts" && is_named_account_kind(kind))
 }

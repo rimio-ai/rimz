@@ -67,7 +67,8 @@ pub struct MessageArgs {
     /// Write into the live turn now instead of parking for a turn boundary.
     #[arg(long, conflicts_with_all = ["schedule", "on"])]
     steer: bool,
-    /// Stop the agent's running turn with its interrupt key, wait up to 5s for the stop, then type the text and send it at once. A resting agent gets no key.
+    /// Stop the agent's running turn with its interrupt key, wait up to 5s for the stop, then type
+    /// the text and send it at once. A resting agent gets no key.
     #[arg(long, conflicts_with_all = ["steer", "on", "schedule", "after", "when"])]
     interrupt: bool,
     /// Park the message until at least this duration or configured-zone `HH:MM`.
@@ -134,11 +135,13 @@ enum MessageSubcmd {
             crate::cli::complete::queued_message_ids
         ))]
         message_id: MessageToken,
-        /// Type the text into the pane even while a prompt is open there. The prompt receives the keystrokes.
+        /// Type the text into the pane even while a prompt is open there. The prompt receives the
+        /// keystrokes.
         #[arg(long)]
         force: bool,
     },
-    /// Stop the agent's running turn, wait up to 5s for the stop, then type a queued message and send it at once.
+    /// Stop the agent's running turn, wait up to 5s for the stop, then type a queued message and
+    /// send it at once.
     Interrupt {
         #[arg(add = clap_complete::ArgValueCandidates::new(
             crate::cli::complete::queued_message_ids
@@ -214,7 +217,8 @@ struct ListArgs {
     /// Include every channel and archived messages.
     #[arg(long)]
     all: bool,
-    /// Include system traffic: waits, signals, subagent digests, stage notices, automatic compaction commands, and --no-from text.
+    /// Include system traffic: waits, signals, subagent digests, stage notices, automatic
+    /// compaction commands, and --no-from text.
     #[arg(long)]
     system: bool,
     /// Exact status filter.
@@ -255,7 +259,8 @@ struct EditFlags {
     /// Clear the earliest-delivery floor.
     #[arg(long, conflicts_with = "schedule")]
     no_schedule: bool,
-    /// Type the text into the pane even while a prompt is open there. The prompt receives the keystrokes.
+    /// Type the text into the pane even while a prompt is open there. The prompt receives the
+    /// keystrokes.
     #[arg(long, conflicts_with = "no_force")]
     force: bool,
     /// Hold delivery while a prompt is open, as by default.

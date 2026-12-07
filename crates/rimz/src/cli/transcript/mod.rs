@@ -21,7 +21,8 @@ const DEFAULT_TAIL_ENTRIES: usize = 20;
 
 #[derive(Debug, Args)]
 pub struct TranscriptArgs {
-    /// What to read: '#channel', @handle[#channel], @all, a session id, or run_<id>. Omitted: your current channel. Quote a leading #.
+    /// What to read: '#channel', @handle[#channel], @all, a session id, or run_<id>. Omitted: your
+    /// current channel. Quote a leading #.
     #[arg(add = clap_complete::ArgValueCandidates::new(
         crate::cli::complete::transcript_targets
     ))]

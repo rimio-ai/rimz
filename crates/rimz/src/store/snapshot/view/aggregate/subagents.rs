@@ -395,8 +395,8 @@ fn project_sub_agent_for_parent(
 }
 
 /// A child `AgentState` projected to the compact summary the parent's expanded
-/// card paints. A live launched child takes the row's no-request alert ahead of its silence check, as the
-/// alert outranks the stall on a row.
+/// card paints. A live launched child takes the row's no-request alert ahead of its silence check,
+/// as the alert outranks the stall on a row.
 #[expect(
     clippy::too_many_arguments,
     reason = "projection inputs stay explicit rather than adding a one-shot parameter struct"

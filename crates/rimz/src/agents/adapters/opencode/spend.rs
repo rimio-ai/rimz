@@ -90,8 +90,8 @@ struct MessageCache {
     write: Option<u64>,
 }
 
-/// Cold-fold assistant and compaction `session_message` rows each refresh and atomically replace this
-/// database's cache set.
+/// Cold-fold assistant and compaction `session_message` rows each refresh and atomically replace
+/// this database's cache set.
 ///
 /// OpenCode rows are mutable: an assistant message is inserted before its
 /// response streams, then updated **in place** (same rowid) with tokens and cost

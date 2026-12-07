@@ -2,14 +2,12 @@
 //! classification, reopen, and repair.
 //!
 //! Two managed background views exist in a room:
-//! - `dashboard`: `sidebar | stats`, where the stats pane runs
-//!   `rimz daemon content --workspace-id <id>` and follows the room build. It
-//!   leads the tab bar and stays closed when wholly closed by the user until an
-//!   explicit reopen (`rimz tab dashboard`, `rimz sidebar repair`,
-//!   `rimz reload --repair`).
-//! - `rimzd`: `sidebar | codex-broker | claude-host` (whichever hosts are
-//!   scheduled, tiled side by side). It never leads and exists only while at
-//!   least one host is scheduled.
+//! - `dashboard`: `sidebar | stats`, where the stats pane runs `rimz daemon content --workspace-id
+//!   <id>` and follows the room build. It leads the tab bar and stays closed when wholly closed by
+//!   the user until an explicit reopen (`rimz tab dashboard`, `rimz sidebar repair`, `rimz reload
+//!   --repair`).
+//! - `rimzd`: `sidebar | codex-broker | claude-host` (whichever hosts are scheduled, tiled side by
+//!   side). It never leads and exists only while at least one host is scheduled.
 //!
 //! Managed panes carry their launch command as mux identity so repair remains
 //! stable when a foreground child replaces the original command. Repair plans

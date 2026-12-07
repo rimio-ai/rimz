@@ -259,7 +259,8 @@ type Result<T> = std::result::Result<T, DispatchErr>;
 
 #[derive(Debug)]
 pub struct FanoutMatch {
-    /// What the user pastes in place of the target: an agent's paste address or a sessionless pane's id.
+    /// What the user pastes in place of the target: an agent's paste address or a sessionless
+    /// pane's id.
     pub address: String,
     pub agent: Option<AgentState>,
 }

@@ -1520,7 +1520,8 @@ fn turn_start_control_blocks_never_become_prompts() {
                 if !sample_produces_signal(adapter, sample, LifecycleSignalKind::TurnStarted) {
                     return false;
                 }
-                // Antigravity reads its transcript, not the hook's prompt fields; its injected reader is covered in the adapter tests.
+                // Antigravity reads its transcript, not the hook's prompt fields; its injected
+                // reader is covered in the adapter tests.
                 if kind == "antigravity" {
                     return true;
                 }
@@ -2757,7 +2758,8 @@ fn inherit_model_mapping_per_kind() {
     let mut parent =
         crate::agents::AgentState::stub("pi", "p3", crate::agents::AgentStatus::Running);
     assert_eq!(pi.inherit_model(&parent), Ok(None));
-    // Virtual router: selected provider (`router`) wins over physical answering provider (`anthropic`).
+    // Virtual router: selected provider (`router`) wins over physical answering provider
+    // (`anthropic`).
     parent.attach_context(Some(crate::agents::AgentContext {
         model_id: Some("routed-model".to_owned()),
         model_provider: Some("router".to_owned()),

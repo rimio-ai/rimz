@@ -171,7 +171,8 @@ pub struct SandboxInputs<'a> {
     pub skills: SkillInputs<'a>,
     /// The host wrapper's mount-namespace id (`RIMZ_HOST_MNT_NS`); absent for `explain`.
     pub host_mnt_ns: Option<&'a str>,
-    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for `explain`.
+    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for
+    /// `explain`.
     pub host_relay: Option<&'a Path>,
 }
 
@@ -675,7 +676,8 @@ pub fn plan(inputs: &SandboxInputs<'_>) -> Result<SandboxPlan, SandboxErr> {
     pins.insert(
         Isolation::SCOPED_HOST_PATHS_ENV.into(),
         EnvPin::Set(
-            // validate_path checks identity-bind sources; rewrite::plan uses a validated skills_dir for copy paths.
+            // validate_path checks identity-bind sources; rewrite::plan uses a validated
+            // skills_dir for copy paths.
             serde_json::to_string(&plan.host_bound_paths())
                 .expect("identity bind targets were validated as absolute UTF-8 paths"),
         ),

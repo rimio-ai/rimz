@@ -5029,7 +5029,8 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
     let cell = resolved.layout.agent_cells().next().unwrap();
     assert_eq!(cell.kind.as_str(), "claude");
 
-    // Replay of `l` under legacy recorded `record.agent = "x"` discards `"x"` under D6 without degrading.
+    // Replay of `l` under legacy recorded `record.agent = "x"` discards `"x"` under D6 without
+    // degrading.
     let record = crate::agents::LaunchRecord {
         agent: Some("x".to_owned()),
         ..Default::default()

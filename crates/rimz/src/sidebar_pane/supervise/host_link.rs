@@ -1,4 +1,5 @@
-//! The supervisor's end of a pane painted by the room host: find or start the host, hand it the pane's output, and listen for what it says.
+//! The supervisor's end of a pane painted by the room host: find or start the host, hand it the
+//! pane's output, and listen for what it says.
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Write};

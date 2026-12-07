@@ -51,9 +51,9 @@
 //! an established master parks forever.
 //! `$RIMZ_TEST_CONTROL_CHECK_DELAY_MS` delays each `ssh -O check` answer.
 //! `$RIMZ_TEST_SSH_PATH_PREFLIGHT_PLAN` scripts remote `test -d` probes.
-//! `$RIMZ_TEST_SSH_WEB_PREP_PLAN` scripts web-prep exits, overriding `$RIMZ_TEST_SSH_WEB_PREP_STATUS`.
-//! `$RIMZ_TEST_SSH_TUNNEL_PLAN` scripts web tunnel/control-forward exits;
-//! without it a control-forward exits 0 at once.
+//! `$RIMZ_TEST_SSH_WEB_PREP_PLAN` scripts web-prep exits, overriding
+//! `$RIMZ_TEST_SSH_WEB_PREP_STATUS`. `$RIMZ_TEST_SSH_TUNNEL_PLAN` scripts web
+//! tunnel/control-forward exits; without it a control-forward exits 0 at once.
 //! `$RIMZ_TEST_SSH_TUNNEL_READY_GATE` holds a control-forward scripted by
 //! `$RIMZ_TEST_SSH_TUNNEL_PLAN` until its named file exists, then exits from
 //! that plan.

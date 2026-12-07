@@ -1,6 +1,7 @@
 //! Typed Codex app-server response models and projection helpers.
 //!
-//! JSON compatibility and tolerant response parsing stay here, while `app_server.rs` owns the request sequence and context merge policy.
+//! JSON compatibility and tolerant response parsing stay here, while `app_server.rs` owns the
+//! request sequence and context merge policy.
 
 use jiff::Timestamp;
 use serde::Deserialize;

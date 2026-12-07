@@ -1,13 +1,16 @@
 //! Host-owned production and private one-shot inspection.
 //!
-//! `produce_workspace_snapshot` folds the event-fresh store rollup over the host's retained pane frame
-//! and agent projection, plus group roots, sidecars, and published heavy lanes. The fetch worker
-//! reuses these inputs for its fast fold, sharing sampled folds with the refresher and attachments.
-//! [`produce_snapshot_with_refresh`] computes a private pane frame and projection, refreshing heavy
-//! lanes between two folds without publishing the host-owned inputs.
+//! `produce_workspace_snapshot` folds the event-fresh store rollup over the host's retained pane
+//! frame and agent projection, plus group roots, sidecars, and published heavy lanes. The fetch
+//! worker reuses these inputs for its fast fold, sharing sampled folds with the refresher and
+//! attachments. [`produce_snapshot_with_refresh`] computes a private pane frame and projection,
+//! refreshing heavy lanes between two folds without publishing the host-owned inputs.
 //!
-//! The module is read-only on store truth. Every write is cache-class via `write_temp_then_rename_cache`, rebuilt from truth rather than truth itself. `cargo xtask invariants` rejects store-writer, run-wake, and broker imports under this subtree.
-//! Passive publication reads and the shared fold core live in [`super::consumer`]; the performance model is in [docs/internals/performance.md](../../../../../docs/internals/performance.md).
+//! The module is read-only on store truth. Every write is cache-class via
+//! `write_temp_then_rename_cache`, rebuilt from truth rather than truth itself. `cargo xtask
+//! invariants` rejects store-writer, run-wake, and broker imports under this subtree.
+//! Passive publication reads and the shared fold core live in [`super::consumer`]; the performance
+//! model is in [docs/internals/performance.md](../../../../../docs/internals/performance.md).
 
 pub(crate) mod git;
 pub mod hosting;
@@ -210,8 +213,8 @@ pub(crate) struct ProducedWorkspaceSnapshot {
 /// - Group roots: a repo room's worktree checkouts, cached under `WORKTREE_ROOTS_TTL` and refused
 ///   below the session-boundary freshness floor (`min_roots_cache_ms`) so a new checkout's first
 ///   agent re-enumerates immediately while a pane-frame-only focus refresh leaves roots on their
-///   TTL. Directory rooms get git roots from each git-backed row's resolved worktree during the
-///   row fold.
+///   TTL. Directory rooms get git roots from each git-backed row's resolved worktree during the row
+///   fold.
 /// - The per-machine config loads once (best-effort; a read failure falls back to defaults, so
 ///   display preference is enrichment, never a precondition).
 pub(crate) fn produce_workspace_snapshot(
@@ -355,7 +358,8 @@ pub(crate) fn live_roster_from_snapshot(
         .collect()
 }
 
-/// Inspect privately: read panes once, fold to derive heavy-lane inputs, refresh, then refold the original rollup and same frame with the returned lane values.
+/// Inspect privately: read panes once, fold to derive heavy-lane inputs, refresh, then refold the
+/// original rollup and same frame with the returned lane values.
 pub fn produce_snapshot_with_refresh(
     cursor: &mut RollupCursor,
     state: &StatePaths,

@@ -648,8 +648,8 @@ fn assert_claim_untouched(q: &Queue, claimed: &MessageRecord) {
     assert_eq!(q.count("message.queued"), q.live().len());
 }
 
-/// `tail` claimed by A at `now`, then re-claimed by B's batch after the TTL. Returns A's stale record
-/// and B's record of the tail.
+/// `tail` claimed by A at `now`, then re-claimed by B's batch after the TTL. Returns A's stale
+/// record and B's record of the tail.
 fn tail_reclaimed_after_ttl(q: &Queue) -> (MessageRecord, MessageRecord) {
     let first = q.queue(1);
     let tail = q.queue(2);

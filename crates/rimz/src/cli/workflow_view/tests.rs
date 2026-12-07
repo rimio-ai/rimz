@@ -665,7 +665,8 @@ fn run_view_grid_holds_at_100_72_and_48_columns_with_color_off() {
                 "width={width}: missing START/TOOK:\n{row_3}"
             );
         } else if width >= 50 {
-            // 72 cols: START dropped, provider dropped on agent row, TOOK flush right, shell cut from left.
+            // 72 cols: START dropped, provider dropped on agent row, TOOK flush right, shell cut
+            // from left.
             let row_1 = lines.iter().find(|l| l.starts_with("    1 ✓")).unwrap();
             let row_3 = lines.iter().find(|l| l.starts_with("    3 ✗")).unwrap();
             assert_eq!(
@@ -695,7 +696,8 @@ fn run_view_grid_holds_at_100_72_and_48_columns_with_color_off() {
                 "width={width}: shell should cut from left:\n{row_1}"
             );
         } else {
-            // 48 cols: head line has number, glyph, block, and TOOK flush right; what ran moves below.
+            // 48 cols: head line has number, glyph, block, and TOOK flush right; what ran moves
+            // below.
             let row_3_idx = lines.iter().position(|l| l.starts_with("    3 ✗")).unwrap();
             assert_eq!(
                 lines[row_3_idx].width(),
@@ -1000,8 +1002,8 @@ fn step_view_renders_agent_team_shell_watch_workflow_and_open_steps_with_full_un
     let final_report = "### Done\n\nAll **checks** passed with `cargo xtask check` and [docs](https://example.com).";
 
     // Write RimZ transcript entries for step 1: prompt with appended loop-fire footer (dropped),
-    // older 6-line assistant (folded), harness subagent report, newer 6-line assistant (NOT folded!),
-    // and final report (dropped).
+    // older 6-line assistant (folded), harness subagent report, newer 6-line assistant (NOT
+    // folded!), and final report (dropped).
     let kind = AgentKind::new_unchecked("antigravity");
     let sid = AgentSessionId::from(session);
     let mut e1 = TranscriptEntry::new(
@@ -1231,8 +1233,8 @@ fn step_view_renders_agent_team_shell_watch_workflow_and_open_steps_with_full_un
     );
     assert!(run_plain.contains("state unknown"), "{run_plain}");
 
-    // Step 1 without --full: older entry folded, newest entry NOT folded, prompt folded over 20->12,
-    // prompt & report excluded from human Conversation.
+    // Step 1 without --full: older entry folded, newest entry NOT folded, prompt folded over
+    // 20->12, prompt & report excluded from human Conversation.
     let step1 = build_step_view(&ctx, 1).unwrap();
     let mut buf = Vec::new();
     render_step(
@@ -1526,7 +1528,8 @@ fn printed_next_commands_pass_their_own_resolvers_and_resume_gate() {
     let store = rimz::Store::open(state.clone(), runtime).unwrap();
     let id = sample_run_id();
 
-    // 1. Resume gate: canceled run with an owed live process (our own pid) suppresses `workflow resume`,
+    // 1. Resume gate: canceled run with an owed live process (our own pid) suppresses `workflow
+    //    resume`,
     // and clearing `owed` enables it.
     let mut canceled = base_record(id.clone(), root.clone());
     canceled.ended = Some(Ended {
@@ -1603,7 +1606,8 @@ fn printed_next_commands_pass_their_own_resolvers_and_resume_gate() {
     });
     rimz::harness::run::create(&state, &step_run).unwrap();
 
-    // Register two live agents with the same name `triager` in two different lanes with bound panes.
+    // Register two live agents with the same name `triager` in two different lanes with bound
+    // panes.
     let mut a_step = AgentState::stub("claude", step_sid.as_str(), AgentStatus::Idle);
     a_step.name = Some("triager".into());
     a_step.launch_id = Some(step_sid.clone());
@@ -4575,7 +4579,8 @@ fn sleep_block_renders_like_watch_in_run_view_step_view_and_json() {
         "{p1}"
     );
 
-    // Open sleep step view: Now shows full wake timestamp, Input shows `for  25m`, JSON carries `until`.
+    // Open sleep step view: Now shows full wake timestamp, Input shows `for  25m`, JSON carries
+    // `until`.
     let v3 = build_step_view(&ctx, 3).unwrap();
     let v3_json = serde_json::to_value(&v3).unwrap();
     assert_eq!(v3_json["step"]["until"], json!(wake), "{v3_json}");
@@ -4829,7 +4834,8 @@ fn paused_run_and_step_timers_show_paused_state_rather_than_stale_expiry() {
         "enclosing workflow Now section should not duplicate pause:\n{p1}"
     );
 
-    // Step 2 (the waiting step itself): title shows paused without repeating `(step 2 waits on you)`.
+    // Step 2 (the waiting step itself): title shows paused without repeating `(step 2 waits on
+    // you)`.
     let v2 = build_step_view(&ctx, 2).unwrap();
     let mut b2 = Vec::new();
     render_step(&mut b2, &v2, &opts).unwrap();
@@ -4839,7 +4845,8 @@ fn paused_run_and_step_timers_show_paused_state_rather_than_stale_expiry() {
         "waiting step's own title should not repeat its own step number:\n{p2}"
     );
 
-    // 2. Modern run (`timeout: Some("3h")`) with `bounds.paused` keeps the duration alongside pause,
+    // 2. Modern run (`timeout: Some("3h")`) with `bounds.paused` keeps the duration alongside
+    //    pause,
     // and an ended run omits `timeout_paused` even if the field were left set.
     let mut modern = base_record(id, root);
     modern.bounds.timeout = Some("3h".into());

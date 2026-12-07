@@ -16,9 +16,8 @@ pub struct Health {
 
 /// Fold the latest fetch outcome into the debounced refresh health.
 ///
-/// - A failure bumps the streak and, once it crosses [`ALERT_AFTER_FAILURES`],
-///   arms (or refreshes) an active alert, preserving `since` so "for Ns" grows
-///   monotonically across an episode.
+/// - A failure bumps the streak and, once it crosses [`ALERT_AFTER_FAILURES`], arms (or refreshes)
+///   an active alert, preserving `since` so "for Ns" grows monotonically across an episode.
 /// - A success resets the streak and clears any active alert.
 pub(super) fn next_health(previous: &Health, failure: Option<String>, now: Timestamp) -> Health {
     match failure {

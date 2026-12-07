@@ -16,7 +16,8 @@ pub(crate) struct SidebarEventEnvelope {
     pub workspace_id: WorkspaceId,
     /// `Some` scopes the event to one mux session — pane ids are only
     /// meaningful inside the session that issued them. `None` is
-    /// workspace-scoped: store deltas and reloads apply to every session renderer of the workspace.
+    /// workspace-scoped: store deltas and reloads apply to every session renderer of the
+    /// workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
     /// Sender wall clock. Fusion compares this against the pulled frame's pane

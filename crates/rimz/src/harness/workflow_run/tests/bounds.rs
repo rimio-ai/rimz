@@ -544,7 +544,8 @@ fn a_step_starts_under_a_workflow_call_whose_instant_passed_while_marked() {
     h.advance();
     assert!(h.record().open[&1].paused.is_some());
 
-    // Past the call's original 5m instant while marked paused: the watch settles and agent `b` starts.
+    // Past the call's original 5m instant while marked paused: the watch settles and agent `b`
+    // starts.
     h.fake.set_look(
         "ci=passed",
         Look {
@@ -630,7 +631,8 @@ fn asking_is_clamped_to_step_opened_and_now_and_unstamped_counts_from_now() {
 fn an_ask_at_or_after_the_instant_times_out_in_the_same_round() {
     use jiff::SignedDuration;
 
-    // Step timer: ask strictly after the instant (320s > 300s) and at the exact instant (300s == 300s).
+    // Step timer: ask strictly after the instant (320s > 300s) and at the exact instant (300s ==
+    // 300s).
     for (asked_secs, pass_secs) in [(320, 325), (300, 300)] {
         let h = Harness::new();
         let t0 = h.fake.now();
@@ -725,7 +727,8 @@ fn ending_a_run_clears_its_pause_mark_and_keeps_its_expiry() {
     assert_eq!(rec.bounds.paused, None);
     assert_eq!(rec.bounds.expires, expires);
 
-    // Uncaught failure (`pass::apply` -> `Change::end`) clears `bounds.paused` and keeps `bounds.expires`.
+    // Uncaught failure (`pass::apply` -> `Change::end`) clears `bounds.paused` and keeps
+    // `bounds.expires`.
     let h = Harness::new();
     let t0 = h.fake.now();
     let mut input = h.input(script(

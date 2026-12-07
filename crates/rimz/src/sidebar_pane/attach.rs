@@ -1,4 +1,5 @@
-//! Wire of the pane-to-host attach: a supervisor hands its pane's output to the room host over a stream socket, then forwards input words on it.
+//! Wire of the pane-to-host attach: a supervisor hands its pane's output to the room host over a
+//! stream socket, then forwards input words on it.
 //!
 //! A supervisor sends a hello with its output fd, then exchanges controls and input words.
 //! A tagged card request instead receives one reply and closes, without attaching a pane.

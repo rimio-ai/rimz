@@ -1205,7 +1205,8 @@ fn live_login_keys(agents: &[super::AgentState]) -> impl Iterator<Item = LoginKe
         .map(super::AgentState::login_key)
 }
 
-/// The room's live accounts. Only an unreadable record fails the whole view. With no record, `project_root` supplies the prospective room's project layer.
+/// The room's live accounts. Only an unreadable record fails the whole view. With no record,
+/// `project_root` supplies the prospective room's project layer.
 pub fn room_accounts(
     record: &Path,
     project_root: Option<&Path>,

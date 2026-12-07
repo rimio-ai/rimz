@@ -9,7 +9,8 @@ pub struct WorktreeConfig {
     /// Directory template for RimZ-owned worktrees. Relative paths resolve from
     /// the repository root; `{repo}` expands to the root directory basename.
     pub dir: String,
-    /// Base ref for new worktrees. Unset, teams fetch the remote default branch and other callers use local `HEAD`.
+    /// Base ref for new worktrees. Unset, teams fetch the remote default branch and other callers
+    /// use local `HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<WorktreeBase>,
     pub hooks: WorktreeHooks,

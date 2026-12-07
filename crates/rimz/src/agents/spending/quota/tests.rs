@@ -80,7 +80,8 @@ fn identity_relativizes_under_accounts_keeps_external_absolute_and_falls_back_le
     .unwrap();
     assert_eq!(id.home, PathBuf::from("codex/spare"));
 
-    // External home outside accounts/ stays absolute, and sub-provider scope formats as provider/variant.
+    // External home outside accounts/ stays absolute, and sub-provider scope formats as
+    // provider/variant.
     let external = dir.path().join("outside/pi-home");
     std::fs::create_dir_all(&external).unwrap();
     let login_external = ProviderLogin::named(
@@ -614,7 +615,8 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
         }]
     );
 
-    // 5. Refill at exactly 2 points (and Claude keeps-schedule redeem-bracketed refill) vs 1 point drop (none).
+    // 5. Refill at exactly 2 points (and Claude keeps-schedule redeem-bracketed refill) vs 1 point
+    //    drop (none).
     let week_reset = t("2026-06-05T10:00:00Z");
     let t_a = t("2026-06-01T10:00:00Z");
     let t_b = t("2026-06-01T11:00:00Z");
@@ -834,7 +836,8 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
         "account_id change behind a skipped snapshot must break derivation: {hidden_switch:?}"
     );
 
-    // Duplicate same-duration unscoped windows pick last-wins (matching windows_differ and window_of_span).
+    // Duplicate same-duration unscoped windows pick last-wins (matching windows_differ and
+    // window_of_span).
     let twin_prev = vec![auth_window(300, Some(80), Some(prev_reset), prev_at)];
     let twin_curr = vec![
         auth_window(300, Some(90), Some(prev_reset), refill_at),
@@ -860,7 +863,8 @@ fn derive_events_covers_resets_refills_redeems_gaps_and_guards() {
         }]
     );
 
-    // 9. Unbracketed redeem that reset windows emits one reset per window_resets entry; non-reset emits none.
+    // 9. Unbracketed redeem that reset windows emits one reset per window_resets entry; non-reset
+    //    emits none.
     let unbracketed = derive_events(&[
         redeem_record(
             &id,

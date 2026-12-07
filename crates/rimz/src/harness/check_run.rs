@@ -353,7 +353,8 @@ pub(crate) fn drop_room_identity(command: &mut Command) {
         crate::config::Isolation::ENV,
         crate::config::Isolation::SCOPED_HOST_PATHS_ENV,
         crate::config::Isolation::HOST_MNT_NS_ENV,
-        // Matches `sandbox::HOST_RELAY_ENV`; literal avoids a cycle since `sandbox` calls `run_check`.
+        // Matches `sandbox::HOST_RELAY_ENV`; literal avoids a cycle since `sandbox` calls
+        // `run_check`.
         "RIMZ_HOST_RELAY",
     ] {
         command.env_remove(key);

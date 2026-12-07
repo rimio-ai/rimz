@@ -1,8 +1,10 @@
 //! Producer-only pull-request and branch-CI enrichment.
 //!
-//! The probe shells out to the repo's forge CLI on a long TTL, publishes `pr-state.json`, and lets consumers project the cached map without forking.
-//! GitHub resolves each due repository in bounded GraphQL batches; Tea follows terminal candidates with a Gitea detail read for canonical merge state and commit metadata.
-//! CI enrichment stays best-effort: GitHub projects aggregate check rollups, while Tea reads combined commit status for branches and commits.
+//! The probe shells out to the repo's forge CLI on a long TTL, publishes `pr-state.json`, and lets
+//! consumers project the cached map without forking. GitHub resolves each due repository in bounded
+//! GraphQL batches; Tea follows terminal candidates with a Gitea detail read for canonical merge
+//! state and commit metadata. CI enrichment stays best-effort: GitHub projects aggregate check
+//! rollups, while Tea reads combined commit status for branches and commits.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;

@@ -2520,8 +2520,8 @@ fn every_cause_reads_alike_in_list_and_reader() {
 /// `loop show` (text and `--json`), the rowless show, `loop logs` and `loop watch` answer
 /// whether a task has a run in progress as `loop list` does, with no run lock held: a retry
 /// or a first fire whose run executes reads running from the run's creation, one whose run
-/// waits keeps its timing state, and a run created before the result is no run in progress. A consumed one-shot whose run executes reads running in DONE, in watch, and
-/// in its rowless show.
+/// waits keeps its timing state, and a run created before the result is no run in progress. A
+/// consumed one-shot whose run executes reads running in DONE, in watch, and in its rowless show.
 #[cfg(target_os = "linux")]
 #[test]
 fn show_logs_and_watch_read_a_lock_free_run_as_list_does() {

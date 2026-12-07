@@ -292,7 +292,8 @@ impl DeliveryVerdict {
     }
 }
 
-/// The blocker sentence for a `NoPane` verdict, without the receiver; the sweep records it as `last_error` and the CLI appends the target.
+/// The blocker sentence for a `NoPane` verdict, without the receiver; the sweep records it as
+/// `last_error` and the CLI appends the target.
 pub const NO_LIVE_PANE: &str = "stuck: no live pane";
 /// The blocker a record pinned to its enqueue-time pane once recorded; records on disk may still
 /// carry it.
@@ -301,7 +302,8 @@ const PINNED_PANE_SUFFIX: &str = " is not live";
 /// The start of a `NotHosted` blocker, which the sweep clears as it clears its no-pane one.
 const NOT_HOSTED_PREFIX: &str = "stuck: receiver ";
 
-/// Whether a recorded `last_error` is one this sweep wrote, so a defer on any other verdict clears it and leaves a real send failure alone.
+/// Whether a recorded `last_error` is one this sweep wrote, so a defer on any other verdict clears
+/// it and leaves a real send failure alone.
 fn is_no_pane_blocker(blocker: &str) -> bool {
     blocker == NO_LIVE_PANE
         || blocker.starts_with(NOT_HOSTED_PREFIX)
@@ -490,7 +492,8 @@ fn attempt_delivery(
     let Some(first) = send_messages.first() else {
         return Ok(DeliveryReport::Stopped);
     };
-    // Hook delivery handles one claimed batch; the caller's settle owns any pre-delivery spacing, so this pacer's first tick stays a no-op.
+    // Hook delivery handles one claimed batch; the caller's settle owns any pre-delivery spacing,
+    // so this pacer's first tick stays a no-op.
     let mut live_send = send::LiveSend::new(
         first.force
             || matches!(
@@ -918,7 +921,8 @@ fn notify_long_queued(
     Ok(())
 }
 
-/// Run a sweep, asking the caller to wake hook processing immediately after any ingress hold commits.
+/// Run a sweep, asking the caller to wake hook processing immediately after any ingress hold
+/// commits.
 pub fn sweep(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -939,7 +943,8 @@ pub fn sweep(
     if reconcile.held_on_ingress > 0 {
         on_ingress_hold();
     }
-    // An acknowledgement after this queue read must not free a card in a snapshot that still has it idle.
+    // An acknowledgement after this queue read must not free a card in a snapshot that still has it
+    // idle.
     let live = store.list_messages()?;
     #[cfg(feature = "testkit")]
     crate::testkit::rendezvous("RIMZ_TEST_SWEEP_AFTER_SNAPSHOT");

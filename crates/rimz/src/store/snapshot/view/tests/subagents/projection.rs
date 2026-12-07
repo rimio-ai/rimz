@@ -2192,8 +2192,8 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     }
 
     // Case D: a child in which no turn ever opened whose wrapper ended:
-    // - after registration (Idle, no finished_at, no last_prompt_at): falls
-    //   through to registered_at (not ended_at).
+    // - after registration (Idle, no finished_at, no last_prompt_at): falls through to
+    //   registered_at (not ended_at).
     let mut idle_unstarted = seed_parent_and_child("never-ran-idle");
     idle_unstarted.push(fold_event(
         15,
@@ -2223,8 +2223,8 @@ fn idle_close_reopen_and_heartbeats_do_not_move_round_and_mid_turn_reap_uses_end
     );
     assert!(row.sub_agents()[0].prior_turn);
 
-    // - before registration (ended while still Running on prompted launch):
-    //   ends Failed with finished_at at the end instant.
+    // - before registration (ended while still Running on prompted launch): ends Failed with
+    //   finished_at at the end instant.
     let failed_unstarted = vec![
         fold_event(
             0,

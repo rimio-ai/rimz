@@ -1423,8 +1423,9 @@ fn accounts_redeem_publishes_post_reset_snapshot_when_config_changes_mid_redeem(
         ],
         5,
         move || {
-            // Corrupt config.toml once the consume request lands, after `redeem` resolved the login,
-            // and outlast MachineConfig's 2s load_lenient memo so any re-load sees the broken file.
+            // Corrupt config.toml once the consume request lands, after `redeem` resolved the
+            // login, and outlast MachineConfig's 2s load_lenient memo so any re-load
+            // sees the broken file.
             if seen.fetch_add(1, Ordering::Relaxed) == 2 {
                 std::fs::write(&config_for_server, "not = [valid toml\n").unwrap();
                 thread::sleep(Duration::from_millis(2100));
@@ -1573,7 +1574,8 @@ fn accounts_refresh_files_default_codex_under_native_home_when_declared_home_is_
     )
     .unwrap();
 
-    // Seed accounts cache as logged in so `rimz accounts codex --json --refresh` probes usage for both.
+    // Seed accounts cache as logged in so `rimz accounts codex --json --refresh` probes usage for
+    // both.
     let now_ms = now.as_millisecond().max(0) as u64;
     let accounts_cache_path = env.runtime_paths().shared_accounts_path();
     std::fs::create_dir_all(accounts_cache_path.parent().unwrap()).unwrap();

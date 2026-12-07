@@ -96,7 +96,8 @@ fn lifecycle_and_permission_follow_the_real_step_table() {
             TurnPhase::Idle,
             false,
         ),
-        // MiniMax supplies no permission key: the next actual tool is new work, not a synthetic closing ToolUsed which would reopen this settled turn.
+        // MiniMax supplies no permission key: the next actual tool is new work, not a synthetic
+        // closing ToolUsed which would reopen this settled turn.
     ] {
         let transition = step(
             state.as_ref(),

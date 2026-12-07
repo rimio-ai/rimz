@@ -9,14 +9,14 @@
 //!
 //! Each file is a JSON object (`deny_unknown_fields`):
 //!
-//! - `adapter`: canonical built-in kind from [`BUILTINS`] (no aliases or machine plugins),
-//!   matching `<adapter>` in the path.
+//! - `adapter`: canonical built-in kind from [`BUILTINS`] (no aliases or machine plugins), matching
+//!   `<adapter>` in the path.
 //! - `version`: exact tested upstream release string, matching `<version>` in the path.
 //! - `scenario`: scenario slug matching `<scenario>.json`.
 //! - `provenance`: `captured`, `source-derived`, or `synthetic`.
 //! - `citation`: non-empty `docs/externals/agent-adapter/<kind>-reference.md` section plus the
-//!   upstream tag, commit, URL, binary observation, or capture date grounding the payload (and
-//!   what stays unverified at `version` for `synthetic` samples).
+//!   upstream tag, commit, URL, binary observation, or capture date grounding the payload (and what
+//!   stays unverified at `version` for `synthetic` samples).
 //! - `clock_epoch`: fixed UTC origin (RFC 3339). Inputs fire at `clock_epoch + offset_ms`.
 //! - `workspace`: synthetic absolute workspace path used inside payloads (`cwd`, `workspacePaths`).
 //! - `steps`: ordered `input` (`offset_ms: u32`, `channel`) and `checkpoint` entries from a fresh

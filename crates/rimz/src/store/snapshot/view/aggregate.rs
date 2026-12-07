@@ -133,7 +133,8 @@ fn row_entry(row: &SidebarRow) -> GroupEntry<'_> {
 pub(super) struct AttentionWindows {
     /// Silent-`running` → actionable `!` projection window (`stalled_after_secs`).
     pub stalled_after_secs: u32,
-    /// Unfinished resting team stage → actionable `!` projection window (`stage_stalled_after_secs`).
+    /// Unfinished resting team stage → actionable `!` projection window
+    /// (`stage_stalled_after_secs`).
     pub stage_stalled_after_secs: u32,
     /// Running turn with no model request → actionable `?` window (`no_request_after_secs`).
     pub no_request_after_secs: u32,

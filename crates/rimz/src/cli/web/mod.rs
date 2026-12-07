@@ -153,7 +153,8 @@ enum WebTokenSubcmd {
         #[arg(long)]
         json: bool,
     },
-    /// Delete a token and restart the writable daemon so its sessions end; the last token stops the daemon.
+    /// Delete a token and restart the writable daemon so its sessions end; the last token stops the
+    /// daemon.
     Revoke {
         /// Token name, as listed by `rimz web token list`.
         name: String,

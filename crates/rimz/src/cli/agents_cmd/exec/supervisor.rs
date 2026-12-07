@@ -1456,7 +1456,8 @@ impl RunMonitor {
             if record.follow_ups <= ordinal && self.follow_up_holds(&context.paths) {
                 return false;
             }
-            // The follow-up read can wait on the workspace lock; refresh the cleanup decision afterward.
+            // The follow-up read can wait on the workspace lock; refresh the cleanup decision
+            // afterward.
             record = match rimz::harness::run::load(&context.paths, &context.run_id) {
                 Ok(record) => record,
                 Err(error) => {

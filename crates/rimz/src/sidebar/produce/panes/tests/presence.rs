@@ -615,9 +615,9 @@ fn older_cached_topology_preserves_newer_remember_focus_and_live_client_views() 
     let disk = crate::diag::DiagSink::disabled();
     let mut producer = PaneProducer::seeded(&runtime, "s");
 
-    // 1. remember_focus at sent_at_ms > produced_at_ms must not be reverted by
-    //    an older pane-topology.json on the next due 1 Hz cached refresh, while
-    //    clocks and modes still refresh from disk.
+    // 1. remember_focus at sent_at_ms > produced_at_ms must not be reverted by an older
+    //    pane-topology.json on the next due 1 Hz cached refresh, while clocks and modes still
+    //    refresh from disk.
     let older_topo_ms = now.saturating_sub(2_000);
     let focus_sent_ms = now.saturating_sub(1_000);
     producer.remember_focus(
@@ -667,11 +667,10 @@ fn older_cached_topology_preserves_newer_remember_focus_and_live_client_views() 
         }]
     );
 
-    // 2. A live sample_presence read (when cache is withheld) records
-    //    live_presence_at_ms. A subsequent older pane-topology.json
-    //    (produced_at_ms < live_at_ms) must keep the live client_views,
-    //    human_clients, work_panes, and client_2's prior input clock while
-    //    refreshing client_1's disk clock, mode, and sampled_at_ms.
+    // 2. A live sample_presence read (when cache is withheld) records live_presence_at_ms. A
+    //    subsequent older pane-topology.json (produced_at_ms < live_at_ms) must keep the live
+    //    client_views, human_clients, work_panes, and client_2's prior input clock while refreshing
+    //    client_1's disk clock, mode, and sampled_at_ms.
     let live_at_ms = now;
     write_topology(older_topo_ms, Vec::new(), true);
     producer.presence_probed_at_ms = None;
@@ -766,8 +765,8 @@ fn older_cached_topology_preserves_newer_remember_focus_and_live_client_views() 
     );
     assert_eq!(merged.work_panes().collect::<Vec<_>>(), vec![&id_b]);
 
-    // 3. A newer pane-topology.json (produced_at_ms >= live_at_ms) takes effect
-    //    and updates client_views, human_clients, and work_panes.
+    // 3. A newer pane-topology.json (produced_at_ms >= live_at_ms) takes effect and updates
+    //    client_views, human_clients, and work_panes.
     write_topology(
         live_at_ms + 100,
         vec![TopologyClientView {
