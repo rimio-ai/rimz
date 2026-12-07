@@ -88,7 +88,7 @@ One test is bounded by `slow-timeout` in [.config/nextest.toml](../../.config/ne
 | `deny` | `cargo deny check -D warnings` | Licenses, advisories, bans, yanked crates |
 | `vet` | `cargo vet --locked` | The supply-chain audit. It fetches the crates.io index directly, bypassing the runners' nexus mirror |
 | `semver` | `cargo semver-checks` | Rust API drift against the published baseline. Advisory |
-| `coverage` | `cargo llvm-cov clean --workspace`, then `cargo llvm-cov nextest --lcov --output-path target/ci/coverage/lcov.info --workspace --all-features --locked` | Instrumented coverage |
+| `coverage` | `cargo llvm-cov clean --workspace`, then `cargo llvm-cov nextest --lcov --output-path target/ci/coverage/lcov.info --workspace --all-features --locked` with `LLVM_PROFILE_FILE_NAME=rimz-%<N>m.profraw`, which merges profiles into a pool per binary instead of one file per test process | Instrumented coverage |
 
 ### Formatting
 

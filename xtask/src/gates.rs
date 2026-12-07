@@ -1668,7 +1668,11 @@ fn nextest_archive_file(args: &[String]) -> Option<PathBuf> {
 // concurrency per run.
 pub(crate) fn coverage(root: &Path) -> Result<()> {
     let sandbox = HostSandbox::for_tests(root)?;
-    let env = sandbox.command_env();
+    let mut env = sandbox.command_env();
+    env.push((
+        "LLVM_PROFILE_FILE_NAME",
+        PathBuf::from(coverage_profile_file_name()),
+    ));
     // Stale profraw files from an interrupted local run can poison the merge.
     run(root, "cargo", ["llvm-cov", "clean", "--workspace"])?;
     fs::create_dir_all(root.join("target/ci/coverage"))
@@ -1691,6 +1695,21 @@ pub(crate) fn coverage(root: &Path) -> Result<()> {
     );
     report_skips(sandbox.skip_report());
     result
+}
+
+/// The profile file name pattern `coverage` hands `cargo llvm-cov` through
+/// `LLVM_PROFILE_FILE_NAME`. Its default for nextest, `<workspace>-%p-%Nm.profraw`,
+/// keys each file on the process id, and nextest runs every test in its own
+/// process: one full-size `.profraw` per test, which filled the hosted runner's
+/// disk once the suite passed a few thousand tests. Without `%p`, the runtime
+/// merges each process's counters into a pool of `N` files per instrumented
+/// binary under a file lock, so the output scales with binaries, not tests. `N`
+/// follows the parallelism nextest runs at, within the `1..=9` LLVM accepts.
+fn coverage_profile_file_name() -> String {
+    let pool = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .clamp(1, 9);
+    format!("rimz-%{pool}m.profraw")
 }
 
 #[cfg(test)]
