@@ -517,7 +517,6 @@ fn prepare(
     }
     let companion_unattended = run_layout.as_ref().map(|(args, _)| match args.starter {
         Starter::Workflow => Some(trust::Unattended::Workflow),
-        Starter::Team => Some(trust::Unattended::Team),
         Starter::Agent => Some(trust::Unattended::Agent),
         Starter::Human => agent_launched.then_some(trust::Unattended::Agent),
     });
