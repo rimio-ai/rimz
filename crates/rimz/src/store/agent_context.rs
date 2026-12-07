@@ -299,12 +299,11 @@ pub fn merge_turn_opened_by(
 /// passes whose stored value already matches (or whose pre-probe `pass_at`
 /// does not postdate a stored `wait_released_at`) perform no lock or write.
 ///
-/// - `Some(wait_at)`: updates only `wait_observed_at` on an existing record
-///   and creates a minimal record when none exists, except when the stored
-///   `wait_released_at` is at or after `pass_at` (the observation may have
-///   been read before that release; the field is left as it is).
-/// - `None`: clears `wait_observed_at` on an existing record without touching
-///   `wait_released_at` or any other field, and creates no record when absent.
+/// - `Some(wait_at)`: updates only `wait_observed_at` on an existing record and creates a minimal
+///   record when none exists, except when the stored `wait_released_at` is at or after `pass_at`
+///   (the observation may have been read before that release; the field is left as it is).
+/// - `None`: clears `wait_observed_at` on an existing record without touching `wait_released_at` or
+///   any other field, and creates no record when absent.
 pub(crate) fn record_wait_observed(
     runtime: &RuntimePaths,
     kind: &str,

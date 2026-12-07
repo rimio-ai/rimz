@@ -62,7 +62,8 @@ pub fn open_peer_run(paths: &StatePaths, peer: &AgentState) -> Result<Option<Run
 
 /// Record confirmed delivery: stamp the answer of the hook's subagent run, or enroll a peer turn
 /// for any other card (a foreground `-p` peer carries a non-subagent hook run id).
-/// Called inside `Store::confirm_delivered_for_card_with`'s workspace lock; never takes the lock itself.
+/// Called inside `Store::confirm_delivered_for_card_with`'s workspace lock; never takes the lock
+/// itself.
 pub fn record_run_delivery(
     paths: &StatePaths,
     peer: &AgentState,

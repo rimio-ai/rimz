@@ -1361,7 +1361,8 @@ fn mcp_schemas_expose_harness_model_effort_and_no_agent_input_and_self_molt_refu
         }
     }
 
-    // Passing `agent` (string, null, or non-string) to `self_molt` refuses naming `harness` and `model`.
+    // Passing `agent` (string, null, or non-string) to `self_molt` refuses naming `harness` and
+    // `model`.
     for (label, val) in [
         ("string", json!("codex")),
         ("null", json!(null)),

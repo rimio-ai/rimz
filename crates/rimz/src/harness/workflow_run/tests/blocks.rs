@@ -1590,7 +1590,8 @@ fn a_called_workflow_is_stored_in_the_display_log_both_at_once_and_after_rounds(
         ]
     );
 
-    // Display call log holds all three workflow calls once each, with their outcomes & dropped steps.
+    // Display call log holds all three workflow calls once each, with their outcomes & dropped
+    // steps.
     let paths = h.state.workflow_run(&h.id);
     let calls = store::display_calls(&paths, &h.record()).unwrap();
     assert_eq!(

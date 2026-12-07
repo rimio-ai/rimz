@@ -321,9 +321,9 @@ fn disarm(runtime: &RuntimePaths, agent: &AgentState, armed_path: &std::path::Pa
     }
 }
 
-/// Writes `claim` as the reminder pending for its row's next root hook-context reply, under the row's
-/// launch id (when it has one) and under its session key, so a hook finds it whether or not its
-/// env carries `RIMZ_AGENT_ID`. Returns whether every copy was written.
+/// Writes `claim` as the reminder pending for its row's next root hook-context reply, under the
+/// row's launch id (when it has one) and under its session key, so a hook finds it whether or not
+/// its env carries `RIMZ_AGENT_ID`. Returns whether every copy was written.
 pub fn arm(
     runtime: &RuntimePaths,
     kind: &AgentKind,

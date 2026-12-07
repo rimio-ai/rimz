@@ -2119,9 +2119,9 @@ mod agent_ref {
                 "account={account_label}: a refused seat resume must not reach the mux"
             );
 
-            // 2. Running the printed fix from the team's worktree lane while `@scout` is live
-            //    must open the watched pane for that account rather than hitting lane
-            //    qualification (`AmbiguousInChannel`) or looping back into the Team class.
+            // 2. Running the printed fix from the team's worktree lane while `@scout` is live must
+            //    open the watched pane for that account rather than hitting lane qualification
+            //    (`AmbiguousInChannel`) or looping back into the Team class.
             let printed = crate::common::extract_hook_trust_fix(&refused_stderr);
             let mut fix_args: Vec<&str> = printed
                 .strip_prefix("rimz agents ")
@@ -2430,7 +2430,8 @@ mod agent_ref {
             ..Default::default()
         });
 
-        // 1. `rimz agents pair --continue --tier senior` and `rimz teams resume pair --tier senior`:
+        // 1. `rimz agents pair --continue --tier senior` and `rimz teams resume pair --tier
+        //    senior`:
         // resumed `planner` routes on spent `personal` (`sonnet`); fresh `coder` routes on healthy
         // room account `work` (`opus`), never on sibling's `personal`.
         for (label, mut cmd) in [
@@ -2977,7 +2978,8 @@ mod agent_ref {
         }
         orphan.assert_no_placement();
 
-        // `rimz agents <kind> --resume=<child>` still refuses children via validate_recorded_resume.
+        // `rimz agents <kind> --resume=<child>` still refuses children via
+        // validate_recorded_resume.
         let provider_refusal = orphan
             .command_args(&["claude", &format!("--resume={SESSION}")])
             .bounded_output()
@@ -3772,8 +3774,8 @@ mod agent_ref {
         assert_eq!(pins.get(&claude), Some(&room_broken));
 
         // Seed a closed `forge.planner` seat and verify multi-provider `forge --continue --account`
-        // refuses with the fresh-launch refusal while single-role `forge.planner --continue --account`
-        // succeeds.
+        // refuses with the fresh-launch refusal while single-role `forge.planner --continue
+        // --account` succeeds.
         std::fs::write(&fixture.trace, "").unwrap();
         let mut forge_launch = store
             .read_events()
@@ -4130,7 +4132,8 @@ mod agent_ref {
         );
         let dummy_pid = dummy.0.id();
 
-        // Live launched child refuses --account pointing at `rimz agents restart`, without focusing.
+        // Live launched child refuses --account pointing at `rimz agents restart`, without
+        // focusing.
         let live_fixture = Fixture::new(
             LaunchParams {
                 launch_depth: Some(1),
@@ -4262,7 +4265,8 @@ mod agent_ref {
             SESSION,
             solo_proc.id(),
         );
-        // Attach the live wrapper owner onto the ended solo session and record a completed kept run.
+        // Attach the live wrapper owner onto the ended solo session and record a completed kept
+        // run.
         let mut solo_end =
             AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Ended);
         solo_end.runtime_owner = Some(solo_owner);
@@ -4473,7 +4477,8 @@ mod agent_ref {
             ..tagged_owner.clone()
         };
 
-        // Predecessor ended with bare start token; unended successor shares the PID with tagged token.
+        // Predecessor ended with bare start token; unended successor shares the PID with tagged
+        // token.
         let mut old_end =
             AgentLifecycleObservation::new(Some(SESSION.into()), LifecycleSignal::Ended);
         old_end.runtime_owner = Some(bare_owner);
@@ -4735,7 +4740,8 @@ mod agent_ref {
             "{mixed_err}"
         );
 
-        // 2. `teams stop forge#feat-a` stops BOTH the unended planner AND the ended straggler coder.
+        // 2. `teams stop forge#feat-a` stops BOTH the unended planner AND the ended straggler
+        //    coder.
         let stop_mixed = fixture
             .teams_args(&["stop", "forge#feat-a"])
             .env_remove("RIMZ_TEST_ZELLIJ_LIST_PANES")
@@ -4894,7 +4900,8 @@ fn plan_resume_skips_an_undeclared_account_and_keeps_a_declared_standalone_stamp
         plan.warnings
     );
 
-    // When `personal` is declared (even standalone while the room is on `default`), recovery keeps it.
+    // When `personal` is declared (even standalone while the room is on `default`), recovery keeps
+    // it.
     let projection = h
         .store
         .runtime_projection(rimz::RuntimeScope::Audit)

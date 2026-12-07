@@ -1,6 +1,7 @@
 //! Private probes and host-owned publication of wiring and provider-local sessions.
 //!
-//! Configuration probes use an exact-stamp memo. The host compares against its last successful publication in memory; retained and passive folds share the same input-intersection filter.
+//! Configuration probes use an exact-stamp memo. The host compares against its last successful
+//! publication in memory; retained and passive folds share the same input-intersection filter.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -377,20 +378,18 @@ pub(super) fn probe(
 /// local-session `Waiting` observations before `publish_if_changed` and the
 /// fold:
 ///
-/// 1. For each `Waiting` lifecycle observation whose `(kind, session_id)` has
-///    a live row (`ended_at.is_none()`), converge `wait_observed_at` to the
-///    observation's `last_activity` (no-op when already equal, or when the
-///    stored `wait_released_at` is at or after the pre-probe pass clock `now`).
-/// 2. For each wait watched on this producer's previous pass whose probed
-///    `(kind, workspace)` no longer reports it `Waiting`, stamp
-///    `wait_released_at` at `now` and clear `wait_observed_at` in one write,
-///    then replace `state.watched_waits` with this pass's `Waiting`
-///    observations (regardless of publish outcome).
-/// 3. For each live `Running` row whose `(kind, normalized worktree_path)` was
-///    probed on this pass, has no `Waiting` observation now, and was not
-///    handled by step 2, clear any stored `wait_observed_at` without touching
-///    `wait_released_at` (level-triggered convergence across host restarts and
-///    fresh producers).
+/// 1. For each `Waiting` lifecycle observation whose `(kind, session_id)` has a live row
+///    (`ended_at.is_none()`), converge `wait_observed_at` to the observation's `last_activity`
+///    (no-op when already equal, or when the stored `wait_released_at` is at or after the pre-probe
+///    pass clock `now`).
+/// 2. For each wait watched on this producer's previous pass whose probed `(kind, workspace)` no
+///    longer reports it `Waiting`, stamp `wait_released_at` at `now` and clear `wait_observed_at`
+///    in one write, then replace `state.watched_waits` with this pass's `Waiting` observations
+///    (regardless of publish outcome).
+/// 3. For each live `Running` row whose `(kind, normalized worktree_path)` was probed on this pass,
+///    has no `Waiting` observation now, and was not handled by step 2, clear any stored
+///    `wait_observed_at` without touching `wait_released_at` (level-triggered convergence across
+///    host restarts and fresh producers).
 ///
 /// Matches observations by `(kind, session_id)` rather than bound rows so
 /// unbound observations (such as launched children) update their

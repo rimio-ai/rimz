@@ -1,6 +1,7 @@
 //! Passive snapshot reads: fresh store rollup over host-published panes and projection.
 //!
-//! The host's retained-input fold shares the enrichment core, not publication reads. Neither fold probes mux, git, or providers or writes durable store truth.
+//! The host's retained-input fold shares the enrichment core, not publication reads. Neither fold
+//! probes mux, git, or providers or writes durable store truth.
 
 use crate::ids::PaneId;
 use crate::store::snapshot::SidebarSnapshot;

@@ -131,8 +131,8 @@ pub(crate) struct FocusActionRequest<'a> {
     pub order: Option<FrozenOrder>,
 }
 
-/// A card's own first line relative to the source pane's scroll-zone top; negative when clipped above it.
-/// Its opening set is consumed with the placement by the destination's landing
+/// A card's own first line relative to the source pane's scroll-zone top; negative when clipped
+/// above it. Its opening set is consumed with the placement by the destination's landing
 /// paint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FocusPlacement {

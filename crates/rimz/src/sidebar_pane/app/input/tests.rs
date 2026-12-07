@@ -210,8 +210,8 @@ fn agent_session_boundary_event_requests_fresh_panes() {
 
 #[test]
 fn keys_round_trip_through_the_wire() {
-    // Every raw keypress resolves to the action the serve loop dispatches: vim row/focus keys, the J/K worktree jumps,
-    // and the full filter key set. (The `R` reload keypress is covered by
+    // Every raw keypress resolves to the action the serve loop dispatches: vim row/focus keys, the
+    // J/K worktree jumps, and the full filter key set. (The `R` reload keypress is covered by
     // `shift_r_triggers_a_reload`; the literal reload word is checked below.)
     let cases = [
         (

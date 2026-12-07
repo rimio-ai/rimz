@@ -1574,12 +1574,11 @@ impl MuxBackend for ZellijBackend {
         // while detached on 0.46+); trailing views (`rimzd`) sit after the
         // birth tabs:
         //   - Absent: first birth.
-        //   - Exited: `attach` would resurrect a stale serialized layout (wrong
-        //             geometry, suspended command panes), so delete and rebirth.
-        //   - Live: launch reaches this only when an in-place add into a tab
-        //             without a sidebar deferred because no client is attached,
-        //             and a detached screen drops that mount. A sidebar-less
-        //             rimz session is non-functional, so rebirth it.
+        //   - Exited: `attach` would resurrect a stale serialized layout (wrong geometry, suspended
+        //     command panes), so delete and rebirth.
+        //   - Live: launch reaches this only when an in-place add into a tab without a sidebar
+        //     deferred because no client is attached, and a detached screen drops that mount. A
+        //     sidebar-less rimz session is non-functional, so rebirth it.
         match self.session_state(&opts.session_name) {
             SessionLiveness::Absent => self.create_session_with_sidebar(opts, background_views),
             SessionLiveness::Exited => {

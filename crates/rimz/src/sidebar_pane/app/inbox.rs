@@ -1,4 +1,5 @@
-//! Bounded input and room lanes; queued wheel ticks share one paint and retain the wakeup that ends their run.
+//! Bounded input and room lanes; queued wheel ticks share one paint and retain the wakeup that ends
+//! their run.
 
 use std::sync::mpsc::Receiver;
 use std::time::Duration;

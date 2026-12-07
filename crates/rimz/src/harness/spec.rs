@@ -233,7 +233,8 @@ pub enum TuningSource {
 }
 
 impl TuningSource {
-    /// The kind-defaults step's own fill, cleared when a role override or `--harness` pin fills again.
+    /// The kind-defaults step's own fill, cleared when a role override or `--harness` pin fills
+    /// again.
     fn is_kind_default(source: &Option<Self>) -> bool {
         matches!(
             source,
@@ -467,7 +468,8 @@ impl ResolvedProfile {
         }
     }
 
-    /// A role's own `fast`, on, off, or `auto`, over everything the chain and a `--harness` pin set.
+    /// A role's own `fast`, on, off, or `auto`, over everything the chain and a `--harness` pin
+    /// set.
     fn apply_role_fast(&mut self, binding: &RoleBinding) {
         if binding.fast.is_some() {
             self.fast = binding.fast;

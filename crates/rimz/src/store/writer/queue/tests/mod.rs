@@ -89,7 +89,8 @@ impl Queue {
             .expect("sent")
     }
 
-    /// Terminalize one live record the way the production paths do, without a production entry point per status.
+    /// Terminalize one live record the way the production paths do, without a production entry
+    /// point per status.
     fn settle(
         &self,
         id: &MessageId,

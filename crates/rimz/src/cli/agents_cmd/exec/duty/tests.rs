@@ -392,7 +392,8 @@ fn idle_close_enforces_every_condition_and_ignores_parent_turn_state() {
     );
     record = reported;
 
-    // Case (b) & (c): parent mid-turn AND report only queued (undelivered), child rested >= linger -> closes!
+    // Case (b) & (c): parent mid-turn AND report only queued (undelivered), child rested >= linger
+    // -> closes!
     observe("parent", LifecycleSignal::TurnStarted { turn_id: None });
     assert!(
         run_receipt_once_with(&context, false, bound_at, linger, || after_linger(bound_at))
@@ -411,7 +412,8 @@ fn idle_close_enforces_every_condition_and_ignores_parent_turn_state() {
     );
     observe("parent", LifecycleSignal::Registered);
 
-    // Condition 6 (R4): rest counted from wrapper's bound_at even when snapshot timestamps are older.
+    // Condition 6 (R4): rest counted from wrapper's bound_at even when snapshot timestamps are
+    // older.
     let later_bind = after_linger(bound_at);
     assert!(
         !run_receipt_once_with(&context, false, later_bind, linger, || before_linger(
@@ -428,7 +430,8 @@ fn idle_close_enforces_every_condition_and_ignores_parent_turn_state() {
         "rest past linger from wrapper's bind closes"
     );
 
-    // Condition 5 (R3): fresh focused pane holds close open; stale, wrong-session, unreadable, missing hold nothing.
+    // Condition 5 (R3): fresh focused pane holds close open; stale, wrong-session, unreadable,
+    // missing hold nothing.
     let check_now = after_linger(bound_at);
     let check_now_ms = u64::try_from(check_now.as_millisecond()).unwrap();
     let frame_path = store.runtime_paths().pane_frame_path();

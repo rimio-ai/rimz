@@ -905,8 +905,8 @@ mod tests {
         // Leave a stale unbound socket file behind as a killed private-ns broker does.
         std::fs::write(dead_row.join("sock"), b"").unwrap();
 
-        // 3. A crashed host broker observed from a positively foreign room keeps its
-        //    entry while a host lease holder is present so the host can revive it.
+        // 3. A crashed host broker observed from a positively foreign room keeps its entry while a
+        //    host lease holder is present so the host can revive it.
         let foreign_project = base.path().join("host-room-project");
         std::fs::create_dir_all(&foreign_project).unwrap();
         let resolved =

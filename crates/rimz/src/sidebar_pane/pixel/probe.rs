@@ -304,7 +304,8 @@ fn env_present(probe: &impl Probe, key: &str) -> bool {
     probe.env_var(key).is_some_and(|value| !value.is_empty())
 }
 
-/// Live tmux and process reads. `tmux_pane` answers `TMUX_PANE` for a painter that is not the pane's own process; `None` reads the ambient environment.
+/// Live tmux and process reads. `tmux_pane` answers `TMUX_PANE` for a painter that is not the
+/// pane's own process; `None` reads the ambient environment.
 struct LiveProbe {
     tmux_pane: Option<Option<String>>,
 }

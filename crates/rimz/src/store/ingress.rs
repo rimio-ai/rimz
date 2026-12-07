@@ -1,6 +1,9 @@
 //! Hook ingress frames and the drainer's boot-aware byte cursor.
 //!
-//! Appends share the blocking ingress lock, cursor writes the workspace lock. Length snapshots and truncation take ingress exclusively; truncation holds both, workspace then ingress. Ingress is pending work, separate from the event log that readers fold; only a fully applied and unclaimed tail may be truncated.
+//! Appends share the blocking ingress lock, cursor writes the workspace lock. Length snapshots and
+//! truncation take ingress exclusively; truncation holds both, workspace then ingress. Ingress is
+//! pending work, separate from the event log that readers fold; only a fully applied and unclaimed
+//! tail may be truncated.
 //!
 //! Known same-boot claims and applications are cache-class; unknown boots keep
 //! durable cursor writes. Other-boot frames are dropped before application.
@@ -123,7 +126,8 @@ impl Default for HookDrainCursor {
     }
 }
 
-/// Append a hook frame while the caller shares `paths.hook_ingress_lock`, returning the log length after it (possibly including concurrent appends).
+/// Append a hook frame while the caller shares `paths.hook_ingress_lock`, returning the log length
+/// after it (possibly including concurrent appends).
 #[must_use = "durability barrier; check the result"]
 pub fn append(
     paths: &StatePaths,
@@ -134,7 +138,9 @@ pub fn append(
     log_len(paths)
 }
 
-/// Read frames through an ingress-locked length snapshot, returning the last complete offset; torn-tail and middle-corruption rules match the event log. The drainer holds the workspace lock to exclude truncation while reading, but releases the ingress lock before parsing.
+/// Read frames through an ingress-locked length snapshot, returning the last complete offset;
+/// torn-tail and middle-corruption rules match the event log. The drainer holds the workspace lock
+/// to exclude truncation while reading, but releases the ingress lock before parsing.
 pub fn read_from_offset(
     paths: &StatePaths,
     start: u64,
@@ -156,7 +162,9 @@ pub fn read_from_offset(
     Ok((frames, end))
 }
 
-/// Repair and read pending ingress while holding workspace, then exclusive ingress. Corrupt terminated rows retain their offsets and become skipped records; an unterminated tail is cut before application.
+/// Repair and read pending ingress while holding workspace, then exclusive ingress. Corrupt
+/// terminated rows retain their offsets and become skipped records; an unterminated tail is cut
+/// before application.
 pub fn repair_and_read(
     paths: &StatePaths,
     start: u64,
@@ -204,7 +212,8 @@ fn fused_frame(at: u64, row: &[u8]) -> Option<(u64, HookIngress)> {
         })
 }
 
-/// A missing cursor or one whose offsets no longer end at the recorded frame IDs starts at zero; malformed or unsupported cursors remain errors.
+/// A missing cursor or one whose offsets no longer end at the recorded frame IDs starts at zero;
+/// malformed or unsupported cursors remain errors.
 pub fn read_cursor(paths: &StatePaths) -> Result<HookDrainCursor, EventLogErr> {
     Ok(read_valid_cursor(paths)?.unwrap_or_default())
 }

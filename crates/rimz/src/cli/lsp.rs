@@ -62,7 +62,8 @@ enum Command {
         /// Print structured anchor verdicts as JSON.
         #[arg(long)]
         json: bool,
-        /// Complete unique short paths or those one file's symbol singles out, and rewrite existing hints for uniquely resolved saved symbols.
+        /// Complete unique short paths or those one file's symbol singles out, and rewrite
+        /// existing hints for uniquely resolved saved symbols.
         #[arg(long)]
         fix: bool,
     },

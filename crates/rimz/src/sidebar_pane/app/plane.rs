@@ -221,7 +221,8 @@ impl DataPlane {
         .with_fit(self.fit.clone())
     }
 
-    /// Threads start with the first pane and live as long as the host. Fetch and production run off every render loop, so animation and input never block on them.
+    /// Threads start with the first pane and live as long as the host. Fetch and production run off
+    /// every render loop, so animation and input never block on them.
     pub(in crate::sidebar_pane) fn start(
         config: &RoomConfig,
         runtime: &RuntimePaths,
@@ -295,7 +296,9 @@ impl DataPlane {
                     room_events,
                 );
             }
-            // The host watches every session whose adapter declares transcript-tail context, so mid-turn token and cost updates repaint without waiting for the next hook or tick. Latency only: the tick backstop stays truth.
+            // The host watches every session whose adapter declares transcript-tail context, so
+            // mid-turn token and cost updates repaint without waiting for the next hook or tick.
+            // Latency only: the tick backstop stays truth.
             transcript_watch::spawn(runtime);
             EssentialLanes { fetch, refresh }
         });

@@ -1597,8 +1597,8 @@ fn ended_wait_release_posts_store_delta_only_when_sidecar_changes() {
 
     // Rule 3 when wait_released_at already postdates the release pass:
     // - a pass at or before wait_released_at skips writing wait_observed_at (Rule 1 exception);
-    // - with wait_observed_at set by a pass after wait_released_at, an earlier-clocked release
-    //   pass still clears it (preserving newer release) and posts one wake;
+    // - with wait_observed_at set by a pass after wait_released_at, an earlier-clocked release pass
+    //   still clears it (preserving newer release) and posts one wake;
     // - when wait_observed_at is already cleared too, writes nothing and posts no wake.
     let newer = t4 + Duration::from_secs(60);
     let after_newer = newer + Duration::from_secs(5);

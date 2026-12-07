@@ -49,10 +49,10 @@ const BAR_LABEL_WIDTH: usize = 1;
 const BAR_VALUE_WIDTH: usize = 5;
 
 /// One aligned meter row: `<indent><label:1> <bar> <value:5>`; a caller that
-/// appends an age slot reserves it out of `width`. The caller's `make_bar` builds the colored bar spans to the supplied width and supplies the
-/// `label_style` for the lead glyph (the context meter tints its `▣` with the
-/// bar's severity or expired-cache tone); this helper owns the indent, the fixed label and value
-/// columns, and the gaps — so every row built through it shares one bar-start
+/// appends an age slot reserves it out of `width`. The caller's `make_bar` builds the colored bar
+/// spans to the supplied width and supplies the `label_style` for the lead glyph (the context meter
+/// tints its `▣` with the bar's severity or expired-cache tone); this helper owns the indent, the
+/// fixed label and value columns, and the gaps — so every row built through it shares one bar-start
 /// column and one value-end column by construction, with no per-call alignment
 /// math. The value column reads at the dim chrome weight, matching the token
 /// figures below it — the bar's fill carries the urgency.

@@ -783,7 +783,8 @@ fn semantic_answer_keys_reach_a_live_pane() {
     backend
         .send_key(&pane_id, room.name(), NamedKey::Enter)
         .expect("start raw key reader");
-    // Queue writes in PTY order; stty's TCSANOW mode switch preserves pending input, so keep this delay-free.
+    // Queue writes in PTY order; stty's TCSANOW mode switch preserves pending input, so keep this
+    // delay-free.
     backend
         .send_key(&pane_id, room.name(), NamedKey::Escape)
         .expect("send escape");

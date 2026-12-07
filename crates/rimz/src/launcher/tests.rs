@@ -1403,8 +1403,8 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
     let effective =
         crate::config::effective::load_with_roots(&machine, root.path(), root.path()).unwrap();
 
-    // Direct entry with `--harness codex --model sol` matches `reviewer_direct_sol`'s kind/model/base,
-    // while `--harness codex` alone refuses `reviewer`'s `model: opus`.
+    // Direct entry with `--harness codex --model sol` matches `reviewer_direct_sol`'s
+    // kind/model/base, while `--harness codex` alone refuses `reviewer`'s `model: opus`.
     let codex = crate::agents::resolve_harness("codex").unwrap();
     let refused = resolve::resolve_finalized_layout(
         None,
@@ -1678,7 +1678,8 @@ fn bare_kind_with_harness_and_routing_keeps_profile_lines_and_tuning_sources() {
         vec!["claude", "codex"]
     );
 
-    // Markdown L under `--harness codex` with `--tier` and `--model`: keeps L's own effort and craft.
+    // Markdown L under `--harness codex` with `--tier` and `--model`: keeps L's own effort and
+    // craft.
     for (label, overrides) in [
         (
             "lead --harness codex --tier senior",

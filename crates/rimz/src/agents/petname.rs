@@ -62,8 +62,9 @@ const NOUNS: &[&str] = &[
     "thicket", "thread", "tower", "trace", "valley", "vector", "vista", "wicket", "yard",
 ];
 
-/// Words `rimz agents` owns as verbs or cells; no profile, command, team, or agent name may claim them.
-/// TODO(reserved-words): decide whether to reserve the newer restart, resume, budget, logs, history, top, check, register, and refresh verbs.
+/// Words `rimz agents` owns as verbs or cells; no profile, command, team, or agent name may claim
+/// them. TODO(reserved-words): decide whether to reserve the newer restart, resume, budget, logs,
+/// history, top, check, register, and refresh verbs.
 pub const RESERVED_AGENT_WORDS: &[&str] = &[
     "compact", "exec", "focus", "fork", "list", "ls", "molt", "profiles", "show", "stop", "term",
     "wait",

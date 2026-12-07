@@ -52,7 +52,8 @@ pub(crate) enum Component {
     /// A completed pipeline stage — the passed dots and the `Done` seal alike;
     /// stage completion in its own right, not a borrowed agent status.
     PipelinePassed,
-    /// A hollow future dot for a stage this run already entered: shape says not done, tone says been there.
+    /// A hollow future dot for a stage this run already entered: shape says not done, tone says
+    /// been there.
     PipelineRevisited,
     /// The workflow name leading a workflow run's line (`meta`).
     WorkflowBadge,

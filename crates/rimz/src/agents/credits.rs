@@ -911,15 +911,15 @@ fn clean_usd(value: Option<f64>) -> Option<f64> {
 /// shared refresh driver can key its cache TTL on the arm, not just the value:
 ///
 /// - `Found` — a usage reading to merge.
-/// - `NoCredentials` — the probe ran and confidently found nothing to fetch (no
-///   OAuth login, an API-key-only file, an expired token or provider-rejected
-///   token, a provider with no quota surface). A settled state, logged at debug.
-/// - `Failed` — the probe could not complete (unreadable file, parse error, HTTP
-///   error). Transient, logged at warn, retried on the short TTL.
-/// - `NotEntitled` — credentials exist but the provider refuses subscription
-///   access. Settled, independent of login health.
-/// - `Unsupported` — the adapter exposes no direct account-usage probe (the trait
-///   default). Nothing to spawn.
+/// - `NoCredentials` — the probe ran and confidently found nothing to fetch (no OAuth login, an
+///   API-key-only file, an expired token or provider-rejected token, a provider with no quota
+///   surface). A settled state, logged at debug.
+/// - `Failed` — the probe could not complete (unreadable file, parse error, HTTP error). Transient,
+///   logged at warn, retried on the short TTL.
+/// - `NotEntitled` — credentials exist but the provider refuses subscription access. Settled,
+///   independent of login health.
+/// - `Unsupported` — the adapter exposes no direct account-usage probe (the trait default). Nothing
+///   to spawn.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountUsageProbe {
     Found {

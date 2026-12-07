@@ -599,7 +599,8 @@ pub(super) enum StartedPlace {
 }
 
 /// What an agent started, one headed table per group that has rows (`headings` names the
-/// holding, closing, and outliving groups), as `agents show` and the `--when-idle` receipt print it.
+/// holding, closing, and outliving groups), as `agents show` and the `--when-idle` receipt print
+/// it.
 pub(super) fn render_started(
     w: &mut impl std::io::Write,
     started: &rimz::harness::idle_stop::started::Started,

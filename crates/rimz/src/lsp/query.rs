@@ -57,7 +57,8 @@ impl Target {
             }
             return Ok(Target::Symbol(raw.to_owned()));
         };
-        // Rust qualified symbol names contain colons too; only a numeric suffix denotes an editor position.
+        // Rust qualified symbol names contain colons too; only a numeric suffix denotes an editor
+        // position.
         if !numeric(column) && !numeric(line) {
             return Ok(Target::Symbol(raw.to_owned()));
         }

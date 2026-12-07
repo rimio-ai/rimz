@@ -1715,7 +1715,8 @@ fn grok_accounts_stay_standalone_and_share_settings_without_credentials_or_daemo
         )
     );
 
-    // JSON listing reports standalone history and a separate pool even without `history = "standalone"`.
+    // JSON listing reports standalone history and a separate pool even without `history =
+    // "standalone"`.
     let listed: Value =
         serde_json::from_str(&succeeded(&accounts(&env, &["list", "--json"]))).unwrap();
     let work = listed
@@ -4037,7 +4038,8 @@ fn accounts_history_and_quota_week_read_the_shared_ledger() {
         "{no_json_err}"
     );
 
-    // 2. Full envelope: oldest-first records, foreign excluded, corrupt skipped, derived event present.
+    // 2. Full envelope: oldest-first records, foreign excluded, corrupt skipped, derived event
+    //    present.
     let full: Value =
         serde_json::from_str(&succeeded(&accounts(&env, &["history", "--json"]))).unwrap();
     assert!(full["as_of"].is_string());
@@ -4175,7 +4177,8 @@ fn accounts_history_and_quota_week_read_the_shared_ledger() {
     );
     assert_eq!(inverted.status.code(), Some(2), "{inverted:?}");
 
-    // 6. `rimz accounts --json` populates `quota_week` on active 7d row and leaves it `null` on ready 7d row.
+    // 6. `rimz accounts --json` populates `quota_week` on active 7d row and leaves it `null` on
+    //    ready 7d row.
     let accounts_cache_path = env.runtime_paths().shared_accounts_path();
     std::fs::create_dir_all(accounts_cache_path.parent().unwrap()).unwrap();
     std::fs::write(

@@ -1,4 +1,5 @@
-//! State reduction, diagnostic emission, and unread-fold helpers for the sidebar serve loop; `LoopState` owns fetch-outcome application.
+//! State reduction, diagnostic emission, and unread-fold helpers for the sidebar serve loop;
+//! `LoopState` owns fetch-outcome application.
 
 use std::collections::HashMap;
 

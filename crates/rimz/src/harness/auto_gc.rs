@@ -4,7 +4,8 @@
 //! The room host reads the workspace's durable sweep stamp and spawns
 //! the detached `rimz gc --unattended` helper when a sweep is due. The helper
 //! owns the sweep, the assist record, and the stamp write.
-//! Heavy passes also probe free space and pace `rimz gc --tmp-floor`; that detached helper alone inventories and evicts units.
+//! Heavy passes also probe free space and pace `rimz gc --tmp-floor`; that detached helper alone
+//! inventories and evicts units.
 
 use std::path::Path;
 use std::time::Duration;

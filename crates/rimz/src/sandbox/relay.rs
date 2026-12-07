@@ -273,11 +273,11 @@ pub fn ambient_agent_handle() -> Option<String> {
 /// per Contract 4:
 /// 1. Strip `RIMZ_SANDBOX_HOST_PATHS`, `RIMZ_HOST_RELAY`, `RIMZ_HOST_MNT_NS`.
 /// 2. Translate every remaining absolute-path value through `context.caller_view`.
-/// 3. Restore the wrapper's own host temp keys (`TMPDIR`, provider temp keys,
-///    `RIMZ_USER_TMPDIR`, `RIMZ_TEMP_ROOT_KEYS`).
-/// 4. Fill `RIMZ_AGENT_*` from `context.wrapper_identity_env` when the client env carries
-///    neither a non-empty `RIMZ_AGENT_KIND` (matching `CallerIdentity::from_env`) nor a valid
-///    loop-fire stamp.
+/// 3. Restore the wrapper's own host temp keys (`TMPDIR`, provider temp keys, `RIMZ_USER_TMPDIR`,
+///    `RIMZ_TEMP_ROOT_KEYS`).
+/// 4. Fill `RIMZ_AGENT_*` from `context.wrapper_identity_env` when the client env carries neither a
+///    non-empty `RIMZ_AGENT_KIND` (matching `CallerIdentity::from_env`) nor a valid loop-fire
+///    stamp.
 pub fn build_host_env(
     client_env: &[(OsString, OsString)],
     context: &WrapperContext,

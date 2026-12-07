@@ -2655,7 +2655,8 @@ fn definition_tools_render_only_verified_names_and_drop_unknowns() {
     );
     assert!(notices.is_empty(), "{notices:?}");
 
-    // Unknown names must be dropped (not passed to `--tools`) and restrictions noted only on kept bases.
+    // Unknown names must be dropped (not passed to `--tools`) and restrictions noted only on kept
+    // bases.
     let mixed = parse(&["Read(src/**)", "Nope(x)", "Bash(git *)", "UpdateGoal"]);
     let (argv, notices) = render_launch_tool_args("grok", Some(&mixed), None).unwrap();
     assert_eq!(argv, ["--tools", "Read,Bash"]);
@@ -2865,7 +2866,8 @@ fn configure_launch_args_disables_native_subagents_and_ask_and_merges_disallowed
         ]
     );
 
-    // Existing `--disallowed-tools` (split, equals, comma list, repeated) merges without duplicates.
+    // Existing `--disallowed-tools` (split, equals, comma list, repeated) merges without
+    // duplicates.
     let mut args = vec![
         "--disallowed-tools".to_owned(),
         "Shell".to_owned(),

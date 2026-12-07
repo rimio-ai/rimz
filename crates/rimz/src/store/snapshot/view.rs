@@ -178,7 +178,10 @@ pub fn find_agent<'a>(
 /// caps, status tallies, and row metadata are resolved here so renderers only
 /// paint semantics into glyphs.
 ///
-/// Agent-scaled rosters, pane bindings, the group vector, group rows, and agent cards are shared by reference across projections, seeds, and baselines. Pane-local writers check for changes before detaching a shared collection through `Arc::make_mut`; local metadata and worktree roots remain owned.
+/// Agent-scaled rosters, pane bindings, the group vector, group rows, and agent cards are shared by
+/// reference across projections, seeds, and baselines. Pane-local writers check for changes before
+/// detaching a shared collection through `Arc::make_mut`; local metadata and worktree roots remain
+/// owned.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SidebarSnapshot {
     #[serde(default)]
@@ -249,8 +252,9 @@ pub struct SidebarSnapshot {
     /// or no active integration stays a process row; wiring still preserves its
     /// sessionless pane identity. Cwd binding for an existing paneless session is
     /// separate pairing logic and does not read this idle-synthesis set.
-    /// Environment, not store — the pure reducer leaves it empty; the `rimz sidebar snapshot` CLI and consumer enrichment fill it before folding live panes.
-    /// The placeholder/persisted snapshot keeps it empty (a process row).
+    /// Environment, not store — the pure reducer leaves it empty; the `rimz sidebar snapshot` CLI
+    /// and consumer enrichment fill it before folding live panes. The placeholder/persisted
+    /// snapshot keeps it empty (a process row).
     #[serde(default)]
     pub wired_kinds: Vec<String>,
     /// Kind-wide reporting gaps, filled beside wiring before the live-pane fold.
@@ -580,7 +584,8 @@ impl SidebarSnapshot {
 
     /// Every mutable row across every worktree group, in group order.
     ///
-    /// Detaches the shared group vector and each shared row collection; pane-local writers must check for a change before mutating individual groups instead.
+    /// Detaches the shared group vector and each shared row collection; pane-local writers must
+    /// check for a change before mutating individual groups instead.
     pub fn rows_mut(&mut self) -> impl Iterator<Item = &mut SidebarRow> {
         Arc::make_mut(&mut self.worktree_groups)
             .iter_mut()

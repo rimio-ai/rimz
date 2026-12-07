@@ -3398,9 +3398,11 @@ fn legacy_record_agent_replays_per_d6_across_single_and_cohort_resume() {
     };
 
     // 1. Same-kind variant (`opencode-mini` on `opencode`): keeps mini args, converts to `harness`.
-    // 2. Explicit full kind (`opencode` on naturally-mini profile): clears mini args, converts to `harness`.
-    // 3. Another kind (`codex` on `claude`), profile (`astra` on `codex`), unknown word (`nosuch` on `claude`):
-    //    stays on session kind with saved model & effort, clears `agent`/`harness`, carries discard notice.
+    // 2. Explicit full kind (`opencode` on naturally-mini profile): clears mini args, converts to
+    //    `harness`.
+    // 3. Another kind (`codex` on `claude`), profile (`astra` on `codex`), unknown word (`nosuch`
+    //    on `claude`): stays on session kind with saved model & effort, clears `agent`/`harness`,
+    //    carries discard notice.
     for (
         label,
         kind,
@@ -3691,7 +3693,8 @@ fn selection_harness_pin_switches_opencode_interface_on_replay_including_natural
     );
     assert_eq!(full_rec.effort.as_deref(), Some("high"));
 
-    // Pinning `opencode-mini` on a regular opencode profile prepends `mini` and stamps `opencode-mini`.
+    // Pinning `opencode-mini` on a regular opencode profile prepends `mini` and stamps
+    // `opencode-mini`.
     let mut full_saved = agent("opencode", "sess-full", "/repo", 0);
     full_saved.profile = Some("oc_worker".into());
     full_saved.record = Some(Box::new(crate::agents::LaunchRecord {
@@ -3785,7 +3788,8 @@ fn cohort_refill_seat_applies_same_kind_harness_and_refuses_cross_kind() {
         .map(|arg| (*arg).to_owned())
         .collect();
 
-    // Matching kind (`opencode-mini` on an `opencode` Fresh refill seat): takes mini argv, keeps model, stamps record.harness.
+    // Matching kind (`opencode-mini` on an `opencode` Fresh refill seat): takes mini argv, keeps
+    // model, stamps record.harness.
     let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
         crate::harness::spec::profile_cell("oc_worker", &machine.agents.profiles).unwrap(),
     ));

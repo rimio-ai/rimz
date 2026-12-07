@@ -1,6 +1,7 @@
 //! Pure editor routing. The driver allocates server request IDs through Transport::request_with.
-//! ToServer carries the originating client and its original ID; the driver retains that mapping for cancellation and replies.
-//! Server requests have already been acknowledged by the transport; editor replies to fan-out requests are discarded here.
+//! ToServer carries the originating client and its original ID; the driver retains that mapping for
+//! cancellation and replies. Server requests have already been acknowledged by the transport;
+//! editor replies to fan-out requests are discarded here.
 
 use super::super::{
     admission::Shortfall,

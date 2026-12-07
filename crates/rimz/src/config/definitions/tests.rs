@@ -1534,8 +1534,8 @@ fn a_profile_naming_rimz_wait_is_refused_with_its_two_replacements() {
 }
 
 /// `rimz-blackboard` left the profile vocabulary: RimZ serves the board tools to every role seat
-/// of a staged team, so a definition naming it, bare or marked, in `capabilities:` or `mcps:`, or in
-/// `skills:` or `mcps:` beside `capabilities:`, is refused with that reason and never told to
+/// of a staged team, so a definition naming it, bare or marked, in `capabilities:` or `mcps:`, or
+/// in `skills:` or `mcps:` beside `capabilities:`, is refused with that reason and never told to
 /// move it into `capabilities:`, and so is a team role that lists it. A `+` entry nothing below
 /// adds to is refused as a plain one.
 #[test]
@@ -9836,7 +9836,8 @@ fn embedded_definitions_inherit_shared_own_name_and_sibling_and_qualify_own_suba
         "extends: helper\nsubagents: [child, only_shared]",
         "Embedded worker.",
     );
-    // Inherited `subagents:` from shared parent stays shared even though workflow embeds `shared_child`.
+    // Inherited `subagents:` from shared parent stays shared even though workflow embeds
+    // `shared_child`.
     definition(
         root.path(),
         "workflows/land/agents/heir.md",

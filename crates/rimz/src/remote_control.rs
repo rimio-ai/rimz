@@ -263,7 +263,9 @@ pub fn prepare_hosts(config: &RemoteControlConfig, envs: &HostLoginEnvs) {
     }
 }
 
-/// Gate turning one host on before the config records it. Seeding runs first because the request to enable is the intent a host's own precondition needs; judging the pre-transition state would refuse the very configuration the toggle is about to create.
+/// Gate turning one host on before the config records it. Seeding runs first because the request to
+/// enable is the intent a host's own precondition needs; judging the pre-transition state would
+/// refuse the very configuration the toggle is about to create.
 pub fn preflight_enable(host: RemoteControlHost) -> Result<(), RuntimeControlIssue> {
     let login_env = crate::agents::ambient_env();
     runtime_control::prepare(host.kind(), true, &login_env);

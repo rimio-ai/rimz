@@ -162,7 +162,8 @@ fn full_scan_discovers_root_sessions_filters_subagents_and_caches_stats() {
     assert_eq!(snapshot.work.full_scans, 1);
     assert_eq!(snapshot.work.candidate_parses, parses_after_first);
 
-    // Creating the missing transcript promotes `no-transcript` without waiting for the 30s backstop.
+    // Creating the missing transcript promotes `no-transcript` without waiting for the 30s
+    // backstop.
     let late_tpath = home.join(
         "agent-host/projects/workspace-project/agent-transcripts/no-transcript/no-transcript.jsonl",
     );

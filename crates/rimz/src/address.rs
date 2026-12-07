@@ -1747,17 +1747,15 @@ pub fn launch_rows<'a, 'key>(
 /// candidates, so a session a swap replaced is never the current row.
 ///
 /// - Live rows win by pane-owner order.
-/// - A live row that holds `id` now beats a live row that held it before a
-///   revive, so a successor still running on the id keeps its own launch.
+/// - A live row that holds `id` now beats a live row that held it before a revive, so a successor
+///   still running on the id keeps its own launch.
 /// - An ended launch keeps its latest-active row.
 /// - Attach rest certificates before selecting among live rows.
-/// - One launch can be live in several panes (an exact-id resume of a
-///   cleared conversation); a caller that needs the row on a given pane
-///   filters by pane first.
-/// - A lookup by an earlier launch id (`prior_launch_ids`) returns the row
-///   that resumed it, so a caller acting on that row for a record stamped with
-///   the earlier launch first checks the record's own match on it
-///   (`RunRecord::matches_agent`).
+/// - One launch can be live in several panes (an exact-id resume of a cleared conversation); a
+///   caller that needs the row on a given pane filters by pane first.
+/// - A lookup by an earlier launch id (`prior_launch_ids`) returns the row that resumed it, so a
+///   caller acting on that row for a record stamped with the earlier launch first checks the
+///   record's own match on it (`RunRecord::matches_agent`).
 pub fn launch_row<'a>(
     agents: impl IntoIterator<Item = &'a AgentState> + Clone,
     kind: &AgentKind,
@@ -1990,7 +1988,8 @@ pub fn agent_handle(agent: &AgentState, peers: &[&AgentState], include_channel: 
 
 /// Return the shortest address that resolves to an addressable agent from the reader's lane.
 ///
-/// An agent outside this snapshot's addressable roster uses its session id when available, otherwise its full handle.
+/// An agent outside this snapshot's addressable roster uses its session id when available,
+/// otherwise its full handle.
 pub fn paste_address(
     agent: &AgentState,
     snapshot: &SidebarSnapshot,

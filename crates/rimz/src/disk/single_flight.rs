@@ -1,6 +1,8 @@
 //! Cross-process single-flight election.
 //!
-//! Host and CLI heavy-lane refreshes can ask for the same git or provider data. This helper elects one producer per refresh window so peers reuse its publication instead of stampeding. Sidebar launch gating also uses the election; host-only pane production does not.
+//! Host and CLI heavy-lane refreshes can ask for the same git or provider data. This helper elects
+//! one producer per refresh window so peers reuse its publication instead of stampeding. Sidebar
+//! launch gating also uses the election; host-only pane production does not.
 //!
 //! It owns only the lock-and-poll dance — open an advisory lock, `try_lock` it,
 //! and either win (produce + write the shared cache) or lose (poll briefly for

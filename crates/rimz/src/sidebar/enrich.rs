@@ -203,8 +203,8 @@ fn fold_upload(snapshot: &mut SidebarSnapshot, runtime: &RuntimePaths, now_ms: u
 }
 
 /// Project the cached git facts onto each worktree group: the diff stats shown
-/// on the header and the live branch shown beside its lane label. Both are properties of the worktree
-/// *path*, not of any one agent, so they belong to the group — which also
+/// on the header and the live branch shown beside its lane label. Both are properties of the
+/// worktree *path*, not of any one agent, so they belong to the group — which also
 /// settles the shared-worktree "whose branch?" ambiguity. The producer
 /// validates checkout paths before refreshing their entries and publishes
 /// the group's resolved place; consumers project those caches without git
@@ -468,7 +468,8 @@ pub struct FoldOpts<'a> {
     pub agent_projection: crate::sidebar::agent_projection::AgentProjection,
 }
 
-/// Probed managed-server liveness for the rc badge. `None` means no probe was available this tick (no pane frame, or an absent or stale reap cache).
+/// Probed managed-server liveness for the rc badge. `None` means no probe was available this tick
+/// (no pane frame, or an absent or stale reap cache).
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RemoteControlServerHealth {
     /// A managed host pane exists *and* the provider's record shows it still
@@ -520,7 +521,8 @@ static LOGGED_LAZY_PAIRINGS: OnceLock<Mutex<HashMap<LazyPairingLogKey, u64>>> = 
 /// Renderer-independent sidebar projection. Call `project_local` before a
 /// snapshot reaches rendering or notification evaluation.
 ///
-/// Clones share agent-scaled collections, the group vector, and group rows. Local projection owns pane metadata and detaches only collections changed by an exclusion.
+/// Clones share agent-scaled collections, the group vector, and group rows. Local projection owns
+/// pane metadata and detaches only collections changed by an exclusion.
 #[derive(Clone, Debug)]
 pub struct WorkspaceSnapshot(pub(crate) SidebarSnapshot);
 
@@ -813,7 +815,8 @@ fn enrich_core(
                 &machine_config,
             );
         });
-        // Catalog and launched-run waits are enrich-only; both producer and consumer attach them here.
+        // Catalog and launched-run waits are enrich-only; both producer and consumer attach them
+        // here.
         let project_root = snapshot.project_root.clone();
         crate::harness::schedule::pending::project_pending_waits(
             &mut snapshot,
@@ -891,7 +894,8 @@ fn enrich_core(
     // proc or contact the app-server. The probe runs for any root daemon-hooked
     // session or while the Codex rc toggle needs its health signal, so
     // pane-stamped daemon ghosts and a session-less rc host both refresh it.
-    // Best-effort and fail-safe: no daemon process, an absent or stale cache, or an untrusted loaded list keeps every session.
+    // Best-effort and fail-safe: no daemon process, an absent or stale cache, or an untrusted
+    // loaded list keeps every session.
     let daemon_inputs = read_codex_daemon_reap(runtime, crate::utils::time::unix_now_ms());
     // A managed pane keeps the joined argv as its title for its whole life, so
     // pane presence alone cannot see a host whose child stopped serving. The

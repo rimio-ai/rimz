@@ -67,7 +67,8 @@ enum TeamsSubcmd {
     /// Show team definitions and live cohorts.
     #[command(alias = "inspect")]
     Show {
-        /// Team for its definition and cohorts, team#lane for one cohort, or #lane for every team live there.
+        /// Team for its definition and cohorts, team#lane for one cohort, or #lane for every team
+        /// live there.
         #[arg(
             value_name = "TEAM[#LANE]",
             add = clap_complete::ArgValueCandidates::new(crate::cli::complete::team_names)

@@ -24,7 +24,8 @@
 //! `rimz start` away from inside a parent room. See `docs/internals` and
 //! `DESIGN.md` for the rules this implements.
 //!
-//! Resolution selects identity, not room existence, and creates no state. Participant store opens require a readable workspace record; room-choosing commands create and record it.
+//! Resolution selects identity, not room existence, and creates no state. Participant store opens
+//! require a readable workspace record; room-choosing commands create and record it.
 
 pub mod record;
 
@@ -389,11 +390,13 @@ enum ResolveMode {
     Create,
     /// Room participation (hooks, statusline, the mod feed): the
     /// session's env pin wins over the static ladder, so a pane's writes land
-    /// in the room it lives in. Identity never refuses for lack of a room: it falls back to the static ladder. The participant store door, not the resolver, checks room existence.
+    /// in the room it lives in. Identity never refuses for lack of a room: it falls back to the
+    /// static ladder. The participant store door, not the resolver, checks room existence.
     Participate,
     /// Daemon-owned hook participation: the shared daemon's environment may
     /// belong to an unrelated room, so only a recovered sibling pin precedes
-    /// the static ladder. An explicit root still wins. Identity never refuses for lack of a room, like [`Self::Participate`].
+    /// the static ladder. An explicit root still wins. Identity never refuses for lack of a room,
+    /// like [`Self::Participate`].
     ParticipateDaemon,
 }
 

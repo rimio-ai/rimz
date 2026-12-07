@@ -47,7 +47,8 @@ pub struct LaunchPlanInputs<'a> {
     pub recorded_system_prompt_digest: Option<&'a str>,
     /// The host wrapper's mount-namespace id (`RIMZ_HOST_MNT_NS`); absent for `explain`.
     pub host_mnt_ns: Option<&'a str>,
-    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for `explain`.
+    /// The enclosing wrapper's per-launch host relay socket (`RIMZ_HOST_RELAY`); absent for
+    /// `explain`.
     pub host_relay: Option<&'a Path>,
 }
 

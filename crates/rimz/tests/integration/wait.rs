@@ -4349,7 +4349,8 @@ fn cancel_frees_stopped_shell_with_and_without_timeout() {
         let watcher_pgid = i32::try_from(watcher_pid).unwrap();
         let cmd_pgid = i32::try_from(cmd_pid).unwrap();
         let mut cleanup = KillGroupsOnDrop(vec![watcher_pgid]);
-        // Without --timeout the command shares the watcher's group; with --timeout it leads its own.
+        // Without --timeout the command shares the watcher's group; with --timeout it leads its
+        // own.
         let stop_group = if timeout.is_some() {
             cleanup.0.push(cmd_pgid);
             cmd_pgid

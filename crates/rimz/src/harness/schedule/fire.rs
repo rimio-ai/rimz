@@ -388,7 +388,8 @@ struct ScopedTask {
 }
 
 pub(super) fn scope_key(name: &str, checkout: &Path) -> String {
-    // A tuple of strings is always JSON-serializable; unlike concatenation, it cannot collide with another pair.
+    // A tuple of strings is always JSON-serializable; unlike concatenation, it cannot collide with
+    // another pair.
     serde_json::to_string(&(name, checkout.to_string_lossy())).expect("string tuple serializes")
 }
 

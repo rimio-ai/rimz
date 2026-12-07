@@ -374,7 +374,8 @@ fn prices_official_and_account_routes_route_switches_and_cache_write_at_input_ra
     assert_eq!(parsed_zstd.entries, parsed_plain.entries);
     assert_eq!(parsed_zstd.entries.len(), 3);
 
-    // m-1: (1M + 0.25M cache_write) * $0.30 + 0.5M * $1.20 + 1M * $0.006 = 0.375 + 0.60 + 0.006 = 0.981
+    // m-1: (1M + 0.25M cache_write) * $0.30 + 0.5M * $1.20 + 1M * $0.006 = 0.375 + 0.60 + 0.006 =
+    // 0.981
     let e0 = &parsed_zstd.entries[0];
     assert_eq!(e0.model.as_deref(), Some("deepseek-flash"));
     assert_eq!(

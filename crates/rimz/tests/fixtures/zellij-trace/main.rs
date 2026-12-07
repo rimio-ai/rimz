@@ -1,6 +1,7 @@
 //! Stateful `zellij`-shaped trace shim used across the integration suites.
 //!
-//! Writes one `argv0\targv1\t...\n` line per invocation to `$RIMZ_TEST_ZELLIJ_LOG`, then returns a small zellij-shaped response or applies stateful filesystem side effects.
+//! Writes one `argv0\targv1\t...\n` line per invocation to `$RIMZ_TEST_ZELLIJ_LOG`, then returns a
+//! small zellij-shaped response or applies stateful filesystem side effects.
 //! Tests set `$RIMZ_TEST_ZELLIJ_MODE` for injected write and session-birth failures.
 //! `$RIMZ_TEST_ZELLIJ_HOLD_ESCAPE` holds lone Escape writes until the log path with extension
 //! `.escape-released` exists (10 s timeout).
@@ -14,7 +15,8 @@
 //! `$RIMZ_TEST_ZELLIJ_LIST_PANES_SCRIPT` log run statuses, fail after N reads, or swap the panes
 //! file at scripted `action list-panes` calls.
 //! `$RIMZ_TEST_ZELLIJ_VERSION` overrides the default 0.44.3 version.
-//! `$RIMZ_TEST_ZELLIJ_TRACE_CONTEXT` prefixes each trace with its pane context; `list-tabs` reflects recorded tab launches.
+//! `$RIMZ_TEST_ZELLIJ_TRACE_CONTEXT` prefixes each trace with its pane context; `list-tabs`
+//! reflects recorded tab launches.
 
 use std::env;
 use std::fs::OpenOptions;

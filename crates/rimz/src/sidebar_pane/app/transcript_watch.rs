@@ -9,7 +9,6 @@
 //! its transcript-stat gate, and a watcher that fails to start degrades to the
 //! producer cadence. Hibernated roster reads and producer backstop refreshes
 //! follow the per-agent hold; already registered OS watches stay armed.
-//!
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};

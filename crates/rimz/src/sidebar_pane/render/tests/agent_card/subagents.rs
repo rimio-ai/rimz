@@ -2007,7 +2007,8 @@ fn metadata_free_finished_subagent_stays_one_line() {
 }
 #[test]
 fn subagent_metadata_blank_fills_the_per_card_grid() {
-    // Window, total, and unknown figures share one grid; the token-less child's model stays aligned without a bare glyph or orphan seam.
+    // Window, total, and unknown figures share one grid; the token-less child's model stays aligned
+    // without a bare glyph or orphan seam.
     let mut parent = agent(
         "claude-1",
         "claude",
@@ -3020,7 +3021,8 @@ fn subagent_entries_distinguish_live_reopenable_inert_and_inflight_reopening() {
         ]
     );
 
-    // In-flight reopening repaints reopen-child's lines in SubagentReopening without shifting lines.
+    // In-flight reopening repaints reopen-child's lines in SubagentReopening without shifting
+    // lines.
     let reopening = std::collections::HashMap::from([("reopen-child".to_owned(), 99_000)]);
     let mut ctx_inflight = test_row_ctx(&snapshot, &theme, 54, 0, 0, &rolls);
     ctx_inflight.reopening = &reopening;

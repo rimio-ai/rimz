@@ -458,9 +458,9 @@ exit 0
         ))
     };
 
-    // 1. Clientless 0.46.1 with matching desired identity and no topology cache
-    //    (e.g. reload on a freshly born or long-detached room): neither upgrade
-    //    nor explicit convergence may send a `--plugin` pipe.
+    // 1. Clientless 0.46.1 with matching desired identity and no topology cache (e.g. reload on a
+    //    freshly born or long-detached room): neither upgrade nor explicit convergence may send a
+    //    `--plugin` pipe.
     let (temp, shim) = make_shim("0.46.1", "", "[]");
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
@@ -482,10 +482,9 @@ exit 0
         "clientless 0.46 matching reload/convergence must not pipe a duplicate plugin:\n{log}",
     );
 
-    // 2. Clientless 0.46.1 right after detach: topology cache is still fresh
-    //    with the current writer, while live_presence_plugin_ids is empty
-    //    because 0.46 unloaded the plugin into plugin_metadata. Upgrade must
-    //    treat it as Current without piping a duplicate boot.
+    // 2. Clientless 0.46.1 right after detach: topology cache is still fresh with the current
+    //    writer, while live_presence_plugin_ids is empty because 0.46 unloaded the plugin into
+    //    plugin_metadata. Upgrade must treat it as Current without piping a duplicate boot.
     let (temp, shim) = make_shim("0.46.1", "", "[]");
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
@@ -517,8 +516,8 @@ exit 0
         );
     }
 
-    // 3. Clientless 0.46.1 with absent desired identity (upgrade to a new build
-    //    while detached): pipes boot once and skips the redundant `--plugin` dump.
+    // 3. Clientless 0.46.1 with absent desired identity (upgrade to a new build while detached):
+    //    pipes boot once and skips the redundant `--plugin` dump.
     let (temp, shim) = make_shim("0.46.1", "", "[]");
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
@@ -540,8 +539,7 @@ exit 0
         "detached 0.46 upgrade must not send a second --plugin dump pipe:\n{log}",
     );
 
-    // 4. Attached 0.46.1 and clientless 0.45.1 both keep the full boot + dump
-    //    convergence path.
+    // 4. Attached 0.46.1 and clientless 0.45.1 both keep the full boot + dump convergence path.
     for (version, clients) in [("0.46.1", "printf '2 terminal_1 sh\\n'"), ("0.45.1", "")] {
         let (temp, shim) = make_shim(version, clients, "[]");
         let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
@@ -924,8 +922,8 @@ exit 0
         )
     };
 
-    // 1. No prior desired record: a non-timeout pipe error removes the premature
-    //    record so the next detached 0.46 call retries instead of deferring.
+    // 1. No prior desired record: a non-timeout pipe error removes the premature record so the next
+    //    detached 0.46 call retries instead of deferring.
     let (temp, shim) = make_fail_once_shim();
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
@@ -954,8 +952,8 @@ exit 0
     let desired = read_presence_desired(&runtime).expect("retry records desired identity");
     assert_eq!(desired.build, presence_plugin_build());
 
-    // 2. Prior desired record from an older identity: a non-timeout pipe error
-    //    restores the prior record verbatim so the next detached call retries.
+    // 2. Prior desired record from an older identity: a non-timeout pipe error restores the prior
+    //    record verbatim so the next detached call retries.
     let (temp, shim) = make_fail_once_shim();
     let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
     let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();

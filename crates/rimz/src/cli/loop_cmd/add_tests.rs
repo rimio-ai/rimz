@@ -328,7 +328,8 @@ fn the_launch_line_reads_the_parsed_launch_back() {
 }
 
 /// The idle note is owed by a repeating agent or team task that is not a `-p` or `--stay false`
-/// run and chose no overlap policy; only an agent task's names `--overlap allow`, which a team task refuses.
+/// run and chose no overlap policy; only an agent task's names `--overlap allow`, which a team task
+/// refuses.
 #[test]
 fn the_idle_note_is_owed_only_where_an_idle_agent_holds_later_fires() {
     for (argv, parsed, owed) in [

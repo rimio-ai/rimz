@@ -3630,8 +3630,8 @@ fn only_a_mount_view_skips_definition_skill_library_checks() {
     );
     assert!(!config.agents.profiles.0.contains_key("worker"));
 
-    // Inside a mount view (`RIMZ_SANDBOX_HOST_PATHS` with a differing or absent `RIMZ_HOST_MNT_NS`),
-    // definition skill-library checks are skipped on Linux.
+    // Inside a mount view (`RIMZ_SANDBOX_HOST_PATHS` with a differing or absent
+    // `RIMZ_HOST_MNT_NS`), definition skill-library checks are skipped on Linux.
     env.insert(Isolation::SCOPED_HOST_PATHS_ENV.to_owned(), "[]".to_owned());
     env.insert(Isolation::HOST_MNT_NS_ENV.to_owned(), "0:0".to_owned());
     let (config, _) =

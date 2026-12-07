@@ -24,7 +24,8 @@ fn every_crash(
             setup(&h);
             h.fake.crash_after_calls(nth, after);
             if h.start(script(body)).is_none() && !h.exists() {
-                // A start that died before its home published left nothing; its caller starts again.
+                // A start that died before its home published left nothing; its caller starts
+                // again.
                 h.start(script(body));
             }
             let ending = drive(&h, &world);

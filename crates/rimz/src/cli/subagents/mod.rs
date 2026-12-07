@@ -72,7 +72,8 @@ enum SubagentsSubcmd {
         /// Child names; at least one.
         #[arg(value_name = "NAME")]
         names: Vec<String>,
-        /// Exit by the first named child that has settled, or 75 when none has, instead of by them all.
+        /// Exit by the first named child that has settled, or 75 when none has, instead of by them
+        /// all.
         #[arg(long, conflicts_with = "stream")]
         any: bool,
         /// No effect: the join returns at once.
@@ -129,7 +130,8 @@ struct FanoutArgs {
     /// Time to report after the deadline; `0s` kills at the deadline.
     #[arg(long, value_name = "DURATION", value_parser = crate::cli::supervised::parse_timeout)]
     grace: Option<Duration>,
-    /// Disable automatic completion cleanup; hold each child's pane after exit until its parent ends or Ctrl-C is pressed in the pane (run timeouts still apply).
+    /// Disable automatic completion cleanup; hold each child's pane after exit until its parent
+    /// ends or Ctrl-C is pressed in the pane (run timeouts still apply).
     #[arg(long)]
     keep: bool,
     /// Retired; independent runs use `rimz agents --stay false --report=false`.
@@ -253,7 +255,8 @@ struct SubagentLaunchArgs {
         value_parser = crate::cli::supervised::parse_timeout
     )]
     wait: Option<Option<Duration>>,
-    /// Disable automatic completion cleanup; hold the child's pane after exit until its parent ends or Ctrl-C is pressed in the pane (run timeouts still apply).
+    /// Disable automatic completion cleanup; hold the child's pane after exit until its parent
+    /// ends or Ctrl-C is pressed in the pane (run timeouts still apply).
     #[arg(long)]
     keep: bool,
     /// Retired; independent runs use `rimz agents --stay false --report=false`.

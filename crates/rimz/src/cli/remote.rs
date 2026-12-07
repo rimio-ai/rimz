@@ -162,7 +162,8 @@ struct SettingFlags {
     /// Recover prior agents when the remote room is born.
     #[arg(long, overrides_with = "no_resume")]
     resume: bool,
-    /// A newly born room has no prior agents; a running room's parked agents are ended. The host reports either count.
+    /// A newly born room has no prior agents; a running room's parked agents are ended. The host
+    /// reports either count.
     #[arg(long, overrides_with = "resume")]
     no_resume: bool,
     /// Automatically forward new remote listeners.
@@ -256,7 +257,8 @@ fn alias_receipt(verb: &str, entry: &RemoteAlias) -> String {
     mut_arg("attach", |arg| arg.help("Connect to the remote room instead of only printing the SSH command"))
 )]
 struct ConnectionArgs {
-    /// Alias or `[user@]host:<session-or-path>`; bare names prefer remote home directories, `host:session:<name>` forces a session.
+    /// Alias or `[user@]host:<session-or-path>`; bare names prefer remote home directories,
+    /// `host:session:<name>` forces a session.
     #[arg(add = clap_complete::ArgValueCandidates::new(
         crate::cli::complete::remote_aliases
     ))]

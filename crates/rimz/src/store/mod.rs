@@ -251,7 +251,8 @@ impl Store {
     }
 
     /// Borrow every durable row, without liveness filtering or derived molt marks.
-    /// Role decisions need marked copies or [`Self::runtime_projection`] in [`RuntimeScope::Audit`].
+    /// Role decisions need marked copies or [`Self::runtime_projection`] in
+    /// [`RuntimeScope::Audit`].
     pub fn audit_rows(&self) -> Result<runtime::AuditRows> {
         Ok(runtime::AuditRows::new(
             self.pending_rollup()?.agents.clone(),

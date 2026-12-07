@@ -1240,7 +1240,8 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
                 expected_opener
             );
 
-            // Step 2: Mid-turn harness text arrives (either CompactionEnded continue or reminder snapshot).
+            // Step 2: Mid-turn harness text arrives (either CompactionEnded continue or reminder
+            // snapshot).
             let (mid_text, mid_id) = match case {
                 MidTurnCase::CompactionContinue => {
                     let mut command = MessageRecord::new(
@@ -1387,7 +1388,8 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
                 .unwrap();
             apply(&store, "Stop", &stop_payload, stop_decoded);
 
-            // Verify raw log keeps both the harness entry (with its id) and ALL_STEPS_DONE with original reply_to.
+            // Verify raw log keeps both the harness entry (with its id) and ALL_STEPS_DONE with
+            // original reply_to.
             let raw = rimz::transcript::read_all(store.paths()).unwrap();
             let reply = raw
                 .iter()
@@ -1432,8 +1434,9 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
         }
     }
 
-    // Also verify a person's steer and a mixed [harness, person] mid-turn report keep replacing turn_opened_by
-    // with the person's id only, and a turn-end continue still owns its own turn.
+    // Also verify a person's steer and a mixed [harness, person] mid-turn report keep replacing
+    // turn_opened_by with the person's id only, and a turn-end continue still owns its own
+    // turn.
     {
         let dir = tempfile::tempdir().unwrap();
         let paths = rimz::disk::paths::StatePaths::under(workspace_id(), dir.path()).unwrap();
@@ -1621,7 +1624,8 @@ fn mid_turn_harness_prompt_preserves_open_turn_and_shows_final_reply_in_all_text
             "a person's steer keeps replacing turn_opened_by"
         );
 
-        // Turn-end continue opening its own turn still records its id on turn_opened_by and hides its reply.
+        // Turn-end continue opening its own turn still records its id on turn_opened_by and hides
+        // its reply.
         let mut turn_end_continue = MessageRecord::new(
             workspace_id(),
             &state,

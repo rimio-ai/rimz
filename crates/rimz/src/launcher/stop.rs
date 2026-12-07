@@ -335,9 +335,9 @@ pub fn stop_resolved_with(
 /// before any multiplexer read; `Err` means that cancel failed. Its agent is the holder of
 /// the run's launch, else the row of its exact session; never one found by name, and never a
 /// row that holds another launch now. A run that names no such row is done once cancelled.
-/// Otherwise the agent's tree is stopped as a stop of that agent is, with the run's agent awaited as one whose run this stop cancelled: the
-/// backstop grace (unless the run is kept) and the owner wait apply even when the run had
-/// already ended.
+/// Otherwise the agent's tree is stopped as a stop of that agent is, with the run's agent awaited
+/// as one whose run this stop cancelled: the backstop grace (unless the run is kept) and the owner
+/// wait apply even when the run had already ended.
 pub fn stop_run_agent(
     room: StopRoom<'_>,
     run: &RunRecord,

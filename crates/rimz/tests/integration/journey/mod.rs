@@ -11,7 +11,6 @@
 //! `rimz hooks feed --source claude` through an installed hook is the end-user
 //! act of running an agent. The harness's pane presence is a fixture; real
 //! focus, steering, and launched binaries live in `deep.rs`.
-//!
 #![allow(clippy::print_stdout)]
 
 mod asks;

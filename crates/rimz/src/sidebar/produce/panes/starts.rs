@@ -41,19 +41,17 @@ fn pane_process_agent_kind(process: &crate::sidebar::frame::PaneProcess) -> Opti
 /// Only panes in `unstamped` — left startless by the fresh read itself
 /// ([`natively_unstamped`]) — are touched; a native start is authoritative.
 /// For those, the derive ladder is freshest-first:
-/// 1. the agent CLI behind the pane's bound root process (`pane_pid`,
-///    established and starttime-revalidated by the metrics cadence in
-///    [`super::metrics::enrich_pane_metrics`]) — per-pane exact, re-derived
-///    each produce, so a re-tenanted pane (the agent exits and is re-run in
-///    place) sheds the prior tenant's stamp;
-/// 2. the stamp the frame rotation restored from the prior frame — bridges the
-///    windows where the binding is missing or its process is gone
-///    (a fresh-window re-tenancy, an exited pane) without rescanning;
-/// 3. the only unaccounted in-pane agent CLI in the pane's cwd — the warmup
-///    path for a pane no prior frame has stamped and no binding has reached
-///    yet. Multiple unaccounted starts abstain; duplicating one cwd-level
-///    timestamp onto several panes would erase the ordering signal the bind
-///    guard needs.
+/// 1. the agent CLI behind the pane's bound root process (`pane_pid`, established and
+///    starttime-revalidated by the metrics cadence in [`super::metrics::enrich_pane_metrics`]) —
+///    per-pane exact, re-derived each produce, so a re-tenanted pane (the agent exits and is re-run
+///    in place) sheds the prior tenant's stamp;
+/// 2. the stamp the frame rotation restored from the prior frame — bridges the windows where the
+///    binding is missing or its process is gone (a fresh-window re-tenancy, an exited pane) without
+///    rescanning;
+/// 3. the only unaccounted in-pane agent CLI in the pane's cwd — the warmup path for a pane no
+///    prior frame has stamped and no binding has reached yet. Multiple unaccounted starts abstain;
+///    duplicating one cwd-level timestamp onto several panes would erase the ordering signal the
+///    bind guard needs.
 ///
 /// The derivers are injected for tests; production passes
 /// [`crate::proc::in_pane_agent_start_for_root`] and

@@ -305,7 +305,8 @@ fn state_style(state: CohortState) -> anstyle::Style {
     }
 }
 
-/// `#n`, PR state, and CI verdict as far as cached, each with its tone; the URL stays with the lane view.
+/// `#n`, PR state, and CI verdict as far as cached, each with its tone; the URL stays with the lane
+/// view.
 fn pr_facts(pr: &PrReport) -> Vec<(String, anstyle::Style)> {
     let mut facts = Vec::new();
     if let Some(number) = pr.number {

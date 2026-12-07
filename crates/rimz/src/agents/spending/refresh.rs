@@ -1,4 +1,5 @@
-//! Cache refresh, parse scheduling, chunk deduplication, and unknown-model healing for spending walks.
+//! Cache refresh, parse scheduling, chunk deduplication, and unknown-model healing for spending
+//! walks.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;

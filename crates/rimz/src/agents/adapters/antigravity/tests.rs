@@ -4538,7 +4538,8 @@ mod spend_rows {
                         "untimed row must not re-emit at split {split} (newline={trailing_newline})"
                     );
                 }
-                // Cut between step 1 (index 1) and its DONE follower (index 2) re-emits step 1 timed.
+                // Cut between step 1 (index 1) and its DONE follower (index 2) re-emits step 1
+                // timed.
                 if split == 2 {
                     assert_eq!(
                         resumed.entries.first().and_then(|entry| entry.timing),
@@ -4586,7 +4587,8 @@ mod spend_rows {
             panic!("first fold stored: {:?}", first.spend_fold);
         };
 
-        // Follower lands: a resumed parse emits the timed copy, and the live fold keeps the same total.
+        // Follower lands: a resumed parse emits the timed copy, and the live fold keeps the same
+        // total.
         let follower1 = generic_row(2, "DONE", AT_15);
         live.write(&[row1.clone(), follower1.clone()]);
         let resumed = AntigravityAdapter.parse_spend(
@@ -9585,7 +9587,8 @@ mod usage_probe {
             {"id": "gemini-month", "window": "monthly", "remaining_fraction": 0.5, "reset_time": FIVE_HOUR_RESET}
         ]);
         assert_eq!(fold(unknown), Quota::Invalid);
-        // An authoritative bucket that has just reset reads inactive (0%, no reset); the read stays valid.
+        // An authoritative bucket that has just reset reads inactive (0%, no reset); the read stays
+        // valid.
         let just_reset = json!([
             {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5, "reset_time": OBSERVED_AT}
         ]);
@@ -10048,8 +10051,8 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         std::env::remove_var("FAKE_AGY_FORCE_LOGIN");
     }
 
-    // 2. Empty token + agy reports logged out => foreign_login allows, probe reads LoggedOut,
-    //    and default token remains absent.
+    // 2. Empty token + agy reports logged out => foreign_login allows, probe reads LoggedOut, and
+    //    default token remains absent.
     let empty_dir = dir.path().join("accounts/empty");
     std::fs::create_dir_all(&empty_dir).unwrap();
     std::fs::write(empty_dir.join("antigravity-oauth-token"), "").unwrap();
@@ -10064,8 +10067,8 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
         "probing a logged-out shared account must not create default token"
     );
 
-    // 3. Missing account token (e.g. switched via config set) + missing default token =>
-    //    reads as LoggedOut / NoCredentials, never Unavailable ("login unknown").
+    // 3. Missing account token (e.g. switched via config set) + missing default token => reads as
+    //    LoggedOut / NoCredentials, never Unavailable ("login unknown").
     let missing_dir_1 = dir.path().join("accounts/missing1");
     std::fs::create_dir_all(&missing_dir_1).unwrap();
     let missing_env_1 = shared_login(&user_home, &missing_dir_1);
@@ -10203,8 +10206,8 @@ fn shared_account_with_empty_token_refuses_foreign_login_and_probes_missing_endp
     assert!(AntigravityAdapter.foreign_login(&sym_env).is_some());
     std::fs::remove_file(&default_token).unwrap();
 
-    // 6. Token creation, modification, and removal invalidate the 60 s cache, while an empty
-    //    0600 placeholder shares the missing-token key for a single-spawn cache hit.
+    // 6. Token creation, modification, and removal invalidate the 60 s cache, while an empty 0600
+    //    placeholder shares the missing-token key for a single-spawn cache hit.
     let cache_home = dir.path().join("cache-home");
     let cache_dir = cache_home.join(".gemini/antigravity-cli");
     let cache_token = cache_dir.join("antigravity-oauth-token");
@@ -11272,7 +11275,8 @@ fn configure_launch_settings_adds_skill_folder_read_rules_at_every_isolation() {
     std::fs::create_dir_all(&agents_home).unwrap();
     std::fs::create_dir_all(checkout.join(".agents/skills")).unwrap();
 
-    // Two foreign skills plus a `_shared` sibling under `~/.agents/skills`, linked from `skill_home`.
+    // Two foreign skills plus a `_shared` sibling under `~/.agents/skills`, linked from
+    // `skill_home`.
     write_skill(&foreign.join("commit"));
     write_skill(&foreign.join("rebase"));
     std::fs::create_dir_all(foreign.join("_shared")).unwrap();
@@ -11808,8 +11812,8 @@ fn configure_launch_settings_skill_read_rules_block_accounts_credentials_and_dot
     )
     .unwrap();
 
-    // Setup D: custom standalone (`RIMZ_ANTIGRAVITY_HOME`) and shared (`RIMZ_ANTIGRAVITY_LOGIN_HOME`)
-    // credential homes outside `accounts/`.
+    // Setup D: custom standalone (`RIMZ_ANTIGRAVITY_HOME`) and shared
+    // (`RIMZ_ANTIGRAVITY_LOGIN_HOME`) credential homes outside `accounts/`.
     let custom_standalone = root.join("custom-standalone");
     write_skill(&custom_standalone.join("s-standalone"));
     write_skill(&custom_standalone.join("nested/s-nested"));

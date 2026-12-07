@@ -549,7 +549,8 @@ fn report_to_survives_lifecycle_events_and_compaction_successor() {
         EventEnvelope::agent_lifecycle(workspace(), "session", "claude", "SessionStart", &reg);
     reg_ev.timestamp = Timestamp::from_second(101).unwrap();
 
-    // Hot lifecycle turn event strips lifetime fields (including `report_to`) and must keep `Nobody`.
+    // Hot lifecycle turn event strips lifetime fields (including `report_to`) and must keep
+    // `Nobody`.
     let mut turn = reg.clone();
     turn.signal = LifecycleSignal::TurnStarted { turn_id: None };
     turn.launch.report_to = ReportTo::Nobody;

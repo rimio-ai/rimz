@@ -160,8 +160,8 @@ fn prefer_inherent<'a>(
 /// Every production function a `module::name` or `module::Owner::name` key
 /// names, under the key's module. Read as `module::name`, a free function
 /// wins over a method (`prefer_free`); read as `module::Owner::name`, an
-/// inherent method or trait default wins over a trait-impl one (`prefer_inherent`); definitions in the key's module
-/// itself win over deeper ones.
+/// inherent method or trait default wins over a trait-impl one (`prefer_inherent`); definitions in
+/// the key's module itself win over deeper ones.
 pub(super) fn functions_for_key<'a>(
     files: &'a [FileSyntax],
     key: &str,

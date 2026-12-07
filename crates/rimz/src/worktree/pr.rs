@@ -1,6 +1,7 @@
 //! PR-based worktree checkout.
 //!
-//! Strategy selection keeps review-only, same-repository, and fork checkout paths separate. Forge CLI head resolution and fork remote configuration stay here with the PR-specific git plumbing.
+//! Strategy selection keeps review-only, same-repository, and fork checkout paths separate. Forge
+//! CLI head resolution and fork remote configuration stay here with the PR-specific git plumbing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

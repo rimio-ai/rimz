@@ -1089,7 +1089,8 @@ fn live_rooms_where(
     rooms
 }
 
-/// What `remove` prints, given the account, its displayed home, and the live rooms still selecting it.
+/// What `remove` prints, given the account, its displayed home, and the live rooms still selecting
+/// it.
 fn removed_notice(kind: &AgentKind, name: &LoginName, home: &str, live: &[String]) -> String {
     let mut notice = format!(
         "removed {kind} account `{name}`; its home {home} and the provider files in it stay on disk; add it back to resume its sessions, or use `rimz accounts use {kind} default` for future launches"

@@ -1,6 +1,8 @@
 //! Codex rollout transcript read path for local context refresh.
 //!
-//! This module locates session JSONL files, reads bounded tails, folds token usage, and enriches context/cost fields without touching the live app-server. Costs use the shared cached price book, so refreshed prices heal post-release models.
+//! This module locates session JSONL files, reads bounded tails, folds token usage, and enriches
+//! context/cost fields without touching the live app-server. Costs use the shared cached price
+//! book, so refreshed prices heal post-release models.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

@@ -1278,7 +1278,10 @@ impl AgentCurrentUsage {
     }
 }
 
-/// The rate-limit windows the agent surfaces. Temporal windows carry their own length for labels and refill projection. Scoped windows retain provider identity: durationless named quotas stand alone, while model sub-caps carry their parent's duration without becoming account-wide temporal limits.
+/// The rate-limit windows the agent surfaces. Temporal windows carry their own length for labels
+/// and refill projection. Scoped windows retain provider identity: durationless named quotas stand
+/// alone, while model sub-caps carry their parent's duration without becoming account-wide temporal
+/// limits.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AgentRateLimits {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1322,8 +1325,8 @@ impl AgentRateLimits {
     }
 }
 
-/// Provider-defined identity and compact presentation label for a named quota or model sub-cap (`model:<name>`).
-/// The stable `id` participates in fusion and cache identity; `label` is clipped
+/// Provider-defined identity and compact presentation label for a named quota or model sub-cap
+/// (`model:<name>`). The stable `id` participates in fusion and cache identity; `label` is clipped
 /// by the renderer to its fixed three-cell window-label slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RateLimitWindowScope {
@@ -1365,7 +1368,8 @@ fn deserialize_window_limit<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RateLimitWindow {
-    /// Optional provider-defined identity for named quotas and model sub-caps. A scope id is stable across readings; its label is display-only.
+    /// Optional provider-defined identity for named quotas and model sub-caps. A scope id is
+    /// stable across readings; its label is display-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<RateLimitWindowScope>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1379,7 +1383,8 @@ pub struct RateLimitWindow {
     pub resets_at: Option<Timestamp>,
     /// The temporal window's length in minutes — its identity when `scope` is
     /// absent, the source of its bar label, and the roll-forward length once it
-    /// refills while idle. Named quotas leave it absent; model sub-caps carry their parent's duration and fold onto its bar.
+    /// refills while idle. Named quotas leave it absent; model sub-caps carry their parent's
+    /// duration and fold onto its bar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_mins: Option<u32>,
     /// Content provenance for fusion. For a [`WindowSource::BestEffort`]
@@ -1516,7 +1521,9 @@ impl RateLimitWindow {
             && self.duration_mins == parent.duration_mins
     }
 
-    /// Project dated unscoped windows to `now`, refilling and rolling their reset forward. Scoped readings retain provider truth so status consumers can distinguish spent and elapsed quotas; display consumers clear expired scoped usage separately.
+    /// Project dated unscoped windows to `now`, refilling and rolling their reset forward. Scoped
+    /// readings retain provider truth so status consumers can distinguish spent and elapsed quotas;
+    /// display consumers clear expired scoped usage separately.
     pub(crate) fn projected_at(self, now: Timestamp) -> Self {
         match (self.resets_at, self.duration_mins) {
             (Some(resets_at), Some(mins)) if self.scope.is_none() && resets_at <= now => {

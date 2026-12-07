@@ -1275,7 +1275,8 @@ fn deepseek_local_store_bootstraps_live_state_and_history_without_events() {
     assert!(agent["effort"].is_null());
     assert_eq!(std::fs::read(&event_log).unwrap_or_default(), before);
 
-    // Append independent zstd frames through running -> waiting -> acting -> success with context fill.
+    // Append independent zstd frames through running -> waiting -> acting -> success with context
+    // fill.
     let stages: Vec<(&str, &str, Vec<serde_json::Value>)> = vec![
         (
             "running",

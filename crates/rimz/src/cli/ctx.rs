@@ -1,8 +1,14 @@
-//! The shared entry for participant-facing commands: resolve the current workspace, open its existing store, and derive the current channel in one step. An absent or unreadable workspace record refuses; participation never creates room state or re-records its identity.
+//! The shared entry for participant-facing commands: resolve the current workspace, open its
+//! existing store, and derive the current channel in one step. An absent or unreadable workspace
+//! record refuses; participation never creates room state or re-records its identity.
 //!
-//! Commands that address a running room open a `Ctx` and read what they need from it. Commands that name or create a room by path (`start`, `attach`, `setup`) resolve directly through `WorkspaceResolver::resolve` instead.
+//! Commands that address a running room open a `Ctx` and read what they need from it. Commands that
+//! name or create a room by path (`start`, `attach`, `setup`) resolve directly through
+//! `WorkspaceResolver::resolve` instead.
 //!
-//! `gc`, `accounts use`, and `message sweep` without `--workspace-id` address the running room through `resolve_participant` directly, then use `open_existing_store` so they never create a store or re-record it before a refusal.
+//! `gc`, `accounts use`, and `message sweep` without `--workspace-id` address the running room
+//! through `resolve_participant` directly, then use `open_existing_store` so they never create a
+//! store or re-record it before a refusal.
 
 use anyhow::{Context, Result};
 
@@ -137,7 +143,10 @@ impl Ctx {
         .context("reading the room snapshot")
     }
 
-    /// Resolve against one private fresh pane read folded over the rollup, without group-root, spending, account, dashboard, or git enrichment. Just-started sessionless panes are addressable; unavailable muxes fall back to the rollup. No host-owned pane, projection, or metrics publication is written.
+    /// Resolve against one private fresh pane read folded over the rollup, without group-root,
+    /// spending, account, dashboard, or git enrichment. Just-started sessionless panes are
+    /// addressable; unavailable muxes fall back to the rollup. No host-owned pane, projection, or
+    /// metrics publication is written.
     pub(crate) fn resolution_snapshot(&self) -> Result<SidebarSnapshot> {
         Ok(rimz::sidebar::produce::resolution_snapshot(
             &self.workspace,

@@ -1,6 +1,7 @@
 //! Exit-request latches and the bounded grow-resize paint hold.
 //!
-//! Cache-backed sibling counts decide when the attachment requests self-close; the supervisor owns the authoritative mux confirmation and pane lifetime.
+//! Cache-backed sibling counts decide when the attachment requests self-close; the supervisor owns
+//! the authoritative mux confirmation and pane lifetime.
 
 use std::time::Instant;
 
@@ -32,7 +33,9 @@ impl SelfCloseState {
         self.empty_since.is_some()
     }
 
-    /// Decide whether the sidebar should exit so its own pane closes. The sidebar shares a tab/view with the user's working pane(s); when the last of them exits, the sidebar is alone and has no reason to stay.
+    /// Decide whether the sidebar should exit so its own pane closes. The sidebar shares a tab/view
+    /// with the user's working pane(s); when the last of them exits, the sidebar is alone and has
+    /// no reason to stay.
     ///
     /// A zero-sibling read after a real sibling was observed closes immediately:
     /// a server listing refutes missing siblings in the sidebar's listed tab,

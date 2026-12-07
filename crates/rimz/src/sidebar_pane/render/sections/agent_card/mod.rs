@@ -1,9 +1,9 @@
 //! The per-agent card: identity line, description, the context meter and its
 //! token and cache-expiry lines on selected or held cards (every engaged card at expanded density),
-//! and expanded subagent, wait, and booked-launch entries. Read idle and done history can shrink to one line. A state-to-template table fixes
-//! the ordered line slots from lifecycle facts; late or absent data only fills
-//! that skeleton. The card anatomy is drawn in docs/interface/sidebar.md; the
-//! density and expansion invariants live in docs/internals/sidebar/sidebar.md.
+//! and expanded subagent, wait, and booked-launch entries. Read idle and done history can shrink to
+//! one line. A state-to-template table fixes the ordered line slots from lifecycle facts; late or
+//! absent data only fills that skeleton. The card anatomy is drawn in docs/interface/sidebar.md;
+//! the density and expansion invariants live in docs/internals/sidebar/sidebar.md.
 
 use crate::agents::model_display::{
     ParsedModel, RenderedModel, home_series, home_series_owner, window_short,

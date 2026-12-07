@@ -2162,8 +2162,8 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
         );
     }
 
-    // 5. Mark is dropped on human text, agent message, another notice, note joined with other
-    //    text, and registration.
+    // 5. Mark is dropped on human text, agent message, another notice, note joined with other text,
+    //    and registration.
     let agent_msg = "Type: AGENT_MESSAGE\nFrom: @peer\nContent:\nnext task";
     let wait_notice = "Type: WAIT\nFrom: @rimz\nContent:\nwatch fired";
     let joined_human = format!("actually do this\n\n{note_prompt}");

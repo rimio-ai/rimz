@@ -1,6 +1,7 @@
 //! Single-flight leases whose probes and removal cannot defeat a claim.
 //!
-//! The directory gate covers only a lease attempt and its body I/O or unlink, never its lifetime hold.
+//! The directory gate covers only a lease attempt and its body I/O or unlink, never its lifetime
+//! hold.
 
 use std::fs::File;
 use std::io::{self, Read, Write};

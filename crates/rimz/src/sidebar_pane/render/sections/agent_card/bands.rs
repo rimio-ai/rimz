@@ -460,8 +460,8 @@ mod tests {
         let p0 = delegation_entries(&children, &launched_rows, &bookings, 0);
         assert_eq!(ids(&p0.children), ["run"]);
         // First 10 of the current round's 12 finished entries, newest finish first:
-        // 10(rc0), 20(rl0), 30(rc1), 40(rl1), 50(rc2), 60(rl2), 70(rc3), 80(rl3), 90(rc4), 100(rl4).
-        // Overflow: 110(rc5), 130(rc6).
+        // 10(rc0), 20(rl0), 30(rc1), 40(rl1), 50(rc2), 60(rl2), 70(rc3), 80(rl3), 90(rc4),
+        // 100(rl4). Overflow: 110(rc5), 130(rc6).
         assert_eq!(
             shown(&p0),
             [

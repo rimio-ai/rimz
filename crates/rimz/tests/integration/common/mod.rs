@@ -2,11 +2,11 @@
 //! no in-memory stubs.
 //!
 //! Two entry points, one module each:
-//! - [`Env`] (`env`) drives the `rimz` binary out of process (the CLI tier):
-//!   host state and both mux namespaces scoped to tempdirs, the workspace
-//!   resolved from the project root, and repeated hook round-trip helpers.
-//! - [`Harness`] (`harness`) opens a real [`rimz::Store`] in process (the
-//!   library tier) for tests that drive store APIs directly.
+//! - [`Env`] (`env`) drives the `rimz` binary out of process (the CLI tier): host state and both
+//!   mux namespaces scoped to tempdirs, the workspace resolved from the project root, and repeated
+//!   hook round-trip helpers.
+//! - [`Harness`] (`harness`) opens a real [`rimz::Store`] in process (the library tier) for tests
+//!   that drive store APIs directly.
 //!
 //! `payloads` holds the agent hook-payload fixtures and environment probes
 //! shared across tiers; `codex` holds the hook and project trust setup a real

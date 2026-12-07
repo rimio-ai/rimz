@@ -3025,8 +3025,8 @@ fn close_tab_manual_without_from_pane_shares_mark_path() {
 /// pane in the dashboard does not block the close.
 #[test]
 fn close_tab_manual_caps_targets_at_focus_listing_and_skips_published_frame() {
-    // 1. Extra tiled pane appears in the hosting read (Call 2): tab stays open, original
-    //    panes close one by one, new pane stays open, and only focus-listing panes are marked.
+    // 1. Extra tiled pane appears in the hosting read (Call 2): tab stays open, original panes
+    //    close one by one, new pane stays open, and only focus-listing panes are marked.
     let env = Env::new();
     env.record(&env.project_root);
     tab_room_rows(&env, true);

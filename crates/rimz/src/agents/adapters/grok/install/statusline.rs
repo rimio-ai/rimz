@@ -2,14 +2,14 @@
 //!
 //! Mirrors `crates/rimz/src/agents/adapters/owned_statusline.rs` on a `toml_edit::DocumentMut`
 //! without writing any RimZ marker key into Grok's `config.toml`:
-//! - Installed means `type = "command"` with Grok's exact RimZ command, or a non-disabled
-//!   user mode such as `builtin` left untouched (`CommandMode` semantics).
-//! - Owned means `type` is `"command"`, absent, or disabled and `command` contains RimZ's
-//!   marker. A leftover RimZ `command` under a non-command, non-disabled `type` stays untouched
-//!   on install and preview, but counts as an artifact and is replaced or removed on uninstall.
+//! - Installed means `type = "command"` with Grok's exact RimZ command, or a non-disabled user mode
+//!   such as `builtin` left untouched (`CommandMode` semantics).
+//! - Owned means `type` is `"command"`, absent, or disabled and `command` contains RimZ's marker. A
+//!   leftover RimZ `command` under a non-command, non-disabled `type` stays untouched on install
+//!   and preview, but counts as an artifact and is replaced or removed on uninstall.
 //! - Any displaced `[ui.status_line]` table lives in a mode-`0600` TOML record holding only
-//!   `[ui.status_line]`, so uninstall restores a newline-terminated, LF config exactly (a
-//!   missing trailing newline is added and line endings come back LF).
+//!   `[ui.status_line]`, so uninstall restores a newline-terminated, LF config exactly (a missing
+//!   trailing newline is added and line endings come back LF).
 
 use std::path::Path;
 

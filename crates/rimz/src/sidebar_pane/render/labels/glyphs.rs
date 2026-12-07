@@ -240,7 +240,8 @@ pub(super) fn card_emphasis(status: AgentStatus, unread: bool, selected: bool) -
 
 /// The shared unread treatment for a row of `status` at `age_secs`. The single
 /// **lead** unread row — the oldest one that needs an answer — wears the
-/// configured [`unread_effect`](crate::sidebar_pane::render::animation::ResolvedAnimations::unread_effect)
+/// configured
+/// [`unread_effect`](crate::sidebar_pane::render::animation::ResolvedAnimations::unread_effect)
 /// (the shimmer beam or the 2-pole blink), so the one pane that most needs you is
 /// the only thing in continuous motion; every other unread row settles to the
 /// steady [`bright`](crate::config::UnreadEffect::Bright)

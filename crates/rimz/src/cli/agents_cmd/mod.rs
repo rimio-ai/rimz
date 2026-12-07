@@ -220,8 +220,8 @@ pub(crate) struct CohortLaunchArgs {
     /// Seed launched cards' descriptions until agents name their own sessions.
     #[arg(long, value_name = "TEXT")]
     pub(crate) description: Option<String>,
-    /// Use a RimZ-owned worktree. NAME creates or checks an existing tree; bare -w generates a name.
-    /// Give NAME without a leading #.
+    /// Use a RimZ-owned worktree. NAME creates or checks an existing tree; bare -w generates a
+    /// name. Give NAME without a leading #.
     ///
     /// For channel #feat-a, pass -w feat-a. With shell comments enabled, -w #feat-a becomes
     /// bare -w and generates a name; quoting #feat-a still passes an invalid worktree name.
@@ -284,7 +284,8 @@ pub(crate) struct CohortLaunchArgs {
     /// Open the launch in a new tab/window instead of the current view.
     #[arg(long)]
     pub(crate) new_tab: bool,
-    /// Ask for a report when the launch settles (`--report` / `--report=true`), or drop a one-task run's report (`--report=false`).
+    /// Ask for a report when the launch settles (`--report` / `--report=true`), or drop a one-task
+    /// run's report (`--report=false`).
     #[arg(
         long,
         value_name = "true|false",
@@ -314,7 +315,8 @@ impl CohortLaunchArgs {
 
 #[derive(Clone, Debug, Default, PartialEq, Args)]
 pub(crate) struct LaunchOverrideArgs {
-    /// Use this provider's account for this launch or single-provider --continue; the room's selection is unchanged.
+    /// Use this provider's account for this launch or single-provider --continue; the room's
+    /// selection is unchanged.
     #[arg(long, value_name = "NAME")]
     pub(crate) account: Option<rimz::ids::LoginName>,
     /// Let the agent ask before tool use where supported.
@@ -581,10 +583,12 @@ pub(crate) struct AgentLaunchArgs {
     /// Maximum agentic turns for one `-p` or `--stay false` run.
     #[arg(long, value_name = "N", conflicts_with_all = ["resume", "continue_cohort"])]
     pub(crate) max_turns: Option<u32>,
-    /// Retry a failed (exit 1) supervised run up to N more times, feeding the previous failure tail back into the prompt.
+    /// Retry a failed (exit 1) supervised run up to N more times, feeding the previous failure
+    /// tail back into the prompt.
     #[arg(long, value_name = "N", requires = "print", conflicts_with = "bg")]
     pub(crate) retries: Option<u32>,
-    /// Verify a completed supervised run with a shell command and re-prompt the same session on failure.
+    /// Verify a completed supervised run with a shell command and re-prompt the same session on
+    /// failure.
     #[arg(long, value_name = "CMD", requires = "print", conflicts_with = "bg")]
     pub(crate) verify: Option<String>,
     /// Total agent turns allowed while making --verify pass.
@@ -802,7 +806,8 @@ enum AgentsSubcmd {
     },
     /// Show the messages to and from one agent (its live screen: rimz agents show --capture)
     Logs {
-        /// Whose conversation: @handle[#channel], a session id, or run_<id>. A bare name is read as @name.
+        /// Whose conversation: @handle[#channel], a session id, or run_<id>. A bare name is read
+        /// as @name.
         #[arg(value_name = "TARGET", add = clap_complete::ArgValueCandidates::new(
             crate::cli::complete::agent_refs
         ))]
@@ -897,7 +902,8 @@ enum AgentsSubcmd {
         /// Wait for every agent `--filter` or stdin selects.
         #[arg(long)]
         all: bool,
-        /// Return when the first target finishes; print its result block, or a one-entry map with `--json`.
+        /// Return when the first target finishes; print its result block, or a one-entry map with
+        /// `--json`.
         #[arg(long, conflicts_with = "stream")]
         any: bool,
         /// Stop waiting after this duration.
@@ -1010,7 +1016,8 @@ enum AgentsSubcmd {
         /// Open without focusing the resumed tab.
         #[arg(long)]
         bg: bool,
-        /// Reopen one session on another account of its provider; the room's selection is unchanged (@handle only).
+        /// Reopen one session on another account of its provider; the room's selection is
+        /// unchanged (@handle only).
         #[arg(long, value_name = "NAME")]
         account: Option<rimz::ids::LoginName>,
         #[command(flatten)]

@@ -928,7 +928,8 @@ fn stall_interrupt_mark_survives_carryover_and_older_struct_decode() {
         },
     )
     .unwrap();
-    // Follow with a turn end after rotation: the mark must survive carryover and the lifecycle fold.
+    // Follow with a turn end after rotation: the mark must survive carryover and the lifecycle
+    // fold.
     event_log::append(
         &paths.events_log,
         &lifecycle_at(

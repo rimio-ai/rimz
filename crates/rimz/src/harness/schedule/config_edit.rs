@@ -153,7 +153,8 @@ pub(super) fn remove_machine_at_root(name: &str, root: &Path) -> Result<bool> {
 
 /// A store with no matching row is left without opening the lock: `rimz shell` and
 /// `rimz watch` arm through here for a name that normally has no row, inside a provider's
-/// command sandbox that leaves the home's `loops/` read-only. A matching row is read again and decided under the lock.
+/// command sandbox that leaves the home's `loops/` read-only. A matching row is read again and
+/// decided under the lock.
 fn remove_at_root(store: TaskStore<'_>, name: &str, root: Option<&Path>) -> Result<bool> {
     if matching_row(store, name, root)?.is_none() {
         return Ok(false);

@@ -1231,15 +1231,13 @@ impl Store {
     /// the agent rollup across the archive boundary.
     ///
     /// Boundary steps under the workspace and publish locks:
-    /// 1. Project the current event log's agent rollup, merge it with the
-    ///    existing carryover, and persist before the rename so a rotation
-    ///    crash leaves both files coherent.
-    /// 2. Rename the active log into `log/archive/`. UUIDv7 filenames
-    ///    keep archives sorted chronologically without an external index.
+    /// 1. Project the current event log's agent rollup, merge it with the existing carryover, and
+    ///    persist before the rename so a rotation crash leaves both files coherent.
+    /// 2. Rename the active log into `log/archive/`. UUIDv7 filenames keep archives sorted
+    ///    chronologically without an external index.
     /// 3. Advance the durable generation.
-    /// 4. Retract the published `latest.json` and drop the fold base, then
-    ///    rebuild both from the merged rollup so neither depends on the
-    ///    rotated log.
+    /// 4. Retract the published `latest.json` and drop the fold base, then rebuild both from the
+    ///    merged rollup so neither depends on the rotated log.
     ///
     /// After the boundary releases the publish lock, reacquire the workspace
     /// lock and prune archives older than `archive_older_than` when set.

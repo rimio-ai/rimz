@@ -4040,8 +4040,8 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     .to_string();
     room.set_shim_panes(&authoritative_with_agent);
 
-    // 1. Healthy fresh non-withheld topology hosting the clicked agent: 0 list-clients,
-    //    0 list-panes, 1 focus-pane-id.
+    // 1. Healthy fresh non-withheld topology hosting the clicked agent: 0 list-clients, 0
+    //    list-panes, 1 focus-pane-id.
     room.write_topology(crate::utils::time::unix_now_ms(), false, true);
     room.clear_shim_log();
     assert!(matches!(
@@ -4065,8 +4065,8 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
         "fresh click log:\n{log}"
     );
 
-    // 2. clients_withheld: falls back to live list-clients for pre_action, keeps
-    //    0 list-panes from fresh roster.
+    // 2. clients_withheld: falls back to live list-clients for pre_action, keeps 0 list-panes from
+    //    fresh roster.
     room.write_topology(crate::utils::time::unix_now_ms(), true, true);
     room.clear_shim_log();
     assert!(matches!(
@@ -4100,8 +4100,8 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     assert_eq!(command_count(&log, "list-panes"), 1, "stale log:\n{log}");
     assert_eq!(command_count(&log, "focus-pane-id"), 1, "stale log:\n{log}");
 
-    // 4. Fresh topology omits terminal_2 for a runtime-visible agent (plugin-floor lag),
-    //    while authoritative list-panes includes it: confirms once via list-panes and dispatches.
+    // 4. Fresh topology omits terminal_2 for a runtime-visible agent (plugin-floor lag), while
+    //    authoritative list-panes includes it: confirms once via list-panes and dispatches.
     room.write_topology(crate::utils::time::unix_now_ms(), false, false);
     room.clear_shim_log();
     assert!(matches!(
@@ -4125,8 +4125,8 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
         "lag confirm log:\n{log}"
     );
 
-    // 5. Fresh topology AND authoritative list-panes omit terminal_2: confirms once via
-    //    list-panes and refuses without focusing.
+    // 5. Fresh topology AND authoritative list-panes omit terminal_2: confirms once via list-panes
+    //    and refuses without focusing.
     room.set_shim_panes("[]");
     room.write_topology(crate::utils::time::unix_now_ms(), false, false);
     room.clear_shim_log();
@@ -4270,8 +4270,8 @@ fn late_focus_anchor_cleared_wakeup_does_not_hide_newer_folded_anchor() {
         "anchor B must be presented before A's late wakeup arrives"
     );
 
-    // 3. A's late FocusAnchorCleared arrives now. A subsequent fold whose inputs were sampled
-    //    at or before the wakeup instant must still present B rather than fencing/hiding it.
+    // 3. A's late FocusAnchorCleared arrives now. A subsequent fold whose inputs were sampled at or
+    //    before the wakeup instant must still present B rather than fencing/hiding it.
     rig.state
         .on_wakeup(&mut rig.terminal, late_clear_a)
         .unwrap();

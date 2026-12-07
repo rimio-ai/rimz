@@ -1559,10 +1559,10 @@ fn a_team_call_opens_its_cohort_in_the_named_worktree() {
 /// Edge cases on `report` for MCP `agent`:
 /// 1. `report: true` on a provider that cannot report preserves the "cannot report" wording.
 /// 2. `report: true` on a `team.role` seat says no `AGENT_REPORT` comes (opening the team's run
-///    names `TEAM_REPORT` at Done; seating into an already-open team says a seat does not report
-///    on its own, and so does the seat's CLI receipt from the leader's shell).
-/// 3. `timeout` on a no-report launch promises no report, keeps `ReportTo::Nobody`, and leaves
-///    the answer readable via `join`.
+///    names `TEAM_REPORT` at Done; seating into an already-open team says a seat does not report on
+///    its own, and so does the seat's CLI receipt from the leader's shell).
+/// 3. `timeout` on a no-report launch promises no report, keeps `ReportTo::Nobody`, and leaves the
+///    answer readable via `join`.
 #[cfg(unix)]
 #[test]
 fn mcp_agent_report_edge_cases_cover_unreportable_provider_team_seat_and_timeout() {
@@ -9980,7 +9980,8 @@ mcp_call "$RIMZ_TEST_MCP_REFUSAL" /dev/null \
         row.args
     );
 
-    // An MCP refusal from an unrelayed view prints its error sentence once and carries the restart hint.
+    // An MCP refusal from an unrelayed view prints its error sentence once and carries the restart
+    // hint.
     let refusal_lines = std::fs::read_to_string(&mcp_refusal).unwrap();
     let refusal = refusal_lines
         .lines()

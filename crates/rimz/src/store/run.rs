@@ -591,7 +591,8 @@ impl RunRecord {
         self.status.is_terminal() && self.answer_claims().any(|claim| claim.owed)
     }
 
-    /// The start of the answer this run is on now: a follow-up reopens the record without moving `started_at`.
+    /// The start of the answer this run is on now: a follow-up reopens the record without moving
+    /// `started_at`.
     pub fn answer_started_at(&self) -> Timestamp {
         self.follow_up
             .as_ref()

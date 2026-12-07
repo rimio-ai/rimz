@@ -105,7 +105,8 @@ enum PaneSubcmd {
     },
     /// Open a shell in a new pane beside this one.
     ///
-    /// Prints the new pane's id. From a shell outside any pane, opens the pane in the room's session.
+    /// Prints the new pane's id. From a shell outside any pane, opens the pane in the room's
+    /// session.
     Split,
     /// Leave the room running and detach.
     ///

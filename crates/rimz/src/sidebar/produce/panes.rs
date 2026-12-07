@@ -1,4 +1,5 @@
-//! Retained host pane production and private CLI reads share raced-read repair, confirmation, carry, and acceptance. Only the host publishes `snapshot.json` and metrics history.
+//! Retained host pane production and private CLI reads share raced-read repair, confirmation,
+//! carry, and acceptance. Only the host publishes `snapshot.json` and metrics history.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -642,8 +643,9 @@ struct FrameContext<'a> {
     resolve_ttys: &'a mut dyn FnMut(&PaneFrame),
 }
 
-/// Enumerate only the session's panes; the store rollup is read separately. The host amortizes this read across the fleet, while private CLI calls always invoke it.
-/// Zellij topology may carry plugin focus/presence; other paths retain the direct backend sample fallback.
+/// Enumerate only the session's panes; the store rollup is read separately. The host amortizes this
+/// read across the fleet, while private CLI calls always invoke it. Zellij topology may carry
+/// plugin focus/presence; other paths retain the direct backend sample fallback.
 fn list_session_panes(
     mux: MuxName,
     session: &str,
@@ -1252,9 +1254,11 @@ fn backfill_pane_cwds(frame: &mut PaneFrame, proc_cwd: &dyn Fn(u32) -> Option<Pa
     }
 }
 
-/// Reconcile foreground commands against the pane's root process tree. Zellij's presence topology is a latency cache: an active command absent from the tree is cleared after the shell returns to idle. Comm-only muxes are probed even for idle-looking shells, retaining matched argv for process-row activity and detail, never identity.
-/// The synthetic sidebar chrome marker is classification metadata and stays
-/// exempt from this probe.
+/// Reconcile foreground commands against the pane's root process tree. Zellij's presence topology
+/// is a latency cache: an active command absent from the tree is cleared after the shell returns to
+/// idle. Comm-only muxes are probed even for idle-looking shells, retaining matched argv for
+/// process-row activity and detail, never identity. The synthetic sidebar chrome marker is
+/// classification metadata and stays exempt from this probe.
 fn reconcile_active_commands(
     frame: &mut PaneFrame,
     proc_cmdline: &dyn Fn(u32) -> Option<String>,
@@ -1799,7 +1803,8 @@ fn accept(
             emit_frame_rejected(diag, reason.clone(), prior.as_ref(), &frame, now_ms);
             match prior {
                 Some(prior) => Ok(Accepted::Held(prior)),
-                // The producer runs inside this pane; a first frame missing only that pane is still usable room truth.
+                // The producer runs inside this pane; a first frame missing only that pane is still
+                // usable room truth.
                 None if matches!(reason, FrameRejectReason::MissingOwnPane) => {
                     Ok(Accepted::Fresh(frame))
                 }

@@ -570,8 +570,9 @@ impl SeatLoader<'_> {
             .map(|source| source.writers().clone())
             .unwrap_or_default();
         seat_writers.overlay_from(&role_overlay, &seat_info.profile_name, path);
-        // Resolve the overlaid leaf through the standalone checks/defaults with its already-rendered
-        // ancestor crafts in place, so the load-time seat and on-demand builds share one path.
+        // Resolve the overlaid leaf through the standalone checks/defaults with its
+        // already-rendered ancestor crafts in place, so the load-time seat and on-demand
+        // builds share one path.
         let tree = Namespace {
             definitions: BTreeMap::from([(
                 role.profile.clone(),

@@ -521,7 +521,8 @@ pub trait InstallationCapability: CoreCapability {
         None
     }
 
-    /// The startup choice that trusts hooks before the first hook-dependent event, when offered in the pane.
+    /// The startup choice that trusts hooks before the first hook-dependent event, when offered in
+    /// the pane.
     fn hook_trust_choice(&self) -> Option<&'static str> {
         None
     }
@@ -646,7 +647,10 @@ pub trait InstallationCapability: CoreCapability {
         })
     }
 
-    /// Whether the config under the home `login_env` resolves carries any RimZ-managed hook artifact, including partial or legacy installs that are not complete enough to be considered usable by [`Self::hooks_installed`]. No-arg uninstall uses this so "ensure absent" cleans damaged configs without rewriting untouched ones.
+    /// Whether the config under the home `login_env` resolves carries any RimZ-managed hook
+    /// artifact, including partial or legacy installs that are not complete enough to be considered
+    /// usable by [`Self::hooks_installed`]. No-arg uninstall uses this so "ensure absent" cleans
+    /// damaged configs without rewriting untouched ones.
     fn managed_hook_artifacts_present(&self, login_env: &BTreeMap<String, String>) -> bool {
         self.managed_integration().map_or_else(
             || self.hooks_installed(login_env),
@@ -677,7 +681,10 @@ pub trait InstallationCapability: CoreCapability {
             .and_then(|integration| integration.wrapped_subagent_status_line_command(login_env))
     }
 
-    /// Whether the config under the home `login_env` resolves currently carries RimZ-managed hooks — i.e. the user ran `rimz hooks install`. Best-effort: a missing file or any read/parse failure reads as "not installed". An agent only ever fires `rimz hooks feed` when this holds, so `rimz doctor` surfaces it — an un-wired agent is invisible, never silently broken.
+    /// Whether the config under the home `login_env` resolves currently carries RimZ-managed hooks
+    /// — i.e. the user ran `rimz hooks install`. Best-effort: a missing file or any read/parse
+    /// failure reads as "not installed". An agent only ever fires `rimz hooks feed` when this
+    /// holds, so `rimz doctor` surfaces it — an un-wired agent is invisible, never silently broken.
     fn hooks_installed(&self, login_env: &BTreeMap<String, String>) -> bool {
         self.managed_integration()
             .is_some_and(|integration| integration.installed(login_env))
@@ -902,9 +909,11 @@ pub trait LaunchCapability: CoreCapability {
         None
     }
 
-    /// The directory the provider reads its user-level config and credentials from, as the launch env will resolve it. Never reads the ambient env.
+    /// The directory the provider reads its user-level config and credentials from, as the launch
+    /// env will resolve it. Never reads the ambient env.
     ///
-    /// Providers with separate config and credential stores declare their config root; this is not an inventory of every provider-owned path.
+    /// Providers with separate config and credential stores declare their config root; this is not
+    /// an inventory of every provider-owned path.
     fn config_home(&self, _env: &BTreeMap<String, String>) -> Option<PathBuf> {
         None
     }
@@ -922,7 +931,8 @@ pub trait LaunchCapability: CoreCapability {
         None
     }
 
-    /// Where the provider discovers user-level skills. The scoped view overlays this root; `None` means RimZ knows no skill discovery for the provider.
+    /// Where the provider discovers user-level skills. The scoped view overlays this root; `None`
+    /// means RimZ knows no skill discovery for the provider.
     fn skills_home(&self, env: &BTreeMap<String, String>) -> Option<PathBuf> {
         env.get("HOME")
             .filter(|home| !home.is_empty())
@@ -939,7 +949,8 @@ pub trait LaunchCapability: CoreCapability {
         ProjectSkills::Unread
     }
 
-    /// Provider-specific environment overrides consulted by `config_home`; HOME and XDG roots are owned and pinned by the scoped view.
+    /// Provider-specific environment overrides consulted by `config_home`; HOME and XDG roots are
+    /// owned and pinned by the scoped view.
     fn config_home_env_keys(&self) -> &'static [&'static str] {
         &[]
     }

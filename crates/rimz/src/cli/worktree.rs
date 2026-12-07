@@ -43,13 +43,16 @@ pub struct WorktreeArgs {
 enum WorktreeSubcmd {
     /// Create a RimZ-owned worktree.
     New {
-        /// Name without `#`; `/` becomes `-` in the directory but stays in the branch. Omit for a generated name (`pr-<N>` with --from-pr).
+        /// Name without `#`; `/` becomes `-` in the directory but stays in the branch. Omit for a
+        /// generated name (`pr-<N>` with --from-pr).
         #[arg(value_name = "NAME")]
         name: Option<String>,
-        /// Base: `head` (main checkout's HEAD, default unless [agents.worktree] base is set), `fresh` (origin/HEAD as last fetched), or any ref.
+        /// Base: `head` (main checkout's HEAD, default unless [agents.worktree] base is set),
+        /// `fresh` (origin/HEAD as last fetched), or any ref.
         #[arg(long, value_parser = parse_base)]
         base: Option<WorktreeBase>,
-        /// Create a new worktree from a pull request number or URL; when a tree already records the PR or holds its branch, name that tree instead and change nothing.
+        /// Create a new worktree from a pull request number or URL; when a tree already records
+        /// the PR or holds its branch, name that tree instead and change nothing.
         #[arg(long = "from-pr", value_name = "PR", value_parser = rimz::forge::parse, conflicts_with = "base")]
         from_pr: Option<rimz::forge::PrTarget>,
         /// Branch to create instead of `<name>`.
@@ -85,7 +88,8 @@ enum WorktreeSubcmd {
         ))]
         name: String,
     },
-    /// Rebase a clean worktree onto its base branch and fast-forward that branch to it; the tree stays.
+    /// Rebase a clean worktree onto its base branch and fast-forward that branch to it; the tree
+    /// stays.
     Merge {
         /// Name without `#`; `/` becomes `-` in the directory but stays in the branch.
         #[arg(add = clap_complete::ArgValueCandidates::new(

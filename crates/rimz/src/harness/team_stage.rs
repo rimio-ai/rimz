@@ -1,4 +1,6 @@
-//! Team lifecycle reactions and stage transitions: subscription retirement and arming, lifecycle signals, locked board edits, owner delivery, and hand-off compaction; the typed `StageSignal` payload and `stage_flips`, the read side `rimz transcript` renders.
+//! Team lifecycle reactions and stage transitions: subscription retirement and arming, lifecycle
+//! signals, locked board edits, owner delivery, and hand-off compaction; the typed `StageSignal`
+//! payload and `stage_flips`, the read side `rimz transcript` renders.
 //!
 //! A change to a stage flip or to what it queues also runs the live test
 //! `backend::tmux::team_stage::flip_and_registration_rewake_reach_receiver_after_done`
@@ -830,7 +832,8 @@ fn cohort_members<'a>(
         .unwrap_or_default()
 }
 
-/// React to a committed lifecycle receipt: retire subscriptions, arm registered members, fire signals, and re-wake stage owners.
+/// React to a committed lifecycle receipt: retire subscriptions, arm registered members, fire
+/// signals, and re-wake stage owners.
 pub fn react_to_lifecycle(
     workspace: &ResolvedWorkspace,
     store: &Store,
@@ -1325,7 +1328,8 @@ fn hands_off(by: &Flipper<'_>, team: &Team, from: Option<&str>, owner: Option<&s
 }
 
 /// Every path under the worktree `git status` reports, untracked files included, except the board
-/// flip itself writes. A worktree outside any git repository has nothing to commit and reports none.
+/// flip itself writes. A worktree outside any git repository has nothing to commit and reports
+/// none.
 fn uncommitted_paths(worktree: &Path) -> Result<Vec<String>, FlipErr> {
     let status = crate::proc::git_command(worktree)
         .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
@@ -1339,7 +1343,8 @@ fn uncommitted_paths(worktree: &Path) -> Result<Vec<String>, FlipErr> {
         })?;
     if !status.status.success() {
         let stderr = String::from_utf8_lossy(&status.stderr);
-        // `LC_ALL=C` pins git's wording; other failures inside a repo, dubious ownership included, refuse.
+        // `LC_ALL=C` pins git's wording; other failures inside a repo, dubious ownership included,
+        // refuse.
         if stderr.contains("not a git repository") {
             return Ok(Vec::new());
         }
@@ -1374,7 +1379,8 @@ fn compact_flipper(
     let Some(policy) = request.flip_compact else {
         return Compaction::NotConfigured;
     };
-    // Compaction serves the work that continues after the hand-off; `Done` has no owner and no next turn.
+    // Compaction serves the work that continues after the hand-off; `Done` has no owner and no next
+    // turn.
     if owner.is_none() || !hands_off(&request.by, request.team, from, owner) {
         return Compaction::Ineligible;
     }

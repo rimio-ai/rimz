@@ -417,8 +417,8 @@ pub(in crate::sidebar) fn cached_accounts_for_snapshot(
 /// pass also marks in the record's `live_credentials` the credentials other
 /// than the selected one that this room's live sessions run on (a card and no
 /// `ended_at`, since a stopped agent's row stays unended), leaving another
-/// room's marks to expire on their own. A pass without cards marks nothing. A login without a record waits
-/// for its first probe, and a session whose context states nothing changes
+/// room's marks to expire on their own. A pass without cards marks nothing. A login without a
+/// record waits for its first probe, and a session whose context states nothing changes
 /// nothing.
 pub(super) fn merge_live_accounts(
     snapshot: &SidebarSnapshot,

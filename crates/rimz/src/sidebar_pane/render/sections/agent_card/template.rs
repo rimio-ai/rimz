@@ -1,4 +1,7 @@
-//! State-derived agent-card templates. Lifecycle, quiet age, density, and reach choose an ordered slot skeleton; provider enrichment only fills the chosen slots. Read idle and done history can shrink to one line. A card holding an unfinished booked plan keeps its booked line on every shape that has no delegation summary, the one-line stale shape included.
+//! State-derived agent-card templates. Lifecycle, quiet age, density, and reach choose an ordered
+//! slot skeleton; provider enrichment only fills the chosen slots. Read idle and done history can
+//! shrink to one line. A card holding an unfinished booked plan keeps its booked line on every
+//! shape that has no delegation summary, the one-line stale shape included.
 
 use crate::agents::AgentStatus;
 use crate::config::CardDensityMode;

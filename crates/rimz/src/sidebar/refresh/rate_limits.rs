@@ -657,8 +657,8 @@ fn project_rate_limits(
 /// Among admitted best-effort readings:
 /// - a climb or steady value is adopted immediately;
 /// - a later reset instant (a new window epoch) lowers the bar immediately;
-/// - a drop toward full (at or below [`REFILL_FLOOR_PCT`], the free-reset
-///   signature) must stand for [`REFILL_CONFIRM_SECS`];
+/// - a drop toward full (at or below [`REFILL_FLOOR_PCT`], the free-reset signature) must stand for
+///   [`REFILL_CONFIRM_SECS`];
 /// - a mid-range drop is jitter and holds the most-drained prior.
 ///
 /// `allow_confirm` is the producer flag — a consumer never confirms a

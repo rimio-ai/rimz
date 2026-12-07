@@ -8085,7 +8085,8 @@ fn model_inherit_supervised_launch_rules() {
         Some("claude-sonnet-4-6")
     );
 
-    // Rule 3: parent with no model held uses Model::FromBase (claude base sets sonnet; codex has none).
+    // Rule 3: parent with no model held uses Model::FromBase (claude base sets sonnet; codex has
+    // none).
     let claude_empty = crate::testkit::agent_state("claude", "p-empty", Timestamp::UNIX_EPOCH);
     let planned_empty = run(&req, Some(&claude_empty)).expect("rule 3 claude base");
     assert_eq!(planned_cell(&planned_empty).kind.as_str(), "claude");
@@ -8502,7 +8503,8 @@ fn harness_pin_refuses_incompatible_model_on_solo_team_role_and_raw_passthrough(
         "{solo_err}"
     );
 
-    // Team launch where the launched leader role is `claude_worker` (`model: opus`) refuses `--harness codex`.
+    // Team launch where the launched leader role is `claude_worker` (`model: opus`) refuses
+    // `--harness codex`.
     let team_err = crate::harness::plan::resolve_launch(
         &launch,
         crate::config::effective::ProfileScope::Agents,

@@ -1,8 +1,15 @@
 //! The room host: one detached process that paints every sidebar pane of a mux session.
 //!
-//! Each pane's supervisor keeps the pane's tty, holding its modes and reading its input, and hands the host the pane's output fd over the attach wire (`attach.rs`), then forwards input words on that stream. The host runs one attachment per pane on its own thread over one shared data plane, so a room's tabs cost one fold between them. It holds no terminal: geometry comes from each fd. One room socket receives external events; the host filters their scope and routes them to bounded attachment channels.
+//! Each pane's supervisor keeps the pane's tty, holding its modes and reading its input, and hands
+//! the host the pane's output fd over the attach wire (`attach.rs`), then forwards input words on
+//! that stream. The host runs one attachment per pane on its own thread over one shared data plane,
+//! so a room's tabs cost one fold between them. It holds no terminal: geometry comes from each fd.
+//! One room socket receives external events; the host filters their scope and routes them to
+//! bounded attachment channels.
 //!
-//! The host lives as long as panes are attached. It leaves when none has been for a grace period, and when the room records a build other than its own, after telling every supervisor to attach again.
+//! The host lives as long as panes are attached. It leaves when none has been for a grace period,
+//! and when the room records a build other than its own, after telling every supervisor to attach
+//! again.
 
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, ErrorKind};
@@ -516,7 +523,8 @@ impl Host {
         };
         read_input(&stream, live.close.clone());
 
-        // One pane's panic closes that pane: its runtime files go as its frame loop unwinds, and its supervisor shows a notice and reattaches.
+        // One pane's panic closes that pane: its runtime files go as its frame loop unwinds, and
+        // its supervisor shows a notice and reattaches.
         let events = self.events.clone();
         let reload = Box::new(move || {
             let _ = events.send(Event::Reload);

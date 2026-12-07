@@ -242,7 +242,8 @@ pub(super) fn enrich_pane_metrics(
         return false;
     }
 
-    // Published backend pids are authoritative. Restore each due pidless pane's root pid from the prior tick's starttime-guarded binding before falling back to the process-table walk.
+    // Published backend pids are authoritative. Restore each due pidless pane's root pid from the
+    // prior tick's starttime-guarded binding before falling back to the process-table walk.
     let needs_walk = restore_cached_bindings(frame, prior, &due, &|pid| {
         crate::proc::stat_metrics(pid).map(|stat| stat.start_ticks)
     });

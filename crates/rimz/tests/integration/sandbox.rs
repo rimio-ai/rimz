@@ -8505,7 +8505,8 @@ fn host_relay_forwarded_command_inherits_no_extra_sockets_or_lease_fds() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    // Part 1: forwarded command spawned by `agents host-relay` sees only `--host-relay-fd` as a socket.
+    // Part 1: forwarded command spawned by `agents host-relay` sees only `--host-relay-fd` as a
+    // socket.
     let env = Env::new();
     let shim_dir = env.home_root.join("fd-audit-shim");
     crate::common::write_path_shim(
@@ -8948,9 +8949,9 @@ fn host_relay_malformed_hello_refuses_with_restart_on_both_cli_and_mcp() {
     }
 }
 
-/// A2: Client pumps stdin only when the forwarded command reads it (`while read ...; do rimz message ...`
-/// keeps its input), and host writes child stdin off the control thread so `Interrupt` is never
-/// blocked behind ignored stdin.
+/// A2: Client pumps stdin only when the forwarded command reads it (`while read ...; do rimz
+/// message ...` keeps its input), and host writes child stdin off the control thread so `Interrupt`
+/// is never blocked behind ignored stdin.
 #[test]
 #[cfg(target_os = "linux")]
 fn forward_cli_stdin_only_pumps_when_needed_and_host_writes_off_control_thread() {
@@ -8962,7 +8963,8 @@ fn forward_cli_stdin_only_pumps_when_needed_and_host_writes_off_control_thread()
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    // Part 1: client inside a shell `while read` loop keeps stdin intact when command ignores stdin.
+    // Part 1: client inside a shell `while read` loop keeps stdin intact when command ignores
+    // stdin.
     let env = Env::new();
     let sock_dir = env.runtime_paths().sock_dir.clone();
     std::fs::create_dir_all(&sock_dir).unwrap();

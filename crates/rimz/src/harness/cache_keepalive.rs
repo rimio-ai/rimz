@@ -1,4 +1,5 @@
-//! Best-effort prompt-cache pings for sleeping agents, and for idle agents a keep-warm horizon holds. Durable delivery belongs to the helper.
+//! Best-effort prompt-cache pings for sleeping agents, and for idle agents a keep-warm horizon
+//! holds. Durable delivery belongs to the helper.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -313,7 +314,8 @@ pub fn prompt(agent: &AgentState, now: Timestamp, limit: Option<Duration>) -> St
     text
 }
 
-/// The configured maximum when a ping delivered at `now` is the last of its run: the next one would start at or past the cap.
+/// The configured maximum when a ping delivered at `now` is the last of its run: the next one would
+/// start at or past the cap.
 pub fn final_ping(agent: &AgentState, config: &HarnessConfig, now: Timestamp) -> Option<Duration> {
     let max = config.cache_keepalive_max?;
     let fire_after = config
@@ -323,7 +325,8 @@ pub fn final_ping(agent: &AgentState, config: &HarnessConfig, now: Timestamp) ->
     next_reaches_cap(since, now, fire_after, max).then_some(max)
 }
 
-/// Whether a ping one `fire_after` past `last_ping` would start at or past `max` after `since`; a negative span counts as reached.
+/// Whether a ping one `fire_after` past `last_ping` would start at or past `max` after `since`; a
+/// negative span counts as reached.
 fn next_reaches_cap(
     since: Timestamp,
     last_ping: Timestamp,

@@ -395,7 +395,8 @@ fn sequential_requests_reuse_service_and_walker_threads() {
     )
     .unwrap();
     assert!((first.workspace.tally.year.usd - 2.5).abs() < 1e-9);
-    // A scoped parse worker can outlive its scope by a moment, so let the first walk's threads settle.
+    // A scoped parse worker can outlive its scope by a moment, so let the first walk's threads
+    // settle.
     let settled = std::time::Instant::now() + Duration::from_secs(30);
     let after_first = loop {
         let threads = threads();
@@ -422,7 +423,8 @@ fn sequential_requests_reuse_service_and_walker_threads() {
     for _ in 0..4 {
         std::fs::remove_file(runtime.shared_provider_spending_path()).unwrap();
         assert!(super::super::engine::fresh_publication(&runtime, &service_request).is_none());
-        // The reply reaches the client before the walker releases its claim, so only these later requests wait out Busy.
+        // The reply reaches the client before the walker releases its claim, so only these later
+        // requests wait out Busy.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let caches = loop {
             match request(

@@ -1,4 +1,6 @@
-//! Wrapper-aware command labels shared by process and agent consumers. Source spans preserve quoted shell commands and flattened process argv; shell scripts select the first non-setup command lexically, without evaluating shell syntax.
+//! Wrapper-aware command labels shared by process and agent consumers. Source spans preserve quoted
+//! shell commands and flattened process argv; shell scripts select the first non-setup command
+//! lexically, without evaluating shell syntax.
 
 use std::ops::Range;
 

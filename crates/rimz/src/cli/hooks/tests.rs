@@ -1278,8 +1278,8 @@ fn late_superseded_turn_report_leaves_live_wait_and_error_sidecar_untouched() {
         ]
     );
 
-    // 2. Grok StopFailure for superseded Turn A must not write a turn_error sidecar marker,
-    //    append an Error transcript entry, or paint live Turn B as Paused/Failed.
+    // 2. Grok StopFailure for superseded Turn A must not write a turn_error sidecar marker, append
+    //    an Error transcript entry, or paint live Turn B as Paused/Failed.
     let mut fx = HookFrameFixture::new("grok", "grok-superseded");
     let run = fx.bind_run(|_, _| {});
     let t0 = jiff::Timestamp::now() - std::time::Duration::from_secs(20);
@@ -4670,7 +4670,8 @@ fn an_antigravity_rest_report_finishes_a_parked_turn_and_completes_its_run() {
     }
 
     // Mid-turn `/compact <message>` + `CHECKPOINT` followed by the parked turn's reply,
-    // and a bare `/compact` after a parked turn's reply, both harvest through `rest_turn_end_assistant_message`.
+    // and a bare `/compact` after a parked turn's reply, both harvest through
+    // `rest_turn_end_assistant_message`.
     for (agent_id, lines, expected) in [
         (
             "parked-steered-compact",
@@ -6994,7 +6995,8 @@ fn antigravity_1_5_parked_parent_adopts_running_child_and_stays_live_through_res
         assert_eq!(child_adopted.launch_id, None);
         assert_eq!(child_adopted.role.as_deref(), Some("Command Runner"));
 
-        // Child never sends an unparked Stop; parent's rest report closes the transcript-named child.
+        // Child never sends an unparked Stop; parent's rest report closes the transcript-named
+        // child.
         feed_antigravity_statusline_in(
             &store,
             PARENT_ID,

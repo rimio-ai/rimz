@@ -1,6 +1,9 @@
-//! One sidebar pane's renderer: its wake channel, heartbeat, loop state, and frame loop over the pane's own output.
+//! One sidebar pane's renderer: its wake channel, heartbeat, loop state, and frame loop over the
+//! pane's own output.
 //!
-//! The room host runs one attachment per pane it was handed. Nothing here reads the process terminal: geometry comes from the [`PaneBackend`], input and resize words from the supervisor through the host.
+//! The room host runs one attachment per pane it was handed. Nothing here reads the process
+//! terminal: geometry comes from the [`PaneBackend`], input and resize words from the supervisor
+//! through the host.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

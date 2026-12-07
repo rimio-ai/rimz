@@ -450,7 +450,8 @@ fn unloaded_badge_closing_stale_densities_nerd_font_override_and_no_color() {
         Some(theme.component(Component::CardClosing))
     );
 
-    // 2. Stale line shows the badge after the handle, before ` · description`, and keeps the age column.
+    // 2. Stale line shows the badge after the handle, before ` · description`, and keeps the age
+    //    column.
     let mut stale = snapshot.clone();
     {
         let row = stale.rows_mut().next().unwrap();
@@ -526,7 +527,8 @@ fn unloaded_badge_closing_stale_densities_nerd_font_override_and_no_color() {
         .handle = Some("claude-docsmith".to_owned());
     wide.theme = toml::from_str("[glyphs.unicode.card]\nunloaded = '++'").unwrap();
     let wide_theme = Theme::fixed_for_theme(false, &wide.theme);
-    // left_base = 17, cost = "$3.12" (trailing 6), 2-cell badge = " ++" (3): needs 26 content cols (28 pane cols).
+    // left_base = 17, cost = "$3.12" (trailing 6), 2-cell badge = " ++" (3): needs 26 content cols
+    // (28 pane cols).
     assert!(
         !identity_line_of(&wide, &wide_theme, usize::MAX, 27)
             .to_string()

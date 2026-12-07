@@ -3583,7 +3583,8 @@ fn diagnostics_section_reconciles_totals_omissions_and_settled_summary() {
             evidence_refs: Vec::new(),
         };
 
-    // Common busy-room shape: 1 investigative incident + 50 settled incidents (12 kept, 38 omitted).
+    // Common busy-room shape: 1 investigative incident + 50 settled incidents (12 kept, 38
+    // omitted).
     let mut report = report_fixture();
     let mut incidents = vec![incident(
         "frame_anomaly",

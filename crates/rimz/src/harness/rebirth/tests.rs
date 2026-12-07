@@ -391,7 +391,8 @@ fn rebirth_team_fresh_refill_uses_start_birth_pin_while_resumed_seat_keeps_its_s
     }
     let wt = root.path().join("team-wt");
     let fixture = Fixture::new(&[("planner-sess", &wt, true), ("reviewer-sess", &wt, true)]);
-    // Only planner has a conversation on disk; reviewer has a missing transcript so it refills fresh.
+    // Only planner has a conversation on disk; reviewer has a missing transcript so it refills
+    // fresh.
     fixture.conversation("planner-sess");
     fixture.stamp_team("planner-sess", &wt, "duo", "planner", "claude-plan");
     fixture.stamp_team("reviewer-sess", &wt, "duo", "reviewer", "claude-review");

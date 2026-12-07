@@ -3072,7 +3072,8 @@ fn window_json_reports_state_and_remaining_percentage_for_every_state() {
             lifted: true,
             ..Default::default()
         },
-        // Unknown usage even with a far future reset: `unknown`, not `ready`, no remaining_percentage.
+        // Unknown usage even with a far future reset: `unknown`, not `ready`, no
+        // remaining_percentage.
         RateLimitWindow {
             duration_mins: Some(10_080),
             used_percentage: None,
@@ -3120,7 +3121,8 @@ fn window_json_reports_state_and_remaining_percentage_for_every_state() {
             observed_at: Some(observed),
             ..Default::default()
         },
-        // Elapsed window without a duration (projection could not roll): `unknown`, no remaining_percentage.
+        // Elapsed window without a duration (projection could not roll): `unknown`, no
+        // remaining_percentage.
         RateLimitWindow {
             duration_mins: None,
             used_percentage: Some(100),
@@ -3128,7 +3130,8 @@ fn window_json_reports_state_and_remaining_percentage_for_every_state() {
             observed_at: Some(observed),
             ..Default::default()
         },
-        // Window resetting exactly at `now` without a duration: `unknown`, no remaining_percentage.
+        // Window resetting exactly at `now` without a duration: `unknown`, no
+        // remaining_percentage.
         RateLimitWindow {
             duration_mins: None,
             used_percentage: Some(40),

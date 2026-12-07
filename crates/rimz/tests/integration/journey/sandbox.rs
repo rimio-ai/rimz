@@ -1,4 +1,5 @@
-//! A real team consumes peer messages, a subagent's shared temp unit, and the room's shared dir across mount views.
+//! A real team consumes peer messages, a subagent's shared temp unit, and the room's shared dir
+//! across mount views.
 
 #![cfg(target_os = "linux")]
 

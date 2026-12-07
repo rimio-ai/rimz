@@ -75,10 +75,9 @@ impl WorkspacePruneReport {
 
 /// A workspace is removed when it is *provably dead*:
 /// 1. its record uses an incompatible layout, or
-/// 2. its `workspace.json` reads and the recorded `project_root` no longer
-///    exists, or
-/// 3. it has no usable record (missing or unparseable `workspace.json`) **and**
-///    no durable history — an abandoned start scaffold.
+/// 2. its `workspace.json` reads and the recorded `project_root` no longer exists, or
+/// 3. it has no usable record (missing or unparseable `workspace.json`) **and** no durable history
+///    — an abandoned start scaffold.
 ///
 /// A dir with an unreadable record that still holds history is kept and
 /// reported, never deleted.

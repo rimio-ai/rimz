@@ -1,6 +1,8 @@
 //! MiniMax Code native plugin hooks.
 //!
-//! Hooks supply root-session, turn, tool, permission, and compaction signals. Child payloads have no parent identity, and the temporary hook transcript is not a history source. Failed and cancelled turns emit no Stop.
+//! Hooks supply root-session, turn, tool, permission, and compaction signals. Child payloads have
+//! no parent identity, and the temporary hook transcript is not a history source. Failed and
+//! cancelled turns emit no Stop.
 
 mod install;
 

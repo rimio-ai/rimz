@@ -1,6 +1,8 @@
 //! Passive pane-frame decoding and presence/topology hints for the sidebar data plane.
 //!
-//! The host publishes the pane frame atomically in the workspace runtime directory. Passive readers consume it opportunistically; presence hints and the authoritative liveness probe keep their separate writers.
+//! The host publishes the pane frame atomically in the workspace runtime directory. Passive readers
+//! consume it opportunistically; presence hints and the authoritative liveness probe keep their
+//! separate writers.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -45,15 +47,19 @@ pub(crate) fn hibernated_check_due<K: Eq + Hash>(
     true
 }
 
-// The runtime root scopes the workspace; `session_name` prevents cross-session reuse during detach or rotation. Store rollups remain event-fresh independently of the pane publication.
+// The runtime root scopes the workspace; `session_name` prevents cross-session reuse during detach
+// or rotation. Store rollups remain event-fresh independently of the pane publication.
 thread_local! {
     /// Passive readers reuse this thread's last `snapshot.json` parse ([`ParseCache`]) while the atomic file identity is unchanged. The host seeds once and retains its own inputs thereafter.
     static SNAPSHOT_PARSE_CACHE: ParseCache<PaneFrame> = const { ParseCache::new() };
 }
 
-/// Read a same-session publication regardless of host freshness. Absent, unreadable, and wrong-session files return `None`; passive reads, host startup, and private degraded reads share this entry.
+/// Read a same-session publication regardless of host freshness. Absent, unreadable, and
+/// wrong-session files return `None`; passive reads, host startup, and private degraded reads share
+/// this entry.
 ///
-/// An unchanged atomic file identity skips parsing. A rename between stat and read costs at most one redundant parse next call, never a torn value.
+/// An unchanged atomic file identity skips parsing. A rename between stat and read costs at most
+/// one redundant parse next call, never a torn value.
 pub fn read_snapshot_cache(cache_path: &Path, session: &str) -> Option<Arc<PaneFrame>> {
     let stamped = StampedPath::of(cache_path);
 
@@ -104,7 +110,9 @@ pub fn fresh_pane_focused(
         })
 }
 
-/// Whether the host may reuse a retained frame: publication age at most `ttl`, with `observed_at_ms` at or after the freshness floor. A request's floor rejects an older observation even inside [`EVENT_PANE_TTL`]; saturating age treats a future clock stamp as age zero.
+/// Whether the host may reuse a retained frame: publication age at most `ttl`, with
+/// `observed_at_ms` at or after the freshness floor. A request's floor rejects an older observation
+/// even inside [`EVENT_PANE_TTL`]; saturating age treats a future clock stamp as age zero.
 pub(crate) fn snapshot_cache_is_fresh(
     cache: &PaneFrame,
     now_ms: u64,
@@ -172,7 +180,8 @@ pub fn presence_event_mode(stamp_age_ms: Option<u64>) -> bool {
     stamp_age_ms.is_some_and(|age| age <= PRESENCE_STAMP_FRESH.as_millis() as u64)
 }
 
-/// The host's pane TTL: event mode while presence is alive or its retained prior is unwatched, otherwise poll mode. An absent prior counts as watched.
+/// The host's pane TTL: event mode while presence is alive or its retained prior is unwatched,
+/// otherwise poll mode. An absent prior counts as watched.
 pub(super) fn effective_pane_ttl(stamp_age_ms: Option<u64>, unwatched: bool) -> Duration {
     if unwatched || presence_event_mode(stamp_age_ms) {
         EVENT_PANE_TTL

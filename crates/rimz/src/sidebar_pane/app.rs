@@ -1,6 +1,8 @@
 //! Runtime loop for the native sidebar process.
 //!
-//! `attachment` owns one pane's fixed-timestep loop, `plane` the data plane every pane of the host shares, and `loop_state` renderer transitions and loop-lifetime context. This module keeps their shared configuration, error type, panic diagnostics, and runtime-file cleanup.
+//! `attachment` owns one pane's fixed-timestep loop, `plane` the data plane every pane of the host
+//! shares, and `loop_state` renderer transitions and loop-lifetime context. This module keeps their
+//! shared configuration, error type, panic diagnostics, and runtime-file cleanup.
 
 use std::cell::Cell;
 use std::io;

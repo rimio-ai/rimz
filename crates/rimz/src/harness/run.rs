@@ -125,7 +125,8 @@ fn response_file(paths: &StatePaths, record: &RunRecord, name: &str, stem: &str)
         .join(format!("{stem}.output"))
 }
 
-/// Ensure the captured response, leaving identical files untouched and removing stale empty answers.
+/// Ensure the captured response, leaving identical files untouched and removing stale empty
+/// answers.
 pub fn publish_response(
     paths: &StatePaths,
     record: &RunRecord,

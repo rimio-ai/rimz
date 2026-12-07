@@ -4440,8 +4440,8 @@ fn cohort_continue_resolves_subagent_override_and_refuses_cross_provider_model()
         cell.append_system_prompt_files
     );
 
-    // 2. Cohort `--continue` with `--harness codex` and `--model opus` across providers must
-    //    refuse with the session-kind conflict line.
+    // 2. Cohort `--continue` with `--harness codex` and `--model opus` across providers must refuse
+    //    with the session-kind conflict line.
     let mut layout = LayoutSpec::single(crate::harness::spec::Cell::Agent(
         crate::harness::spec::profile_cell("advisor", &machine.subagents.profiles).unwrap(),
     ));

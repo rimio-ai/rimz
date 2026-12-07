@@ -431,7 +431,8 @@ pub struct SubagentsConfig {
     pub warn: Vec<String>,
     /// Reporting time after the deadline before the kill; `0s` kills at it.
     pub grace: String,
-    /// Idle grace after a finished subagent's report is queued before its pane closes; at least `1m`.
+    /// Idle grace after a finished subagent's report is queued before its pane closes; at least
+    /// `1m`.
     pub linger: String,
 }
 
@@ -792,7 +793,8 @@ impl Isolation {
         override_.or(profile_default).unwrap_or(machine)
     }
 
-    /// The provider's isolation, stamped on every launch so a parent's value never leaks into a child.
+    /// The provider's isolation, stamped on every launch so a parent's value never leaks into a
+    /// child.
     pub const ENV: &str = "RIMZ_ISOLATION";
 
     /// The plan's host-bound paths, set by `sandbox::plan` so the host drainer
@@ -804,7 +806,8 @@ impl Isolation {
     /// pinned inside every view the wrapper enters and stamped on host hook-apply children.
     pub const HOST_MNT_NS_ENV: &str = "RIMZ_HOST_MNT_NS";
 
-    /// The mount pin wins over the launch stamp: it marks a bubblewrap view, and its meaning has not changed across isolation renames.
+    /// The mount pin wins over the launch stamp: it marks a bubblewrap view, and its meaning has
+    /// not changed across isolation renames.
     pub fn ambient(env: &BTreeMap<String, String>) -> Option<Isolation> {
         if env.contains_key(Self::SCOPED_HOST_PATHS_ENV) {
             return Some(Self::Scoped);
@@ -930,8 +933,8 @@ pub struct Profile {
     /// kind-defaults step below every written value rather than layering as written.
     #[serde(skip)]
     pub kind_base: bool,
-    /// Whether this harness base is the one RimZ ships for its kind, standing where no home or pack
-    /// base does.
+    /// Whether this harness base is the one RimZ ships for its kind, standing where no home or
+    /// pack base does.
     #[serde(skip)]
     pub built_in_base: bool,
     /// A harness base's own native wins (`Profile::native_wins`), which it keeps since it carries
@@ -984,7 +987,8 @@ pub struct Profile {
     /// `None` allows all specs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagents: Option<Vec<String>>,
-    /// Whether launches through this profile include their model in the RimZ reminder. Unset means on.
+    /// Whether launches through this profile include their model in the RimZ reminder. Unset means
+    /// on.
     #[serde(
         default,
         rename = "model-reminder",
@@ -1327,7 +1331,8 @@ pub struct RoleBinding {
         skip_serializing_if = "Option::is_none"
     )]
     pub smart_compact: Option<FlipCompact>,
-    /// Keep-warm maximum and stage condition; each unset field inherits the team's, never the profile's.
+    /// Keep-warm maximum and stage condition; each unset field inherits the team's, never the
+    /// profile's.
     #[serde(default, rename = "keep-warm", skip_serializing_if = "Option::is_none")]
     pub keep_warm: Option<super::KeepWarmPolicy>,
     /// A replacement system prompt. Relative paths use the declaring file's

@@ -31,13 +31,12 @@ impl SidebarSnapshot {
     /// Tri-state, and fail-safe by construction (the loaded-thread set and live
     /// panes are liveness improvements, not a perfect pane signal, so they never
     /// mass-reap):
-    /// - `loaded` is `None` — the daemon was unreachable or its `thread/loaded/list`
-    ///   could not be trusted — keep every session;
-    /// - `daemon_pids` is empty — no daemon is running, so every session is
-    ///   standalone — keep every session;
-    /// - a session is daemon-owned (`is_daemon_owned`), its id is absent from
-    ///   `loaded`, and it has no pane or its stamped pane is absent from the
-    ///   admitted live-pane set — reap it;
+    /// - `loaded` is `None` — the daemon was unreachable or its `thread/loaded/list` could not be
+    ///   trusted — keep every session;
+    /// - `daemon_pids` is empty — no daemon is running, so every session is standalone — keep every
+    ///   session;
+    /// - a session is daemon-owned (`is_daemon_owned`), its id is absent from `loaded`, and it has
+    ///   no pane or its stamped pane is absent from the admitted live-pane set — reap it;
     /// - host-pane roots are hidden; children stay with a surviving live parent;
     /// - anything else — keep it.
     ///

@@ -855,8 +855,9 @@ fn antigravity_agent_started_launch_into_the_pr_holder_inherits_trust() {
 
 /// Qoder keys trust on the launch directory alone, so a grant on the primary checkout leaves the
 /// pull-request worktree `rimz worktree new --from-pr` cuts beside it undecided. An agent-started
-/// launch with `-w` into that existing tree is preflighted at the tree, and refuses before any pane.
-/// A plain directory at a tree's path is no tree to preflight, so that launch fails at the checkout.
+/// launch with `-w` into that existing tree is preflighted at the tree, and refuses before any
+/// pane. A plain directory at a tree's path is no tree to preflight, so that launch fails at the
+/// checkout.
 #[cfg(unix)]
 #[test]
 fn qoder_agent_started_launch_into_an_existing_pr_worktree_refuses_the_untrusted_tree() {

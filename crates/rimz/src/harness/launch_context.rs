@@ -247,7 +247,8 @@ pub(super) fn files_block(context: &TeamLaunchContext) -> Option<String> {
     )
 }
 
-/// One `ls` fence over `patterns`. A file behind the team link is named alone, since the command line already spells that directory; any other is relative to `worktree`.
+/// One `ls` fence over `patterns`. A file behind the team link is named alone, since the command
+/// line already spells that directory; any other is relative to `worktree`.
 pub(super) fn files_listing(
     patterns: &[String],
     worktree: &Path,

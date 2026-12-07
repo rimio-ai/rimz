@@ -4127,8 +4127,8 @@ fn sweep_clears_a_recorded_no_pane_blocker_once_the_pane_returns() {
         ("RIMZ_TEST_ZELLIJ_LOG", trace.to_str().expect("trace path")),
     ];
     register_running_agent(&env, "sess-pane-returns", "feature-pane-returns", pane_env);
-    // The Stop hook opens the Done gate, so the missing pane is the first blocker the check reaches.
-    // The wake is queued after it: a Stop with a queued head spawns a detached
+    // The Stop hook opens the Done gate, so the missing pane is the first blocker the check
+    // reaches. The wake is queued after it: a Stop with a queued head spawns a detached
     // `message deliver` the test cannot await, which would race the sweeps below.
     run_hook(
         &env,
@@ -7988,8 +7988,8 @@ esac
 ///   rows in normal `agents list`.
 /// - `agents stop @name` and `agents stop <pane_id>` close hosted straggler panes and end their
 ///   processes.
-/// - `agents stop @name` on an unhosted straggler sends token-verified SIGTERM and succeeds,
-///   while an unended unhosted agent still refuses without signaling.
+/// - `agents stop @name` on an unhosted straggler sends token-verified SIGTERM and succeeds, while
+///   an unended unhosted agent still refuses without signaling.
 #[cfg(unix)]
 #[test]
 fn straggler_agents_stop_and_focus_by_name_and_pane_id_hosted_and_unhosted() {
@@ -8176,7 +8176,8 @@ fn same_pid_clear_successor_is_never_classified_as_straggler_or_signaled() {
         ..tagged_owner.clone()
     };
 
-    // Old session ended on `/clear` with bare start token; new session is unended with tagged token.
+    // Old session ended on `/clear` with bare start token; new session is unended with tagged
+    // token.
     register_stop_agent(&env, "cleared-old", "terminal_3", Some(bare_owner.clone()));
     append_lifecycle(
         &env,
@@ -10403,7 +10404,8 @@ fn assert_parent_follow_up_case(
         sender.wait().unwrap();
         return;
     }
-    // The trace mux records opens rather than executing them; start the same exec wrapper in the requested child pane.
+    // The trace mux records opens rather than executing them; start the same exec wrapper in the
+    // requested child pane.
     assert!(
         cwd.is_dir(),
         "child resume must recreate its recorded empty directory before opening a pane"
@@ -20322,7 +20324,8 @@ fn run_hook_for_owner(
 fn dummy_agent_process() -> std::process::Child {
     let mut cmd = std::process::Command::new("sleep");
     scrub_launch_identity(&mut cmd);
-    // ponytail: bounded sleeper keeps hook-owned agents live; add per-test owner guard if tests outlast this window.
+    // ponytail: bounded sleeper keeps hook-owned agents live; add per-test owner guard if tests
+    // outlast this window.
     cmd.arg("30").spawn().expect("spawn dummy agent process")
 }
 

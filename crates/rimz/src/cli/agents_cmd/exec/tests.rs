@@ -728,7 +728,8 @@ fn resuming_a_minted_launch_after_provisional_restart_places_the_session_row() {
         })
         .unwrap();
 
-    // 3. Replacement registers session S stamped with L at epoch 1 (absorbing K) and finishes a turn.
+    // 3. Replacement registers session S stamped with L at epoch 1 (absorbing K) and finishes a
+    //    turn.
     let record_session = |signal: LifecycleSignal| {
         let mut observation = AgentLifecycleObservation::new(Some("sess-1".into()), signal);
         observation.pane_id = Some(swap_pane.clone());

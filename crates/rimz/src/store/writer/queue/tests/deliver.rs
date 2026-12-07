@@ -216,7 +216,8 @@ fn defer_message_wake_sets_retry_after_only_for_queued_messages() {
         events_before
     );
 
-    // The recorded blocker does not outlive its cause: the next defer on any other verdict drops it.
+    // The recorded blocker does not outlive its cause: the next defer on any other verdict drops
+    // it.
     q.defer_message_wake(
         &queued.message_id,
         until,

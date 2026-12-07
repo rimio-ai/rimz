@@ -1404,7 +1404,8 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// The newest acting record of a task, in log order, with the streak of acting records of its polarity that ends at it.
+/// The newest acting record of a task, in log order, with the streak of acting records of its
+/// polarity that ends at it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActingRun {
     pub record: LoopRunRecord,

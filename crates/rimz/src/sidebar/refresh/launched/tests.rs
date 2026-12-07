@@ -1882,7 +1882,8 @@ fn done_team_with_unprompted_provisional_seat_keeps_finish_instant_across_stop()
         ),
     );
 
-    // Step D solos: provisional idle solo closed via Failed + Ended, and one closed via Failed alone.
+    // Step D solos: provisional idle solo closed via Failed + Ended, and one closed via Failed
+    // alone.
     append(
         500,
         launch_ev(

@@ -501,7 +501,8 @@ fn turn_error_survives_unobserved_statusline_push_and_clears_when_observed() {
         "an observed push with turn_error == None clears the stored marker"
     );
 
-    // Qwen and Copilot statusline observations leave turn_error_observed false, so hook markers survive.
+    // Qwen and Copilot statusline observations leave turn_error_observed false, so hook markers
+    // survive.
     for (kind, payload) in [
         (
             "qwen",

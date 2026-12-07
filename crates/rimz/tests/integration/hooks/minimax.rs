@@ -1,6 +1,7 @@
 use super::*;
 
-// Run this test binary as the embedded MiniMax runtime so the real feed can verify its parent comm and read that parent's launch environment on Linux.
+// Run this test binary as the embedded MiniMax runtime so the real feed can verify its parent comm
+// and read that parent's launch environment on Linux.
 #[test]
 fn scrubbed_runner_fixture() {
     let Ok(command) = std::env::var("RIMZ_MINIMAX_TEST_HOOK") else {

@@ -760,7 +760,8 @@ mod tests {
                 .is_some_and(|secs| secs > 0)
         );
 
-        // Appending preserves header comments, unrelated tables, and trailing comments byte-for-byte.
+        // Appending preserves header comments, unrelated tables, and trailing comments
+        // byte-for-byte.
         let original = "# top comment\n[extra]\nkeep = 1 # inline\n\n[folders.\"/other\"]\ntrusted = true\ndecided_at = 1700000000\n# trailing comment\n";
         fs::write(&trust_file, original).unwrap();
         let append_gap = expect_undecided(folder_trust(&repo, None, &env));

@@ -238,7 +238,8 @@ pub enum ConfirmedBy {
 /// What a linked worktree's `.git` metadata records about where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LinkedWorktree {
-    /// The branch the tree was cut from, from the RimZ marker; `None` without a marker or a recorded base.
+    /// The branch the tree was cut from, from the RimZ marker; `None` without a marker or a
+    /// recorded base.
     pub base_branch: Option<String>,
     /// The primary checkout: the parent of git's common `.git` directory.
     pub primary: PathBuf,
@@ -926,7 +927,8 @@ pub fn retire_removal(
 pub enum LaunchBase {
     /// Use `agents.worktree.base`, or local `HEAD` when unset.
     Configured,
-    /// Use the configured base, or the remote default branch when unset. A `fresh` base, set or unset, is fetched before branching.
+    /// Use the configured base, or the remote default branch when unset. A `fresh` base, set or
+    /// unset, is fetched before branching.
     Team,
 }
 
@@ -2032,7 +2034,8 @@ pub(crate) fn read_marker_from_checkout_metadata(path: &Path) -> Result<Option<W
     Ok(value)
 }
 
-/// Resolves the checkout holding `cwd`, the nearest ancestor with a `.git` entry. `None` for a primary checkout, a directory outside git, or metadata that cannot be read. Never spawns git.
+/// Resolves the checkout holding `cwd`, the nearest ancestor with a `.git` entry. `None` for a
+/// primary checkout, a directory outside git, or metadata that cannot be read. Never spawns git.
 pub(crate) fn linked_worktree(cwd: &Path) -> Option<LinkedWorktree> {
     let checkout = cwd.ancestors().find(|dir| dir.join(".git").exists())?;
     let git_dir = match git_admin_dir_from_checkout_metadata(checkout) {

@@ -3125,7 +3125,8 @@ fn start_folder_trust_covers_recovered_sessions_account_unless_no_resume() {
         "expected folder-trust offer to cover recovered session's `work` account: {recover_stderr}"
     );
 
-    // With `--no-resume`, recovery is off so only room default (`claude@default`, trusted) is checked.
+    // With `--no-resume`, recovery is off so only room default (`claude@default`, trusted) is
+    // checked.
     let trace_no_resume = env.project_root.join("zellij-no-resume.log");
     let _room2 = ShimRoom::watch(&env, &trace_no_resume);
     let mut cmd_no_resume = env.rimz();

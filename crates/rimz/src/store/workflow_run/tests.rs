@@ -1153,7 +1153,8 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
     assert_eq!(got_mid.since, Some(ts(30)));
     assert_eq!(got_mid.last_activity, Some(ts(35)));
 
-    // AtRest with rest certificate newer than turn_ended_at -> uses latest of finished/turn_ended/rest_marker.
+    // AtRest with rest certificate newer than turn_ended_at -> uses latest of
+    // finished/turn_ended/rest_marker.
     let mut rest = AgentState::stub("claude", "sess-rest", AgentStatus::Idle);
     rest.name = Some("glad-hazel".to_owned());
     rest.turn_ended_at = Some(ts(40));
@@ -1551,7 +1552,8 @@ fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat()
         brief: None,
     };
 
-    // Case 1: supervised run with ended predecessor before live successor (same epoch) + raised ask.
+    // Case 1: supervised run with ended predecessor before live successor (same epoch) + raised
+    // ask.
     let mut old_row = AgentState::stub("claude", "sess-old", AgentStatus::Idle);
     old_row.launch_id = Some(launch_id.clone());
     old_row.ended_at = Some(ts(20));
@@ -1581,7 +1583,8 @@ fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat()
     );
     assert_eq!(waits_on_user(&wf, &step_agents), Some(1));
 
-    // Case 2: supervised run swapped to newer epoch with native Waiting while older epoch precedes it.
+    // Case 2: supervised run swapped to newer epoch with native Waiting while older epoch precedes
+    // it.
     let mut prior_epoch = AgentState::stub("claude", "sess-e0", AgentStatus::Idle);
     prior_epoch.launch_id = Some(launch_id.clone());
     prior_epoch.epoch = 0;

@@ -2387,8 +2387,8 @@ fn quota_ledger_records_snapshots_through_publish_and_direct_completion() {
     );
     assert_eq!(read_quota_records(&runtime).len(), 2);
 
-    // 6. Omitted window does not stamp synthesized lifted markers into the ledger;
-    //    key-set change itself writes the raw incoming reading (only the 7d window).
+    // 6. Omitted window does not stamp synthesized lifted markers into the ledger; key-set change
+    //    itself writes the raw incoming reading (only the 7d window).
     let t4 = t3 + jiff::SignedDuration::from_mins(5);
     assert!(publish_account_usage_snapshot(
         &runtime,
