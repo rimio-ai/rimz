@@ -10,7 +10,7 @@ Four composites cover the everyday flows.
 
 | Task | Steps, in order | Use it |
 | --- | --- | --- |
-| `gate` | `cargo fmt --all` (fix mode), `invariants`, the conform ratchet, `docs-links`, `loop-tests`, all-feature and install-host `lint`, `doc`, `cargo nextest run --profile gate --workspace --all-features --locked` | Before a PR or hand-off |
+| `gate` | `fmt` (fix mode), `invariants`, the conform ratchet, `docs-links`, `loop-tests`, all-feature and install-host `lint`, `doc`, `cargo nextest run --profile gate --workspace --all-features --locked` | Before a PR or hand-off |
 | `checks` | `fmt` (check mode), `invariants`, the conform ratchet, `docs-links`, `deps`, `build-plugin`, `plugin-provenance`, all-feature and install-host `lint`, `doc` | The non-test gates, without the two that talk to the crates.io registry |
 | `externals` | `deny`, `vet`: the gates that talk to the crates.io registry | When dependencies change |
 | `ci` | `checks`, `loop-tests`, `cargo nextest run --workspace --all-features --locked` | When a change calls for full validation |
@@ -19,9 +19,9 @@ A new gate task is documented in two places: the row of each composite that runs
 
 ### `gate`
 
-- It prints one compact line per passing step and fails fast with a trimmed excerpt and a `NEXT:` hint. `check`, the clippy passes of `lint`, and a captured `test` run report a failure in the same form.
+- It prints one compact line per passing step and fails fast with a trimmed excerpt and a `NEXT:` hint. `fmt`, `check`, `lint`, and a captured `test` run report a failure in the same form.
 - A test step that passed only on retry adds nextest's `FLAKY` line for each flaky test.
-- `--check` verifies formatting with `cargo fmt --all -- --check` and leaves the tree unmodified. Pass it for a run that must leave the tree untouched, such as a delegated gate.
+- `--check` verifies formatting with the same rustfmt check as `cargo xtask fmt` and leaves the tree unmodified. Pass it for a run that must leave the tree untouched, such as a delegated gate.
 - `--keep-going` runs every step and ends with a `gate: fail (<steps>)` line that names each failed step. The lint step runs all three clippy passes under cargo's own `--keep-going`, so one crate's compile failure does not hide another's. The test step adds nextest's `--no-fail-fast`.
 - A step that cannot run at all (a spawn error, a budget overrun) ends the gate at once, with or without `--keep-going`.
 - The two flags combine in either order.
@@ -75,8 +75,8 @@ One test is bounded by `slow-timeout` in [.config/nextest.toml](../../.config/ne
 
 | Task | Command | Checks |
 | --- | --- | --- |
-| `fmt` | `cargo fmt --all -- --check` | Formatting |
-| `lint` | `cargo fmt --all -- --check`, then `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Formatting and clippy, with `testkit` on |
+| `fmt` | `cargo fmt --all -- --check --config wrap_comments=true,comment_width=100` (`--fix` formats in place; `--staged` checks staged index copies) | Formatting, comment wrapping included |
+| `lint` | `cargo xtask fmt`, then `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Formatting and clippy, with `testkit` on |
 | `check` | `cargo check --workspace --all-targets --all-features --locked` | That the workspace compiles |
 | `test` | `cargo nextest run --workspace --all-features --locked` | The suite ([the test runner](./running-gates.md#the-test-runner)) |
 | `test-archive` | `cargo nextest archive --workspace --all-features --locked --archive-file <path>` | Packages the workspace test binaries for portable execution. GitHub CI builds the gate tier with it once, and `cargo xtask test --archive-file <path> --partition <spec>` runs a slice from it |
@@ -92,9 +92,9 @@ One test is bounded by `slow-timeout` in [.config/nextest.toml](../../.config/ne
 
 ### Formatting
 
-`rustfmt.toml` sets no `wrap_comments`, so wrap comments by hand ([AGENTS.md](../../AGENTS.md#engineering-principles)). Wrap by hand also a macro call rustfmt cannot parse (tracing's `%field` and `?field` sigils, an `if` inside `json!`), to the width of the code around it.
+Every `cargo xtask fmt`-family path (`fmt`, `fmt --fix`, `fmt --staged`, `lint`, `checks`, `gate`) passes `--config wrap_comments=true,comment_width=100` to rustfmt and fails if rustfmt emits its unstable-feature warning on stderr instead of applying them. Those options stay out of `rustfmt.toml`, where stable rustfmt ignores unstable keys with a warning. Format through `cargo xtask fmt --fix` (or `cargo xtask gate`) rather than bare `cargo fmt`; editor and rust-analyzer format-on-save read `rustfmt.toml` only, so they neither wrap new long comments nor unwrap existing ones. Wrap by hand only what rustfmt skips, such as macro calls it cannot parse (tracing's `%field` and `?field` sigils, an `if` inside `json!`), to the width of the code around it ([AGENTS.md](../../AGENTS.md#engineering-principles)).
 
-rustfmt can leave a whole expression as written when it cannot fit some part of it within `max_width`. This is often a closure passed as an argument, and `cargo fmt --check` and `cargo xtask lint` still pass. When the layout of new code looks hand-made, indent one statement in a scratch copy and run rustfmt. If the indent stays, split the body into named functions until rustfmt restores it.
+rustfmt can leave a whole expression as written when it cannot fit some part of it within `max_width`. This is often a closure passed as an argument, and `cargo xtask fmt` and `cargo xtask lint` still pass. When the layout of new code looks hand-made, indent one statement in a scratch copy and run `cargo xtask fmt --fix`. If the indent stays, split the body into named functions until rustfmt restores it.
 
 ### Lint
 
@@ -133,7 +133,7 @@ The shim builds xtask first because the `cargo xtask` alias runs cargo quiet. A 
 
 The formatting step judges only the staged index copies of Rust files, without following child modules. On refusal it formats the working copies of the refused files, unstaged hunks included, and aborts without re-staging. Review the diff, re-stage, and commit again. A working copy that is already formatted needs only re-staging. A missing or unparsable one is left alone, with the reason reported.
 
-Plain `cargo xtask fmt`, `lint`, `checks`, and `gate` keep their whole-tree formatting scope. The slow gates (`check`, `lint`, `test`) stay out of the hook. `git commit --no-verify` bypasses it for one commit. CI is the authoritative gate, and the hook is fast local feedback.
+Plain `cargo xtask fmt`, `fmt --fix`, `lint`, `checks`, and `gate` keep their whole-tree formatting scope. The slow gates (`check`, `lint`, `test`) stay out of the hook. `git commit --no-verify` bypasses it for one commit. CI is the authoritative gate, and the hook is fast local feedback.
 
 ## Test profiles
 
