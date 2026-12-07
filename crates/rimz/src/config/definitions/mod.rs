@@ -45,14 +45,15 @@ use frontmatter::AgentFrontmatter;
 
 /// A user-shell launch that can reach a provider account's hook-trust prompt.
 ///
-/// Fresh launches (`relaunch` is `None`) keep `profile` (or a Markdown team seat's base profile)
-/// only when it resolves in `profiles` to a non-failed, non-base, non-tiered agent row matching
-/// `kind`; otherwise they fall back to `kind`, with `--account <account>` when set. Resumed team
-/// seats (`relaunch` is `Some((agent, "resume", _))` with team and role on `agent`, or a dotted
-/// `profile`) always use the bare `kind` with `--account <account>` when set: a team-seat resume
-/// takes the unattended `Team` launch class and refuses untrusted hooks again, and a bare profile
-/// or role name run in a live team's lane is lane-qualified back to the team spec or refused as
-/// ambiguous, while a built-in kind cannot be a role handle. Other relaunches keep
+/// Fresh non-team launches (`relaunch` is `None`, non-dotted `profile`) keep `profile` only when
+/// it resolves in `profiles` to a non-failed, non-base, non-tiered agent row matching `kind`;
+/// otherwise they fall back to `kind`, with `--account <account>` when set. Team seats (resumed
+/// seats where `relaunch` is `Some((agent, "resume", _))` with team and role on `agent`, fresh or
+/// resumed seats with a dotted `profile`, or callers that omit `profile` for a team launch) always
+/// use the bare `kind` with `--account <account>` when set: a team launch or seat resume takes the
+/// unattended `Team` launch class and refuses untrusted hooks again, and a bare profile or role
+/// name run in a live team's lane is lane-qualified back to the team spec or refused as ambiguous,
+/// while a built-in kind cannot be a role handle. Other relaunches keep
 /// `rimz agents <action> @<handle>`, adding `--account` only when `relaunch` carries an explicit
 /// override.
 pub fn hook_trust_fix(
@@ -103,26 +104,13 @@ fn standalone_profile<'a>(
     profile: &'a str,
     profiles: &'a ProfilesConfig,
 ) -> Option<&'a str> {
-    if super::split_embedded_profile(profile).is_some() {
-        return None;
-    }
-    let candidate = if profile.contains('.') {
-        profiles
-            .0
-            .get(profile)?
-            .definition
-            .as_ref()?
-            .seat_profile()?
-    } else {
-        profile
-    };
-    if candidate.contains('.')
-        || super::split_embedded_profile(candidate).is_some()
-        || profiles.failed(candidate).is_some()
+    if profile.contains('.')
+        || super::split_embedded_profile(profile).is_some()
+        || profiles.failed(profile).is_some()
     {
         return None;
     }
-    let row = profiles.0.get(profiles.key(candidate))?;
+    let row = profiles.0.get(profiles.key(profile))?;
     // Tiered profiles walk across providers when launched without `--harness`, so their bare
     // command is not guaranteed to reach `kind`.
     let tiered = row.model_tier.is_some()
@@ -130,7 +118,7 @@ fn standalone_profile<'a>(
             .definition
             .as_ref()
             .is_some_and(|def| def.written_tier().is_some());
-    (row.agent == kind.as_str() && !row.kind_base && !tiered).then_some(candidate)
+    (row.agent == kind.as_str() && !row.kind_base && !tiered).then_some(profile)
 }
 
 /// Whether enforced skill lists resolve against the provider root under `env`, then the

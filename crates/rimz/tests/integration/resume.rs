@@ -1939,18 +1939,6 @@ mod agent_ref {
         assert!(!stderr.contains("forked "), "{stderr}");
     }
 
-    fn extract_hook_trust_fix(stderr: &str) -> String {
-        let after = stderr
-            .split_once("ask the user to run `")
-            .unwrap_or_else(|| panic!("missing hook-trust fix in:\n{stderr}"))
-            .1;
-        after
-            .split_once("` once")
-            .unwrap_or_else(|| panic!("unterminated hook-trust fix in:\n{stderr}"))
-            .0
-            .to_owned()
-    }
-
     fn install_named_codex_account(fixture: &Fixture, name: &str) -> PathBuf {
         let home = fixture.env.home_root.join(format!("codex-{name}"));
         std::fs::create_dir_all(&home).unwrap();
@@ -2134,7 +2122,7 @@ mod agent_ref {
             // 2. Running the printed fix from the team's worktree lane while `@scout` is live
             //    must open the watched pane for that account rather than hitting lane
             //    qualification (`AmbiguousInChannel`) or looping back into the Team class.
-            let printed = extract_hook_trust_fix(&refused_stderr);
+            let printed = crate::common::extract_hook_trust_fix(&refused_stderr);
             let mut fix_args: Vec<&str> = printed
                 .strip_prefix("rimz agents ")
                 .unwrap_or_else(|| panic!("expected `rimz agents ...` fix, got `{printed}`"))

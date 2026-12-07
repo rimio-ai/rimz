@@ -5603,7 +5603,7 @@ fn hook_trust_fix_falls_back_to_refused_kind_and_pins_account() {
     let work: crate::ids::LoginName = "work".parse().unwrap();
     let default = crate::ids::LoginName::default();
     let profiles = &effective.profiles;
-    for (label, profile, table, account, expected) in [
+    let cases = [
         (
             "same-kind profile",
             Some("sol"),
@@ -5665,7 +5665,14 @@ fn hook_trust_fix_falls_back_to_refused_kind_and_pins_account() {
             Some("solo.lead"),
             Some(profiles),
             None,
-            "rimz agents sol",
+            "rimz agents codex",
+        ),
+        (
+            "matching seat with account",
+            Some("solo.lead"),
+            Some(profiles),
+            Some(&work),
+            "rimz agents codex --account work",
         ),
         (
             "mismatched seat",
@@ -5737,13 +5744,21 @@ fn hook_trust_fix_falls_back_to_refused_kind_and_pins_account() {
             None,
             "rimz agents codex",
         ),
-    ] {
-        assert_eq!(
-            hook_trust_fix(&codex, profile, table, account, None),
-            expected,
-            "{label}"
-        );
-    }
+    ];
+    let actual: Vec<_> = cases
+        .iter()
+        .map(|(label, profile, table, account, _)| {
+            (
+                *label,
+                hook_trust_fix(&codex, *profile, *table, *account, None),
+            )
+        })
+        .collect();
+    let expected: Vec<_> = cases
+        .iter()
+        .map(|(label, _, _, _, expected)| (*label, (*expected).to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
 }
 
 #[test]

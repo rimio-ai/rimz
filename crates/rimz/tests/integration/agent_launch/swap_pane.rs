@@ -492,3 +492,300 @@ fn molt_reroute_hook_trust_fix_advises_refused_kind() {
     assert!(!mux_log(&env).contains("new-pane"), "{}", mux_log(&env));
     assert!(!replacement_recorded(&env));
 }
+
+#[test]
+fn team_seat_molt_hook_trust_fix_works_from_live_team_lane() {
+    if crate::common::git::git_missing() {
+        return;
+    }
+    #[derive(Clone, Copy)]
+    enum TeamDef {
+        Markdown,
+        Toml,
+    }
+    for (label, def, account, expected_fix) in [
+        (
+            "markdown team seat default",
+            TeamDef::Markdown,
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "markdown team seat named account",
+            TeamDef::Markdown,
+            Some("work"),
+            "rimz agents codex --account work",
+        ),
+        (
+            "toml team seat default",
+            TeamDef::Toml,
+            None,
+            "rimz agents codex",
+        ),
+    ] {
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+        let cwd = env.home_root.join("worktree-forge");
+        crate::common::git::git(
+            &env.project_root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "forge",
+                cwd.to_str().unwrap(),
+            ],
+        );
+        let lane = rimz::harness::lanes::directory_channel(&env.project_root, &cwd)
+            .expect("linked worktree resolves a non-trunk lane");
+        env.install_agent_hooks("codex");
+        let default_config = env.agent_config_path("codex");
+        crate::common::trust_codex_projects_at(&default_config, &[&env.project_root, &cwd]);
+
+        let mut config = "[agents]\nisolation = 'host'\n".to_owned();
+        let target_config = if let Some(name) = account {
+            crate::common::trust_codex_hooks(&env);
+            let work_home = env.home_root.join(format!("codex-{name}"));
+            std::fs::create_dir_all(&work_home).unwrap();
+            let install = env
+                .rimz()
+                .args(["hooks", "install", "codex"])
+                .env("CODEX_HOME", &work_home)
+                .bounded_output()
+                .unwrap();
+            assert!(
+                install.status.success(),
+                "{label}: {}",
+                String::from_utf8_lossy(&install.stderr)
+            );
+            let work_config = work_home.join("config.toml");
+            crate::common::trust_codex_projects_at(&work_config, &[&env.project_root, &cwd]);
+            config.push_str(&format!(
+                "\n[accounts.codex.{name}]\nhome = '{}'\n",
+                work_home.display()
+            ));
+            work_config
+        } else {
+            default_config
+        };
+        std::fs::write(env.rimz_home().join("config.toml"), config).unwrap();
+
+        match def {
+            TeamDef::Markdown => {
+                crate::common::write_definition(
+                    &env,
+                    "agents",
+                    "worker",
+                    "description: Worker\nharness: codex\nmode: ask\ntools: []",
+                    "Work.",
+                );
+                crate::common::write_definition(
+                    &env,
+                    "teams",
+                    "forge",
+                    "description: Forge\nleader: worker\nlayout: worker\nstages: [Build]\nroles:\n  - {profile: worker, owns: [Build]}",
+                    "Work.",
+                );
+            }
+            TeamDef::Toml => {
+                env.write_config(
+                    &env.project_root,
+                    "[profiles.worker]\ndescription = 'Worker.'\nharness = 'codex'\nmode = 'ask'\n\n[agents.teams.forge]\nleader = 'worker'\nlayout = 'worker'\n\n[[agents.teams.forge.roles]]\nrole = 'worker'\nprofile = 'worker'\n",
+                );
+                env.rimz().args(["trust", "grant"]).assert().success();
+            }
+        }
+
+        let workspace = env.resolve_workspace(&env.project_root);
+        let store = env.store();
+        store.record_workspace(&workspace).unwrap();
+        let launch = LaunchParams {
+            team: Some("forge".into()),
+            role: Some("worker".into()),
+            profile: Some(match def {
+                TeamDef::Markdown => "forge.worker".into(),
+                TeamDef::Toml => "worker".into(),
+            }),
+            lane: Some(crate::common::wait::stamped_lane(&env, &cwd, lane.as_str())),
+            login: account.map(|name| name.parse().unwrap()),
+            mode: Some(rimz::agents::PermissionMode::Auto),
+            isolation: Some(rimz::config::Isolation::Host),
+            ..LaunchParams::default()
+        };
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("codex"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "provider-session".into(),
+                    launch_id: Some("launch-session".into()),
+                    agent_name: "worker".into(),
+                    agent_name_explicit: true,
+                    launch: launch.clone(),
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: None,
+                    runtime_owner: None,
+                    worktree_path: Some(cwd.display().to_string()),
+                    worktree_branch: Some("forge".into()),
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let mut obs = AgentLifecycleObservation::new(
+            Some("provider-session".into()),
+            LifecycleSignal::Registered,
+        );
+        obs.agent_name = Some("worker".into());
+        obs.launch_id = Some("launch-session".into());
+        obs.launch = launch;
+        obs.pane_id = Some(rimz::ids::PaneId::from_parts(
+            rimz::ids::MuxName::Zellij,
+            "terminal_1",
+        ));
+        obs.worktree_path = Some(cwd.display().to_string());
+        obs.worktree_branch = Some("forge".into());
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "codex",
+                "SessionStart",
+                &obs,
+            ))
+            .unwrap();
+        assert_eq!(
+            rimz::address::channel_team(&store.snapshot_cached().unwrap().agents, &lane),
+            Some("forge"),
+            "{label}: live molting seat must pin the worktree lane to team `forge`"
+        );
+
+        let shim = write_env_dump_shim(&env, "codex");
+        let shell = write_fake_login_shell(&env, "molt-shell", &[]);
+        let panes = listing(&[1]).replace("claude", "codex");
+        crate::common::room::seed_live_zellij_room(
+            &env.runtime_paths(),
+            &workspace.session_name,
+            serde_json::from_str(&panes).unwrap(),
+        );
+        let log = env.home_root.join("mux.log");
+        let account_label = account.unwrap_or("default");
+
+        // 1. Same-kind molt on the team seat refuses with a bare-kind fix.
+        let refused = env
+            .rimz()
+            .args(["--mux", "zellij", "agents", "molt", "continue the work"])
+            .current_dir(&cwd)
+            .env("RIMZ_AGENT_KIND", "codex")
+            .env("RIMZ_AGENT_ID", "provider-session")
+            .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+            .env("PATH", path_with_front(&shim))
+            .env("SHELL", &shell)
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", &panes)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success(),
+            "{label}: molt unexpectedly succeeded:\n{refused_stderr}"
+        );
+        assert!(
+            refused_stderr.contains(&format!(
+                "agent-started launch refused: codex account `{account_label}` has untrusted RimZ hooks, and only the user can trust them."
+            )),
+            "{label} stderr:\n{refused_stderr}"
+        );
+        assert!(!mux_log(&env).contains("new-pane"), "{}", mux_log(&env));
+        assert!(!replacement_recorded(&env));
+
+        // 2. Running the printed fix from the team's live worktree lane must succeed.
+        let printed = crate::common::extract_hook_trust_fix(&refused_stderr);
+        let mut fix_args: Vec<&str> = printed
+            .strip_prefix("rimz agents ")
+            .unwrap_or_else(|| panic!("{label}: expected `rimz agents ...` fix, got `{printed}`"))
+            .split_whitespace()
+            .collect();
+        fix_args.extend(["--bg", "--new-pane"]);
+        let watched = env
+            .rimz()
+            .args(["--mux", "zellij", "agents"])
+            .args(&fix_args)
+            .current_dir(&cwd)
+            .env("PATH", path_with_front(&shim))
+            .env("SHELL", &shell)
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", &panes)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        let watched_stderr = String::from_utf8_lossy(&watched.stderr);
+        assert!(
+            watched.status.success(),
+            "{label}: printed fix `{printed}` failed in live team lane:\n{watched_stderr}"
+        );
+        assert_eq!(printed, expected_fix, "{label}");
+        assert!(
+            !refused_stderr.contains("rimz agents worker"),
+            "{label} must not advise the seat profile:\n{refused_stderr}"
+        );
+        assert!(
+            watched_stderr.contains(&format!(
+                "rimz: codex account `{account_label}` has untrusted RimZ hooks. Codex will ask you to trust them in the new pane: choose \"Trust all and continue\", or RimZ cannot track this agent."
+            )),
+            "{label} watched stderr:\n{watched_stderr}"
+        );
+        assert!(
+            !watched_stderr.contains("launch refused"),
+            "{label} watched stderr:\n{watched_stderr}"
+        );
+        assert!(mux_log(&env).contains("new-pane"), "{}", mux_log(&env));
+
+        // 3. Once that account's hooks are trusted, the seat's molt succeeds.
+        let _ = std::fs::remove_file(&log);
+        rimz::agents::trust_hook_config_for_test(&target_config, &[]).unwrap();
+        let molted = env
+            .rimz()
+            .args(["--mux", "zellij", "agents", "molt", "continue the work"])
+            .current_dir(&cwd)
+            .env("RIMZ_AGENT_KIND", "codex")
+            .env("RIMZ_AGENT_ID", "provider-session")
+            .env("RIMZ_TEST_SWAP_BIND_AS_WRAPPER", "1")
+            .env("PATH", path_with_front(&shim))
+            .env("SHELL", &shell)
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", &panes)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        let molted_stderr = String::from_utf8_lossy(&molted.stderr);
+        assert!(
+            molted.status.success(),
+            "{label}: molt after trust failed:\n{molted_stderr}"
+        );
+        assert!(replacement_recorded(&env), "{label}");
+    }
+}

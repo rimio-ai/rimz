@@ -10651,11 +10651,7 @@ fn fresh_launch_hook_trust_depends_on_the_starter() {
             );
             assert!(stderr.contains("only the user can trust them"), "{stderr}");
             assert!(
-                stderr.contains(if team {
-                    "ask the user to run `rimz agents sol` once"
-                } else {
-                    "ask the user to run `rimz agents codex` once"
-                }),
+                stderr.contains("ask the user to run `rimz agents codex` once"),
                 "{stderr}"
             );
             assert_eq!(
@@ -10791,6 +10787,383 @@ fn rerouted_team_hook_trust_fix_advises_refused_kind_and_account() {
         );
         assert!(!log.exists(), "a refused launch must not reach the mux");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn fresh_team_hook_trust_fix_works_from_live_team_lane_and_room_root() {
+    if crate::common::git::git_missing() {
+        return;
+    }
+    #[derive(Clone, Copy)]
+    enum TeamDef {
+        Markdown,
+        Toml,
+    }
+    for (label, def, spec, account, expected_fix) in [
+        (
+            "markdown single seat default",
+            TeamDef::Markdown,
+            "forge.worker",
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "markdown single seat named account",
+            TeamDef::Markdown,
+            "forge.worker",
+            Some("work"),
+            "rimz agents codex --account work",
+        ),
+        (
+            "markdown whole team default",
+            TeamDef::Markdown,
+            "forge",
+            None,
+            "rimz agents codex",
+        ),
+        (
+            "toml single seat default",
+            TeamDef::Toml,
+            "forge.worker",
+            None,
+            "rimz agents codex",
+        ),
+    ] {
+        let env = Env::new();
+        crate::common::git::init_repo(&env.project_root);
+        let cwd = env.home_root.join("worktree-forge");
+        crate::common::git::git(
+            &env.project_root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "forge",
+                cwd.to_str().unwrap(),
+            ],
+        );
+        let lane = rimz::harness::lanes::directory_channel(&env.project_root, &cwd)
+            .expect("linked worktree resolves a non-trunk lane");
+        env.install_agent_hooks("claude");
+        crate::common::trust_claude_project(&env, &env.project_root);
+        crate::common::trust_claude_project(&env, &cwd);
+        env.install_agent_hooks("codex");
+        let default_config = env.agent_config_path("codex");
+        crate::common::trust_codex_projects_at(&default_config, &[&env.project_root, &cwd]);
+
+        let mut config = "[agents]\nisolation = 'host'\n".to_owned();
+        let target_config = if let Some(name) = account {
+            // Trust `default` so reaching the watched notice proves the printed fix opened
+            // the named account's trust review rather than the room default.
+            crate::common::trust_codex_hooks(&env);
+            let work_home = env.home_root.join(format!("codex-{name}"));
+            std::fs::create_dir_all(&work_home).unwrap();
+            let install = env
+                .rimz()
+                .args(["hooks", "install", "codex"])
+                .env("CODEX_HOME", &work_home)
+                .bounded_output()
+                .unwrap();
+            assert!(
+                install.status.success(),
+                "{label}: {}",
+                String::from_utf8_lossy(&install.stderr)
+            );
+            let work_config = work_home.join("config.toml");
+            crate::common::trust_codex_projects_at(&work_config, &[&env.project_root, &cwd]);
+            config.push_str(&format!(
+                "\n[accounts.codex.{name}]\nhome = '{}'\n",
+                work_home.display()
+            ));
+            work_config
+        } else {
+            default_config
+        };
+        std::fs::write(env.rimz_home().join("config.toml"), config).unwrap();
+
+        match def {
+            TeamDef::Markdown => {
+                crate::common::write_definition(
+                    &env,
+                    "agents",
+                    "scout",
+                    "description: Scout\nharness: claude\nmode: ask\ntools: []",
+                    "Scout.",
+                );
+                crate::common::write_definition(
+                    &env,
+                    "agents",
+                    "worker",
+                    "description: Worker\nharness: codex\nmode: ask\ntools: []",
+                    "Work.",
+                );
+                crate::common::write_definition(
+                    &env,
+                    "teams",
+                    "forge",
+                    "description: Forge\nleader: scout\nlayout: scout,worker\nstages: [Plan, Build]\nroles:\n  - {profile: scout, owns: [Plan]}\n  - {profile: worker, owns: [Build]}",
+                    "Work.",
+                );
+            }
+            TeamDef::Toml => {
+                env.write_config(
+                    &env.project_root,
+                    "[profiles.scout]\ndescription = 'Scout.'\nharness = 'claude'\nmode = 'ask'\n\n[profiles.worker]\ndescription = 'Worker.'\nharness = 'codex'\nmode = 'ask'\n\n[agents.teams.forge]\nleader = 'scout'\nlayout = 'scout,worker'\n\n[[agents.teams.forge.roles]]\nrole = 'scout'\nprofile = 'scout'\n\n[[agents.teams.forge.roles]]\nrole = 'worker'\nprofile = 'worker'\n",
+                );
+                env.rimz().args(["trust", "grant"]).assert().success();
+            }
+        }
+
+        let shim = write_env_dump_shim(&env, "codex");
+        write_env_dump_shim(&env, "claude");
+        let shell = write_fake_login_shell(&env, "fresh-team-shell", &[]);
+        let workspace = env.resolve_workspace(&env.project_root);
+        let store = env.store();
+        store.record_workspace(&workspace).unwrap();
+
+        // Seed a live teammate in the team's linked worktree lane so running a bare role or
+        // profile name there hits lane qualification. Leave `runtime_owner` unset so ancestry
+        // checks never treat the test runner as the caller.
+        store
+            .append_event(&EventEnvelope::agent_launched(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                &AgentKind::new_unchecked("claude"),
+                AgentLaunchPayload {
+                    system_prompt_digest: None,
+                    agent_id: "live-scout".into(),
+                    launch_id: Some("live-scout-launch".into()),
+                    agent_name: "scout".into(),
+                    agent_name_explicit: true,
+                    launch: LaunchParams {
+                        team: Some("forge".into()),
+                        role: Some("scout".into()),
+                        profile: Some(match def {
+                            TeamDef::Markdown => "forge.scout".into(),
+                            TeamDef::Toml => "scout".into(),
+                        }),
+                        lane: Some(crate::common::wait::stamped_lane(&env, &cwd, lane.as_str())),
+                        mode: Some(rimz::agents::PermissionMode::Auto),
+                        isolation: Some(rimz::config::Isolation::Host),
+                        ..Default::default()
+                    },
+                    state: AgentLaunchState::Bound,
+                    run_id: None,
+                    pane_id: Some(rimz::ids::PaneId::from_parts(
+                        rimz::ids::MuxName::Zellij,
+                        "terminal_9",
+                    )),
+                    runtime_owner: None,
+                    worktree_path: Some(cwd.display().to_string()),
+                    worktree_branch: Some("forge".into()),
+                    prompt: None,
+                    description: None,
+                },
+            ))
+            .unwrap();
+        let scout_obs =
+            AgentLifecycleObservation::new(Some("live-scout".into()), LifecycleSignal::Registered);
+        store
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id,
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &scout_obs,
+            ))
+            .unwrap();
+        assert_eq!(
+            rimz::address::channel_team(&store.snapshot_cached().unwrap().agents, &lane),
+            Some("forge"),
+            "{label}: live teammate must pin the worktree lane to team `forge`"
+        );
+
+        let log = env.home_root.join("mux.log");
+        let run_agents = |dir: &std::path::Path, extra_args: &[&str]| {
+            let mut command = env.rimz();
+            command
+                .args(["--mux", "zellij", "agents"])
+                .args(extra_args)
+                .current_dir(dir)
+                .env("PATH", path_with_front(&shim))
+                .env("SHELL", &shell)
+                .env("ZELLIJ_PANE_ID", "1")
+                .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+                .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+                .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+                .env(
+                    "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                    format!("{} [Created 1s ago]\n", workspace.session_name),
+                );
+            command.bounded_output().unwrap()
+        };
+
+        let account_label = account.unwrap_or("default");
+        let mut launch_args = vec![spec, "--bg"];
+        if let Some(name) = account {
+            launch_args.extend(["--account", name]);
+        }
+
+        // 1. Fresh team launch from the live team worktree lane refuses under the Team class
+        //    with a bare-kind fix rather than a role or profile name.
+        let refused = run_agents(&cwd, &launch_args);
+        let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success(),
+            "{label}: refused launch unexpectedly succeeded:\n{refused_stderr}"
+        );
+        assert!(
+            refused_stderr.contains(&format!(
+                "team launch refused: codex account `{account_label}` has untrusted RimZ hooks, and only the user can trust them."
+            )),
+            "{label} stderr:\n{refused_stderr}"
+        );
+        assert!(
+            !log.exists(),
+            "{label}: refused fresh launch must not reach the mux"
+        );
+
+        // 2. Running the printed fix from the live team worktree lane while `@scout` is live
+        //    reaches Codex's watched trust review instead of hitting lane qualification.
+        let printed = crate::common::extract_hook_trust_fix(&refused_stderr);
+        let mut fix_args: Vec<&str> = printed
+            .strip_prefix("rimz agents ")
+            .unwrap_or_else(|| panic!("{label}: expected `rimz agents ...` fix, got `{printed}`"))
+            .split_whitespace()
+            .collect();
+        fix_args.extend(["--bg", "--new-pane"]);
+        let watched = run_agents(&cwd, &fix_args);
+        let watched_stderr = String::from_utf8_lossy(&watched.stderr);
+        assert!(
+            watched.status.success(),
+            "{label}: printed fix `{printed}` failed in live team lane:\n{watched_stderr}"
+        );
+        assert_eq!(printed, expected_fix, "{label}");
+        assert!(
+            !refused_stderr.contains("rimz agents worker"),
+            "{label} must not advise the seat profile:\n{refused_stderr}"
+        );
+        assert!(
+            refused_stderr.contains(&format!(
+                "ask the user to run `{expected_fix}` once and choose \"Trust all and continue\"."
+            )),
+            "{label} stderr:\n{refused_stderr}"
+        );
+        let watched_notice = format!(
+            "rimz: codex account `{account_label}` has untrusted RimZ hooks. Codex will ask you to trust them in the new pane: choose \"Trust all and continue\", or RimZ cannot track this agent."
+        );
+        assert!(
+            watched_stderr.contains(&watched_notice),
+            "{label} watched lane stderr:\n{watched_stderr}"
+        );
+        assert!(
+            !watched_stderr.contains("launch refused"),
+            "{label} watched lane stderr:\n{watched_stderr}"
+        );
+        let lane_log = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            lane_log.contains("new-pane"),
+            "{label}: watched lane fix must open a pane:\n{lane_log}"
+        );
+
+        // 3. Running the same printed fix from the room root reaches the same trust review.
+        std::fs::remove_file(&log).unwrap();
+        let root_watched = run_agents(&env.project_root, &fix_args);
+        let root_stderr = String::from_utf8_lossy(&root_watched.stderr);
+        assert!(
+            root_watched.status.success(),
+            "{label}: printed fix `{printed}` failed from room root:\n{root_stderr}"
+        );
+        assert!(
+            root_stderr.contains(&watched_notice),
+            "{label} watched root stderr:\n{root_stderr}"
+        );
+        assert!(
+            !root_stderr.contains("launch refused"),
+            "{label} watched root stderr:\n{root_stderr}"
+        );
+        let root_log = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            root_log.contains("new-pane"),
+            "{label}: watched root fix must open a pane:\n{root_log}"
+        );
+
+        // 4. Once that account's hooks are trusted, the fresh team launch succeeds.
+        std::fs::remove_file(&log).unwrap();
+        rimz::agents::trust_hook_config_for_test(&target_config, &[]).unwrap();
+        let launched = run_agents(&cwd, &launch_args);
+        let launched_stderr = String::from_utf8_lossy(&launched.stderr);
+        assert!(
+            launched.status.success(),
+            "{label}: fresh launch after trust failed:\n{launched_stderr}"
+        );
+        assert!(
+            !launched_stderr.contains("untrusted RimZ hooks"),
+            "{label} launched stderr:\n{launched_stderr}"
+        );
+        let launched_log = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(
+            launched_log.contains("new-pane") || launched_log.contains("new-tab"),
+            "{label}: trusted fresh launch must open mux pane/tab:\n{launched_log}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_started_non_team_hook_trust_fix_keeps_standalone_profile() {
+    let env = Env::new();
+    env.install_agent_hooks("codex");
+    crate::common::trust_codex_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "sol",
+        "description: Sol\nharness: codex\ntools: []",
+        "Solo agent.",
+    );
+    let shim = write_env_dump_shim(&env, "codex");
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::wait::register_calling_agent(&env);
+    let log = env.home_root.join("mux.log");
+    let output = env
+        .rimz()
+        .args(["--mux", "zellij", "agents", "sol", "--bg"])
+        .env("PATH", path_with_front(&shim))
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("RIMZ_AGENT_ID", "launch-session")
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains(
+            "agent-started launch refused: codex account `default` has untrusted RimZ hooks, and only the user can trust them."
+        ),
+        "{stderr}"
+    );
+    assert_eq!(
+        crate::common::extract_hook_trust_fix(&stderr),
+        "rimz agents sol",
+        "{stderr}"
+    );
+    assert!(!log.exists(), "a refused launch must not reach the mux");
 }
 
 #[cfg(unix)]
