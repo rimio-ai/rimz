@@ -179,7 +179,7 @@ Repeated outcomes for the same subject and assist kind fold within that subject'
 
 `-n` counts lines after folding, so each line's `×N` includes every matching record, even beyond the limit. `--all` includes held and undelivered attempts and steps that changed nothing. When more remain, the trailer says `… N older assists; rimz stats --assists -n 0 for all` (`1 older assist` in the singular), where `older` counts records outside the printed lines. The printed repeat counts plus `older` equal the filtered record count. Zero shows all retained records across both log generations, not unlimited history.
 
-The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, and stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts freezes and automatic unloads regardless of reclaimed bytes (including 0-byte unloads on platforms that do not report provider RSS); a deepening step takes effect only when it reclaims more than 0 bytes and adds those bytes to the total. A 0-byte deepening step is neither counted nor held, and appears only with `--all`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
+The header counts each kind's held or failed attempts beside it, with or without `--all`. Delivery-based events count only when delivered, except stall notices and stall nudges, which count once queued and are held only on an error, stall interrupts, which count when the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error and are held on `not_sent` or an error, and auto-approvals, which count when once-allow was pressed (`confirmed` or `unconfirmed`) and are held on `failed`. A stall notice still counts if later withdrawn because its child run ended before delivery. Stops and relaunches use their recorded success flags. Hibernation counts freezes and automatic unloads regardless of reclaimed bytes (including 0-byte unloads on platforms that do not report provider RSS); a deepening step takes effect only when it reclaims more than 0 bytes and adds those bytes to the total. A 0-byte deepening step is neither counted nor held, and appears only with `--all`. Redemption counts require a window reset; GC, temp evictions, and port forwards require no error. Molts, model aliases, tier fallbacks, empty-dir grants, untrusted-cwd fallbacks, resident launches, judge declines, compact commands, room resumes, idle-stop withdrawals, workflow events, and spend rebuilds count as recorded.
 
 The header categories, in the order they print:
 
@@ -188,6 +188,7 @@ The header categories, in the order they print:
 | `Stall notice:` | `stall_notices` | |
 | `Stall nudge:` | `stall_nudges` | |
 | `Stall interrupt:` | `stall_interrupts` | |
+| `Auto-approve:` | `auto_approvals` | |
 | `Untrusted cwd:` | `untrusted_cwd_fallbacks` | |
 | `Empty-dir trust:` | `empty_dir_grants` | |
 | `Workflow:` | sum of the five `workflow_*` keys | |
@@ -230,7 +231,7 @@ In the timeline header, `N held` joins the detail. A line's mark names its kind:
 | `⟲` | Room restore after a crash or reboot (`rebirth recovery`), with the agents it brought back. |
 | `♻` | Automatic `rimz gc` sweep: `gc swept` for room scope or `machine gc swept` for machine scope, followed by what it reclaimed and removed, then its workspace and cutoff; `gc failed` carries the error. Temp evictions name the handle, reclaimed bytes, and workspace. `spend rebuilt` names rebuilt UTC days and before/after dollars, then parsed files, pending dates, and kept account-days. |
 
-Stall notices, nudges, and interrupts, workflow events, model aliases, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
+Stall notices, nudges, and interrupts, auto-approvals, workflow events, model aliases, empty-dir grants, untrusted-cwd fallbacks, port forwards, judge declines, and hibernation lines carry no mark.
 
 ### Assist JSON
 
@@ -251,6 +252,7 @@ Counts are of assists that took effect, in the order they print. The five `workf
 | `stall_notices` | Stall notices queued for a parent without an error. |
 | `stall_nudges` | Once-per-stage-visit team notices queued without an error, even when immediate delivery misses. |
 | `stall_interrupts` | Stall interrupts without an error that typed the note (confirmed or unconfirmed stop) or pressed the interrupt key (`stopped_not_typed`). |
+| `auto_approvals` | Delayed `auto-approve` once-allow presses (`confirmed` or `unconfirmed`). |
 | `resident_launches` | Older records of scheduled tasks that opened their agents; loop-started runs count under `workflow_starts`. |
 | `judge_declines` | Fresh judge polarity declines. |
 | `model_aliases` | Catalog-derived model moves. |
@@ -294,6 +296,7 @@ Every event carries `assist`, its type, and `at`, its time in UTC. A field marke
 | `stall_notice` | Stall notice | `kind`, `agent_id`, `label?`, `parent`, `silent_secs`, `message_id`, `delivered`, `error?` |
 | `stall_nudge` | Stall nudge | `kind`, `agent_id`, `label?`, `team`, `stage`, `quiet_secs`, `message_id`, `delivered`, `error?` |
 | `stall_interrupt` | Stall interrupt | `kind`, `agent_id`, `label?`, `silent_secs`, `message_id`, `outcome`, `error?` |
+| `auto_approve` | Auto-approve | `kind`, `agent_id`, `label?`, `ask_id`, `waited_secs`, `outcome` |
 | `resident_launch` | Resident launches | `task`, `checkout`, `condition?`, `stopped?`, `handles` |
 | `model_alias` | Model aliases | `kind`, `login`, `alias`, `from`, `to` |
 | `tier_fallback` | Tier fallback | `kind`, `agent_id`, `label?`, `profile`, `tier`, `model`, `used_tier?`, `skipped?`, `unbuildable?` |

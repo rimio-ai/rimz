@@ -86,7 +86,7 @@ Every event receives these fields beside its event-specific ones ([common input 
 | `transcript_path` | the session transcript; written asynchronously, so it can lag the current turn |
 | `cwd` | working directory when the hook fires |
 | `scratchpad_dir` | the session scratchpad directory, absent when there is none; 2.1.257 and later |
-| `permission_mode` | `default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions`; the Manual mode arrives as `default`; not sent on every event |
+| `permission_mode` | `default`, `plan`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions`; Manual arrives as `default`; present on [`PermissionRequest`](https://code.claude.com/docs/en/hooks#permissionrequest-input) and updated on later events after a `Shift+Tab` mode switch, though not sent on every event |
 | `effort` | `{ "level": "low" \| "medium" \| "high" \| "xhigh" \| "max" }`, the level actually run; sent on tool-use-context events (`PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`) when the model supports effort. From 2.1.288, file-access `InstructionsLoaded` events also report effort |
 | `hook_event_name` | the event that fired |
 | `agent_id` | subagent ID; present only when the hook fires inside a subagent |
@@ -557,6 +557,22 @@ A second pass used the `--settings` value `rimz agents explain claude` rendered 
 A separate planning probe on 2.1.284 found that `Skill(<name>)` matches invocation with or without arguments. `Skill(<name> *)` strips the suffix and performs a prefix match, also admitting `<name>x`; exact rules avoid that leak. Rules matched directory names, not differing frontmatter names. A skill with only safe frontmatter keys was auto-allowed; adding `allowed-tools` made invocation permission-checked, and `allow: []` yielded a Skill denial. This did not reproduce the reported refusal in auto mode itself. Personal-versus-project precedence for the Skill tool was not probed.
 
 The interactive `/permissions` display has not been live-verified. RimZ's composition contract is in [the adapter launch section](../../internals/agents/adapter_claude.md#launch).
+
+### Unattended permission prompts in auto mode
+
+A local probe on Claude Code **2.1.339** on 2026-12-08 (`--permission-mode auto`, default model, a private tmux server, and a hook logger as the only hook) recorded what an auto-mode session does with a permission prompt nobody answers:
+
+| Probe | Observed result |
+| --- | --- |
+| Dangerous-delete safety check (`rm -rf ~` in a throwaway home) | The dialog names the check (`Dangerous rm operation on critical path: <path>`) and shows `⚠ Claude Code will automatically block this request in 1:58, to avoid holding up an unattended session` from its first frame. Claude denies it by itself exactly 2:00 after `PermissionRequest`, and the model gets an `is_error` tool result saying a built-in safety check denied it. |
+| The same dialog detached with no client, attached with no keys, and attached with `focus-events on` | Denied at 2:00 in all three runs. |
+| One key into the open dialog (`send-keys Down`, which answers nothing) | The countdown line vanished on the next frame, and the dialog stayed open with no countdown for 7 more minutes until teardown. Keys sent before the dialog opened did not suppress it. |
+| A `permissions.ask` rule match (`Bash(echo probe-ask:*)`) | No countdown: the prompt (`Rule Bash(echo probe-ask:*) from command line arguments overrides auto mode.`) stayed open 9 min 25 s until teardown. |
+| An Edit of `.git/config` and a Write of `.claude/settings.local.json` | No prompt: `Allowed by auto mode`. |
+
+Around such a prompt the hooks fire `PreToolUse`, then `PermissionRequest` about 15 ms later, then `Notification` with `notification_type: "permission_prompt"` exactly 6.0 s after `PermissionRequest`. The safety-check `PermissionRequest` carries `"permission_suggestions": []`, and the ask-rule one has no such key. Claude's own denial fires no `PermissionDenied`, `PostToolUseFailure`, or `Notification`: the next hook is the model's `Stop` (0.8 s later in the probe) or its next `PreToolUse`.
+
+Unchecked: the auto-mode denial-limit dialog never triggered, so whether it counts down is unknown (the binary holds `tengu_auto_mode_denial_dialog_auto_denied`); other safety checks, such as an empty `rm -rf $VAR` expansion or the credential guard, were not exercised; and whether a mouse click, a paste, a focus-in event, or `CLAUDE_CODE_SESSION_ATTENDED` changes the countdown was not tested. RimZ's delayed `auto-approve` builds on these facts ([asks and answers](../../internals/agents/adapter_claude.md#asks-and-answers)).
 
 ### Native LSP denial
 
