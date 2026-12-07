@@ -125,6 +125,7 @@ impl HookCapability for OmpAdapter {
                     ask_id: None,
                     detail,
                     native_key,
+                    granted_mode: None,
                 })
             }
             "tool_execution_end" | "tool_approval_resolved" => Some(LifecycleSignal::ToolUsed {

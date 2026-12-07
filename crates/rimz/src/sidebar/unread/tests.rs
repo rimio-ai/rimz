@@ -221,6 +221,7 @@ fn promoted_permission_opens_after_a_receipt_during_review() {
         detail: None,
         native_key: None,
         since: at,
+        granted_mode: None,
     });
     let mut episodes = UnreadEpisodes::default();
     let marks = ReadMarks::from_entries([("review".to_owned(), 1_010_000)]);

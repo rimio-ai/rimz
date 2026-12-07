@@ -439,6 +439,7 @@ fn lifecycle(
             ask_id: None,
             detail: None,
             native_key: hook.tool_use_id.clone(),
+            granted_mode: None,
         },
         "SubagentStart" => LifecycleSignal::SubagentStarted,
         "SubagentStop" => LifecycleSignal::SubagentStopped { errored: false },

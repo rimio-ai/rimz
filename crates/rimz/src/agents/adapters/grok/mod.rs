@@ -1144,6 +1144,7 @@ fn lifecycle_signal(
             ask_id: None,
             detail: payloads::notification_label(payload).map(ToOwned::to_owned),
             native_key: payload.prompt_id.clone(),
+            granted_mode: None,
         },
         "Stop" => match payload.reason.as_deref() {
             Some("end_turn") => LifecycleSignal::TurnEnded {

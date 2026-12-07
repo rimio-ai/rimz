@@ -438,6 +438,7 @@ impl HookCapability for MiniMaxAdapter {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             "Stop" => LifecycleSignal::TurnEnded {
                 errored: false,

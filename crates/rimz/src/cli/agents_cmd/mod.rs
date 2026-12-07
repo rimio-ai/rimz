@@ -1,6 +1,7 @@
 //! `rimz agents` — command parsing and agent-operation boundaries.
 
 mod attribution;
+mod auto_approve;
 mod auto_continue;
 mod auto_redeem;
 mod budget_park;
@@ -1101,6 +1102,10 @@ enum AgentsSubcmd {
     /// Hidden helper that interrupts a mid-turn stalled agent once per turn.
     #[command(hide = true)]
     StallInterrupt(HelperRequestArgs<rimz::harness::stall_interrupt::StallInterruptRequest>),
+    /// Hidden helper that holds a seen `auto-approve` permission ask for the user or
+    /// presses once-allow on a due one.
+    #[command(hide = true)]
+    AutoApprove(HelperRequestArgs<rimz::harness::auto_approve::AutoApproveRequest>),
     /// Hidden helper that tells a parent its child went silent past the stall window.
     #[command(hide = true)]
     StallNotice(HelperRequestArgs<rimz::harness::stall_notice::StallNoticeRequest>),
@@ -1271,6 +1276,7 @@ pub fn run(args: AgentsArgs, globals: &GlobalFlags) -> Result<()> {
         Some(AgentsSubcmd::BudgetPark(args)) => return run_budget_park(args.request),
         Some(AgentsSubcmd::ParkNotice(args)) => return park_notice::run(args.request, globals),
         Some(AgentsSubcmd::StallInterrupt(args)) => return stall_interrupt::run(args.request),
+        Some(AgentsSubcmd::AutoApprove(args)) => return auto_approve::run(args.request),
         Some(AgentsSubcmd::StallNotice(args)) => return stall_notice::run(args.request),
         Some(AgentsSubcmd::StallNudge(args)) => return stall_nudge::run(args.request),
         Some(AgentsSubcmd::RunTimeout(args)) => return run_timeout(args.request, globals),

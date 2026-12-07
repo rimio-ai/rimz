@@ -572,6 +572,7 @@ mod tests {
                     extra_questions: 0,
                     native_key: None,
                     since: jiff::Timestamp::from_second(0).unwrap(),
+                    granted_mode: None,
                 },
                 delivery: AskDelivery::Blocking,
                 context: None,

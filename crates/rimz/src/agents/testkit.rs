@@ -377,6 +377,7 @@ pub(crate) fn all_signals() -> Vec<LifecycleSignal> {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         });
     }
     for auto in [None, Some(false), Some(true)] {

@@ -270,9 +270,40 @@ fn permission_request_does_not_duplicate_native_ask_tools() {
             .map(|observation| observation.signal),
         Some(LifecycleSignal::AwaitingInput {
             kind: AskKind::Permission,
+            granted_mode: None,
             ..
         })
     ));
+
+    for (raw_mode, expected) in [
+        (json!("auto"), Some(PermissionMode::Auto)),
+        (json!("  auto  "), Some(PermissionMode::Auto)),
+        (json!("default"), Some(PermissionMode::Ask)),
+        (json!("plan"), Some(PermissionMode::Plan)),
+        (json!("bypassPermissions"), Some(PermissionMode::Yolo)),
+        (json!("acceptEdits"), None),
+        (json!("dontAsk"), None),
+        (json!("unknown"), None),
+        (json!("   "), None),
+        (json!(null), None),
+        (json!(42), None),
+    ] {
+        let mode_payload = json!({
+            "session_id": "sess-1",
+            "tool_name": "Bash",
+            "permission_mode": raw_mode,
+        });
+        let signal = hook_observation(&ClaudeAdapter, "PermissionRequest", &mode_payload)
+            .map(|observation| observation.signal);
+        match signal {
+            Some(LifecycleSignal::AwaitingInput {
+                kind: AskKind::Permission,
+                granted_mode,
+                ..
+            }) => assert_eq!(granted_mode, expected, "{raw_mode}"),
+            other => panic!("expected AwaitingInput(Permission) for {raw_mode}, got {other:?}"),
+        }
+    }
 
     for payload in [
         json!({"session_id": "sess-1", "tool_name": " Bash ", "tool_input": {}}),

@@ -1505,6 +1505,10 @@ impl FrameContext<'_> {
             } else {
                 (Vec::new(), Vec::new(), Vec::new(), None, false, Vec::new())
             };
+        let client_view_at_ms = presence
+            .as_ref()
+            .filter(|_| !pushed)
+            .map_or(observed_at_ms, |sample| sample.sampled_at_ms);
         let (mut frame, diagnostics) =
             crate::sidebar::frame::assemble_frame_from_inputs(FrameInputs {
                 panes,
@@ -1516,14 +1520,14 @@ impl FrameContext<'_> {
                 session_focus,
                 client_viewed: &viewed_panes,
                 client_views: &client_views,
-                client_view_at_ms: presence
-                    .as_ref()
-                    .filter(|_| !pushed)
-                    .map_or(observed_at_ms, |sample| sample.sampled_at_ms),
+                client_view_at_ms,
                 client_view_fresh: client_view_resolved,
                 client_sample_withheld,
                 prior,
             });
+        frame.presence_views_at_ms =
+            (client_view_resolved && !client_sample_withheld && presence.is_some())
+                .then_some(client_view_at_ms);
         frame.presence = presence;
         frame.client_modes = client_modes;
         frame.unrouted_clients = unrouted;
@@ -2044,6 +2048,9 @@ fn apply_presence_sample(
         for client in &sample.client_views {
             changed |= frame.remember_work_pane(&client.pane_id, view_at_ms);
         }
+        frame.presence_views_at_ms = Some(view_at_ms);
+    } else {
+        frame.presence_views_at_ms = None;
     }
     frame.client_modes = modes;
     frame.presence = Some(sample);

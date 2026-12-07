@@ -308,6 +308,7 @@ fn team_waiting_fires_once_per_entry() {
         ask_id: None,
         detail: None,
         native_key: None,
+        granted_mode: None,
     };
     let entered = event(&member, AgentStatus::Running, waiting.clone());
     let repeated = event(&member, AgentStatus::Waiting, waiting.clone());

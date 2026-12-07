@@ -36,6 +36,7 @@
 
 pub mod active_time;
 pub mod agent_context;
+pub mod auto_approve;
 pub mod call;
 pub mod event;
 pub mod event_log;

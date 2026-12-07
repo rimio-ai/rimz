@@ -396,6 +396,7 @@ fn kimi_root_signal(
                 ask_id: None,
                 detail: ask_detail,
                 native_key: parsed.tool_call_id.clone(),
+                granted_mode: None,
             })
         }
         "PermissionRequest" => Some(LifecycleSignal::AwaitingInput {
@@ -407,6 +408,7 @@ fn kimi_root_signal(
             ask_id: None,
             detail: ask_detail,
             native_key: parsed.tool_call_id.clone(),
+            granted_mode: None,
         }),
         "PermissionResult" => Some(LifecycleSignal::AskResolved {
             native_key: parsed.tool_call_id.clone(),

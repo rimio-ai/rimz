@@ -22,6 +22,7 @@ use crate::common::{
     trust_codex_preflight_hooks, wait_for_text_then_enter, zellij_trace_shim,
 };
 
+mod auto_approve;
 mod pane_acts;
 mod premise;
 mod soft_compact;
@@ -1147,6 +1148,7 @@ fn interrupt_stop_case(
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             |_| {},
         );
@@ -1241,6 +1243,7 @@ fn deadline_stop_trace(kind: &str, waiting: bool) -> (Env, Vec<String>) {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             |_| {},
         );
@@ -1574,6 +1577,7 @@ fn a_prompt_raised_during_the_stop_wait_holds_only_an_unforced_interrupt() {
                     ask_id: None,
                     detail: None,
                     native_key: None,
+                    granted_mode: None,
                 },
                 |_| {},
             );
@@ -1763,6 +1767,7 @@ fn open_permission_prompt(env: &Env, kind: &str) {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
         |_| {},
     );
@@ -1951,6 +1956,7 @@ fn auto_review_permission_refuses_steer_and_interrupt_with_review_wording() {
                 ask_id: Some(rimz::ids::AskId::new()),
                 detail: Some("shell: cargo test".to_owned()),
                 native_key: None,
+                granted_mode: None,
             },
             |observation| observation.launch.mode = Some(rimz::agents::PermissionMode::Auto),
         );
@@ -20762,6 +20768,7 @@ fn push_pending_agent_ask(env: &Env, session_id: &str) {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     );
     env.store()

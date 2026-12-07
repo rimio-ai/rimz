@@ -611,7 +611,8 @@ upward-dependencies = [
 # pure typed action support report across the nine action families from private mod action_report (+5).
 # RoomAccounts::non_room_account shares the fail-safe non-room-default account guard with rebirth and launcher::trust (+1).
 # LaunchPermissionArgs::auto_approve_eligible exposes adapter auto-approve eligibility, and durable_opt_mode/durable_permission_mode encode auto-approve durably without breaking older 4-mode readers (+7).
-surface-budget = 1516
+# AgentState::actionable_blocking_ask shares the blocking-ask view of actionable_asks with harness::auto_approve (+1).
+surface-budget = 1517
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -2952,7 +2953,8 @@ path = "crates/rimz/src/harness"
 # `spec::{default_role_leader, default_team_leader}` share omitted-leader defaulting across
 # Markdown and project TOML team loaders (+2).
 # `spec::auto_approve_cell_in_layout` shares repo-config auto-approve cell detection with `config::effective` (+1).
-surface-budget = 1471
+# `auto_approve` (module, `AutoApproveRequest`, `AutoApproveReason`, `eligible_permission_ask`, `due_permission_ask`, and `AutoApprover` with `new`, `with_spawner`, `saw`, and `run`) and `assist_log::AutoApproveOutcome` share seen-or-due once-allow selection, the helper request, and assist outcomes across the room host's fetch worker and CLI (+11).
+surface-budget = 1482
 
 [[verdict]]
 kind = "item"
@@ -3399,7 +3401,8 @@ path = "crates/rimz/src/launcher"
 # `workflow_start::check_installed_args` checks booked workflow args against `meta.args` without QuickJS (+1).
 # `molt::MoltOverrides` carries `--harness`, `--model`, and `--effort` into replacement molt (+1).
 # `trust::non_room_account` and `trust::non_room_account_in` share the non-room-default account guard with the CLI (+2).
-surface-budget = 223
+# `answer` (`DEFAULT_ANSWER_WAIT`, `NativeAnswerDelivery`, `NativeAnswerOutcome`, `NativeAnswerErr`, `deliver_native_answer`, `transcript_has_answer`, `PaneHoldReason`, `check_pane_hold`) shares pane-locked native answer delivery and fail-closed focus/typing hold checks between `rimz answer` and the `auto-approve` helper (+9).
+surface-budget = 232
 
 [[verdict]]
 kind = "item"
@@ -3995,7 +3998,8 @@ path = "crates/rimz/src/mux"
 # PaneTopologyCache::fresh_pane_listing and focus_anchor::request_user_action share fresh pushed Zellij topology with non-destructive card-focus vetting (+2).
 # `live_session_shares_pid_namespace` verifies a live mux session belongs to the caller's Linux PID namespace before reload or attach stamps `host_pid_ns` (+1).
 # `MuxBackend::server_socket_name` lets room teardown snapshot a session's non-display server-socket name before `kill_session` drops its index row, and lets pane-pid backfill stay pure (+1).
-surface-budget = 348
+# ObservedInput, ObservedInput::{deadline, input_at_or_after}, and InputSource::observe_input share unexcluded pane input timing alongside corroborated typing deadlines (+4).
+surface-budget = 352
 
 [[verdict]]
 kind = "item"
@@ -4220,7 +4224,8 @@ path = "crates/rimz/src/pane"
 # The sidebar self-close verdict moves here so the stop's tab close asks it too, not a copy.
 # KeyStep gives adapters and the pane writer one key-and-pause step (+3).
 # DASHBOARD_VIEW_NAME and is_background_view_name share managed background-view identity across mux, store, sidebar, room, and cli (+2).
-surface-budget = 59
+# attended_input_ms shares the raw attended-client input instant with mux::typing::InputSource::observe_input (+1).
+surface-budget = 60
 
 [[verdict]]
 kind = "item"
@@ -5183,7 +5188,8 @@ path = "crates/rimz/src/store"
 # store::ingress::{admit_sampled, record_sampled, clear_sampled} maintain the per-session hook-feed sampler cache (+3).
 # store::raised::{RaisedRecord::awaiting_ask, attach_slice} share the awaiting-ask predicate and slice overlay attach with owed wakes, idle-stop rows, and workflow host reads (+2).
 # BalanceBar and BalanceBarKind carry ordered native-currency normal and positive bonus wallet bars inside ProviderBudget::Api to the sidebar renderer (+2).
-surface-budget = 704
+# The auto-approve once-mark record (`store::auto_approve`): its codec module, claim entry, error, strict read, sent check, locked claim, unsent release, post-marker release, pre-send marker, and unsent settlement (`is_sent`, `release`, `release_before_send`, `mark_sent`, `clear_sent`), plus lock-free `store::ingress::has_pending_ingress` (+11).
+surface-budget = 715
 
 [[verdict]]
 kind = "item"

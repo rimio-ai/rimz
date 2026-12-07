@@ -19,7 +19,7 @@ use crate::message::{
     command_submit_delay_from_env, message_interval_from_env,
 };
 use crate::mux::PaneWriter;
-use crate::mux::typing::{InputSource, TypingRecord, TypingView};
+use crate::mux::typing::InputSource;
 use crate::sidebar::produce::hosting::HostingErr;
 use crate::store::message::{
     AutoCompact, HarnessNotice, MessageBody, MessageRecord, MessageSender, Premise,
@@ -143,59 +143,20 @@ impl LiveSend {
         let hold = crate::config::MachineConfig::load_lenient()
             .harness
             .typing_hold?;
-        let read_view = || match crate::mux::backend_for(pane.mux()).client_view(
-            crate::mux::ClientFocusOptions {
+        let now_ms = u64::try_from(Timestamp::now().as_millisecond()).ok()?;
+        let until = match InputSource::observe_deadline(runtime, pane, hold, now_ms, || {
+            crate::mux::backend_for(pane.mux()).client_view(crate::mux::ClientFocusOptions {
                 session_name: Some(workspace.session_name.clone()),
                 command_timeout: Some(Duration::from_millis(500)),
-            },
-        ) {
-            Ok(view) => Some(view),
+            })
+        }) {
+            Ok(until) => until?,
             Err(error) => {
                 tracing::debug!(%error, %pane, "cannot read typing hold; sending without it");
-                None
+                return None;
             }
         };
-        let until = if InputSource::uses_tty() {
-            let sample = match TypingRecord::load(runtime).sample(pane) {
-                Ok(sample) => sample,
-                Err(error) => {
-                    tracing::debug!(
-                        %error, %pane, "cannot stat typing tty; sending without hold"
-                    );
-                    return None;
-                }
-            };
-            let started_at = Instant::now();
-            let view = read_view()?;
-            let clients = view.typing_clients();
-            let view = TypingView::for_mux(pane.mux(), &clients, &view.presence.client_input_ms);
-            match TypingRecord::update(runtime, |record| {
-                record.observe(
-                    pane,
-                    &sample,
-                    &view,
-                    Some(started_at),
-                    Timestamp::now().as_millisecond().try_into().ok()?,
-                );
-                InputSource::Tty(record).deadline(pane, Some(hold))
-            }) {
-                Ok(until) => until,
-                Err(error) => {
-                    tracing::debug!(
-                        %error, %pane, "cannot update typing record; sending without hold"
-                    );
-                    None
-                }
-            }
-        } else {
-            let view = read_view()?;
-            InputSource::ClientClocks {
-                clients: &view.clients,
-                input_ms: &view.presence.client_input_ms,
-            }
-            .deadline(pane, Some(hold))
-        };
-        let until = i64::try_from(until?).ok()?;
+        let until = i64::try_from(until).ok()?;
         Timestamp::from_millisecond(until)
             .ok()
             .filter(|until| *until > Timestamp::now())

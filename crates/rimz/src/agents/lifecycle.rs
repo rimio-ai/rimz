@@ -170,6 +170,8 @@ pub enum LifecycleSignal {
     },
     /// The agent opened a native blocking prompt and is waiting for input in
     /// its own pane. Hook ingestion mints `ask_id`; adapters leave it absent.
+    /// `granted_mode` carries the normalized permission mode the provider
+    /// reported for this prompt when the hook names one.
     AwaitingInput {
         kind: AskKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -180,6 +182,8 @@ pub enum LifecycleSignal {
         extra_questions: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        granted_mode: Option<crate::agents::PermissionMode>,
     },
     /// The native prompt behind a waiting row was answered or dismissed. It
     /// closes the wait whose key it carries and is no proof of activity: on any

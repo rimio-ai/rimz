@@ -65,6 +65,7 @@ fn snapshot_replay_and_cacheless_fold_agree_on_the_transition() {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             false,
             AgentStatus::Waiting,
@@ -479,6 +480,7 @@ fn pre_tool_use_with_a_script_report_reaches_the_fold_and_a_plain_one_stays_drop
         detail: Some("Ship it?".to_owned()),
         extra_questions: 0,
         native_key: Some("repl_e3d5".to_owned()),
+        granted_mode: None,
     });
     script_asks.script_ask = true;
     append(&script_asks, "PreToolUse");
@@ -718,6 +720,7 @@ fn side_conversation_receipts_append_only_the_registration() {
             prior_status: None,
             transition: None,
             waiting_cleared: false,
+            cleared_ask_id: None,
             primary_event_id: None,
             events: Vec::new(),
             rotation_due: false,
@@ -1113,6 +1116,7 @@ fn read_only_tool_uses_latest_durable_waiting_state() {
                 kind: crate::agents::AskKind::Permission,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
         ),
     ] {
@@ -2539,6 +2543,7 @@ fn unfinished_spawned_child_adopts_preserving_status_and_leaves_already_adopted_
             detail: Some("approve shell".into()),
             extra_questions: 1,
             native_key: Some("tool_1".into()),
+            granted_mode: None,
         },
         &[],
     );
@@ -2850,6 +2855,7 @@ fn parent_unparked_turn_end_closes_returned_children_and_leaves_unreturned_open(
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     );
     waiting.parent_agent_id = Some(AgentSessionId::from("parent"));

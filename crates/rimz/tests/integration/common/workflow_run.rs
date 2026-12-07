@@ -145,6 +145,7 @@ pub fn asking_agent(env: &super::Env, root: &Path) -> Work {
         ask_id: None,
         detail: None,
         native_key: None,
+        granted_mode: None,
     };
     for (event, signal) in [
         ("SessionStart", LifecycleSignal::Registered),

@@ -1,6 +1,7 @@
 use super::*;
 use rimz::agents::AskKind;
-use rimz::transcript::{AskOption, AskQuestion};
+use rimz::launcher::answer::transcript_has_answer;
+use rimz::transcript::{AskOption, AskQuestion, TranscriptEntry, TranscriptKind};
 
 #[test]
 fn has_answer_never_opens_expired_buckets() {
@@ -123,6 +124,7 @@ fn ask_id_resolution_includes_waiting_subagents_in_every_scope() {
         detail: None,
         native_key: Some("native-ask".to_owned()),
         since: now,
+        granted_mode: None,
     });
     let snapshot = rimz::store::snapshot::SidebarSnapshot::build_with_agents(
         rimz::WorkspaceId::from_project_root(std::path::Path::new("/tmp/rimz-ask")),

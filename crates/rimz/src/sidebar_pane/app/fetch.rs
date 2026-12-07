@@ -511,6 +511,7 @@ struct FetchWorker {
     tab_name_memo: TabNameMemo,
     heal: heal::HealGate,
     spawn_heal: fn(heal::HealPass),
+    auto_approve: crate::harness::auto_approve::AutoApprover,
     session_listed: fn(crate::MuxName, &str) -> bool,
     read_stall: fn() -> Vec<SidebarStallItem>,
     #[cfg(test)]
@@ -531,6 +532,7 @@ pub struct IdleCycleFixture {
     cursors: Vec<super::views::Cursor>,
     renderers: Vec<super::loop_state::LoopState>,
     receivers: Vec<Receiver<Wakeup>>,
+    auto_approve_requests: Arc<Mutex<Vec<crate::harness::auto_approve::AutoApproveRequest>>>,
 }
 
 #[cfg(feature = "testkit")]
@@ -550,15 +552,28 @@ impl IdleCycleFixture {
             notification_prefs: NotificationsPrefs::default(),
         };
         let producer = PaneProducer::seeded(&runtime, &config.session_name);
-        let worker = FetchWorker::new(
+        let mut worker = FetchWorker::new(
             config,
             runtime,
             crate::diag::DiagSink::disabled(),
             producer,
             None,
         );
+        let auto_approve_requests = Arc::new(Mutex::new(Vec::new()));
+        let requests = Arc::clone(&auto_approve_requests);
+        worker.auto_approve = crate::harness::auto_approve::AutoApprover::with_spawner(
+            worker.clock.timestamp(),
+            move |request| {
+                requests
+                    .lock()
+                    .expect("auto-approve requests")
+                    .push(request.clone());
+                true
+            },
+        );
         if !frame.client_views.is_empty() {
             frame.client_view_fresh = true;
+            frame.client_view_at_ms.get_or_insert(frame.observed_at_ms);
         }
         let host_data = Arc::new(Mutex::new(HostData {
             inputs: Some(HostInputs::from_frame(frame)),
@@ -592,7 +607,48 @@ impl IdleCycleFixture {
             cursors: vec![super::views::Cursor::default(); subscribers],
             renderers: Vec::new(),
             receivers,
+            auto_approve_requests,
         }
+    }
+
+    /// Set the fetch worker's clock to a deterministic replay clock starting at
+    /// `epoch`, and align the auto-approver's observation floor with it.
+    pub fn set_clock(&mut self, epoch: jiff::Timestamp) {
+        self.worker.clock = super::clock::LoopClock::play(epoch);
+        self.worker.auto_approve.set_observed_since(epoch);
+    }
+
+    /// Advance the fetch worker's replay clock by `elapsed`.
+    pub fn advance_clock(&mut self, elapsed: Duration) {
+        self.worker.clock.advance(elapsed);
+    }
+
+    /// Record a client focus move as the room plane records a `FocusChanged`.
+    pub fn note_focus(&mut self, focused: &[PaneId], unfocused: &[PaneId], sent_at_ms: u64) {
+        let views = self.sink.host_data.lock().expect("host data").views.clone();
+        views
+            .lock()
+            .note_focus_event(focused, unfocused, sent_at_ms);
+    }
+
+    /// The `auto-approve` helper requests the host handed off since the last call,
+    /// instead of spawning them.
+    pub fn take_auto_approve_requests(
+        &mut self,
+    ) -> Vec<crate::harness::auto_approve::AutoApproveRequest> {
+        std::mem::take(
+            &mut *self
+                .auto_approve_requests
+                .lock()
+                .expect("auto-approve requests"),
+        )
+    }
+
+    /// The snapshot of the latest published fold.
+    pub fn fold_snapshot(&self) -> Option<SidebarSnapshot> {
+        let views = self.sink.host_data.lock().expect("host data").views.clone();
+        let fold = views.lock().fold.clone()?;
+        Some(fold.workspace.snapshot().clone())
     }
 
     /// Include each subscriber's real renderer application, but no painting.
@@ -807,9 +863,13 @@ impl FetchWorker {
         last_projection: Option<crate::sidebar::agent_projection::AgentProjectionPublication>,
     ) -> Self {
         let meter = TickMeter::new(TickLoop::Fetch, tick_for(config.tick_seconds));
+        let clock = super::clock::LoopClock::wall();
+        let auto_approve =
+            crate::harness::auto_approve::AutoApprover::new(&runtime, clock.timestamp());
         Self {
             observer: None,
             config,
+            auto_approve,
             runtime,
             diag,
             cursor: RollupCursor::new(),
@@ -820,7 +880,7 @@ impl FetchWorker {
             producer_cadence: ProducerCadence::default(),
             notifications: NotificationState::default(),
             remind: super::remind::RemindState::default(),
-            clock: super::clock::LoopClock::wall(),
+            clock,
             link_notifications: LinkNotificationState::default(),
             meter,
             window: FetchWindow::default(),
@@ -933,6 +993,11 @@ impl FetchWorker {
             .views
             .clone();
         let events = views.lock().take_work_focus();
+        for (sent_at_ms, panes) in &events {
+            for pane in panes {
+                self.auto_approve.saw(pane, *sent_at_ms);
+            }
+        }
         if events.is_empty() {
             return;
         }
@@ -1054,7 +1119,9 @@ impl FetchWorker {
                     sink,
                 );
             }
-            Err(error) => sink.publish(Err(error)),
+            Err(error) => {
+                sink.publish(Err(error));
+            }
         }
     }
 
@@ -1174,7 +1241,10 @@ impl FetchWorker {
                 });
             }
         }
-        sink.publish(Ok((Arc::new(fold), phase, source)));
+        let published = sink.publish(Ok((Arc::new(fold), phase, source)));
+        if let Some(fold) = published {
+            self.approve_asks(state, &fold);
+        }
         // After publication: a narrowing write waits on a mux listing, which must
         // not hold the frame.
         if let Some(roster) = roster {
@@ -1187,6 +1257,38 @@ impl FetchWorker {
             &self.config.notification_prefs,
             &self.diag,
             deliveries,
+        );
+    }
+
+    /// Feed fresh, non-withheld client focus at its source observation time
+    /// into the auto-approve memory, then run the pass on the worker clock:
+    /// every fresh client view the host sampled counts, whether or not a
+    /// sidebar is painted or the pane is any row's attention pane.
+    fn approve_asks(&mut self, state: &StatePaths, fold: &WorkspaceFold) {
+        if let Some(frame) = &fold.frame
+            && !frame.client_sample_withheld
+        {
+            if frame.client_view_fresh
+                && let Some(at_ms) = frame.client_view_at_ms
+            {
+                let views = frame.client_views.iter().map(|view| &view.pane_id);
+                for pane in frame.viewed_panes.iter().chain(views) {
+                    self.auto_approve.saw(pane, at_ms);
+                }
+            }
+            if let Some(presence) = &frame.presence
+                && let Some(at_ms) = frame.presence_views_at_ms
+            {
+                for view in &presence.client_views {
+                    self.auto_approve.saw(&view.pane_id, at_ms);
+                }
+            }
+        }
+        self.auto_approve.run(
+            fold.workspace.snapshot(),
+            state,
+            &self.runtime,
+            self.clock.timestamp(),
         );
     }
 
@@ -1603,16 +1705,18 @@ impl ResultSink {
     }
 
     /// Publish content and its views record, then completion, then wake the frozen cycle members.
+    /// Returns the published final fold for post-publish host passes without cloning its content.
     fn publish(
         &mut self,
         outcome: Result<(Arc<WorkspaceFold>, FetchPhase, SnapshotSource), String>,
-    ) {
+    ) -> Option<Arc<WorkspaceFold>> {
         let views = self
             .host_data
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .views
             .clone();
+        let mut published_final = None;
         let mut update = match outcome {
             Ok((mut fold, phase, source)) => {
                 // Compare unlocked: panes replay and paint under the views lock, and
@@ -1630,6 +1734,9 @@ impl ResultSink {
                     {
                         reuse_shared(shared, prior);
                     }
+                }
+                if phase == FetchPhase::Final {
+                    published_final = Some(Arc::clone(&fold));
                 }
                 FetchUpdate::Fold {
                     fold,
@@ -1663,6 +1770,7 @@ impl ResultSink {
         for subscriber in &self.cycle {
             let _ = subscriber.wake.try_send(Wakeup::Snapshot);
         }
+        published_final
     }
 
     fn notify(&self, workspace_id: &crate::WorkspaceId, session_name: &str, event: SidebarEvent) {

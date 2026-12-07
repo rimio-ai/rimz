@@ -5024,3 +5024,253 @@ fn fetch_fixture_refuses_producer_mux_subprocesses() {
         "unexpected panic message: {message}"
     );
 }
+
+fn auto_approve_test_snapshot(
+    workspace_id: &WorkspaceId,
+    pane_id: &PaneId,
+    ask_hex: &str,
+    since: jiff::Timestamp,
+    now: jiff::Timestamp,
+) -> SidebarSnapshot {
+    let mut agent = crate::testkit::agent_state("claude", "sess-aa", since);
+    agent.status = crate::agents::AgentStatus::Waiting;
+    agent.waiting_since = Some(since);
+    agent.mode = Some(crate::agents::PermissionMode::AutoApprove);
+    agent.open_ask = Some(crate::agents::OpenAsk {
+        id: crate::ids::AskId::parse(&format!("ask_{ask_hex}")).expect("ask id"),
+        kind: crate::agents::AskKind::Permission,
+        extra_questions: 0,
+        detail: Some("Bash: ls".to_owned()),
+        since,
+        native_key: None,
+        granted_mode: Some(crate::agents::PermissionMode::Auto),
+    });
+    let mut snapshot = SidebarSnapshot::build_with_agents(workspace_id.clone(), vec![agent], now);
+    Arc::make_mut(&mut snapshot.agent_panes).push(crate::store::snapshot::PaneAgent {
+        checkout: None,
+        root_lane: false,
+        lane: None,
+        kind: AgentKind::new_unchecked("claude"),
+        kind_ordinal: None,
+        name: None,
+        name_explicit: false,
+        profile: None,
+        role: None,
+        channel: None,
+        agent_id: Some(AgentSessionId::from("sess-aa")),
+        pane_id: pane_id.clone(),
+        pane_pid: None,
+        worktree_path: None,
+        worktree_branch: None,
+    });
+    snapshot
+}
+
+#[test]
+fn publish_fold_publishes_before_running_auto_approve() {
+    let fixture = FetchFixture::new();
+    let mut worker = fixture.worker();
+    let since = jiff::Timestamp::from_second(1_700_000_000).expect("ts");
+    let due = since + Duration::from_secs(5 * 60 + 5);
+    let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let snapshot = auto_approve_test_snapshot(
+        &fixture.workspace_id,
+        &agent_pane,
+        "00000000000000a1",
+        since,
+        due,
+    );
+    let views = fixture.host_data.lock().unwrap().views.clone();
+    let observed_at_spawn = Arc::new(Mutex::new(Vec::new()));
+    let probe = Arc::clone(&observed_at_spawn);
+    worker.clock = super::super::clock::LoopClock::play(due);
+    worker.auto_approve =
+        crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+            let guard = views.lock();
+            probe.lock().unwrap().push((
+                request.ask_id.clone(),
+                guard.revision,
+                guard.fold.is_some(),
+            ));
+            true
+        });
+    let (wake, _events) = wake_channel();
+    let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+    worker.publish_fold(
+        &fixture.state,
+        frameless(snapshot),
+        FetchPhase::Final,
+        SnapshotSource::Cached,
+        &mut sink,
+    );
+    let seen = observed_at_spawn.lock().unwrap();
+    assert_eq!(
+        seen.as_slice(),
+        [(
+            crate::ids::AskId::parse("ask_00000000000000a1").unwrap(),
+            1,
+            true
+        )],
+        "auto-approve must run after sink.publish has published the fold"
+    );
+}
+
+#[test]
+fn approve_asks_ignores_carried_or_withheld_client_views() {
+    let fixture = FetchFixture::new();
+    let since = jiff::Timestamp::from_second(1_700_000_000).expect("ts");
+    let young = since + Duration::from_secs(60);
+    let young_ms = young.as_millisecond() as u64;
+    let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let snapshot = auto_approve_test_snapshot(
+        &fixture.workspace_id,
+        &agent_pane,
+        "00000000000000a2",
+        since,
+        young,
+    );
+    let view = crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: agent_pane.clone(),
+    };
+
+    let before_ms = (since - Duration::from_secs(10)).as_millisecond() as u64;
+    for (
+        label,
+        client_view_fresh,
+        client_sample_withheld,
+        client_view_at_ms,
+        presence_views_at_ms,
+    ) in [
+        (
+            "carried-over non-fresh frame views",
+            false,
+            false,
+            None,
+            None,
+        ),
+        (
+            "withheld fresh frame views",
+            true,
+            true,
+            Some(young_ms),
+            None,
+        ),
+        ("withheld presence views", false, true, None, Some(young_ms)),
+        (
+            "cached presence stamped newer than source observation",
+            false,
+            false,
+            None,
+            Some(before_ms),
+        ),
+        (
+            "fresh frame view observed before ask opened",
+            true,
+            false,
+            Some(before_ms),
+            None,
+        ),
+    ] {
+        let mut worker = fixture.worker();
+        let spawned = Arc::new(Mutex::new(Vec::new()));
+        let sink_log = Arc::clone(&spawned);
+        worker.clock = super::super::clock::LoopClock::play(young);
+        worker.auto_approve =
+            crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+                sink_log.lock().unwrap().push(request.clone());
+                true
+            });
+        let mut frame = crate::sidebar::frame::assemble_frame(
+            Vec::new(),
+            young_ms,
+            worker.config.session_name.clone(),
+        );
+        frame.viewed_panes = vec![agent_pane.clone()];
+        frame.client_views = vec![view.clone()];
+        frame.client_view_fresh = client_view_fresh;
+        frame.client_sample_withheld = client_sample_withheld;
+        frame.client_view_at_ms = client_view_at_ms;
+        frame.presence_views_at_ms = presence_views_at_ms;
+        if presence_views_at_ms.is_some() {
+            frame.presence = Some(crate::store::snapshot::PresenceSample {
+                human_clients: 1,
+                last_input_ms: None,
+                client_input_ms: Default::default(),
+                client_views: vec![view.clone()],
+                sampled_at_ms: young_ms,
+            });
+        }
+        let fold = WorkspaceFold {
+            sampled_at: Instant::now(),
+            workspace: WorkspaceSnapshot(snapshot.clone()),
+            frame: Some(Arc::new(frame)),
+        };
+        let (wake, _events) = wake_channel();
+        let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+        worker.publish_fold(
+            &fixture.state,
+            fold,
+            FetchPhase::Final,
+            SnapshotSource::Cached,
+            &mut sink,
+        );
+        assert!(
+            spawned.lock().unwrap().is_empty(),
+            "{label} must not count as a fresh focus visit"
+        );
+    }
+}
+
+#[test]
+fn approve_asks_uses_worker_clock_not_wall_clock() {
+    let fixture = FetchFixture::new();
+    let mut worker = fixture.worker();
+    // Synthetic timestamp years in the past so wall clock (`Timestamp::now()`)
+    // would immediately treat the ask as due.
+    let since = jiff::Timestamp::from_second(1_580_000_000).expect("ts");
+    let young = since + Duration::from_secs(60);
+    let agent_pane = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let snapshot = auto_approve_test_snapshot(
+        &fixture.workspace_id,
+        &agent_pane,
+        "00000000000000a3",
+        since,
+        young,
+    );
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let sink_log = Arc::clone(&spawned);
+    worker.clock = super::super::clock::LoopClock::play(young);
+    worker.auto_approve =
+        crate::harness::auto_approve::AutoApprover::with_spawner(since, move |request| {
+            sink_log.lock().unwrap().push(request.reason);
+            true
+        });
+    let (wake, _events) = wake_channel();
+    let (mut sink, _reader) = single_sink(fixture.host_data.clone(), wake);
+    worker.publish_fold(
+        &fixture.state,
+        frameless(snapshot.clone()),
+        FetchPhase::Final,
+        SnapshotSource::Cached,
+        &mut sink,
+    );
+    assert!(
+        spawned.lock().unwrap().is_empty(),
+        "ask is only 60s old on the worker clock and must not use wall clock"
+    );
+
+    worker.clock.advance(Duration::from_secs(4 * 60));
+    worker.publish_fold(
+        &fixture.state,
+        frameless(snapshot),
+        FetchPhase::Final,
+        SnapshotSource::Cached,
+        &mut sink,
+    );
+    assert_eq!(
+        *spawned.lock().unwrap(),
+        [crate::harness::auto_approve::AutoApproveReason::Due],
+        "advancing the worker clock past 5 minutes makes the ask due"
+    );
+}

@@ -952,6 +952,7 @@ fn background_scripts_join_the_shells_and_the_count_past_the_threshold() {
         extra_questions: 0,
         native_key: Some("repl_e3d5".to_owned()),
         since: fixed_now(),
+        granted_mode: None,
     });
     asking.background_scripts = vec![BackgroundScript {
         held_by: Some("repl_e3d5".to_owned()),

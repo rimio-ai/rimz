@@ -99,11 +99,23 @@ pub(super) enum ClaudeHook {
     PostToolUse(ClaudePostToolUse),
     PermissionRequest {
         tool_name: Option<String>,
+        granted_mode: Option<crate::agents::PermissionMode>,
     },
     PreCompact,
     PostCompact(ClaudePostCompact),
     SessionEnd,
     Other,
+}
+
+fn decode_granted_mode(raw: &str) -> Option<crate::agents::PermissionMode> {
+    use crate::agents::PermissionMode;
+    match raw.trim() {
+        "auto" => Some(PermissionMode::Auto),
+        "default" => Some(PermissionMode::Ask),
+        "plan" => Some(PermissionMode::Plan),
+        "bypassPermissions" => Some(PermissionMode::Yolo),
+        _ => None,
+    }
 }
 
 impl ClaudeHook {
@@ -130,6 +142,9 @@ impl ClaudeHook {
             "PostToolUse" => Self::PostToolUse(ClaudePostToolUse::decode(payload)),
             "PermissionRequest" => Self::PermissionRequest {
                 tool_name: str_field(payload, "tool_name"),
+                granted_mode: str_field(payload, "permission_mode")
+                    .as_deref()
+                    .and_then(decode_granted_mode),
             },
             "PreCompact" => Self::PreCompact,
             "PostCompact" => Self::PostCompact(ClaudePostCompact::decode(payload)),

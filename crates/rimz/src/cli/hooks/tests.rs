@@ -3895,6 +3895,7 @@ fn an_antigravity_rest_report_rests_a_waiting_row_and_closes_its_ask() {
             ask_id: Some(rimz::ids::AskId::new()),
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     );
     store

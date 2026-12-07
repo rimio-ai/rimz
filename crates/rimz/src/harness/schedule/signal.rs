@@ -800,6 +800,7 @@ mod tests {
                     ask_id: None,
                     detail: None,
                     native_key: None,
+                    granted_mode: None,
                 },
                 "agent.waiting",
                 false,

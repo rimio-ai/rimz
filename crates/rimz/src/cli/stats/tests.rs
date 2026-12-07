@@ -3301,6 +3301,34 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
         "stall interrupts are assist records: {interrupts:?}"
     );
     records.extend(interrupts.unwrap());
+    let auto_approvals = [
+        serde_json::json!({
+            "at": ts(4_178), "assist": "auto_approve", "kind": "claude",
+            "agent_id": "session-6", "label": "@claude",
+            "ask_id": "ask_0000000000000001", "waited_secs": 62,
+            "outcome": "confirmed",
+        }),
+        serde_json::json!({
+            "at": ts(4_179), "assist": "auto_approve", "kind": "claude",
+            "agent_id": "session-6", "label": "@claude",
+            "ask_id": "ask_0000000000000002", "waited_secs": 65,
+            "outcome": "unconfirmed",
+        }),
+        serde_json::json!({
+            "at": ts(4_180), "assist": "auto_approve", "kind": "claude",
+            "agent_id": "session-6", "label": "@claude",
+            "ask_id": "ask_0000000000000003", "waited_secs": 70,
+            "outcome": { "failed": { "reason": "pane write failed" } },
+        }),
+    ]
+    .into_iter()
+    .map(serde_json::from_value::<AssistRecord>)
+    .collect::<Result<Vec<_>, _>>();
+    assert!(
+        auto_approvals.is_ok(),
+        "auto approvals are assist records: {auto_approvals:?}"
+    );
+    records.extend(auto_approvals.unwrap());
     let stats = AssistStats::from_records("7d", records);
 
     assert_eq!(
@@ -3314,6 +3342,7 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
             stall_notices: 0,
             stall_nudges: 1,
             stall_interrupts: 3,
+            auto_approvals: 2,
             resident_launches: 0,
             judge_declines: 0,
             model_aliases: 0,
@@ -3350,20 +3379,25 @@ fn assists_fold_rolls_up_benefit_and_keeps_failed_attempts_forensics() {
                 ("soft_compacts", 1),
                 ("stall_nudges", 1),
                 ("stall_interrupts", 1),
+                ("auto_approvals", 1),
             ]
             .into(),
         }
     );
     assert_eq!(
         stats.events.len(),
-        21,
+        24,
         "every assist outcome stays forensic"
     );
-    assert_eq!(stats.timeline(0, false).0.len(), 14);
-    assert_eq!(stats.timeline(0, true).0.len(), 21);
+    assert_eq!(stats.timeline(0, false).0.len(), 16);
+    assert_eq!(stats.timeline(0, true).0.len(), 24);
     assert_eq!(
         serde_json::to_value(&stats.rollup).unwrap()["stall_interrupts"],
         3
+    );
+    assert_eq!(
+        serde_json::to_value(&stats.rollup).unwrap()["auto_approvals"],
+        2
     );
     assert_eq!(
         serde_json::to_value(&stats.rollup).unwrap()["soft_compacts"],

@@ -1520,6 +1520,7 @@ fn turn_ended_waiting_permission_only_nudges_auto_mode() {
             detail: Some("shell: cargo test".to_owned()),
             native_key: None,
             since: agent.last_activity,
+            granted_mode: None,
         });
         agent
             .context

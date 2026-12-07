@@ -206,6 +206,7 @@ fn session_exit_fails_a_registered_session_that_was_not_at_rest() {
                     detail: None,
                     extra_questions: 0,
                     native_key: None,
+                    granted_mode: None,
                 },
             ],
         ),
@@ -2356,6 +2357,7 @@ fn parked_run_resumes_at_a_blocking_prompt() {
         ask_id: None,
         detail: None,
         native_key: None,
+        granted_mode: None,
     });
 }
 
@@ -3329,6 +3331,7 @@ fn live_status_keeps_raw_waiting_with_permission_review_evidence() {
         detail: None,
         native_key: None,
         since,
+        granted_mode: None,
     });
     for mode in [Some(PermissionMode::Auto), None] {
         agent.mode = mode;
@@ -4412,6 +4415,7 @@ fn an_in_turn_signal_ends_a_hold_and_an_early_resume_gives_back_the_rest() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     ];
     for signal in in_turn {

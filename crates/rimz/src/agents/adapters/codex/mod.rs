@@ -2339,6 +2339,7 @@ fn map_codex_lifecycle_signal(
         ask_id: None,
         detail: None,
         native_key: None,
+        granted_mode: None,
     };
     Some(match hook {
         CodexHook::SessionStart(start) => start.source.session_start_compaction_echo(),

@@ -2,6 +2,7 @@
 
 pub mod agent_join;
 pub mod agent_pane;
+pub mod answer;
 pub mod checkout;
 pub mod child_resume;
 pub mod context;

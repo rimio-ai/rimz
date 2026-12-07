@@ -241,6 +241,7 @@ fn stop_on_resting_plan_becomes_plan_approval_with_detail() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         }
     );
     let questions = hook_output(&CodexAdapter, "Stop", &payload)
@@ -387,6 +388,7 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         }
     );
     assert_eq!(permission.task.as_deref(), Some("review"));
@@ -411,6 +413,7 @@ fn root_and_child_lifecycle_events_keep_identity_boundaries() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         }
     );
     assert_eq!(question.task.as_deref(), Some("review"));

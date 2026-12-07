@@ -239,6 +239,7 @@ mod tests {
             detail: None,
             native_key: None,
             since: agent.last_activity,
+            granted_mode: None,
         });
         if asynchronous {
             let open = agent.open_ask.take().unwrap();
@@ -307,6 +308,7 @@ mod tests {
             detail: Some("Allow rm -rf build?".to_owned()),
             native_key: Some("ui_prompt:1".to_owned()),
             since: agent.last_activity,
+            granted_mode: None,
         });
         let ask = read_open_ask(&paths, &agent, None).unwrap().unwrap();
         assert_eq!(ask.route, AskRoute::Shell);

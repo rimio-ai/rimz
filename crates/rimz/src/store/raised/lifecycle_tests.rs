@@ -387,6 +387,7 @@ fn armed_outcomes_drop_failed_interrupted_or_unseen_turns_but_wait_for_backgroun
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             None,
             Some(RaisedAskState::Armed),

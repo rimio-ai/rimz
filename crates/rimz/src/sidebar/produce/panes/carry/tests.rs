@@ -484,6 +484,8 @@ fn omitted_tab_is_recreated_from_prior_metadata() {
         focus_origin: Default::default(),
         client_view_fresh: false,
         client_sample_withheld: false,
+        client_view_at_ms: None,
+        presence_views_at_ms: None,
         topology_stamp_ms: None,
         produced_at_ms: 1,
         observed_at_ms: 1,

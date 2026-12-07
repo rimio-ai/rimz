@@ -772,6 +772,7 @@ fn lifecycle_signal(
                     ask_id: None,
                     detail: None,
                     native_key: tool.tool_use_id,
+                    granted_mode: None,
                 })
         }
         "PermissionRequest" => {
@@ -784,6 +785,7 @@ fn lifecycle_signal(
                 ask_id: None,
                 detail: None,
                 native_key: tool.tool_use_id,
+                granted_mode: None,
             })
         }
         "Stop" => {

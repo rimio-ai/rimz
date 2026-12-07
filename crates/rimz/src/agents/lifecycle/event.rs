@@ -236,6 +236,7 @@ mod tests {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             })
         );
         assert!(!CONDITION_CHECKPOINT.contains(&LifecycleSignal::ToolUsed {

@@ -34,15 +34,24 @@ pub(super) fn record_native_answer(
     };
 
     let open_ask = latest_open_native_ask(store, agent.spec().kind, agent_id.as_str());
-    // `rimz answer` can append its confirmation before Claude's PostToolUse
-    // hook reaches this writer. Keep the newest ask identity even when that
-    // confirmation already closed it, so the idempotent append suppresses the
-    // native duplicate rather than emitting a legacy id-less answer.
-    let ask_id = latest_native_ask_id(store, agent.spec().kind, agent_id.as_str());
+    let state = agent_state(store, agent, agent_id);
+    // Prefer the cleared ask id from the lifecycle receipt (which covers
+    // native permission asks that wrote no `TranscriptKind::Ask` entry),
+    // then any still-open native ask on the row, then the newest transcript
+    // `Ask` entry (`rimz answer` can close it before Claude's PostToolUse
+    // arrives, so keeping the id lets idempotent append suppress duplicates).
+    let ask_id = recorded
+        .and_then(|recorded| recorded.receipt.cleared_ask_id.clone())
+        .or_else(|| {
+            state
+                .as_ref()
+                .and_then(|state| state.open_ask.as_ref())
+                .map(|ask| ask.id.clone())
+        })
+        .or_else(|| latest_native_ask_id(store, agent.spec().kind, agent_id.as_str()));
     if rimz::harness::hook_drain::is_replay() && ask_id.is_none() {
         return;
     }
-    let state = agent_state(store, agent, agent_id);
     let awaiting = recorded.is_some_and(|recorded| recorded.receipt.waiting_cleared)
         || state
             .as_ref()
@@ -73,7 +82,15 @@ pub(super) fn record_native_answer(
         answer,
     );
     entry.channel = channel;
-    entry.from = Some(rimz::transcript::HUMAN_FROM.to_owned());
+    let from = if ask_id
+        .as_ref()
+        .is_some_and(|id| rimz::store::auto_approve::is_sent(store.paths(), id))
+    {
+        rimz::transcript::HARNESS_FROM
+    } else {
+        rimz::transcript::HUMAN_FROM
+    };
+    entry.from = Some(from.to_owned());
     entry.answers = answers.to_vec();
     entry.id = ask_id;
     stamp_parent(&mut entry, state.as_ref());
@@ -230,7 +247,12 @@ pub(super) fn record_conversation(
                 answer.answer.clone(),
             );
             entry.id = Some(id.clone());
-            entry.from = Some(rimz::transcript::HUMAN_FROM.to_owned());
+            let from = if rimz::store::auto_approve::is_sent(store.paths(), id) {
+                rimz::transcript::HARNESS_FROM
+            } else {
+                rimz::transcript::HUMAN_FROM
+            };
+            entry.from = Some(from.to_owned());
             entry.answers = vec![rimz::transcript::AskAnswer {
                 question: None,
                 chosen: vec![answer.answer.clone()],
@@ -379,7 +401,9 @@ pub(super) fn record_conversation(
                 // prompt would otherwise become the user's answer.
                 let fallback_prompt = if *origin == SectionOrigin::Human
                     && section.record.is_none()
-                    && let Some(ask_id) = open_ask_id.take()
+                    && let Some(ask_id) = open_ask_id
+                        .take()
+                        .filter(|id| !rimz::store::auto_approve::is_sent(store.paths(), id))
                 {
                     let fallback = entry.clone();
                     entry.entry = rimz::transcript::TranscriptKind::Answer;
@@ -594,7 +618,7 @@ pub(super) fn record_turn_error_entry(
 
 /// The lane name a hook transcript entry carries: the row's lane, none for a
 /// row stored without one, and the checkout's own lane when there is no row.
-pub(in crate::cli) fn entry_lane_name(
+pub(super) fn entry_lane_name(
     workspace: &ResolvedWorkspace,
     state: Option<&rimz::agents::AgentState>,
     checkout: Option<&str>,

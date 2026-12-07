@@ -135,6 +135,7 @@ impl StatePaths {
             self.live_roster.clone(),
             self.pending_recovery.clone(),
             self.idle_stop_requests.clone(),
+            self.auto_approve_claims.clone(),
             self.last_death_marker.clone(),
             self.doctor_watermark.clone(),
             self.auto_gc_stamp.clone(),
@@ -1048,6 +1049,10 @@ fn state_paths_resolve_under_the_home() {
     assert_eq!(
         paths.idle_stop_requests,
         paths.root.join("records/idle-stop.json")
+    );
+    assert_eq!(
+        paths.auto_approve_claims,
+        paths.root.join("records/auto-approve.json")
     );
     assert_eq!(paths.workspace_lock.file_name().unwrap(), "workspace.lock");
     assert_eq!(paths.events_log, paths.root.join("log/events.log.jsonl"));

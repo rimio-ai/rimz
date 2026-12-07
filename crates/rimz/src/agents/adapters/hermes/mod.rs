@@ -295,6 +295,7 @@ impl HookCapability for HermesAdapter {
                 detail: None,
                 native_key: optional_payload_string(extra, &["request_id"]),
                 extra_questions: 0,
+                granted_mode: None,
             },
             "on_human_input_resolved" => LifecycleSignal::AskResolved {
                 native_key: optional_payload_string(extra, &["request_id"]),

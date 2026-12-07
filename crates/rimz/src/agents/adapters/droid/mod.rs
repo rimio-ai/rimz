@@ -477,6 +477,7 @@ fn notification_signal(notification: &DroidNotification) -> Option<LifecycleSign
         ask_id: None,
         detail: notification.message.clone(),
         native_key: None,
+        granted_mode: None,
     })
 }
 
