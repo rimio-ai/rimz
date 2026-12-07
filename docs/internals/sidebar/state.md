@@ -208,7 +208,7 @@ The host starts its lanes when its first pane subscribes. The fetch worker skips
 
 | Thread | Owns |
 | --- | --- |
-| Fetch worker (essential) | Pane and workspace publication, group roots, notifications, unread reconciliation, and tab-status names. |
+| Fetch worker (essential) | Pane and workspace publication, group roots, notifications, unread reconciliation, tab-status names, and the [delayed auto-approve](./sidebar.md#delayed-auto-approve) pass. |
 | Mirror dispatcher | Ranked hidden-layout offers, with four shared slots and a 150 ms input-rest deadline. |
 | Cache refresher (essential) | Consumes the fetch worker's sampled fold for TTL-gated git, PR, accounts, usage, credits, cohort effort and unattended recovery. Due tasks, messages and background-view repair still run when fold acquisition fails ([rimzd.md](../rimzd.md#who-repairs-and-when)). |
 | View-effects worker | Offloads locked read-mark writes and focus-anchor clears from attachment render loops while maintaining an in-memory pending read-mark overlay until disk persistence completes. |

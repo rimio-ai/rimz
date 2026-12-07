@@ -218,6 +218,7 @@ The rollup counts only assists that took effect. In the held dashboard and in `-
 | stall notice | it has no error once queued for the parent, including a notice later withdrawn because its child run ended before delivery |
 | stall nudge | it has no error once queued for the teammate, and counts under `stall_nudges` even when the immediate boundary attempt misses |
 | stall interrupt | the note was typed (`stop_confirmed` or `stop_not_confirmed`) or the interrupt key was pressed (`stopped_not_typed`) with no error, counting under `stall_interrupts` |
+| auto-approve | once-allow was pressed (`confirmed` or `unconfirmed`), counting under `auto_approvals` |
 | auto-continue, cache keepalive, smart-compaction reminder, ceiling compaction, idle compaction, flip compaction | it was delivered |
 | idle stop | the agent's pane closed, even with a cleanup error |
 | hibernation | it froze, or a deepening step reclaimed more than 0 bytes |

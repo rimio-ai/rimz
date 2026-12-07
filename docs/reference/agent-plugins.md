@@ -316,7 +316,7 @@ exec rimz hooks feed --source mybot --event "$event"
 
 `--source` is the plugin's `kind`. `--event` is optional. Without it, RimZ reads the event from `hook_event_name`, and when both are given they must match.
 
-`rimz hooks feed` prints nothing on stdout for a plugin event. A dropped envelope and empty stdin still exit 0. Nonempty stdin that is not JSON exits 1 with `error: parsing hook payload`. RimZ never answers a prompt on the agent's behalf: the user answers in the agent's own UI. Before setting `native-ask-ui = true`, confirm that an empty, successful hook response leaves the agent's prompt in place.
+`rimz hooks feed` prints nothing on stdout for a plugin event. A dropped envelope and empty stdin still exit 0. Nonempty stdin that is not JSON exits 1 with `error: parsing hook payload`. Plugin hooks stay neutral so the user answers in the agent's own UI (delayed `auto-approve` is opt-in and local-only on eligible built-in adapters, never plugins). Before setting `native-ask-ui = true`, confirm that an empty, successful hook response leaves the agent's prompt in place.
 
 ## Probe contracts
 

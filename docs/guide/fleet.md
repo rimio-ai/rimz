@@ -330,6 +330,7 @@ The permission mode is the setting you change per task rather than per profile: 
 | --- | --- | --- |
 | `-ask` | keep native permission prompts where supported | `--permission-mode default` |
 | `-auto` | auto-accept the provider's routine actions | `--permission-mode auto` |
+| `-auto-approve` | run Auto, and press once-allow on native permission prompts raised in granted Auto mode after 5 minutes unless you had the pane in front of you (local-only, eligible providers; Manual fallback stays manual) | `--permission-mode auto` |
 | `-plan` | start in plan mode where supported | `--permission-mode plan` |
 | `-yolo` | skip the provider's prompts entirely | `--dangerously-skip-permissions` |
 
@@ -343,7 +344,7 @@ rimz agents codex-yolo      # codex --dangerously-bypass-approvals-and-sandbox
 rimz agents claude --yolo   # the same mode as a flag
 ```
 
-The same choice is `--ask`, `--auto-approve`, or `--yolo` on the command line, and the `mode` field in a profile, where it becomes that profile's default (`auto-approve` is local-only and refused in repository `.rimz/config.toml`). Without a selected mode, Claude, Codex and OpenCode launch Auto; Pi always maps to Yolo without flags because it has no permission system. Other kinds keep their existing defaults. Every kind takes `-ask` and `-plan`; OpenCode also takes `-auto` and `-auto-approve`, and Pi takes `-auto`, `-auto-approve`, and `-yolo`, even though those cells need no flag. Availability is in the [cell reference](../reference/cli/agents.md#permission-mode-cells), and the exact flags and mappings are in the [permission-mode table](../reference/agent-support.md#permission-modes).
+The same choice is `--ask`, `--auto-approve`, or `--yolo` on the command line, and the `mode` field in a profile, where it becomes that profile's default (`auto-approve` is local-only and refused in repository `.rimz/config.toml`; its delay and hold rules live in [delayed auto-approve](./configuration.md#delayed-auto-approve)). Without a selected mode, Claude, Codex and OpenCode launch Auto; Pi always maps to Yolo without flags because it has no permission system. Other kinds keep their existing defaults. Every kind takes `-ask` and `-plan`; OpenCode also takes `-auto` and `-auto-approve`, and Pi takes `-auto`, `-auto-approve`, and `-yolo`, even though those cells need no flag. Availability is in the [cell reference](../reference/cli/agents.md#permission-mode-cells), and the exact flags and mappings are in the [permission-mode table](../reference/agent-support.md#permission-modes).
 
 ## See also
 

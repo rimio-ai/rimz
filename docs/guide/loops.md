@@ -365,9 +365,11 @@ The line is `harness.smart_compact`, default `258k` tokens. Set a token count li
 
 ## Permissions for an unattended run
 
-An unattended run has to get past permission prompts without you. Two patterns cover it, and they combine.
+An unattended run has to get past permission prompts without you. Three patterns cover it, and they combine.
 
-Answer in the agent's own UI to keep the full record. A [handler that answers](./notifications.md#handlers-that-answer) sends the answer with `rimz pane send`. The prompt, the answer, and the tool run then stay in the agent's transcript, as if you had typed it. Use this when the decisions belong on the record.
+Answer in the agent's own UI to keep the full record. A [handler that answers](./notifications.md#handlers-that-answer) sends the answer with `rimz pane send`. The prompt, the answer, and the tool run then stay in the agent's transcript, as if you had typed it. Use this when custom policy decides each prompt on the record.
+
+Use local `auto-approve` mode when you want the provider's automatic reviewer first and a delayed fallback for anything it escalates. Passing `--auto-approve` (or setting `mode = "auto-approve"` in a local profile) on an eligible provider such as Claude launches in Auto mode and keeps the prompt on screen. RimZ approves only native permission prompts raised in granted Auto mode (`permission_mode = "auto"`), so a Claude Manual fallback stays manual. If an eligible permission prompt stays open for 5 minutes and you have not had the pane in front of you while it was open, RimZ presses once-allow at most once, records an `auto_approve` assist in `rimz stats`, and logs a RimZ-origin transcript answer. Claude refuses an unattended safety-check prompt by itself after 2 minutes, before RimZ would press it, while a prompt from a `permissions.ask` rule is confirmed at 5 minutes ([delayed auto-approve](./configuration.md#delayed-auto-approve)). Questions, plan approvals, and raised asks still wait for you, and repository `.rimz/config.toml` cannot enable `auto-approve`.
 
 Use the agent's bypass flag when the run cannot afford to stop. `--yolo` on the task's `rimz agents` command passes the adapter's bypass flag (`claude --dangerously-skip-permissions`, `codex --dangerously-bypass-approvals-and-sandbox`), and `--ask` keeps the provider's prompts. These are the [permission modes](./fleet.md#set-a-permission-mode) every launch takes. With a bypass flag, the agent skips permission events at the source, so RimZ records no per-decision audit trail, only sessions, completions, and failures. Use it only where you accept that gap.
 
