@@ -840,27 +840,42 @@ fn mux_fixture() -> Mux {
 
 #[test]
 fn zellij_graphics_capability_names_each_probe_outcome() {
+    use rimz::config::PixelMode;
+
     let cases = [
         (
             ZellijKittyGraphics::Supported,
-            "supported by the host terminal; Zellij rooms still draw cell art (Zellij rejects the placement the pixel tier uses)",
+            PixelMode::Auto,
+            "supported by the host terminal; the sidebar draws meters, budget bars, and logos as pixels and pets as cells",
+        ),
+        (
+            ZellijKittyGraphics::Supported,
+            PixelMode::Off,
+            "supported by the host terminal; the sidebar draws cells because `[theme.display] pixel = \"off\"`",
         ),
         (
             ZellijKittyGraphics::Unsupported,
+            PixelMode::Auto,
             "unsupported by host terminal",
         ),
         (
             ZellijKittyGraphics::NoReply,
+            PixelMode::Auto,
             "graphics disabled or session predates Zellij 0.45",
         ),
         (
             ZellijKittyGraphics::BelowMinimum,
+            PixelMode::Auto,
             "requires Zellij >= 0.45.0",
         ),
-        (ZellijKittyGraphics::NotProbed, "not probed"),
+        (
+            ZellijKittyGraphics::NotProbed,
+            PixelMode::Auto,
+            "not probed",
+        ),
     ];
 
-    for (kitty_graphics, expected) in cases {
+    for (kitty_graphics, pixel_mode, expected) in cases {
         let out = strip(|w| {
             let mut kv = KeyVals::new();
             let mut tally = Tally::default();
@@ -871,6 +886,7 @@ fn zellij_graphics_capability_names_each_probe_outcome() {
                     meets_min_version: true,
                     min_version: (0, 44, 0),
                     kitty_graphics,
+                    pixel_mode,
                 })),
             );
             kv.render(w)
@@ -914,6 +930,7 @@ fn zellij_graphics_capability_does_not_degrade_doctor_health() {
                 meets_min_version: true,
                 min_version: (0, 44, 0),
                 kitty_graphics,
+                pixel_mode: rimz::config::PixelMode::Auto,
             })),
         );
 
