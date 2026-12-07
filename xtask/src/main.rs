@@ -155,7 +155,7 @@ const TASKS: &[TaskInfo] = &[
     TaskInfo {
         name: "coverage",
         summary: "Run the instrumented nextest coverage suite.",
-        runs: "scheduled instrumented suite: cargo llvm-cov nextest --lcov --output-path target/ci/coverage/lcov.info",
+        runs: "scheduled instrumented suite: cargo llvm-cov nextest --lcov --output-path target/ci/coverage/lcov.info, profiles merged per binary",
     },
     TaskInfo {
         name: "semver",
