@@ -31,7 +31,7 @@ The house style is explicit Rust, and [rust-conventions.md](./docs/contributing/
 
 - **Fail-fast at the point of use.** The room always opens: a configuration problem warns at entry, and the room runs as if that setting were absent. A configured capability that cannot work fails with the fix at the command that uses it, and that command never reads a broken setting as absent where that would change the account it runs on. Best-effort is for latency and enrichment, never for a precondition the user switched on.
 - `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states, with a comment naming why the state is impossible.
-- Wrap source comments by hand to the width of the code around them, at most 100 columns: a harness rule against hard-wrapping prose covers messages and Markdown, not source comments.
+- Source comments wrap to 100 columns through `cargo xtask fmt --fix` (and `cargo xtask gate`), not bare `cargo fmt`; wrap by hand only what rustfmt skips, such as macro calls it cannot parse. A harness rule against hard-wrapping prose covers messages and Markdown, not source comments.
 - A refactor you noticed on the way becomes a note unless it blocks you.
 - Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when the runtime shape changes, and [DESIGN.md](./DESIGN.md) only when a product or runtime invariant changes.
 - Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a pull request, except for the link retargets [docs/AGENTS.md](./docs/AGENTS.md) asks of a moved page: it is written as a standalone change once the work merges.
@@ -53,7 +53,7 @@ These hold for a change anywhere in the tree, and no gate catches a skipped one.
 
 [gates.md](./docs/contributing/gates.md) defines the gate stack and the test profiles.
 
-- While iterating, run `cargo fmt --all`, then `cargo xtask check`, then `cargo xtask lint`, and `cargo xtask doc` when you touched rustdoc or narrowed an item's visibility.
+- While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`, and `cargo xtask doc` when you touched rustdoc or narrowed an item's visibility.
 - Run `cargo xtask gate` before a PR or hand-off, on a cold or loaded tree with `RIMZ_XTASK_TIMEOUT=60m` set. Escalate past it ([journey, live, perf, externals, full CI](./docs/contributing/gates.md#past-gate)) when the change touches those surfaces, their fixtures, or shared infrastructure.
 - Run one Cargo-family command at a time in a worktree. When another worktree's Cargo process holds the lock, start yours and let it queue.
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never a bare `cargo test`, `cargo nextest run`, or a test binary: those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`.
