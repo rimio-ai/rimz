@@ -228,7 +228,7 @@ fn support_report_is_a_first_class_no_arg_task() {
 }
 
 #[test]
-fn fmt_accepts_whole_tree_and_staged_modes() {
+fn fmt_accepts_whole_tree_fix_and_staged_modes() {
     assert!(task_info("fmt").is_some());
     assert_eq!(
         parse_args(&args(&["fmt"])).unwrap(),
@@ -237,22 +237,26 @@ fn fmt_accepts_whole_tree_and_staged_modes() {
             args: &[],
         },
     );
-    let argv = args(&["fmt", "--staged"]);
-    let parsed = parse_args(&argv);
-    assert!(parsed.is_ok(), "staged mode must be accepted: {parsed:?}");
-    assert_eq!(
-        parsed.unwrap(),
-        Action::Run {
-            task: "fmt",
-            args: &argv[1..],
-        },
-    );
+    for flag in ["--fix", "--staged"] {
+        let argv = args(&["fmt", flag]);
+        let parsed = parse_args(&argv);
+        assert!(parsed.is_ok(), "{flag} mode must be accepted: {parsed:?}");
+        assert_eq!(
+            parsed.unwrap(),
+            Action::Run {
+                task: "fmt",
+                args: &argv[1..],
+            },
+        );
+    }
 }
 
 #[test]
 fn fmt_rejects_unknown_or_extra_arguments() {
     for argv in [
         args(&["--anything-else"]),
+        args(&["--fix", "--staged"]),
+        args(&["--fix", "--fix"]),
         args(&["--staged", "--anything-else"]),
         args(&["--staged", "--staged"]),
     ] {
@@ -260,7 +264,7 @@ fn fmt_rejects_unknown_or_extra_arguments() {
         let err = dispatch("fmt", &argv, root.path()).unwrap_err();
         assert!(
             err.to_string()
-                .contains("usage: cargo xtask fmt [--staged]"),
+                .contains("usage: cargo xtask fmt [--fix | --staged]"),
             "invalid fmt arguments must give usage: {err:#}"
         );
     }
@@ -324,7 +328,8 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["sandbox", "--", "true"], false),
         (&["checks"], false),
         (&["unknown-task"], false),
-        // Inside the session, never re-enter again; bare hidden arg with pid behaves as plain `ci`.
+        // Inside the session, never re-enter again; bare hidden arg with pid behaves as plain
+        // `ci`.
         (&[valid_hidden.as_str()], false),
         (&[valid_hidden.as_str(), "gate", "--check"], false),
         (&[valid_hidden.as_str(), "test", "auth"], false),

@@ -23,6 +23,7 @@ const CAPTURE_GRACE: Duration = Duration::from_millis(250);
 pub(crate) struct Captured {
     pub(crate) status: ExitStatus,
     pub(crate) stdout: String,
+    pub(crate) stderr: String,
     pub(crate) output: String,
 }
 
@@ -202,6 +203,7 @@ where
     Ok(Captured {
         status,
         stdout,
+        stderr: stderr_output,
         output: combined,
     })
 }
