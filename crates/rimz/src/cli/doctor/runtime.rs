@@ -564,10 +564,14 @@ fn collect_zellij_capabilities() -> model::Probe<model::ZellijCaps> {
                 ZellijKittySupport::BelowMinimum => model::ZellijKittyGraphics::BelowMinimum,
                 ZellijKittySupport::NotProbed => model::ZellijKittyGraphics::NotProbed,
             };
+            let pixel_mode = MachineConfig::load()
+                .map(|config| config.theme.display.pixel)
+                .unwrap_or_default();
             model::Probe::Ready(model::ZellijCaps {
                 meets_min_version: caps.meets_min_version,
                 min_version: MIN_ZELLIJ_VERSION,
                 kitty_graphics,
+                pixel_mode,
             })
         }
         Err(err) => model::Probe::Unavailable {

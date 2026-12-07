@@ -1304,10 +1304,16 @@ fn push_capabilities(kv: &mut KeyVals, tally: &mut Tally, capabilities: &Capabil
                 floor_cell(tally, caps.meets_min_version, caps.min_version),
             );
             let graphics = match caps.kitty_graphics {
-                ZellijKittyGraphics::Supported => verdict(
-                    Health::Info,
-                    "supported by the host terminal; Zellij rooms still draw cell art (Zellij rejects the placement the pixel tier uses)",
-                ),
+                ZellijKittyGraphics::Supported => match caps.pixel_mode {
+                    rimz::config::PixelMode::Auto => verdict(
+                        Health::Info,
+                        "supported by the host terminal; the sidebar draws meters, budget bars, and logos as pixels and pets as cells",
+                    ),
+                    rimz::config::PixelMode::Off => verdict(
+                        Health::Info,
+                        "supported by the host terminal; the sidebar draws cells because `[theme.display] pixel = \"off\"`",
+                    ),
+                },
                 ZellijKittyGraphics::Unsupported => {
                     verdict(Health::Info, "unsupported by host terminal")
                 }

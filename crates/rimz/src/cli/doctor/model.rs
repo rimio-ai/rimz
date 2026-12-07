@@ -474,6 +474,8 @@ pub(super) struct ZellijCaps {
     pub(super) meets_min_version: bool,
     pub(super) min_version: (u32, u32, u32),
     pub(super) kitty_graphics: ZellijKittyGraphics,
+    #[serde(skip)]
+    pub(super) pixel_mode: rimz::config::PixelMode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
