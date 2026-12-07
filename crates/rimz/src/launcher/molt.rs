@@ -427,13 +427,7 @@ fn launch_replacement(
         provider_login.health(&agents::ambient_env()),
         || Some(trust::Unattended::Agent),
         || {
-            // A team seat's fix names the bare kind so running it in the team's live lane cannot
-            // be lane-qualified back to the team or refused as ambiguous.
-            let profile = source
-                .team
-                .is_none()
-                .then_some(source.profile.as_deref())
-                .flatten();
+            let profile = source.profile.as_deref();
             let fallback_effective = if loaded_effective.is_none() && profile.is_some() {
                 crate::config::effective::load(machine, &workspace.project_root).ok()
             } else {
@@ -455,7 +449,14 @@ fn launch_replacement(
                     )
                 })
                 .flatten();
-            crate::config::definitions::hook_trust_fix(&kind, profile, profiles, account, None)
+            crate::config::definitions::hook_trust_fix(
+                &kind,
+                profile,
+                profiles,
+                account,
+                source.team.is_some(),
+                None,
+            )
         },
         &mut Default::default(),
     )? {

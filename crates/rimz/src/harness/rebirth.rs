@@ -1327,15 +1327,17 @@ fn plan_recovery(
                                 agent.profile.as_deref(),
                                 None,
                                 logins.non_room_account(&login),
+                                true,
                                 Some((agent, "resume", None)),
                             )
                         }
                         crate::harness::plan::CohortSeed::Fresh => {
                             crate::config::definitions::hook_trust_fix(
                                 &cell.kind,
-                                None,
+                                cell.launch.profile.as_deref(),
                                 None,
                                 logins.non_room_account(&login),
+                                true,
                                 None,
                             )
                         }
@@ -1398,6 +1400,7 @@ fn plan_recovery(
                 agent.profile.as_deref(),
                 None,
                 logins.non_room_account(&login),
+                false,
                 Some((agent, "resume", None)),
             )
         }) else {

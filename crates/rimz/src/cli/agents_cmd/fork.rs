@@ -135,6 +135,7 @@ pub(super) fn run_fork(args: ForkArgs, globals: &GlobalFlags) -> Result<()> {
                 source.profile.as_deref(),
                 None,
                 None,
+                false,
                 Some((&source, "fork", None)),
             )
         },

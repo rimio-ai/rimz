@@ -808,11 +808,13 @@ pub fn prepare_layout(
                 &mut checked_folder_trust,
                 &mut noticed_hook_trust,
                 |_| {
-                    fresh_hook_trust_fix(
-                        cell,
-                        team_name.as_deref(),
-                        &effective.profiles,
+                    crate::config::definitions::hook_trust_fix(
+                        &cell.kind,
+                        cell.launch.profile.as_deref(),
+                        Some(&effective.profiles),
                         cell.launch.login.as_ref(),
+                        team_name.is_some(),
+                        None,
                     )
                 },
                 unattended,
@@ -1413,21 +1415,6 @@ fn existing_launch_worktree(
     Ok(Some(workspace.at_launch_dir(&path)?))
 }
 
-fn fresh_hook_trust_fix(
-    cell: &crate::harness::spec::AgentCell,
-    team_name: Option<&str>,
-    profiles: &crate::config::ProfilesConfig,
-    account: Option<&crate::ids::LoginName>,
-) -> String {
-    // A team seat's fix names the bare kind so running it in a live team's lane cannot be
-    // lane-qualified back to the team or refused as ambiguous.
-    let profile = team_name
-        .is_none()
-        .then_some(cell.launch.profile.as_deref())
-        .flatten();
-    crate::config::definitions::hook_trust_fix(&cell.kind, profile, Some(profiles), account, None)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn check_cell(
     workspace: &crate::ResolvedWorkspace,
@@ -1863,15 +1850,20 @@ fn launch_resume_layout(
                             agent.profile.as_deref(),
                             None,
                             account,
+                            team_name.is_some(),
                             Some((agent, "resume", args.launch.overrides.login.as_ref())),
                         )
                     }
-                    crate::harness::plan::CohortSeed::Fresh => fresh_hook_trust_fix(
-                        &cell,
-                        team_name.as_deref(),
-                        &effective.profiles,
-                        account,
-                    ),
+                    crate::harness::plan::CohortSeed::Fresh => {
+                        crate::config::definitions::hook_trust_fix(
+                            &cell.kind,
+                            cell.launch.profile.as_deref(),
+                            Some(&effective.profiles),
+                            account,
+                            team_name.is_some(),
+                            None,
+                        )
+                    }
                 }
             },
             ancestry

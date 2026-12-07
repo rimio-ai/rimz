@@ -564,7 +564,9 @@ fn resume_selected(
                 &machine,
                 &provider_login,
             );
-            rimz::config::definitions::hook_trust_fix(kind, profile, profiles, account, relaunch)
+            rimz::config::definitions::hook_trust_fix(
+                kind, profile, profiles, account, false, relaunch,
+            )
         },
         &mut Default::default(),
         &mut crate::cli::render::err(),
@@ -815,6 +817,7 @@ pub(super) fn resume_lane(
                     agent.and_then(|agent| agent.profile.as_deref()),
                     None,
                     account,
+                    false,
                     agent.map(|agent| (agent, "resume", None)),
                 )
             },

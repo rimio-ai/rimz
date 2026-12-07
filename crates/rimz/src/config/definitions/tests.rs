@@ -5392,6 +5392,7 @@ fn hook_trust_fix_uses_standalone_launch_for_team_seat_resumes() {
                 agent.profile.as_deref(),
                 profiles,
                 standalone_account,
+                false,
                 Some((agent, action, flag_account)),
             )
         };
@@ -5494,6 +5495,7 @@ fn hook_trust_fix_uses_standalone_launch_for_team_seat_resumes() {
             Some("sol"),
             Some(&loaded.agent_profiles),
             None,
+            false,
             None,
         ),
         "rimz agents sol"
@@ -5504,6 +5506,7 @@ fn hook_trust_fix_uses_standalone_launch_for_team_seat_resumes() {
             Some("land~triager"),
             Some(&loaded.agent_profiles),
             None,
+            false,
             None,
         ),
         "rimz agents codex"
@@ -5750,7 +5753,7 @@ fn hook_trust_fix_falls_back_to_refused_kind_and_pins_account() {
         .map(|(label, profile, table, account, _)| {
             (
                 *label,
-                hook_trust_fix(&codex, *profile, *table, *account, None),
+                hook_trust_fix(&codex, *profile, *table, *account, false, None),
             )
         })
         .collect();
@@ -5759,6 +5762,16 @@ fn hook_trust_fix_falls_back_to_refused_kind_and_pins_account() {
         .map(|(label, _, _, _, expected)| (*label, (*expected).to_owned()))
         .collect();
     assert_eq!(actual, expected);
+    // A team seat (fresh, companion, or molt) drops even a resolvable standalone profile, since
+    // its name typed in the team's live lane is lane-qualified back to the team.
+    assert_eq!(
+        hook_trust_fix(&codex, Some("sol"), Some(profiles), None, true, None),
+        "rimz agents codex"
+    );
+    assert_eq!(
+        hook_trust_fix(&codex, Some("sol"), Some(profiles), Some(&work), true, None),
+        "rimz agents codex --account work"
+    );
 }
 
 #[test]
