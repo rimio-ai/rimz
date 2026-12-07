@@ -954,6 +954,7 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 ask_id: None,
                 detail: None,
                 native_key: optional_payload_string(payload, &["tool_call_id"]),
+                granted_mode: None,
             }),
             "ui_prompt_start" => ask_kind.map(|kind| LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
@@ -961,6 +962,7 @@ impl crate::agents::capabilities::HookCapability for PiAdapter {
                 ask_id: None,
                 detail: ui_prompt_title,
                 native_key: optional_payload_string(payload, &["ui_prompt_id"]),
+                granted_mode: None,
             }),
             // Unnamed, so the closed dialog clears only its own keyed wait and
             // never counts as a tool call.

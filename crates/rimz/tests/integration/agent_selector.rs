@@ -1091,6 +1091,7 @@ fn message_steer_prints_misses_beside_a_skip() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     );
     let out = rimz(

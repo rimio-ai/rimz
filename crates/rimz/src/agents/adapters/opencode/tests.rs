@@ -1391,6 +1391,7 @@ fn opencode_observes_lifecycle_enrichment_and_boundaries() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         }
     );
     let error = hook_lifecycle(
@@ -1480,6 +1481,7 @@ fn opencode_observes_native_questions() {
             ask_id: None,
             detail: Some("Which database?".to_owned()),
             native_key: None,
+            granted_mode: None,
         }
     );
 }
@@ -1680,6 +1682,7 @@ fn opencode_asks_carry_native_request_ids() {
                 ask_id: None,
                 detail: None,
                 native_key: Some("request-1".to_owned()),
+                granted_mode: None,
             }
         })
     );

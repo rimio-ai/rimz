@@ -1026,6 +1026,7 @@ impl HookCapability for DeepSeekAdapter {
                     detail,
                     extra_questions: 0,
                     native_key: parsed.call_id.as_deref().and_then(non_empty_trimmed),
+                    granted_mode: None,
                 }
             }
             "approval_resolved" => LifecycleSignal::AskResolved {
@@ -1048,6 +1049,7 @@ impl HookCapability for DeepSeekAdapter {
                     detail,
                     extra_questions: 0,
                     native_key: parsed.request_id.as_deref().and_then(non_empty_trimmed),
+                    granted_mode: None,
                 }
             }
             "user_questions_resolved" => LifecycleSignal::AskResolved {

@@ -1132,6 +1132,7 @@ fn timeout_agent_from_agent_classifies_waiting_mid_turn_at_rest_and_unknown_stat
         since: ts(18),
         extra_questions: 0,
         detail: Some("Proceed?".to_owned()),
+        granted_mode: None,
     });
     let got_wait = TimeoutAgent::from_agent(&state, Some(&waiting));
     assert_eq!(got_wait.handle.as_deref(), Some("@steady-quill"));

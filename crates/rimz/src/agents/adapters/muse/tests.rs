@@ -32,6 +32,7 @@ fn native_events_keep_turn_identity_and_map_without_tool_fallbacks() {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
         ),
         (

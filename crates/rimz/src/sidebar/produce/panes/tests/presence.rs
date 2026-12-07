@@ -1745,4 +1745,34 @@ fn forced_zellij_production_over_fresh_cache_with_clients_spawns_no_mux_commands
     assert_eq!(published.viewed_panes, vec![id_b]);
     assert_eq!(published.client_views, expected_views);
     assert!(published.client_view_fresh);
+    assert_eq!(published.client_view_at_ms, Some(now));
+    assert_eq!(published.presence_views_at_ms, Some(now));
+}
+
+#[test]
+fn presence_views_at_ms_uses_source_observation_time_and_clears_when_withheld() {
+    let pane_a = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let view = ClientPaneView {
+        client_id: MuxClientId::Zellij(1),
+        pane_id: pane_a.clone(),
+    };
+    let mut frame = frame(vec![pane("terminal_1", None, None)]);
+    let sample = PresenceSample {
+        human_clients: 1,
+        last_input_ms: None,
+        client_input_ms: Default::default(),
+        client_views: vec![view],
+        sampled_at_ms: 9_000,
+    };
+
+    // Cached presence carries `sampled_at_ms = now` (9_000) for TTL, while
+    // `view_at_ms` is the source observation time (4_000).
+    apply_presence_sample(&mut frame, (sample.clone(), Vec::new()), 4_000);
+    assert_eq!(frame.presence_views_at_ms, Some(4_000));
+
+    // A withheld frame clears `presence_views_at_ms` so withheld views never
+    // count as fresh visits.
+    frame.client_sample_withheld = true;
+    apply_presence_sample(&mut frame, (sample, Vec::new()), 9_000);
+    assert_eq!(frame.presence_views_at_ms, None);
 }

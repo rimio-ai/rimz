@@ -4253,6 +4253,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             detail: Some("bash: run git push".to_owned()),
             extra_questions: 0,
             native_key: Some("call-approve".to_owned()),
+            granted_mode: None,
         }
     );
 
@@ -4348,6 +4349,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             detail: Some("Which target?".to_owned()),
             extra_questions: 1,
             native_key: Some("q-1".to_owned()),
+            granted_mode: None,
         }
     );
 
@@ -4370,6 +4372,7 @@ fn hook_asks_decode_permission_plan_approval_question_and_survive_sibling_tools(
             detail: Some("Approve implementation plan".to_owned()),
             extra_questions: 0,
             native_key: Some("plan-1".to_owned()),
+            granted_mode: None,
         }
     );
 

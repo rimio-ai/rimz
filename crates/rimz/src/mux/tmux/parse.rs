@@ -79,7 +79,7 @@ pub(super) fn parse_pane_line(line: &str) -> Option<(PaneRef, ViewNaming, Option
     ))
 }
 
-pub(super) fn parse_client_view(stdout: &[u8]) -> ClientView {
+pub(crate) fn parse_client_view(stdout: &[u8]) -> ClientView {
     let mut viewed = Vec::new();
     let mut clients = Vec::new();
     let mut human_clients = 0;

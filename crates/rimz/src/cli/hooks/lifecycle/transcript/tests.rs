@@ -370,6 +370,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
             ask_id: Some(rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap()),
             detail: None,
             native_key: None,
+            granted_mode: None,
         }),
         conversation_input(
             Some(" \n "),
@@ -427,6 +428,7 @@ fn conversation_entries_follow_confirmed_message_turn_causality() {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             Some("ignored without questions"),
         ),
@@ -1803,6 +1805,7 @@ fn replay_does_not_count_a_queued_ask_as_the_blocking_ask() {
         ask_id: Some(blocking_id.clone()),
         detail: None,
         native_key: None,
+        granted_mode: None,
     });
     waiting.observation.ask_queue = Some(rimz::agents::AskQueueEdit {
         queued: vec![rimz::agents::QueuedQuestion {
@@ -2049,4 +2052,273 @@ fn an_entry_takes_the_rows_lane_and_the_checkouts_only_without_a_row() {
             .map(|lane| lane.as_str()),
         Some("main")
     );
+}
+
+#[test]
+fn claimed_auto_approve_ask_keeps_harness_origin_when_hook_fires_first() {
+    let (_dir, store) = store();
+    let workspace = workspace();
+    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcdef").unwrap();
+
+    // Open a native permission ask (which writes no TranscriptKind::Ask entry), then claim it
+    // as auto-approve does immediately before pressing the key.
+    let mut ask_obs = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-1".into()),
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: rimz::agents::AskKind::Permission,
+            detail: Some("Bash: ls".to_owned()),
+            ask_id: Some(ask_id.clone()),
+            native_key: None,
+            granted_mode: Some(rimz::agents::PermissionMode::Auto),
+        },
+    );
+    ask_obs.launch.mode = Some(rimz::agents::PermissionMode::AutoApprove);
+    store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PermissionRequest",
+            observation: &ask_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        rimz::store::auto_approve::claim(
+            store.paths(),
+            rimz::store::auto_approve::AutoApproveClaim {
+                ask_id: ask_id.clone(),
+                kind: agent.spec().kind_id(),
+                agent_id: "sess-1".into(),
+                claimed_at: recent_at(),
+                keys_sent: false,
+                provisional: false,
+            },
+        )
+        .unwrap()
+    );
+    assert!(rimz::store::auto_approve::mark_sent(store.paths(), &ask_id).unwrap());
+
+    // Decode a real Claude PostToolUse carrying native answers before the helper writes its entry.
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": "sess-1",
+        "tool_name": "AskUserQuestion",
+        "tool_response": {
+            "answers": { "Bash: ls": "allow" }
+        }
+    });
+    let decoded = agent
+        .decode_hook("PostToolUse", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
+    assert!(decoded.native_answers().is_some());
+    let tool_obs = decoded.lifecycle().cloned().expect("lifecycle");
+    let receipt = store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PostToolUse",
+            observation: &tool_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(receipt.waiting_cleared);
+    assert_eq!(receipt.cleared_ask_id.as_ref(), Some(&ask_id));
+    let recorded = RecordedLifecycle {
+        observation: tool_obs,
+        model_hint: None,
+        receipt,
+    };
+
+    record_native_answer(&workspace, &store, agent, &decoded, Some(&recorded));
+
+    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].entry, rimz::transcript::TranscriptKind::Answer);
+    assert_eq!(entries[0].id.as_ref(), Some(&ask_id));
+    assert_eq!(
+        entries[0].from.as_deref(),
+        Some(rimz::transcript::HARNESS_FROM),
+        "sent auto-approve ask must keep RimZ origin, never human"
+    );
+    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Harness);
+}
+
+#[test]
+fn unsent_auto_approve_claim_leaves_user_answer_as_human() {
+    let (_dir, store) = store();
+    let workspace = workspace();
+    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let ask_id = rimz::ids::AskId::parse("ask_0123456789abcde0").unwrap();
+
+    let mut ask_obs = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-1".into()),
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: rimz::agents::AskKind::Permission,
+            detail: Some("Bash: ls".to_owned()),
+            ask_id: Some(ask_id.clone()),
+            native_key: None,
+            granted_mode: Some(rimz::agents::PermissionMode::Auto),
+        },
+    );
+    ask_obs.launch.mode = Some(rimz::agents::PermissionMode::AutoApprove);
+    store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PermissionRequest",
+            observation: &ask_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    // Claim exists without `keys_sent` (simulating a failed press that sent nothing).
+    assert!(
+        rimz::store::auto_approve::claim(
+            store.paths(),
+            rimz::store::auto_approve::AutoApproveClaim {
+                ask_id: ask_id.clone(),
+                kind: agent.spec().kind_id(),
+                agent_id: "sess-1".into(),
+                claimed_at: recent_at(),
+                keys_sent: false,
+                provisional: false,
+            },
+        )
+        .unwrap()
+    );
+
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": "sess-1",
+        "tool_name": "AskUserQuestion",
+        "tool_response": {
+            "answers": { "Bash: ls": "allow" }
+        }
+    });
+    let decoded = agent
+        .decode_hook("PostToolUse", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
+    let tool_obs = decoded.lifecycle().cloned().expect("lifecycle");
+    let receipt = store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PostToolUse",
+            observation: &tool_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let recorded = RecordedLifecycle {
+        observation: tool_obs,
+        model_hint: None,
+        receipt,
+    };
+
+    record_native_answer(&workspace, &store, agent, &decoded, Some(&recorded));
+
+    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id.as_ref(), Some(&ask_id));
+    assert_eq!(
+        entries[0].from.as_deref(),
+        Some(rimz::transcript::HUMAN_FROM),
+        "unsent claim must leave the user's later answer attributed to the user"
+    );
+    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Human);
+}
+
+#[test]
+fn claimed_auto_approve_ask_deduplicates_without_restamping_when_helper_writes_first() {
+    let (_dir, store) = store();
+    let workspace = workspace();
+    let agent = rimz::agents::definition_by_kind("claude").unwrap();
+    let ask_id = rimz::ids::AskId::parse("ask_fedcba9876543210").unwrap();
+
+    let mut ask_obs = rimz::agents::AgentLifecycleObservation::new(
+        Some("sess-1".into()),
+        LifecycleSignal::AwaitingInput {
+            extra_questions: 0,
+            kind: rimz::agents::AskKind::Permission,
+            detail: Some("Bash: ls".to_owned()),
+            ask_id: Some(ask_id.clone()),
+            native_key: None,
+            granted_mode: Some(rimz::agents::PermissionMode::Auto),
+        },
+    );
+    ask_obs.launch.mode = Some(rimz::agents::PermissionMode::AutoApprove);
+    store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PermissionRequest",
+            observation: &ask_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    assert!(
+        rimz::store::auto_approve::claim(
+            store.paths(),
+            rimz::store::auto_approve::AutoApproveClaim {
+                ask_id: ask_id.clone(),
+                kind: agent.spec().kind_id(),
+                agent_id: "sess-1".into(),
+                claimed_at: recent_at(),
+                keys_sent: true,
+                provisional: false,
+            },
+        )
+        .unwrap()
+    );
+
+    // Helper already wrote its RimZ-origin answer before PostToolUse reaches record_native_answer.
+    let mut helper_entry = rimz::transcript::TranscriptEntry::new(
+        recent_at(),
+        agent.spec().kind_id(),
+        "sess-1".into(),
+        rimz::transcript::TranscriptKind::Answer,
+        "allow".to_owned(),
+    );
+    helper_entry.id = Some(ask_id.clone());
+    helper_entry.from = Some(rimz::transcript::HARNESS_FROM.to_owned());
+    assert!(rimz::transcript::append_answer_if_missing(store.paths(), &helper_entry).unwrap());
+
+    let payload = serde_json::json!({
+        "hook_event_name": "PostToolUse",
+        "session_id": "sess-1",
+        "tool_name": "AskUserQuestion",
+        "tool_response": {
+            "answers": { "Bash: ls": "allow" }
+        }
+    });
+    let decoded = agent
+        .decode_hook("PostToolUse", &payload, &std::collections::BTreeMap::new())
+        .unwrap();
+    let tool_obs = decoded.lifecycle().cloned().expect("lifecycle");
+    let receipt = store
+        .append_agent_lifecycle(rimz::store::writer::AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: agent.spec().kind_id(),
+            event_name: "PostToolUse",
+            observation: &tool_obs,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let recorded = RecordedLifecycle {
+        observation: tool_obs,
+        model_hint: None,
+        receipt,
+    };
+
+    record_native_answer(&workspace, &store, agent, &decoded, Some(&recorded));
+
+    let entries = rimz::transcript::read_all(store.paths()).unwrap();
+    assert_eq!(entries.len(), 1, "idempotent dedup must keep one answer");
+    assert_eq!(entries[0].id.as_ref(), Some(&ask_id));
+    assert_eq!(
+        entries[0].from.as_deref(),
+        Some(rimz::transcript::HARNESS_FROM)
+    );
+    assert_eq!(entries[0].origin(), rimz::transcript::EntryOrigin::Harness);
 }

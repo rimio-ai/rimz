@@ -22,6 +22,7 @@ fn waiting_asker() -> AgentState {
         detail: Some("Allow the pricing cache write?".to_owned()),
         native_key: None,
         since: asker.last_activity,
+        granted_mode: None,
     });
     asker
 }

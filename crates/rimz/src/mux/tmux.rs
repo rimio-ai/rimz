@@ -18,6 +18,8 @@ mod presence;
 mod status;
 mod window;
 
+#[cfg(test)]
+pub(crate) use parse::parse_client_view;
 pub use presence::{ControlLine, PresenceWatch, TmuxLayoutPane};
 
 use std::collections::HashMap;

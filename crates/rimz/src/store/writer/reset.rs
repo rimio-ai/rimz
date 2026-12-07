@@ -156,6 +156,7 @@ impl Store {
             // Reset ends every agent, and a soft reset leaves them resumable:
             // a surviving request would stop the resumed session.
             remove_file_if_exists(&paths.idle_stop_requests)?;
+            remove_file_if_exists(&paths.auto_approve_claims)?;
             remove_file_if_exists(&paths.raised)?;
             remove_file_if_exists(&paths.hibernation)?;
             {

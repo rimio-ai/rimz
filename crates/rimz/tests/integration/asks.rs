@@ -31,6 +31,7 @@ fn codex_auto_review_hides_list_but_preserves_explicit_ask() {
                 ask_id: Some(ask_id.clone()),
                 detail: Some("shell: cargo test".to_owned()),
                 native_key: None,
+                granted_mode: None,
             },
         );
         observation.launch.mode = Some(PermissionMode::Auto);
@@ -1255,6 +1256,7 @@ fn read_open_ask_rejects_ineligible_state_before_external_reads() {
         detail: Some("Ignored question".to_owned()),
         native_key: None,
         since: jiff::Timestamp::now(),
+        granted_mode: None,
     });
     assert_eq!(
         rimz::agents::read_open_ask(store.paths(), &not_waiting, None).expect("eligible read"),

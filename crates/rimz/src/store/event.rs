@@ -185,6 +185,8 @@ pub(super) struct HookLifecycleReplay {
     pub compaction_closed: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub waiting_cleared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_ask_id: Option<crate::ids::AskId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compacting: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

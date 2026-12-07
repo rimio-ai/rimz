@@ -678,6 +678,7 @@ fn notification_types_drive_asks_and_interrupts_through_step() {
                 ask_id: None,
                 detail: Some(message.clone()),
                 native_key: None,
+                granted_mode: None,
             }
         );
         let waiting = step(Some(&running), None, PriorTurnIds::default(), &signal).next;

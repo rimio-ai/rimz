@@ -142,6 +142,8 @@ fn frame_fold_carries_viewed_panes_onto_snapshot() {
         focus_origin: Default::default(),
         client_view_fresh: false,
         client_sample_withheld: false,
+        client_view_at_ms: None,
+        presence_views_at_ms: None,
         presence: None,
     };
 

@@ -110,7 +110,7 @@ fn strip_ansi(line: &str) -> String {
     out
 }
 
-pub(super) fn parse_client_view(
+pub(crate) fn parse_client_view(
     stdout: &[u8],
     mut input_ms: impl FnMut(u32) -> Option<u64>,
 ) -> Option<ClientView> {

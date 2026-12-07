@@ -380,6 +380,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             }
         );
     }
@@ -395,6 +396,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
             ask_id: None,
             detail: None,
             native_key: Some("ask-1".to_owned()),
+            granted_mode: None,
         }
     );
     for (tool_name, kind, native_key) in [
@@ -419,6 +421,7 @@ fn maps_prompts_and_permission_requests_to_lifecycle_signals() {
                 ask_id: None,
                 detail: None,
                 native_key: native_key.map(ToOwned::to_owned),
+                granted_mode: None,
             })
         );
     }

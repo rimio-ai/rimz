@@ -415,6 +415,7 @@ fn card_open_ask_round_trips_and_follows_display_status() {
         extra_questions: 2,
         native_key: None,
         since: now,
+        granted_mode: None,
     });
     let card = AgentCard::from_agent(&agent, now);
     assert_eq!(

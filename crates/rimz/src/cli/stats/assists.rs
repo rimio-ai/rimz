@@ -3,7 +3,7 @@ use super::*;
 use std::collections::{BTreeMap, HashMap};
 
 use rimz::harness::assist_log::{
-    self, Assist, AssistRecord, AssistWindowReset, StallInterruptOutcome,
+    self, Assist, AssistRecord, AssistWindowReset, AutoApproveOutcome, StallInterruptOutcome,
 };
 use rimz::harness::auto_redeem::RedeemReason;
 use rimz::ids::{AgentKind, AgentSessionId};
@@ -34,6 +34,7 @@ pub(super) struct AssistRollup {
     pub(super) stall_notices: usize,
     pub(super) stall_nudges: usize,
     pub(super) stall_interrupts: usize,
+    pub(super) auto_approvals: usize,
     pub(super) resident_launches: usize,
     pub(super) judge_declines: usize,
     pub(super) model_aliases: usize,
@@ -192,6 +193,16 @@ pub(super) enum AssistEvent {
         outcome: StallInterruptOutcome,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    AutoApprove {
+        at: Timestamp,
+        kind: AgentKind,
+        agent_id: AgentSessionId,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        ask_id: rimz::ids::AskId,
+        waited_secs: u64,
+        outcome: AutoApproveOutcome,
     },
     ResidentLaunch {
         at: Timestamp,
@@ -516,6 +527,7 @@ impl AssistStats {
                 AssistEvent::StallNotice { .. } => rollup.stall_notices += 1,
                 AssistEvent::StallNudge { .. } => rollup.stall_nudges += 1,
                 AssistEvent::StallInterrupt { .. } => rollup.stall_interrupts += 1,
+                AssistEvent::AutoApprove { .. } => rollup.auto_approvals += 1,
                 AssistEvent::Compact { .. } | AssistEvent::CeilingCompact { .. } => {
                     rollup.compacts += 1
                 }
@@ -590,6 +602,9 @@ impl AssistEvent {
             Self::StallInterrupt { outcome, error, .. } => {
                 !matches!(outcome, StallInterruptOutcome::NotSent { .. }) && error.is_none()
             }
+            Self::AutoApprove { outcome, .. } => {
+                !matches!(outcome, AutoApproveOutcome::Failed { .. })
+            }
             Self::Continue { delivered, .. }
             | Self::CacheKeepalive { delivered, .. }
             | Self::IdleCompact { delivered, .. }
@@ -656,6 +671,7 @@ impl AssistEvent {
             Self::StallNotice { .. } => "stall_notices",
             Self::StallNudge { .. } => "stall_nudges",
             Self::StallInterrupt { .. } => "stall_interrupts",
+            Self::AutoApprove { .. } => "auto_approvals",
             Self::ResidentLaunch { .. } => "resident_launches",
             Self::ModelAlias { .. } => "model_aliases",
             Self::TierFallback { .. } => "tier_fallbacks",
@@ -882,6 +898,22 @@ impl AssistEvent {
                 message_id,
                 outcome,
                 error,
+            },
+            Assist::AutoApprove {
+                kind,
+                agent_id,
+                label,
+                ask_id,
+                waited_secs,
+                outcome,
+            } => Self::AutoApprove {
+                at: record.at,
+                kind,
+                agent_id,
+                label,
+                ask_id,
+                waited_secs,
+                outcome,
             },
             Assist::ResidentLaunch {
                 task,
@@ -1260,6 +1292,7 @@ impl AssistEvent {
             | Self::StallNotice { at, .. }
             | Self::StallNudge { at, .. }
             | Self::StallInterrupt { at, .. }
+            | Self::AutoApprove { at, .. }
             | Self::ResidentLaunch { at, .. }
             | Self::JudgeDecline { at, .. }
             | Self::ModelAlias { at, .. }
@@ -1443,6 +1476,7 @@ enum RepeatKey<'a> {
     Stall(&'a str, bool),
     TeamStall(&'a str, &'a str, bool),
     StallInterrupt(&'a StallInterruptOutcome),
+    AutoApprove(&'a AutoApproveOutcome),
     Retry(Option<i32>),
     Judge(&'a str),
     Resident(&'a [String]),
@@ -1473,7 +1507,8 @@ impl AssistEvent {
             | Self::Molt { kind, agent_id, .. }
             | Self::StallNotice { kind, agent_id, .. }
             | Self::StallNudge { kind, agent_id, .. }
-            | Self::StallInterrupt { kind, agent_id, .. } => RepeatSubject::Agent(kind, agent_id),
+            | Self::StallInterrupt { kind, agent_id, .. }
+            | Self::AutoApprove { kind, agent_id, .. } => RepeatSubject::Agent(kind, agent_id),
             Self::LaunchRetry {
                 kind,
                 label,
@@ -1558,6 +1593,7 @@ impl AssistEvent {
                 ..
             } => RepeatKey::TeamStall(team, stage, *delivered),
             Self::StallInterrupt { outcome, .. } => RepeatKey::StallInterrupt(outcome),
+            Self::AutoApprove { outcome, .. } => RepeatKey::AutoApprove(outcome),
             Self::LaunchRetry { exit_code, .. } => RepeatKey::Retry(*exit_code),
             Self::JudgeDecline { profile, .. } => RepeatKey::Judge(profile),
             Self::ResidentLaunch { stopped, .. } => RepeatKey::Resident(stopped),
@@ -1602,6 +1638,7 @@ impl AssistRow {
             | AssistEvent::IdleStop { idle_secs, .. } => Some(*idle_secs),
             AssistEvent::StallNotice { silent_secs, .. }
             | AssistEvent::StallInterrupt { silent_secs, .. } => Some(*silent_secs),
+            AssistEvent::AutoApprove { waited_secs, .. } => Some(*waited_secs),
             AssistEvent::StallNudge { quiet_secs, .. } => Some(*quiet_secs),
             AssistEvent::LaunchRetry { startup_ms, .. } => Some(*startup_ms),
             _ => None,
@@ -1763,6 +1800,12 @@ pub(super) fn category_entries(
         "Stall interrupt:",
         "stall_interrupts",
         rollup.stall_interrupts,
+        None,
+    );
+    row(
+        "Auto-approve:",
+        "auto_approvals",
+        rollup.auto_approvals,
         None,
     );
     row(
@@ -2019,6 +2062,27 @@ fn row_benefit_line(
                 (_, Some(error)) => format!("stall interrupt failed ({})", first_line(error)),
             };
             format!("{time} {agent} silent {silence} — {detail}")
+        }
+        AssistEvent::AutoApprove {
+            kind,
+            label,
+            waited_secs,
+            outcome,
+            ..
+        } => {
+            let agent = label.as_deref().unwrap_or(kind.as_str());
+            let waited =
+                repeat_duration_range(*waited_secs, duration, rimz::theme::fmt::active_duration);
+            let detail = match outcome {
+                AutoApproveOutcome::Confirmed => "auto-approved permission".to_owned(),
+                AutoApproveOutcome::Unconfirmed => {
+                    "auto-approve pressed (not confirmed)".to_owned()
+                }
+                AutoApproveOutcome::Failed { reason } => {
+                    format!("auto-approve failed ({})", first_line(reason))
+                }
+            };
+            format!("{time} {agent} waited {waited} — {detail}")
         }
         AssistEvent::ResidentLaunch { task, handles, .. } => {
             format!("{time} ▶ loop {task} opened {}", handles.join(", "))
@@ -2591,6 +2655,21 @@ fn forensic_row_line(event: &AssistEvent, zone: &jiff::tz::TimeZone, benefit: &s
                 }
             };
             format!("{at} {benefit} · agent {agent_id} · message {message_id} · {outcome_label}")
+        }
+        AssistEvent::AutoApprove {
+            agent_id,
+            ask_id,
+            outcome,
+            ..
+        } => {
+            let outcome_label = match outcome {
+                AutoApproveOutcome::Confirmed => "confirmed".to_owned(),
+                AutoApproveOutcome::Unconfirmed => "unconfirmed".to_owned(),
+                AutoApproveOutcome::Failed { reason } => {
+                    format!("failed ({})", first_line(reason))
+                }
+            };
+            format!("{at} {benefit} · agent {agent_id} · ask {ask_id} · {outcome_label}")
         }
         AssistEvent::SoftCompact {
             agent_id,

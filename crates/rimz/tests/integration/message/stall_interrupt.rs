@@ -252,6 +252,7 @@ fn stalled_agent_gets_one_interrupt_note_assist_and_mark_and_resists_repeat_move
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             |obs| {
                 obs.pane_id = Some(PaneId::from_parts(MuxName::Zellij, TRACE_PANE));

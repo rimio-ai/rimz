@@ -1736,12 +1736,13 @@ fn map_claude_lifecycle_signal(
     // no id on the wire and stays keyless on purpose: its clearing edge is the
     // approved tool's keyed `PostToolUse`, which the sibling guard admits
     // because the guard needs the *open ask* to be keyed.
-    let awaiting = |kind, native_key| LifecycleSignal::AwaitingInput {
+    let awaiting = |kind, native_key, granted_mode| LifecycleSignal::AwaitingInput {
         extra_questions: 0,
         kind,
         ask_id: None,
         detail: None,
         native_key,
+        granted_mode,
     };
     let tool_use_id = optional_payload_string(payload, &["tool_use_id"]);
     match hook {
@@ -1768,10 +1769,13 @@ fn map_claude_lifecycle_signal(
             parked_on_background: false,
             turn_id: None,
         }),
-        ClaudeHook::PermissionRequest { tool_name } => spec
+        ClaudeHook::PermissionRequest {
+            tool_name,
+            granted_mode,
+        } => spec
             .blocking_tool_kind(tool_name.as_deref())
             .is_none()
-            .then(|| awaiting(AskKind::Permission, None)),
+            .then(|| awaiting(AskKind::Permission, None, *granted_mode)),
         ClaudeHook::PostToolUse(tool) => Some(LifecycleSignal::ToolUsed {
             effect: spec.tool_effect(payload),
             name: tool.tool_name.clone(),
@@ -1780,7 +1784,7 @@ fn map_claude_lifecycle_signal(
         }),
         ClaudeHook::PreToolUse { tool_name, .. } => {
             match spec.blocking_tool_kind(tool_name.as_deref()) {
-                Some(kind) => Some(awaiting(kind, tool_use_id)),
+                Some(kind) => Some(awaiting(kind, tool_use_id, None)),
                 None => Some(LifecycleSignal::ToolUsed {
                     effect: ToolEffect::Observed,
                     name: None,

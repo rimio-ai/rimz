@@ -38,6 +38,11 @@ pub struct OpenAsk {
     pub extra_questions: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_key: Option<String>,
+    /// Normalized permission mode reported by the provider on the hook that
+    /// opened this ask. Absent when the hook omits it, reports a mode outside
+    /// RimZ's permission modes, or on older snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_mode: Option<crate::agents::PermissionMode>,
     pub since: Timestamp,
 }
 
@@ -3294,11 +3299,17 @@ impl AgentState {
             })
     }
 
-    /// Actionable prompts: blocking, queued native questions, then raised attention.
-    pub fn actionable_asks(&self) -> impl Iterator<Item = (OpenAsk, AskDelivery)> + '_ {
+    /// The currently actionable blocking native ask, if any: present only while
+    /// this row still holds an open turn and awaits input.
+    pub fn actionable_blocking_ask(&self) -> Option<&OpenAsk> {
         self.open_ask
             .as_ref()
             .filter(|_| self.holds_open_turn() && self.is_awaiting_input())
+    }
+
+    /// Actionable prompts: blocking, queued native questions, then raised attention.
+    pub fn actionable_asks(&self) -> impl Iterator<Item = (OpenAsk, AskDelivery)> + '_ {
+        self.actionable_blocking_ask()
             .map(|ask| (ask.clone(), AskDelivery::Blocking))
             .into_iter()
             .chain(self.queued_asks.iter().map(|ask| {
@@ -3309,6 +3320,7 @@ impl AgentState {
                         kind: AskKind::Question,
                         detail: Some(ask.detail.clone()),
                         native_key: Some(ask.native_key.clone()),
+                        granted_mode: None,
                         since: ask.since,
                     },
                     AskDelivery::Async,
@@ -3326,6 +3338,7 @@ impl AgentState {
                                 kind: AskKind::Question,
                                 detail: ask.detail(),
                                 native_key: None,
+                                granted_mode: None,
                                 since: ask.since(),
                             },
                             AskDelivery::Raised,

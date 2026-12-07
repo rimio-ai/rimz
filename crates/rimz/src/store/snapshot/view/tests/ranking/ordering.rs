@@ -85,6 +85,7 @@ fn closed_permissions_do_not_rank_as_waiting() {
             detail: None,
             native_key: None,
             since: ago(90),
+            granted_mode: None,
         });
         closed.context = Some(crate::agents::AgentContext::default());
         match proof {
@@ -132,6 +133,7 @@ fn auto_review_permission_listing_ranks_with_running_until_visible() {
             detail: None,
             native_key: None,
             since: ago(age),
+            granted_mode: None,
         });
         review.pane = Some(pane("%9", "codex", "/repo/main"));
         let mut running = agent("claude", "running", AgentStatus::Running, 0)

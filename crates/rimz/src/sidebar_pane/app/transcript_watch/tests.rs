@@ -198,6 +198,7 @@ fn newly_rostered_permission_rechecks_an_already_read_completion() {
             ask_id: Some(crate::ids::AskId::new()),
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     );
     reconcile_roster(&runtime, &state, &mut cursor, &mut watcher, &mut roster);

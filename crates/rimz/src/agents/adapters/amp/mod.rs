@@ -350,6 +350,7 @@ impl crate::agents::capabilities::HookCapability for AmpAdapter {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             _ => return Ok(decoded),
         };

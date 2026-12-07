@@ -123,6 +123,7 @@ fn attention_uses_ask_age_and_error_description() {
         detail: Some("which strategy?".into()),
         native_key: None,
         since: ago(120),
+        granted_mode: None,
     });
     let row = row_from_agent(&state, epoch());
     let attention = needs_you(&state, Some(&row), None, &Default::default(), epoch()).unwrap();

@@ -299,6 +299,7 @@ impl IdleCycleFixture {
                         cursors: Vec::new(),
                         renderers: Vec::new(),
                         receivers: Vec::new(),
+                        auto_approve_requests: Default::default(),
                     };
                     let own = host_pass::thread_counters();
                     barrier.wait();

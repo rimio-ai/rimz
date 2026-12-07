@@ -352,6 +352,7 @@ fn actionable_asks_put_the_blocking_prompt_before_queued_questions() {
         detail: None,
         native_key: None,
         since: agent.last_activity,
+        granted_mode: None,
     });
     agent.queued_asks.push(QueuedAsk {
         id: first.clone(),
@@ -2158,6 +2159,7 @@ fn auto_review_permission() -> AgentState {
         detail: Some("shell: cargo test".to_owned()),
         native_key: None,
         since: agent.last_activity,
+        granted_mode: None,
     });
     agent
 }
@@ -2608,6 +2610,7 @@ fn waiting_without_answer_evidence_stays_waiting() {
         detail: None,
         native_key: Some("ask-call".to_owned()),
         since: agent.waiting_since.unwrap(),
+        granted_mode: None,
     });
     assert_eq!(agent.effective_status(now), AgentStatus::Waiting);
     assert_eq!(
@@ -2731,6 +2734,7 @@ fn keyed_wait_outranks_newer_activity_while_keyless_wait_self_clears() {
         detail: Some("Which route?".to_owned()),
         native_key: Some("ask-call".to_owned()),
         since: waiting_since,
+        granted_mode: None,
     });
     assert!(keyed.is_awaiting_input());
 
@@ -2755,6 +2759,7 @@ fn an_admitted_interruption_marker_releases_a_waiting_ask() {
         detail: Some("Which route?".to_owned()),
         native_key: Some("toolu_ask".to_owned()),
         since: waiting_since,
+        granted_mode: None,
     });
     let mut keyless = keyed.clone();
     keyless.open_ask.as_mut().unwrap().native_key = None;

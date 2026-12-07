@@ -941,6 +941,7 @@ fn workflow_room_launches_attaches_raised_asks_and_reports_ask_time() {
             ask_id: None,
             native_key: None,
             extra_questions: 0,
+            granted_mode: None,
         },
     );
     let mut await_env = crate::store::event::EventEnvelope::agent_lifecycle(
@@ -1417,6 +1418,7 @@ fn step_facts_records_agent_metadata_timeout_states_heartbeats_and_live_children
             ask_id: Some(AskId::new()),
             detail: Some("Ship now?".to_owned()),
             native_key: None,
+            granted_mode: None,
         },
     );
     asking.launch_id = Some(ask_launch.clone());
@@ -1814,6 +1816,7 @@ fn step_facts_team_timeout_takes_asking_seat_while_keeping_leader_identity() {
             ask_id: Some(AskId::new()),
             detail: Some("Keep existing migration?".to_owned()),
             native_key: None,
+            granted_mode: None,
         },
     );
     rev_ask.launch_id = Some(AgentSessionId::from("launch_rev"));

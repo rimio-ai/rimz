@@ -2772,6 +2772,7 @@ fn register_waiting_caller(env: &Env) -> std::path::PathBuf {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         },
     ] {
         let mut observation =

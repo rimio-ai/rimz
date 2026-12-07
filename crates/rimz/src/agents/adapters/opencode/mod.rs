@@ -1015,6 +1015,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                 ask_id: None,
                 detail: parsed.title.clone(),
                 native_key: parsed.request_id.clone(),
+                granted_mode: None,
             }),
             "question_ask" => Some(LifecycleSignal::AwaitingInput {
                 extra_questions: 0,
@@ -1022,6 +1023,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                 ask_id: None,
                 detail: parsed.title.clone(),
                 native_key: parsed.request_id.clone(),
+                granted_mode: None,
             }),
             "chat_message" | "client_running" => {
                 Some(LifecycleSignal::TurnStarted { turn_id: None })
@@ -1033,6 +1035,7 @@ impl crate::agents::capabilities::HookCapability for OpencodeAdapter {
                     ask_id: None,
                     detail: None,
                     native_key: None,
+                    granted_mode: None,
                 })
             }
             "session_idle" => Some(LifecycleSignal::TurnEnded {

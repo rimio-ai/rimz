@@ -25,6 +25,20 @@ pub struct ClientPaneView {
     pub pane_id: PaneId,
 }
 
+/// Latest input timestamp (Unix ms) among attached clients viewing this pane.
+pub(crate) fn attended_input_ms(
+    clients: &[ClientPaneView],
+    client_input_ms: &BTreeMap<MuxClientId, u64>,
+    pane: &PaneId,
+) -> Option<u64> {
+    clients
+        .iter()
+        .filter(|client| client.pane_id == *pane)
+        .filter_map(|client| client_input_ms.get(&client.client_id))
+        .copied()
+        .max()
+}
+
 /// Latest input-plus-hold deadline among attached clients viewing this pane.
 pub(crate) fn attended_until(
     clients: &[ClientPaneView],
@@ -33,12 +47,7 @@ pub(crate) fn attended_until(
     hold: Duration,
 ) -> Option<u64> {
     let hold_ms = u64::try_from(hold.as_millis()).unwrap_or(u64::MAX);
-    clients
-        .iter()
-        .filter(|client| client.pane_id == *pane)
-        .filter_map(|client| client_input_ms.get(&client.client_id))
-        .map(|input| input.saturating_add(hold_ms))
-        .max()
+    attended_input_ms(clients, client_input_ms, pane).map(|input| input.saturating_add(hold_ms))
 }
 
 /// A non-normal room mode; normal is represented by an absent client entry.
@@ -313,6 +322,7 @@ pub fn command_is_launch_chrome(command: &str) -> bool {
             | "stall-notice"
             | "stall-nudge"
             | "stall-interrupt"
+            | "auto-approve"
             | "run-timeout"
             | "call-timeout"
             | "orphan-subagent"

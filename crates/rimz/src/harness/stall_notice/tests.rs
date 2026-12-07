@@ -499,6 +499,7 @@ fn codex_auto_permission_wait() -> (Vec<AgentState>, RunRecord, Timestamp) {
         detail: Some("Run command?".to_owned()),
         native_key: None,
         since: ask_at,
+        granted_mode: None,
     });
     (agents, run, ask_at)
 }

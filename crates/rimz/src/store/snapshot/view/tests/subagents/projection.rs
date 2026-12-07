@@ -23,6 +23,7 @@ fn turn_ended_waiting_pair(wait_age_secs: i64, class: TurnErrorClass) -> (AgentS
         detail: Some("shell: cargo test".to_owned()),
         native_key: None,
         since: child.last_activity,
+        granted_mode: None,
     });
     let error_at = ago(wait_age_secs - 7);
     child.context = Some(crate::agents::AgentContext {

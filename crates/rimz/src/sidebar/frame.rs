@@ -67,6 +67,14 @@ pub struct PaneFrame {
     pub(crate) client_view_fresh: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) client_sample_withheld: bool,
+    /// When the source behind `viewed_panes` and `client_views` observed them;
+    /// absent when carried over (`!client_view_fresh`) or withheld.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) client_view_at_ms: Option<u64>,
+    /// When the source behind `presence.client_views` observed them; absent
+    /// when carried over without a fresh observation or withheld.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) presence_views_at_ms: Option<u64>,
     /// Producer-sampled session presence. Absent on fallback paths that could
     /// not read the per-client mux state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -550,6 +558,9 @@ pub(super) fn assemble_frame_from_inputs(inputs: FrameInputs<'_>) -> (PaneFrame,
         focus_origin,
         client_view_fresh,
         client_sample_withheld,
+        client_view_at_ms: (client_view_fresh && !client_sample_withheld)
+            .then_some(client_view_at_ms),
+        presence_views_at_ms: None,
         presence: None,
     };
     if client_view_fresh {

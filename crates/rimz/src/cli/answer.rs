@@ -3,8 +3,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Args;
@@ -12,16 +11,16 @@ use serde::Deserialize;
 
 use super::{Ctx, GlobalFlags, ask_commands, ask_pane_owner, resolve_open_ask};
 use rimz::agents::{
-    AnswerErr, AnswerRequest, AnswerStep, AskKind, OptionRef, QuestionAnswer, QuestionAnswerErr,
+    AnswerErr, AnswerRequest, AskKind, OptionRef, QuestionAnswer, QuestionAnswerErr,
     QuestionAnswers,
 };
 use rimz::ids::AskId;
-use rimz::mux::PaneWriter;
-use rimz::transcript::{AskAnswer, AskQuestion, TranscriptEntry, TranscriptKind};
+use rimz::launcher::answer::{
+    DEFAULT_ANSWER_WAIT, NativeAnswerDelivery, NativeAnswerErr, NativeAnswerOutcome,
+    deliver_native_answer,
+};
+use rimz::transcript::{AskAnswer, AskQuestion};
 use rimz::utils::time::{DurationUnit, parse_duration_units};
-
-const DEFAULT_ANSWER_WAIT: Duration = Duration::from_secs(30);
-const CONFIRM_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Args)]
 pub struct AnswerArgs {
@@ -83,7 +82,6 @@ pub fn run(args: AnswerArgs, globals: &GlobalFlags) -> Result<()> {
     let ask_id = detail.open.id.clone();
     let shown = ask_id.shown();
     let kind = agent.kind.clone();
-    let agent_id = agent.agent_id.clone();
     let (owner, child_name) = ask_pane_owner(agent, &snapshot.agents)
         .unwrap_or_else(|| answer_exit(2, &format!("ask `{shown}` has no live bound pane")));
     let handle = rimz::address::agent_handle(owner, &peers, true);
@@ -120,109 +118,100 @@ pub fn run(args: AnswerArgs, globals: &GlobalFlags) -> Result<()> {
         .plan_answer(&request)
         .unwrap_or_else(|err| answer_exit(3, &format!("{err}; in the pane: {}", commands.focus())));
 
-    let writer = owner_writer(&ctx, owner, &handle, &ask_id)?;
-
-    // Re-read immediately before the first keystroke. This is the compare half
-    // of the ask-id CAS; a prompt answered or superseded during validation gets
-    // no input from this command.
-    let current = store.snapshot_cached().context("rechecking current ask")?;
-    let still_current = current.agents.iter().any(|agent| {
-        agent.kind == kind
-            && agent.agent_id == agent_id
-            && agent.actionable_asks().any(|(ask, _)| ask.id == ask_id)
-    });
-    if !still_current {
-        answer_exit(
+    let answers = replies
+        .iter()
+        .map(|reply| {
+            let mut chosen = reply
+                .picks()
+                .iter()
+                .map(|pick| pick.option().label.clone())
+                .collect::<Vec<_>>();
+            if let Some(text) = reply.text() {
+                chosen.push(text.to_owned());
+            }
+            AskAnswer {
+                question: Some(reply.question().question.clone()),
+                chosen,
+                note: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    let wait = args.wait.unwrap_or(DEFAULT_ANSWER_WAIT);
+    let mut notices = Vec::new();
+    let result = deliver_native_answer(
+        NativeAnswerDelivery {
+            workspace: &ctx.workspace,
+            store,
+            mux: ctx.mux(),
+            agent,
+            owner,
+            ask_id: &ask_id,
+            steps,
+            answers,
+            from: rimz::transcript::HUMAN_FROM,
+            confirm_wait: (!args.no_wait).then_some(wait),
+            check_pending_ingress: false,
+        },
+        &mut notices,
+        |_, _| Ok::<_, std::convert::Infallible>(()),
+        |_| Ok(()),
+    );
+    super::render::room::print_notices(notices)?;
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(NativeAnswerErr::Wake(err)) => return Err((*err).into()),
+        Err(NativeAnswerErr::Store(err)) => return Err(err),
+        Err(NativeAnswerErr::NoPane) => answer_exit(2, &format!("{handle} has no live bound pane")),
+        Err(NativeAnswerErr::HolderChanged { pane_id, holder }) => answer_exit(
+            2,
+            &format!(
+                "another session of {handle}, {holder}, holds its pane {pane_id}, not the session \
+                 asking `{shown}`; no key was sent"
+            ),
+        ),
+        Err(NativeAnswerErr::PaneOpen(err)) => match *err {
+            rimz::launcher::agent_pane::FindErr::Lock { source, .. } => {
+                answer_exit(2, &format!("sending answer to {handle}: {source}"))
+            }
+            other => answer_exit(2, &format!("{handle}: {other}; no key was sent")),
+        },
+        Err(NativeAnswerErr::AskGone) => answer_exit(
             2,
             &format!("ask `{shown}` was answered or replaced before any key was sent"),
-        );
-    }
-
-    let mut pacer = rimz::message::send::Pacer::from_env();
-    for step in steps {
-        pacer.tick();
-        let result = match step {
-            AnswerStep::Text(text) => writer.type_text(&text),
-            AnswerStep::Key(key) => writer.press(key),
-            AnswerStep::Paste(text) => writer.paste(&text),
-        };
-        if let Err(err) = result {
-            answer_exit(2, &format!("sending answer to {handle}: {err}"));
+        ),
+        Err(NativeAnswerErr::Send { err, .. }) => {
+            answer_exit(2, &format!("sending answer to {handle}: {err}"))
         }
-    }
-    drop(writer);
-
-    if args.no_wait {
-        let mut out = super::render::out();
-        writeln!(
-            out,
-            "sent answer to {who}: {}  {shown}",
-            ask_commands::choice(&replies)
-        )?;
-        return Ok(());
-    }
-
-    let wait = args.wait.unwrap_or(DEFAULT_ANSWER_WAIT);
-    if !wait_for_confirmation(store, &kind, &agent_id, &ask_id, wait)? {
-        answer_exit(
+        Err(NativeAnswerErr::BeforeSend(never)) => match never {},
+        Err(NativeAnswerErr::PendingIngress) => {
+            answer_exit(1, "pending hook ingress blocked delivery")
+        }
+    };
+    let mut out = super::render::out();
+    match outcome {
+        NativeAnswerOutcome::SentWithoutWait => {
+            writeln!(
+                out,
+                "sent answer to {who}: {}  {shown}",
+                ask_commands::choice(&replies)
+            )?;
+            Ok(())
+        }
+        NativeAnswerOutcome::Unconfirmed => answer_exit(
             4,
             &format!(
                 "typed the answer into {handle}'s pane, but it did not confirm within {wait:?}\n  do not resend. check: rimz asks show {}   or look: rimz pane capture {handle}",
                 commands.target
             ),
-        );
-    }
-    record_answer_if_missing(&ctx.workspace, store, agent, &ask_id, &replies)?;
-    let mut out = super::render::out();
-    writeln!(
-        out,
-        "answered {who}: {}  {shown}",
-        ask_commands::choice(&replies)
-    )?;
-    Ok(())
-}
-
-/// The writer of the pane the lookup answers for the ask's owner, read again once it is
-/// locked; a pane that cannot be woken fails as an error (exit 1), and any other answer exits
-/// 2, nothing typed either way. The ask belongs to the owner's session,
-/// so a pane that holds another session of its launch is refused too.
-fn owner_writer(
-    ctx: &Ctx,
-    owner: &rimz::agents::AgentState,
-    handle: &str,
-    ask_id: &AskId,
-) -> Result<PaneWriter> {
-    use rimz::launcher::agent_pane::FindErr;
-    let mut notices = Vec::new();
-    let found = rimz::launcher::agent_pane::open_writer(
-        &ctx.workspace,
-        &ctx.store,
-        ctx.mux(),
-        &owner.kind,
-        owner.launch_key(),
-        &mut notices,
-    );
-    super::render::room::print_notices(notices)?;
-    match found {
-        Ok((pane, writer)) if pane.holder.0 == owner.kind && pane.holder.1 == owner.agent_id => {
-            Ok(writer)
-        }
-        Ok((pane, _)) => answer_exit(
-            2,
-            &format!(
-                "another session of {handle}, {}, holds its pane {}, not the session asking \
-                 `{}`; no key was sent",
-                pane.holder.1,
-                pane.pane_id,
-                ask_id.shown()
-            ),
         ),
-        Err(err @ FindErr::Wake { .. }) => Err(err.into()),
-        Err(FindErr::Nowhere) => answer_exit(2, &format!("{handle} has no live bound pane")),
-        Err(FindErr::Lock { source, .. }) => {
-            answer_exit(2, &format!("sending answer to {handle}: {source}"))
+        NativeAnswerOutcome::Confirmed => {
+            writeln!(
+                out,
+                "answered {who}: {}  {shown}",
+                ask_commands::choice(&replies)
+            )?;
+            Ok(())
         }
-        Err(err) => answer_exit(2, &format!("{handle}: {err}; no key was sent")),
     }
 }
 
@@ -559,90 +548,6 @@ fn valid_options(question: &AskQuestion) -> String {
         .map(|(index, option)| format!("{}={}", index + 1, option.label))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn wait_for_confirmation(
-    store: &rimz::Store,
-    kind: &rimz::ids::AgentKind,
-    agent_id: &rimz::ids::AgentSessionId,
-    ask_id: &AskId,
-    timeout: Duration,
-) -> Result<bool> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let snapshot = store
-            .snapshot_cached()
-            .context("checking answer confirmation")?;
-        let still_open = snapshot.agents.iter().any(|agent| {
-            &agent.kind == kind
-                && &agent.agent_id == agent_id
-                && agent.actionable_asks().any(|(ask, _)| &ask.id == ask_id)
-        });
-        if !still_open || transcript_has_answer(store.paths(), ask_id)? {
-            return Ok(true);
-        }
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
-        sleep(CONFIRM_POLL);
-    }
-}
-
-fn record_answer_if_missing(
-    workspace: &rimz::workspace::ResolvedWorkspace,
-    store: &rimz::Store,
-    agent: &rimz::agents::AgentState,
-    ask_id: &AskId,
-    replies: &[QuestionAnswer<'_>],
-) -> Result<()> {
-    if transcript_has_answer(store.paths(), ask_id)? {
-        return Ok(());
-    }
-    let answers = replies
-        .iter()
-        .map(|reply| {
-            let mut chosen = reply
-                .picks()
-                .iter()
-                .map(|pick| pick.option().label.clone())
-                .collect::<Vec<_>>();
-            if let Some(text) = reply.text() {
-                chosen.push(text.to_owned());
-            }
-            AskAnswer {
-                question: Some(reply.question().question.clone()),
-                chosen,
-                note: None,
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut entry = TranscriptEntry::new(
-        jiff::Timestamp::now(),
-        agent.kind.clone(),
-        agent.agent_id.clone(),
-        TranscriptKind::Answer,
-        rimz::transcript::answers_text(&answers),
-    );
-    entry.id = Some(ask_id.clone());
-    entry.channel = super::hooks::entry_lane_name(workspace, Some(agent), None);
-    entry.name = agent.name.clone();
-    entry.profile = agent.profile.clone();
-    entry.role = agent.role.clone();
-    entry.from = Some(rimz::transcript::HUMAN_FROM.to_owned());
-    entry.answers = answers;
-    rimz::transcript::append_answer_if_missing(store.paths(), &entry)?;
-    Ok(())
-}
-
-fn transcript_has_answer(paths: &rimz::StatePaths, ask_id: &AskId) -> Result<bool> {
-    Ok(
-        rimz::transcript::read_since(paths, rimz::transcript::recent_floor())?
-            .entries
-            .into_iter()
-            .any(|entry| {
-                entry.entry == TranscriptKind::Answer && entry.id.as_ref() == Some(ask_id)
-            }),
-    )
 }
 
 fn parse_wait(raw: &str) -> std::result::Result<Duration, String> {

@@ -2,6 +2,7 @@
 
 pub mod ancestry;
 pub mod assist_log;
+pub mod auto_approve;
 pub(crate) mod auto_continue;
 pub mod auto_gc;
 pub mod auto_redeem;

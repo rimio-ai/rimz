@@ -497,6 +497,7 @@ impl crate::agents::capabilities::HookCapability for CopilotAdapter {
             ask_id: None,
             detail,
             native_key,
+            granted_mode: None,
         };
         let signal = match (event_name, ask_kind) {
             ("sessionStart", _)

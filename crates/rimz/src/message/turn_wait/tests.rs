@@ -483,6 +483,7 @@ fn turn_wait_reason_defers_person_until_permission_review_expires() {
         detail: None,
         native_key: None,
         since: at,
+        granted_mode: None,
     };
     agent.open_ask = Some(ask.clone());
     let workspace = WorkspaceId::from_project_root(std::path::Path::new("/repo"));

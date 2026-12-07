@@ -34,6 +34,10 @@ pub struct AgentLifecycleReceipt {
     pub prior_status: Option<AgentStatus>,
     pub transition: Option<Transition>,
     pub waiting_cleared: bool,
+    /// Open native ask id carried by the row immediately before this event
+    /// cleared its wait, so downstream transcript writers can match permission
+    /// asks that wrote no `TranscriptKind::Ask` entry.
+    pub cleared_ask_id: Option<crate::ids::AskId>,
     pub primary_event_id: Option<EventId>,
     pub events: Vec<LifecycleEvent>,
     pub rotation_due: bool,
@@ -94,6 +98,7 @@ impl Store {
         if receipt.stale {
             receipt.transition = None;
             receipt.waiting_cleared = false;
+            receipt.cleared_ask_id = None;
             receipt.events.clear();
         }
         Ok(Some(receipt))
@@ -144,6 +149,7 @@ fn recover_receipt(envelope: &EventEnvelope) -> Option<AgentLifecycleReceipt> {
     let transition = if let Some(replay) = payload.replay.as_ref() {
         receipt.prior_status = replay.prior_status;
         receipt.waiting_cleared = replay.waiting_cleared;
+        receipt.cleared_ask_id = replay.cleared_ask_id.clone();
         let transition = Transition {
             next: lifecycle::LifecycleState {
                 status: replay.status,
@@ -222,6 +228,7 @@ impl Store {
                     prior_status: None,
                     transition: None,
                     waiting_cleared: false,
+                    cleared_ask_id: None,
                     primary_event_id: None,
                     events: Vec::new(),
                     rotation_due: false,
@@ -385,11 +392,19 @@ impl Store {
                         &mut staged,
                     );
                 }
+                let waiting_cleared =
+                    transition.is_some_and(|transition| transition.waiting_cleared);
+                let cleared_ask_id = waiting_cleared
+                    .then(|| {
+                        row.and_then(|agent| agent.open_ask.as_ref())
+                            .map(|ask| ask.id.clone())
+                    })
+                    .flatten();
                 AgentLifecycleReceipt {
                     prior_status,
                     transition,
-                    waiting_cleared: transition
-                        .is_some_and(|transition| transition.waiting_cleared),
+                    waiting_cleared,
+                    cleared_ask_id,
                     primary_event_id,
                     events: Vec::new(),
                     rotation_due: false,
@@ -414,6 +429,10 @@ impl Store {
                             phase: event.phase, transition: event.transition.clone(),
                             compaction_closed: event.compaction_closed,
                             waiting_cleared: event.waiting_cleared,
+                            cleared_ask_id: event
+                                .waiting_cleared
+                                .then(|| receipt.cleared_ask_id.clone())
+                                .flatten(),
                             compacting: transition.next.compacting,
                             opened_turn: transition.opened_turn, ping: transition.ping,
                         });
@@ -456,6 +475,7 @@ impl Store {
             if receipt.stale {
                 receipt.transition = None;
                 receipt.waiting_cleared = false;
+                receipt.cleared_ask_id = None;
             } else {
                 receipt.events = staged
                     .into_iter()
@@ -766,6 +786,7 @@ fn unfinished_adoption_signal(child_state: Option<&AgentState>) -> LifecycleSign
                 detail: ask.detail.clone(),
                 extra_questions: ask.extra_questions,
                 native_key: ask.native_key.clone(),
+                granted_mode: ask.granted_mode,
             },
             None => LifecycleSignal::AwaitingInput {
                 kind: lifecycle::AskKind::Permission,
@@ -773,6 +794,7 @@ fn unfinished_adoption_signal(child_state: Option<&AgentState>) -> LifecycleSign
                 detail: None,
                 extra_questions: 0,
                 native_key: None,
+                granted_mode: None,
             },
         },
         (AgentStatus::Success, _) => LifecycleSignal::SubagentStopped { errored: false },

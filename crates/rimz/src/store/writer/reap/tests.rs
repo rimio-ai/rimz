@@ -411,6 +411,7 @@ fn on_screen_switches_and_background_asks_survive_durable_reap_and_rotation() {
                         ask_id: None,
                         detail: None,
                         native_key: None,
+                        granted_mode: None,
                     },
                     false,
                     false,

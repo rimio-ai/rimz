@@ -1184,6 +1184,7 @@ mod tests {
             detail: None,
             native_key: None,
             since,
+            granted_mode: None,
         });
         for mode in [Some(PermissionMode::Auto), None] {
             agent.mode = mode;

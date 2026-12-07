@@ -271,6 +271,17 @@ fn read_valid_cursor(paths: &StatePaths) -> Result<Option<HookDrainCursor>, Even
     Ok(Some(cursor))
 }
 
+/// Whether hook ingress holds unapplied bytes past the applied cursor, read
+/// without taking any lock. An error (unreadable cursor or metadata) or a
+/// concurrent truncation between reads (`len != cursor.applied`) lets
+/// fail-closed callers drain or hold instead of trusting a potentially stale
+/// snapshot.
+pub fn has_pending_ingress(paths: &StatePaths) -> Result<bool, EventLogErr> {
+    let cursor = read_cursor(paths)?;
+    let len = log_len(paths)?;
+    Ok(len != cursor.applied)
+}
+
 /// The frames past the applied cursor, read without taking the ingress lock (used by
 /// `harness::run::settle_stranded_park` so polling checks do not contend with feed appends).
 /// An append in flight is missed and a truncation racing the read can fail it, so a caller reads

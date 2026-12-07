@@ -84,6 +84,7 @@ fn classifies_native_asks_and_lifecycle_events() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         })
     );
     assert_eq!(
@@ -99,6 +100,7 @@ fn classifies_native_asks_and_lifecycle_events() {
             ask_id: None,
             detail: None,
             native_key: None,
+            granted_mode: None,
         })
     );
     assert_eq!(
@@ -605,7 +607,8 @@ fn elicitation_notifications_raise_questions_only() {
             kind: AskKind::Question,
             ask_id: None,
             detail: Some("Please answer".to_owned()),
-            native_key: None
+            native_key: None,
+            granted_mode: None,
         }
     );
     for notification in [
@@ -1358,6 +1361,7 @@ fn awaiting_input_channels_stay_event_specific() {
             ask_id: None,
             detail,
             native_key,
+            granted_mode: None,
         } = output.lifecycle().unwrap().signal.clone()
         else {
             panic!("{event} must await input");

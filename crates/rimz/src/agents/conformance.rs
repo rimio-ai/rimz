@@ -1896,6 +1896,7 @@ fn awaiting_input_projects_to_waiting() {
                     ask_id: None,
                     detail: None,
                     native_key: None,
+                    granted_mode: None,
                 },
             );
 

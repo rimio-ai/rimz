@@ -372,6 +372,7 @@ impl HookCapability for MuseAdapter {
                 ask_id: None,
                 detail: None,
                 native_key: None,
+                granted_mode: None,
             },
             "Stop" | "StopFailure" => LifecycleSignal::TurnEnded {
                 errored: event_name == "StopFailure",
