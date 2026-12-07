@@ -129,7 +129,7 @@ where
 fn rustfmt(root: &Path, source: &[u8]) -> Result<Vec<u8>> {
     // Stdin input keeps out-of-line child modules outside this file's scope.
     let mut child = Command::new("rustfmt")
-        .args(["--emit", "stdout"])
+        .args(crate::rustfmt::STDIN_RUSTFMT_ARGS)
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -144,12 +144,19 @@ fn rustfmt(root: &Path, source: &[u8]) -> Result<Vec<u8>> {
             .join()
             .map_err(|_| anyhow!("rustfmt stdin writer panicked"))?;
         let output = output?;
-        if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(warning) = crate::rustfmt::unstable_warning_error(&stderr) {
+            if output.status.success() {
+                bail!("{warning}");
+            }
             bail!(
-                "rustfmt failed with {}: {}",
+                "{warning}\nrustfmt failed with {}: {}",
                 output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
+                stderr.trim()
             );
+        }
+        if !output.status.success() {
+            bail!("rustfmt failed with {}: {}", output.status, stderr.trim());
         }
         written.context("writing rustfmt stdin")?;
         Ok(output.stdout)

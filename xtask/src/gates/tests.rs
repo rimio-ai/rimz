@@ -507,12 +507,43 @@ fn failed_test_capture_keeps_detail_when_save_fails() {
 }
 
 fn test_capture(success: bool, output: String) -> Captured {
+    test_capture_streams(success, String::new(), String::new(), output)
+}
+
+fn test_capture_streams(success: bool, stdout: String, stderr: String, output: String) -> Captured {
     use std::os::unix::process::ExitStatusExt;
     Captured {
         status: std::process::ExitStatus::from_raw(if success { 0 } else { 1 << 8 }),
-        stdout: String::new(),
+        stdout,
+        stderr,
         output,
     }
+}
+
+#[test]
+fn fmt_gate_result_rejects_unstable_warning_on_stderr_even_on_exit_zero() {
+    let warning = "Warning: can't set `wrap_comments = true`, unstable features are only available in nightly channel.\n";
+    let captured =
+        test_capture_streams(true, String::new(), warning.to_owned(), warning.to_owned());
+    let GateResult::Fail { detail } = fmt_gate_result(&captured) else {
+        panic!("unstable warning on stderr must fail even when rustfmt exits 0");
+    };
+    assert!(detail.contains("Comment wrapping did not run"), "{detail}");
+    assert!(detail.contains("wrap_comments = true"), "{detail}");
+}
+
+#[test]
+fn fmt_gate_result_ignores_marker_text_inside_stdout_diffs() {
+    let diff = "Diff in xtask/src/rustfmt.rs:10:\n-const X: &str = \"unstable features are only available in nightly channel\";\n";
+    let captured = test_capture_streams(false, diff.to_owned(), String::new(), diff.to_owned());
+    let GateResult::Fail { detail } = fmt_gate_result(&captured) else {
+        panic!("non-zero rustfmt exit must fail");
+    };
+    assert!(detail.contains("Diff in xtask/src/rustfmt.rs"), "{detail}");
+    assert!(
+        !detail.contains("Comment wrapping did not run"),
+        "stdout diff must not trip the stderr warning guard: {detail}"
+    );
 }
 
 #[test]

@@ -280,3 +280,50 @@ fn staged_paths_are_nul_separated_and_use_the_workspace_rustfmt_config() {
     );
     assert!(err.contains("working copy formatted"), "{err}");
 }
+
+#[test]
+fn staged_fmt_wraps_comments_past_100_columns() {
+    let root = repo(&[]);
+    let long_comment = "// This comment line intentionally runs well past one hundred columns so that rustfmt must wrap it during staged formatting.\nfn ok() {}\n";
+    let path = root.path().join("comment.rs");
+    fs::write(&path, long_comment).unwrap();
+    git(root.path(), &["add", "comment.rs"]);
+
+    let err = fmt_staged(root.path()).unwrap_err().to_string();
+
+    assert!(err.contains("working copy formatted"), "{err}");
+    let formatted = fs::read_to_string(&path).unwrap();
+    assert_ne!(formatted, long_comment);
+    assert!(
+        formatted.lines().all(|line| line.chars().count() <= 100),
+        "expected wrapped lines <= 100 columns:\n{formatted}"
+    );
+}
+
+#[test]
+fn staged_fmt_fails_when_rustfmt_emits_unstable_feature_warning() {
+    let root = repo(&[]);
+    // Stable rustfmt ignores unstable keys in rustfmt.toml with the exact
+    // nightly-only warning we guard against while still exiting 0.
+    fs::write(
+        root.path().join("rustfmt.toml"),
+        "edition = \"2024\"\nwrap_comments = true\n",
+    )
+    .unwrap();
+    let path = root.path().join("example.rs");
+    fs::write(&path, UNFORMATTED).unwrap();
+    git(root.path(), &["add", "example.rs"]);
+
+    let err = fmt_staged(root.path()).unwrap_err().to_string();
+
+    assert!(err.contains("Comment wrapping did not run"), "{err}");
+    assert!(
+        err.contains("rustfmt failed to run on the staged Rust files above"),
+        "{err}"
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        UNFORMATTED.as_bytes(),
+        "working copy must not be rewritten when unstable options were ignored"
+    );
+}

@@ -15,6 +15,7 @@ use crate::docs_links::docs_links;
 use crate::invariants::invariants;
 use crate::loop_tests::{loop_tests, run_tests};
 use crate::runner::{Captured, ensure_success, run, run_streamed, run_with_env_and_removed};
+use crate::rustfmt;
 use crate::sandbox::{AllowedSkips, HostSandbox};
 use crate::spinner::Spinner;
 
@@ -91,7 +92,34 @@ const TRIMMED_OUTPUT_MAX_CHARS: usize = 12_000;
 const COULD_NOT_COMPILE: &str = "error: could not compile `";
 
 pub(crate) fn fmt(root: &Path) -> Result<()> {
-    run(root, "cargo", ["fmt", "--all", "--", "--check"])
+    run_cargo_fmt(root, rustfmt::CARGO_FMT_CHECK_ARGS, "cargo xtask fmt")
+}
+
+pub(crate) fn fmt_fix(root: &Path) -> Result<()> {
+    run_cargo_fmt(root, rustfmt::CARGO_FMT_FIX_ARGS, "cargo xtask fmt --fix")
+}
+
+fn run_cargo_fmt(root: &Path, args: &[&str], invocation: &str) -> Result<()> {
+    let captured = capture_cargo(root, args, &[], &[], &mut |_| {})?;
+    match fmt_gate_result(&captured) {
+        GateResult::Pass { .. } => Ok(()),
+        GateResult::Fail { detail } => {
+            report_task_failure("fmt", &detail, invocation);
+            bail!("fmt failed");
+        }
+    }
+}
+
+fn fmt_gate_result(captured: &Captured) -> GateResult {
+    if let Some(warning) = rustfmt::unstable_warning_error(&captured.stderr) {
+        let detail = if captured.status.success() {
+            warning
+        } else {
+            format!("{warning}\n{}", failure_detail(&captured.output))
+        };
+        return GateResult::Fail { detail };
+    }
+    captured_result(captured, None)
 }
 
 pub(crate) fn lint(root: &Path) -> Result<()> {
@@ -257,13 +285,12 @@ fn workspace_version(root: &Path) -> Result<String> {
 const COVERAGE_LCOV_PATH: &str = "target/ci/coverage/lcov.info";
 
 // `checks` ordering is performance, not taste:
-//   1. The instant text gates (`fmt`, `invariants`) run first and fail fast —
-//      a formatting or invariant break aborts before any compile is paid for.
-//   2. The metadata-only dependency check never holds cargo's build lock, so it
-//      overlaps the compile gates on its own thread.
-//   3. The compile gates run sequentially on this thread: two concurrent cargo
-//      builds only serialize on the target-dir lock, so parallelizing them buys
-//      nothing.
+//   1. The instant text gates (`fmt`, `invariants`) run first and fail fast — a formatting or
+//      invariant break aborts before any compile is paid for.
+//   2. The metadata-only dependency check never holds cargo's build lock, so it overlaps the
+//      compile gates on its own thread.
+//   3. The compile gates run sequentially on this thread: two concurrent cargo builds only
+//      serialize on the target-dir lock, so parallelizing them buys nothing.
 //
 // `deny` and `vet` stay out of `checks`: `deny` runs offline against the baked
 // advisory DB and a local index at the canonical crates.io cache path, while
@@ -475,18 +502,13 @@ fn could_not_compile(output: &str) -> bool {
 }
 
 fn gate_fmt_fix(root: &Path, progress: &mut dyn FnMut(&str)) -> Result<GateResult> {
-    captured_cargo_gate(root, ["fmt", "--all"], &[], &[], None, progress)
+    let captured = capture_cargo(root, rustfmt::CARGO_FMT_FIX_ARGS, &[], &[], progress)?;
+    Ok(fmt_gate_result(&captured))
 }
 
 fn gate_fmt_check(root: &Path, progress: &mut dyn FnMut(&str)) -> Result<GateResult> {
-    captured_cargo_gate(
-        root,
-        ["fmt", "--all", "--", "--check"],
-        &[],
-        &[],
-        None,
-        progress,
-    )
+    let captured = capture_cargo(root, rustfmt::CARGO_FMT_CHECK_ARGS, &[], &[], progress)?;
+    Ok(fmt_gate_result(&captured))
 }
 
 fn gate_invariants(root: &Path, _progress: &mut dyn FnMut(&str)) -> Result<GateResult> {

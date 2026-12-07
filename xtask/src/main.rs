@@ -1,4 +1,5 @@
-//! Contributor task runner — `cargo xtask <task>`; CI can archive nextest binaries once and run them without recompilation.
+//! Contributor task runner — `cargo xtask <task>`; CI can archive nextest binaries once and run
+//! them without recompilation.
 
 #![deny(clippy::print_stdout)]
 #![deny(clippy::print_stderr)]
@@ -16,6 +17,7 @@ mod loop_tests;
 mod pricing;
 mod prune;
 mod runner;
+mod rustfmt;
 mod sandbox;
 mod sccache;
 mod screenshot;
@@ -102,13 +104,13 @@ const TASKS: &[TaskInfo] = &[
     },
     TaskInfo {
         name: "fmt",
-        summary: "Check Rust formatting.",
-        runs: "cargo xtask fmt: cargo fmt --all -- --check; cargo xtask fmt --staged: check staged Rust index copies; on refusal, format only their working copies without re-staging",
+        summary: "Check or apply Rust formatting (including 100-column comment wrapping).",
+        runs: "cargo xtask fmt: cargo fmt --all -- --check --config wrap_comments=true,comment_width=100; cargo xtask fmt --fix: format the workspace in place with the same config; cargo xtask fmt --staged: check staged Rust index copies; on refusal, format only their working copies without re-staging",
     },
     TaskInfo {
         name: "lint",
         summary: "Check formatting, then run all-feature clippy with warnings as errors.",
-        runs: "cargo fmt --all -- --check, then cargo clippy for all workspace targets with all features, denying warnings; `gate` and `checks` add both host install feature shapes without testkit",
+        runs: "cargo xtask fmt, then cargo clippy for all workspace targets with all features, denying warnings; `gate` and `checks` add both host install feature shapes without testkit",
     },
     TaskInfo {
         name: "check",
@@ -218,7 +220,7 @@ const TASKS: &[TaskInfo] = &[
     TaskInfo {
         name: "gate",
         summary: "Run the fast pre-PR gate stack; --check verifies formatting instead of applying it, --keep-going runs every step and reports all failures.",
-        runs: "fmt --all (fix, or check-only under --check), invariants, conform, docs-links, loop-tests, all-feature + install-host lint, doc, test (nextest -P gate)",
+        runs: "fmt (fix, or check-only under --check), invariants, conform, docs-links, loop-tests, all-feature + install-host lint, doc, test (nextest -P gate)",
     },
     TaskInfo {
         name: "checks",
@@ -400,8 +402,9 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         "prune" => prune::run(root, args),
         "fmt" => match args {
             [] => gates::fmt(root),
+            [arg] if arg == "--fix" => gates::fmt_fix(root),
             [arg] if arg == "--staged" => hooks::fmt_staged(root),
-            _ => bail!("usage: cargo xtask fmt [--staged]"),
+            _ => bail!("usage: cargo xtask fmt [--fix | --staged]"),
         },
         // Standalone `lint` is the per-commit signal, so it checks formatting
         // across the whole tree first, and runs only the all-feature
