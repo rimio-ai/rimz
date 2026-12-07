@@ -320,8 +320,11 @@ pub(crate) struct LaunchOverrideArgs {
     #[arg(long, value_name = "NAME")]
     pub(crate) account: Option<rimz::ids::LoginName>,
     /// Let the agent ask before tool use where supported.
-    #[arg(long, conflicts_with = "yolo")]
+    #[arg(long, conflicts_with_all = ["auto_approve", "yolo"])]
     pub(crate) ask: bool,
+    /// Run in auto-approve mode on eligible providers (falls back to Auto's resolution elsewhere).
+    #[arg(long, conflicts_with = "yolo")]
+    pub(crate) auto_approve: bool,
     /// Skip provider permission prompts where supported.
     #[arg(long)]
     pub(crate) yolo: bool,
@@ -380,8 +383,11 @@ impl LaunchOverrideArgs {
 #[derive(Debug, Default, PartialEq, Args)]
 struct SessionResumeOverrides {
     /// Ask before tool use where supported (@handle only).
-    #[arg(long, conflicts_with = "yolo")]
+    #[arg(long, conflicts_with_all = ["auto_approve", "yolo"])]
     ask: bool,
+    /// Run in auto-approve mode on eligible providers (@handle only).
+    #[arg(long, conflicts_with = "yolo")]
+    auto_approve: bool,
     /// Skip provider permission prompts where supported (@handle only).
     #[arg(long)]
     yolo: bool,
@@ -415,6 +421,7 @@ impl SessionResumeOverrides {
     fn into_launch_overrides(self) -> LaunchOverrideArgs {
         LaunchOverrideArgs {
             ask: self.ask,
+            auto_approve: self.auto_approve,
             yolo: self.yolo,
             model: self.model,
             tier: self.tier,
@@ -651,6 +658,21 @@ impl AgentsArgs {
                 !spec.trim().is_empty()
                     && top_level_spec_route(spec.trim()) == TopLevelSpecRoute::Launch
             }),
+        }
+    }
+
+    pub(super) fn requests_auto_approve(&self) -> bool {
+        let launch_requests = |launch: &AgentLaunchArgs| {
+            launch.overrides.auto_approve
+                || launch.spec.as_deref().is_some_and(|spec| {
+                    rimz::harness::spec::auto_approve_cell_in_layout(spec, |_| false).is_some()
+                })
+        };
+        match &self.command {
+            None => launch_requests(&self.launch),
+            Some(AgentsSubcmd::Launch(launch)) => launch_requests(launch),
+            Some(AgentsSubcmd::Resume { overrides, .. }) => overrides.auto_approve,
+            _ => false,
         }
     }
 
@@ -1791,6 +1813,7 @@ fn into_supervised_request(
         });
     let permission_mode = interactive_permission_mode_from_flags(
         args.launch.overrides.ask,
+        args.launch.overrides.auto_approve,
         args.launch.overrides.yolo,
     )?;
     let system_prompt_file = resolve_launch_prompt_file(

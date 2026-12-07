@@ -3842,3 +3842,79 @@ fn cohort_refill_seat_applies_same_kind_harness_and_refuses_cross_kind() {
     .to_string();
     assert!(err.contains("opencode") && err.contains("pi"), "{err}");
 }
+
+#[test]
+fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligible() {
+    use PermissionMode::{Auto, AutoApprove};
+
+    let claude_kind = AgentKind::new_unchecked("claude");
+    let codex_kind = AgentKind::new_unchecked("codex");
+    let empty = ProfilesConfig::default();
+
+    // Bare Claude resume preserves stamped AutoApprove and renders Auto argv.
+    let bare_claude = resolve_posture(
+        PostureRequest {
+            record: None,
+            profile: None,
+            kind: &claude_kind,
+            stamped_mode: Some(AutoApprove),
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    assert_eq!(bare_claude.launch.mode, Some(AutoApprove));
+    assert_eq!(
+        bare_claude.launch.args,
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+
+    // Profile Claude resume preserves stamped AutoApprove over profile's Ask default when recorded.
+    let mut profiles = ProfilesConfig::default();
+    profiles.0.insert(
+        "dev".to_owned(),
+        toml::from_str("agent = 'claude'\nmode = 'ask'").unwrap(),
+    );
+    let record = crate::agents::LaunchRecord {
+        harness: Some("claude".into()),
+        ..Default::default()
+    };
+    let profiled = resolve_posture(
+        PostureRequest {
+            record: Some(&record),
+            profile: Some("dev"),
+            kind: &claude_kind,
+            stamped_mode: Some(AutoApprove),
+            stamped_tier: None,
+        },
+        &profiles,
+        None,
+    );
+    assert_eq!(profiled.launch.mode, Some(AutoApprove));
+    assert_eq!(
+        profiled.launch.args,
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+
+    // Ineligible Codex bare resume maps AutoApprove to Auto.
+    let bare_codex = resolve_posture(
+        PostureRequest {
+            record: None,
+            profile: None,
+            kind: &codex_kind,
+            stamped_mode: Some(AutoApprove),
+            stamped_tier: None,
+        },
+        &empty,
+        None,
+    );
+    assert_eq!(bare_codex.launch.mode, Some(Auto));
+}

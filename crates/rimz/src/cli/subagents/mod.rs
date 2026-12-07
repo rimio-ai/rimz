@@ -233,6 +233,9 @@ struct SubagentLaunchArgs {
     /// Run the child under this isolation instead of inheriting the parent's.
     #[arg(long, value_name = "host|scoped|sandbox")]
     isolation: Option<rimz::config::Isolation>,
+    /// Run the child in auto-approve mode on eligible providers, up to the parent's own mode.
+    #[arg(long, conflicts_with = "yolo")]
+    auto_approve: bool,
     /// Run the child in yolo mode, up to the parent's own mode.
     #[arg(long)]
     yolo: bool,
@@ -274,6 +277,20 @@ struct SubagentLaunchArgs {
 }
 
 impl SubagentsArgs {
+    pub(super) fn requests_auto_approve(&self) -> bool {
+        let launch_requests = |launch: &SubagentLaunchArgs| {
+            launch.auto_approve
+                || launch.profile.as_deref().is_some_and(|spec| {
+                    rimz::harness::spec::auto_approve_cell_in_layout(spec, |_| false).is_some()
+                })
+        };
+        match &self.command {
+            None => launch_requests(&self.launch),
+            Some(SubagentsSubcmd::Launch(args)) => launch_requests(&args.launch),
+            _ => false,
+        }
+    }
+
     /// Whether this command forwards to the host wrapper when run inside a mount view.
     pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
         match &self.command {
@@ -590,6 +607,7 @@ impl FanoutTask {
             fast: self.fast == Some(true),
             no_fast: self.fast == Some(false),
             isolation: None,
+            auto_approve: false,
             yolo: false,
             timeout,
             warn,
@@ -650,6 +668,7 @@ impl SubagentLaunchArgs {
                 fast: self.fast,
                 no_fast: self.no_fast,
                 isolation: self.isolation,
+                auto_approve: self.auto_approve,
                 yolo: self.yolo,
                 passthrough: self.passthrough,
                 ..Default::default()

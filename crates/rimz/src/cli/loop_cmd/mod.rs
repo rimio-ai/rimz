@@ -405,6 +405,9 @@ pub(super) fn register_loop_notices() {
     rimz::harness::schedule::shell_task::on_task_command(
         rimz::launcher::workflow_start::start_task_command,
     );
+    rimz::config::effective::on_project_task_auto_approve_check(
+        crate::cli::loop_launch::task_entry_uses_auto_approve,
+    );
 }
 
 impl LoopArgs {

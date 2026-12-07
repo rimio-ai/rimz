@@ -1002,3 +1002,33 @@ fn fork_replays_legacy_record_agent_per_d6_and_leaves_source_row_unchanged() {
         );
     }
 }
+
+#[test]
+fn fork_preserves_stamped_auto_approve_mode() {
+    use rimz::agents::PermissionMode::{Auto, AutoApprove};
+
+    let dir = tempfile::tempdir().unwrap();
+    let machine = rimz::config::MachineConfig::default();
+    let effective =
+        rimz::config::effective::load_with_roots(&machine, dir.path(), &dir.path().join("home"))
+            .unwrap();
+    let mut src = rimz::testkit::agent_state("claude", "src-aa", jiff::Timestamp::UNIX_EPOCH);
+    src.worktree_path = Some(dir.path().display().to_string());
+    src.mode = Some(AutoApprove);
+
+    let mut fork_seed =
+        validate_fork_source(&src, None, &NO_ACCOUNTS, |_| true, |_| true).expect("fork seed");
+    assert_eq!(fork_seed.launch.mode, Some(AutoApprove));
+    let posture = super::fork_posture(&fork_seed, &effective).unwrap();
+    assert_eq!(posture.launch.mode, Some(AutoApprove));
+    assert_eq!(
+        posture.launch.args,
+        rimz::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+    super::apply_fork_posture(&mut fork_seed, &posture);
+    assert_eq!(fork_seed.launch.mode, Some(AutoApprove));
+}

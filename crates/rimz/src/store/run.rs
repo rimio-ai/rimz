@@ -355,6 +355,7 @@ pub struct RunRecord {
     pub status: RunStatus,
     #[serde(default, skip_serializing_if = "RunLifecycle::is_turn")]
     pub lifecycle: RunLifecycle,
+    #[serde(flatten, with = "crate::agents::definition::durable_permission_mode")]
     pub permission_mode: PermissionMode,
     /// Never reclaim this run's pane automatically, including when its parent
     /// agent exits.

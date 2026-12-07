@@ -4153,3 +4153,67 @@ fn rebirth_recovers_rows_from_retired_host_pid_namespace_after_container_restart
         "non-host observer must not treat foreign-namespace rows as dead recovery candidates"
     );
 }
+
+#[test]
+fn rebirth_replays_stamped_auto_approve_mode_from_launch_event() {
+    use crate::agents::PermissionMode::{Auto, AutoApprove};
+    use crate::store::event::{AgentLaunchPayload, AgentLaunchState};
+
+    let root = tempfile::tempdir().unwrap();
+    let work = root.path().join("work");
+    let fixture = Fixture::new(&[("aa-sess", &work, true)]);
+    fixture.conversation("aa-sess");
+
+    let claude = crate::ids::AgentKind::new_unchecked("claude");
+    let launch_event = crate::EventEnvelope::agent_launched(
+        fixture.paths.workspace_id.clone(),
+        "rimz-test",
+        &claude,
+        AgentLaunchPayload {
+            agent_id: crate::ids::AgentSessionId::from("aa-sess"),
+            launch_id: Some(crate::ids::AgentSessionId::from("aa-sess")),
+            system_prompt_digest: None,
+            agent_name: "warm-otter".to_owned(),
+            agent_name_explicit: false,
+            launch: crate::agents::LaunchParams {
+                mode: Some(AutoApprove),
+                ..Default::default()
+            },
+            state: AgentLaunchState::Bound,
+            run_id: None,
+            pane_id: Some(PaneId::from_parts(MuxName::Tmux, "%1")),
+            runtime_owner: None,
+            worktree_path: Some(work.display().to_string()),
+            worktree_branch: None,
+            prompt: None,
+            description: None,
+        },
+    );
+    Store::open(fixture.paths.clone(), fixture.runtime.clone())
+        .unwrap()
+        .append_event(&launch_event)
+        .unwrap();
+
+    let plan = fixture.inspect_with(&MachineConfig::default(), false);
+    assert_eq!(plan.preview().pane_count(), 1);
+    let resumed = materialize(plan, RebirthDisposition::RecoverKeep, "rimz-test");
+    let argv = &resumed.tabs[0].layout.columns[0].panes[0].argv;
+    let payload = argv
+        .windows(2)
+        .find_map(|pair| (pair[0] == "--request-file").then_some(pair[1].as_str()))
+        .unwrap();
+    let payload = std::fs::read_to_string(payload).unwrap();
+    let request = crate::harness::launch::decode_exec_request(&argv[3], None, &payload).unwrap();
+    assert_eq!(request.identity.params.mode, Some(AutoApprove));
+    let crate::harness::launch::ExecAction::Resume { extra_args, .. } = &request.action else {
+        panic!("expected resume action");
+    };
+    assert_eq!(
+        extra_args,
+        &crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+}

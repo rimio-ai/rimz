@@ -193,8 +193,11 @@ struct ResumeArgs {
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
     /// Save permission mode that asks before tool use where supported.
-    #[arg(long, conflicts_with = "yolo")]
+    #[arg(long, conflicts_with_all = ["auto_approve", "yolo"])]
     ask: bool,
+    /// Save permission mode that runs in auto-approve mode on eligible providers.
+    #[arg(long, conflicts_with = "yolo")]
+    auto_approve: bool,
     /// Save permission mode that skips provider permission prompts where supported.
     #[arg(long)]
     yolo: bool,
@@ -237,6 +240,7 @@ impl ResumeArgs {
                     harness: self.harness,
                     tier: self.tier,
                     ask: self.ask,
+                    auto_approve: self.auto_approve,
                     yolo: self.yolo,
                     ..Default::default()
                 },
@@ -628,6 +632,10 @@ impl TeamsArgs {
                 .as_deref()
                 .is_some_and(|name| !name.trim().is_empty()),
         }
+    }
+
+    pub(super) fn requests_auto_approve(&self) -> bool {
+        matches!(&self.command, Some(TeamsSubcmd::Resume(args)) if args.auto_approve)
     }
 }
 

@@ -2262,8 +2262,62 @@ fn turn_ended_yolo_permission_releases_input() {
     assert!(agent.attention_ask(now).is_none());
     assert_eq!(agent.effective_status(now), AgentStatus::Paused);
 
+    agent.mode = Some(crate::agents::PermissionMode::AutoApprove);
+    assert!(
+        !agent.is_awaiting_input(),
+        "AutoApprove releases input like Auto"
+    );
+    assert!(agent.attention_ask(now).is_none());
+    assert_eq!(agent.effective_status(now), AgentStatus::Paused);
+
     agent.mode = Some(crate::agents::PermissionMode::Plan);
     assert!(agent.is_awaiting_input(), "Plan keeps the pane reserved");
+}
+
+#[test]
+fn agent_state_auto_approve_wire_stays_readable_by_four_mode_binaries() {
+    #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyPermissionMode {
+        Auto,
+        Ask,
+        Yolo,
+        Plan,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyAgentState {
+        #[serde(default)]
+        mode: Option<LegacyPermissionMode>,
+    }
+
+    let mut row = crate::testkit::agent_state("claude", "aa-row", Timestamp::UNIX_EPOCH);
+    row.mode = Some(crate::agents::PermissionMode::AutoApprove);
+    let value = serde_json::to_value(&row).unwrap();
+    assert_eq!(value["mode"], serde_json::json!("auto"));
+    assert_eq!(value["auto_approve"], serde_json::json!(true));
+    let decoded: AgentState = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(
+        decoded.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+    let legacy: LegacyAgentState = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy.mode, Some(LegacyPermissionMode::Auto));
+
+    // Direct spelling still decodes cleanly.
+    let mut direct = serde_json::to_value(&row).unwrap();
+    direct["mode"] = serde_json::json!("auto-approve");
+    direct.as_object_mut().unwrap().remove("auto_approve");
+    let decoded: AgentState = serde_json::from_value(direct).unwrap();
+    assert_eq!(
+        decoded.mode,
+        Some(crate::agents::PermissionMode::AutoApprove)
+    );
+
+    // Other modes omit the additive `auto_approve` key.
+    row.mode = Some(crate::agents::PermissionMode::Auto);
+    let auto_value = serde_json::to_value(&row).unwrap();
+    assert_eq!(auto_value["mode"], serde_json::json!("auto"));
+    assert!(auto_value.get("auto_approve").is_none());
 }
 
 #[test]

@@ -914,3 +914,45 @@ fn result_reminder_round_trips_and_defaults_when_absent() {
     let decoded: RunRecord = serde_json::from_value(value).unwrap();
     assert_eq!(decoded.result_reminder, None);
 }
+
+#[test]
+fn auto_approve_permission_mode_round_trips_and_decodes_on_four_mode_binaries() {
+    #[derive(serde::Deserialize, Debug, PartialEq, Eq)]
+    #[serde(rename_all = "snake_case")]
+    enum LegacyPermissionMode {
+        Auto,
+        Ask,
+        Yolo,
+        Plan,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyRunRecord {
+        permission_mode: LegacyPermissionMode,
+    }
+
+    let auto_record = RunRecord::new(
+        WorkspaceId::from_project_root(Path::new("/tmp/rimz-run")),
+        AgentKind::new_unchecked("claude"),
+        PermissionMode::Auto,
+        "go".to_owned(),
+        Path::new("/tmp/rimz-run").to_path_buf(),
+    );
+    let auto_value = serde_json::to_value(&auto_record).unwrap();
+    assert_eq!(auto_value["permission_mode"], "auto");
+    assert!(auto_value.get("auto_approve").is_none());
+
+    let record = RunRecord::new(
+        WorkspaceId::from_project_root(Path::new("/tmp/rimz-run")),
+        AgentKind::new_unchecked("claude"),
+        PermissionMode::AutoApprove,
+        "go".to_owned(),
+        Path::new("/tmp/rimz-run").to_path_buf(),
+    );
+    let value = serde_json::to_value(&record).unwrap();
+    assert_eq!(value["permission_mode"], "auto");
+    assert_eq!(value["auto_approve"], true);
+    let decoded: RunRecord = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(decoded.permission_mode, PermissionMode::AutoApprove);
+    let legacy: LegacyRunRecord = serde_json::from_value(value).unwrap();
+    assert_eq!(legacy.permission_mode, LegacyPermissionMode::Auto);
+}

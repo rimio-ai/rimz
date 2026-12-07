@@ -86,8 +86,25 @@ pub enum ProjectTasksErr {
     },
     #[error("task `{task}` must repeat; set `cron` for project tasks")]
     MustRepeat { task: String },
+    #[error(
+        "project task `{task}` sets `auto-approve`; declare it in a local profile or pass --auto-approve on a local task"
+    )]
+    AutoApprove { task: String },
     #[error(transparent)]
     Schedule(#[from] ScheduleErr),
+}
+
+/// Binary-registered CLI-parser check for project loop tasks requesting `auto-approve`.
+/// The binary registers `cli::loop_launch::task_entry_uses_auto_approve` at dispatch so
+/// `project_tasks_from_value` parses task argv with the real CLI parser without importing
+/// the binary crate.
+static PROJECT_TASK_AUTO_APPROVE_CHECK: std::sync::OnceLock<fn(&super::TaskEntry) -> bool> =
+    std::sync::OnceLock::new();
+
+/// Register the binary's CLI-parser check for project tasks requesting `auto-approve`;
+/// later registrations are ignored.
+pub fn on_project_task_auto_approve_check(check: fn(&super::TaskEntry) -> bool) {
+    let _ = PROJECT_TASK_AUTO_APPROVE_CHECK.set(check);
 }
 
 #[derive(Default)]
@@ -433,6 +450,14 @@ pub fn load_with_roots(
                 },
             });
         }
+        if profile.mode == Some(crate::agents::PermissionMode::AutoApprove) {
+            return Err(EffectiveConfigErr::Agents {
+                path: config_path.clone(),
+                source: LayoutErr::RepoProfileSetsAutoApprove {
+                    profile: name.clone(),
+                },
+            });
+        }
         if let Some(base) = repo
             .profile_meta
             .get(name)
@@ -462,6 +487,14 @@ pub fn load_with_roots(
                 },
             });
         }
+        if profile.mode == Some(crate::agents::PermissionMode::AutoApprove) {
+            return Err(EffectiveConfigErr::Agents {
+                path: config_path.clone(),
+                source: LayoutErr::RepoSubagentProfileSetsAutoApprove {
+                    profile: name.clone(),
+                },
+            });
+        }
         if let Some(base) = repo
             .subagent_meta
             .get(name)
@@ -479,6 +512,33 @@ pub fn load_with_roots(
                 source: LayoutErr::RepoProfileEscapesTrust {
                     profile: name.clone(),
                     base: base.to_owned(),
+                },
+            });
+        }
+    }
+    for (team_name, team) in &repo.teams.0 {
+        for role in &team.roles {
+            if role.mode == Some(crate::agents::PermissionMode::AutoApprove) {
+                return Err(EffectiveConfigErr::Agents {
+                    path: config_path.clone(),
+                    source: LayoutErr::RepoTeamRoleSetsAutoApprove {
+                        team: team_name.clone(),
+                        role: role.role.clone(),
+                    },
+                });
+            }
+        }
+        if let Some(layout) = team.layout.as_deref()
+            && let Some(cell) = agents_spec::auto_approve_cell_in_layout(layout, |name| {
+                team.roles.iter().any(|role| role.role == name)
+                    || repo.profiles.0.contains_key(name)
+            })
+        {
+            return Err(EffectiveConfigErr::Agents {
+                path: config_path.clone(),
+                source: LayoutErr::RepoTeamLayoutSetsAutoApprove {
+                    team: team_name.clone(),
+                    cell: cell.to_owned(),
                 },
             });
         }
@@ -744,6 +804,19 @@ pub fn project_tasks_from_value(
             path: config_path.to_path_buf(),
             source: source.into(),
         })?;
+        let target_sets_auto_approve = entry.kind == Some(super::LaunchKind::Agent)
+            && entry.target.as_deref().is_some_and(|target| {
+                agents_spec::auto_approve_cell_in_layout(target, |_| false).is_some()
+            });
+        let args_set_auto_approve = PROJECT_TASK_AUTO_APPROVE_CHECK
+            .get()
+            .is_some_and(|check| check(entry));
+        if target_sets_auto_approve || args_set_auto_approve {
+            return Err(EffectiveConfigErr::Tasks {
+                path: config_path.to_path_buf(),
+                source: ProjectTasksErr::AutoApprove { task: name.clone() },
+            });
+        }
     }
     Ok(Some(ProjectTasks {
         tasks,

@@ -628,3 +628,52 @@ fn forwarded_default_root_resolves_caller_workspace_and_explicit_relative_maps_a
         "explicit relative --root sub must map against the caller's view_cwd"
     );
 }
+
+#[test]
+fn project_task_refuses_auto_approve_before_writing_config() {
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_current_dir(dir.path()).unwrap();
+
+    for argv in [
+        &[
+            "aa-flag",
+            "--project",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "claude",
+            "--",
+            "--auto-approve",
+        ][..],
+        &[
+            "aa-cell",
+            "--project",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "claude-auto-approve",
+        ][..],
+        &[
+            "aa-shell",
+            "--project",
+            "--cron",
+            "0 * * * *",
+            "--",
+            "rimz",
+            "subagents",
+            "launch",
+            "claude",
+            "--auto-approve",
+        ][..],
+    ] {
+        let err = add(args(argv)).unwrap_err().to_string();
+        assert!(
+            err.contains("auto-approve"),
+            "expected auto-approve refusal for {argv:?}, got: {err}"
+        );
+    }
+    assert!(
+        !dir.path().join(".rimz/config.toml").exists(),
+        "refused --project task must not create .rimz/config.toml"
+    );
+}

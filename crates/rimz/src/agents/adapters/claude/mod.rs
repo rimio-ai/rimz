@@ -193,6 +193,7 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
             yolo: &["--dangerously-skip-permissions"],
             plan: &["--permission-mode", "plan"],
             default: Some(crate::agents::PermissionMode::Auto),
+            auto_approve_eligible: true,
             flags: &["--permission-mode", "--dangerously-skip-permissions"],
             ..super::LaunchPermissionArgs::EMPTY
         },

@@ -18,7 +18,11 @@ pub(super) fn typed_overrides(
 ) -> Result<rimz::launcher::LaunchOverrides> {
     Ok(rimz::launcher::LaunchOverrides {
         login: overrides.account.clone(),
-        mode: interactive_permission_mode_from_flags(overrides.ask, overrides.yolo)?,
+        mode: interactive_permission_mode_from_flags(
+            overrides.ask,
+            overrides.auto_approve,
+            overrides.yolo,
+        )?,
         tier: overrides.tier,
         harness: overrides.harness,
         preset: rimz::agents::LaunchPreset {
@@ -69,13 +73,16 @@ pub(super) fn resolve_finalized_layout(
 
 pub(super) fn interactive_permission_mode_from_flags(
     ask: bool,
+    auto_approve: bool,
     yolo: bool,
 ) -> Result<Option<PermissionMode>> {
-    if ask && yolo {
-        bail!("choose at most one of --ask and --yolo");
+    if usize::from(ask) + usize::from(auto_approve) + usize::from(yolo) > 1 {
+        bail!("choose at most one of --ask, --auto-approve, and --yolo");
     }
     Ok(if yolo {
         Some(PermissionMode::Yolo)
+    } else if auto_approve {
+        Some(PermissionMode::AutoApprove)
     } else if ask {
         Some(PermissionMode::Ask)
     } else {
@@ -90,7 +97,11 @@ pub(super) fn resume_overrides<'a>(
 ) -> Result<rimz::harness::resume::ResumeOverrides<'a>> {
     Ok(rimz::harness::resume::ResumeOverrides {
         team: None,
-        permission_mode: interactive_permission_mode_from_flags(overrides.ask, overrides.yolo)?,
+        permission_mode: interactive_permission_mode_from_flags(
+            overrides.ask,
+            overrides.auto_approve,
+            overrides.yolo,
+        )?,
         preset: launch_override_preset(overrides)?,
         selection: selection
             .clone()

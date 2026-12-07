@@ -789,6 +789,59 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
 }
 
 #[test]
+fn molt_preserves_auto_approve_on_claude_and_warns_into_codex() {
+    use crate::agents::PermissionMode::{Auto, AutoApprove};
+
+    let (_dir, machine, effective) = loaded_molt_fixture(&[], None);
+    let mut agent = crate::testkit::agent_state("claude", "src-aa", jiff::Timestamp::UNIX_EPOCH);
+    agent.mode = Some(AutoApprove);
+
+    // Claude -> Claude preserves AutoApprove with no remap warning.
+    let mut warnings = Vec::new();
+    let (kind, posture) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides::default(),
+        None,
+        &mut |message| {
+            warnings.push(message);
+            Ok(())
+        },
+    )
+    .expect("molt claude -> claude");
+    assert_eq!(kind.as_str(), "claude");
+    assert_eq!(posture.launch.mode, Some(AutoApprove));
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Claude -> Codex remaps AutoApprove to Auto and warns that Codex stays manual.
+    let mut warnings = Vec::new();
+    let (kind, posture) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("codex").unwrap()),
+            ..Default::default()
+        },
+        None,
+        &mut |message| {
+            warnings.push(message);
+            Ok(())
+        },
+    )
+    .expect("molt claude -> codex");
+    assert_eq!(kind.as_str(), "codex");
+    assert_eq!(posture.launch.mode, Some(Auto));
+    assert!(
+        warnings.iter().any(|w| w.contains("codex")
+            && w.contains("stays manual")
+            && w.contains("launching in auto mode")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
 fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_label() {
     use crate::agents::PermissionMode::{Ask, Auto, Yolo};
 

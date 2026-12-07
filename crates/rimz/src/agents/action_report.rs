@@ -422,6 +422,7 @@ fn support_from_bool(available: bool) -> ActionSupport {
 fn supports_permission_mode(launch: LaunchSpec) -> bool {
     [
         PermissionMode::Auto,
+        PermissionMode::AutoApprove,
         PermissionMode::Ask,
         PermissionMode::Yolo,
         PermissionMode::Plan,

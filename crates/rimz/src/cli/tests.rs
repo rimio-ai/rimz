@@ -1549,3 +1549,80 @@ fn resolve_agent_one_resolves_leader_for_cli_verbs() {
         .expect("resolve_agent_one must resolve @leader");
     assert_eq!(resolved.agent_id.as_str(), "sess-claude");
 }
+
+#[test]
+fn auto_approve_flag_parses_across_cli_commands_and_conflicts_with_ask_and_yolo() {
+    for argv in [
+        &["rimz", "agents", "claude", "--auto-approve"][..],
+        &["rimz", "agents", "launch", "claude", "--auto-approve"],
+        &["rimz", "agents", "explain", "claude", "--auto-approve"],
+        &["rimz", "agents", "resume", "@claude", "--auto-approve"],
+        &["rimz", "subagents", "claude", "work", "--auto-approve"],
+        &[
+            "rimz",
+            "subagents",
+            "launch",
+            "claude",
+            "work",
+            "--auto-approve",
+        ],
+        &["rimz", "teams", "resume", "forge", "--auto-approve"],
+    ] {
+        assert!(
+            try_parse_cli_from(argv).is_ok(),
+            "{argv:?} must parse --auto-approve"
+        );
+    }
+
+    for conflicting in [
+        &["rimz", "agents", "claude", "--auto-approve", "--ask"][..],
+        &["rimz", "agents", "claude", "--auto-approve", "--yolo"],
+        &[
+            "rimz",
+            "agents",
+            "resume",
+            "@claude",
+            "--auto-approve",
+            "--ask",
+        ],
+        &[
+            "rimz",
+            "agents",
+            "resume",
+            "@claude",
+            "--auto-approve",
+            "--yolo",
+        ],
+        &[
+            "rimz",
+            "subagents",
+            "claude",
+            "work",
+            "--auto-approve",
+            "--yolo",
+        ],
+        &[
+            "rimz",
+            "teams",
+            "resume",
+            "forge",
+            "--auto-approve",
+            "--ask",
+        ],
+        &[
+            "rimz",
+            "teams",
+            "resume",
+            "forge",
+            "--auto-approve",
+            "--yolo",
+        ],
+    ] {
+        let err = try_parse_cli_from(conflicting).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{conflicting:?}: {err}"
+        );
+    }
+}

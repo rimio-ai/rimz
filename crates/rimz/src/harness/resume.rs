@@ -404,7 +404,7 @@ pub struct ResumeSkip {
 /// relaunch. A kind without an effort flag drops either effort on replay,
 /// without a warning, and saves none. Without a record, one-off `--model` /
 /// `--effort` flags typed at the original launch stay out. A resume may pass its own
-/// `--model`, `--effort`, `--fast` / `--no-fast`, and `--ask` / `--yolo`; the
+/// `--model`, `--effort`, `--fast` / `--no-fast`, and `--ask` / `--auto-approve` / `--yolo`; the
 /// exec wrapper records the model, effort, and fast mode it launched with, so a
 /// later resume replays them, and `--isolation` is recorded the same way.
 ///

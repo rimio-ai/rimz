@@ -1534,3 +1534,46 @@ fn restart_degrades_legacy_record_when_profile_cannot_build_alone_on_session_kin
         cell.args
     );
 }
+
+#[test]
+fn restart_posture_preserves_stamped_auto_approve_for_claude() {
+    use crate::agents::PermissionMode::{Auto, AutoApprove};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace =
+        crate::WorkspaceResolver::resolve_under(dir.path(), None, &dir.path().join("rimz-home"))
+            .unwrap();
+    let machine = crate::config::MachineConfig::default();
+
+    let mut agent = crate::testkit::agent_state("claude", "sess-aa", jiff::Timestamp::UNIX_EPOCH);
+    agent.mode = Some(AutoApprove);
+
+    // Covers both `rimz agents restart` and hibernation unload wake (`build_unload_resume_exec`).
+    let (posture, _warning) =
+        restart_posture(&agent, &workspace.project_root, &machine).expect("restart posture");
+    assert_eq!(posture.launch.mode, Some(AutoApprove));
+    assert_eq!(
+        posture.launch.args,
+        crate::agents::find_definition("claude")
+            .unwrap()
+            .spec()
+            .launch
+            .permission_args(Auto)
+    );
+
+    let req = relaunch_request(
+        &agent,
+        &posture,
+        ExecAction::Resume {
+            session_id: "sess-aa".into(),
+            extra_args: Vec::new(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(req.identity.params.mode, Some(AutoApprove));
+    let crate::harness::spec::Cell::Agent(cell) = restart_cell(&agent, &posture) else {
+        panic!("expected agent cell");
+    };
+    assert_eq!(cell.launch.mode, Some(AutoApprove));
+}

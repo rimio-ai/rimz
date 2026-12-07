@@ -22,7 +22,7 @@ use crate::config::{
 use crate::harness::team_prompt::TeamPrompt;
 use crate::ids::AgentKind;
 
-const PERMISSION_MODE_NAMES: &[&str] = &["plan", "ask", "auto", "yolo"];
+const PERMISSION_MODE_NAMES: &[&str] = &["plan", "ask", "auto", "auto-approve", "yolo"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LayoutSpec {
@@ -608,7 +608,7 @@ impl UnknownSpec {
             .collect::<Vec<_>>()
             .join(", ");
         lines.push(format!(
-            "              (each also as <kind>{modes}, -fast where supported)"
+            "              (each also as <kind>{modes},\n               -fast where supported)"
         ));
         lines.join("\n")
     }
@@ -843,6 +843,22 @@ pub enum LayoutErr {
         "repo profile `{profile}` sets isolation; declare it in ~/.rimz/agents/<name>.md or pass --isolation"
     )]
     RepoProfileSetsIsolation { profile: String },
+    #[error(
+        "repo profile `{profile}` sets mode `auto-approve`; declare it in ~/.rimz/agents/<name>.md or pass --auto-approve"
+    )]
+    RepoProfileSetsAutoApprove { profile: String },
+    #[error(
+        "repo subagent profile `{profile}` sets mode `auto-approve`; declare it in ~/.rimz/subagents/<name>.md or pass --auto-approve"
+    )]
+    RepoSubagentProfileSetsAutoApprove { profile: String },
+    #[error(
+        "repo team `{team}` role `{role}` sets mode `auto-approve`; declare it in a local profile or pass --auto-approve"
+    )]
+    RepoTeamRoleSetsAutoApprove { team: String, role: String },
+    #[error(
+        "repo team `{team}` layout cell `{cell}` sets `auto-approve`; declare it in a local profile or pass --auto-approve"
+    )]
+    RepoTeamLayoutSetsAutoApprove { team: String, cell: String },
     #[error(
         "invalid profile name `{name}`; profiles cannot be empty or contain whitespace, `,`, `+`, `/`, `(`, or `)`"
     )]
@@ -3012,9 +3028,45 @@ fn fast_suffix_cell(
 }
 
 pub(super) fn virtual_agent_parts(raw: &str) -> Option<(&str, PermissionMode)> {
-    let (kind, mode) = raw.rsplit_once('-')?;
-    let mode = PermissionMode::from_str(mode).ok()?;
-    (crate::agents::find_definition(kind).is_some()).then_some((kind, mode))
+    for mode_name in PERMISSION_MODE_NAMES {
+        let Some(kind) = raw
+            .strip_suffix(mode_name)
+            .and_then(|prefix| prefix.strip_suffix('-'))
+        else {
+            continue;
+        };
+        if crate::agents::find_definition(kind).is_some() {
+            let mode =
+                PermissionMode::from_str(mode_name).expect("permission mode constant is valid");
+            return Some((kind, mode));
+        }
+    }
+    None
+}
+
+/// The first cell in `raw` that names a `<kind>-auto-approve` (or `<kind>-auto-approve-fast`)
+/// virtual agent cell, ignoring names `skip` admits (such as declared roles or profiles).
+pub fn auto_approve_cell_in_layout(raw: &str, skip: impl Fn(&str) -> bool) -> Option<&str> {
+    let layout = parse_layout_structure(raw).ok()?;
+    for column in layout.columns {
+        for cell in column.cells {
+            if skip(cell) {
+                continue;
+            }
+            let base = cell.split_once(':').map_or(cell, |(left, _)| left);
+            if skip(base) {
+                continue;
+            }
+            let word = fast_suffix_base(base).unwrap_or(base);
+            if matches!(
+                virtual_agent_parts(word),
+                Some((_, PermissionMode::AutoApprove))
+            ) {
+                return Some(cell);
+            }
+        }
+    }
+    None
 }
 
 fn virtual_agent_shape(raw: &str) -> bool {

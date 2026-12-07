@@ -1657,7 +1657,7 @@ pub struct AgentState {
     pub record: Option<Box<super::LaunchRecord>>,
     /// The requested permission mode after the kind's mapping, not the provider's granted mode.
     /// `None` means unknown: a legacy launch, a kind without a default, or raw permission flags.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(flatten, with = "crate::agents::definition::durable_opt_mode")]
     pub mode: Option<crate::agents::PermissionMode>,
     /// The launch's `--isolation` override, carried forward like `mode`;
     /// `None` follows the current profile default, then machine policy.
@@ -3365,7 +3365,11 @@ impl AgentState {
             return ask_reserves
                 && !matches!(
                     self.mode,
-                    Some(super::PermissionMode::Auto | super::PermissionMode::Yolo)
+                    Some(
+                        super::PermissionMode::Auto
+                            | super::PermissionMode::AutoApprove
+                            | super::PermissionMode::Yolo
+                    )
                 )
                 && settled != Some(TurnSettleOutcome::Interrupted);
         }

@@ -548,3 +548,29 @@ fn review_of_staged_pack_lists_embedded_workflow_profiles() {
         pack.problems
     );
 }
+
+#[test]
+fn widening_ranks_auto_approve_between_auto_and_yolo() {
+    use Isolation::Host;
+    use PermissionMode::{Auto, AutoApprove, Yolo};
+
+    let auto = grants(profile(Some(Auto), None, None, &[]), Host);
+    let auto_approve = grants(profile(Some(AutoApprove), None, None, &[]), Host);
+    let yolo = grants(profile(Some(Yolo), None, None, &[]), Host);
+
+    assert_eq!(auto_approve.mode, AutoApprove);
+    assert_eq!(auto_approve.widened_from(&auto), ["mode"]);
+    assert_eq!(yolo.widened_from(&auto_approve), ["mode"]);
+    assert!(auto.widened_from(&auto_approve).is_empty());
+    assert!(auto_approve.widened_from(&yolo).is_empty());
+
+    // On an ineligible kind (Codex), mode: auto-approve maps to Auto and does not widen Auto.
+    let mut codex_auto = profile(Some(Auto), None, None, &[]);
+    codex_auto.agent = "codex".into();
+    let mut codex_aa = profile(Some(AutoApprove), None, None, &[]);
+    codex_aa.agent = "codex".into();
+    let g_auto = grants(codex_auto, Host);
+    let g_aa = grants(codex_aa, Host);
+    assert_eq!(g_aa.mode, Auto);
+    assert!(g_aa.widened_from(&g_auto).is_empty());
+}

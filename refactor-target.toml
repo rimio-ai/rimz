@@ -610,7 +610,8 @@ upward-dependencies = [
 # agents::{action_report, ActionFamily, ActionVariant, ActionSupport, UnsupportedReason} expose the
 # pure typed action support report across the nine action families from private mod action_report (+5).
 # RoomAccounts::non_room_account shares the fail-safe non-room-default account guard with rebirth and launcher::trust (+1).
-surface-budget = 1509
+# LaunchPermissionArgs::auto_approve_eligible exposes adapter auto-approve eligibility, and durable_opt_mode/durable_permission_mode encode auto-approve durably without breaking older 4-mode readers (+7).
+surface-budget = 1516
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -1445,6 +1446,7 @@ upward-dependencies = [
 # effective::{TeamLeaderSeat, matches_member, LoadedTeam, leader_seat, load_effective_team,
 # load_team_leader_seat} share effective team loading and written leader-seat matching across
 # `@leader` resolution and team resume/stage delivery (+6).
+# effective::on_project_task_auto_approve_check registers the CLI's parsed project-task auto-approve check without config depending on cli (+1, within budget).
 surface-budget = 379
 
 [[verdict]]
@@ -2949,7 +2951,8 @@ path = "crates/rimz/src/harness"
 # tombstone across workflow scripts, MCP `self_molt`, and `subagents fanout` (+2).
 # `spec::{default_role_leader, default_team_leader}` share omitted-leader defaulting across
 # Markdown and project TOML team loaders (+2).
-surface-budget = 1470
+# `spec::auto_approve_cell_in_layout` shares repo-config auto-approve cell detection with `config::effective` (+1).
+surface-budget = 1471
 
 [[verdict]]
 kind = "item"
@@ -5751,7 +5754,8 @@ path = "crates/rimz/src/cli/agents_cmd/mod.rs"
 # TabClose is the tab close a sidebar card key sets on StopTerms (+1).
 # The tree stop moved to launcher::stop: report_stop renders a member's stop for teams and
 # subagents, and stop_room hands the subagent stop its room (+2).
-surface-budget = 38
+# `AgentsArgs::requests_auto_approve` shares parsed launch-flag detection with `cli::loop_launch` (+1).
+surface-budget = 39
 
 [[module]]
 path = "crates/rimz/src/cli/agents_cmd/exec.rs"
