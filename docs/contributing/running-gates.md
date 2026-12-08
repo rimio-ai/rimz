@@ -205,20 +205,11 @@ A branch that bumps `SNAPSHOT_VERSION` or `ROLLUP_CACHE_VERSION` re-checks each 
 
 ## Cross-target checks
 
-`gate` compiles the host target only. Run CI's four cross-target type-checks when a change touches `nix`, `libc`, `rustix`, or platform-gated code, or adds a call to a `#[cfg(target_os = ...)]` item (a test helper included):
+`gate` compiles the host target only. Run `cargo xtask cross-check` when a change touches `nix`, `libc`, `rustix`, or platform-gated code, or adds a call to a `#[cfg(target_os = ...)]` item (a test helper included). It runs CI's four type-checks with `RUSTFLAGS='-D warnings'` through `cargo-zigbuild`: `aarch64-apple-darwin` (shipped library and binary, then `--tests` with `testkit` on), `x86_64-unknown-linux-musl`, and `aarch64-unknown-linux-gnu`.
 
-```sh
-# Linux-only items in the shipped library and binary, on macOS
-RUSTFLAGS='-D warnings' cargo-zigbuild check -p rimz --target aarch64-apple-darwin --locked
-# the same in the test targets, which build with testkit on
-RUSTFLAGS='-D warnings' cargo-zigbuild check -p rimz --target aarch64-apple-darwin --locked --tests
-# glibc-only items, on musl
-RUSTFLAGS='-D warnings' cargo-zigbuild check -p rimz --target x86_64-unknown-linux-musl --locked
-# architecture-specific types, on aarch64 Linux
-RUSTFLAGS='-D warnings' cargo-zigbuild check -p rimz --target aarch64-unknown-linux-gnu --locked
-```
+When `cargo xtask gate` reaches its completion verdict and any changed (added or removed) line of a `crates/rimz` `.rs` file since the `origin/main` merge base (committed, staged, unstaged, or intent-to-add) or any line of an untracked `crates/rimz` `.rs` file matches a word-bounded `target_os`, `target_arch`, `target_env`, `target_vendor`, `target_pointer_width`, `nix::`, `libc::`, or `rustix::` token, it prints `NEXT: cargo xtask cross-check` naming the matching files. `gate` never runs the cross-target checks itself, and the line-based hint cannot catch a plain call to an existing `#[cfg(target_os = ...)]` item whose diff introduces none of those tokens.
 
-They need `cargo-zigbuild` and `zig` on `PATH` ([setup](./build-and-ci.md#release-packaging)).
+`cargo xtask cross-check` needs `cargo-zigbuild` and `zig` on `PATH` ([setup](./build-and-ci.md#release-packaging)) and fails before compiling if either is missing.
 
 ## Timing comparisons
 
