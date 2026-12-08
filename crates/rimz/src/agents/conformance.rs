@@ -1013,7 +1013,9 @@ fn per_pane_discovery_declarations_have_an_implementation() {
         assert_eq!(
             definition.spec().capabilities.local_session_discovery
                 == LocalSessionDiscovery::PerPane,
-            definition.discover_pane_sessions(&[], &env).is_some(),
+            definition
+                .discover_pane_sessions(&[], &env, jiff::Timestamp::UNIX_EPOCH)
+                .is_some(),
             "{}",
             definition.spec().kind
         );

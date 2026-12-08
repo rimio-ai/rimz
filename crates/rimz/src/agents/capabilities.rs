@@ -1351,11 +1351,14 @@ pub trait SessionCapability: CoreCapability {
     }
 
     /// Discover only the named sessions and unsettled windows live panes can
-    /// bind. `None` means this adapter has no per-pane discovery.
+    /// bind. `now` supplies the clock for date-bounded discovery windows so
+    /// replay stays independent of the wall clock. `None` means this adapter
+    /// has no per-pane discovery.
     fn discover_pane_sessions(
         &self,
         _demand: &[PaneSessionDemand],
         _login_env: &BTreeMap<String, String>,
+        _now: Timestamp,
     ) -> Option<Vec<LocalSessionObservation>> {
         None
     }

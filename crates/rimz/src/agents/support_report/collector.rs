@@ -196,6 +196,7 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                     &kind_id,
                     &sample.workspace,
                     &login_env,
+                    checkpoint_time,
                 );
                 if session_id.is_none()
                     && let [only] = local_observations.as_slice()
@@ -374,6 +375,7 @@ fn discover_local_sessions_by_mode(
     kind_id: &AgentKind,
     workspace: &str,
     login_env: &BTreeMap<String, String>,
+    checkpoint_time: Timestamp,
 ) -> Vec<LocalSessionObservation> {
     match agent.spec().capabilities.local_session_discovery {
         LocalSessionDiscovery::Unsupported => Vec::new(),
@@ -384,7 +386,7 @@ fn discover_local_sessions_by_mode(
             let workspaces = [PathBuf::from(workspace)];
             let demands = snapshot.pane_session_demands(panes, kind_id, &workspaces);
             agent
-                .discover_pane_sessions(&demands, login_env)
+                .discover_pane_sessions(&demands, login_env, checkpoint_time)
                 .unwrap_or_default()
         }
     }

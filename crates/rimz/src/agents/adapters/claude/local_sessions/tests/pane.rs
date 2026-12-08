@@ -475,8 +475,11 @@ fn pane_account_isolation_ignores_foreign_hints_and_wrong_workspaces() {
         ("HOME".to_owned(), temp.path().display().to_string()),
         ("CLAUDE_CONFIG_DIR".to_owned(), named.display().to_string()),
     ]);
-    let found = super::super::super::ClaudeAdapter
-        .discover_pane_sessions(std::slice::from_ref(&demand), &env);
+    let found = super::super::super::ClaudeAdapter.discover_pane_sessions(
+        std::slice::from_ref(&demand),
+        &env,
+        Timestamp::now(),
+    );
     assert!(found.is_some(), "Claude must implement per-pane discovery");
     let found = found.unwrap();
     assert_eq!(ids(&found), [RECENT]);
@@ -484,7 +487,7 @@ fn pane_account_isolation_ignores_foreign_hints_and_wrong_workspaces() {
     demand.workspace = PathBuf::from("/other");
     assert!(
         super::super::super::ClaudeAdapter
-            .discover_pane_sessions(&[demand], &env)
+            .discover_pane_sessions(&[demand], &env, Timestamp::now())
             .unwrap()
             .is_empty()
     );
@@ -569,7 +572,7 @@ fn pane_missing_named_home_never_falls_back_to_the_native_account() {
     ]);
     let demand = demand(&[OWNER], &[], None);
     let found = super::super::super::ClaudeAdapter
-        .discover_pane_sessions(&[demand], &env)
+        .discover_pane_sessions(&[demand], &env, Timestamp::now())
         .unwrap();
     assert!(
         found.is_empty(),
