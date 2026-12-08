@@ -995,3 +995,116 @@ fn v2_precedence_and_contradiction_errors() {
         "unexpected unsupported contradiction error: {err}"
     );
 }
+
+fn shift_json_date_strings(
+    value: &mut Value,
+    from_dash: &str,
+    to_dash: &str,
+    from_slash: &str,
+    to_slash: &str,
+) {
+    match value {
+        Value::String(text) => {
+            if text.contains(from_dash) || text.contains(from_slash) {
+                *text = text
+                    .replace(from_dash, to_dash)
+                    .replace(from_slash, to_slash);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                shift_json_date_strings(item, from_dash, to_dash, from_slash, to_slash);
+            }
+        }
+        Value::Object(map) => {
+            for entry in map.values_mut() {
+                shift_json_date_strings(entry, from_dash, to_dash, from_slash, to_slash);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// Pins wall-clock independence of today's checked-in Codex corpus.
+///
+/// Replay cannot reach `enumerate_window_rollouts` while `synthetic_live_pane` sets no process
+/// start; the adapter pane-level test
+/// (`pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock`) guards the
+/// `discover_pane_sessions` clock seam directly.
+#[test]
+fn codex_samples_replay_identically_with_timestamps_shifted_years_away() {
+    let checked_in = corpus().expect("checked-in corpus loads");
+    let codex_samples: Vec<_> = checked_in
+        .into_iter()
+        .filter(|entry| entry.sample.adapter == "codex")
+        .collect();
+    assert!(
+        !codex_samples.is_empty(),
+        "checked-in corpus must include codex samples"
+    );
+
+    let baseline = build_report(&codex_samples).expect("checked-in codex samples replay");
+    let baseline_codex = baseline
+        .adapters
+        .iter()
+        .find(|adapter| adapter.kind == "codex")
+        .expect("codex adapter in baseline report");
+    assert!(
+        !baseline_codex.versions.is_empty(),
+        "codex baseline has tested versions"
+    );
+    for version in &baseline_codex.versions {
+        for scenario in &version.scenarios {
+            assert!(
+                scenario.unmet.is_empty(),
+                "baseline codex {} {} had unmet checkpoints: {:?}",
+                version.version,
+                scenario.scenario,
+                scenario.unmet
+            );
+        }
+    }
+
+    let samples_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/samples");
+    // Both target years are leap years so any future Feb 29 sample date stays valid.
+    for target_year in [2016u16, 2036u16] {
+        let shifted_dir = TempDir::new().unwrap();
+        let mut shifted_count = 0usize;
+        for entry in &codex_samples {
+            let rel = entry
+                .path
+                .strip_prefix(&samples_root)
+                .expect("checked-in sample lives under tests/samples");
+            let dest = shifted_dir.path().join(rel);
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+            let mut doc: Value =
+                serde_json::from_str(&fs::read_to_string(&entry.path).unwrap()).unwrap();
+            let epoch = doc["clock_epoch"]
+                .as_str()
+                .expect("sample has clock_epoch")
+                .to_owned();
+            let orig_date = &epoch[..10];
+            let orig_slash = orig_date.replace('-', "/");
+            let new_date = format!("{target_year:04}{}", &orig_date[4..]);
+            let new_slash = new_date.replace('-', "/");
+            assert_ne!(orig_date, new_date, "target year must shift sample date");
+
+            doc["clock_epoch"] = Value::String(epoch.replace(orig_date, &new_date));
+            if let Some(steps) = doc.get_mut("steps") {
+                shift_json_date_strings(steps, orig_date, &new_date, &orig_slash, &new_slash);
+            }
+            fs::write(&dest, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+            shifted_count += 1;
+        }
+        assert_eq!(shifted_count, codex_samples.len());
+
+        let shifted_loaded = corpus_from(shifted_dir.path()).expect("shifted codex corpus loads");
+        let shifted_report =
+            build_report(&shifted_loaded).expect("shifted codex corpus replays cleanly");
+        assert_eq!(
+            shifted_report, baseline,
+            "codex samples shifted to {target_year} must replay identically to checked-in baseline"
+        );
+    }
+}

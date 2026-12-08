@@ -204,7 +204,7 @@ impl ProviderLogin {
     ) -> Vec<super::LocalSessionObservation> {
         let login = (!self.is_default()).then(|| self.name.clone());
         let mut observations = adapter
-            .discover_pane_sessions(demand, &self.env(ambient))
+            .discover_pane_sessions(demand, &self.env(ambient), jiff::Timestamp::now())
             .unwrap_or_default();
         for observation in &mut observations {
             observation.login.clone_from(&login);

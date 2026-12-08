@@ -1450,6 +1450,7 @@ impl crate::agents::capabilities::SessionCapability for ClaudeAdapter {
         &self,
         demand: &[crate::agents::session::PaneSessionDemand],
         login_env: &BTreeMap<String, String>,
+        _now: Timestamp,
     ) -> Option<Vec<super::LocalSessionObservation>> {
         Some(local_sessions::discover_panes(demand, login_env))
     }

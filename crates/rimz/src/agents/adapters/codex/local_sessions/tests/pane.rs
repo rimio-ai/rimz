@@ -300,7 +300,7 @@ fn pane_workspace_changes_keep_the_account_history_warm() {
     let first = demand(&[], &[], Some(created));
     let mut second = first.clone();
     second.workspace = PathBuf::from("/workspace/other");
-    assert!(discover_panes(std::slice::from_ref(&first), &env).is_empty());
+    assert!(discover_panes(std::slice::from_ref(&first), &env, created).is_empty());
     let new_id = "44444444-4444-4444-8444-444444444444";
     write_rollout(
         &date_path(temp.path(), false, 0),
@@ -310,7 +310,7 @@ fn pane_workspace_changes_keep_the_account_history_warm() {
         created.as_second() as u64,
     );
     let before = testkit::read_counts();
-    let found = discover_panes(&[first.clone(), second.clone()], &env);
+    let found = discover_panes(&[first.clone(), second.clone()], &env, created);
     assert_eq!(ids(&found), [RECENT, new_id]);
     assert!(found.iter().all(|row| row.workspace == second.workspace));
     assert_eq!(
@@ -319,10 +319,10 @@ fn pane_workspace_changes_keep_the_account_history_warm() {
         "only the new head is read"
     );
     let before = testkit::read_counts();
-    assert!(discover_panes(std::slice::from_ref(&first), &env).is_empty());
+    assert!(discover_panes(std::slice::from_ref(&first), &env, created).is_empty());
     assert_eq!(testkit::read_counts().2, before.2);
     assert_eq!(
-        ids(&discover_panes(&[first, second], &env)),
+        ids(&discover_panes(&[first, second], &env, created)),
         [RECENT, new_id]
     );
     assert_eq!(testkit::read_counts().2, before.2);
@@ -644,8 +644,11 @@ fn pane_account_isolation_rejects_foreign_mismatched_and_traversing_hints() {
         ("HOME".to_owned(), temp.path().display().to_string()),
         ("CODEX_HOME".to_owned(), named.display().to_string()),
     ]);
-    let found = super::super::super::CodexAdapter
-        .discover_pane_sessions(std::slice::from_ref(&demand), &env);
+    let found = super::super::super::CodexAdapter.discover_pane_sessions(
+        std::slice::from_ref(&demand),
+        &env,
+        Timestamp::now(),
+    );
     assert!(found.is_some(), "Codex must implement per-pane discovery");
     let found = found.unwrap();
     assert_eq!(ids(&found), [RECENT]);
@@ -656,7 +659,7 @@ fn pane_account_isolation_rejects_foreign_mismatched_and_traversing_hints() {
             .join(local.strip_prefix(&named).unwrap()),
     );
     let found = super::super::super::CodexAdapter
-        .discover_pane_sessions(&[demand], &env)
+        .discover_pane_sessions(&[demand], &env, Timestamp::now())
         .unwrap();
     assert_eq!(ids(&found), [RECENT]);
 }
@@ -836,4 +839,71 @@ fn pane_window_admits_only_the_owner_found_late() {
     let after = testkit::read_counts();
     assert_eq!(ids(&found), [OWNER]);
     assert_eq!(after.2 - before.2, 2, "the window reads both new heads");
+}
+
+#[test]
+fn pane_discovery_uses_caller_clock_for_date_window_far_from_wall_clock() {
+    // 1. Far-future clock: wall-clock `today` falls years before `since`, so
+    // `enumerate_window_rollouts` would skip every date folder unless `now` drives `today`.
+    let future_temp = tempfile::tempdir().unwrap();
+    let future: Timestamp = "2035-06-15T12:00:00Z".parse().unwrap();
+    let future_dir = future_temp.path().join("sessions/2035/06/15");
+    let written = write_rollout(
+        &future_dir,
+        RECENT,
+        "/workspace/project",
+        &future.to_string(),
+        future.as_second() as u64,
+    );
+    let expected_future = future_dir.join(format!("rollout-2035-06-15T12-00-00-{RECENT}.jsonl"));
+    fs::rename(written, &expected_future).unwrap();
+    let future_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), future_temp.path().display().to_string()),
+        (
+            "CODEX_HOME".to_owned(),
+            future_temp.path().display().to_string(),
+        ),
+    ]);
+    // Pane has an unfound own session and `fresh_since`, reaching `enumerate_window_rollouts`.
+    let future_request = demand(&[(OWNER, None)], &[], Some(future));
+    let found = super::super::super::CodexAdapter
+        .discover_pane_sessions(&[future_request], &future_env, future)
+        .expect("Codex implements per-pane discovery");
+    assert_eq!(ids(&found), [RECENT]);
+    assert_eq!(found[0].transcript_path, expected_future);
+
+    // 2. Far-past clock: `enumerate_window_rollouts` bounds its date loop to `now`'s day rather
+    // than walking years of nonexistent date directories up to wall-clock today.
+    let past_temp = tempfile::tempdir().unwrap();
+    let past: Timestamp = "2019-06-15T12:00:00Z".parse().unwrap();
+    let past_dir = past_temp.path().join("sessions/2019/06/15");
+    let written = write_rollout(
+        &past_dir,
+        NEXT,
+        "/workspace/project",
+        &past.to_string(),
+        past.as_second() as u64,
+    );
+    let expected_past = past_dir.join(format!("rollout-2019-06-15T12-00-00-{NEXT}.jsonl"));
+    fs::rename(written, &expected_past).unwrap();
+    let past_env = std::collections::BTreeMap::from([
+        ("HOME".to_owned(), past_temp.path().display().to_string()),
+        (
+            "CODEX_HOME".to_owned(),
+            past_temp.path().display().to_string(),
+        ),
+    ]);
+    let past_request = demand(&[(OWNER, None)], &[], Some(past));
+    let before = testkit::read_counts();
+    let found = super::super::super::CodexAdapter
+        .discover_pane_sessions(&[past_request], &past_env, past)
+        .expect("Codex implements per-pane discovery");
+    let after = testkit::read_counts();
+    assert_eq!(ids(&found), [NEXT]);
+    assert_eq!(found[0].transcript_path, expected_past);
+    assert!(
+        after.1 - before.1 <= 16,
+        "far-past discovery should only scan around caller `now`, got {} dir reads",
+        after.1 - before.1
+    );
 }

@@ -127,6 +127,7 @@ type CheckedHeaders = HashMap<RolloutCandidate, (Option<CodexRolloutHeader>, Pro
 pub(super) fn discover_panes(
     demand: &[PaneSessionDemand],
     login_env: &std::collections::BTreeMap<String, String>,
+    now: Timestamp,
 ) -> Vec<LocalSessionObservation> {
     if demand.is_empty() {
         return Vec::new();
@@ -141,19 +142,17 @@ pub(super) fn discover_panes(
     let key = DiscoveryKey {
         home: home.clone(),
         workspaces: normalized_workspace_inputs(&workspaces),
-        today: Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-            .date(),
+        today: now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
     };
-    let now = Instant::now();
+    let tick = Instant::now();
     PANE_DISCOVERY.with(|cache| {
         let mut cache = cache.borrow_mut();
-        cache.retain(|_, (last_used, _)| !full_scan_due(Some(*last_used), now));
+        cache.retain(|_, (last_used, _)| !full_scan_due(Some(*last_used), tick));
         let (last_used, snapshot) = cache
             .entry(home)
-            .or_insert_with(|| (now, CodexPaneDiscovery::default()));
-        *last_used = now;
-        snapshot.refresh(key, demand, now)
+            .or_insert_with(|| (tick, CodexPaneDiscovery::default()));
+        *last_used = tick;
+        snapshot.refresh(key, demand, tick)
     })
 }
 

@@ -1775,8 +1775,9 @@ impl crate::agents::capabilities::SessionCapability for CodexAdapter {
         &self,
         demand: &[crate::agents::session::PaneSessionDemand],
         login_env: &BTreeMap<String, String>,
+        now: Timestamp,
     ) -> Option<Vec<super::LocalSessionObservation>> {
-        Some(local_sessions::discover_panes(demand, login_env))
+        Some(local_sessions::discover_panes(demand, login_env, now))
     }
 
     /// `codex resume <id>` resolves the UUID to its rollout file and restores
