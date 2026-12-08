@@ -2,7 +2,6 @@
 //! Local runs opt in by installing `sccache`; CI supplies a GHA-backed cache.
 
 use std::ffi::OsStr;
-use std::path::Path;
 use std::sync::Once;
 
 /// Cargo subcommands that compile Rust code and can use `RUSTC_WRAPPER`.
@@ -29,9 +28,20 @@ fn mode_from_env(raw: Option<&str>) -> Mode {
     }
 }
 
-/// True when `cargo <args>` should compile through `RUSTC_WRAPPER=sccache`.
+/// True when `<program> <args>` should compile through `RUSTC_WRAPPER=sccache`.
 pub(crate) fn should_wrap<S: AsRef<OsStr>>(program: &str, args: &[S]) -> bool {
-    if program != "cargo" {
+    should_wrap_with(program, args, mode(), || {
+        crate::runner::program_on_path("sccache")
+    })
+}
+
+fn should_wrap_with<S: AsRef<OsStr>>(
+    program: &str,
+    args: &[S],
+    mode: Mode,
+    sccache_present: impl Fn() -> bool,
+) -> bool {
+    if !matches!(program, "cargo" | "cargo-zigbuild") {
         return false;
     }
     let Some(subcommand) = args.first() else {
@@ -40,7 +50,7 @@ pub(crate) fn should_wrap<S: AsRef<OsStr>>(program: &str, args: &[S]) -> bool {
     if !is_sccache_subcommand(subcommand.as_ref()) {
         return false;
     }
-    decide(mode(), sccache_on_path)
+    decide(mode, sccache_present)
 }
 
 fn is_sccache_subcommand(subcommand: &OsStr) -> bool {
@@ -59,27 +69,6 @@ fn decide(mode: Mode, sccache_present: impl Fn() -> bool) -> bool {
             false
         }
     }
-}
-
-fn sccache_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| is_executable(&dir.join("sccache")))
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    std::fs::metadata(path)
-        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
 }
 
 #[expect(
@@ -134,5 +123,29 @@ mod tests {
                 "{subcommand}"
             );
         }
+    }
+
+    #[test]
+    fn should_wrap_covers_cargo_and_cargo_zigbuild_compile_commands() {
+        assert!(should_wrap_with("cargo", &["check"], Mode::Auto, || true));
+        assert!(should_wrap_with(
+            "cargo-zigbuild",
+            &["check", "-p", "rimz"],
+            Mode::Auto,
+            || true
+        ));
+        assert!(!should_wrap_with(
+            "cargo-zigbuild",
+            &["--help"],
+            Mode::Auto,
+            || true
+        ));
+        assert!(!should_wrap_with("git", &["check"], Mode::Auto, || true));
+        assert!(!should_wrap_with(
+            "cargo-zigbuild",
+            &["check"],
+            Mode::Off,
+            || true
+        ));
     }
 }

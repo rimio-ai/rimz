@@ -210,6 +210,35 @@ fn check_is_a_first_class_no_arg_task() {
 }
 
 #[test]
+fn cross_check_is_a_first_class_no_arg_task() {
+    let info = task_info("cross-check").expect("cross-check must be registered");
+    assert!(info.runs.contains("aarch64-apple-darwin"), "{}", info.runs);
+    assert!(
+        info.runs.contains("x86_64-unknown-linux-musl"),
+        "{}",
+        info.runs
+    );
+    assert!(
+        info.runs.contains("aarch64-unknown-linux-gnu"),
+        "{}",
+        info.runs
+    );
+    assert_eq!(
+        parse_args(&args(&["cross-check"])).unwrap(),
+        Action::Run {
+            task: "cross-check",
+            args: &[],
+        },
+    );
+    assert!(
+        parse_args(&args(&["cross-check", "--target", "aarch64-apple-darwin"]))
+            .unwrap_err()
+            .to_string()
+            .contains("takes no arguments")
+    );
+}
+
+#[test]
 fn support_report_is_a_first_class_no_arg_task() {
     assert!(task_info("support-report").is_some());
     assert_eq!(
@@ -315,8 +344,10 @@ fn reenter_decision_covers_test_tasks_default_help_non_test_and_in_session() {
         (&["ci", "--help"], false),
         (&["stress", "--help"], false),
         (&["support-report", "--help"], false),
+        (&["cross-check", "--help"], false),
         // Non-test tasks never re-enter.
         (&["check"], false),
+        (&["cross-check"], false),
         (&["lint"], false),
         (&["doc"], false),
         (&["build"], false),
