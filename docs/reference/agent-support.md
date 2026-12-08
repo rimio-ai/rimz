@@ -195,7 +195,7 @@ These are the gaps you will notice, per agent in matrix order, beyond what the m
 - Turns, model tool activity, and session exits update the card. Cancellation rests the card at Idle, and explicit user `!` shell actions do not start model activity.
 - Tool approvals raise Waiting and route you to Muse's pane. Questions and options stay there, and `rimz answer` is unsupported. Clarifying questions do not raise Waiting.
 - Native approval timing, and the empty reply's preservation of the approval UI, are not live-verified. An automatically approved call may briefly raise Waiting. The failure-stop mapping is documented-only, not captured against a real provider.
-- Live context, tokens, dollars, history, account details, compaction, and child cards are unsupported. Only internal reminder children have been observed, and RimZ ignores their hooks.
+- Live context, tokens, dollars, history, account details, and child cards are unsupported; only internal reminder children have been observed, and RimZ ignores their hooks. RimZ can send `/compact` to Muse's pane (without instructions, interrupting a running turn first); the card never shows compaction in progress because no compaction-start hook is installed, and a `SessionStart` with source `compact` would count as a finished compaction, though none has been observed.
 - Plan selects Muse's read-only profile, but real tool-call enforcement is unverified.
 - Initial prompts submit after `--`, but a prompt exactly equal to a Muse subcommand, such as `resume`, can open that command instead. Resume binds the card at the first prompt. Enterprise policy can override user managed-hook settings without the installer detecting it.
 

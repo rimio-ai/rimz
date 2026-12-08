@@ -226,7 +226,8 @@ action_variants! {
     /// Passing added directories at launch, read from
     /// `added_dirs() != AddedDirs::Unsupported`.
     LaunchAddedDirs => (LaunchSettings, "launch_settings.added_dirs"),
-    /// Provider-native command sandbox toggle at launch, read from `has_native_sandbox()`.
+    /// Launch-time mapping of the `sandbox` isolation level to a provider-native sandbox switch,
+    /// read from `LaunchCapability::has_native_sandbox()`.
     LaunchNativeSandbox => (LaunchSettings, "launch_settings.native_sandbox"),
     /// Resuming a recorded conversation at launch, read from `supports_resume()`.
     LaunchResume => (LaunchSettings, "launch_settings.resume"),
