@@ -479,6 +479,9 @@ pub struct ResumeLaunchPosture {
     /// Legacy `LaunchRecord::agent` override discarded on replay; carried separately from the
     /// converted `record` and emitted once after spawn.
     pub discarded_legacy_agent: Option<String>,
+    /// The relaunch degraded to a bare posture, so exec-time compilation skips the saved
+    /// profile's env and applies only the final kind's harness base env.
+    pub degraded_to_bare: bool,
 }
 
 impl ResumeLaunchPosture {
@@ -505,6 +508,7 @@ impl ResumeLaunchPosture {
             allowed_tools: self.allowed_tools,
             tools: self.tools,
             discarded_legacy_agent: self.discarded_legacy_agent,
+            degraded_to_bare: self.degraded_to_bare,
             launch: crate::agents::LaunchParams {
                 profile,
                 tier: self.tier,
@@ -558,6 +562,7 @@ impl ResumeLaunchPosture {
             isolation_default: self.isolation_default,
             reminder_section,
             discarded_legacy_agent: self.discarded_legacy_agent.clone(),
+            degraded_to_bare: self.degraded_to_bare,
             ..crate::harness::launch::ExecRequest::bare_launch(kind, Vec::new())
         }
     }
@@ -592,6 +597,7 @@ impl From<&AgentCell> for ResumeLaunchPosture {
             code_mode: cell.launch.code_mode,
             budget: cell.launch.budget.clone(),
             discarded_legacy_agent: cell.discarded_legacy_agent.clone(),
+            degraded_to_bare: cell.degraded_to_bare,
         }
     }
 }

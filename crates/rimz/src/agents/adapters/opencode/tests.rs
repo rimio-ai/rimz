@@ -484,7 +484,8 @@ fn code_mode_unset_takes_out_only_the_member_an_outer_launch_wrote() {
         ]
     );
 
-    // A value the launch env sets itself (trusted `[[agents]] env`) is the user's too.
+    // A value the launch env sets itself (trusted `[[agents]] env` or home definition `env`) is
+    // the user's too.
     let inherited = BTreeMap::from([("OPENCODE_CONFIG_CONTENT".into(), on.into())]);
     let mut env = inherited.clone();
     let warnings = finalize(&inherited, &mut env, false, None, None, true);

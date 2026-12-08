@@ -1086,6 +1086,7 @@ fn request(kind: &str, action: ExecAction) -> ExecRequest {
         result_file: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,
@@ -4824,6 +4825,7 @@ fn a_provider_temp_root_follows_tmpdir() {
                         && *key != crate::harness::launch::ENV_AGENT_MODEL
                         && *key != crate::harness::launch::ENV_TEAM
                         && *key != crate::harness::launch::ENV_AGENT_ROLE
+                        && *key != crate::harness::launch_reminders::ENV_DEFINITION_ENV_KEYS
                 })
                 .collect::<Vec<_>>(),
             unset,
@@ -6894,4 +6896,411 @@ fn workflow_launches_unset_rimz_workflow_shared() {
             "provider launch must not set {key}"
         );
     }
+}
+
+#[test]
+fn definition_env_follows_final_kind_and_settles_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("subagents")).unwrap();
+    let custom_claude = home.path().join("custom-claude");
+    std::fs::create_dir_all(custom_claude.join("skills/rimz-message")).unwrap();
+    std::fs::write(
+        custom_claude.join("skills/rimz-message/SKILL.md"),
+        "---\nname: rimz-message\ndescription: msg\n---\nbody\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("agents/claude.md"),
+        format!(
+            "---\ndescription: Claude base\ntools: [Read, Skill]\nenv:\n  CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: 1\n  \
+             CLAUDE_CONFIG_DIR: {}\n  SHARED: claude-base\n---\nClaude.\n",
+            custom_claude.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("agents/codex.md"),
+        "---\ndescription: Codex base\ntools: [Read, Skill]\nenv:\n  CODEX_BASE_FLAG: 1\n  \
+         SHARED: codex-base\n---\nCodex.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("agents/worker.md"),
+        "---\ndescription: Claude worker\nharness: claude\nmodel: opus\nenv:\n  \
+         SHARED: worker\n  WORKER_KEY: from-worker\n---\nWorker.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("subagents/scout.md"),
+        "---\ndescription: Scout\nharness: claude\nenv:\n  SCOUT_KEY: 9\n---\nScout.\n",
+    )
+    .unwrap();
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = crate::config::MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let id = crate::WorkspaceId::from_project_root(project.path());
+    let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
+    let state = StatePaths::under(id, project.path()).unwrap();
+    let compile_one = |request: &ExecRequest| {
+        compile(LaunchPlanInputs {
+            recorded_system_prompt_digest: None,
+            request,
+            cwd: project.path(),
+            project_root: project.path(),
+            rimz_bin: Path::new("/bin/rimz"),
+            runtime: &runtime,
+            state: &state,
+            effective: Some(&effective),
+            machine: &machine,
+            accounts: &machine.accounts,
+            agent_shell: None,
+            hibernate: false,
+            isolation: Isolation::Host,
+            bwrap: None,
+            agents: Ok(&crate::store::runtime::AuditRows::default()),
+            ambient_env: &BTreeMap::new(),
+            host_mnt_ns: None,
+            host_relay: None,
+        })
+        .unwrap()
+    };
+
+    // Profile on Claude gets Claude base + worker env (worker wins on SHARED), and skill
+    // settlement sees CLAUDE_CONFIG_DIR from definition env so rimz-message stays callable.
+    let mut claude_req = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    claude_req.identity.params.profile = Some("worker".into());
+    claude_req.skills = Some(vec!["rimz-message".parse().unwrap()]);
+    claude_req.seat_consensus_skill = true;
+    let claude_plan = compile_one(&claude_req);
+    let claude_env = &claude_plan.process().env;
+    assert_eq!(
+        claude_env
+            .get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(claude_env.get("SHARED").map(String::as_str), Some("worker"));
+    assert_eq!(
+        claude_env.get("WORKER_KEY").map(String::as_str),
+        Some("from-worker")
+    );
+    assert!(
+        claude_plan
+            .request
+            .skills
+            .as_deref()
+            .is_some_and(|skills| skills.iter().any(|s| s.as_str() == "rimz-message")),
+        "seat skill settlement must read definition env: {:?}",
+        claude_plan.request.skills
+    );
+
+    // Same Claude profile launched on Codex gets Codex base + worker env, never Claude base.
+    let mut codex_req = ExecRequest::bare_launch(AgentKind::new_unchecked("codex"), Vec::new());
+    codex_req.identity.params.profile = Some("worker".into());
+    let codex_plan = compile_one(&codex_req);
+    let codex_env = &codex_plan.process().env;
+    assert_eq!(
+        codex_env.get("CODEX_BASE_FLAG").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(codex_env.get("SHARED").map(String::as_str), Some("worker"));
+    assert_eq!(
+        codex_env.get("WORKER_KEY").map(String::as_str),
+        Some("from-worker")
+    );
+    assert!(!codex_env.contains_key("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"));
+
+    // Subagent profile falls back to agent harness base.
+    let mut sub_req = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    sub_req.subagent = true;
+    sub_req.identity.params.profile = Some("scout".into());
+    let sub_plan = compile_one(&sub_req);
+    let sub_env = &sub_plan.process().env;
+    assert_eq!(
+        sub_env
+            .get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(sub_env.get("SCOUT_KEY").map(String::as_str), Some("9"));
+}
+
+#[test]
+fn definition_env_marker_lifecycle_and_nested_launch_unsets() {
+    let marker = crate::harness::launch_reminders::ENV_DEFINITION_ENV_KEYS;
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/claude.md"),
+        "---\ndescription: Claude base\ntools: [Read, Skill]\nenv:\n  Z_KEY: z-val\n  A_KEY: a-val\n---\nClaude.\n",
+    )
+    .unwrap();
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "[harness]\nkeep_warm = '2h'\n").unwrap();
+    let machine = crate::config::MachineConfig::parse_text(
+        &cfg_path,
+        "[harness]\nkeep_warm = '2h'\n",
+        home.path(),
+    )
+    .unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+    let id = crate::WorkspaceId::from_project_root(project.path());
+    let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
+    let state = StatePaths::under(id, project.path()).unwrap();
+    let compile_with = |kind: &str, ambient: &BTreeMap<String, String>| {
+        let request = ExecRequest::bare_launch(AgentKind::new_unchecked(kind), Vec::new());
+        compile(LaunchPlanInputs {
+            recorded_system_prompt_digest: None,
+            request: &request,
+            cwd: project.path(),
+            project_root: project.path(),
+            rimz_bin: Path::new("/bin/rimz"),
+            runtime: &runtime,
+            state: &state,
+            effective: Some(&effective),
+            machine: &machine,
+            accounts: &machine.accounts,
+            agent_shell: None,
+            hibernate: false,
+            isolation: Isolation::Host,
+            bwrap: None,
+            agents: Ok(&crate::store::runtime::AuditRows::default()),
+            ambient_env: ambient,
+            host_mnt_ns: None,
+            host_relay: None,
+        })
+        .unwrap()
+    };
+
+    // Non-empty definition env writes sorted keys-only marker and keeps it out of unset and
+    // secret_keys.
+    let claude = compile_with("claude", &BTreeMap::new());
+    let claude_proc = claude.process();
+    assert_eq!(
+        claude_proc.env.get(marker).map(String::as_str),
+        Some("A_KEY Z_KEY")
+    );
+    assert!(!claude_proc.unset.contains(marker));
+    assert!(!claude_proc.secret_keys.contains(marker));
+    assert!(claude_proc.secret_keys.contains("A_KEY"));
+    assert!(claude_proc.secret_keys.contains("Z_KEY"));
+
+    // Empty definition env (codex has no base env) omits the marker and unsets it.
+    let codex = compile_with("codex", &BTreeMap::new());
+    let codex_proc = codex.process();
+    assert!(!codex_proc.env.contains_key(marker));
+    assert!(codex_proc.unset.contains(marker));
+
+    // Nested launch from a parent carrying RIMZ_DEFINITION_ENV_KEYS unsets every valid listed key
+    // it does not set itself, keeps keys it sets (own def env or RimZ long_cache), ignores invalid
+    // marker tokens without disabling login-shell wrapping, and lets long_cache run on Pi.
+    let ambient = BTreeMap::from([
+        (
+            marker.to_owned(),
+            "PARENT_ONLY A_KEY PI_CACHE_RETENTION -u BAD=KEY".to_owned(),
+        ),
+        ("PARENT_ONLY".to_owned(), "from-parent".to_owned()),
+        ("A_KEY".to_owned(), "from-parent".to_owned()),
+        ("PI_CACHE_RETENTION".to_owned(), "short".to_owned()),
+    ]);
+    let nested_claude = compile_with("claude", &ambient);
+    let nc = nested_claude.process();
+    assert!(nc.unset.contains("PARENT_ONLY"));
+    assert!(nc.unset.contains("PI_CACHE_RETENTION"));
+    assert!(!nc.unset.contains("A_KEY"));
+    assert!(!nc.unset.contains("-u"));
+    assert!(!nc.unset.contains("BAD=KEY"));
+    assert_eq!(nc.env.get("A_KEY").map(String::as_str), Some("a-val"));
+    assert_eq!(nc.env.get(marker).map(String::as_str), Some("A_KEY Z_KEY"));
+
+    let nested_pi = compile_with("pi", &ambient);
+    let np = nested_pi.process();
+    assert!(np.unset.contains("PARENT_ONLY"));
+    assert!(np.unset.contains("A_KEY"));
+    assert!(np.unset.contains(marker));
+    assert!(!np.unset.contains("PI_CACHE_RETENTION"));
+    assert_eq!(
+        np.env.get("PI_CACHE_RETENTION").map(String::as_str),
+        Some("long"),
+        "parent definition PI_CACHE_RETENTION must not block child's long_cache"
+    );
+}
+
+#[test]
+fn long_cache_preserves_definition_env_retention_over_an_inherited_pair() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    let ambient = BTreeMap::from([
+        ("PI_CACHE_RETENTION".into(), "long".into()),
+        (
+            "RIMZ_LONG_CACHE_ENV".into(),
+            "PI_CACHE_RETENTION=long".into(),
+        ),
+    ]);
+    let cases = [
+        ("short", false, true),
+        ("long", true, true),
+        ("long", false, false),
+        ("long", false, true),
+    ];
+    let actual = cases.map(|(value, child, warm)| {
+        std::fs::write(
+            home.path().join("agents/pi.md"),
+            format!("---\ndescription: Pi base\nenv:\n  PI_CACHE_RETENTION: {value}\n---\nPi.\n"),
+        )
+        .unwrap();
+        let cfg_path = home.path().join("config.toml");
+        let cfg = if warm {
+            "[harness]\nkeep_warm = '2h'\n"
+        } else {
+            "[harness]\nkeep_warm = 'off'\n"
+        };
+        std::fs::write(&cfg_path, cfg).unwrap();
+        let machine =
+            crate::config::MachineConfig::parse_text(&cfg_path, cfg, home.path()).unwrap();
+        let effective =
+            crate::config::effective::load_with_roots(&machine, project.path(), home.path())
+                .unwrap();
+        let mut request = ExecRequest::bare_launch(AgentKind::new_unchecked("pi"), Vec::new());
+        if child {
+            request.identity.params.parent_agent_id = Some("parent".into());
+            request.identity.params.launch_depth = Some(1);
+        }
+        long_cache_env(
+            project.path(),
+            &machine,
+            Some(&effective),
+            &request,
+            &ambient,
+        )
+    });
+    assert_eq!(
+        actual,
+        cases.map(|(value, _, _)| (Some(value.into()), false, None, true))
+    );
+}
+
+#[test]
+fn degraded_relaunch_applies_final_kind_base_env_only_not_profile_env() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::write(
+        home.path().join("agents/claude.md"),
+        "---\ndescription: Claude base\ntools: [Read, Skill]\nenv:\n  CLAUDE_BASE_KEY: from-base\n---\nClaude.\n",
+    )
+    .unwrap();
+    // Profile exists now, e.g. declared for codex while the saved session is claude (or broken at
+    // posture resolution): degrade_to_bare drops the profile posture while params.profile keeps
+    // the saved name.
+    std::fs::write(
+        home.path().join("agents/coder.md"),
+        "---\ndescription: Codex coder\nharness: codex\nmodel: gpt-5\ntools: [Read]\nenv:\n  \
+         PROFILE_ONLY_KEY: from-profile\n  CLAUDE_BASE_KEY: from-profile\n---\nCoder.\n",
+    )
+    .unwrap();
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = crate::config::MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
+    let effective =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path()).unwrap();
+
+    // Resolving a claude session whose saved profile `coder` moved to codex with a codex model
+    // degrades to bare.
+    let claude = AgentKind::new_unchecked("claude");
+    let posture = crate::harness::resume::resolve_posture_under(
+        crate::harness::resume::PostureRequest {
+            record: None,
+            profile: Some("coder"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &effective.profiles,
+        None,
+        &crate::config::Selection::default(),
+    );
+    assert!(
+        posture.degraded.is_some(),
+        "expected kind-changed profile to degrade to bare"
+    );
+    assert!(posture.launch.degraded_to_bare);
+
+    // Cell round-trip preserves degraded_to_bare.
+    let cell = posture
+        .launch
+        .clone()
+        .into_cell(claude.clone(), Some("coder".into()));
+    let replayed = crate::harness::plan::ResumeLaunchPosture::from(&cell);
+    assert!(replayed.degraded_to_bare);
+
+    let mut request = replayed.exec_request(
+        claude,
+        launch::ExecAction::Resume {
+            session_id: "sess-1".into(),
+            extra_args: Vec::new(),
+        },
+    );
+    request.identity.params.profile = Some("coder".into());
+
+    // Wire JSON carries only the boolean flag, never env values; non-degraded requests omit it.
+    let wire_json = serde_json::to_string(&request).unwrap();
+    assert!(
+        wire_json.contains("\"degraded_to_bare\":true"),
+        "{wire_json}"
+    );
+    assert!(!wire_json.contains("from-base"), "{wire_json}");
+    assert!(!wire_json.contains("from-profile"), "{wire_json}");
+    let decoded: ExecRequest = serde_json::from_str(&wire_json).unwrap();
+    assert!(decoded.degraded_to_bare);
+    let normal_json = serde_json::to_string(&ExecRequest::bare_launch(
+        AgentKind::new_unchecked("claude"),
+        Vec::new(),
+    ))
+    .unwrap();
+    assert!(
+        !normal_json.contains("degraded_to_bare"),
+        "false flag must be skipped in JSON: {normal_json}"
+    );
+
+    let id = crate::WorkspaceId::from_project_root(project.path());
+    let runtime = RuntimePaths::under(id.clone(), project.path()).unwrap();
+    let state = StatePaths::under(id, project.path()).unwrap();
+    let plan = compile(LaunchPlanInputs {
+        recorded_system_prompt_digest: None,
+        request: &decoded,
+        cwd: project.path(),
+        project_root: project.path(),
+        rimz_bin: Path::new("/bin/rimz"),
+        runtime: &runtime,
+        state: &state,
+        effective: Some(&effective),
+        machine: &machine,
+        accounts: &machine.accounts,
+        agent_shell: None,
+        hibernate: false,
+        isolation: Isolation::Host,
+        bwrap: None,
+        agents: Ok(&crate::store::runtime::AuditRows::default()),
+        ambient_env: &BTreeMap::new(),
+        host_mnt_ns: None,
+        host_relay: None,
+    })
+    .unwrap();
+    let env = &plan.process().env;
+    assert_eq!(
+        env.get("CLAUDE_BASE_KEY").map(String::as_str),
+        Some("from-base")
+    );
+    assert!(
+        !env.contains_key("PROFILE_ONLY_KEY"),
+        "degraded relaunch must skip saved profile env: {env:?}"
+    );
 }

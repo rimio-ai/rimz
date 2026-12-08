@@ -279,6 +279,7 @@ fn exec_request(kind: &str, action: ExecAction) -> ExecRequest {
         rimz_capabilities: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
     }
 }
 

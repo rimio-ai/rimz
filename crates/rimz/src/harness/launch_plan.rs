@@ -472,7 +472,9 @@ fn prepare_exec_in(
         if !login.is_default()
             && let Some(adapter) = adapter
         {
-            let login_env = login.env(ambient_env);
+            let clean_ambient =
+                super::launch_reminders::strip_inherited_definition_env(ambient_env);
+            let login_env = login.env(&clean_ambient);
             if adapter.mounts_login_files(login.shares_history())
                 && let Some(target) = adapter.mounted_home_target(&login_env)
             {
@@ -851,6 +853,8 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         _ => None,
     };
     let (mut reminders, mut warnings) = reminders(&request, inputs.effective);
+    reminders.definition_env =
+        super::launch_reminders::definition_env(&request, inputs.machine, inputs.effective);
     reminders.long_cache = long_cache_requested(&request, inputs.machine, inputs.effective);
     reminders.disable_native_idle_compaction =
         idle_compact_covered(&request, inputs.machine, inputs.effective);
@@ -898,13 +902,15 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
         request.identity.params.login.as_ref(),
         inputs.accounts,
     )?;
-    let login_env = login.env(inputs.ambient_env);
+    let clean_ambient = super::launch_reminders::strip_inherited_definition_env(inputs.ambient_env);
+    let login_env = login.env(&clean_ambient);
     let skill_env = request.settle_seat_skills(
         inputs.project_root,
         adapter,
         &login,
-        inputs.ambient_env,
+        &clean_ambient,
         &login_env,
+        &reminders.definition_env,
     );
     reminders.settings = Some((inputs.runtime.prompt_dir(), login_env.clone()));
     reminders.rimz_skills = crate::agents::skills::rimz_skills(
@@ -1099,7 +1105,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
     apply_materialized_system_prompt(&mut request, &prompt.materialized);
     reminders.system_prompt_file = prompt.materialized.hook_path.clone();
     let mut extra_env = prompt.materialized.env.clone();
-    extra_env.extend(login.overrides(inputs.ambient_env));
+    extra_env.extend(login.overrides(&clean_ambient));
     if let Some(checkout) = &request.identity.params.checkout {
         extra_env.insert(
             crate::workspace::ENV_WORKTREE_PATH.to_owned(),
@@ -1252,6 +1258,9 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
             kind: request.kind.clone(),
         });
     }
+    for key in &process.unset {
+        env.remove(key);
+    }
     env.extend(process.env.clone());
     let skill_links = if inputs.bwrap.is_none() {
         adapter
@@ -1362,7 +1371,7 @@ pub fn compile(inputs: LaunchPlanInputs<'_>) -> Result<LaunchPlan, LaunchPlanErr
                 provider_home,
                 provider_home_env_keys: &provider_home_env_keys,
                 default_home: (!login.is_default())
-                    .then(|| login.default_home(inputs.ambient_env))
+                    .then(|| login.default_home(&clean_ambient))
                     .flatten(),
                 skills: sandbox::SkillInputs {
                     kind: request.kind.as_str(),

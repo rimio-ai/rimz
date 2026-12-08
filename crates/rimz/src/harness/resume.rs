@@ -525,6 +525,7 @@ impl ResumePosture {
                     )
                 };
                 launch.discarded_legacy_agent = discarded_legacy_agent;
+                launch.degraded_to_bare = true;
                 Self {
                     launch,
                     degraded: Some(reason),
@@ -3010,8 +3011,8 @@ fn plan_resume_candidates_detailed(
         // The pane runs the supervised exec wrapper, not the agent CLI
         // directly: every agent launch funnels through `rimz agents exec`,
         // which replays the durable launch identity, applies trusted
-        // `[[agents]]` env and the adapter's launch pins before spawning the
-        // resume argv.
+        // `[[agents]]` env, definition env, and the adapter's launch pins
+        // before spawning the resume argv.
         let request = PostureRequest {
             record: candidate.identity.record.as_deref(),
             profile: candidate.identity.profile.as_deref(),
@@ -3829,6 +3830,7 @@ fn restore_resume_cell(
     cell.tools = posture.tools;
     cell.isolation_default = posture.isolation_default;
     cell.discarded_legacy_agent = posture.discarded_legacy_agent;
+    cell.degraded_to_bare = posture.degraded_to_bare;
     cell.launch.model = posture.model;
     cell.launch.effort = posture.effort;
     cell.launch.fast = posture.fast;

@@ -2301,6 +2301,7 @@ fn posture_reports_a_provider_switch_rather_than_refusing() {
             launch: ResumeLaunchPosture {
                 args: yolo_argv("claude"),
                 mode: Some(PermissionMode::Yolo),
+                degraded_to_bare: true,
                 ..Default::default()
             },
             degraded: Some(PostureDegrade::KindChanged {
@@ -2434,6 +2435,7 @@ fn invalid_record_effort_degrades_to_the_bare_posture() {
             launch: ResumeLaunchPosture {
                 args: yolo_argv("hermes"),
                 mode: Some(PermissionMode::Yolo),
+                degraded_to_bare: true,
                 ..Default::default()
             },
             degraded: Some(PostureDegrade::Unresolved {
@@ -3917,4 +3919,52 @@ fn auto_approve_mode_replays_through_bare_and_profile_resume_and_remaps_ineligib
         None,
     );
     assert_eq!(bare_codex.launch.mode, Some(Auto));
+}
+
+#[test]
+fn restore_resume_cell_preserves_degraded_to_bare_across_overrides() {
+    let claude = AgentKind::new_unchecked("claude");
+    let profiles = ProfilesConfig::default();
+    let posture = resolve_posture(
+        PostureRequest {
+            record: None,
+            profile: Some("missing"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &profiles,
+        None,
+    );
+    assert!(posture.degraded.is_some());
+    assert!(posture.launch.degraded_to_bare);
+
+    let mut cell = posture
+        .launch
+        .clone()
+        .into_cell(claude.clone(), Some("missing".into()));
+    restore_resume_cell(
+        &mut cell,
+        PostureRequest {
+            record: None,
+            profile: Some("missing"),
+            kind: &claude,
+            stamped_mode: None,
+            stamped_tier: None,
+        },
+        &profiles,
+        None,
+        &ResumeOverrides {
+            permission_mode: Some(crate::agents::PermissionMode::Auto),
+            preset: crate::agents::LaunchPreset::default(),
+            selection: crate::config::Selection::default(),
+            team: None,
+        },
+        &crate::config::Selection::default(),
+        Some(&posture),
+        true,
+    )
+    .expect("override on degraded cell");
+    assert!(cell.degraded_to_bare);
+    assert!(crate::harness::plan::ResumeLaunchPosture::from(&cell).degraded_to_bare);
 }

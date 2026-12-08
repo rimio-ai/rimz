@@ -65,6 +65,7 @@ fn subagent_run_closes_its_pane_after_terminal_completion() {
         allowed_tools: Some(allowed_tools.to_vec()),
         tools: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
         launch: LaunchParams::default(),
     };
     let mut cell = cell;
@@ -127,6 +128,7 @@ fn subagent_run_closes_its_pane_after_terminal_completion() {
             result_file: None,
             unload_wake: None,
             discarded_legacy_agent: None,
+            degraded_to_bare: false,
             isolation_default: Some(rimz::config::Isolation::Scoped),
             kind: rimz::agents::definition_by_kind("codex")
                 .unwrap()

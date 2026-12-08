@@ -98,6 +98,7 @@ fn resumed_child_reuses_newest_run_and_preserves_keep_and_lineage() {
                 result_file: newer.result_file.clone(),
                 unload_wake: None,
                 discarded_legacy_agent: None,
+                degraded_to_bare: false,
                 kind: child.kind.clone(),
                 action: ExecAction::Resume {
                     session_id: child.agent_id.to_string(),

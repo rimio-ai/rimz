@@ -132,6 +132,9 @@ pub struct AgentCell {
     pub tools: Option<Vec<String>>,
     /// Legacy `LaunchRecord::agent` override discarded on replay; emitted once after spawn.
     pub discarded_legacy_agent: Option<String>,
+    /// Relaunch posture degraded to bare: exec-time compilation applies only the final kind's
+    /// harness base env, not the saved profile's env.
+    pub degraded_to_bare: bool,
     /// Canonical shared launch identity selected by profiles, roles, and CLI overlays.
     pub launch: crate::agents::LaunchParams,
 }
@@ -171,6 +174,7 @@ impl Cell {
             tools: None,
             isolation_default: None,
             discarded_legacy_agent: None,
+            degraded_to_bare: false,
             launch: crate::agents::LaunchParams::default(),
         })
     }
@@ -1899,6 +1903,27 @@ pub(super) fn kind_base_for<'a>(
     pick(own).or_else(|| fallback.and_then(pick))
 }
 
+/// Fold the definition env for a launch: the final kind's harness base env overlaid per key by
+/// the launch profile's chain-merged env (child wins).
+pub(super) fn fold_env_in_launch_chain(
+    name: Option<&str>,
+    own: &ProfilesConfig,
+    fallback: Option<&ProfilesConfig>,
+    target_kind: &str,
+) -> BTreeMap<String, String> {
+    let mut env = kind_base_for(target_kind, own, fallback)
+        .map(|base| base.env.clone())
+        .unwrap_or_default();
+    if let Some(name) = name
+        && own.failed(name).is_none()
+        && let Some(row) = own.0.get(own.key(name))
+        && !row.kind_base
+    {
+        env.extend(row.env.clone());
+    }
+    env
+}
+
 fn apply_role_under(resolved: &mut ResolvedProfile, binding: &RoleBinding, original_kind: &str) {
     let same_kind = original_kind == resolved.kind.as_str();
     let mut effective = binding.clone();
@@ -2831,6 +2856,7 @@ fn agent_cell_from(
         allowed_tools: resolved.allowed_tools.clone(),
         tools: resolved.tools.as_ref().map(|tools| tools.bases().to_vec()),
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
         launch: crate::agents::LaunchParams {
             profile,
             mode,

@@ -738,7 +738,8 @@ fn edit_core_config(
         code_mode,
         ..
     } = *edit;
-    // A value the launch env sets itself (trusted `[[agents]] env`) is the user's own.
+    // A value the launch env sets itself (trusted `[[agents]] env` or home definition `env`) is
+    // the user's own.
     let inherited = (!env.contains_key(CONFIG_ENV))
         .then(|| login_env.get(CONFIG_ENV))
         .flatten()

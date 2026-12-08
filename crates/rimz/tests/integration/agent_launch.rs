@@ -215,6 +215,7 @@ fn fresh_exec(kind: &str, prompt: Option<&str>) -> ExecRequest {
         rimz_capabilities: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
     }
 }
 
@@ -9131,6 +9132,310 @@ fn explain_redacts_trusted_project_env_in_json_and_human_output() {
 
 #[cfg(unix)]
 #[test]
+fn explain_redacts_definition_env_shows_marker_nested_unsets_and_final_kind_base() {
+    let env = Env::new();
+    let project_secret = "proj-secret-never-shown";
+    let base_secret = "base-secret-never-shown";
+    let profile_secret = "profile-secret-never-shown";
+    let codex_secret = "codex-base-secret-never-shown";
+    env.write_config(
+        &env.project_root,
+        &format!(
+            "[[agents]]\nname = \"claude\"\nenv = {{ PROJECT_ONLY = {project_secret:?}, SHARED = \"from-project\" }}\n"
+        ),
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "claude",
+        &format!(
+            "description: Claude base\ntools: [Read, Skill]\nenv:\n  CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: 1\n  \
+             BASE_SECRET: {base_secret:?}\n  SHARED: from-base"
+        ),
+        "Claude base.",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "codex",
+        &format!(
+            "description: Codex base\ntools: [Read, Skill]\nenv:\n  CODEX_BASE_SECRET: {codex_secret:?}"
+        ),
+        "Codex base.",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        &format!(
+            "description: Worker\nharness: claude\nmodel: opus\nenv:\n  \
+             PROFILE_SECRET: {profile_secret:?}\n  SHARED: from-profile"
+        ),
+        "Worker.",
+    );
+
+    for json in [true, false] {
+        let mut command = env.rimz();
+        command.args(["agents", "explain", "worker"]);
+        if json {
+            command.arg("--json");
+        }
+        let output = command.assert().success().get_output().clone();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        for secret in [project_secret, base_secret, profile_secret] {
+            assert!(!stdout.contains(secret), "leaked {secret} on stdout");
+            assert!(!stderr.contains(secret), "leaked {secret} on stderr");
+        }
+        assert!(stdout.contains("RIMZ_DEFINITION_ENV_KEYS"));
+        assert!(stdout.contains("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"));
+        assert!(stdout.contains("PROFILE_SECRET"));
+        if json {
+            let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            for key in [
+                "PROJECT_ONLY",
+                "BASE_SECRET",
+                "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+                "PROFILE_SECRET",
+                "SHARED",
+            ] {
+                assert_eq!(report["env"][key], "<redacted>", "key {key}: {report}");
+            }
+            assert_eq!(
+                report["env"]["RIMZ_DEFINITION_ENV_KEYS"],
+                "BASE_SECRET CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG PROFILE_SECRET SHARED"
+            );
+            let redacted: Vec<&str> = report["redacted_keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            for key in [
+                "PROJECT_ONLY",
+                "BASE_SECRET",
+                "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG",
+                "PROFILE_SECRET",
+                "SHARED",
+            ] {
+                assert!(redacted.contains(&key), "missing {key} in {redacted:?}");
+            }
+            assert!(!redacted.contains(&"RIMZ_DEFINITION_ENV_KEYS"));
+        }
+    }
+
+    // Moving `worker` onto codex swaps the base env to codex and drops Claude's base env.
+    let cross = env
+        .rimz()
+        .args([
+            "agents",
+            "explain",
+            "worker",
+            "--harness",
+            "codex",
+            "--model",
+            "gpt-5",
+            "--json",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let cross_stdout = String::from_utf8(cross.stdout).unwrap();
+    assert!(!cross_stdout.contains(codex_secret));
+    assert!(!cross_stdout.contains(profile_secret));
+    let cross_report: serde_json::Value = serde_json::from_str(&cross_stdout).unwrap();
+    assert_eq!(cross_report["env"]["CODEX_BASE_SECRET"], "<redacted>");
+    assert_eq!(cross_report["env"]["PROFILE_SECRET"], "<redacted>");
+    assert!(
+        cross_report["env"]
+            .get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .is_none()
+    );
+    assert_eq!(
+        cross_report["env"]["RIMZ_DEFINITION_ENV_KEYS"],
+        "CODEX_BASE_SECRET PROFILE_SECRET SHARED"
+    );
+
+    // Nested explain with parent RIMZ_DEFINITION_ENV_KEYS shows unsets for keys child does not set.
+    let nested = env
+        .rimz()
+        .args(["agents", "explain", "codex", "--json"])
+        .env("RIMZ_DEFINITION_ENV_KEYS", "PARENT_ONLY CODEX_BASE_SECRET")
+        .env("PARENT_ONLY", "parent-leak")
+        .env("CODEX_BASE_SECRET", "parent-leak")
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let nested_report: serde_json::Value =
+        serde_json::from_str(&String::from_utf8(nested.stdout).unwrap()).unwrap();
+    let unset: Vec<&str> = nested_report["unset"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(unset.contains(&"PARENT_ONLY"), "unset: {unset:?}");
+    assert!(!unset.contains(&"CODEX_BASE_SECRET"), "unset: {unset:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_applies_definition_env_follows_edits_and_drops_parent_keys_in_nested_exec() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.write_config(
+        &env.project_root,
+        "[[agents]]\nname = \"claude\"\nenv = { SHARED = \"from-project\", PROJECT_ONLY = \"from-project\" }\n",
+    );
+    env.rimz().args(["trust", "grant"]).assert().success();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "claude",
+        "description: Claude base\ntools: [Read, Skill]\nenv:\n  CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: 1\n  SHARED: from-base",
+        "Claude base.",
+    );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\nenv:\n  SHARED: from-profile\n  PROFILE_KEY: v1",
+        "Worker.",
+    );
+
+    let mut request = fresh_exec("claude", None);
+    request.identity.params.profile = Some("worker".into());
+    request.identity.params.isolation = Some(rimz::config::Isolation::Host);
+
+    let claude_shim = write_env_dump_shim(&env, "claude");
+    let dump1 = env.home_root.join("def-env-1.env");
+    env.rimz()
+        .args(exec_args(&env, &request))
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(&claude_shim))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump1)
+        .assert_success_within_timeout("first exec with definition env");
+    let dumped1 = std::fs::read_to_string(&dump1).unwrap();
+    for expected in [
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1",
+        "SHARED=from-profile",
+        "PROFILE_KEY=v1",
+        "PROJECT_ONLY=from-project",
+        "RIMZ_DEFINITION_ENV_KEYS=CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG PROFILE_KEY SHARED",
+    ] {
+        assert!(
+            dumped1.lines().any(|line| line == expected),
+            "missing {expected} in:\n{dumped1}"
+        );
+    }
+
+    // Editing the definition updates the env on relaunch with the exact same request JSON.
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\nenv:\n  SHARED: from-profile\n  PROFILE_KEY: v2",
+        "Worker.",
+    );
+    let dump2 = env.home_root.join("def-env-2.env");
+    env.rimz()
+        .args(exec_args(&env, &request))
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(&claude_shim))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump2)
+        .assert_success_within_timeout("relaunch follows edited definition env");
+    let dumped2 = std::fs::read_to_string(&dump2).unwrap();
+    assert!(
+        dumped2.lines().any(|line| line == "PROFILE_KEY=v2"),
+        "expected updated PROFILE_KEY=v2 in:\n{dumped2}"
+    );
+
+    // Nested exec for codex (no codex base env) inheriting parent's definition env drops both
+    // the parent's keys and RIMZ_DEFINITION_ENV_KEYS.
+    let mut nested_req = fresh_exec("codex", None);
+    nested_req.identity.params.isolation = Some(rimz::config::Isolation::Host);
+    let codex_shim = write_env_dump_shim(&env, "codex");
+    let dump3 = env.home_root.join("def-env-nested.env");
+    env.rimz()
+        .args(exec_args(&env, &nested_req))
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(&codex_shim))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump3)
+        .env(
+            "RIMZ_DEFINITION_ENV_KEYS",
+            "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG PROFILE_KEY SHARED",
+        )
+        .env("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1")
+        .env("PROFILE_KEY", "v2")
+        .env("SHARED", "from-profile")
+        .assert_success_within_timeout("nested exec unsets parent definition env");
+    let dumped3 = std::fs::read_to_string(&dump3).unwrap();
+    for forbidden in [
+        "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=",
+        "PROFILE_KEY=",
+        "SHARED=",
+        "RIMZ_DEFINITION_ENV_KEYS=",
+    ] {
+        assert!(
+            !dumped3.lines().any(|line| line.starts_with(forbidden)),
+            "nested child leaked {forbidden} in:\n{dumped3}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_qwen_exec_drops_parent_definition_blocker_key_before_launch_blocker() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let mut request = fresh_exec("qwen", None);
+    request.identity.params.isolation = Some(rimz::config::Isolation::Host);
+    let qwen_shim = write_env_dump_shim(&env, "qwen");
+
+    // Control: a real ambient QWEN_CODE_SIMPLE=1 without the parent marker still triggers
+    // Qwen's hook_blocker in `rimz agents exec`.
+    let blocked = env
+        .rimz()
+        .args(exec_args(&env, &request))
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(&qwen_shim))
+        .env("QWEN_CODE_SIMPLE", "1")
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let blocked_stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        blocked_stderr.contains("QWEN_CODE_SIMPLE"),
+        "expected Qwen hook_blocker refusal for ambient QWEN_CODE_SIMPLE, got:\n{blocked_stderr}"
+    );
+
+    // Nested exec: when QWEN_CODE_SIMPLE comes from an inherited parent definition env
+    // (`RIMZ_DEFINITION_ENV_KEYS`), `exec` unsets it before `adapter.launch_blocker` runs and
+    // before spawning Qwen.
+    let dump = env.home_root.join("qwen-nested.env");
+    env.rimz()
+        .args(exec_args(&env, &request))
+        .env("SHELL", "/definitely/not/a/shell")
+        .env("PATH", path_with_front(&qwen_shim))
+        .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+        .env("RIMZ_DEFINITION_ENV_KEYS", "QWEN_CODE_SIMPLE")
+        .env("QWEN_CODE_SIMPLE", "1")
+        .assert_success_within_timeout("nested qwen exec drops parent blocker key");
+    let dumped = std::fs::read_to_string(&dump).unwrap();
+    for forbidden in ["QWEN_CODE_SIMPLE=", "RIMZ_DEFINITION_ENV_KEYS="] {
+        assert!(
+            !dumped.lines().any(|line| line.starts_with(forbidden)),
+            "nested qwen child leaked {forbidden} in:\n{dumped}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn explain_seat_replays_current_profile_without_writes_and_refuses_overrides() {
     for stamped in [false, true] {
         let env = Env::new();
@@ -11283,6 +11588,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             rimz_capabilities: None,
             unload_wake: None,
             discarded_legacy_agent: None,
+            degraded_to_bare: false,
         };
         resume.identity.params.isolation = Some(rimz::config::Isolation::Host);
         resume.identity.params.record = Some(Box::new(rimz::agents::LaunchRecord {
@@ -11448,6 +11754,7 @@ fn resume_exec_attaches_only_the_resumed_session_to_its_pane() {
             rimz_capabilities: None,
             unload_wake: None,
             discarded_legacy_agent: None,
+            degraded_to_bare: false,
         };
         env.rimz()
             .args(exec_args(&env, &request))
@@ -11732,6 +12039,7 @@ esac"#,
             rimz_capabilities: None,
             unload_wake: None,
             discarded_legacy_agent: None,
+            degraded_to_bare: false,
         };
         request.identity.params.isolation = Some(rimz::config::Isolation::Host);
         let wrapper = env
@@ -11972,6 +12280,7 @@ esac"#,
         rimz_capabilities: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
     };
     resume.identity.params.isolation = Some(rimz::config::Isolation::Host);
     let duty_marker = env.home_root.join("supervise-duty.log");

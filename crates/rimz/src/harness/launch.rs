@@ -395,6 +395,18 @@ impl CompiledAgentProcess {
         self.argv.iter().chain(args).cloned().collect()
     }
 
+    /// Process environment the provider launch receives: ambient env minus [`Self::unset`], then
+    /// overlaid with [`Self::env`]. Non-Unicode ambient entries stay inherited by the child but
+    /// are omitted from the textual map.
+    pub fn effective_env(&self) -> BTreeMap<String, String> {
+        let mut env = crate::agents::ambient_env();
+        for key in &self.unset {
+            env.remove(key);
+        }
+        env.extend(self.env.clone());
+        env
+    }
+
     pub(super) fn rebuild_argv(&mut self) {
         let argv = self
             .session_step_argv
@@ -447,10 +459,10 @@ impl CompiledAgentProcess {
     }
 }
 
-/// Launch env carries trusted `[[agents]]` env, which is where a project keeps
-/// provider credentials, and the login-shell wrapper repeats every entry as a
-/// `KEY=VALUE` token inside `argv`. Both renders print keys only, so no debug
-/// format of a compiled process puts a secret into a log, a panic, or an error.
+/// Launch env carries trusted `[[agents]]` env and home definition `env`, which is where a
+/// project or user keeps provider credentials, and the login-shell wrapper repeats every entry as
+/// a `KEY=VALUE` token inside `argv`. Both renders print keys only, so no debug format of a
+/// compiled process puts a secret into a log, a panic, or an error.
 pub const REDACTED_ENV_VALUE: &str = "<redacted>";
 
 pub fn redact_env_tokens(argv: &[String], keys: impl Fn(&str) -> bool) -> Vec<String> {
@@ -769,8 +781,8 @@ pub struct ExecRequest {
     pub skills: Option<Vec<crate::config::SkillName>>,
     /// Whether `rimz-message` in `skills` was added by a Markdown team seat rather than written
     /// by the author. Settled at launch against the launch's kind, effective environment (login
-    /// plus trusted project `[[agents]]` env), and skill inventory; omitted by older binaries,
-    /// which read as author-written.
+    /// plus trusted project `[[agents]]` env and definition env), and skill inventory; omitted by
+    /// older binaries, which read as author-written.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub seat_consensus_skill: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -826,6 +838,11 @@ pub struct ExecRequest {
     /// after a successful provider spawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discarded_legacy_agent: Option<String>,
+    /// True when a relaunch posture degraded to bare: exec-time compilation applies only the
+    /// final kind's harness base env and skips the saved profile's env. Values-free and omitted
+    /// when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub degraded_to_bare: bool,
     #[serde(default)]
     pub identity: ExecIdentity,
 }
@@ -1080,9 +1097,10 @@ impl ExecRequest {
     }
 
     /// Settle a seat-added `rimz-message` skill entry against this launch's kind, effective
-    /// environment (login plus trusted project `[[agents]]` env, with named-login overrides
-    /// winning), and skill inventory: keep it when installed and model-callable there, else drop
-    /// it silently. Author-written entries (`!self.seat_consensus_skill`) are left untouched.
+    /// environment (login plus trusted project `[[agents]]` env and definition env, with
+    /// named-login overrides winning), and skill inventory: keep it when installed and
+    /// model-callable there, else drop it silently. Author-written entries
+    /// (`!self.seat_consensus_skill`) are left untouched.
     ///
     /// Returns the effective skill-discovery environment so `compile` populates
     /// `reminders.rimz_skills` from the same map. Untrusted or unreadable project config stays
@@ -1095,12 +1113,18 @@ impl ExecRequest {
         login: &crate::agents::ProviderLogin,
         ambient_env: &BTreeMap<String, String>,
         login_env: &BTreeMap<String, String>,
+        definition_env: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
         let mut skill_env = login_env.clone();
-        if let Ok(crate::trust::AgentEnv::Apply(trusted_env)) =
-            crate::trust::agent_env(project_root, self.kind.as_str())
-        {
-            skill_env.extend(trusted_env);
+        let trusted = match crate::trust::agent_env(project_root, self.kind.as_str()) {
+            Ok(crate::trust::AgentEnv::Apply(trusted_env)) => Some(trusted_env),
+            _ => None,
+        };
+        if trusted.is_some() || !definition_env.is_empty() {
+            if let Some(trusted_env) = trusted {
+                skill_env.extend(trusted_env);
+            }
+            skill_env.extend(definition_env.clone());
             for (key, value) in adapter.launch_env() {
                 skill_env.insert(key.to_owned(), value.to_owned());
             }
@@ -1185,6 +1209,7 @@ impl ExecRequest {
             tools: cell.tools.clone(),
             isolation_default: cell.isolation_default,
             discarded_legacy_agent: cell.discarded_legacy_agent.clone(),
+            degraded_to_bare: cell.degraded_to_bare,
             identity,
             worktree_path,
             close_pane_on_exit,
@@ -1223,6 +1248,7 @@ impl ExecRequest {
             result_file: None,
             unload_wake: None,
             discarded_legacy_agent: None,
+            degraded_to_bare: false,
             identity: ExecIdentity::default(),
         }
     }
@@ -1432,6 +1458,11 @@ fn compile_agent_process_at(
         &login.env(&BTreeMap::new()),
         &LaunchReminders {
             agent_shell: machine.agents.shell.clone(),
+            definition_env: crate::harness::launch_reminders::preflight_definition_env(
+                project_root,
+                request,
+                &machine,
+            ),
             ..LaunchReminders::default()
         },
     )
@@ -1584,18 +1615,37 @@ fn compile_agent_process_in(
         None => (user_shell, BTreeMap::new()),
     };
     let trusted_env = trusted_agent_env(project_root, kind)?;
-    let secret_keys: BTreeSet<_> = trusted_env.keys().cloned().collect();
+    let mut secret_keys: BTreeSet<_> = trusted_env.keys().cloned().collect();
+    secret_keys.extend(reminders.definition_env.keys().cloned());
     let mut launch_env = extra_env.clone();
     launch_env.extend(shell_env);
-    let mut env = compose_agent_env(trusted_env, adapter, request, &launch_env)?;
-    let mut login_env = match &reminders.settings {
-        Some((_, env)) => env.clone(),
-        None => crate::agents::session_login(
-            &request.kind,
-            request.identity.params.login.as_ref(),
-            &machine.accounts,
-        )?
-        .env(&crate::agents::ambient_env()),
+    let mut env = compose_agent_env(
+        trusted_env,
+        &reminders.definition_env,
+        adapter,
+        request,
+        &launch_env,
+    )?;
+    let (mut login_env, inherited_def_keys) = match &reminders.settings {
+        Some((_, env)) => {
+            let mut login_env = env.clone();
+            let inherited = crate::harness::launch_reminders::take_inherited_definition_env_keys(
+                &mut login_env,
+            );
+            (login_env, inherited)
+        }
+        None => {
+            let mut ambient = crate::agents::ambient_env();
+            let inherited =
+                crate::harness::launch_reminders::take_inherited_definition_env_keys(&mut ambient);
+            let login_env = crate::agents::session_login(
+                &request.kind,
+                request.identity.params.login.as_ref(),
+                &machine.accounts,
+            )?
+            .env(&ambient);
+            (login_env, inherited)
+        }
     };
     login_env.extend(env.clone());
     let mut settled;
@@ -1830,6 +1880,18 @@ fn compile_agent_process_in(
     // Stamped or cleared on every launch: an inherited switch would promise
     // a nested launch context its own adapter or config does not deliver.
     let mut unset = BTreeSet::new();
+    let def_keys_env = crate::harness::launch_reminders::ENV_DEFINITION_ENV_KEYS;
+    if !reminders.definition_env.is_empty() {
+        let keys: Vec<&str> = reminders
+            .definition_env
+            .keys()
+            .map(String::as_str)
+            .collect();
+        env.insert(def_keys_env.to_owned(), keys.join(" "));
+    } else {
+        env.remove(def_keys_env);
+        unset.insert(def_keys_env.to_owned());
+    }
     if reminders.runtime_env {
         env.insert(ENV_RUNTIME_ENV.to_owned(), "1".to_owned());
     } else {
@@ -1861,7 +1923,7 @@ fn compile_agent_process_in(
         ENV_CODE_MODE_ENV,
     );
     // On and forced off both stamp, so a nested auto launch releases either; off sets
-    // its value over the user's export and a trusted `[[agents]]` env value alike.
+    // its value over the user's export, trusted `[[agents]]` env, and definition env alike.
     if let Some(on) = request.identity.params.code_mode {
         let switch = adapter.spec().launch.presets.code_mode;
         if let Some((key, value)) = switch.env(on) {
@@ -1883,9 +1945,10 @@ fn compile_agent_process_in(
         &secret_keys,
         ENV_PERMISSION_MODE_ENV,
     );
-    // An explicit or settled mode stamps over an inherited export or trusted `[[agents]]` env
-    // value so the child's environment matches its recorded mode and child-permission ceiling;
-    // when no mode is requested, an outer RimZ stamp is released while a user value stays.
+    // An explicit or settled mode stamps over an inherited export, trusted `[[agents]]` env, or
+    // definition env value so the child's environment matches its recorded mode and
+    // child-permission ceiling; when no mode is requested, an outer RimZ stamp is released while
+    // a user value stays.
     if let Some(mode) = request.identity.params.mode
         && let Some(resolved) = adapter.spec().launch.permission.resolve_mode(Some(mode))
         && let Some((key, value)) = adapter.spec().launch.permission_env(resolved)
@@ -1977,6 +2040,11 @@ fn compile_agent_process_in(
             mcp: mcp.as_ref(),
         },
     );
+    for key in inherited_def_keys {
+        if !env.contains_key(&key) {
+            unset.insert(key);
+        }
+    }
     let (mut mcp_warnings, mut unapplied_marks) = (Vec::new(), Vec::new());
     if let Some(mcp) = &mcp {
         (mcp_warnings, unapplied_marks) = adapter.mcp_server_args(
@@ -2185,7 +2253,7 @@ pub fn compile_managed_agent_process(
             .expect("process compilation already resolved the adapter");
         adapter.resolve_managed_launch(
             cwd,
-            &effective_launch_env(&process.env),
+            &process.effective_env(),
             request.identity.params.model.as_deref(),
             &process.provider_argv,
         )
@@ -2238,7 +2306,7 @@ pub(super) fn compile_agent_process_stage_with_extra_env(
         })?;
         let state = adapter.resolve_managed_launch(
             cwd,
-            &effective_launch_env(&process.env),
+            &process.effective_env(),
             request.identity.params.model.as_deref(),
             &process.provider_argv,
         );
@@ -2357,10 +2425,12 @@ fn finalize_agent_process_stage(
 
 fn compose_agent_env(
     mut env: BTreeMap<String, String>,
+    definition_env: &BTreeMap<String, String>,
     adapter: &crate::agents::AgentDefinition,
     request: &ExecRequest,
     extra_env: &BTreeMap<String, String>,
 ) -> AgentProcessResult<BTreeMap<String, String>> {
+    env.extend(definition_env.clone());
     for (key, value) in adapter.launch_env() {
         env.insert(key.to_owned(), value.to_owned());
     }
@@ -2398,8 +2468,8 @@ fn ask_mode_enforced(
 
 /// Removes the inherited provider pair an outer launch stamped under `marker`, and the
 /// marker itself, returning that pair. The pair is RimZ's only while its key still holds
-/// the stamped value and is not a trusted `[[agents]]` env key; any other value is the
-/// user's and passes through.
+/// the stamped value and is not a trusted `[[agents]]` env or definition env key; any other
+/// value is the user's and passes through.
 fn release_stamped_pair<'a>(
     env: &mut BTreeMap<String, String>,
     unset: &mut BTreeSet<String>,
@@ -2728,25 +2798,14 @@ pub fn fill_launch_identity_env(
     params.epoch = params.epoch.filter(|&epoch| epoch > 0);
 }
 
-/// Process environment after applying RimZ's launch overrides. Non-Unicode
-/// ambient values stay inherited by the child but cannot affect Qwen's textual
-/// provider selection.
-fn effective_launch_env(overrides: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut env = std::env::vars_os()
-        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
-        .collect::<BTreeMap<_, _>>();
-    env.extend(overrides.clone());
-    env
-}
-
 /// Wrap an agent command in the launch shell's startup path so shell rc
 /// env applies, while RimZ's launch env is re-applied after rc processing.
 ///
 /// Launch env is encoded as `KEY=VALUE` argv entries for `/usr/bin/env`, which
 /// makes those values visible to same-user process inspection during startup.
-/// The inputs today are trusted project config, adapter pins, and run ids; a
-/// future secret-bearing launch source needs a two-stage re-exec channel that
-/// does not place assignments in argv.
+/// The inputs today are trusted project config, home definition env, adapter
+/// pins, and run ids; a future secret-bearing launch source needs a two-stage
+/// re-exec channel that does not place assignments in argv.
 fn login_shell_argv_with(
     shell: Option<&Path>,
     env_bin_available: bool,
@@ -2768,7 +2827,7 @@ fn login_shell_argv_with(
     if let Some(key) = invalid_env_key(env).or_else(|| {
         unset
             .iter()
-            .find(|key| !valid_env_key(key))
+            .find(|key| !super::launch_reminders::valid_env_key(key))
             .map(String::as_str)
     }) {
         tracing::debug!(
@@ -2857,13 +2916,9 @@ fn env_arguments<'a>(
         .chain(env.iter().map(|(key, value)| format!("{key}={value}")))
 }
 
-fn valid_env_key(key: &str) -> bool {
-    !key.is_empty() && !key.contains('=') && !key.starts_with('-')
-}
-
 fn invalid_env_key(env: &BTreeMap<String, String>) -> Option<&str> {
     env.keys()
-        .find(|key| !valid_env_key(key))
+        .find(|key| !super::launch_reminders::valid_env_key(key))
         .map(String::as_str)
 }
 
