@@ -32,11 +32,12 @@ A run's step commands share one folder, named by `$RIMZ_WORKFLOW_SHARED`, for fi
 ## Check a workflow before you run it
 
 ```sh
+rimz workflow catalog
 rimz workflow validate review-change
 rimz workflow try ~/.rimz/workflows/review-change --args '{"base":"origin/main"}'
 ```
 
-`validate` loads the script without running it and prints its name and description. `try` runs the script with nothing behind its calls: no agent launches, no command runs, and no room is needed. It prints each call the script makes, numbered, and stops at the first one without an answer, printing two answer lines you can copy into a file. Write one JSON line per call (`{"result": ...}`, or `{"failure": {"cause": "exit"}}` for a failure) and pass the file with `--answers` to walk the script down the path those answers take:
+`catalog` lists every installed workflow with its origin, description, and `args` schema without running any script. `validate` loads the script, running it up to its first call without starting anything, and prints its name and description. `try` runs the script with nothing behind its calls: no agent launches, no command runs, and no room is needed. It prints each call the script makes, numbered, and stops at the first one without an answer, printing two answer lines you can copy into a file. Write one JSON line per call (`{"result": ...}`, or `{"failure": {"cause": "exit"}}` for a failure) and pass the file with `--answers` to walk the script down the path those answers take:
 
 ```sh
 rimz workflow try ./review-change --args '{"base":"origin/main"}' --answers ./review-change/tries/clean.jsonl
