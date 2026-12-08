@@ -2,16 +2,16 @@
 # `cargo xtask support-report` appends newly observed keys (sorted set union) and never removes one.
 # Deleting a line by hand is the named, reviewable acceptance of that loss.
 # Keep `#` comments in this header only.
-antigravity 1.5.14 element asks.permission_waiting
-antigravity 1.5.14 element asks.question_waiting
-antigravity 1.5.14 element live_figures.context_fill
-antigravity 1.5.14 element state.turn_ends
-antigravity 1.5.14 element state.turn_starts
-antigravity 1.5.14 scenario context_fill
-antigravity 1.5.14 scenario permission_waiting
-antigravity 1.5.14 scenario question_waiting
-antigravity 1.5.14 scenario turn_ends
-antigravity 1.5.14 scenario turn_starts
+antigravity 1.5.25 element asks.permission_waiting
+antigravity 1.5.25 element asks.question_waiting
+antigravity 1.5.25 element live_figures.context_fill
+antigravity 1.5.25 element state.turn_ends
+antigravity 1.5.25 element state.turn_starts
+antigravity 1.5.25 scenario context_fill
+antigravity 1.5.25 scenario permission_waiting
+antigravity 1.5.25 scenario question_waiting
+antigravity 1.5.25 scenario turn_ends
+antigravity 1.5.25 scenario turn_starts
 claude 2.1.296 element asks.permission_waiting
 claude 2.1.296 element asks.question_waiting
 claude 2.1.296 element live_figures.context_fill
