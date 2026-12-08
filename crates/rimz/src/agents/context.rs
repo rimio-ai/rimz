@@ -1139,11 +1139,12 @@ pub struct AgentTokenUsage {
     /// precedence over a categorized split when both are present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_context_tokens: Option<u64>,
-    /// The most-recent API response's token composition. When its input side
-    /// (`input + cache_creation + cache_read`) matches the reported fill
-    /// (`current_context_tokens`, or `used_percentage` when absent), a renderer
-    /// can color the context bar by where the window went. Absent before the
-    /// first API call and right after `/compact`.
+    /// The most-recent API response's token composition. When
+    /// `current_context_tokens` is absent or equals its input side
+    /// (`input + cache_creation + cache_read`), a renderer can color the context
+    /// bar by where the window went. Absent before the first API call, and right
+    /// after `/compact` on a provider that clears it there (agy keeps its
+    /// pre-compaction reading until the next model call).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_usage: Option<AgentCurrentUsage>,
     /// Cumulative session-lifetime counters. These never establish context
