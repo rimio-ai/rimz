@@ -19,7 +19,7 @@ use crate::sidebar::cache::{
     read_snapshot_cache, snapshot_cache_is_fresh,
 };
 use crate::sidebar::frame::{FrameInputs, PaneFrame, PaneMetrics, PaneProcess, PaneState};
-use crate::sidebar::timing::{PRESENCE_SAMPLE_TTL, SNAPSHOT_CACHE_TTL};
+use crate::sidebar::timing::{PRESENCE_SAMPLE_TTL, SNAPSHOT_CACHE_TTL, TOPOLOGY_VERIFY_TIMEOUT};
 use crate::store::snapshot::PresenceSample;
 use crate::utils::time::unix_now_ms;
 
@@ -130,26 +130,29 @@ impl PaneProducer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn tick(
         &mut self,
         runtime: &crate::RuntimePaths,
         mux: MuxName,
         session: &str,
         floor: Option<u64>,
+        min_topology_produced_at_ms: Option<u64>,
         own_pane: Option<&PaneId>,
         diag: &crate::diag::DiagSink,
     ) -> Result<Arc<PaneFrame>> {
         #[cfg(test)]
         let forbid = self.forbid_mux_commands;
+        let cache_floor = floor.max(min_topology_produced_at_ms);
         let mut run = || {
             self.tick_with(
                 runtime,
                 mux,
                 session,
-                floor,
+                cache_floor,
                 own_pane,
                 diag,
-                &mut |ctx, prior| ctx.produce(prior),
+                &mut |ctx, prior| ctx.produce(prior, min_topology_produced_at_ms),
                 &sample_client_presence,
                 &|pane| pane.current.pid.and_then(crate::proc::input_tty_path),
             )
@@ -534,7 +537,7 @@ pub(crate) fn read_pane_frame(
         checked_panes: HashSet::new(),
         resolve_ttys: &mut |_| {},
     })
-    .produce(prior.as_deref())?
+    .produce(prior.as_deref(), None)?
     {
         Accepted::Fresh(frame) | Accepted::Held(frame) => Ok(frame),
     }
@@ -620,8 +623,13 @@ pub(super) fn read_authoritative_pane_frame(
         checked_panes: HashSet::new(),
         resolve_ttys: &mut |_| {},
     };
-    let (frame, _) =
-        context.candidate(None, false, None, PaneReadConsistency::RequireAuthoritative)?;
+    let (frame, _) = context.candidate(
+        None,
+        false,
+        None,
+        None,
+        PaneReadConsistency::RequireAuthoritative,
+    )?;
     Ok(frame)
 }
 
@@ -1447,6 +1455,7 @@ impl FrameContext<'_> {
         prior: Option<&PaneFrame>,
         enrich_metrics: bool,
         min_topology_produced_at_ms: Option<u64>,
+        command_timeout: Option<Duration>,
         consistency: PaneReadConsistency,
     ) -> Result<(PaneFrame, bool)> {
         let listing = match list_session_panes(
@@ -1455,7 +1464,7 @@ impl FrameContext<'_> {
             Some(self.runtime.clone()),
             self.runtime.workspace_id.clone(),
             min_topology_produced_at_ms,
-            None,
+            command_timeout,
             consistency,
         ) {
             Ok(panes) => panes,
@@ -1556,8 +1565,18 @@ impl FrameContext<'_> {
         (frame, listing_authoritative)
     }
 
-    fn produce(&mut self, prior: Option<&PaneFrame>) -> Result<Accepted> {
-        let frame = self.candidate(prior, true, None, PaneReadConsistency::Cached)?;
+    fn produce(
+        &mut self,
+        prior: Option<&PaneFrame>,
+        min_topology_produced_at_ms: Option<u64>,
+    ) -> Result<Accepted> {
+        let frame = self.candidate(
+            prior,
+            true,
+            min_topology_produced_at_ms,
+            min_topology_produced_at_ms.map(|_| TOPOLOGY_VERIFY_TIMEOUT),
+            PaneReadConsistency::Cached,
+        )?;
         let bindings = super::metrics::pane_root_bindings(self.metrics);
         let diag = self.diag;
         let own_pane = self.own_pane;
@@ -1571,7 +1590,7 @@ impl FrameContext<'_> {
                 } else {
                     PaneReadConsistency::Cached
                 };
-                self.candidate(prior, enrich, floor, consistency)
+                self.candidate(prior, enrich, floor, None, consistency)
             },
             diag,
             true,

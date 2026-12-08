@@ -378,7 +378,8 @@ pub(super) struct WidthController {
     current_view_cols: Option<u16>,
     last_siblings: Option<usize>,
     siblings_stable_since_ms: Option<u64>,
-    /// Latest roster or topology observation, guarding resize classification.
+    /// Latest roster observation (pane open/close or sibling-count change),
+    /// guarding resize classification.
     structural_at_ms: Option<u64>,
     /// A Zellij roster change whose width proof failed; paid once by the first later proof.
     pending_roster_proof: bool,
@@ -387,6 +388,7 @@ pub(super) struct WidthController {
     baseline_probe_deadline: Option<Instant>,
     classification_deadline: Option<Instant>,
     classification_resize_at_ms: Option<u64>,
+    classification_pull_requested: bool,
     key_burst: Option<WidthKeyBurst>,
 }
 
@@ -425,6 +427,7 @@ impl WidthController {
             baseline_probe_deadline,
             classification_deadline: None,
             classification_resize_at_ms: None,
+            classification_pull_requested: false,
             key_burst: None,
         }
     }
@@ -442,10 +445,36 @@ impl WidthController {
         .min()
     }
 
+    fn clear_classification(&mut self) {
+        self.classification_deadline = None;
+        self.classification_resize_at_ms = None;
+        self.classification_pull_requested = false;
+    }
+
+    /// Whether a settled manual resize is awaiting classification.
+    pub(super) fn classification_pending(&self) -> bool {
+        self.classification_deadline.is_some()
+    }
+
     pub(super) fn max_legit_cols(&self) -> u16 {
         self.convergence
             .target()
             .map_or(self.width.max_cols.get(), NonZeroU16::get)
+    }
+
+    #[cfg(test)]
+    pub(super) fn backdate_classification(&mut self, elapsed: Duration) -> Option<u64> {
+        let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.classification_deadline = self
+            .classification_deadline
+            .map(|deadline| deadline.checked_sub(elapsed).unwrap_or(deadline));
+        self.classification_resize_at_ms = self
+            .classification_resize_at_ms
+            .map(|at_ms| at_ms.saturating_sub(elapsed_ms));
+        self.siblings_stable_since_ms = self
+            .siblings_stable_since_ms
+            .map(|at_ms| at_ms.saturating_sub(elapsed_ms));
+        self.classification_resize_at_ms
     }
 
     pub(super) fn reload_target(
@@ -454,6 +483,7 @@ impl WidthController {
         measured_cols: Option<u16>,
         diag: &DiagSink,
     ) {
+        self.clear_classification();
         self.width = crate::mux::SidebarWidth::from_config(theme);
         if self.refresh_target(None, false).is_some() {
             self.baseline_probe_deadline = None;
@@ -490,6 +520,7 @@ impl WidthController {
                 self.baseline_probe_deadline = None;
             }
         }
+        self.clear_classification();
         let burst = self.key_burst.get_or_insert(WidthKeyBurst {
             deadline: Instant::now() + KEY_SETTLE,
             base_cols: own_cols,
@@ -500,8 +531,6 @@ impl WidthController {
         });
         burst.deadline = Instant::now() + KEY_SETTLE;
         burst.own_cols = own_cols;
-        self.classification_deadline = None;
-        self.classification_resize_at_ms = None;
         if self.convergence.is_fullscreen_held() {
             burst.target = None;
             burst.verdict = SidebarWidthIntentVerdict::RejectedFullscreen;
@@ -588,8 +617,7 @@ impl WidthController {
             return;
         }
         self.key_burst = None;
-        self.classification_deadline = None;
-        self.classification_resize_at_ms = None;
+        self.clear_classification();
         let view_cols = self.current_view_cols.and_then(NonZeroU16::new);
         match crate::mux::width_target::reset(&self.runtime, self.width, view_cols) {
             Ok(target) => {
@@ -664,6 +692,7 @@ impl WidthController {
             if self.convergence.needs_adjustment(measured_cols) {
                 self.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
                 self.classification_resize_at_ms = Some(crate::utils::time::unix_now_ms());
+                self.classification_pull_requested = false;
             }
             return;
         }
@@ -750,7 +779,9 @@ impl WidthController {
         let latest_structural_ms = self
             .structural_at_ms
             .map_or(at_ms, |previous| previous.max(at_ms));
-        self.structural_at_ms = Some(latest_structural_ms);
+        if change == StructuralChange::Roster {
+            self.structural_at_ms = Some(latest_structural_ms);
+        }
         if change == StructuralChange::Topology
             && self.baseline_probe_deadline.is_none()
             && !self.pending_roster_proof
@@ -792,14 +823,14 @@ impl WidthController {
         sibling_count: Option<usize>,
         panes_observed_at_ms: Option<u64>,
         diag: &DiagSink,
-    ) {
+    ) -> Option<u64> {
         self.backstop_at(
             measured_cols,
             sibling_count,
             panes_observed_at_ms,
             diag,
             Instant::now(),
-        );
+        )
     }
 
     fn backstop_at(
@@ -809,7 +840,7 @@ impl WidthController {
         panes_observed_at_ms: Option<u64>,
         diag: &DiagSink,
         now: Instant,
-    ) {
+    ) -> Option<u64> {
         if self.key_burst.is_some() {
             if self
                 .key_burst
@@ -842,7 +873,7 @@ impl WidthController {
                     diag,
                 )
             {
-                return;
+                return None;
             }
         }
         if self
@@ -864,13 +895,26 @@ impl WidthController {
         {
             self.observe(cols, SidebarWidthControlTrigger::Backstop, diag);
         }
+        let pull_answered = self.classification_pull_requested
+            && sibling_count.is_some()
+            && self
+                .classification_resize_at_ms
+                .is_some_and(|resize_at_ms| {
+                    panes_observed_at_ms.is_some_and(|observed_at_ms| {
+                        observed_at_ms >= resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS)
+                    })
+                });
+        let mut pull_floor_ms = None;
         if self
             .classification_deadline
-            .is_some_and(|deadline| now >= deadline)
+            .is_some_and(|deadline| now >= deadline || pull_answered)
         {
+            if pull_answered {
+                self.classification_pull_requested = false;
+            }
             match (measured_cols, sibling_count) {
                 (Some(cols), Some(_)) => {
-                    self.classify_settled_resize(cols, panes_observed_at_ms, diag);
+                    pull_floor_ms = self.classify_settled_resize(cols, panes_observed_at_ms, diag);
                 }
                 (Some(_), None) => {
                     // A sibling count proves this observation located our own
@@ -878,8 +922,7 @@ impl WidthController {
                     self.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
                 }
                 (None, _) => {
-                    self.classification_deadline = None;
-                    self.classification_resize_at_ms = None;
+                    self.clear_classification();
                 }
             }
         }
@@ -912,6 +955,7 @@ impl WidthController {
                 self.idle_retry_deadline = None;
             }
         }
+        pull_floor_ms
     }
 
     fn sync_fullscreen_hold(&mut self, measured_cols: u16, observed_at_ms: u64) -> bool {
@@ -934,6 +978,9 @@ impl WidthController {
             return false;
         };
         self.fullscreen_observed_at_ms = Some(observed_at_ms);
+        if active {
+            self.clear_classification();
+        }
         self.convergence.observe_fullscreen(active, measured_cols)
     }
 
@@ -956,16 +1003,14 @@ impl WidthController {
         measured_cols: u16,
         panes_observed_at_ms: Option<u64>,
         diag: &DiagSink,
-    ) {
+    ) -> Option<u64> {
         if !self.convergence.needs_adjustment(measured_cols) {
-            self.classification_deadline = None;
-            self.classification_resize_at_ms = None;
-            return;
+            self.clear_classification();
+            return None;
         }
         if self.pane.is_none() {
-            self.classification_deadline = None;
-            self.classification_resize_at_ms = None;
-            return;
+            self.clear_classification();
+            return None;
         }
         let previous_view_cols = self.current_view_cols;
         let (step, view_cols) = match self.refresh_target(None, true) {
@@ -973,28 +1018,43 @@ impl WidthController {
             None => {
                 debug!("sidebar settled resize lacks backend geometry");
                 self.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
-                return;
+                return None;
             }
         };
+        if step.fullscreen_active == Some(true) {
+            self.clear_classification();
+            self.convergence.observe_fullscreen(true, measured_cols);
+            return None;
+        }
         let Some(resize_at_ms) = self.classification_resize_at_ms else {
-            self.classification_deadline = None;
-            return;
+            self.clear_classification();
+            return None;
         };
         let view_changed = previous_view_cols != Some(view_cols.get());
         let structurally_changed = self.structural_at_ms.is_some_and(|structural_at_ms| {
             structural_at_ms >= resize_at_ms.saturating_sub(STRUCTURAL_GUARD_MS)
         });
+        let required_observed_at_ms = resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS);
         if !view_changed
             && !structurally_changed
-            && !panes_observed_at_ms.is_some_and(|observed_at_ms| {
-                observed_at_ms >= resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS)
-            })
+            && !panes_observed_at_ms
+                .is_some_and(|observed_at_ms| observed_at_ms >= required_observed_at_ms)
         {
-            self.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
-            return;
+            let now_ms = crate::utils::time::unix_now_ms();
+            let remaining = Duration::from_millis(required_observed_at_ms.saturating_sub(now_ms));
+            if remaining.is_zero() {
+                self.classification_deadline = Some(Instant::now() + FEEDBACK_TIMEOUT);
+                if !self.classification_pull_requested {
+                    self.classification_pull_requested = true;
+                    return Some(required_observed_at_ms);
+                }
+            } else {
+                self.classification_deadline =
+                    Some(Instant::now() + remaining.min(FEEDBACK_TIMEOUT));
+            }
+            return None;
         }
-        self.classification_deadline = None;
-        self.classification_resize_at_ms = None;
+        self.clear_classification();
         self.pending_roster_proof = false;
         let base_cols = self
             .convergence
@@ -1004,7 +1064,14 @@ impl WidthController {
             .siblings_stable_since_ms
             .is_some_and(|at_ms| at_ms < resize_at_ms);
         if view_changed || structurally_changed || !proven_siblings {
-            if !proven_siblings {
+            let verdict = if view_changed {
+                None
+            } else if structurally_changed {
+                Some(SidebarWidthIntentVerdict::RejectedStructural)
+            } else {
+                Some(SidebarWidthIntentVerdict::RejectedUnproven)
+            };
+            if let Some(verdict) = verdict {
                 diag.emit_unlimited(crate::diag::record::DiagEvent::SidebarWidthIntent {
                     trigger: SidebarWidthIntentTrigger::MouseAdopt,
                     own_cols: measured_cols,
@@ -1013,7 +1080,7 @@ impl WidthController {
                     step_cols: Some(step.cols),
                     step_exact: step.exact,
                     target_cols: Some(base_cols),
-                    verdict: SidebarWidthIntentVerdict::RejectedUnproven,
+                    verdict,
                 });
             }
             self.convergence.rearm();
@@ -1022,11 +1089,9 @@ impl WidthController {
                 SidebarWidthControlTrigger::Classification,
                 diag,
             );
-            return;
+            return None;
         }
-        let Some(measured) = NonZeroU16::new(measured_cols) else {
-            return;
-        };
+        let measured = NonZeroU16::new(measured_cols)?;
         let permille = match crate::mux::width_target::pin(
             &self.runtime,
             self.width,
@@ -1036,7 +1101,7 @@ impl WidthController {
             Ok(permille) => permille,
             Err(err) => {
                 warn!(error = %err, "sidebar mouse width target pin failed");
-                return;
+                return None;
             }
         };
         let target = self.render_target(
@@ -1064,6 +1129,7 @@ impl WidthController {
             SidebarWidthControlTrigger::Classification,
             diag,
         );
+        None
     }
 
     fn width_step(

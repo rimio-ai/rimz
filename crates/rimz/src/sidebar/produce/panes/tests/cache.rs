@@ -149,7 +149,7 @@ fn requested_pidless_pane_keeps_its_cached_binding_across_topology_frames() {
     };
     for _ in 0..2 {
         let (fresh, _) = context
-            .candidate(Some(&prior), true, None, PaneReadConsistency::Cached)
+            .candidate(Some(&prior), true, None, None, PaneReadConsistency::Cached)
             .unwrap();
         assert_eq!(first(&fresh).current.pid, Some(u32::MAX));
         assert_eq!(
@@ -494,7 +494,7 @@ fn carried_prior_expires_at_poll_ttl_in_event_mode() {
                 &crate::diag::DiagSink::disabled(),
                 &mut |ctx, prior| {
                     calls.set(calls.get() + 1);
-                    ctx.produce(prior)
+                    ctx.produce(prior, None)
                 },
                 &|_, _| None,
                 &|_| None,
@@ -578,6 +578,7 @@ fn producer_verification_trusts_event_carried_topology_without_topology_floor() 
             "s",
             Some(now),
             None,
+            None,
             &crate::diag::DiagSink::disabled(),
         )
         .expect("event-carried topology satisfies verification");
@@ -598,6 +599,96 @@ fn producer_verification_trusts_event_carried_topology_without_topology_floor() 
             .human_clients,
         1
     );
+}
+
+#[test]
+fn topology_floor_rejects_stale_cached_topology_and_accepts_fresh_topology() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace_id = crate::ids::WorkspaceId::from_project_root(std::path::Path::new(
+        "/tmp/producer-topology-floor-opt-in",
+    ));
+    let runtime = crate::RuntimePaths::under(workspace_id, dir.path()).expect("runtime");
+    runtime.ensure_dirs().expect("runtime dirs");
+    let now = unix_now_ms();
+    let stale_ms = now.saturating_sub(500);
+    crate::sidebar::cache::write_presence_stamp(&runtime, MuxName::Zellij, Some("s"));
+    let retained = crate::sidebar::frame::assemble_frame(
+        vec![pane("terminal_7", Some("zsh"), Some("/repo"))],
+        stale_ms,
+        "s",
+    );
+    atomic::write_temp_then_rename_cache(&runtime.pane_frame_path(), &retained)
+        .expect("write retained pane frame");
+    let write_topology = |produced_at_ms| {
+        crate::mux::zellij::pane_topology::write_pane_topology_cache(
+            &runtime,
+            &crate::mux::zellij::pane_topology::PaneTopologyCache {
+                session_name: "s".to_owned(),
+                produced_at_ms,
+                writer: None,
+                focused_pane: Some(7),
+                clients_withheld: false,
+                clients: Some(crate::mux::zellij::pane_topology::TopologyClients {
+                    human_clients: Some(1),
+                    viewed_panes: Some(vec![7]),
+                    views: Vec::new(),
+                }),
+                panes: vec![crate::mux::zellij::pane_topology::PaneTopologyPane {
+                    id: 7,
+                    is_plugin: false,
+                    is_fullscreen: false,
+                    is_held: false,
+                    exited: false,
+                    is_suppressed: false,
+                    is_floating: false,
+                    tab_position: 0,
+                    tab_viewed: false,
+                    stable_tab_id: None,
+                    tab_name: Some("main".to_owned()),
+                    pane_columns: Some(80),
+                    pane_x: Some(0),
+                    title: Some("zsh".to_owned()),
+                    pane_command: Some("zsh".to_owned()),
+                    pane_cwd: Some("/repo".to_owned()),
+                    pane_pid: None,
+                    terminal_command: Some("zsh".to_owned()),
+                }],
+            },
+        )
+        .expect("write topology cache");
+    };
+    write_topology(stale_ms);
+
+    // With a topology floor newer than the cache, the producer refuses the
+    // stale cache and attempts a live Zellij dump (caught by the unit-test mux
+    // guard without spawning a process).
+    let diag = crate::diag::DiagSink::disabled();
+    let mut producer = PaneProducer::seeded(&runtime, "s");
+    producer.forbid_mux_commands();
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = producer.tick(&runtime, MuxName::Zellij, "s", None, Some(now), None, &diag);
+    }));
+    let payload = rejected.expect_err("stale topology cache must not satisfy a topology floor");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or("<non-string panic>");
+    assert!(
+        message.starts_with(crate::mux::FORBIDDEN_MUX_COMMAND_PREFIX),
+        "unexpected panic message: {message}"
+    );
+
+    // Once a topology at or after the floor lands, the floored tick succeeds
+    // without asking the mux.
+    write_topology(now);
+    let mut producer = PaneProducer::seeded(&runtime, "s");
+    producer.forbid_mux_commands();
+    let frame = producer
+        .tick(&runtime, MuxName::Zellij, "s", None, Some(now), None, &diag)
+        .expect("fresh topology satisfies the floor");
+    assert_eq!(frame.observed_at_ms, now);
+    assert_eq!(pane_count(&frame), 1);
 }
 
 #[test]
@@ -1250,7 +1341,7 @@ fn metrics_only_refresh_preserves_the_pane_frame_timestamp() {
     atomic::write_temp_then_rename_cache(&cache_path, &frame).unwrap();
     let diag = crate::diag::DiagSink::disabled();
     let refreshed = PaneProducer::seeded(&runtime, "s")
-        .tick(&runtime, MuxName::Zellij, "s", None, None, &diag)
+        .tick(&runtime, MuxName::Zellij, "s", None, None, None, &diag)
         .unwrap();
 
     assert_eq!(refreshed.produced_at_ms, produced_at_ms);
@@ -1293,6 +1384,7 @@ fn fresh_cache_hit_skips_election_mux_and_publication() {
             &runtime,
             MuxName::Zellij,
             "s",
+            None,
             None,
             None,
             &crate::diag::DiagSink::disabled(),

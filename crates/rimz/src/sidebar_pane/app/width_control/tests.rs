@@ -1551,18 +1551,28 @@ fn topology_change_keeps_the_step_budget_park_on_both_backends() {
             WidthIdleReason::StepBudget
         );
         assert_eq!(controller.convergence.steps_issued, MAX_STEPS);
-        assert_eq!(controller.structural_at_ms, Some(observed_at_ms));
+        assert_eq!(controller.structural_at_ms, None);
     }
 }
 
 #[test]
-fn topology_change_preserves_drag_classification_until_settle() {
-    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+fn topology_change_allows_drag_adoption_after_settle() {
+    let (dir, runtime, mut controller) = controller(MuxName::Zellij);
     write_zellij_topology(&runtime);
-    let diag = DiagSink::disabled();
-    controller.backstop(Some(50), Some(1), None, &diag);
+    controller.last_siblings = Some(1);
+    controller.siblings_stable_since_ms = Some(0);
+    let diag = crate::diag::DiagSink::under(
+        dir.path().to_path_buf(),
+        runtime.workspace_id.clone(),
+        "rimz-test",
+        None,
+    );
+    controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
     controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
     let classification = controller.classification_deadline;
+    let resize_at_ms = controller
+        .classification_resize_at_ms
+        .expect("resize arms classification");
     assert!(classification.is_some());
 
     let observed_at_ms = crate::utils::time::unix_now_ms();
@@ -1571,13 +1581,501 @@ fn topology_change_preserves_drag_classification_until_settle() {
 
     assert!(!controller.convergence.in_flight());
     assert_eq!(controller.classification_deadline, classification);
-    assert_eq!(controller.structural_at_ms, Some(observed_at_ms));
+    assert_eq!(controller.structural_at_ms, None);
 
     controller.classification_deadline = Some(Instant::now());
-    controller.backstop(Some(83), Some(1), Some(observed_at_ms), &diag);
-    assert!(controller.convergence.in_flight());
+    controller.backstop(
+        Some(83),
+        Some(1),
+        Some(resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS)),
+        &diag,
+    );
+    assert!(!controller.convergence.in_flight());
+    assert_eq!(controller.classification_deadline, None);
+    assert_eq!(
+        crate::mux::width_target::pinned(&runtime),
+        Some(crate::mux::WidthPermille::from_cols(
+            target(83),
+            target(200),
+        )),
+    );
+    assert_eq!(controller.convergence.target(), Some(target(80)));
+    assert_eq!(
+        width_intents(&diag),
+        vec![(83, Some(80), SidebarWidthIntentVerdict::Accepted)],
+    );
+}
+
+#[test]
+fn roster_event_and_sibling_change_reject_with_rejected_structural_record() {
+    // Case 1: Roster event in the guard window rejects with RejectedStructural.
+    {
+        let (dir, runtime, mut controller) = controller(MuxName::Zellij);
+        write_zellij_topology(&runtime);
+        controller.last_siblings = Some(1);
+        controller.siblings_stable_since_ms = Some(0);
+        let diag = crate::diag::DiagSink::under(
+            dir.path().to_path_buf(),
+            runtime.workspace_id.clone(),
+            "rimz-test",
+            None,
+        );
+        controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+        controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+        let resize_at_ms = controller
+            .classification_resize_at_ms
+            .expect("resize arms classification");
+        let roster_at_ms = resize_at_ms.saturating_sub(500);
+        write_zellij_topology_for_view_at(&runtime, 200, roster_at_ms);
+        assert!(controller.note_structural(
+            StructuralChange::Roster,
+            roster_at_ms,
+            Some(83),
+            &diag,
+        ));
+        controller.classification_deadline = Some(Instant::now());
+        controller.backstop(
+            Some(83),
+            Some(1),
+            Some(resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS)),
+            &diag,
+        );
+        assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+        assert_eq!(controller.convergence.target(), Some(target(50)));
+        assert_eq!(
+            width_intents(&diag),
+            vec![(83, Some(50), SidebarWidthIntentVerdict::RejectedStructural)],
+        );
+    }
+
+    // Case 2: Sibling-count change in the guard window rejects with
+    // RejectedStructural (taking precedence over RejectedUnproven).
+    {
+        let (dir, runtime, mut controller) = controller(MuxName::Zellij);
+        write_zellij_topology(&runtime);
+        controller.last_siblings = Some(1);
+        controller.siblings_stable_since_ms = Some(0);
+        let diag = crate::diag::DiagSink::under(
+            dir.path().to_path_buf(),
+            runtime.workspace_id.clone(),
+            "rimz-test",
+            None,
+        );
+        controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+        controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+        controller.classification_deadline = Some(Instant::now());
+        let change_at_ms = crate::utils::time::unix_now_ms();
+        write_zellij_topology_for_view_at(&runtime, 200, change_at_ms);
+        controller.backstop(Some(83), Some(2), Some(change_at_ms), &diag);
+        assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+        assert_eq!(controller.convergence.target(), Some(target(50)));
+        assert_eq!(
+            width_intents(&diag),
+            vec![(83, Some(50), SidebarWidthIntentVerdict::RejectedStructural)],
+        );
+    }
+
+    // Case 3: Concurrent view change stays silent even when structurally changed
+    // and unproven.
+    {
+        let (dir, runtime, mut controller) = controller(MuxName::Zellij);
+        write_zellij_topology(&runtime);
+        let diag = crate::diag::DiagSink::under(
+            dir.path().to_path_buf(),
+            runtime.workspace_id.clone(),
+            "rimz-test",
+            None,
+        );
+        controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+        write_zellij_topology_for_view(&runtime, 240);
+        controller.observe(80, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+        controller.structural_at_ms = Some(u64::MAX);
+        controller.classification_deadline = Some(Instant::now());
+        controller.backstop(Some(80), Some(1), Some(u64::MAX), &diag);
+        assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+        assert_eq!(controller.convergence.target(), Some(target(60)));
+        assert!(
+            width_intents(&diag).is_empty(),
+            "view change must stay silent even when structural and unproven",
+        );
+    }
+}
+
+#[test]
+fn quick_fullscreen_enter_and_exit_before_deadline_never_adopts() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    controller.last_siblings = Some(1);
+    controller.siblings_stable_since_ms = Some(0);
+    let diag = DiagSink::disabled();
+    controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+
+    // Fullscreen entry widens the pane and arms drag classification before
+    // topology catches up.
+    controller.observe(200, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    assert!(controller.classification_deadline.is_some());
+    assert!(controller.classification_resize_at_ms.is_some());
+
+    // Entering fullscreen clears pending classification immediately.
+    let held_at_ms = write_zellij_fullscreen_topology(&runtime, true);
+    controller.backstop(Some(200), Some(1), Some(held_at_ms), &diag);
+    assert!(controller.convergence.is_fullscreen_held());
+    assert_eq!(controller.classification_deadline, None);
+    assert_eq!(controller.classification_resize_at_ms, None);
+
+    // Leaving fullscreen before the 1s classification window cannot revive or
+    // adopt the entry resize.
+    let released_at_ms = write_zellij_fullscreen_topology(&runtime, false);
+    controller.backstop(Some(200), Some(1), Some(released_at_ms), &diag);
+    assert!(!controller.convergence.is_fullscreen_held());
+    assert_eq!(controller.classification_deadline, None);
+    assert_eq!(controller.classification_resize_at_ms, None);
     assert_eq!(crate::mux::width_target::pinned(&runtime), None);
     assert_eq!(controller.convergence.target(), Some(target(50)));
+    assert!(controller.convergence.in_flight());
+}
+
+#[test]
+fn classify_settled_resize_refuses_when_latest_topology_reports_fullscreen() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    let initial_ms = crate::utils::time::unix_now_ms();
+    write_zellij_topology_for_view_at(&runtime, 200, initial_ms);
+    controller.last_siblings = Some(1);
+    controller.siblings_stable_since_ms = Some(0);
+    let diag = DiagSink::disabled();
+    controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+    controller.backstop(Some(50), Some(1), Some(initial_ms), &diag);
+    assert_eq!(controller.fullscreen_observed_at_ms, Some(initial_ms));
+
+    // Resize feedback arms classification, then fullscreen topology lands on
+    // disk while the mirror's panes_observed_at_ms stays stale (dropped wake).
+    controller.observe(200, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let _held_at_ms = write_zellij_fullscreen_topology(&runtime, true);
+    let resize_at_ms = crate::utils::time::unix_now_ms().saturating_sub(STRUCTURAL_GUARD_MS);
+    controller.classification_resize_at_ms = Some(resize_at_ms);
+    controller.classification_deadline = Some(Instant::now());
+
+    let pull = controller.backstop(Some(200), Some(1), Some(initial_ms), &diag);
+
+    assert_eq!(pull, None, "fullscreen resize must not request a pull");
+    assert!(controller.convergence.is_fullscreen_held());
+    assert_eq!(controller.classification_deadline, None);
+    assert_eq!(controller.classification_resize_at_ms, None);
+    assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+    assert!(!controller.convergence.in_flight());
+}
+
+#[test]
+fn settled_drag_requests_verification_pull_once_and_adopts_on_answer() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    controller.last_siblings = Some(1);
+    controller.siblings_stable_since_ms = Some(0);
+    let diag = DiagSink::disabled();
+    controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let fresh_resize_ms = controller
+        .classification_resize_at_ms
+        .expect("drag arms classification");
+    controller.classification_deadline = Some(Instant::now());
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(fresh_resize_ms), &diag),
+        None,
+        "must not request a pull before STRUCTURAL_GUARD_MS elapses",
+    );
+
+    // Once the guard has elapsed with a stale observation, request one pull
+    // floored at resize_at_ms + STRUCTURAL_GUARD_MS.
+    let resize_at_ms = crate::utils::time::unix_now_ms().saturating_sub(STRUCTURAL_GUARD_MS);
+    let expected_floor = resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS);
+    controller.classification_resize_at_ms = Some(resize_at_ms);
+    controller.classification_deadline = Some(Instant::now());
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(resize_at_ms), &diag),
+        Some(expected_floor),
+    );
+    assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+    assert!(!controller.convergence.in_flight());
+
+    // A second due backstop before the pull answers does not re-request.
+    controller.classification_deadline = Some(Instant::now());
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(resize_at_ms), &diag),
+        None,
+        "at most one verification pull per settled resize",
+    );
+
+    // The answering snapshot adopts immediately.
+    write_zellij_topology_for_view_at(&runtime, 200, expected_floor);
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(expected_floor), &diag),
+        None,
+    );
+    assert_eq!(
+        crate::mux::width_target::pinned(&runtime),
+        Some(crate::mux::WidthPermille::from_cols(
+            target(83),
+            target(200),
+        )),
+    );
+    assert_eq!(controller.convergence.target(), Some(target(80)));
+    assert!(!controller.convergence.in_flight());
+    assert_eq!(controller.classification_deadline, None);
+    assert_eq!(controller.classification_resize_at_ms, None);
+}
+
+#[test]
+fn failed_verification_pull_fails_closed_until_natural_observation() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    controller.last_siblings = Some(1);
+    controller.siblings_stable_since_ms = Some(0);
+    let diag = DiagSink::disabled();
+    controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let resize_at_ms = crate::utils::time::unix_now_ms().saturating_sub(STRUCTURAL_GUARD_MS);
+    let expected_floor = resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS);
+    controller.classification_resize_at_ms = Some(resize_at_ms);
+    controller.classification_deadline = Some(Instant::now());
+
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(resize_at_ms), &diag),
+        Some(expected_floor),
+    );
+
+    // Pull fails or times out: mirror stays stale across subsequent deadlines,
+    // failing closed with no adopt, no nudge, and no retry pull.
+    for _ in 0..3 {
+        controller.classification_deadline = Some(Instant::now());
+        assert_eq!(
+            controller.backstop(Some(83), Some(1), Some(resize_at_ms), &diag),
+            None,
+        );
+        assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+        assert!(!controller.convergence.in_flight());
+        assert!(controller.classification_deadline.is_some());
+        assert_eq!(controller.classification_resize_at_ms, Some(resize_at_ms));
+    }
+
+    // Later natural observation (e.g. plugin keepalive) adopts.
+    let keepalive_ms = expected_floor.saturating_add(60_000);
+    write_zellij_topology_for_view_at(&runtime, 200, keepalive_ms);
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(keepalive_ms), &diag),
+        None,
+    );
+    assert_eq!(
+        crate::mux::width_target::pinned(&runtime),
+        Some(crate::mux::WidthPermille::from_cols(
+            target(83),
+            target(200),
+        )),
+    );
+    assert_eq!(controller.convergence.target(), Some(target(80)));
+}
+
+#[cfg(unix)]
+#[test]
+fn answered_pull_missing_geometry_waits_for_deadline_without_reprobing() {
+    let (shim, memo) = tmux_width_memo("%1 @1 50 200 1\n");
+    let (_dir, runtime, mut controller) = controller(MuxName::Tmux);
+    controller.tmux_geometry = Arc::new(Mutex::new(memo));
+    let diag = DiagSink::disabled();
+
+    let before_ms = crate::utils::time::unix_now_ms().saturating_sub(5_000);
+    controller.backstop(Some(50), Some(1), Some(before_ms), &diag);
+    assert_eq!(controller.convergence.target(), Some(target(50)));
+    controller.siblings_stable_since_ms = Some(0);
+
+    // Drag to 83 cols, let the guard elapse with a stale observation, and
+    // request the single verification pull.
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let resize_at_ms = crate::utils::time::unix_now_ms().saturating_sub(STRUCTURAL_GUARD_MS);
+    let expected_floor = resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS);
+    controller.classification_resize_at_ms = Some(resize_at_ms);
+    controller.classification_deadline = Some(Instant::now());
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(resize_at_ms), &diag),
+        Some(expected_floor),
+    );
+    assert!(controller.classification_pull_requested);
+
+    // Geometry disappears before the pull answer arrives.
+    std::fs::remove_file(shim.path().join("panes")).unwrap();
+    let argv_path = shim.path().join("argv");
+    std::fs::write(&argv_path, "").unwrap();
+    let shim_calls = || {
+        std::fs::read_to_string(&argv_path)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+
+    // The answering snapshot triggers one classification attempt, which fails
+    // geometry and re-arms the 1 s deadline.
+    assert_eq!(
+        controller.backstop(Some(83), Some(1), Some(expected_floor), &diag),
+        None,
+    );
+    assert_eq!(shim_calls(), 1, "answered pull probes geometry once");
+    assert_eq!(crate::mux::width_target::pinned(&runtime), None);
+    let deadline = controller
+        .classification_deadline
+        .expect("missing geometry keeps classification pending");
+
+    // Two more backstop passes before the deadline must not re-run
+    // classification or invoke the tmux shim again.
+    let before_deadline = deadline - Duration::from_millis(500);
+    assert_eq!(
+        controller.backstop_at(
+            Some(83),
+            Some(1),
+            Some(expected_floor),
+            &diag,
+            before_deadline
+        ),
+        None,
+    );
+    assert_eq!(
+        controller.backstop_at(
+            Some(83),
+            Some(1),
+            Some(expected_floor),
+            &diag,
+            before_deadline + Duration::from_millis(100),
+        ),
+        None,
+    );
+    assert_eq!(
+        shim_calls(),
+        1,
+        "passes before the re-armed deadline must not re-probe missing geometry",
+    );
+
+    // Once geometry returns and the deadline arrives in a newer millisecond,
+    // classification adopts without requesting another pull.
+    std::fs::write(shim.path().join("panes"), "%1 @1 83 200 1\n").unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    assert_eq!(
+        controller.backstop_at(Some(83), Some(1), Some(expected_floor), &diag, deadline),
+        None,
+    );
+    assert_eq!(
+        crate::mux::width_target::pinned(&runtime),
+        Some(crate::mux::WidthPermille::from_cols(
+            target(83),
+            target(200),
+        )),
+    );
+    assert_eq!(controller.classification_deadline, None);
+}
+
+#[test]
+fn peer_width_reload_clears_pending_drag_classification_mid_convergence() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    write_zellij_topology(&runtime);
+    controller.last_siblings = Some(1);
+    controller.siblings_stable_since_ms = Some(0);
+    let diag = DiagSink::disabled();
+    controller.reload_target(&crate::config::ThemeConfig::default(), None, &diag);
+
+    let socket_path = runtime.sock_dir.join("peer-reload.sock");
+    let socket = bind_wake_socket(&socket_path).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    crate::wakeup::heartbeat::write_heartbeat(
+        &runtime,
+        runtime.workspace_id.clone(),
+        &SidebarInstanceId::new(),
+        MuxName::Zellij,
+        "rimz-test",
+        &socket_path,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Drag to 83 cols, arming classification.
+    controller.observe(83, SidebarWidthControlTrigger::ResizeFeedback, &diag);
+    let drag_deadline = controller
+        .classification_deadline
+        .expect("drag arms classification");
+    let resize_at_ms = controller
+        .classification_resize_at_ms
+        .expect("drag records resize time");
+
+    // Before the deadline, a peer pins a 60-col room target and broadcasts it.
+    let peer_share =
+        crate::mux::width_target::pin(&runtime, controller.width, target(60), 200).unwrap();
+    let mut payload = [0_u8; 1024];
+    let received = socket.recv(&mut payload).expect("peer pin broadcast");
+    let envelope: SidebarEventEnvelope = serde_json::from_slice(&payload[..received]).unwrap();
+    assert_eq!(envelope.event, SidebarEvent::WidthTargetChanged);
+
+    // Reloading the peer target must supersede the pending drag classification.
+    controller.reload_target(&crate::config::ThemeConfig::default(), Some(83), &diag);
+    assert_eq!(controller.convergence.target(), Some(target(60)));
+
+    // A due backstop while still mid-convergence (73 cols, off the 60-col band)
+    // with a fresh post-guard observation must neither overwrite the peer pin
+    // nor broadcast.
+    let observed_at_ms = resize_at_ms.saturating_add(STRUCTURAL_GUARD_MS);
+    write_zellij_topology_for_view_at(&runtime, 200, observed_at_ms);
+    controller.backstop_at(
+        Some(73),
+        Some(1),
+        Some(observed_at_ms),
+        &diag,
+        drag_deadline,
+    );
+
+    assert_eq!(
+        crate::mux::width_target::pinned(&runtime),
+        Some(peer_share),
+        "mid-convergence width must not overwrite peer pin",
+    );
+    assert_eq!(controller.convergence.target(), Some(target(60)));
+    assert_eq!(controller.classification_deadline, None);
+    assert_eq!(controller.classification_resize_at_ms, None);
+    assert_eq!(
+        socket.recv(&mut payload).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "superseded drag must not broadcast WidthTargetChanged",
+    );
+}
+
+#[test]
+fn stale_pre_close_topology_note_cannot_pay_newer_owed_roster_proof() {
+    let (_dir, runtime, mut controller) = controller(MuxName::Zellij);
+    let pre_close_ms = crate::utils::time::unix_now_ms();
+    write_zellij_topology_for_view_at(&runtime, 200, pre_close_ms);
+    let diag = DiagSink::disabled();
+    controller.backstop(Some(50), Some(2), Some(pre_close_ms), &diag);
+    assert_eq!(controller.convergence.target(), Some(target(50)));
+
+    let close_at_ms = pre_close_ms.saturating_add(100);
+    write_zellij_topology_without_rectangles(&runtime, close_at_ms);
+    assert!(!controller.note_structural(StructuralChange::Roster, close_at_ms, Some(50), &diag));
+    assert!(controller.pending_roster_proof);
+    assert_eq!(controller.structural_at_ms, Some(close_at_ms));
+
+    // A stale pre-close topology cache and pre-close Topology note cannot pay
+    // the newer owed roster proof.
+    write_zellij_topology_for_view_at(&runtime, 200, pre_close_ms);
+    assert!(!controller.note_structural(StructuralChange::Topology, pre_close_ms, Some(83), &diag));
+    assert!(controller.pending_roster_proof);
+    assert!(!controller.convergence.in_flight());
+    assert_eq!(controller.structural_at_ms, Some(close_at_ms));
+
+    // A post-close proving Topology note pays the debt once without advancing
+    // structural_at_ms.
+    let refill_at_ms = close_at_ms.saturating_add(100);
+    write_zellij_topology_for_view_at(&runtime, 200, refill_at_ms);
+    assert!(controller.note_structural(StructuralChange::Topology, refill_at_ms, Some(83), &diag));
+    assert!(!controller.pending_roster_proof);
+    assert!(controller.convergence.in_flight());
+    assert_eq!(controller.structural_at_ms, Some(close_at_ms));
 }
 
 #[test]

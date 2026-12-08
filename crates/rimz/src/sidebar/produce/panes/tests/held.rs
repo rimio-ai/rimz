@@ -130,14 +130,14 @@ fn rejected_candidates_do_not_hold_the_next_tenant_to_the_prior_process() {
                 &diag,
                 &mut |ctx, prior| {
                     let (mut candidate, _) =
-                        ctx.candidate(prior, true, None, PaneReadConsistency::Cached)?;
+                        ctx.candidate(prior, true, None, None, PaneReadConsistency::Cached)?;
                     if !include_own {
                         assert!(matches!(
                             frame_publish_verdict(&candidate, Some(&own_id)),
                             PublishVerdict::Reject(FrameRejectReason::MissingOwnPane)
                         ));
                         candidate = ctx
-                            .candidate(prior, true, None, PaneReadConsistency::Cached)?
+                            .candidate(prior, true, None, None, PaneReadConsistency::Cached)?
                             .0;
                         assert!(matches!(
                             frame_publish_verdict(&candidate, Some(&own_id)),

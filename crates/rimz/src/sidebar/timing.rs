@@ -97,6 +97,16 @@ pub(super) const SNAPSHOT_CACHE_TTL: Duration = Duration::from_millis(750);
 /// (`min_pane_cache_ms`) overrides it without requiring a new plugin publication.
 pub(crate) const EVENT_PANE_TTL: Duration = Duration::from_secs(10);
 
+/// Bounded wait for the producer's topology-floored verification pull
+/// (dispatched after a settled sidebar resize when the retained observation is
+/// stale). On Zellij, `ZellijBackend::cached_topology` first requests a dump
+/// under `PRESENCE_PIPE_TIMEOUT` (`mux/zellij.rs`) and then waits up to this
+/// bound for a fresh cache, so a dead or muted plugin with clients attached
+/// stalls the room's shared fetch worker for up to `PRESENCE_PIPE_TIMEOUT` plus
+/// `TOPOLOGY_VERIFY_TIMEOUT` rather than
+/// [`COMMAND_TIMEOUT`](crate::mux::COMMAND_TIMEOUT).
+pub(super) const TOPOLOGY_VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Longest a published pane frame's focus holds a finished subagent's pane open.
 /// Twice [`EVENT_PANE_TTL`], since the host republishes only after a frame passes
 /// that age: a live host always has a frame within this bound, and a dead host's

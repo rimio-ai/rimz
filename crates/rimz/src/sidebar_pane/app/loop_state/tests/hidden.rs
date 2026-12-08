@@ -1761,6 +1761,288 @@ fn stamped_focus_event_pays_owed_roster_proof_and_ignores_unstamped_or_unowed() 
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn tmux_unstamped_panes_changed_does_not_block_drag_adoption() {
+    let mut rig = Rig::with_own_pane(PaneId::from_parts(MuxName::Tmux, "%1"));
+    rig.terminal = Terminal::new(PaneBackend::captured(50, 24)).unwrap();
+    rig.runtime.ensure_dirs().unwrap();
+    rig.state.pane.diag = crate::diag::DiagSink::under(
+        rig._dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    let (_shim, program) = crate::mux::zellij::tests::support::zellij_shim(
+        r#"#!/bin/sh
+case "$4" in
+  list-panes) printf '%%1 @1 83 200 1\n' ;;
+  display-message) printf '200\n' ;;
+  *) exit 1 ;;
+esac
+"#,
+    );
+    let mut backend = crate::mux::tmux::TmuxBackend::with_socket("/test/socket");
+    backend.program = Some(program);
+    let mut controller = WidthController::new(
+        rig.runtime.clone(),
+        "rimz-test".to_owned(),
+        Some(rig.state.pane.config.own_pane.clone()),
+        MuxName::Tmux,
+        crate::mux::SidebarWidth::default(),
+    );
+    controller.tmux_geometry = Arc::new(std::sync::Mutex::new(crate::mux::tmux::WidthMemo::new(
+        backend,
+    )));
+    rig.state.pane.width_control = controller;
+
+    let before_ms = crate::utils::time::unix_now_ms().saturating_sub(5_000);
+    rig.state
+        .pane
+        .width_control
+        .backstop(Some(50), Some(1), Some(before_ms), &rig.state.pane.diag);
+    assert_eq!(rig.state.pane.width_control.max_legit_cols(), 50);
+    // Ensure the drag timestamp is strictly later than the pre-resize sibling baseline.
+    std::thread::sleep(Duration::from_millis(2));
+
+    // Drag to 83 cols, then receive an unstamped tmux PanesChanged (e.g.
+    // IncompleteLayout from a floating pane in the window).
+    rig.terminal = Terminal::new(PaneBackend::captured(83, 24)).unwrap();
+    rig.state.pane.width_control.observe(
+        83,
+        crate::diag::record::SidebarWidthControlTrigger::ResizeFeedback,
+        &rig.state.pane.diag,
+    );
+    let unstamped_panes_changed = SidebarEventEnvelope::new(
+        rig.ws.clone(),
+        Some("rimz-test".to_owned()),
+        crate::utils::time::unix_now_ms(),
+        SidebarEvent::PanesChanged,
+    );
+    assert_eq!(unstamped_panes_changed.panes_observed_at_ms, None);
+    rig.state
+        .on_event(&mut rig.terminal, unstamped_panes_changed);
+
+    let resize_at_ms = rig
+        .state
+        .pane
+        .width_control
+        .backdate_classification(Duration::from_secs(3))
+        .expect("drag classification remains armed");
+    rig.state.pane.width_control.backstop(
+        Some(83),
+        Some(1),
+        Some(resize_at_ms.saturating_add(2_000)),
+        &rig.state.pane.diag,
+    );
+
+    assert_eq!(
+        crate::mux::width_target::pinned(&rig.runtime),
+        Some(crate::mux::WidthPermille::from_cols(
+            std::num::NonZeroU16::new(83).unwrap(),
+            std::num::NonZeroU16::new(200).unwrap(),
+        )),
+    );
+    assert_eq!(rig.state.pane.width_control.max_legit_cols(), 83);
+    assert!(width_nudge_triggers(&rig).is_empty());
+}
+
+#[test]
+fn width_backstop_dispatches_topology_verification_pull_once_after_guard() {
+    let mut rig = zellij_width_rig(crate::utils::time::unix_now_ms());
+    let topo_ms = crate::utils::time::unix_now_ms().saturating_add(10);
+    let t0 = topo_ms.saturating_sub(5_000);
+    rig.terminal = Terminal::new(PaneBackend::captured(50, 24)).unwrap();
+    write_zellij_width_topology(&rig, 50, 200, topo_ms);
+    let mut snap = snapshot(&rig.ws);
+    snap.own_view = Some(crate::store::snapshot::SidebarOwnView {
+        sibling_count: 1,
+        working_pane_ids: vec![PaneId::from_parts(MuxName::Zellij, "terminal_2")],
+        own_view_is_daemon: false,
+    });
+    snap.panes_observed_at_ms = Some(t0);
+    rig.view().ctx().current = snap;
+    rig.state.run_width_control_backstop(&mut rig.terminal);
+    assert_eq!(rig.state.pane.width_control.max_legit_cols(), 50);
+    std::thread::sleep(Duration::from_millis(2));
+
+    // Drag to 83 cols and backdate past STRUCTURAL_GUARD_MS (2s).
+    rig.terminal = Terminal::new(PaneBackend::captured(83, 24)).unwrap();
+    rig.state.pane.width_control.observe(
+        83,
+        crate::diag::record::SidebarWidthControlTrigger::ResizeFeedback,
+        &rig.state.pane.diag,
+    );
+    let resize_at_ms = rig
+        .state
+        .pane
+        .width_control
+        .backdate_classification(Duration::from_secs(2))
+        .expect("drag classification armed");
+    let expected_floor = resize_at_ms.saturating_add(2_000);
+
+    // Mark fetch handle as already awaiting an in-flight cycle so we prove
+    // run_width_control_backstop uses `request`, not `request_if_idle`.
+    rig.state.pane.fetch.request(FetchRequest::default());
+    while rig.requests.try_recv().is_ok() {}
+
+    rig.state.run_width_control_backstop(&mut rig.terminal);
+    let sent = rig
+        .requests
+        .try_recv()
+        .expect("backstop must dispatch a topology-floored verification pull");
+    assert_eq!(
+        sent.mode(),
+        crate::sidebar_pane::app::fetch::FetchMode::FreshPanes
+    );
+    assert!(!sent.floors_panes());
+    assert_eq!(sent.topology_floor(), Some(expected_floor));
+    assert!(!sent.floors_roots());
+
+    // A second due backstop before the pull answers sends no duplicate pull.
+    let _ = rig
+        .state
+        .pane
+        .width_control
+        .backdate_classification(Duration::from_secs(1));
+    rig.state.run_width_control_backstop(&mut rig.terminal);
+    assert!(
+        rig.requests.try_recv().is_err(),
+        "backstop must not send a second pull for the same resize",
+    );
+}
+
+#[test]
+fn hidden_tab_with_pending_drag_classification_drains_pull_answer_and_pins() {
+    let mut rig = zellij_width_rig(crate::utils::time::unix_now_ms());
+    let topo_ms = crate::utils::time::unix_now_ms().saturating_add(10);
+    let t0 = topo_ms.saturating_sub(5_000);
+    rig.terminal = Terminal::new(PaneBackend::captured(50, 24)).unwrap();
+    write_zellij_width_topology(&rig, 50, 200, topo_ms);
+
+    let socket_path = rig.runtime.sock_dir.join("hidden-drag-pin.sock");
+    let socket = crate::sidebar_pane::host::bind_wake_socket(&socket_path).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    crate::wakeup::heartbeat::write_heartbeat(
+        &rig.runtime,
+        rig.runtime.workspace_id.clone(),
+        &crate::ids::SidebarInstanceId::new(),
+        MuxName::Zellij,
+        "rimz-test",
+        &socket_path,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let own_pane = rig.state.pane.config.own_pane.clone();
+    let work_pane = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let own_view = SidebarOwnView {
+        sibling_count: 1,
+        working_pane_ids: vec![work_pane.clone()],
+        own_view_is_daemon: false,
+    };
+
+    // Establish watched baseline before the drag.
+    let mut initial = snapshot(&rig.ws);
+    initial.own_view = Some(own_view.clone());
+    initial.viewed_panes = vec![work_pane.clone()];
+    initial.panes_observed_at_ms = Some(t0);
+    rig.lazy_fold(initial.clone(), SnapshotSource::Produced);
+    advance_wakeup(&mut rig, Wakeup::Tick);
+    assert!(rig.state.watched());
+    assert_eq!(rig.state.pane.width_control.max_legit_cols(), 50);
+    assert_eq!(crate::mux::width_target::pinned(&rig.runtime), None);
+    let mut payload = [0_u8; 1024];
+    while socket.recv(&mut payload).is_ok() {}
+    std::thread::sleep(Duration::from_millis(2));
+
+    // User drags this tab's sidebar to 83 cols, then switches to another tab
+    // within the structural guard window.
+    rig.terminal = Terminal::new(PaneBackend::captured(83, 24)).unwrap();
+    rig.state.on_resize(&mut rig.terminal, Some(83)).unwrap();
+    let away = SidebarEventEnvelope::new(
+        rig.ws.clone(),
+        Some("rimz-test".to_owned()),
+        crate::utils::time::unix_now_ms(),
+        SidebarEvent::FocusChanged {
+            focused: vec![PaneId::from_parts(MuxName::Zellij, "terminal_99")],
+            unfocused: vec![own_pane.clone()],
+        },
+    );
+    advance_wakeup(&mut rig, Wakeup::Event(away));
+
+    let mut hidden_snap = initial.clone();
+    hidden_snap.viewed_panes.clear();
+    hidden_snap.focused_pane = None;
+    rig.send(rig.lazy_update(hidden_snap.clone(), SnapshotSource::Produced));
+    advance_wakeup(&mut rig, Wakeup::Snapshot);
+    assert!(
+        !rig.state.watched(),
+        "tab must be hidden after switching away"
+    );
+    assert!(
+        rig.views.lock().peek(&own_pane).is_none(),
+        "hidden tab must unpaint its shared view",
+    );
+
+    // Guard elapses while hidden: backstop dispatches the verification pull.
+    let resize_at_ms = rig
+        .state
+        .pane
+        .width_control
+        .backdate_classification(Duration::from_secs(2))
+        .expect("drag classification remains armed while hidden");
+    let expected_floor = resize_at_ms.saturating_add(2_000);
+    while rig.requests.try_recv().is_ok() {}
+    advance_wakeup(&mut rig, Wakeup::Tick);
+    let sent = rig
+        .requests
+        .try_recv()
+        .expect("hidden tab must dispatch topology verification pull");
+    assert_eq!(sent.topology_floor(), Some(expected_floor));
+
+    // The answering snapshot arrives with the same own_view (only the pane
+    // observation stamp moved). The hidden tab must drain it, pin the dragged
+    // width, and broadcast WidthTargetChanged so the visible tab follows.
+    write_zellij_width_topology(&rig, 83, 200, expected_floor);
+    let mut answer = hidden_snap.clone();
+    answer.panes_observed_at_ms = Some(expected_floor);
+    rig.send(rig.lazy_update(answer, SnapshotSource::Produced));
+    advance_wakeup(&mut rig, Wakeup::Snapshot);
+
+    assert_eq!(
+        rig.state.views.mirror().panes_observed_at_ms,
+        Some(expected_floor),
+        "hidden tab must drain the answering snapshot while classification is pending",
+    );
+    assert_eq!(
+        crate::mux::width_target::pinned(&rig.runtime),
+        Some(crate::mux::WidthPermille::from_cols(
+            std::num::NonZeroU16::new(83).unwrap(),
+            std::num::NonZeroU16::new(200).unwrap(),
+        )),
+        "hidden tab must pin the dragged width once the pull answers",
+    );
+    let received = socket
+        .recv(&mut payload)
+        .expect("pin must broadcast WidthTargetChanged to other tabs");
+    let envelope: SidebarEventEnvelope = serde_json::from_slice(&payload[..received]).unwrap();
+    assert_eq!(envelope.event, SidebarEvent::WidthTargetChanged);
+
+    // Once classification clears, ordinary hidden deferral resumes.
+    let projections_after_pin = rig.state.pane.projections;
+    let mut later = hidden_snap;
+    later.display_name = "deferred after pin".into();
+    later.panes_observed_at_ms = Some(expected_floor.saturating_add(1_000));
+    rig.send(rig.lazy_update(later, SnapshotSource::Produced));
+    advance_wakeup(&mut rig, Wakeup::Snapshot);
+    assert_eq!(
+        rig.state.pane.projections, projections_after_pin,
+        "hidden deferral must resume once drag classification settles",
+    );
+}
+
 #[test]
 fn withheld_structural_event_uses_the_hosts_last_client_sample() {
     use crate::mux::zellij::pane_topology;

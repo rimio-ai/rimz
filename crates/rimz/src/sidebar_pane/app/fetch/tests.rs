@@ -4914,45 +4914,89 @@ fn fetch_request_merge_keeps_strongest_mode_and_each_floor() {
         mode: FetchMode::FreshPanes,
         min_pane_cache_ms: Some(100),
         min_roots_cache_ms: None,
+        min_topology_produced_at_ms: None,
     };
     let fresh_panes = FetchRequest {
         mode: FetchMode::FreshPanes,
         min_pane_cache_ms: Some(80),
         min_roots_cache_ms: Some(80),
+        min_topology_produced_at_ms: None,
     };
     let hard = FetchRequest {
         mode: FetchMode::HardRefresh,
         min_pane_cache_ms: Some(90),
         min_roots_cache_ms: Some(90),
+        min_topology_produced_at_ms: None,
     };
+    let topology = FetchRequest::fresh_topology(120);
+    let later_topology = FetchRequest::fresh_topology(150);
+
+    assert_eq!(
+        (
+            topology.mode,
+            topology.min_pane_cache_ms,
+            topology.min_roots_cache_ms,
+            topology.min_topology_produced_at_ms,
+        ),
+        (FetchMode::FreshPanes, None, None, Some(120))
+    );
 
     let merge = |mut left: FetchRequest, right: FetchRequest| {
         left.merge(right);
-        (left.mode, left.min_pane_cache_ms, left.min_roots_cache_ms)
+        (
+            left.mode,
+            left.min_pane_cache_ms,
+            left.min_roots_cache_ms,
+            left.min_topology_produced_at_ms,
+        )
     };
     assert_eq!(
         merge(focus, normal),
-        (FetchMode::FreshPanes, Some(100), None)
+        (FetchMode::FreshPanes, Some(100), None, None)
     );
     assert_eq!(
         merge(normal, focus),
-        (FetchMode::FreshPanes, Some(100), None)
+        (FetchMode::FreshPanes, Some(100), None, None)
     );
     assert_eq!(
         merge(focus, fresh_panes),
-        (FetchMode::FreshPanes, Some(100), Some(80))
+        (FetchMode::FreshPanes, Some(100), Some(80), None)
     );
     assert_eq!(
         merge(fresh_panes, focus),
-        (FetchMode::FreshPanes, Some(100), Some(80))
+        (FetchMode::FreshPanes, Some(100), Some(80), None)
     );
     assert_eq!(
         merge(focus, hard),
-        (FetchMode::HardRefresh, Some(100), Some(90))
+        (FetchMode::HardRefresh, Some(100), Some(90), None)
     );
     assert_eq!(
         merge(hard, focus),
-        (FetchMode::HardRefresh, Some(100), Some(90))
+        (FetchMode::HardRefresh, Some(100), Some(90), None)
+    );
+    assert_eq!(
+        merge(topology, normal),
+        (FetchMode::FreshPanes, None, None, Some(120))
+    );
+    assert_eq!(
+        merge(normal, topology),
+        (FetchMode::FreshPanes, None, None, Some(120))
+    );
+    assert_eq!(
+        merge(topology, later_topology),
+        (FetchMode::FreshPanes, None, None, Some(150))
+    );
+    assert_eq!(
+        merge(later_topology, topology),
+        (FetchMode::FreshPanes, None, None, Some(150))
+    );
+    assert_eq!(
+        merge(topology, fresh_panes),
+        (FetchMode::FreshPanes, Some(80), Some(80), Some(120))
+    );
+    assert_eq!(
+        merge(hard, topology),
+        (FetchMode::HardRefresh, Some(90), Some(90), Some(120))
     );
 }
 

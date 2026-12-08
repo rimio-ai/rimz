@@ -65,7 +65,9 @@ pub(crate) type Result<T> = std::result::Result<T, ProduceErr>;
 
 /// The host's session and freshness floors.
 /// `min_pane_cache_ms` rejects an older retained pane observation;
-/// `min_roots_cache_ms` rejects an older worktree-roots enumeration.
+/// `min_roots_cache_ms` rejects an older worktree-roots enumeration;
+/// `min_topology_produced_at_ms` requires the backend's underlying topology
+/// cache to be at least that new (issuing a bounded Zellij dump when stale).
 #[derive(Clone, Debug)]
 pub struct ProduceOptions {
     pub mux: MuxName,
@@ -74,6 +76,7 @@ pub struct ProduceOptions {
     pub exclude: Option<PaneId>,
     pub min_pane_cache_ms: Option<u64>,
     pub min_roots_cache_ms: Option<u64>,
+    pub min_topology_produced_at_ms: Option<u64>,
     pub hibernated_panes: HashSet<PaneId>,
     /// Every agent-bound pane from the fast fold, including unrendered live panes.
     pub agent_panes: HashSet<PaneId>,
@@ -233,6 +236,7 @@ pub(crate) fn produce_workspace_snapshot(
         opts.mux,
         &opts.session_name,
         opts.min_pane_cache_ms,
+        opts.min_topology_produced_at_ms,
         opts.exclude.as_ref(),
         &opts.diag,
     )?;
