@@ -465,7 +465,7 @@ A base/head comparison of the fleet benches copies both bench binaries out of th
 | --- | --- | --- |
 | `fleet::publish::scale_with_orphans`, 200 agents / 100 subscribers, 0 and 3,000 orphans | 11,500,000 requested bytes per cycle | About 3× the measured 3.75 MB |
 | `fleet::idle_cycle`, 3,000 orphans | 33 ms, median cycle | About 3× the measured 10.77 ms; the median ignores a single scheduler stall |
-| `fleet::idle_cycle_hidden_fanout` | 38,000 allocation requests per cycle | About 1.5× the 25,315 with hidden panes skipping, below the 91,565 of hidden panes folding |
+| `fleet::idle_cycle_hidden_fanout` | 44,000 allocation requests per cycle | Below the 91,565 of hidden panes folding past the data tick. Trunk at `e5e8fdd46d` already requests 41,013, past the earlier 38,000 that was about 1.5× the 25,315 of hidden panes skipping |
 | `hotpath::hook_stop_budget` | Hook wall at most max(4 ms, 2× the `--version` wall) | [The hook budget](#the-hook-budget) |
 
 #### The hook budget
