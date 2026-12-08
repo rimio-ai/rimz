@@ -1079,6 +1079,12 @@ pub struct Profile {
     pub append_system_prompt_files: Vec<PromptSource>,
     #[serde(default)]
     pub args: Option<String>,
+    /// Chain-merged environment variables from home Markdown definitions (or a home harness
+    /// base's own `env:`). Harness base `env:` is not folded into dependent profiles at load;
+    /// launch layers the final kind's base `env:` below this map. Markdown-only: skipped from
+    /// serde so repository TOML keeps refusing `env` as an unknown key.
+    #[serde(skip)]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

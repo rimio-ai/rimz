@@ -566,6 +566,7 @@ pub(super) fn empty_profile(kind: &str) -> Profile {
         system_prompt_file: None,
         append_system_prompt_files: Vec::new(),
         args: None,
+        env: BTreeMap::new(),
     }
 }
 
@@ -1898,6 +1899,7 @@ fn finish_profile(
     profile.keep_warm = fm.keep_warm.clone();
     profile.headroom.clone_from(&fm.headroom);
     profile.model_reminder = fm.model_reminder;
+    profile.env = fm.env.unwrap_or_default();
     profile.description = Some(frontmatter::description(
         path,
         fm.description.as_deref(),

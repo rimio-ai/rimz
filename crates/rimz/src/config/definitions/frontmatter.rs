@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::{Deserialize, Deserializer, de::IgnoredAny};
+use serde::{
+    Deserialize, Deserializer,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 
 use crate::agents::PermissionMode;
 use crate::config::{IdleCompact, IdleCompactParseError};
@@ -55,6 +58,10 @@ pub(super) struct AgentFrontmatter {
     pub skills: Option<Vec<String>>,
     #[serde(default, deserialize_with = "list")]
     pub mcps: Option<Vec<String>>,
+    #[serde(rename = "env", default, deserialize_with = "ignore_env")]
+    _env: (),
+    #[serde(skip)]
+    pub env: Option<BTreeMap<String, String>>,
     #[serde(rename = "agent", default, deserialize_with = "retired_profile_agent")]
     _agent: (),
 }
@@ -138,6 +145,19 @@ pub(super) fn marked_name(entry: &str) -> &str {
         .trim()
 }
 
+/// Merges `parent` into `env` per key, keeping every key `env` already sets (including an empty
+/// string). An empty child map (`env: {}`) keeps all keys from `parent`.
+fn merge_env(
+    env: &mut Option<BTreeMap<String, String>>,
+    parent: Option<&BTreeMap<String, String>>,
+) {
+    let Some(parent) = parent else { return };
+    let merged = env.get_or_insert_with(BTreeMap::new);
+    for (key, value) in parent {
+        merged.entry(key.clone()).or_insert_with(|| value.clone());
+    }
+}
+
 /// Fills each listed field `$to` leaves unset from `$from`.
 macro_rules! fill {
     ($to:ident, $from:ident; $($field:ident),* $(,)?) => { $(
@@ -171,12 +191,14 @@ impl AgentFrontmatter {
             smart_compact
         );
         self.merge_lists(parent);
+        merge_env(&mut self.env, parent.env.as_ref());
     }
 
     /// Fills what a definition's chain leaves unset from its harness base, below the whole chain.
-    /// The base's description, traits, and launch tuning (effort, fast, code-mode, auto-compact)
-    /// stay its own: the tuning fills at launch below written values and follows the final kind.
-    /// `delegates` skips the base's `subagents` for a chain that lists the `Agent` tool.
+    /// The base's description, traits, `env`, and launch tuning (effort, fast, code-mode,
+    /// auto-compact) stay its own: `env` and tuning fill at launch below written values and follow
+    /// the final kind. `delegates` skips the base's `subagents` for a chain that lists the `Agent`
+    /// tool.
     pub(super) fn inherit_base(&mut self, base: &Self, namespace: &str, delegates: bool) {
         let mut base = base.clone().for_namespace(namespace);
         if delegates {
@@ -658,10 +680,346 @@ pub(crate) fn split<'a>(path: &Path, text: &'a str) -> Result<(&'a str, &'a str)
     ))
 }
 
+fn ignore_env<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+    IgnoredAny::deserialize(deserializer)?;
+    Ok(())
+}
+
+/// Options shared by frontmatter YAML reads. `NonFiniteFloatPolicy::PassThrough` keeps `.inf`,
+/// `.nan`, and overflowing floats from aborting generic `IgnoredAny` / `has_key` reads so `env:`
+/// validation can report them with key name and quoting advice.
+fn parse_options() -> serde_saphyr::Options {
+    serde_saphyr::options! {
+        non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::PassThrough,
+    }
+}
+
+/// Deserializes frontmatter YAML using the shared frontmatter options.
+pub(super) fn from_yaml<T: serde::de::DeserializeOwned>(
+    yaml: &str,
+) -> Result<T, serde_saphyr::Error> {
+    serde_saphyr::from_str_with_options(yaml, parse_options())
+}
+
+/// Whether `key` can round-trip the space-separated `RIMZ_DEFINITION_ENV_KEYS` marker and an
+/// `env(1)` assignment: non-empty, no leading `-`, no `=`, no whitespace, and no NUL.
+fn is_valid_env_key(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with('-')
+        && !key.contains(['=', '\0'])
+        && !key.chars().any(char::is_whitespace)
+}
+
+/// Whether `raw` is a plain decimal integer (`-?(0|[1-9][0-9]*)`).
+fn is_plain_decimal_int(raw: &str) -> bool {
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    digits == "0"
+        || (digits
+            .as_bytes()
+            .first()
+            .is_some_and(|b| matches!(b, b'1'..=b'9'))
+            && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `raw` is an integer with leading zeros (`007`, `-007`, `+007`, `00`), which serde-saphyr
+/// parses through `f64` under default options.
+fn is_leading_zero_int(raw: &str) -> bool {
+    let digits = raw
+        .strip_prefix('+')
+        .or_else(|| raw.strip_prefix('-'))
+        .unwrap_or(raw);
+    digits.len() > 1 && digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn span_slice(yaml: &str, location: serde_saphyr::Location) -> Option<&str> {
+    let span = location.span();
+    let start = usize::try_from(span.byte_offset()?).ok()?;
+    let len = usize::try_from(span.byte_len()?).ok()?;
+    yaml.get(start..start.checked_add(len)?)
+}
+
+enum EnvScalar {
+    String(String),
+    Int,
+    Float,
+    Bool,
+    Null,
+    Seq,
+    Map,
+}
+
+impl<'de> Deserialize<'de> for EnvScalar {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EnvScalarVisitor;
+
+        impl<'de> Visitor<'de> for EnvScalarVisitor {
+            type Value = EnvScalar;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a string or plain decimal integer")
+            }
+
+            fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Bool)
+            }
+
+            fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Int)
+            }
+
+            fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Int)
+            }
+
+            fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Float)
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(EnvScalar::String(value.to_owned()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
+                Ok(EnvScalar::String(value))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Null)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(EnvScalar::Null)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(EnvScalar::Seq)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(EnvScalar::Map)
+            }
+        }
+
+        deserializer.deserialize_any(EnvScalarVisitor)
+    }
+}
+
+enum RawEnv {
+    Map(Vec<(String, serde_saphyr::Spanned<EnvScalar>)>),
+    List,
+    Other,
+}
+
+impl<'de> Deserialize<'de> for RawEnv {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RawEnvVisitor;
+
+        impl<'de> Visitor<'de> for RawEnvVisitor {
+            type Value = RawEnv;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a YAML mapping of KEY: value pairs")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some((key, value)) =
+                    map.next_entry::<String, serde_saphyr::Spanned<EnvScalar>>()?
+                {
+                    entries.push((key, value));
+                }
+                Ok(RawEnv::Map(entries))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawEnv::List)
+            }
+
+            fn visit_bool<E>(self, _value: bool) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_i64<E>(self, _value: i64) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_u64<E>(self, _value: u64) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_f64<E>(self, _value: f64) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_str<E>(self, _value: &str) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_string<E>(self, _value: String) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_bytes<E>(self, _value: &[u8]) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(RawEnv::Other)
+            }
+
+            fn visit_some<D: Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                IgnoredAny::deserialize(deserializer)?;
+                Ok(RawEnv::Other)
+            }
+        }
+
+        deserializer.deserialize_any(RawEnvVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+struct EnvDoc {
+    env: RawEnv,
+}
+
+fn parse_env(
+    path: &Path,
+    yaml: &str,
+    with_location: bool,
+) -> Result<BTreeMap<String, String>, DefinitionErr> {
+    let doc: EnvDoc = from_yaml(yaml)
+        .map_err(|error| yaml_error(path, "malformed frontmatter", &error, with_location, false))?;
+    validate_raw_env(path, yaml, doc.env)
+}
+
+/// Parses one raw YAML `env` value with the spelling and key checks a definition's `env:` gets,
+/// so values keep their written text.
+pub(super) fn parse_env_value(
+    path: &Path,
+    value: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let raw: RawEnv =
+        from_yaml(value).map_err(|error| format!("is not one YAML value: {error}"))?;
+    validate_raw_env(path, value, raw).map_err(|error| error.to_string())
+}
+
+fn validate_raw_env(
+    path: &Path,
+    yaml: &str,
+    raw: RawEnv,
+) -> Result<BTreeMap<String, String>, DefinitionErr> {
+    let entries = match raw {
+        RawEnv::Map(entries) => entries,
+        RawEnv::List => {
+            return Err(DefinitionErr::new(
+                path,
+                "sets `env:` as a list, not a map; write `env:` as a YAML mapping of `KEY: value` \
+                 pairs",
+            ));
+        }
+        RawEnv::Other => {
+            return Err(DefinitionErr::new(
+                path,
+                "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` \
+                 pairs",
+            ));
+        }
+    };
+    let refuse = |key: &str, kind: &str| {
+        DefinitionErr::new(
+            path,
+            format!(
+                "sets `env.{key}` to {kind}; env values must be strings or plain decimal \
+                 integers, so quote the value"
+            ),
+        )
+    };
+    let mut env = BTreeMap::new();
+    for (key, spanned) in entries {
+        if !is_valid_env_key(&key) {
+            return Err(DefinitionErr::new(
+                path,
+                format!(
+                    "sets invalid `env` key {key:?}; env keys must be non-empty, must not start \
+                     with `-`, and must not contain `=`, whitespace, or NUL"
+                ),
+            ));
+        }
+        let value = match spanned.value {
+            EnvScalar::String(text) => text,
+            EnvScalar::Int => match span_slice(yaml, spanned.defined) {
+                Some(raw) if is_plain_decimal_int(raw) => raw.to_owned(),
+                _ => return Err(refuse(&key, "a non-plain integer")),
+            },
+            EnvScalar::Float => match span_slice(yaml, spanned.defined) {
+                // serde-saphyr's `deserialize_any` only tries `i64`/`u64` before falling through
+                // to `f64`, so out-of-range plain decimal integers arrive here while explicit
+                // `!!float 1` arrives with an in-range integer span and stays refused as a float.
+                Some(raw)
+                    if is_plain_decimal_int(raw)
+                        && raw.parse::<i64>().is_err()
+                        && raw.parse::<u64>().is_err() =>
+                {
+                    raw.to_owned()
+                }
+                Some(raw) if is_leading_zero_int(raw) => {
+                    return Err(refuse(&key, "a non-plain integer"));
+                }
+                _ => return Err(refuse(&key, "a float")),
+            },
+            EnvScalar::Bool => return Err(refuse(&key, "a boolean")),
+            EnvScalar::Null => return Err(refuse(&key, "null")),
+            EnvScalar::Seq => return Err(refuse(&key, "a list")),
+            EnvScalar::Map => return Err(refuse(&key, "a map")),
+        };
+        env.insert(key, value);
+    }
+    Ok(env)
+}
+
+/// Post-parse hook for frontmatter types that validate spans against the raw YAML text.
+pub(super) trait Frontmatter: serde::de::DeserializeOwned {
+    fn finish(
+        &mut self,
+        _path: &Path,
+        _yaml: &str,
+        _keys: &BTreeMap<String, IgnoredAny>,
+        _with_location: bool,
+    ) -> Result<(), DefinitionErr> {
+        Ok(())
+    }
+}
+
+impl Frontmatter for AgentFrontmatter {
+    fn finish(
+        &mut self,
+        path: &Path,
+        yaml: &str,
+        keys: &BTreeMap<String, IgnoredAny>,
+        with_location: bool,
+    ) -> Result<(), DefinitionErr> {
+        if keys.contains_key("env") {
+            self.env = Some(parse_env(path, yaml, with_location)?);
+        }
+        Ok(())
+    }
+}
+
+impl Frontmatter for TeamFrontmatter {}
+
 /// Whether the frontmatter mapping declares `key`, even when its value is YAML null.
 pub(super) fn has_key(yaml: &str, key: &str) -> bool {
-    serde_saphyr::from_str::<BTreeMap<String, IgnoredAny>>(yaml)
-        .is_ok_and(|keys| keys.contains_key(key))
+    from_yaml::<BTreeMap<String, IgnoredAny>>(yaml).is_ok_and(|keys| keys.contains_key(key))
 }
 
 /// How a definition file spells a key or a `key`/`value` pair in refusal messages.
@@ -775,28 +1133,29 @@ fn yaml_error(
     DefinitionErr::new(path, message)
 }
 
-pub(super) fn parse<T: serde::de::DeserializeOwned>(
-    path: &Path,
-    yaml: &str,
-) -> Result<T, DefinitionErr> {
+/// Parses frontmatter YAML from a Markdown definition split by [`split`].
+///
+/// `serde-saphyr` runs with default scalar options: a `String` field takes any plain scalar
+/// (`true`, `on`, `1.5`) as text, and an untagged or `deserialize_any` read sees YAML 1.1 booleans
+/// (`yes`, `no`, `on`, `off`, `y`, `n`). A key that must refuse a non-string deserializes through
+/// an untagged enum or a `deserialize_any` visitor, as `token_count`, `idle_compact`, and `env`
+/// do.
+pub(super) fn parse<T: Frontmatter>(path: &Path, yaml: &str) -> Result<T, DefinitionErr> {
     parse_inner(path, yaml, true)
 }
 
 /// Parses generated YAML that never came through [`split`], omitting file line and column from
 /// serde-saphyr errors so a refusal never points into a file whose lines differ from `yaml`.
-pub(super) fn parse_generated<T: serde::de::DeserializeOwned>(
-    path: &Path,
-    yaml: &str,
-) -> Result<T, DefinitionErr> {
+pub(super) fn parse_generated<T: Frontmatter>(path: &Path, yaml: &str) -> Result<T, DefinitionErr> {
     parse_inner(path, yaml, false)
 }
 
-fn parse_inner<T: serde::de::DeserializeOwned>(
+fn parse_inner<T: Frontmatter>(
     path: &Path,
     yaml: &str,
     with_location: bool,
 ) -> Result<T, DefinitionErr> {
-    let keys: BTreeMap<String, IgnoredAny> = serde_saphyr::from_str(yaml).map_err(|error| {
+    let keys: BTreeMap<String, IgnoredAny> = from_yaml(yaml).map_err(|error| {
         yaml_error(
             path,
             "frontmatter is not a mapping or is malformed",
@@ -827,8 +1186,10 @@ fn parse_inner<T: serde::de::DeserializeOwned>(
             return Err(DefinitionErr::new(path, message));
         }
     }
-    serde_saphyr::from_str(yaml)
-        .map_err(|error| yaml_error(path, "malformed frontmatter", &error, with_location, true))
+    let mut parsed: T = from_yaml(yaml)
+        .map_err(|error| yaml_error(path, "malformed frontmatter", &error, with_location, true))?;
+    parsed.finish(path, yaml, &keys, with_location)?;
+    Ok(parsed)
 }
 
 /// Removes hidden tombstone fields from an `expected one of ...` list in a serde-saphyr error.

@@ -140,7 +140,7 @@ impl Catalog {
                             .ok()
                             .and_then(|text| {
                                 let (yaml, _) = super::frontmatter::split(&path, &text).ok()?;
-                                serde_saphyr::from_str::<Name>(yaml).ok()?.name
+                                super::frontmatter::from_yaml::<Name>(yaml).ok()?.name
                             })
                             .unwrap_or(stem)
                     };

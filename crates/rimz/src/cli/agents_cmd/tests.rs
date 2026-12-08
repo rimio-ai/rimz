@@ -471,6 +471,7 @@ fn planner_profiles() -> ProfilesConfig {
             mcps: None,
             allowed_tools: None,
             args: None,
+            env: Default::default(),
         },
     );
     profiles
@@ -860,6 +861,7 @@ fn agent_profiles_list_only_agent_profiles_with_descriptions() {
             mcps: None,
             allowed_tools: None,
             args: None,
+            env: Default::default(),
         },
     );
     machine.subagents.profiles.0.insert(
@@ -901,6 +903,7 @@ fn agent_profiles_list_only_agent_profiles_with_descriptions() {
             mcps: None,
             allowed_tools: None,
             args: None,
+            env: Default::default(),
         },
     );
 
@@ -2715,6 +2718,7 @@ mod launch_options {
                 mcps: None,
                 allowed_tools: None,
                 args: Some("--model raw".to_owned()),
+                env: Default::default(),
             },
         );
         let args = parse_agents(&["rimz", "warn,codex", "--name", "one"]);

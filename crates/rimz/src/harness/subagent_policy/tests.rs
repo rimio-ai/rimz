@@ -45,6 +45,7 @@ fn caller(allowed: Option<Vec<&str>>) -> (AgentState, ProfilesConfig) {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     )]));
     (caller, profiles)
@@ -290,6 +291,7 @@ fn catalog_lists_subagent_profiles() {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     )]));
 

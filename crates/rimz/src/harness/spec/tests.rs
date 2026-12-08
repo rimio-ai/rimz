@@ -403,6 +403,7 @@ fn profile(agent: &str) -> Profile {
         seat_consensus_skill: false,
         mcps: None,
         args: None,
+        env: Default::default(),
     }
 }
 

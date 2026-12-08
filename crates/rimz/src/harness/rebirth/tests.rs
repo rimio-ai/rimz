@@ -3584,6 +3584,7 @@ fn team_machine() -> MachineConfig {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     );
     machine.agents.profiles.0.insert(
@@ -3625,6 +3626,7 @@ fn team_machine() -> MachineConfig {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     );
     machine.agents.teams.0.insert(
