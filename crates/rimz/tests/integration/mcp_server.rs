@@ -7532,6 +7532,292 @@ fn a_scripts_schedule_books_as_its_runs_starter() {
     assert!(booker("direct").unwrap().is_array(), "{list:#}");
 }
 
+/// Top-level workflow `cwd` (MCP `workflow`, MCP `schedule`, and script `schedule`) sets the new
+/// run's checkout root in the starter's room, stores the checkout as the booking row's `dir`,
+/// refuses subdirectories naming the checkout root, and keeps bookings from a run working in
+/// another repository in the starter's room.
+#[cfg(unix)]
+#[test]
+fn workflow_cwd_sets_the_runs_checkout_for_starts_and_bookings_and_refuses_subdirectories() {
+    use crate::loop_schedule::{run_mark, wait_for_loop_report_after};
+    use rimz::harness::schedule::run_log::LoopRunResult;
+
+    let env = schedule_room();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "rimz@example.test"],
+        &["config", "user.name", "RimZ Test"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        crate::common::git::git(&env.project_root, args);
+    }
+    let made = env
+        .rimz()
+        .args(["worktree", "new", "side"])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let root = std::fs::canonicalize(&env.project_root).unwrap();
+    let side = std::fs::canonicalize(env.home_root.join("project-worktrees/side")).unwrap();
+    let side_sub = side.join("sub");
+    std::fs::create_dir(&side_sub).unwrap();
+    let other = env.home_root.join("other-repo");
+    std::fs::create_dir_all(&other).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["config", "user.email", "rimz@example.test"],
+        &["config", "user.name", "RimZ Test"],
+        &["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        crate::common::git::git(&other, args);
+    }
+    let other = std::fs::canonicalize(&other).unwrap();
+    crate::common::room::seed_sidebar_heartbeat(
+        &env.runtime_paths(),
+        rimz::ids::MuxName::Zellij,
+        &env.resolve_workspace(&env.project_root).session_name,
+        "cwd",
+    );
+
+    deploy_workflow(
+        &env,
+        "triage",
+        "export const meta = { name: 'triage', description: 'prints its checkout' }\n\
+         export default async function () {\n\
+           const out = await shell({ command: 'pwd -P', timeout: '5m' })\n\
+           return out.stdout.trim()\n\
+         }\n",
+    );
+    deploy_workflow(
+        &env,
+        "book-triage",
+        "export const meta = { name: 'book-triage', description: 'books triage with cwd' }\n\
+         export default async function () {\n\
+           const booked = { name: 'triage' }\n\
+           if (args.cwd !== undefined) booked.cwd = args.cwd\n\
+           return await schedule({\n\
+             name: args.booking,\n\
+             trigger: 'at',\n\
+             value: '1h',\n\
+             tool: 'workflow',\n\
+             arguments: booked,\n\
+           })\n\
+         }\n",
+    );
+    deploy_workflow(
+        &env,
+        "book-subdir",
+        "export const meta = { name: 'book-subdir', description: 'books triage in subdir' }\n\
+         export default async function () {\n\
+           try {\n\
+             await schedule({\n\
+               name: 'bad-sub',\n\
+               trigger: 'at',\n\
+               value: '1h',\n\
+               tool: 'workflow',\n\
+               arguments: { name: 'triage', cwd: 'sub' },\n\
+             })\n\
+             return 'unexpected'\n\
+           } catch (e) {\n\
+             return { block: e.block, cause: e.cause, reason: e.reason }\n\
+           }\n\
+         }\n",
+    );
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    // 1. MCP `workflow` start with a relative `cwd` records that checkout in the starter's room.
+    let (started, is_error) = server.answer(
+        1,
+        "workflow",
+        json!({"name": "triage", "cwd": "../project-worktrees/side", "detach": true}),
+    );
+    assert!(!is_error, "{started}");
+    let (joined, is_error) =
+        server.answer(2, "join", json!({"id": started["id"], "timeout": "30s"}));
+    assert!(!is_error, "{joined}");
+    let run_id = started["id"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("workflow:");
+    let (record, _) = run_record(&env, run_id);
+    assert_eq!(record["checkout"], json!(side), "{record:#}");
+    assert_eq!(
+        record["ended"]["ending"],
+        json!({"state": "done", "result": side}),
+        "{record:#}"
+    );
+
+    let expected_sub_err = |field: &str| {
+        format!(
+            "`{field}` {} is below checkout root {}; pass that checkout root, or pass `cwd` to a \
+             script's `workflow` call to work below it",
+            side_sub.display(),
+            side.display(),
+        )
+    };
+
+    // 2. MCP `workflow` start refuses a subdirectory below a checkout root, naming that root.
+    let (sub_fail, is_error) = server.answer(
+        3,
+        "workflow",
+        json!({"name": "triage", "cwd": "../project-worktrees/side/sub", "detach": true}),
+    );
+    assert!(is_error, "{sub_fail}");
+    assert_eq!(
+        sub_fail["error"].as_str(),
+        Some(expected_sub_err("cwd").as_str()),
+        "{sub_fail}"
+    );
+
+    // 3. Script booking with a relative `cwd` (the `land` triage shape): a run in `side` books
+    //    `triage` into `root`, stores `root` as the row's `dir`, and firing records `root`.
+    let (land, is_error) = server.answer(
+        4,
+        "workflow",
+        json!({
+            "name": "book-triage",
+            "cwd": "../project-worktrees/side",
+            "args": {"booking": "triage-main", "cwd": "../../project"},
+            "detach": true,
+        }),
+    );
+    assert!(!is_error, "{land}");
+    let (land_joined, is_error) =
+        server.answer(5, "join", json!({"id": land["id"], "timeout": "30s"}));
+    assert!(!is_error, "{land_joined}");
+    let land_id = land["id"].as_str().unwrap().trim_start_matches("workflow:");
+    let (land_record, _) = run_record(&env, land_id);
+    assert_eq!(land_record["checkout"], json!(side), "{land_record:#}");
+    assert_eq!(
+        land_record["ended"]["ending"],
+        json!({"state": "done", "result": {"id": "schedule:triage-main"}}),
+        "{land_record:#}"
+    );
+
+    // 4. Script booking with a subdirectory `cwd` fails `invalid`, names the root, books nothing.
+    let (bad_sub, is_error) = server.answer(
+        6,
+        "workflow",
+        json!({"name": "book-subdir", "cwd": "../project-worktrees/side", "detach": true}),
+    );
+    assert!(!is_error, "{bad_sub}");
+    let (bad_sub_joined, is_error) =
+        server.answer(7, "join", json!({"id": bad_sub["id"], "timeout": "30s"}));
+    assert!(!is_error, "{bad_sub_joined}");
+    let bad_sub_id = bad_sub["id"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("workflow:");
+    let bad_sub_res = &run_record(&env, bad_sub_id).0["ended"]["ending"]["result"];
+    assert_eq!(bad_sub_res["block"], json!("schedule"), "{bad_sub_res:#}");
+    assert_eq!(bad_sub_res["cause"], json!("invalid"), "{bad_sub_res:#}");
+    assert_eq!(
+        bad_sub_res["reason"].as_str(),
+        Some(expected_sub_err("arguments.cwd").as_str()),
+        "{bad_sub_res:#}"
+    );
+
+    // 5. MCP `schedule` (`tool: "workflow"`) accepts a checkout root `cwd` and refuses a subdir.
+    let (mcp_booked, is_error) = server.answer(
+        8,
+        "schedule",
+        json!({
+            "name": "triage-side",
+            "trigger": "at",
+            "value": "1h",
+            "tool": "workflow",
+            "arguments": {"name": "triage", "cwd": "../project-worktrees/side"},
+        }),
+    );
+    assert!(!is_error, "{mcp_booked}");
+    let (mcp_sub_fail, is_error) = server.answer(
+        9,
+        "schedule",
+        json!({
+            "name": "triage-bad-sub",
+            "trigger": "at",
+            "value": "1h",
+            "tool": "workflow",
+            "arguments": {"name": "triage", "cwd": "../project-worktrees/side/sub"},
+        }),
+    );
+    assert!(is_error, "{mcp_sub_fail}");
+    assert_eq!(
+        mcp_sub_fail["error"].as_str(),
+        Some(expected_sub_err("arguments.cwd").as_str()),
+        "{mcp_sub_fail}"
+    );
+
+    // 6. A run started in another repository (with no room of its own) lives in the starter's room,
+    //    and a booking from inside that run lands in the starter's room too.
+    let (cross, is_error) = server.answer(
+        10,
+        "workflow",
+        json!({
+            "name": "book-triage",
+            "cwd": other,
+            "args": {"booking": "triage-other"},
+            "detach": true,
+        }),
+    );
+    assert!(!is_error, "{cross}");
+    let (cross_joined, is_error) =
+        server.answer(11, "join", json!({"id": cross["id"], "timeout": "30s"}));
+    assert!(!is_error, "{cross_joined}");
+    let cross_id = cross["id"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("workflow:");
+    let (cross_record, _) = run_record(&env, cross_id);
+    assert_eq!(cross_record["checkout"], json!(other), "{cross_record:#}");
+    assert_eq!(
+        cross_record["ended"]["ending"],
+        json!({"state": "done", "result": {"id": "schedule:triage-other"}}),
+        "{cross_record:#}"
+    );
+    server.close();
+
+    let instances = loop_instances(&env).0;
+    assert_eq!(instances["triage-main"].dir, Some(root.clone()));
+    assert_eq!(instances["triage-side"].dir, Some(side.clone()));
+    assert_eq!(instances["triage-other"].dir, Some(other.clone()));
+    assert!(!instances.contains_key("bad-sub"));
+    assert!(!instances.contains_key("triage-bad-sub"));
+
+    // Fire each booked workflow and verify its run lives in `root`'s room with the booked checkout.
+    for (task, expected_checkout) in [
+        ("triage-main", &root),
+        ("triage-side", &side),
+        ("triage-other", &other),
+    ] {
+        let before = run_mark(&env, task);
+        let fired = env.rimz().args(["loop", "run", task]).output().unwrap();
+        assert!(fired.status.success(), "{task}: {fired:?}");
+        let row = wait_for_loop_report_after(&env, task, before);
+        assert_eq!(row.result, LoopRunResult::Completed, "{task}: {row:?}");
+        let runs = rimz::store::workflow_run::list(&env.state_path_for(&env.project_root)).unwrap();
+        let fired_run = runs
+            .into_iter()
+            .find(|run| {
+                matches!(&run.starter, rimz::store::workflow_run::Starter::Task { task: name, .. } if name == task)
+            })
+            .unwrap_or_else(|| panic!("no workflow run recorded for task {task}"));
+        assert_eq!(
+            fired_run.checkout, *expected_checkout,
+            "{task}: fired run checkout"
+        );
+        assert_eq!(
+            fired_run.ended.as_ref().map(|e| &e.ending),
+            Some(&rimz::store::workflow_run::Ending::Done {
+                result: json!(expected_checkout),
+            }),
+            "{task}: fired run result"
+        );
+    }
+}
+
 /// A run an agent starts reads usage windows as that agent's `watch` does: on the room's
 /// account of the agent's provider.
 #[test]
@@ -7739,6 +8025,34 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
     assert_eq!(
         start(&mut server, 6, json!({"name": "held", "worktree": "feat"})),
         "`worktree` requires a git repository-backed room"
+    );
+    assert_eq!(
+        start(
+            &mut server,
+            7,
+            json!({"name": "held", "worktree": "feat", "cwd": "."})
+        ),
+        "invalid arguments: give at most one of `worktree` and `cwd`"
+    );
+    assert_eq!(
+        start(&mut server, 8, json!({"name": "held", "cwd": ""})),
+        "invalid arguments: `cwd` is blank"
+    );
+    assert!(
+        start(
+            &mut server,
+            9,
+            json!({"name": "held", "cwd": "no-such-dir"})
+        )
+        .starts_with("no directory "),
+        "missing cwd must fail with no directory"
+    );
+    let plain_file = env.project_root.join("plain.txt");
+    std::fs::write(&plain_file, "not a dir").unwrap();
+    assert!(
+        start(&mut server, 10, json!({"name": "held", "cwd": "plain.txt"}))
+            .starts_with("no directory "),
+        "file cwd must fail with no directory"
     );
     assert_eq!(live_run_ids(&env), Vec::<String>::new());
     assert!(
@@ -9366,9 +9680,10 @@ fn a_workflow_fire_messages_its_booker_when_its_run_ends() {
 }
 
 /// A booking fires where it was booked: the same `when` booked from the project root and from a
-/// linked worktree stores each checkout as its row's `dir` and reads each one, and a booking
-/// whose checkout is gone by its fire fails that fire with no fallback to the root, and its
-/// booker is told of the failure.
+/// linked worktree stores each checkout as its row's `dir` and reads each one; `arguments.cwd`
+/// moves `dir` and the `when` scope for `workflow` and `shell` bookings while `agent` keeps the
+/// booking checkout; and a booking whose checkout is gone by its fire fails that fire with no
+/// fallback to the root, and its booker is told of the failure.
 #[cfg(unix)]
 #[test]
 fn a_booking_reads_and_fires_in_the_checkout_it_was_booked_from() {
@@ -9412,6 +9727,12 @@ fn a_booking_reads_and_fires_in_the_checkout_it_was_booked_from() {
         .to_string(),
     )
     .unwrap();
+    deploy_workflow(
+        &env,
+        "triage",
+        "export const meta = { name: 'triage', description: 'noop' }\n\
+         export default async function () { return 'ok' }\n",
+    );
     let gone = side.join("gone");
     std::fs::create_dir(&gone).unwrap();
     let book = |dir: &std::path::Path, name: &str, tool: &str, value: &str, arguments: Value| {
@@ -9460,12 +9781,38 @@ fn a_booking_reads_and_fires_in_the_checkout_it_was_booked_from() {
         "pr=merged",
         json!({"command": "pwd -P > here", "cwd": "pkg"}),
     );
+    // `arguments.cwd` moves `dir` and thus the `when` condition scope for `workflow` and `shell`
+    // bookings (reading `root`'s merged PR), unlike `agent` (which keeps `side`'s open PR).
+    book(
+        &side,
+        "wf-to-root",
+        "workflow",
+        "pr=merged",
+        json!({"name": "triage", "cwd": root}),
+    );
+    book(
+        &side,
+        "shell-to-root",
+        "shell",
+        "pr=merged",
+        json!({"command": "true", "cwd": root}),
+    );
+    book(
+        &side,
+        "agent-to-root",
+        "agent",
+        "pr=merged",
+        json!({"profile": "worker", "prompt": "go", "cwd": root}),
+    );
     let instances = loop_instances(&env).0;
     assert_eq!(instances["at-root"].dir, Some(root.clone()));
     assert_eq!(instances["at-side"].dir, Some(side.clone()));
     assert_eq!(instances["from-pkg"].dir, Some(side.clone()));
     assert_eq!(instances["pkg-shell"].dir, Some(side.clone()));
     assert_eq!(instances["into-pkg"].dir, Some(pkg.clone()));
+    assert_eq!(instances["wf-to-root"].dir, Some(root.clone()));
+    assert_eq!(instances["shell-to-root"].dir, Some(root.clone()));
+    assert_eq!(instances["agent-to-root"].dir, Some(side.clone()));
     let rows = loop_rows(&env);
     assert_eq!(
         rows["in-gone"]["dir"].as_str().map(std::path::Path::new),
@@ -9481,6 +9828,9 @@ fn a_booking_reads_and_fires_in_the_checkout_it_was_booked_from() {
         ("from-pkg", "✗ open"),
         ("pkg-shell", "✗ open"),
         ("into-pkg", "✗ open"),
+        ("wf-to-root", "✓ merged"),
+        ("shell-to-root", "✓ merged"),
+        ("agent-to-root", "✗ open"),
     ] {
         let shown = show(name);
         assert!(
@@ -9704,6 +10054,24 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
             "invalid arguments: `arguments.detach`: a fire's run owes its task a report".to_owned(),
         ),
         (
+            json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "worktree": "feat",
+                   "tool": "workflow", "arguments": held(json!({"cwd": "."}))}),
+            "invalid arguments: `arguments` (with top-level `worktree`): give at most one of `worktree` and `cwd`"
+                .to_owned(),
+        ),
+        (
+            json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
+                   "arguments": held(json!({"cwd": ""}))}),
+            "invalid arguments: `arguments`: `cwd` is blank".to_owned(),
+        ),
+        (
+            json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
+                   "arguments": held(json!({"cwd": "a\u{0}b"}))}),
+            "invalid arguments: `arguments.cwd` holds a NUL character, which a fire's launch \
+             cannot pass"
+                .to_owned(),
+        ),
+        (
             json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
                    "arguments": held(json!({"worktree": "feat"}))}),
             "invalid arguments: `arguments.worktree`: pass top-level `worktree` instead".to_owned(),
@@ -9828,6 +10196,20 @@ fn the_schedule_tool_refuses_what_the_command_refuses() {
         "schedule",
         json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "agent",
                "arguments": {"profile": "worker", "prompt": "go", "cwd": "no-such-dir"}}),
+    );
+    assert!(is_error, "{failure}");
+    assert!(
+        failure["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("no directory "),
+        "{failure}"
+    );
+    let (failure, is_error) = server.answer(
+        102,
+        "schedule",
+        json!({"name": "bad", "trigger": "cron", "value": "0 * * * *", "tool": "workflow",
+               "arguments": {"name": "held", "cwd": "no-such-dir"}}),
     );
     assert!(is_error, "{failure}");
     assert!(

@@ -212,6 +212,7 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
                     args,
                     worktree: worktree.as_deref(),
                     worktree_arg: "-w",
+                    checkout: None,
                     timeout,
                     max_launches,
                     give_up,

@@ -20,6 +20,11 @@ const DETACHED_REPORT: &str = "no message when the run ends; `join` waits on it"
 
 /// Start the installed workflow `args` names in the caller's room, owned by the caller.
 pub(super) fn start(tools: &Tools, args: &WorkflowArgs) -> Result<Answer, Failure> {
+    let checkout = args
+        .cwd
+        .as_deref()
+        .map(|cwd| tools.checkout_dir(cwd, "cwd"))
+        .transpose()?;
     let room = Room::open(&tools.dir(None)?)?;
     if resolve_caller(&room.store)?.is_none() {
         return Err(Failure::new(
@@ -35,6 +40,7 @@ pub(super) fn start(tools: &Tools, args: &WorkflowArgs) -> Result<Answer, Failur
             args: args.args.clone(),
             worktree: args.worktree.as_deref(),
             worktree_arg: "`worktree`",
+            checkout: checkout.as_deref(),
             timeout: args.timeout.clone(),
             max_launches: args.max_launches,
             give_up: None,

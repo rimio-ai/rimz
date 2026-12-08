@@ -258,6 +258,8 @@ pub struct StartRequest<'a> {
     pub worktree: Option<&'a str>,
     /// How a refusal names `worktree` to this caller: the command's flag or the tool's argument.
     pub worktree_arg: &'a str,
+    /// Explicit checkout root for the run; mutually exclusive with `worktree`.
+    pub checkout: Option<&'a Path>,
     pub timeout: Option<String>,
     pub max_launches: Option<u32>,
     pub give_up: Option<String>,
@@ -347,8 +349,9 @@ pub fn start(
         );
     }
     refuse_unwritable_home("started")?;
-    let checkout = match request.worktree {
-        Some(name) => {
+    let checkout = match (request.worktree, request.checkout) {
+        (Some(_), Some(_)) => bail!("give at most one of {} and `cwd`", request.worktree_arg),
+        (Some(name), None) => {
             if name.trim().is_empty() {
                 bail!("{} takes a worktree name", request.worktree_arg);
             }
@@ -368,7 +371,8 @@ pub fn start(
                 None => return Ok(None),
             }
         }
-        None => request.workspace.worktree_root.clone(),
+        (None, Some(checkout)) => checkout.to_path_buf(),
+        (None, None) => request.workspace.worktree_root.clone(),
     };
     let id = WorkflowRunId::new();
     let room = room(state, &id);

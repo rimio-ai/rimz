@@ -1,6 +1,6 @@
 //! The room a call acts on, opened as a participant for that call alone.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 
@@ -34,6 +34,32 @@ impl Room {
         }
         let runtime = RuntimePaths::for_state(&paths).context("preparing runtime paths")?;
         let store = Store::open_existing(paths, runtime).ok_or_else(no_room)?;
+        Ok(Self { workspace, store })
+    }
+
+    /// Open the room `state` already names while keeping `checkout` as `worktree_root`, so a
+    /// workflow run whose checkout lies in another repository still books in its own room.
+    pub(super) fn open_state(state: &StatePaths, checkout: PathBuf) -> Result<Self, Failure> {
+        let no_room = || {
+            Failure::new(format!(
+                "no room for workspace {}: run `rimz start` there",
+                state.workspace_id
+            ))
+        };
+        let record =
+            crate::workspace::record::read(&state.workspace_record).map_err(|_| no_room())?;
+        let runtime = RuntimePaths::for_state(state).context("preparing runtime paths")?;
+        let store = Store::open_existing(state.clone(), runtime).ok_or_else(no_room)?;
+        let workspace = ResolvedWorkspace {
+            workspace_id: state.workspace_id.clone(),
+            project_root: record.project_root,
+            cwd_project_root: None,
+            root_class: record.root_class,
+            worktree_root: checkout,
+            worktree_branch: None,
+            session_name: record.session_name,
+            mux_hint: None,
+        };
         Ok(Self { workspace, store })
     }
 

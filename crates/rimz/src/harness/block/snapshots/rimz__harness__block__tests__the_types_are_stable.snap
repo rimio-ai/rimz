@@ -406,7 +406,8 @@ type Workflow = (
   args?: unknown;
   /**
    * Existing directory the called workflow's steps work in unless a step names its own
-   * place: absolute, or relative to the caller's base.
+   * place: absolute, or relative to the caller's base (must be a checkout root when booked
+   * through `schedule`).
    */
   cwd?: string;
   /**

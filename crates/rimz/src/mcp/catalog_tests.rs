@@ -47,6 +47,30 @@ fn a_workflow_calls_args_keep_a_null_apart_from_none() {
         };
         assert_eq!(workflow.args, expected);
     }
+    let Call::Workflow(workflow) = call("workflow", json!({"name": "ship", "cwd": "../main"}))
+    else {
+        panic!("a workflow call");
+    };
+    assert_eq!(
+        workflow.cwd.as_deref(),
+        Some(std::path::Path::new("../main"))
+    );
+    assert_eq!(
+        tool("workflow")
+            .call(json!({"name": "ship", "worktree": "a", "cwd": "/b"}))
+            .expect_err("workflow worktree+cwd refused")
+            .to_string(),
+        "give at most one of `worktree` and `cwd`"
+    );
+    for blank in ["", "  "] {
+        assert_eq!(
+            tool("workflow")
+                .call(json!({"name": "ship", "cwd": blank}))
+                .expect_err("blank workflow cwd refused")
+                .to_string(),
+            "`cwd` is blank"
+        );
+    }
 }
 
 #[test]
@@ -132,6 +156,13 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "worktree": "fix",
             "tool": "agent",
             "arguments": {"profile": "worker", "prompt": "go", "existing": true},
+        }),
+        json!({
+            "name": "n",
+            "trigger": "at",
+            "value": "5m",
+            "tool": "workflow",
+            "arguments": {"name": "held", "cwd": "../main"},
         }),
         json!({
             "name": "n",
@@ -358,6 +389,26 @@ fn a_schedule_takes_a_flat_trigger_and_carries_a_launch_tool() {
             "workflow detach",
             json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "detach": true}}),
             "arguments.detach",
+        ),
+        (
+            "workflow worktree with cwd",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "worktree": "fix", "tool": "workflow", "arguments": {"name": "held", "cwd": "."}}),
+            "`arguments` (with top-level `worktree`): give at most one of `worktree` and `cwd`",
+        ),
+        (
+            "workflow blank cwd",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "cwd": ""}}),
+            "`arguments`: `cwd` is blank",
+        ),
+        (
+            "workflow whitespace cwd",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "cwd": "  "}}),
+            "`arguments`: `cwd` is blank",
+        ),
+        (
+            "NUL in workflow cwd",
+            json!({"name": "n", "trigger": "cron", "value": "0 * * * *", "tool": "workflow", "arguments": {"name": "held", "cwd": "a\0b"}}),
+            "arguments.cwd",
         ),
         (
             "agent report true",
@@ -1006,6 +1057,12 @@ fn arguments_outside_the_schema_shape_are_refused() {
         ("workflow", json!({"name": "/srv/ship"})),
         ("workflow", json!({"name": "a/b"})),
         ("workflow", json!({"name": "ship", "worktree": " "})),
+        (
+            "workflow",
+            json!({"name": "ship", "worktree": "a", "cwd": "/b"}),
+        ),
+        ("workflow", json!({"name": "ship", "cwd": ""})),
+        ("workflow", json!({"name": "ship", "cwd": " "})),
         ("workflow", json!({"name": "ship", "once": true})),
         ("workflow", json!({"name": "ship", "give_up": "2h"})),
         ("workflow", json!({"name": "ship", "skip_capacity": true})),

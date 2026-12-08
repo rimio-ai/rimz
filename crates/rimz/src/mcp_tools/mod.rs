@@ -110,6 +110,24 @@ impl Tools {
             .filter(|dir| dir.is_dir())
             .ok_or_else(|| Failure::new(format!("no directory {}", dir.display())))
     }
+
+    /// Resolve `cwd` as a checkout root for a top-level workflow start or booking: an existing
+    /// directory equal to the `worktree_root` a start from inside it would record.
+    fn checkout_dir(&self, cwd: &Path, field: &str) -> Result<PathBuf, Failure> {
+        let dir = self.dir(Some(cwd))?;
+        let root = crate::workspace::WorkspaceResolver::resolve(&dir, None)
+            .map_err(anyhow::Error::from)?
+            .worktree_root;
+        if root != dir {
+            return Err(Failure::new(format!(
+                "`{field}` {} is below checkout root {}; pass that checkout root, or pass `cwd` \
+                 to a script's `workflow` call to work below it",
+                dir.display(),
+                root.display(),
+            )));
+        }
+        Ok(dir)
+    }
 }
 
 /// Whether `tool` belongs to the closed Contract 6 set of MCP tools forwarded

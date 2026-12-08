@@ -1228,25 +1228,36 @@ fn workflow_summary_derives_from_name_path_or_script_without_reading_source() {
 }
 
 #[test]
-fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
+fn workflow_cwd_is_allowed_for_scripts_tools_and_bookings() {
     let call = json!({ "name": "child", "cwd": "sub" });
     assert_eq!(
         by_name(BlockName::Workflow, call.clone(), Caller::Script),
         None
     );
-    let tool_refusal = by_name(BlockName::Workflow, call, Caller::Tool)
-        .expect("Workflow.cwd must be refused for Caller::Tool");
-    assert!(
-        tool_refusal.contains("`cwd`"),
-        "expected `cwd` refusal for tool: {tool_refusal}"
+    assert_eq!(
+        by_name(BlockName::Workflow, call, Caller::Tool),
+        None,
+        "Workflow.cwd must be allowed for Caller::Tool"
     );
 
-    let blank = json!({ "name": "child", "cwd": "" });
-    let blank_refusal = by_name(BlockName::Workflow, blank, Caller::Script)
-        .expect("blank Workflow.cwd must be refused");
-    assert!(
-        blank_refusal.contains("`cwd`"),
-        "expected blank `cwd` refusal: {blank_refusal}"
+    for raw in ["", "  "] {
+        let blank = json!({ "name": "child", "cwd": raw });
+        for caller in [Caller::Script, Caller::Tool] {
+            assert_eq!(
+                by_name(BlockName::Workflow, blank.clone(), caller),
+                Some("`cwd` is blank".to_owned()),
+                "blank Workflow.cwd ({raw:?}) must be refused for {caller:?}"
+            );
+        }
+    }
+
+    assert_eq!(
+        by_name(
+            BlockName::Workflow,
+            json!({ "name": "child", "worktree": "w", "cwd": "sub" }),
+            Caller::Tool,
+        ),
+        Some("give at most one of `worktree` and `cwd`".to_owned()),
     );
 
     let booking = json!({
@@ -1256,11 +1267,51 @@ fn workflow_cwd_is_allowed_for_scripts_and_refused_for_tools_and_bookings() {
         "tool": "workflow",
         "arguments": { "name": "child", "cwd": "sub" }
     });
-    let booked_refusal = parse::<Schedule>(booking, Caller::Script)
-        .expect_err("schedule booking workflow with cwd must be refused");
     assert!(
-        booked_refusal.contains("`cwd`"),
-        "expected `cwd` refusal on booked workflow: {booked_refusal}"
+        parse::<Schedule>(booking, Caller::Script).is_ok(),
+        "schedule booking workflow with cwd must be allowed"
+    );
+
+    let conflict = json!({
+        "name": "run-child",
+        "trigger": "at",
+        "value": "5m",
+        "worktree": "w",
+        "tool": "workflow",
+        "arguments": { "name": "child", "cwd": "sub" }
+    });
+    assert_eq!(
+        parse::<Schedule>(conflict, Caller::Script).err(),
+        Some(
+            "`arguments` (with top-level `worktree`): give at most one of `worktree` and `cwd`"
+                .to_owned()
+        ),
+    );
+
+    let blank_booked = json!({
+        "name": "run-child",
+        "trigger": "at",
+        "value": "5m",
+        "tool": "workflow",
+        "arguments": { "name": "child", "cwd": "" }
+    });
+    assert_eq!(
+        parse::<Schedule>(blank_booked, Caller::Script).err(),
+        Some("`arguments`: `cwd` is blank".to_owned()),
+    );
+
+    let nul_booked = json!({
+        "name": "run-child",
+        "trigger": "at",
+        "value": "5m",
+        "tool": "workflow",
+        "arguments": { "name": "child", "cwd": "a\0b" }
+    });
+    let nul_err = parse::<Schedule>(nul_booked, Caller::Script)
+        .expect_err("NUL in booked workflow cwd must be refused");
+    assert!(
+        nul_err.contains("`arguments.cwd`"),
+        "expected NUL refusal naming arguments.cwd: {nul_err}"
     );
 
     let text = typescript();

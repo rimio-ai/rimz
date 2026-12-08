@@ -55,7 +55,7 @@ struct Launch {
     target: String,
     args: Vec<String>,
     worktree: Option<String>,
-    /// The directory a command's `cwd` names; the caller's checkout when `None`.
+    /// The directory a command's or workflow's `cwd` names; the caller's checkout when `None`.
     dir: Option<PathBuf>,
     /// A command's time limit and label.
     timeout: Option<String>,
@@ -90,6 +90,7 @@ struct ScriptBookedWorkflow {
     #[serde(default, deserialize_with = "present")]
     args: Option<Value>,
     worktree: Option<String>,
+    cwd: Option<PathBuf>,
     timeout: Option<String>,
     max_launches: Option<u32>,
     give_up: Option<String>,
@@ -114,6 +115,16 @@ impl Booked for ScriptBookedWorkflow {
         ) {
             return Err("`name` is an installed workflow's name, not a path".to_owned());
         }
+        if parsed.worktree.is_some() && parsed.cwd.is_some() {
+            return Err("give at most one of `worktree` and `cwd`".to_owned());
+        }
+        if parsed
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty()))
+        {
+            return Err("`cwd` is blank".to_owned());
+        }
         if parsed
             .worktree
             .as_deref()
@@ -133,6 +144,10 @@ impl Booked for ScriptBookedWorkflow {
             .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
             .or_else(|| nul_refusal("arguments.give_up", self.give_up.as_deref()))
             .or_else(|| {
+                let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
+                nul_refusal("arguments.cwd", cwd.as_deref())
+            })
+            .or_else(|| {
                 self.detach
                     .then(|| "`arguments.detach`: a fire's run owes its task a report".to_owned())
             })
@@ -144,6 +159,7 @@ impl From<ScriptBookedWorkflow> for BookedWorkflow {
         Self {
             name: wf.name,
             args: wf.args,
+            cwd: wf.cwd,
             timeout: wf.timeout,
             max_launches: wf.max_launches,
             give_up: wf.give_up,
@@ -152,12 +168,13 @@ impl From<ScriptBookedWorkflow> for BookedWorkflow {
     }
 }
 
-/// Book the `schedule` call `object` of a workflow run working in `checkout` as this tool books
-/// it, in that run's room, with target `cwd` defaulting to and reading against `base`, for the
-/// run's `starter`: an agent as that agent's own call would, a loop fire with the booking chain
-/// the fire's launches carry, and a hand start with no booker, as `rimz loop add` books. The
+/// Book the `schedule` call `object` of a workflow run in `state` working in `checkout` as this
+/// tool books it, in that run's room, with target `cwd` defaulting to and reading against `base`,
+/// for the run's `starter`: an agent as that agent's own call would, a loop fire with the booking
+/// chain the fire's launches carry, and a hand start with no booker, as `rimz loop add` books. The
 /// booking's id, or the sentence that refuses it.
 pub(crate) fn book_for_run(
+    state: &crate::StatePaths,
     checkout: &Path,
     base: &Path,
     starter: &Starter,
@@ -180,7 +197,7 @@ pub(crate) fn book_for_run(
         }
         .map_err(Failure::new)?;
         let booking = Booking { schedule, target };
-        let room = Room::open(&checkout_tools.dir(None)?)?;
+        let room = Room::open_state(state, checkout_tools.dir(None)?)?;
         let target_tools = Tools {
             start_dir: base.to_owned(),
             pinned_room: None,
@@ -552,7 +569,7 @@ fn launch(
                 kinds: Vec::new(),
             })
         }
-        ScheduleTarget::Workflow(run) => workflow_launch(args.worktree.as_deref(), run),
+        ScheduleTarget::Workflow(run) => workflow_launch(tools, args.worktree.as_deref(), run),
         ScheduleTarget::Shell(shell) => Ok(Launch {
             kind: LaunchKind::Shell,
             target: String::new(),
@@ -584,7 +601,11 @@ fn launch(
 fn host_dir(tools: &Tools, cwd: &Path) -> Result<PathBuf, Failure> {
     tools.dir(Some(cwd))
 }
-fn workflow_launch(worktree: Option<&str>, run: &BookedWorkflow) -> Result<Launch, Failure> {
+fn workflow_launch(
+    tools: &Tools,
+    worktree: Option<&str>,
+    run: &BookedWorkflow,
+) -> Result<Launch, Failure> {
     let name = run.name.as_str();
     workflow_start::check_installed_args(name, run.args.as_ref())?;
     if let Some(timeout) = &run.timeout {
@@ -595,6 +616,11 @@ fn workflow_launch(worktree: Option<&str>, run: &BookedWorkflow) -> Result<Launc
         crate::harness::duration::parse_when(give_up)
             .map_err(|err| Failure::new(format!("invalid arguments.give_up `{give_up}`: {err}")))?;
     }
+    let dir = run
+        .cwd
+        .as_deref()
+        .map(|cwd| tools.checkout_dir(cwd, "arguments.cwd"))
+        .transpose()?;
     let mut tail = Vec::new();
     if let Some(args) = &run.args {
         tail.push(format!("--args={args}"));
@@ -616,7 +642,7 @@ fn workflow_launch(worktree: Option<&str>, run: &BookedWorkflow) -> Result<Launc
         target: name.to_owned(),
         args: tail,
         worktree,
-        dir: None,
+        dir,
         timeout: None,
         label: None,
         kinds: Vec::new(),
@@ -714,94 +740,128 @@ mod tests {
 
     #[test]
     fn script_booked_workflow_takes_name_with_script_fields_and_refuses_old_and_non_name_shapes() {
-        let schedule_of = |arguments: Value| {
-            block::parse::<Schedule>(
-                serde_json::json!({
-                    "name": "nightly",
-                    "trigger": "cron",
-                    "value": "0 9 * * *",
-                    "tool": "workflow",
-                    "arguments": arguments,
-                }),
-                Caller::Tool,
-            )
-            .expect("top-level schedule parses")
+        let schedule_of = |worktree: Option<&str>, arguments: Value| {
+            let mut body = serde_json::json!({
+                "name": "nightly",
+                "trigger": "cron",
+                "value": "0 9 * * *",
+                "tool": "workflow",
+                "arguments": arguments,
+            });
+            if let Some(worktree) = worktree {
+                body["worktree"] = Value::String(worktree.to_owned());
+            }
+            block::parse::<Schedule>(body, Caller::Tool).expect("top-level schedule parses")
         };
 
-        let ok = schedule_of(serde_json::json!({
-            "name": "land",
-            "args": null,
-            "give_up": "18:00",
-            "skip_capacity": true,
-            "timeout": "2h",
-            "max_launches": 5,
-        }))
+        let ok = schedule_of(
+            None,
+            serde_json::json!({
+                "name": "land",
+                "args": null,
+                "cwd": "../main",
+                "give_up": "18:00",
+                "skip_capacity": true,
+                "timeout": "2h",
+                "max_launches": 5,
+            }),
+        )
         .booked::<ScriptBookedWorkflow>()
         .map(BookedWorkflow::from);
         let booked = ok.expect("new script workflow booking shape must parse");
         assert_eq!(booked.name, "land");
         assert_eq!(booked.args, Some(Value::Null));
+        assert_eq!(booked.cwd.as_deref(), Some(Path::new("../main")));
         assert_eq!(booked.give_up.as_deref(), Some("18:00"));
         assert!(booked.skip_capacity);
         assert_eq!(booked.timeout.as_deref(), Some("2h"));
         assert_eq!(booked.max_launches, Some(5));
 
-        let expected_fields = "expected one of `name`, `args`, `timeout`, `max_launches`, \
+        let expected_fields = "expected one of `name`, `args`, `cwd`, `timeout`, `max_launches`, \
                                `give_up`, `skip_capacity`, `detach`";
         let refusals = [
             (
                 "old source object",
+                None,
                 serde_json::json!({ "source": "name", "value": "land" }),
                 format!("`arguments`: unknown field `source`, {expected_fields}"),
             ),
             (
                 "path",
+                None,
                 serde_json::json!({ "path": "child.js" }),
                 format!("`arguments`: unknown field `path`, {expected_fields}"),
             ),
             (
                 "script",
+                None,
                 serde_json::json!({ "script": "export default () => 1" }),
                 format!("`arguments`: unknown field `script`, {expected_fields}"),
             ),
             (
-                "cwd",
-                serde_json::json!({ "name": "land", "cwd": "sub" }),
-                format!("`arguments`: unknown field `cwd`, {expected_fields}"),
+                "worktree with cwd",
+                Some("fix"),
+                serde_json::json!({ "name": "land", "cwd": "../main" }),
+                "`arguments` (with top-level `worktree`): give at most one of `worktree` and `cwd`"
+                    .to_owned(),
+            ),
+            (
+                "blank cwd",
+                None,
+                serde_json::json!({ "name": "land", "cwd": "" }),
+                "`arguments`: `cwd` is blank".to_owned(),
+            ),
+            (
+                "whitespace cwd",
+                None,
+                serde_json::json!({ "name": "land", "cwd": " " }),
+                "`arguments`: `cwd` is blank".to_owned(),
+            ),
+            (
+                "NUL in cwd",
+                None,
+                serde_json::json!({ "name": "land", "cwd": "a\0b" }),
+                "`arguments.cwd` holds a NUL character, which a fire's launch cannot pass"
+                    .to_owned(),
             ),
             (
                 "missing name",
+                None,
                 serde_json::json!({}),
                 "`arguments`: missing field `name`".to_owned(),
             ),
             (
                 "path in name",
+                None,
                 serde_json::json!({ "name": "a/b" }),
                 "`arguments`: `name` is an installed workflow's name, not a path".to_owned(),
             ),
             (
                 "blank name",
+                None,
                 serde_json::json!({ "name": " " }),
                 "`arguments.name` is blank".to_owned(),
             ),
             (
                 "flag name",
+                None,
                 serde_json::json!({ "name": "-land" }),
                 "`arguments.name` starts with `-`, which a fire's launch reads as a flag"
                     .to_owned(),
             ),
             (
                 "detach",
+                None,
                 serde_json::json!({ "name": "land", "detach": true }),
                 "`arguments.detach`: a fire's run owes its task a report".to_owned(),
             ),
         ];
         let got: Vec<_> = refusals
             .iter()
-            .map(|(label, args, _)| {
+            .map(|(label, worktree, args, _)| {
                 (
                     *label,
-                    schedule_of(args.clone())
+                    schedule_of(*worktree, args.clone())
                         .booked::<ScriptBookedWorkflow>()
                         .err(),
                 )
@@ -809,7 +869,7 @@ mod tests {
             .collect();
         let want: Vec<_> = refusals
             .iter()
-            .map(|(label, _, expected)| (*label, Some(expected.clone())))
+            .map(|(label, _, _, expected)| (*label, Some(expected.clone())))
             .collect();
         assert_eq!(got, want);
     }

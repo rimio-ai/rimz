@@ -589,10 +589,11 @@ pub(in crate::harness) struct Workflow {
     pub script: Option<String>,
     /// Any JSON value, which the script reads as the global `args`.
     pub args: Option<Value>,
-    /// RimZ-owned worktree to run in, created when missing.
+    /// RimZ-owned worktree to run in, created when missing; not with `cwd`.
     pub worktree: Option<String>,
     /// Existing directory the called workflow's steps work in unless a step names its own
-    /// place: absolute, or relative to the caller's base.
+    /// place: absolute, or relative to the caller's base (must be a checkout root when booked
+    /// through `schedule`).
     pub cwd: Option<PathBuf>,
     /// How long the call may take (`8h`, `5d`); pauses while an agent or team step under it waits
     /// on the user. None by default.
@@ -872,7 +873,7 @@ impl Block for Workflow {
     const SCRIPT_REFUSED: &'static [&'static str] = &["worktree", "max_launches", "detach"];
     type Result = Value;
 
-    fn refusal(&self, caller: Caller) -> Option<String> {
+    fn refusal(&self, _caller: Caller) -> Option<String> {
         let Some(target) = self.target() else {
             return Some("give exactly one of `name`, `path`, or `script`".to_owned());
         };
@@ -891,15 +892,13 @@ impl Block for Workflow {
                 );
             }
         }
-        if caller == Caller::Tool && self.cwd.is_some() {
-            return Some(
-                "`cwd` belongs to a script's `workflow` call, not a tool or booking".to_owned(),
-            );
+        if self.worktree.is_some() && self.cwd.is_some() {
+            return Some("give at most one of `worktree` and `cwd`".to_owned());
         }
         if self
             .cwd
             .as_deref()
-            .is_some_and(|cwd| cwd.as_os_str().is_empty())
+            .is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty()))
         {
             return Some("`cwd` is blank".to_owned());
         }
@@ -1009,7 +1008,7 @@ impl Schedule {
             // For `Caller::Tool`, `mcp::catalog::parse_schedule` and
             // `mcp_tools::schedule::book_for_run` parse the carried workflow arguments with their
             // own booking types (`WorkflowArgs` and `ScriptBookedWorkflow`), which accept only an
-            // installed `name`.
+            // installed `name` (with optional `cwd`, mutually exclusive with top-level `worktree`).
             ScheduleTool::Workflow if caller == Caller::Tool => None,
             ScheduleTool::Workflow => self.booked::<Workflow>().err(),
             ScheduleTool::Shell => self.booked::<Shell>().err(),
@@ -1138,12 +1137,16 @@ impl Booked for Workflow {
 
     fn booking_refusal(&self) -> Option<String> {
         match self.target() {
-            Some(WorkflowTarget::Name(_)) | None => None,
-            Some(target) => Some(format!(
-                "`arguments.{}`: a booked workflow takes an installed `name`",
-                target.field()
-            )),
+            Some(WorkflowTarget::Name(_)) | None => {}
+            Some(target) => {
+                return Some(format!(
+                    "`arguments.{}`: a booked workflow takes an installed `name`",
+                    target.field()
+                ));
+            }
         }
+        let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
+        nul_refusal("arguments.cwd", cwd.as_deref())
     }
 }
 

@@ -887,7 +887,13 @@ impl Room for WorkflowRoom {
                 Ok((effective, machine.agents.commands.clone()))
             })?;
         }
-        crate::mcp_tools::book_for_run(&record.checkout, base, &record.starter, object.clone())
+        crate::mcp_tools::book_for_run(
+            &self.state,
+            &record.checkout,
+            base,
+            &record.starter,
+            object.clone(),
+        )
     }
 
     fn installed(&self, name: &str) -> Option<PathBuf> {
