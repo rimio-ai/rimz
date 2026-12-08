@@ -51,7 +51,7 @@ The arguments after `--` go to the launch unchanged; loop adds no launch option 
 
 - the arguments do not parse as that launch (the launch's own error is shown), read as one of the scene's other verbs, or set a global flag;
 - the target does not resolve as the launch resolves it: an unknown workflow, profile or team, or a workflow that fails validation. An agent target is resolved in the lane the fire launches into, the arguments' `--channel` or, for a task that fires in its root, that directory's lane, so a bare role of the team that holds that lane in the room resolves as that team's role, except in a tail with `--subagent-profile`, which names the subagent profile. `--workflow` takes an installed workflow's name, not a path;
-- the arguments carry `--report` (on an agent or team launch, in either form), `--detach` (on a workflow launch; `--detach` on an agent or team launch is retired at parse time), `--stdin`, `--input-format stream-json`, or `--resume` with no id;
+- the arguments carry `--report` (on an agent or team launch, in either form), `--detach` or `--args -` (on a workflow launch; `--detach` on an agent or team launch is retired at parse time), `--stdin`, `--input-format stream-json`, or `--resume` with no id;
 - `--timeout` is given: a workflow, agent, or team launch takes its own `--timeout` in its arguments after `--`;
 - `--each-worktree` is given beside a `-w` or `--channel` in the arguments, a team target's `#lane`, or the task's own `-w`;
 - the task's `-w` and a `-w` in the arguments name different worktrees, a bare `-w` in the arguments included (``-w `<name>` and the launch's worktree (a generated name) differ; keep one``); the same name in both is stored once, in the arguments;

@@ -15,15 +15,8 @@ use rimz::harness::workflow_script::{
 use serde_json::{Value, json};
 
 use super::render;
-use crate::cli::usage::UsageError;
 
-pub(super) fn run(path: &Path, args: Option<&str>, answers: Option<&Path>) -> Result<()> {
-    let args = args
-        .map(|raw| {
-            serde_json::from_str::<Value>(raw)
-                .map_err(|error| UsageError::new(format!("`--args` is not JSON: {error}")))
-        })
-        .transpose()?;
+pub(super) fn run(path: &Path, args: Option<&Value>, answers: Option<&Path>) -> Result<()> {
     let (script, dir) = if path.is_dir() {
         (
             rimz::launcher::workflow_start::require_script(path)?,
@@ -55,7 +48,7 @@ pub(super) fn run(path: &Path, args: Option<&str>, answers: Option<&Path>) -> Re
     let replay = workflow_script::replay(&Pass {
         name: &name,
         text: &text,
-        args: args.as_ref(),
+        args,
         log: &log,
         caps: Caps::PASS,
         dir,

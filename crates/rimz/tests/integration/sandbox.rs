@@ -9821,3 +9821,94 @@ fn forwarded_loop_add_default_root_books_under_caller_checkout() {
         sub_out.stderr
     );
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn forwarded_workflow_run_reads_args_from_relayed_stdin() {
+    use std::ffi::OsString;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let flow_dir = env.rimz_home().join("workflows/strict");
+    std::fs::create_dir_all(&flow_dir).unwrap();
+    std::fs::write(
+        flow_dir.join("workflow.js"),
+        "export const meta = {\n\
+           name: 'strict',\n\
+           description: 'Strict args',\n\
+           args: '{ base: string }',\n\
+         }\n\
+         export default async function () { return args }\n",
+    )
+    .unwrap();
+
+    let wrapper_ctx = rimz::sandbox::relay::WrapperContext {
+        v: rimz::sandbox::relay::WRAPPER_EDGE_VERSION,
+        caller_view: rimz::sandbox::CallerView {
+            temp_unit_dir: None,
+            host_bound_paths: vec![
+                env.home_root.clone(),
+                env.runtime_root.clone(),
+                env.project_root.clone(),
+            ],
+        },
+        wrapper_temp_env: BTreeMap::new(),
+        wrapper_identity_env: BTreeMap::new(),
+        agent_handle: Some("scout".to_owned()),
+    };
+
+    let ok = run_host_relay_cli(
+        &env,
+        &wrapper_ctx,
+        vec![
+            OsString::from("rimz"),
+            OsString::from("workflow"),
+            OsString::from("run"),
+            OsString::from("strict"),
+            OsString::from("--args"),
+            OsString::from("-"),
+        ],
+        env.project_root.clone(),
+        &[],
+        Some(br#"{"base":"relayed"}"#),
+    );
+    assert_eq!(
+        ok.exit_code, 0,
+        "forwarded `workflow run --args -` failed: stdout={} stderr={}",
+        ok.stdout, ok.stderr
+    );
+    let run_id = ok
+        .stdout
+        .split_whitespace()
+        .find(|word| word.starts_with("wf_"))
+        .unwrap_or_else(|| panic!("expected run id: {}", ok.stdout))
+        .to_owned();
+    let waited = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "wait", &run_id, "--timeout", "60s"])
+        .output()
+        .unwrap();
+    assert!(
+        waited.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&waited.stdout),
+        String::from_utf8_lossy(&waited.stderr)
+    );
+    let shown_out = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["workflow", "show", &run_id, "--json"])
+        .output()
+        .unwrap();
+    assert!(shown_out.status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&shown_out.stdout).unwrap();
+    assert_eq!(
+        shown["record"]["args"],
+        serde_json::json!({ "base": "relayed" })
+    );
+    assert_eq!(
+        shown["record"]["ended"]["ending"],
+        serde_json::json!({ "state": "done", "result": { "base": "relayed" } })
+    );
+}

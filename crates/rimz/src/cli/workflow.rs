@@ -26,6 +26,7 @@ mod tests;
 /// The exit of a wait that returned because a step of an awaited run waits on the user.
 const WAITS_ON_USER_EXIT: i32 = 3;
 const TIMED_OUT_EXIT: i32 = 124;
+const ARGS_STDIN_TERMINAL_REFUSAL: &str = "`--args -` reads JSON from stdin, which is a terminal; pipe or redirect it, e.g. `--args - < job.json`";
 
 #[derive(Debug, Args)]
 pub(super) struct WorkflowArgs {
@@ -45,9 +46,9 @@ enum Command {
         /// configured base when missing.
         #[arg(short = 'w', long, value_name = "WORKTREE")]
         worktree: Option<String>,
-        /// The script's global `args`, as JSON.
-        #[arg(long, value_name = "JSON", allow_hyphen_values = true, value_parser = json_value)]
-        args: Option<Value>,
+        /// The script's global `args`, as JSON, or `-` to read the JSON from stdin.
+        #[arg(long, value_name = "JSON|-", allow_hyphen_values = true)]
+        args: Option<String>,
         /// Fail the run after this much active time (pauses while an agent or team step waits on
         /// the user): a duration such as `90m`.
         #[arg(long, value_name = "DURATION")]
@@ -134,8 +135,8 @@ enum Command {
         /// Workflow directory (its `workflow.js`), or one script file.
         #[arg(value_name = "DIR|FILE")]
         path: PathBuf,
-        /// The script's global `args`, as JSON.
-        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        /// The script's global `args`, as JSON, or `-` to read the JSON from stdin.
+        #[arg(long, value_name = "JSON|-", allow_hyphen_values = true)]
         args: Option<String>,
         /// JSON Lines file whose line n answers call n: `{"result": ...}` or
         /// `{"failure": {"cause": "exit", ...}}`.
@@ -161,8 +162,16 @@ impl WorkflowArgs {
 
     /// Whether this command forwards to the host wrapper when run inside a mount view.
     pub(super) fn forward_spec(&self) -> Option<super::ForwardSpec> {
-        match self.command {
-            Command::Run { .. } | Command::Resume { .. } => Some(super::ForwardSpec::standard()),
+        match &self.command {
+            Command::Run { args, .. } => {
+                let stdin = args.as_deref() == Some("-");
+                Some(super::ForwardSpec {
+                    wants_stdin: stdin,
+                    refuse_terminal_stdin: stdin.then_some(ARGS_STDIN_TERMINAL_REFUSAL),
+                    ..super::ForwardSpec::standard()
+                })
+            }
+            Command::Resume { .. } => Some(super::ForwardSpec::standard()),
             Command::Advance { .. } => Some(super::ForwardSpec::detached("workflow advance")),
             _ => None,
         }
@@ -182,6 +191,7 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             detach,
             loop_fire_json,
         } => {
+            let args = parse_args(args.as_deref())?;
             let ctx = super::ctx::Ctx::open(globals)?;
             let by = match loop_fire_json {
                 Some(raw) => task_start(&raw)?,
@@ -253,7 +263,10 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             path,
             args,
             answers,
-        } => replay::run(&path, args.as_deref(), answers.as_deref()),
+        } => {
+            let args = parse_args(args.as_deref())?;
+            replay::run(&path, args.as_ref(), answers.as_deref())
+        }
         Command::Types => Ok(std::io::stdout()
             .lock()
             .write_all(rimz::harness::block::typescript().as_bytes())?),
@@ -268,9 +281,37 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
     }
 }
 
-/// `--args`: any JSON value.
-fn json_value(raw: &str) -> Result<Value, String> {
-    serde_json::from_str(raw).map_err(|error| format!("not JSON: {error}"))
+/// Parse `--args`: bare `-` reads the JSON value from stdin (refusing a terminal or empty input);
+/// any other raw token is inline JSON.
+fn parse_args(raw: Option<&str>) -> Result<Option<Value>> {
+    use std::io::{IsTerminal as _, Read as _};
+
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    if raw != "-" {
+        return serde_json::from_str(raw)
+            .map(Some)
+            .map_err(|error| UsageError::new(format!("`--args` is not JSON: {error}")).into());
+    }
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(UsageError::new(ARGS_STDIN_TERMINAL_REFUSAL.to_owned()).into());
+    }
+    let mut input = Vec::new();
+    stdin
+        .lock()
+        .read_to_end(&mut input)
+        .context("reading `--args -` from stdin")?;
+    if input.trim_ascii().is_empty() {
+        return Err(UsageError::new(
+            "`--args -`: stdin is empty; pipe the JSON in, e.g. `--args - < job.json`".to_owned(),
+        )
+        .into());
+    }
+    serde_json::from_slice(&input)
+        .map(Some)
+        .map_err(|error| UsageError::new(format!("`--args -`: stdin is not JSON: {error}")).into())
 }
 
 /// Who a start from this process is by: the calling run when running a step command, the agent it
@@ -338,6 +379,11 @@ pub(super) fn check_loop_launch(
     if *detach {
         bail!("--detach drops the report a task's run owes it; remove --detach");
     }
+    if args.as_deref() == Some("-") {
+        bail!(
+            "`--args -` reads a fire's stdin, which is empty; book the value with `--args \"$(cat job.json)\"`, or pass a path in args and read it in a workflow `shell` step"
+        );
+    }
     let mut components = target.components();
     let Some(name) = (match (components.next(), components.next()) {
         (Some(std::path::Component::Normal(name)), None) => name.to_str(),
@@ -348,6 +394,7 @@ pub(super) fn check_loop_launch(
             target.display()
         );
     };
+    let args = parse_args(args.as_deref())?;
     workflow_start::check_installed_args(name, args.as_ref())?;
     if worktree.is_some() && place.each_worktree {
         bail!("-w in the tail places the run, and --each-worktree places each fire");

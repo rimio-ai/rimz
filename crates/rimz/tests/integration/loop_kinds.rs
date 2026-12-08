@@ -3003,7 +3003,7 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
          export default async function () { return 1 }\n",
     );
 
-    let refusals: [(&str, &[&str], &str); 5] = [
+    let refusals: [(&str, &[&str], &str); 7] = [
         (
             "missing required absent",
             &["--workflow", "strict", "--cron", "0 * * * *"],
@@ -3052,6 +3052,32 @@ fn loop_add_workflow_checks_meta_args_at_book_time() {
             "malformed schema",
             &["--workflow", "bad-schema", "--cron", "0 * * * *"],
             "loop task `t`: --workflow `bad-schema`: the workflow's script does not load: line 1: `meta`: `args`: JSON Schema is no longer accepted; write a type string such as `{ verdict: 'pass' | 'fail' }`",
+        ),
+        (
+            "stdin args --args -",
+            &[
+                "--workflow",
+                "strict",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--args",
+                "-",
+            ],
+            "loop task `t`: --workflow `strict`: `--args -` reads a fire's stdin, which is empty; book the value with `--args \"$(cat job.json)\"`, or pass a path in args and read it in a workflow `shell` step",
+        ),
+        (
+            "inline non-JSON args",
+            &[
+                "--workflow",
+                "strict",
+                "--cron",
+                "0 * * * *",
+                "--",
+                "--args",
+                "{bad",
+            ],
+            "loop task `t`: --workflow `strict`: `--args` is not JSON: key must be a string at line 1 column 2",
         ),
     ];
     for (label, flags, expected) in refusals {
