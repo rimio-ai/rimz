@@ -1016,17 +1016,14 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
     let claude_parent = ParentEngine::Resolved {
         kind: "claude".to_owned(),
         model: Some("claude-opus-4-8".to_owned()),
-        identity: Some("claude-opus-4-8".to_owned()),
     };
     let claude_no_model = ParentEngine::Resolved {
         kind: "claude".to_owned(),
         model: None,
-        identity: None,
     };
     let pi_claude_model = ParentEngine::Resolved {
         kind: "pi".to_owned(),
         model: Some("anthropic/claude-opus-4-6".to_owned()),
-        identity: Some("claude-opus-4-6".to_owned()),
     };
     let unsupported_parent = ParentEngine::Unsupported {
         kind: "antigravity".to_owned(),

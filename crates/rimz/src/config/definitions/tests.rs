@@ -11076,7 +11076,6 @@ fn both_keys_precedence_table_grandchild_seat_and_launch_rebuilds() {
     let claude_parent = crate::config::engine::ParentEngine::Resolved {
         kind: "claude".to_owned(),
         model: Some("opus".to_owned()),
-        identity: Some("opus".to_owned()),
     };
     let refused = crate::harness::spec::resolve_spec_with_selection(
         Some("codex_inherit"),

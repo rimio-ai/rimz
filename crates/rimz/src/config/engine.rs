@@ -33,14 +33,8 @@ pub(super) fn is_inherit_model(model: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ParentEngine {
     /// The parent's kind opted into `model: inherit`; `model` is the parent's launch-ready
-    /// spelling when RimZ holds one (`None` -> `Model::FromBase`), and `identity` is the
-    /// provider-neutral model id (`AgentState::current_model`, stripping Pi's outer provider
-    /// prefix) checked when `--harness` pins a different provider kind.
-    Resolved {
-        kind: String,
-        model: Option<String>,
-        identity: Option<String>,
-    },
+    /// spelling when RimZ holds one (`None` -> `Model::FromBase`).
+    Resolved { kind: String, model: Option<String> },
     /// The parent's kind does not support `model: inherit` or lacks the facts to reproduce the
     /// engine; launching an inheriting profile refuses with `reason`.
     Unsupported { kind: String, reason: String },
@@ -814,15 +808,6 @@ pub(super) fn file<T>(
     }
 }
 
-/// Refuses when an explicit harness cannot run `model`, returning structured facts for the
-/// calling surface to render.
-pub(crate) fn check_harness_model(
-    harness: agents::Runtime,
-    model: &str,
-) -> Result<(), HarnessRefusal> {
-    HarnessRefusal::check_model(harness, model)
-}
-
 fn needs_model_refusal(harness: agents::Runtime, req: &Launch<'_>) -> HarnessRefusal {
     let runs_any = agents::runs_other_providers_models(req.l.kind);
     let moves_with_model = !runs_any && (req.l.file || req.l.kind.is_empty());
@@ -879,7 +864,7 @@ pub(crate) fn check_flags(
         ));
     }
     if let (Some(harness), Some(model)) = (harness, model) {
-        check_harness_model(harness, model)?;
+        HarnessRefusal::check_model(harness, model)?;
     }
     Ok(())
 }
@@ -947,9 +932,7 @@ pub(crate) fn launch<T>(
         }
     } else if req.l.inherit_model {
         if let Some(parent) = req.parent {
-            return inherit_from_parent(&req.l, req.harness, parent, probe);
-        } else if let Some(harness) = req.harness {
-            (harness.kind(), harness.variant, Model::FromBase)
+            return inherit_from_parent(&req.l, parent, probe);
         } else if !req.l.kind.is_empty() {
             (req.l.kind, req.l.variant, Model::FromBase)
         } else {
@@ -960,24 +943,12 @@ pub(crate) fn launch<T>(
             )));
         }
     } else if let Some(model) = req.role {
-        match req.harness {
-            Some(harness) => {
-                check_harness_model(harness, model)?;
-                (
-                    harness.kind(),
-                    harness.variant,
-                    Model::Named(model.to_owned()),
-                )
-            }
-            None => {
-                let kind = seat_kind(req.l.kind, Some(model), true);
-                (
-                    kind,
-                    variant(kind, req.l.kind, req.l.variant),
-                    Model::Named(model.to_owned()),
-                )
-            }
-        }
+        let kind = seat_kind(req.l.kind, Some(model), true);
+        (
+            kind,
+            variant(kind, req.l.kind, req.l.variant),
+            Model::Named(model.to_owned()),
+        )
     } else if let Some(tier) = req.l.tier {
         return walk_tier(
             tiers,
@@ -985,37 +956,22 @@ pub(crate) fn launch<T>(
             &req.l.preference,
             req.l.kind,
             req.l.variant,
-            req.harness,
+            None,
             probe,
         );
     } else {
-        match req.harness {
-            Some(harness) => {
-                if let Some(model) = req.l.model {
-                    check_harness_model(harness, model)?;
-                    (
-                        harness.kind(),
-                        harness.variant,
-                        Model::Named(model.to_owned()),
-                    )
-                } else {
-                    (harness.kind(), harness.variant, Model::FromBase)
-                }
-            }
-            None => (req.l.kind, req.l.variant, Model::written(req.l.model)),
-        }
+        (req.l.kind, req.l.variant, Model::written(req.l.model))
     };
     build(kind, chosen_variant, model, None, probe)
 }
 
 fn inherit_from_parent<T>(
     l: &Side<'_>,
-    harness: Option<agents::Runtime>,
     parent: &ParentEngine,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
     let parent_kind = parent.kind();
-    if harness.is_none() && !l.kind.is_empty() && l.kind != parent_kind {
+    if !l.kind.is_empty() && l.kind != parent_kind {
         return Err(EngineErr::Conflict(format!(
             "profile `{}` pins harness `{}` with `model: inherit`, which cannot inherit \
              from a {parent_kind} parent; pass `--model` or remove `harness`",
@@ -1024,43 +980,13 @@ fn inherit_from_parent<T>(
     }
     match parent {
         ParentEngine::Unsupported { reason, .. } => Err(EngineErr::Conflict(reason.clone())),
-        ParentEngine::Resolved {
+        ParentEngine::Resolved { kind, model } => build(
             kind,
-            model,
-            identity,
-        } => match harness {
-            None => build(
-                kind,
-                variant(kind, l.kind, l.variant),
-                Model::written(model.as_deref()),
-                None,
-                probe,
-            ),
-            Some(harness) if harness.kind() == kind => build(
-                harness.kind(),
-                harness.variant,
-                Model::written(model.as_deref()),
-                None,
-                probe,
-            ),
-            Some(harness) => {
-                let Some(id) = identity.as_deref() else {
-                    return Err(EngineErr::Conflict(format!(
-                        "--harness {} cannot inherit from a {kind} parent whose model is \
-                         unknown; pass `--model` or omit `--harness`",
-                        harness.name()
-                    )));
-                };
-                check_harness_model(harness, id)?;
-                build(
-                    harness.kind(),
-                    harness.variant,
-                    Model::Named(id.to_owned()),
-                    None,
-                    probe,
-                )
-            }
-        },
+            variant(kind, l.kind, l.variant),
+            Model::written(model.as_deref()),
+            None,
+            probe,
+        ),
     }
 }
 

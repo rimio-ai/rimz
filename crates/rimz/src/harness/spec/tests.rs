@@ -5254,7 +5254,6 @@ fn inherit_model_with_harness_follows_a6_rules() {
             ParentEngine::Resolved {
                 kind: "claude".into(),
                 model: Some("claude-opus-4-6".into()),
-                identity: Some("claude-opus-4-6".into()),
             },
             "pi",
         ),
@@ -5262,7 +5261,6 @@ fn inherit_model_with_harness_follows_a6_rules() {
             ParentEngine::Resolved {
                 kind: "pi".into(),
                 model: Some("anthropic/claude-opus-4-6".into()),
-                identity: Some("claude-opus-4-6".into()),
             },
             "codex",
         ),
@@ -5270,7 +5268,6 @@ fn inherit_model_with_harness_follows_a6_rules() {
             ParentEngine::Resolved {
                 kind: "pi".into(),
                 model: Some("anthropic/claude-opus-4-6".into()),
-                identity: Some("claude-opus-4-6".into()),
             },
             "pi",
         ),
@@ -5289,7 +5286,6 @@ fn inherit_model_with_harness_follows_a6_rules() {
             ParentEngine::Resolved {
                 kind: "claude".into(),
                 model: Some("claude-opus-4-6".into()),
-                identity: Some("claude-opus-4-6".into()),
             },
             "pi",
             Some("claude-opus-4-6"),
@@ -5300,7 +5296,6 @@ fn inherit_model_with_harness_follows_a6_rules() {
         ParentEngine::Resolved {
             kind: "pi".into(),
             model: Some("anthropic/claude-opus-4-6".into()),
-            identity: Some("claude-opus-4-6".into()),
         },
         "codex",
         Some("claude-opus-4-6"),
@@ -5316,7 +5311,6 @@ fn inherit_model_with_harness_follows_a6_rules() {
             ParentEngine::Resolved {
                 kind: "pi".into(),
                 model: Some("anthropic/claude-opus-4-6".into()),
-                identity: Some("claude-opus-4-6".into()),
             },
             "pi",
             Some("anthropic/claude-opus-4-6"),
