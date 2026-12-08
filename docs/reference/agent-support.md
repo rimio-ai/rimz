@@ -14,7 +14,7 @@ RimZ tracks each agent's latest release. Where a feature needs a minimum agent v
 
 ## Check coverage on your machine
 
-`rimz coverage` prints the capability grid with the limit behind every cell, and `rimz coverage --wiring` adds the [wiring matrix](#the-wiring-matrix) and the [lifecycle hook grid](#the-lifecycle-hook-surface). Every adapter declares its own coverage, and the command renders those declarations. A test holds the [compatibility matrix](#the-compatibility-matrix) on this page to them. The command's output, flags, and JSON shape are in [check adapter coverage](./cli/maintenance.md#check-adapter-coverage).
+`rimz coverage` prints each built-in adapter's tested support level (`Full`, `Usable`, or `not yet Usable`), per-area progress, and any missing Usable elements, followed by the capability grid with the limit behind every cell. `rimz coverage --wiring` adds the [wiring matrix](#the-wiring-matrix) and the [lifecycle hook grid](#the-lifecycle-hook-surface). Built-in levels and progress come from the embedded support report, and the grids render each adapter's own coverage declarations; a test holds the [compatibility matrix](#the-compatibility-matrix) on this page to those declarations. The command's output, flags, and JSON shape are in [check adapter coverage](./cli/maintenance.md#check-adapter-coverage).
 
 The terminal grids differ from this page in two ways. Cells print `✓` where this page shows ● or ✓, `!` where it shows ◐, and `✗` for ✗. Rows follow the adapter registry (claude, codex, amp, copilot, kimi, pi, opencode, antigravity, droid, kiro, qwen, grok, hermes, qoder, omp, muse, minimax, deepseek) instead of tier order, and loaded [process plugins](#third-party-plugins) follow the built-ins.
 
