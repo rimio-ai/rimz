@@ -4,7 +4,8 @@
 
 ```sh
 rimz workflow types                               # TypeScript for a workflow script's globals
-rimz workflow validate land                       # the script loads; prints its meta
+rimz workflow catalog                             # installed workflows with origin, description, and args
+rimz workflow validate land                       # the script loads; prints its name and description
 rimz workflow try ./land --answers ./land/tries/red-gate.jsonl # replay a script, starting nothing
 rimz workflow run land                            # in the current checkout
 rimz workflow run review-change -w feat-x --args '{"base":"origin/main"}' --timeout 2h
@@ -126,6 +127,14 @@ Whichever process starts or wakes the run, a `shell` step command runs on the ho
 
 `rimz workflow list [--all] [--json]` lists the runs still going across every room, and with `--all` the runs that ended too: the runs that wait on the user first, then the rest newest first. The table has `RUN`, `WORKFLOW`, `STATE`, `OPEN` (the count of open steps), `STARTED` (the run's age, as `4m ago`), and `CHECKOUT`. A workflow started by name shows its name, by path its path. `--json` prints the run records.
 
+## `workflow catalog`
+
+`rimz workflow catalog [--json]` lists every workflow name in the installed set (directories under `~/.rimz/workflows/` and non-excluded installed [pack](./packs.md) `workflows/<name>/` entries whose name does not start with `.` and that carry `workflow.js` or `workflow.toml`, the same claims `rimz workflow run` resolves), in name order and keyed by folder name rather than `meta.name`. It reads each script's leading `meta` statement as data without running the script, and needs no room. Excluded pack items and unreadable pack `workflows/` directories are not in the installed set (`rimz packs` reports them).
+
+Human output prints one block per workflow: a header `<name> [<origin>]` (where `<origin>` is `home`, `pack: <pack>`, `home, overrides <pack>[, ...]`, or `conflict: <pack>, ...`), the description indented below it, and `args:` showing the `meta.args` [type string](#type-strings) verbatim with its line breaks preserved (or `no args declared` when `meta` has no `args`). A directory with no `workflow.js`, a table-format `workflow.toml`, an unreadable script, a `meta` that does not parse, or a pack conflict still gets a row showing `error: <reason>` in place of the description and args. Terminal output escapes control, line-separator, and bidirectional characters per line so multi-line `args` keep their lines safely. An empty installed set prints a one-line empty state (`No workflows installed.` followed by the RimZ home's `workflows/` folder and `rimz packs install crew`). The command exits `0` whenever the installed set loads (error rows included), and exits `1` only when `~/.rimz/workflows/` exists and cannot be read.
+
+`--json` prints a JSON array in name order with raw (unescaped) strings (`[]` when empty). Each object carries `name` (the installed folder name) and `origin` (`"home"`, `"pack"`, or `"conflict"`): `"home"` adds `overrides` (array of overridden pack names, omitted when empty), `"pack"` adds `pack`, and `"conflict"` adds `packs` (claiming pack names). A readable entry carries `description` and optional `args` (omitted when `meta` declares no `args`); an error entry (including a conflict) carries `error` instead.
+
 ## `workflow show`
 
 `rimz workflow show <RUN> [STEP] [--full] [--json]` prints a run overview or one step's details. Every human timestamp resolves in the configured `timezone` (`machine_config().time_zone()`); `--json` keeps RFC 3339 UTC timestamps. Neither human view prints raw JSON.
@@ -165,7 +174,7 @@ It prints one line per run: `<run> (<workflow>): done → <result>`, `failed at 
 
 ## `workflow validate`
 
-`rimz workflow validate <NAME|DIR>` checks that the [target](#targets)'s script loads as an ES module (its `meta` first, parsing any `meta.args` [type string](#type-strings), a default-exported function, and any static relative helper imports resolved inside the directory) and prints `<name>: <description>` (without printing `meta.args`). A script that does not load exits 1 with `<path>: <reason>`. For an installed name it also checks the workflow's [embedded definitions](../definitions.md#workflow-embedded-definitions): any failing definition, unreadable embedded tree, or unsafe folder name holding `agents/` or `subagents/` exits 1 with `<path>: <error>`, the detail `rimz agents validate` prints (or the seal rename refusal when the tree holds no files). A directory named by path that holds `agents/` or `subagents/` exits 1 with the refusal a start by that path meets.
+`rimz workflow validate <NAME|DIR>` checks that the [target](#targets)'s script loads as an ES module (its `meta` first, parsing any `meta.args` [type string](#type-strings), a default-exported function, and any static relative helper imports resolved inside the directory) and prints `<name>: <description>` (without printing `meta.args`; use [`rimz workflow catalog`](#workflow-catalog) to list installed workflows and their `args`). A script that does not load exits 1 with `<path>: <reason>`. For an installed name it also checks the workflow's [embedded definitions](../definitions.md#workflow-embedded-definitions): any failing definition, unreadable embedded tree, or unsafe folder name holding `agents/` or `subagents/` exits 1 with `<path>: <error>`, the detail `rimz agents validate` prints (or the seal rename refusal when the tree holds no files). A directory named by path that holds `agents/` or `subagents/` exits 1 with the refusal a start by that path meets.
 
 ## `workflow types`
 
