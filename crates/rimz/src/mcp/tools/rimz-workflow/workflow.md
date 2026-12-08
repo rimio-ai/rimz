@@ -1,4 +1,4 @@
-Start an installed workflow by `name` and go on at once (`rimz workflow validate <name>` inspects what it does). Use `rimz workflow types`, `rimz workflow validate`, and `rimz workflow try` to author, check, or try workflows, and `schedule` for time- or condition-triggered runs.
+Start an installed workflow by `name` and go on at once (`rimz workflow catalog` lists installed workflows with their args). Use `rimz workflow types`, `rimz workflow validate`, and `rimz workflow try` to author, check, or try workflows, and `schedule` for time- or condition-triggered runs.
 
 The user owns unattended spend and bounds: the start, checkout/`worktree`, `timeout`, `max_launches`, and later resumes or cancels. A request naming a workflow approves starting it with omitted arguments at defaults; for any other open choice (including a dedicated `worktree` when no checkout is named), propose a value and ask once before calling.
 
