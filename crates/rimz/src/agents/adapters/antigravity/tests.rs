@@ -2760,6 +2760,90 @@ fn statusline_projects_model_account_and_context_usage() {
         .unwrap();
     assert_eq!(null_nested.context.agent_version.as_deref(), Some("1.5.14"));
 }
+
+#[test]
+fn statusline_derives_current_context_tokens_from_reported_percentage_and_window() {
+    let tokens_for = |context_window: Value| {
+        AntigravityAdapter
+            .observe_context(
+                "antigravity",
+                &json!({
+                    "conversation_id": SESSION_ID,
+                    "context_window": context_window,
+                }),
+            )
+            .unwrap()
+            .context
+            .tokens
+            .unwrap()
+    };
+
+    // Captured 1.5.25 idle push (offset 4334): input-only formula (14383 / 1048576 * 100).
+    let idle = tokens_for(json!({
+        "total_input_tokens": 14_383,
+        "total_output_tokens": 14,
+        "context_window_size": 1_048_576,
+        "used_percentage": 1.3716697692871094_f64,
+        "remaining_percentage": 98.62833023071289_f64,
+        "current_usage": {
+            "input_tokens": 2_052,
+            "output_tokens": 14,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 8_075
+        }
+    }));
+    assert_eq!(idle.current_context_tokens, Some(14_383));
+    assert_eq!(idle.used_tokens(), Some(14_383));
+
+    // Captured 1.5.25 transient current_usage: null push (question_waiting offset 4279):
+    // (10141 + 102) / 1048576 * 100 = 0.9768486022949219.
+    let transient = tokens_for(json!({
+        "total_input_tokens": 10_141,
+        "total_output_tokens": 102,
+        "context_window_size": 1_048_576,
+        "used_percentage": 0.9768486022949219_f64,
+        "remaining_percentage": 99.02315139770508_f64,
+        "current_usage": null
+    }));
+    assert_eq!(transient.current_context_tokens, Some(10_243));
+    assert_eq!(transient.used_tokens(), Some(10_243));
+
+    // Without used_percentage, current_context_tokens stays None and current_usage sum falls back.
+    let fallback = tokens_for(json!({
+        "context_window_size": 1_048_576,
+        "current_usage": {
+            "input_tokens": 2_052,
+            "output_tokens": 14,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": 8_075
+        }
+    }));
+    assert_eq!(fallback.current_context_tokens, None);
+    assert_eq!(fallback.used_tokens(), Some(10_127));
+
+    // Zero or absent window leaves current_context_tokens None.
+    assert_eq!(
+        tokens_for(json!({"context_window_size": 0, "used_percentage": 0.0}))
+            .current_context_tokens,
+        None
+    );
+    assert_eq!(
+        tokens_for(json!({"used_percentage": 25.0})).current_context_tokens,
+        None
+    );
+
+    // Out-of-range percentages clamp to [0, window].
+    assert_eq!(
+        tokens_for(json!({"context_window_size": 1_000, "used_percentage": -5.0}))
+            .current_context_tokens,
+        Some(0)
+    );
+    assert_eq!(
+        tokens_for(json!({"context_window_size": 1_000, "used_percentage": 150.0}))
+            .current_context_tokens,
+        Some(1_000)
+    );
+}
 #[test]
 fn statusline_splits_reasoning_qualifiers_off_model_id_and_display_name() {
     for (display, model, effort, thinking) in [

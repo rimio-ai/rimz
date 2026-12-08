@@ -3204,3 +3204,81 @@ fn a_correlated_zero_rich_call_stops_the_lifecycle_split_in_bar_and_legend() {
         "the lifecycle split alone segments the bar"
     );
 }
+
+#[test]
+fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
+    let theme = Theme::fixed(false);
+    // Captured agy 1.5.25 context_fill statusline push (offset 4334): used_percentage tracks
+    // total_input_tokens (14383 / 1048576 * 100 = 1.3716697692871094), not the smaller
+    // current_usage input sum (2052 + 0 + 8075 = 10127, 0.97%).
+    let captured_pct = 1.3716697692871094_f64;
+    let payload = serde_json::json!({
+        "cwd": "/workspace/sample",
+        "session_id": "00000000-0000-4000-8000-000000000004",
+        "conversation_id": "00000000-0000-4000-8000-000000000004",
+        "model": {
+            "id": "Gemini 4 Neon (Low)",
+            "display_name": "Gemini 4 Neon (Low)",
+            "effort": "low"
+        },
+        "version": "1.5.25",
+        "context_window": {
+            "total_input_tokens": 14_383,
+            "total_output_tokens": 14,
+            "context_window_size": 1_048_576,
+            "used_percentage": captured_pct,
+            "remaining_percentage": 98.62833023071289_f64,
+            "current_usage": {
+                "input_tokens": 2_052,
+                "output_tokens": 14,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 8_075
+            }
+        },
+        "product": "antigravity",
+        "agent_state": "idle"
+    });
+    let definition =
+        crate::agents::definition_by_kind("antigravity").expect("antigravity built-in");
+    let mut observed = definition
+        .observe_context("antigravity", &payload)
+        .expect("antigravity statusline projects context");
+    observed.context.observed_at = fixed_now();
+
+    let mut agy = agent(
+        "00000000-0000-4000-8000-000000000004",
+        "antigravity",
+        AgentStatus::Success,
+        Some("/repo/main"),
+        Some("main"),
+        Some("check context"),
+    );
+    agy.attach_context(Some(observed.context));
+    assert_eq!(agy.context_fill_pct(), Some(captured_pct));
+
+    let snapshot = snapshot_with(vec![agy]);
+    let row = snapshot.rows().next().expect("antigravity card row");
+    let meter = row.context_meter(crate::config::ContextMeterScale::Window);
+    assert_eq!(meter.precise_percent, Some(captured_pct));
+    assert_eq!(row.context_used_tokens(), Some(14_383));
+    assert_eq!(
+        row.as_agent().unwrap().call_split(),
+        None,
+        "uncorrelated current_usage split drops when current_context_tokens is authoritative"
+    );
+
+    let lines = group_lines_at_width(&snapshot, &theme, 0, 58);
+    let rendered = line_texts(&lines).join("\n");
+    assert!(
+        rendered.contains("1.4%"),
+        "gauge label must paint agy's reported fill, not 1.0%: {rendered}"
+    );
+    assert!(
+        rendered.contains("▤ 14k"),
+        "stats line must paint agy's 14383 tokens, not 10k: {rendered}"
+    );
+    assert!(
+        !rendered.contains("◌ 8k"),
+        "uncorrelated current_usage legend must not appear: {rendered}"
+    );
+}

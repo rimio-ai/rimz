@@ -1133,15 +1133,17 @@ pub struct AgentTokenUsage {
     pub used_percentage: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining_percentage: Option<u8>,
-    /// Provider-reported tokens currently occupying the context window when
-    /// their categories are unavailable. This authoritative numerator takes
+    /// Provider-reported tokens currently occupying the context window, used
+    /// when categories are unavailable or when the provider's own fill figure
+    /// disagrees with `current_usage`. This authoritative numerator takes
     /// precedence over a categorized split when both are present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_context_tokens: Option<u64>,
-    /// The most-recent API response's token composition. Its input side
-    /// (`input + cache_creation + cache_read`) is exactly what `used_percentage`
-    /// measures, so a renderer can color the context bar by where the window
-    /// went. Absent before the first API call and right after `/compact`.
+    /// The most-recent API response's token composition. When its input side
+    /// (`input + cache_creation + cache_read`) matches the reported fill
+    /// (`current_context_tokens`, or `used_percentage` when absent), a renderer
+    /// can color the context bar by where the window went. Absent before the
+    /// first API call and right after `/compact`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_usage: Option<AgentCurrentUsage>,
     /// Cumulative session-lifetime counters. These never establish context
