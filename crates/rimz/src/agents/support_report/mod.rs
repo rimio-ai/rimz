@@ -16,12 +16,13 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionSupport, action_report};
+use super::definition::AgentSpec;
 use super::registry::BUILTINS;
 use super::samples::{LoadedSample, Provenance, Step};
-use super::support_catalog::{self, CatalogElement, OBSERVATION_ELEMENTS};
+use super::support_catalog::{self, CatalogElement, OBSERVATION_ELEMENTS, ObservationElement};
 use collector::{ReplayedSample, UnmetCheckpoint, replay_sample};
 
-const REPORT_SCHEMA_VERSION: u32 = 1;
+const REPORT_SCHEMA_VERSION: u32 = 2;
 
 /// Full support report serialized to `crates/rimz/tests/support-report/report.json`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -65,7 +66,8 @@ struct ScenarioReport {
     unmet: Vec<UnmetCheckpoint>,
 }
 
-/// Observation element outcome in schema version 1 (`observed` or `untested`).
+/// Observation element outcome in schema version 2 (`observed`, `unsupported`, `not_applicable`,
+/// or `untested`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum ElementOutcome {
@@ -73,6 +75,10 @@ enum ElementOutcome {
         scenario: &'static str,
         provenance: Provenance,
     },
+    Unsupported {
+        reason: &'static str,
+    },
+    NotApplicable,
     Untested,
 }
 
@@ -112,6 +118,13 @@ struct ReplayedVersion<'a> {
 
 /// Replay `loaded` samples and assemble the complete [`SupportReport`].
 fn build_report(loaded: &[LoadedSample]) -> Result<SupportReport, String> {
+    build_report_with_elements(loaded, OBSERVATION_ELEMENTS)
+}
+
+fn build_report_with_elements(
+    loaded: &[LoadedSample],
+    observation_elements: &[ObservationElement],
+) -> Result<SupportReport, String> {
     let mut grouped: BTreeMap<&str, Vec<ReplayedVersion<'_>>> = BTreeMap::new();
     for entry in loaded {
         let replayed = replay_sample(&entry.sample)?;
@@ -131,7 +144,8 @@ fn build_report(loaded: &[LoadedSample]) -> Result<SupportReport, String> {
 
     let mut adapters = Vec::with_capacity(BUILTINS.len());
     for definition in BUILTINS {
-        let kind = definition.spec().kind;
+        let spec = definition.spec();
+        let kind = spec.kind;
         let actions = action_report(definition)
             .into_iter()
             .map(|(variant, support)| match support {
@@ -164,40 +178,39 @@ fn build_report(loaded: &[LoadedSample]) -> Result<SupportReport, String> {
                     })
                     .collect();
                 let elements = OrderedElementOutcomes(
-                    OBSERVATION_ELEMENTS
+                    observation_elements
                         .iter()
                         .map(|element| {
-                            let outcome = element
-                                .check
-                                .and_then(|check| {
-                                    let (loaded_entry, replayed) = replayed_entries
-                                        .iter()
-                                        .find(|(_, item)| item.scenario == check.scenario)?;
-                                    let witnesses = loaded_entry.sample.steps.iter().any(|step| {
-                                        matches!(
-                                            step,
-                                            Step::Checkpoint(cp) if check.witness.matches(cp)
-                                        )
-                                    });
-                                    (replayed.unmet.is_empty() && witnesses).then_some(
-                                        ElementOutcome::Observed {
-                                            scenario: check.scenario,
-                                            provenance: replayed.provenance,
-                                        },
+                            let observed = element.check.and_then(|check| {
+                                let (loaded_entry, replayed) = replayed_entries
+                                    .iter()
+                                    .find(|(_, item)| item.scenario == check.scenario)?;
+                                let witnesses = loaded_entry.sample.steps.iter().any(|step| {
+                                    matches!(
+                                        step,
+                                        Step::Checkpoint(cp) if check.witness.matches(cp)
                                     )
-                                })
-                                .unwrap_or(ElementOutcome::Untested);
-                            (element.id, outcome)
+                                });
+                                (replayed.unmet.is_empty() && witnesses).then_some(
+                                    ElementOutcome::Observed {
+                                        scenario: check.scenario,
+                                        provenance: replayed.provenance,
+                                    },
+                                )
+                            });
+                            let outcome =
+                                resolve_element_outcome(element, spec, version, observed)?;
+                            Ok((element.id, outcome))
                         })
-                        .collect(),
+                        .collect::<Result<Vec<_>, String>>()?,
                 );
-                VersionReport {
+                Ok(VersionReport {
                     version: version.to_owned(),
                     scenarios,
                     elements,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
 
         adapters.push(AdapterReport {
             kind,
@@ -212,6 +225,52 @@ fn build_report(loaded: &[LoadedSample]) -> Result<SupportReport, String> {
         elements: support_catalog::elements(),
         adapters,
     })
+}
+
+/// Resolve one observation element outcome with precedence
+/// `not_applicable > unsupported > observed/untested`, failing if sample evidence contradicts a
+/// catalog `Except` list or typed capability fact.
+fn resolve_element_outcome(
+    element: &ObservationElement,
+    spec: &AgentSpec,
+    version: &str,
+    observed: Option<ElementOutcome>,
+) -> Result<ElementOutcome, String> {
+    let not_applicable = element.applicability.excepts(spec.kind);
+    let unsupported_reason = element
+        .unsupported_if
+        .filter(|reason| reason.applies(spec, version));
+
+    if let Some(observed) = observed {
+        if not_applicable {
+            return Err(format!(
+                "support report contradiction for {} {} element `{}`: sample observed it, \
+                 but catalog applicability excepts `{}`",
+                spec.kind, version, element.id, spec.kind
+            ));
+        }
+        if let Some(reason) = unsupported_reason {
+            return Err(format!(
+                "support report contradiction for {} {} element `{}`: sample observed it, \
+                 but typed fact `{}` proves it unsupported",
+                spec.kind,
+                version,
+                element.id,
+                reason.id()
+            ));
+        }
+        return Ok(observed);
+    }
+
+    if not_applicable {
+        Ok(ElementOutcome::NotApplicable)
+    } else if let Some(reason) = unsupported_reason {
+        Ok(ElementOutcome::Unsupported {
+            reason: reason.id(),
+        })
+    } else {
+        Ok(ElementOutcome::Untested)
+    }
 }
 
 /// Render `report` as deterministic pretty JSON with a single trailing newline.

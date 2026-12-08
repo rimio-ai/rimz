@@ -7,13 +7,17 @@ use tempfile::TempDir;
 
 use super::collector::admit_decoded_hook;
 use super::{
-    AcceptedBaseline, ElementOutcome, build_report, first_diff_summary, parse_baseline,
-    read_baseline, render_baseline, render_report_json, replayed_keys, report_dir,
-    update_checked_in, verify_drift, verify_no_losses,
+    AcceptedBaseline, ElementOutcome, REPORT_SCHEMA_VERSION, build_report,
+    build_report_with_elements, first_diff_summary, parse_baseline, read_baseline, render_baseline,
+    render_report_json, replayed_keys, report_dir, update_checked_in, verify_drift,
+    verify_no_losses,
 };
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{Step, corpus, corpus_from};
 use crate::agents::state::AgentStatus;
+use crate::agents::support_catalog::{
+    Area, CheckWitness, ObservationElement, ObservationUnsupportedReason,
+};
 use crate::agents::{AgentHookClass, PROVIDER_REST_EVENT};
 
 const UPDATE_ENV: &str = "RIMZ_SUPPORT_REPORT";
@@ -555,7 +559,7 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
     let dir = TempDir::new().unwrap();
     let report_path = dir.path().join("report.json");
     let baseline_path = dir.path().join("accepted.txt");
-    let rendered = "{\n  \"schema_version\": 1\n}\n";
+    let rendered = format!("{{\n  \"schema_version\": {REPORT_SCHEMA_VERSION}\n}}\n");
     let keys = BTreeSet::from([
         "claude 1.0.0 element state.turn_starts".to_owned(),
         "claude 1.0.0 scenario turn_starts".to_owned(),
@@ -567,7 +571,7 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "# Header\nclaude 1.0.0 element state.turn_starts\nclaude 1.0.0 scenario turn_starts\n",
     )
     .unwrap();
-    let err = verify_drift(rendered, &keys, &report_path, &baseline_path)
+    let err = verify_drift(&rendered, &keys, &report_path, &baseline_path)
         .expect_err("missing report must fail drift check");
     assert!(
         err.contains("cannot read support report") && err.contains("cargo xtask support-report"),
@@ -575,8 +579,12 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
     );
 
     // 2. Mutated report file.
-    fs::write(&report_path, "{\n  \"schema_version\": 2\n}\n").unwrap();
-    let err = verify_drift(rendered, &keys, &report_path, &baseline_path)
+    let mutated = format!(
+        "{{\n  \"schema_version\": {}\n}}\n",
+        REPORT_SCHEMA_VERSION + 1
+    );
+    fs::write(&report_path, &mutated).unwrap();
+    let err = verify_drift(&rendered, &keys, &report_path, &baseline_path)
         .expect_err("mutated report must fail drift check");
     assert!(
         err.contains("differs from replay")
@@ -586,13 +594,13 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
     );
 
     // 3. Baseline lacking a replayed key.
-    fs::write(&report_path, rendered).unwrap();
+    fs::write(&report_path, &rendered).unwrap();
     fs::write(
         &baseline_path,
         "# Header\nclaude 1.0.0 scenario turn_starts\n",
     )
     .unwrap();
-    let err = verify_drift(rendered, &keys, &report_path, &baseline_path)
+    let err = verify_drift(&rendered, &keys, &report_path, &baseline_path)
         .expect_err("baseline lacking a replayed key must fail drift check");
     assert!(
         err.contains("is missing 1 replayed key(s)")
@@ -607,7 +615,7 @@ fn verify_drift_rejects_missing_report_mutated_report_and_missing_baseline_key()
         "# Header\nclaude 1.0.0 element state.turn_starts\nclaude 1.0.0 scenario turn_starts\n",
     )
     .unwrap();
-    verify_drift(rendered, &keys, &report_path, &baseline_path).expect("clean pair passes");
+    verify_drift(&rendered, &keys, &report_path, &baseline_path).expect("clean pair passes");
 }
 
 #[test]
@@ -630,5 +638,360 @@ fn first_diff_summary_reports_line_ending_or_trailing_newline_drift() {
     assert!(
         crlf_diff.contains("line ending") || crlf_diff.contains("trailing newline"),
         "expected line-ending or trailing-newline summary, got: {crlf_diff}"
+    );
+}
+
+fn find_outcome<'a>(
+    report: &'a super::SupportReport,
+    adapter_kind: &str,
+    version: &str,
+    element_id: &str,
+) -> &'a ElementOutcome {
+    report
+        .adapters
+        .iter()
+        .find(|adapter| adapter.kind == adapter_kind)
+        .unwrap_or_else(|| panic!("adapter `{adapter_kind}` missing"))
+        .versions
+        .iter()
+        .find(|entry| entry.version == version)
+        .unwrap_or_else(|| panic!("version `{adapter_kind} {version}` missing"))
+        .elements
+        .0
+        .iter()
+        .find_map(|(id, outcome)| (*id == element_id).then_some(outcome))
+        .unwrap_or_else(|| panic!("element `{element_id}` missing"))
+}
+
+fn claude_turn_starts_steps(session_id: &str) -> Value {
+    json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "hook",
+                "event": "UserPromptSubmit",
+                "payload": {
+                    "session_id": session_id,
+                    "cwd": "/workspace/sample",
+                    "permission_mode": "default",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Summarize layout."
+                }
+            }
+        },
+        { "kind": "checkpoint", "status": "running" }
+    ])
+}
+
+#[test]
+fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.296",
+        "turn_starts",
+        claude_turn_starts_steps("00000000-0000-4000-8000-000000000301"),
+    );
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "turn_starts",
+        claude_turn_starts_steps("00000000-0000-4000-8000-000000000302"),
+    );
+    write_fixture_sample(
+        dir.path(),
+        "codex",
+        "0.163.0",
+        "turn_starts",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "019a0000-0000-7000-8000-000000000303",
+                        "turn_id": "turn-0303",
+                        "transcript_path": null,
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "model": "gpt-5.5-codex",
+                        "permission_mode": "default",
+                        "prompt": "Summarize layout."
+                    }
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]),
+    );
+    write_fixture_sample(
+        dir.path(),
+        "antigravity",
+        "1.5.14",
+        "turn_starts",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "PreInvocation",
+                    "payload": {
+                        "conversationId": "00000000-0000-4000-8000-000000000304",
+                        "workspacePaths": ["/workspace/sample"],
+                        "modelName": "gemini-4-neon-high",
+                        "lastUserInput": "Summarize layout.",
+                        "hookEventName": "PreInvocation",
+                        "cwd": "/workspace/sample",
+                        "invocationNum": 0,
+                        "initialNumSteps": 1
+                    }
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]),
+    );
+    write_fixture_sample(
+        dir.path(),
+        "muse",
+        "1.4.9",
+        "turn_starts",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "01a14099-c659-78d2-bf18-e77de8ed4305",
+                        "turn_id": "01a14099-c8a5-7443-a8fd-66fd3e3f8305",
+                        "transcript_path": null,
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "model": "unknown",
+                        "permission_mode": "default",
+                        "prompt": "Summarize layout."
+                    }
+                }
+            },
+            { "kind": "checkpoint", "status": "running" }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("v2 fixture corpus loads");
+    let report = build_report(&loaded).expect("v2 fixture corpus replays");
+    assert_eq!(report.schema_version, 2);
+
+    // Sample-less adapters keep versions empty.
+    let grok = report
+        .adapters
+        .iter()
+        .find(|adapter| adapter.kind == "grok")
+        .expect("grok adapter present");
+    assert!(grok.versions.is_empty());
+
+    // Excepted elements read `not_applicable` and serialize as `{"state": "not_applicable"}`.
+    for (adapter, version, element) in [
+        ("claude", "2.1.296", "asks.auto_review_settles"),
+        ("claude", "2.1.296", "asks.hook_trust_consent"),
+        ("antigravity", "1.5.14", "state.follows_compact_rotation"),
+        ("antigravity", "1.5.14", "asks.auto_review_settles"),
+        ("antigravity", "1.5.14", "asks.hook_trust_consent"),
+    ] {
+        let outcome = find_outcome(&report, adapter, version, element);
+        assert_eq!(
+            *outcome,
+            ElementOutcome::NotApplicable,
+            "{adapter} {version} {element}"
+        );
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            json!({"state": "not_applicable"})
+        );
+    }
+
+    // Typed-unsupported elements read `unsupported` with the fact id, version-aware where needed.
+    for (adapter, version, element, reason) in [
+        (
+            "claude",
+            "2.1.296",
+            "state.no_request_alert",
+            "request_starts_unrecorded",
+        ),
+        (
+            "claude",
+            "2.1.296",
+            "state.closed_daemon_reaped",
+            "no_daemon_hooked_sessions",
+        ),
+        (
+            "codex",
+            "0.163.0",
+            "state.no_request_alert",
+            "request_starts_unrecorded",
+        ),
+        (
+            "codex",
+            "0.163.0",
+            "live_figures.default_window_fill",
+            "no_default_context_window",
+        ),
+        (
+            "antigravity",
+            "1.5.14",
+            "state.tool_loop_warning",
+            "no_tool_input_key",
+        ),
+        (
+            "antigravity",
+            "1.5.14",
+            "state.closed_daemon_reaped",
+            "no_daemon_hooked_sessions",
+        ),
+        (
+            "antigravity",
+            "1.5.14",
+            "state.no_request_alert",
+            "request_starts_unrecorded",
+        ),
+        (
+            "antigravity",
+            "1.5.14",
+            "live_figures.default_window_fill",
+            "no_default_context_window",
+        ),
+        (
+            "muse",
+            "1.4.9",
+            "account.weekly_allowance_size",
+            "no_plan_capacities",
+        ),
+        (
+            "muse",
+            "1.4.9",
+            "state.tool_loop_warning",
+            "no_tool_input_key",
+        ),
+        (
+            "muse",
+            "1.4.9",
+            "asks.auto_review_settles",
+            "no_auto_review_permission",
+        ),
+    ] {
+        let outcome = find_outcome(&report, adapter, version, element);
+        assert_eq!(
+            *outcome,
+            ElementOutcome::Unsupported { reason },
+            "{adapter} {version} {element}"
+        );
+        assert_eq!(
+            serde_json::to_value(outcome).unwrap(),
+            json!({"state": "unsupported", "reason": reason})
+        );
+    }
+
+    // Version floor met, missing samples, and elements without an exact fact stay `untested`.
+    for (adapter, version, element) in [
+        ("claude", "2.1.300", "state.no_request_alert"),
+        ("claude", "2.1.296", "state.turn_ends"),
+        ("claude", "2.1.296", "live_figures.default_window_fill"),
+        ("claude", "2.1.296", "state.tool_loop_warning"),
+        ("claude", "2.1.296", "account.weekly_allowance_size"),
+        ("codex", "0.163.0", "state.closed_daemon_reaped"),
+        ("codex", "0.163.0", "asks.auto_review_settles"),
+        ("codex", "0.163.0", "asks.hook_trust_consent"),
+    ] {
+        assert_eq!(
+            *find_outcome(&report, adapter, version, element),
+            ElementOutcome::Untested,
+            "{adapter} {version} {element}"
+        );
+    }
+
+    // Observed sample still yields Observed.
+    assert!(matches!(
+        find_outcome(&report, "claude", "2.1.296", "state.turn_starts"),
+        ElementOutcome::Observed {
+            scenario: "turn_starts",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn v2_precedence_and_contradiction_errors() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.296",
+        "turn_starts",
+        claude_turn_starts_steps("00000000-0000-4000-8000-000000000309"),
+    );
+    let loaded = corpus_from(dir.path()).expect("contradiction fixture loads");
+
+    // 1. Precedence: not_applicable beats unsupported when both apply and no sample observes it.
+    let precedence_elements = [ObservationElement::new(
+        "state.both_except_and_unsupported",
+        "T1",
+        Area::State,
+        "Test precedence between except and unsupported.",
+    )
+    .except(&["claude"])
+    .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded)];
+    let precedence_report = build_report_with_elements(&loaded, &precedence_elements)
+        .expect("non-observed element with both except and unsupported builds");
+    assert_eq!(
+        *find_outcome(
+            &precedence_report,
+            "claude",
+            "2.1.296",
+            "state.both_except_and_unsupported"
+        ),
+        ElementOutcome::NotApplicable
+    );
+
+    // 2. Contradiction: sample observes an element excepted by the catalog.
+    let excepted_observed = [ObservationElement::new(
+        "state.turn_starts",
+        "S7",
+        Area::State,
+        "Test contradiction against except.",
+    )
+    .except(&["claude"])
+    .with_check("turn_starts", CheckWitness::Status(AgentStatus::Running))];
+    let err = build_report_with_elements(&loaded, &excepted_observed)
+        .expect_err("observing an excepted element must fail build_report");
+    assert!(
+        err.contains("claude")
+            && err.contains("2.1.296")
+            && err.contains("state.turn_starts")
+            && err.contains("except"),
+        "unexpected except contradiction error: {err}"
+    );
+
+    // 3. Contradiction: sample observes an element proven unsupported by a typed fact.
+    let unsupported_observed = [ObservationElement::new(
+        "state.turn_starts",
+        "S7",
+        Area::State,
+        "Test contradiction against typed fact.",
+    )
+    .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded)
+    .with_check("turn_starts", CheckWitness::Status(AgentStatus::Running))];
+    let err = build_report_with_elements(&loaded, &unsupported_observed)
+        .expect_err("observing a typed-unsupported element must fail build_report");
+    assert!(
+        err.contains("claude")
+            && err.contains("2.1.296")
+            && err.contains("state.turn_starts")
+            && err.contains("request_starts_unrecorded"),
+        "unexpected unsupported contradiction error: {err}"
     );
 }
