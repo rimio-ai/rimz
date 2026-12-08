@@ -19,6 +19,8 @@ Write for the reader of the tree you are in. A page that serves two of these ser
 
 Each fact has one owning page. Every other page links to it with a half-line of orientation. When a section accumulates detail another page owns, move the detail and retarget every inbound link.
 
+Every `AGENTS.md` is in its reader's window on every turn, so each holds only what all work under its directory needs, and the root [AGENTS.md](../AGENTS.md) only what work of every kind needs. A trap tied to one function or type goes in that item's doc comment. A rule for one tree goes in that tree's `AGENTS.md`. A rule for one kind of change goes in the contributing page that owns that kind, and the `AGENTS.md` of the tree where such a change is made routes to it.
+
 ## Mechanics
 
 - Each paragraph, bullet, and table row is one line, never hard-wrapped.
