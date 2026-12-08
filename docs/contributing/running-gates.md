@@ -230,7 +230,7 @@ All of these run as `cargo xtask perf --bench hotpath -- <bench>`, before hand-o
 
 | Change | Benches |
 | --- | --- |
-| The snapshot fold or its reducer | The touched fold benches: `rollup_fold_warm`, `rollup_fold_unchanged`, `carryover_fold_cold`, `carryover_fold_cold_trimmed`, `carryover_fold_rebirth_warm`, `carryover_fold_placed_clear` |
+| The snapshot fold, its reducer, or the serde shape of a durable record it decodes (an event payload, `AgentState`) | The touched fold benches: `rollup_fold_warm`, `rollup_fold_unchanged`, `carryover_fold_cold`, `carryover_fold_cold_trimmed`, `carryover_fold_rebirth_warm`, `carryover_fold_placed_clear` |
 | `sidebar::enrich::enrich_core` or a step it calls | `enrich_cached` |
 | The room spend slice (`aggregate_scoped_rollups` in `crates/rimz/src/agents/spending/aggregate.rs` and what it calls) | `spending_live_scale_additional_workspace_scope`, `spending_live_scale_additional_workspace_partial_scope` |
 | The walker memo build (`SpendingWalker::ensure_memo`) | `spending_walk_cold`, `spending_live_scale_cold_hydrate` |
