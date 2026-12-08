@@ -149,6 +149,23 @@ impl InstalledWorkflows {
             })
     }
 
+    /// Each installed workflow name in sorted order, its claim resolution, and any pack names
+    /// overridden by a home copy (empty unless the resolution is [`ClaimResolution::Home`]).
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &ClaimResolution, Vec<&PackName>)> {
+        self.resolved.iter().map(|(name, resolution)| {
+            let mut overrides = Vec::new();
+            if matches!(resolution, ClaimResolution::Home(_)) {
+                overrides.extend(self.items.iter().filter_map(|item| {
+                    (item.name == *name && matches!(item.fate, ItemFate::Overridden { .. }))
+                        .then_some(&item.pack)
+                }));
+                overrides.sort();
+                overrides.dedup();
+            }
+            (name.as_str(), resolution, overrides)
+        })
+    }
+
     /// Each pack's workflow items with their fates, and each pack whose `workflows/` could not
     /// be read. An item that holds its name is read through `check` and is `Failed`, on one
     /// line, when refused; an excluded, overridden, or conflicting one is not read.
@@ -379,6 +396,75 @@ mod tests {
                     }
                 ),
                 ("crew".into(), "ship".into(), ItemFate::Excluded),
+            ]
+        );
+    }
+
+    #[test]
+    fn entries_reports_origin_overrides_and_conflicts_in_name_order() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let source = root.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("rimz-packs.toml"),
+            "[[pack]]\nname = 'crew'\ndescription = 'Crew'\npath = 'crew'\n\
+             [[pack]]\nname = 'tools'\ndescription = 'Tools'\npath = 'tools'\n",
+        )
+        .unwrap();
+        for dir in [
+            "crew/workflows/both",
+            "crew/workflows/drop",
+            "crew/workflows/override-one",
+            "crew/workflows/override-two",
+            "crew/workflows/ship",
+            "tools/workflows/both",
+            "tools/workflows/override-two",
+        ] {
+            write(&source.join(dir));
+        }
+        write(&home.join("workflows/local"));
+        write(&home.join("workflows/override-one"));
+        write(&home.join("workflows/override-two"));
+        crate::packs::install(&home, &source).unwrap();
+        crate::packs::exclude(
+            &home,
+            &"crew".parse().unwrap(),
+            &crate::packs::ExclusionTarget::Item(crate::packs::ItemKey {
+                kind: ItemType::Workflows,
+                name: "drop".into(),
+            }),
+        )
+        .unwrap();
+
+        let installed = InstalledWorkflows::load(&home).unwrap();
+        let summary: Vec<_> = installed
+            .entries()
+            .map(|(name, resolution, overrides)| {
+                let kind = match resolution {
+                    ClaimResolution::Home(_) => "home".to_owned(),
+                    ClaimResolution::Pack(claim) => format!("pack:{}", claim.pack),
+                    ClaimResolution::Conflict { claims, .. } => format!(
+                        "conflict:{}",
+                        claims
+                            .iter()
+                            .map(|claim| claim.pack.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    ),
+                };
+                let overrides: Vec<&str> = overrides.into_iter().map(PackName::as_str).collect();
+                (name.to_owned(), kind, overrides)
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("both".into(), "conflict:crew,tools".into(), vec![]),
+                ("local".into(), "home".into(), vec![]),
+                ("override-one".into(), "home".into(), vec!["crew"]),
+                ("override-two".into(), "home".into(), vec!["crew", "tools"]),
+                ("ship".into(), "pack:crew".into(), vec![]),
             ]
         );
     }

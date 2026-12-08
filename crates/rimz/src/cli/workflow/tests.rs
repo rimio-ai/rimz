@@ -199,3 +199,46 @@ fn wait_line_renders_done_result_in_readable_one_line_form() {
         );
     }
 }
+
+#[test]
+fn render_catalog_formats_blocks_sanitizes_per_line_and_handles_multi_pack_override() {
+    use rimz::launcher::workflow_start::{CatalogEntry, CatalogOrigin, CatalogStatus};
+    use rimz::packs::PackName;
+
+    let pack = |name: &str| name.parse::<PackName>().unwrap();
+    let entries = vec![
+        CatalogEntry {
+            name: "bad\x1b[31mname".into(),
+            origin: CatalogOrigin::Home {
+                overrides: vec![pack("crew"), pack("tools")],
+            },
+            status: CatalogStatus::Loaded {
+                description: "Line 1\nLine 2".into(),
+                args: Some("{\n  // \x1b[31mnote\x1b[0m\n  x: string,\n}".into()),
+            },
+        },
+        CatalogEntry {
+            name: "broken".into(),
+            origin: CatalogOrigin::Conflict {
+                packs: vec![pack("crew"), pack("tools")],
+            },
+            status: CatalogStatus::Error {
+                error: "conflict\nline 2".into(),
+            },
+        },
+    ];
+    let mut out = anstream::StripStream::new(Vec::new());
+    super::render_catalog(&entries, &mut out).unwrap();
+    let rendered = String::from_utf8(out.into_inner()).unwrap();
+    insta::assert_snapshot!(rendered, @r"
+    bad\u{1b}[31mname [home, overrides crew, tools]
+      Line 1\nLine 2
+      args: {
+              // \u{1b}[31mnote\u{1b}[0m
+              x: string,
+            }
+
+    broken [conflict: crew, tools]
+      error: conflict\nline 2
+    ");
+}
