@@ -444,99 +444,190 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
 }
 
 #[test]
-fn replay_rejects_provider_rest_observation() {
-    let statusline_dir = TempDir::new().unwrap();
+fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
+    let dir = TempDir::new().unwrap();
+    let pre_invocation = |id: &str| {
+        json!({
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "hook",
+                "event": "PreInvocation",
+                "payload": {
+                    "conversationId": id,
+                    "workspacePaths": ["/workspace/sample"],
+                    "modelName": "gemini-4-neon-high",
+                    "lastUserInput": "Run the smoke check.",
+                    "hookEventName": "PreInvocation",
+                    "cwd": "/workspace/sample",
+                    "invocationNum": 0,
+                    "initialNumSteps": 1
+                }
+            }
+        })
+    };
+    let clean_stop = |id: &str, offset_ms: u32| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": {
+                "type": "hook",
+                "event": "Stop",
+                "payload": {
+                    "conversationId": id,
+                    "workspacePaths": ["/workspace/sample"],
+                    "modelName": "gemini-4-neon-high",
+                    "lastUserInput": "Run the smoke check.",
+                    "hookEventName": "Stop",
+                    "cwd": "/workspace/sample",
+                    "terminationReason": "NO_TOOL_CALL",
+                    "error": "",
+                    "fullyIdle": true,
+                    "continuationActive": false
+                }
+            }
+        })
+    };
+    let idle_payload = |id: &str| {
+        json!({
+            "cwd": "/workspace/sample",
+            "session_id": id,
+            "conversation_id": id,
+            "version": "1.5.25",
+            "product": "antigravity",
+            "agent_state": "idle",
+            "task_count": 0,
+            "tool_confirmation_pending": false,
+            "context_window": {
+                "context_window_size": 1_048_576,
+                "used_percentage": 14.0,
+                "remaining_percentage": 86.0
+            }
+        })
+    };
+
+    // 1. Mid-turn statusline rest records context first, then interrupts the open turn.
+    let s1 = "00000000-0000-4000-8000-000000000201";
     write_fixture_sample(
-        statusline_dir.path(),
+        dir.path(),
         "antigravity",
         "1.5.25-fixture",
-        "turn_starts",
+        "rest_statusline_mid_turn",
         json!([
+            pre_invocation(s1),
+            { "kind": "checkpoint", "status": "running" },
             {
                 "kind": "input",
-                "offset_ms": 0,
-                "channel": {
-                    "type": "hook",
-                    "event": "PreInvocation",
-                    "payload": {
-                        "conversationId": "00000000-0000-4000-8000-000000000201",
-                        "workspacePaths": ["/workspace/sample"],
-                        "modelName": "gemini-4-neon-high",
-                        "lastUserInput": "Run the smoke check.",
-                        "hookEventName": "PreInvocation",
-                        "cwd": "/workspace/sample",
-                        "invocationNum": 0,
-                        "initialNumSteps": 1
-                    }
-                }
+                "offset_ms": 1000,
+                "channel": { "type": "statusline", "payload": idle_payload(s1) }
             },
+            { "kind": "checkpoint", "status": "idle", "context_fill_pct": 14 }
+        ]),
+    );
+
+    // 2. Post-Stop statusline rest keeps Success while still recording its context reading.
+    let s2 = "00000000-0000-4000-8000-000000000202";
+    write_fixture_sample(
+        dir.path(),
+        "antigravity",
+        "1.5.25-fixture",
+        "rest_statusline_post_stop",
+        json!([
+            pre_invocation(s2),
+            clean_stop(s2, 1000),
+            { "kind": "checkpoint", "status": "success" },
+            {
+                "kind": "input",
+                "offset_ms": 2000,
+                "channel": { "type": "statusline", "payload": idle_payload(s2) }
+            },
+            { "kind": "checkpoint", "status": "success", "context_fill_pct": 14 }
+        ]),
+    );
+
+    // 3. Mid-turn PROVIDER_REST_EVENT hook interrupts the open turn.
+    let s3 = "00000000-0000-4000-8000-000000000203";
+    write_fixture_sample(
+        dir.path(),
+        "antigravity",
+        "1.5.25-fixture",
+        "rest_hook_mid_turn",
+        json!([
+            pre_invocation(s3),
             {
                 "kind": "input",
                 "offset_ms": 1000,
                 "channel": {
-                    "type": "statusline",
-                    "payload": {
-                        "cwd": "/workspace/sample",
-                        "session_id": "00000000-0000-4000-8000-000000000201",
-                        "conversation_id": "00000000-0000-4000-8000-000000000201",
-                        "version": "1.5.25",
-                        "product": "antigravity",
-                        "agent_state": "idle",
-                        "task_count": 0,
-                        "tool_confirmation_pending": false
-                    }
-                }
-            },
-            { "kind": "checkpoint", "status": "running" }
-        ]),
-    );
-    let loaded = corpus_from(statusline_dir.path()).expect("rest statusline fixture loads");
-    let err = build_report(&loaded).expect_err("statusline provider rest must be refused");
-    assert!(
-        err.contains("antigravity")
-            && err.contains("1.5.25-fixture")
-            && err.contains("turn_starts")
-            && err.contains("provider rest is not replayed"),
-        "unexpected statusline rest error: {err}"
-    );
-
-    let hook_dir = TempDir::new().unwrap();
-    write_fixture_sample(
-        hook_dir.path(),
-        "antigravity",
-        "1.5.25-fixture",
-        "turn_ends",
-        json!([
-            {
-                "kind": "input",
-                "offset_ms": 0,
-                "channel": {
                     "type": "hook",
                     "event": PROVIDER_REST_EVENT,
-                    "payload": {
-                        "cwd": "/workspace/sample",
-                        "session_id": "00000000-0000-4000-8000-000000000202",
-                        "conversation_id": "00000000-0000-4000-8000-000000000202",
-                        "version": "1.5.25",
-                        "product": "antigravity",
-                        "agent_state": "idle",
-                        "task_count": 0,
-                        "tool_confirmation_pending": false
-                    }
+                    "payload": idle_payload(s3)
                 }
             },
             { "kind": "checkpoint", "status": "idle" }
         ]),
     );
-    let loaded = corpus_from(hook_dir.path()).expect("rest hook fixture loads");
-    let err = build_report(&loaded).expect_err("hook provider rest must be refused");
-    assert!(
-        err.contains("antigravity")
-            && err.contains("1.5.25-fixture")
-            && err.contains("turn_ends")
-            && err.contains("provider rest is not replayed"),
-        "unexpected hook rest error: {err}"
+
+    // 4. Post-Stop PROVIDER_REST_EVENT hook changes nothing.
+    let s4 = "00000000-0000-4000-8000-000000000204";
+    write_fixture_sample(
+        dir.path(),
+        "antigravity",
+        "1.5.25-fixture",
+        "rest_hook_post_stop",
+        json!([
+            pre_invocation(s4),
+            clean_stop(s4, 1000),
+            {
+                "kind": "input",
+                "offset_ms": 2000,
+                "channel": {
+                    "type": "hook",
+                    "event": PROVIDER_REST_EVENT,
+                    "payload": idle_payload(s4)
+                }
+            },
+            { "kind": "checkpoint", "status": "success" }
+        ]),
     );
+
+    // 5. Strict timestamp order: a rest at the same instant as the hook leaves the turn open.
+    let s5 = "00000000-0000-4000-8000-000000000205";
+    write_fixture_sample(
+        dir.path(),
+        "antigravity",
+        "1.5.25-fixture",
+        "rest_same_timestamp_ignored",
+        json!([
+            pre_invocation(s5),
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": { "type": "statusline", "payload": idle_payload(s5) }
+            },
+            { "kind": "checkpoint", "status": "running", "context_fill_pct": 14 }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("rest fixture corpus loads");
+    let report = build_report(&loaded).expect("provider rest samples replay cleanly");
+    let version = report
+        .adapters
+        .iter()
+        .find(|adapter| adapter.kind == "antigravity")
+        .expect("antigravity adapter present")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "1.5.25-fixture")
+        .expect("fixture version present");
+    assert_eq!(version.scenarios.len(), 5);
+    for scenario in &version.scenarios {
+        assert!(
+            scenario.unmet.is_empty(),
+            "scenario `{}` had unmet checkpoints: {:?}",
+            scenario.scenario,
+            scenario.unmet
+        );
+    }
 }
 
 #[test]

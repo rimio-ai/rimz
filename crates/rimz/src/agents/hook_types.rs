@@ -330,12 +330,6 @@ impl HookOutput {
         self.provider_rest().is_some()
     }
 
-    /// Whether this rest report rules out remaining background work, so a parked turn can finish.
-    pub fn provider_rest_ends_parked_turn(&self) -> bool {
-        self.provider_rest()
-            .is_some_and(ProviderRest::ends_parked_turn)
-    }
-
     /// Whether the payload alone shows this hook opens a provider-native subagent's first turn,
     /// though it names no parent: the hook path may then parent the child by its pane.
     pub fn opens_native_subagent(&self) -> bool {
