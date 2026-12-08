@@ -84,3 +84,90 @@ fn assert_identity_markers(tab: &rimz::mux::ResumeTab, channel: &str) {
         );
     }
 }
+
+/// On-disk shape of `lanes/sidebar-width.json` (`mux::width_target::WidthTargetFile`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+pub(in crate::backend) struct RoomWidthTargetFile {
+    pub(in crate::backend) permille: rimz::mux::WidthPermille,
+    #[serde(default)]
+    pub(in crate::backend) pinned: bool,
+}
+
+pub(in crate::backend) fn read_room_width_target(
+    runtime: &rimz::RuntimePaths,
+) -> Option<RoomWidthTargetFile> {
+    let bytes = std::fs::read(runtime.lane_path("sidebar-width.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+#[track_caller]
+pub(in crate::backend) fn wait_for_room_width_target(
+    runtime: &rimz::RuntimePaths,
+    timeout: std::time::Duration,
+    mut ready: impl FnMut(&RoomWidthTargetFile) -> bool,
+    label: &str,
+    evidence: impl FnOnce() -> String,
+) -> RoomWidthTargetFile {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let current = read_room_width_target(runtime);
+        if let Some(file) = current
+            && ready(&file)
+        {
+            return file;
+        }
+        if std::time::Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for {label}; last sidebar-width.json: {current:?}\n{}",
+                evidence(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+pub(in crate::backend) fn read_diag_events(
+    state: &rimz::StatePaths,
+    session: &str,
+) -> Vec<rimz::diag::record::DiagEnvelope> {
+    let diag = rimz::diag::DiagSink::under(
+        state.root.clone(),
+        state.workspace_id.clone(),
+        session,
+        None,
+    );
+    let Some(path) = diag.log_path() else {
+        return Vec::new();
+    };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => panic!("read room diagnostics {}: {err}", path.display()),
+    };
+    text.split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .filter_map(|line| serde_json::from_str::<rimz::diag::record::DiagEnvelope>(line).ok())
+        .collect()
+}
+
+pub(in crate::backend) fn mouse_adopt_intents(
+    events: &[rimz::diag::record::DiagEnvelope],
+) -> Vec<(
+    u16,
+    Option<u16>,
+    rimz::diag::record::SidebarWidthIntentVerdict,
+)> {
+    events
+        .iter()
+        .filter_map(|record| match record.event {
+            rimz::diag::record::DiagEvent::SidebarWidthIntent {
+                trigger: rimz::diag::record::SidebarWidthIntentTrigger::MouseAdopt,
+                own_cols,
+                target_cols,
+                verdict,
+                ..
+            } => Some((own_cols, target_cols, verdict)),
+            _ => None,
+        })
+        .collect()
+}

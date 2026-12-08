@@ -1,10 +1,18 @@
 #![allow(clippy::print_stdout)]
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU16;
+
+use rimz::diag::record::SidebarWidthIntentVerdict;
+use rimz::mux::WidthPermille;
 
 use super::support::*;
 use crate::backend::shared_view::{
     SidebarView, agent_layout, seed_agents, sidebar_view, wait_frame, wait_screen,
+};
+use crate::backend::{
+    RoomWidthTargetFile, mouse_adopt_intents, read_diag_events, read_room_width_target,
+    wait_for_room_width_target,
 };
 
 fn bottom_view(client: &mut AttachedTmuxClient, label: &str) -> SidebarView {
@@ -533,6 +541,350 @@ fn live_work_boundary_resize_is_audited() {
         })
         .count();
     assert_eq!(moves, 1, "expected one rate-limited boundary record");
+}
+
+#[test]
+fn manual_sidebar_resize_is_kept_pinned_and_spreads_to_other_windows() {
+    require_tmux!();
+    assert_manual_sidebar_resize_is_adopted(false);
+}
+
+#[test]
+fn manual_sidebar_resize_beside_floating_pane_is_kept_pinned_and_spreads() {
+    require_tmux!();
+    assert_manual_sidebar_resize_is_adopted(true);
+}
+
+#[track_caller]
+fn wait_for_tmux_pane_width(
+    server: &TmuxServer,
+    pane: &PaneId,
+    want: u64,
+    timeout: Duration,
+    label: &str,
+    evidence: impl FnOnce() -> String,
+) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let last = server.display(pane.raw(), "#{pane_width}");
+        if last.parse::<u64>().ok() == Some(want) {
+            return;
+        }
+        if Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for {label} ({pane} -> {want}, last={last:?})\n{}",
+                evidence(),
+            );
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn assert_manual_sidebar_resize_is_adopted(with_floating_pane: bool) {
+    const VIEW_COLS: u16 = 200;
+    const VIEW_ROWS: u16 = 50;
+    const INITIAL_COLS: u64 = 50;
+    const DRAGGED_COLS: u16 = 80;
+    const SETTLE: Duration = Duration::from_secs(3);
+    // Bound adoption well below EVENT_PANE_TTL (10 s) so a dropped verification
+    // pull cannot pass through the idle pane-cache TTL fallback, while keeping
+    // headroom above the ~2.5 s quiet-room pin on a loaded host.
+    const QUIET_PIN_BUDGET: Duration = Duration::from_secs(7);
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let server = TmuxServer::in_runtime_root(&env.runtime_root);
+    if with_floating_pane && !server.supports_floating_panes() {
+        crate::common::skip("tmux predates 3.7 floating panes");
+        return;
+    }
+    let session = if with_floating_pane {
+        "drag-adopt-float"
+    } else {
+        "drag-adopt-tiled"
+    };
+    server
+        .backend
+        .ensure_session(&session_opts(
+            session,
+            env.workspace_id.clone(),
+            &env.project_root,
+            &env.project_root,
+            Some((VIEW_COLS, VIEW_ROWS)),
+        ))
+        .expect("ensure session");
+    for (name, value) in [
+        ("RIMZ_HOME", env.rimz_home()),
+        ("XDG_STATE_HOME", env.state_root()),
+        ("XDG_RUNTIME_DIR", env.runtime_root.clone()),
+        ("XDG_CONFIG_HOME", env.config_root()),
+        ("HOME", env.home_root.clone()),
+        ("RIMZ_BIN", env.rimz_bin().to_path_buf()),
+    ] {
+        server.tmux(&[
+            "set-environment",
+            "-t",
+            session,
+            name,
+            value.to_str().expect("utf8 test path"),
+        ]);
+    }
+    let runtime = env.runtime_paths();
+    let state = env.state_path_for(&env.project_root);
+    let opts = SidebarPaneOptions {
+        runtime: runtime.clone(),
+        workspace_id: env.workspace_id.clone(),
+        project_root: env.project_root.clone(),
+        cwd: env.project_root.clone(),
+        ..sidebar_opts(
+            server._tempdir.path(),
+            session,
+            env.rimz_bin().to_path_buf(),
+            Some(VIEW_COLS),
+        )
+    };
+    server
+        .backend
+        .open_sidebar(&opts, &[])
+        .expect("open sidebar");
+    let visible = wait_for_sidebar_pane(&server, session, None);
+    let before_windows: BTreeSet<_> = list_session_panes(&server, session)
+        .into_iter()
+        .filter_map(|pane| pane.view_id)
+        .collect();
+    let visible_window = before_windows
+        .iter()
+        .next()
+        .expect("visible window id")
+        .clone();
+    server
+        .backend
+        .open_tab(&TabOptions {
+            env: Default::default(),
+            title: "other".to_owned(),
+            panes: LayoutPanes {
+                columns: vec![tiled_column(vec![PaneCmd {
+                    argv: vec!["sleep".to_owned(), "600".to_owned()],
+                    name: None,
+                }])],
+                focused_pane: 0,
+            },
+            focus: false,
+            dock_sidebar: true,
+            after: None,
+            sidebar: opts,
+        })
+        .expect("open second window");
+    let hidden_window = list_session_panes(&server, session)
+        .into_iter()
+        .filter_map(|pane| pane.view_id)
+        .find(|id| !before_windows.contains(id))
+        .expect("hidden window id");
+    let hidden = wait_for_sidebar_pane(&server, session, Some(&hidden_window));
+
+    let _client = AttachedTmuxClient::attach(&server.socket, session, VIEW_COLS, VIEW_ROWS);
+    wait_for_sidebar_heartbeat(&env);
+    server.wait_for_control_client(session);
+
+    let evidence = || {
+        let vis_w = server.display(visible.raw(), "#{pane_width}");
+        let hid_w = server.display(hidden.raw(), "#{pane_width}");
+        let events = read_diag_events(&state, session);
+        let intents = mouse_adopt_intents(&events);
+        format!(
+            "visible={visible}:{vis_w}, hidden={hidden}:{hid_w}, width_file={:?}, mouse_intents={intents:?}",
+            read_room_width_target(&runtime),
+        )
+    };
+
+    wait_for_tmux_pane_width(
+        &server,
+        &visible,
+        INITIAL_COLS,
+        Duration::from_secs(10),
+        "visible sidebar initial width",
+        evidence,
+    );
+    wait_for_tmux_pane_width(
+        &server,
+        &hidden,
+        INITIAL_COLS,
+        Duration::from_secs(10),
+        "hidden sidebar initial width",
+        evidence,
+    );
+    assert_eq!(
+        server.display(&visible_window, "#{window_width}"),
+        VIEW_COLS.to_string(),
+        "visible window width",
+    );
+    assert_eq!(
+        server.display(&hidden_window, "#{window_width}"),
+        VIEW_COLS.to_string(),
+        "hidden window width",
+    );
+    wait_for_room_width_target(
+        &runtime,
+        Duration::from_secs(15),
+        |file| !file.pinned,
+        "initial unpinned room width target",
+        evidence,
+    );
+    wait_frame(
+        &runtime,
+        |frame| {
+            let mut panes = frame.tabs.iter().flat_map(|tab| &tab.panes);
+            panes.any(|pane| pane.pane_id == visible)
+                && frame
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| &tab.panes)
+                    .any(|pane| pane.pane_id == hidden)
+        },
+        "host frame includes both windows' sidebars",
+    );
+
+    let floating_id = if with_floating_pane {
+        let raw = server.stdout(&[
+            "new-pane",
+            "-d",
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "-t",
+            &visible_window,
+            "sleep",
+            "600",
+        ]);
+        let floating = PaneId::from_parts(MuxName::Tmux, &raw);
+        wait_frame(
+            &runtime,
+            |frame| {
+                frame
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| &tab.panes)
+                    .any(|pane| pane.pane_id == floating && pane.is_floating)
+            },
+            "host frame observes the window's floating pane",
+        );
+        Some(floating)
+    } else {
+        None
+    };
+
+    // Wait past STRUCTURAL_GUARD_MS so siblings_stable_since_ms precedes the
+    // manual resize and opening the second window / floating pane is settled.
+    thread::sleep(SETTLE);
+    assert_eq!(
+        server.display(visible.raw(), "#{pane_width}"),
+        INITIAL_COLS.to_string(),
+        "pre-drag visible width drifted: {}",
+        evidence(),
+    );
+    assert!(
+        read_room_width_target(&runtime).is_some_and(|file| !file.pinned),
+        "room width file must stay unpinned before manual resize: {}",
+        evidence(),
+    );
+
+    // Resize the tiled sidebar (never the floating pane) and stay quiet.
+    let resized_at = Instant::now();
+    server.tmux(&[
+        "resize-pane",
+        "-t",
+        visible.raw(),
+        "-x",
+        &DRAGGED_COLS.to_string(),
+    ]);
+    wait_for_tmux_pane_width(
+        &server,
+        &visible,
+        u64::from(DRAGGED_COLS),
+        Duration::from_secs(5),
+        "visible sidebar reflects resize-pane",
+        evidence,
+    );
+
+    let pinned = wait_for_room_width_target(
+        &runtime,
+        QUIET_PIN_BUDGET.saturating_sub(resized_at.elapsed()),
+        |file| file.pinned,
+        "manual tmux resize pins sidebar-width.json within quiet pin budget",
+        evidence,
+    );
+    let pin_elapsed = resized_at.elapsed();
+    assert!(
+        pin_elapsed < QUIET_PIN_BUDGET,
+        "manual tmux resize took {pin_elapsed:?} to pin (must beat EVENT_PANE_TTL): {}",
+        evidence(),
+    );
+    let expected_share = WidthPermille::from_cols(
+        NonZeroU16::new(DRAGGED_COLS).expect("nonzero dragged cols"),
+        NonZeroU16::new(VIEW_COLS).expect("nonzero view cols"),
+    );
+    assert_eq!(
+        pinned,
+        RoomWidthTargetFile {
+            permille: expected_share,
+            pinned: true,
+        },
+        "sidebar-width.json must pin the dragged share: {}",
+        evidence(),
+    );
+
+    wait_for_tmux_pane_width(
+        &server,
+        &hidden,
+        u64::from(DRAGGED_COLS),
+        Duration::from_secs(10),
+        "hidden window sidebar follows manual resize",
+        evidence,
+    );
+    assert!(
+        resized_at.elapsed() < Duration::from_secs(15),
+        "manual tmux resize took {:?} to adopt and spread: {}",
+        resized_at.elapsed(),
+        evidence(),
+    );
+
+    thread::sleep(SETTLE);
+    assert_eq!(
+        server.display(visible.raw(), "#{pane_width}"),
+        DRAGGED_COLS.to_string(),
+        "visible sidebar snapped back after settling: {}",
+        evidence(),
+    );
+    assert_eq!(
+        server.display(hidden.raw(), "#{pane_width}"),
+        DRAGGED_COLS.to_string(),
+        "hidden sidebar drifted after settling: {}",
+        evidence(),
+    );
+    assert_eq!(
+        read_room_width_target(&runtime),
+        Some(pinned),
+        "room width pin drifted after settling",
+    );
+    if let Some(floating) = &floating_id {
+        assert!(
+            list_session_panes(&server, session)
+                .iter()
+                .any(|pane| pane.pane_id == *floating && pane.is_floating),
+            "floating pane {floating} disappeared during sidebar resize",
+        );
+    }
+
+    let events = read_diag_events(&state, session);
+    let intents = mouse_adopt_intents(&events);
+    assert!(
+        intents.iter().any(|&(own_cols, target_cols, verdict)| {
+            own_cols == DRAGGED_COLS
+                && target_cols == Some(DRAGGED_COLS)
+                && verdict == SidebarWidthIntentVerdict::Accepted
+        }),
+        "expected accepted mouse-adopt intent for {DRAGGED_COLS}: {intents:?}",
+    );
 }
 
 #[test]
