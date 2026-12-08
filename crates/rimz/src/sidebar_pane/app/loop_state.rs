@@ -1050,7 +1050,8 @@ impl LoopState {
             && own_view == self.views.mirror().own_view.as_ref()
             && !self.pane.should_exit
             && !self.pane.self_close.confirming_empty()
-            && self.pane.pending_focus_repair.is_none();
+            && self.pane.pending_focus_repair.is_none()
+            && !self.pane.width_control.classification_pending();
         hidden
             && self.inspect_view(|_, view| {
                 view.gate == GateState::default()
@@ -1873,7 +1874,7 @@ impl LoopState {
     }
 
     fn run_width_control_backstop(&mut self, terminal: &mut Terminal<PaneBackend>) {
-        self.pane.width_control.backstop(
+        if let Some(floor_ms) = self.pane.width_control.backstop(
             terminal.size().ok().map(|size| size.width),
             self.views
                 .mirror()
@@ -1882,7 +1883,11 @@ impl LoopState {
                 .map(|view| view.sibling_count),
             self.views.mirror().panes_observed_at_ms,
             &self.pane.diag,
-        );
+        ) {
+            self.pane
+                .fetch
+                .request(FetchRequest::fresh_topology(floor_ms));
+        }
     }
 
     #[cfg(test)]

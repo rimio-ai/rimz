@@ -156,6 +156,7 @@ fn warm_produce_folds_o_new_bytes() {
         exclude: None,
         min_pane_cache_ms: None,
         min_roots_cache_ms: None,
+        min_topology_produced_at_ms: None,
         hibernated_panes: Default::default(),
         agent_panes: Default::default(),
         diag: rimz::diag::DiagSink::disabled(),

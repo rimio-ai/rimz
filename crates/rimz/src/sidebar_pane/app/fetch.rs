@@ -1005,6 +1005,7 @@ impl FetchWorker {
             exclude: sink.witness(),
             min_pane_cache_ms: request.min_pane_cache_ms,
             min_roots_cache_ms: request.min_roots_cache_ms,
+            min_topology_produced_at_ms: request.min_topology_produced_at_ms,
             hibernated_panes,
             agent_panes,
             diag: self.diag.clone(),
@@ -1336,13 +1337,15 @@ fn notification_panes(notification: &Notification) -> Vec<PaneId> {
 
 /// One request to the fetch worker. The mode distinguishes topology freshness
 /// from manual recovery. A producing lane ignores retained pane frames observed
-/// before `min_pane_cache_ms` and worktree-root enumerations older than
-/// `min_roots_cache_ms`.
+/// before `min_pane_cache_ms`, worktree-root enumerations older than
+/// `min_roots_cache_ms`, and backend topology caches older than
+/// `min_topology_produced_at_ms`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct FetchRequest {
     mode: FetchMode,
     min_pane_cache_ms: Option<u64>,
     min_roots_cache_ms: Option<u64>,
+    min_topology_produced_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1378,6 +1381,7 @@ impl FetchRequest {
             mode: FetchMode::FreshPanes,
             min_pane_cache_ms: Some(now),
             min_roots_cache_ms: Some(now),
+            min_topology_produced_at_ms: None,
         }
     }
 
@@ -1387,6 +1391,18 @@ impl FetchRequest {
             mode: FetchMode::FreshPanes,
             min_pane_cache_ms: Some(crate::utils::time::unix_now_ms()),
             min_roots_cache_ms: None,
+            min_topology_produced_at_ms: None,
+        }
+    }
+
+    /// Force a pane-frame production whose underlying topology observation is at
+    /// least `min_topology_produced_at_ms` without flooring worktree roots.
+    pub(super) fn fresh_topology(min_topology_produced_at_ms: u64) -> Self {
+        Self {
+            mode: FetchMode::FreshPanes,
+            min_pane_cache_ms: None,
+            min_roots_cache_ms: None,
+            min_topology_produced_at_ms: Some(min_topology_produced_at_ms),
         }
     }
 
@@ -1396,6 +1412,7 @@ impl FetchRequest {
             mode: FetchMode::HardRefresh,
             min_pane_cache_ms: Some(now),
             min_roots_cache_ms: Some(now),
+            min_topology_produced_at_ms: None,
         }
     }
 
@@ -1419,10 +1436,18 @@ impl FetchRequest {
         self.min_roots_cache_ms.is_some()
     }
 
+    #[cfg(test)]
+    pub(super) fn topology_floor(self) -> Option<u64> {
+        self.min_topology_produced_at_ms
+    }
+
     pub(super) fn merge(&mut self, other: Self) {
         self.mode = self.mode.strongest(other.mode);
         self.min_pane_cache_ms = self.min_pane_cache_ms.max(other.min_pane_cache_ms);
         self.min_roots_cache_ms = self.min_roots_cache_ms.max(other.min_roots_cache_ms);
+        self.min_topology_produced_at_ms = self
+            .min_topology_produced_at_ms
+            .max(other.min_topology_produced_at_ms);
     }
 }
 

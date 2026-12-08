@@ -1719,7 +1719,7 @@ fn forced_zellij_production_over_fresh_cache_with_clients_spawns_no_mux_commands
             Some(now),
             Some(&own_id),
             &crate::diag::DiagSink::disabled(),
-            &mut |ctx, prior| ctx.produce(prior),
+            &mut |ctx, prior| ctx.produce(prior, None),
             &|_, _| panic!("forced Zellij production must not call sample_presence"),
             &|_| None,
         )
