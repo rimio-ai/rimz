@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "0 6 * * 1"
 
-# Pull requests are not scanned: the Rust analysis takes close to an hour,
+# Pull requests are not scanned: the Rust analysis takes about 15 minutes,
 # and CodeQL is not a required check. Every event keys on the commit, so each
 # landed default-branch commit is scanned.
 concurrency:
@@ -24,10 +24,7 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    # The Rust job took 40-60 minutes before test code left the scan, and
-    # timed out on about a quarter of its runs; the headroom keeps a slow
-    # runner from reporting the commit red.
-    timeout-minutes: 120
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -43,8 +40,6 @@ jobs:
       # Read the crates without `cfg(test)`, so inline test modules stay out
       # of the database. Test files are excluded by the config's paths-ignore.
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
-      RUST_SARIF: sarif-results/rust.sarif
-      FILTERED_RUST_SARIF: sarif-results/rust.filtered.sarif
     steps:
       - uses: actions/checkout@v7
 
@@ -58,44 +53,4 @@ jobs:
         with:
           # Default setup's category, so the alert series and its dismissals
           # carry over.
-          category: /language:${{ matrix.language }}
-          # The upload happens below, after the filter. `failure-only` still
-          # publishes diagnostics when the analysis itself fails.
-          upload: failure-only
-          # One file per job, named for CodeQL's own language id, which is
-          # not always the matrix alias (`javascript.sarif`).
-          output: sarif-results
-
-      # `rust/cleartext-logging` fires on test assertions that Debug-print a
-      # struct with a field named like a secret. Drop it in test files only
-      # (`tests.rs`, `*_tests.rs`, anything under a `tests/` directory);
-      # production paths keep the rule. A result goes only when every one of
-      # its locations matches. Test code is already kept out of the database
-      # (the config's paths-ignore and `cargo_cfg_overrides`), so this step
-      # is a backstop for a test file the patterns miss.
-      - name: Drop cleartext-logging results in test files
-        if: matrix.language == 'rust'
-        uses: advanced-security/filter-sarif@v1.1
-        with:
-          patterns: |
-            -**/tests.rs:rust/cleartext-logging
-            -**/tests/**:rust/cleartext-logging
-            -**/*_tests.rs:rust/cleartext-logging
-          input: ${{ env.RUST_SARIF }}
-          output: ${{ env.FILTERED_RUST_SARIF }}
-
-      - name: Report dropped results
-        if: matrix.language == 'rust'
-        run: |
-          before=$(jq '[.runs[].results[]] | length' "$RUST_SARIF")
-          after=$(jq '[.runs[].results[]] | length' "$FILTERED_RUST_SARIF")
-          echo "results before filter: $before"
-          echo "results after filter: $after"
-          echo "dropped: $((before - after))"
-
-      - uses: github/codeql-action/upload-sarif@v4
-        with:
-          # Rust names its filtered file: the directory would upload the raw
-          # results beside it. The other jobs' directory holds one file.
-          sarif_file: ${{ matrix.language == 'rust' && env.FILTERED_RUST_SARIF || 'sarif-results' }}
           category: /language:${{ matrix.language }}
