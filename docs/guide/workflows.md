@@ -48,10 +48,14 @@ A workflow that ships `tries/` files beside its script has walks written for you
 
 ```sh
 rimz workflow run review-change --args '{"base":"origin/main"}'
+rimz workflow run review-change --args - < job.json
+rimz workflow run review-change --args - <<'EOF'
+{"base": "origin/main"}
+EOF
 rimz workflow run land -w feat-x --timeout 3d
 ```
 
-`rimz workflow run <name>` finds your home copy first, then a pack's; a directory you name by path (`./review-change`) runs from wherever it is. It runs in the current checkout, or with `-w` in a RimZ-owned worktree, created from your configured base when missing. `--args` hands the script its `args` as JSON. A `workflow` call inside a script can pass `cwd` (absolute, or relative to its caller's base) to set the base directory for every `shell`, `watch`, `agent`, and `schedule` target under that call while keeping the run's room; a missing or non-directory `cwd` fails the call `invalid` before anything under it starts (`rimz workflow try` skips that check).
+`rimz workflow run <name>` finds your home copy first, then a pack's; a directory you name by path (`./review-change`) runs from wherever it is. It runs in the current checkout, or with `-w` in a RimZ-owned worktree, created from your configured base when missing. `--args` hands the script its `args` as JSON, or with `--args -` reads that JSON from stdin, as the heredoc and `< job.json` examples show. A `workflow` call inside a script can pass `cwd` (absolute, or relative to its caller's base) to set the base directory for every `shell`, `watch`, `agent`, and `schedule` target under that call while keeping the run's room; a missing or non-directory `cwd` fails the call `invalid` before anything under it starts (`rimz workflow try` skips that check).
 
 What it does on your machine, in order:
 

@@ -48,12 +48,15 @@ fn text(output: &Output) -> String {
 
 /// Start workflow `target` and return the run id its receipt names.
 fn start(env: &Env, target: &str) -> String {
-    let output = command(env, &["workflow", "run", target]);
-    assert!(output.status.success(), "{}", text(&output));
+    receipt_id(&command(env, &["workflow", "run", target]))
+}
+
+fn receipt_id(output: &Output) -> String {
+    assert!(output.status.success(), "{}", text(output));
     String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .find(|word| word.starts_with("wf_"))
-        .unwrap_or_else(|| panic!("the receipt names the run: {}", text(&output)))
+        .unwrap_or_else(|| panic!("the receipt names the run: {}", text(output)))
         .to_owned()
 }
 
@@ -1520,4 +1523,208 @@ fn workflow_toml_team_seat_hook_trust_refusal_advises_bare_kind() {
         !trace.contains("new-pane") && !trace.contains("new-tab"),
         "refused workflow launch must not open a mux pane or tab:\n{trace}"
     );
+}
+
+#[test]
+fn run_args_from_stdin_passes_value_checks_meta_args_and_refuses_bad_input() {
+    let env = room();
+    let dir = env.rimz_home().join("workflows/strict");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("workflow.js"),
+        "export const meta = {\n\
+           name: 'strict',\n\
+           description: 'Strict args',\n\
+           args: '{ base: string, limit?: integer }',\n\
+         }\n\
+         export default async function () { return args }\n",
+    )
+    .unwrap();
+
+    let run_with_stdin = |args: &[&str], payload: &str| {
+        let mut cmd = env.rimz();
+        cmd.current_dir(&env.project_root)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        env.spawn_payload(cmd, payload).wait_with_output().unwrap()
+    };
+
+    // Multiline JSON (heredoc / redirected file) through `--args -` reaches the run record and
+    // script identically to an inline value.
+    let run_stdin = run_with_stdin(
+        &["workflow", "run", "strict", "--args", "-"],
+        "{\n  \"base\": \"main\",\n  \"limit\": 2\n}\n",
+    );
+    let id = receipt_id(&run_stdin);
+    let (code, waited) = wait(&env, &id, "60s");
+    assert_eq!(code, Some(0), "{waited}");
+    let shown = show(&env, &id);
+    assert_eq!(
+        shown["record"]["args"],
+        json!({ "base": "main", "limit": 2 }),
+        "{shown:#}"
+    );
+    assert_eq!(
+        shown["record"]["ended"]["ending"],
+        json!({ "state": "done", "result": { "base": "main", "limit": 2 } }),
+        "{shown:#}"
+    );
+
+    let before_refusals = homes(&env);
+
+    // `meta.args` checks the value read from stdin just as it checks an inline value.
+    let bad_schema = run_with_stdin(
+        &["workflow", "run", "strict", "--args", "-"],
+        r#"{"base":"main","bogus":1}"#,
+    );
+    let said = text(&bad_schema);
+    assert_eq!(bad_schema.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains(
+            "the workflow's args do not fit its schema: `args` has unknown key `bogus`; expected one of `base`, `limit`"
+        ),
+        "{said}"
+    );
+
+    // Usage refusals exit 2.
+    for (label, argv, payload, expected_suffix) in [
+        (
+            "inline non-JSON",
+            &["workflow", "run", "strict", "--args", "{goal"][..],
+            "",
+            "`--args` is not JSON: key must be a string at line 1 column 2\n",
+        ),
+        (
+            "empty stdin",
+            &["workflow", "run", "strict", "--args", "-"][..],
+            "",
+            "`--args -`: stdin is empty; pipe the JSON in, e.g. `--args - < job.json`\n",
+        ),
+    ] {
+        let out = run_with_stdin(argv, payload);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{label}: {stderr}");
+        assert!(
+            stderr.ends_with(expected_suffix),
+            "{label}: expected suffix {expected_suffix:?}, got: {stderr:?}"
+        );
+        assert!(
+            out.stdout.is_empty(),
+            "{label}: unexpected stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    assert_eq!(
+        homes(&env),
+        before_refusals,
+        "refused starts must leave no run home"
+    );
+}
+
+#[cfg(unix)]
+fn run_on_pty(env: &Env, args: &[&str], extra_env: &[(&str, &str)]) -> (u32, String) {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: 40,
+            cols: 180,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .unwrap();
+    let mut command = CommandBuilder::new(env.rimz_bin());
+    env.pin_pty_command(&mut command);
+    for (key, value) in extra_env {
+        command.env(key, value);
+    }
+    command.args(args);
+    command.cwd(&env.project_root);
+    let mut child = pair.slave.spawn_command(command).unwrap();
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let output = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = reader.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).replace("\r\n", "\n")
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("command hung on terminal stdin ({args:?})");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    drop(pair.master);
+    (status.exit_code(), output.join().unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn args_stdin_refuses_terminal_on_run_try_and_in_view_forward() {
+    const EXPECTED: &str = "`--args -` reads JSON from stdin, which is a terminal; pipe or redirect it, e.g. `--args - < job.json`";
+
+    let env = room();
+    install(&env, "echo", "return args");
+    let script = env.project_root.join("script.js");
+    fs::write(
+        &script,
+        "export const meta = { name: 'echo', description: 'Returns its args' }\n\
+         export default async function () { return args }\n",
+    )
+    .unwrap();
+    let script_arg = script.to_string_lossy().into_owned();
+
+    struct Case<'a> {
+        label: &'a str,
+        argv: Vec<&'a str>,
+        extra_env: Vec<(&'a str, &'a str)>,
+    }
+    #[cfg(target_os = "linux")]
+    let missing_sock = env
+        .runtime_root
+        .join("missing-relay.sock")
+        .display()
+        .to_string();
+    let cases = [
+        Case {
+            label: "host run --args -",
+            argv: vec!["workflow", "run", "echo", "--args", "-"],
+            extra_env: vec![],
+        },
+        Case {
+            label: "try --args -",
+            argv: vec!["workflow", "try", &script_arg, "--args", "-"],
+            extra_env: vec![],
+        },
+        #[cfg(target_os = "linux")]
+        Case {
+            label: "in-view forward run --args -",
+            argv: vec!["workflow", "run", "echo", "--args", "-"],
+            extra_env: vec![
+                (rimz::config::Isolation::SCOPED_HOST_PATHS_ENV, "[]"),
+                ("RIMZ_HOST_MNT_NS", "0:0"),
+                ("RIMZ_HOST_RELAY", missing_sock.as_str()),
+            ],
+        },
+    ];
+
+    for case in cases {
+        let (code, output) = run_on_pty(&env, &case.argv, &case.extra_env);
+        assert_eq!(code, 2, "{}: {output:?}", case.label);
+        assert!(
+            output.contains(EXPECTED),
+            "{}: expected {EXPECTED:?} in {output:?}",
+            case.label
+        );
+    }
+    assert_eq!(homes(&env), 0, "terminal refusals must leave no run home");
 }

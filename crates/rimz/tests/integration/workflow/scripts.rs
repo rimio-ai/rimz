@@ -713,6 +713,10 @@ fn try_reads_a_nested_call_against_its_callers_directory() {
 }
 
 fn try_with(env: &Env, args: &[&str]) -> std::process::Output {
+    try_with_stdin(env, args, None)
+}
+
+fn try_with_stdin(env: &Env, args: &[&str], stdin: Option<&[u8]>) -> std::process::Output {
     let script = env.project_root.join("script.js");
     fs::write(
         &script,
@@ -720,26 +724,101 @@ fn try_with(env: &Env, args: &[&str]) -> std::process::Output {
          export default async function () { return args }\n",
     )
     .unwrap();
-    env.rimz()
-        .args(["workflow", "try"])
-        .arg(&script)
-        .args(args)
-        .output()
-        .unwrap()
+    let mut cmd = env.rimz();
+    cmd.args(["workflow", "try"]).arg(&script).args(args);
+    match stdin {
+        Some(payload) => {
+            cmd.stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            use std::io::Write as _;
+            let mut child = cmd.spawn().unwrap();
+            child.stdin.take().unwrap().write_all(payload).unwrap();
+            child.wait_with_output().unwrap()
+        }
+        None => cmd.output().unwrap(),
+    }
 }
 
 #[test]
 fn try_takes_any_json_value_as_its_args() {
     let env = Env::new();
-    let output = try_with(&env, &["--args", "-1"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(
-        output.status.code(),
-        Some(0),
-        "{stdout}{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(stdout, "echo: Returns its args\nreturns -1\n");
+    for (label, argv, stdin, expected) in [
+        ("inline -1", &["--args", "-1"][..], None, "-1"),
+        (
+            "inline quoted hyphen",
+            &["--args", r#""-""#][..],
+            None,
+            r#""-""#,
+        ),
+        (
+            "stdin --args -",
+            &["--args", "-"][..],
+            Some("{\n  \"goal\": \"ship\",\n  \"n\": 2\n}\n"),
+            r#"{"goal":"ship","n":2}"#,
+        ),
+        ("stdin --args=-", &["--args=-"][..], Some("-1"), "-1"),
+    ] {
+        let output = try_with_stdin(&env, argv, stdin.map(str::as_bytes));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{label}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            stdout,
+            format!("echo: Returns its args\nreturns {expected}\n"),
+            "{label}"
+        );
+    }
+
+    for (label, argv, stdin, expected_suffix) in [
+        (
+            "leading-space hyphen stays inline",
+            &["--args", " -"][..],
+            None,
+            "`--args` is not JSON: EOF while parsing a value at line 1 column 2\n",
+        ),
+        (
+            "empty stdin",
+            &["--args", "-"][..],
+            Some(b"".as_slice()),
+            "`--args -`: stdin is empty; pipe the JSON in, e.g. `--args - < job.json`\n",
+        ),
+        (
+            "whitespace-only stdin",
+            &["--args", "-"][..],
+            Some(b" \t\n".as_slice()),
+            "`--args -`: stdin is empty; pipe the JSON in, e.g. `--args - < job.json`\n",
+        ),
+        (
+            "non-JSON stdin",
+            &["--args", "-"][..],
+            Some(b"{goal".as_slice()),
+            "`--args -`: stdin is not JSON: key must be a string at line 1 column 2\n",
+        ),
+        (
+            "UTF-16 stdin",
+            &["--args", "-"][..],
+            Some(b"\xff\xfe{\x00}\x00".as_slice()),
+            "`--args -`: stdin is not JSON: expected value at line 1 column 1\n",
+        ),
+    ] {
+        let output = try_with_stdin(&env, argv, stdin);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{label}: {stderr}");
+        assert!(
+            stderr.ends_with(expected_suffix),
+            "{label}: expected suffix {expected_suffix:?}, got: {stderr:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "{label}: unexpected stdout: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
 }
 
 #[test]

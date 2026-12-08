@@ -396,7 +396,14 @@ pub(super) fn dispatch(preparsed: Option<Cli>) -> Result<()> {
     } else if let Some(spec) = forward_spec(cli.subcommand.as_ref())
         && rimz::config::Isolation::process_in_mount_view()
     {
+        use std::io::IsTerminal as _;
+
         globals.color.write_global();
+        if let Some(refusal) = spec.refuse_terminal_stdin
+            && std::io::stdin().is_terminal()
+        {
+            return Err(UsageError::new(refusal.to_owned()).into());
+        }
         if !spec.wants_stdin && spec.warn_ignored_stdin {
             send::warn_ignored_stdin();
         }
@@ -844,6 +851,7 @@ struct ForwardSpec {
     ignore_hangup: bool,
     wants_stdin: bool,
     warn_ignored_stdin: bool,
+    refuse_terminal_stdin: Option<&'static str>,
     detached_command: Option<&'static str>,
 }
 
@@ -853,6 +861,7 @@ impl ForwardSpec {
             ignore_hangup: false,
             wants_stdin: false,
             warn_ignored_stdin: false,
+            refuse_terminal_stdin: None,
             detached_command: None,
         }
     }
@@ -862,6 +871,7 @@ impl ForwardSpec {
             ignore_hangup: true,
             wants_stdin: false,
             warn_ignored_stdin: false,
+            refuse_terminal_stdin: None,
             detached_command: None,
         }
     }
@@ -871,6 +881,7 @@ impl ForwardSpec {
             ignore_hangup: false,
             wants_stdin: false,
             warn_ignored_stdin: false,
+            refuse_terminal_stdin: None,
             detached_command: Some(command),
         }
     }

@@ -1186,6 +1186,32 @@ fn forward_spec_matches_closed_cli_table() {
         );
     }
 
+    // `workflow run --args -` forwards stdin and refuses a terminal stdin in-view; inline `--args`
+    // and omitted `--args` do neither.
+    for argv in [
+        &["workflow", "run", "my-flow", "--args", "-"][..],
+        &["workflow", "run", "my-flow", "--args=-"][..],
+    ] {
+        let spec = parse(argv).unwrap();
+        assert!(
+            spec.wants_stdin && spec.refuse_terminal_stdin.is_some(),
+            "{argv:?} must forward stdin and refuse a terminal stdin: {spec:?}"
+        );
+    }
+    for argv in [
+        &["workflow", "run", "my-flow"][..],
+        &["workflow", "run", "my-flow", "--args", r#"{"a":1}"#][..],
+        &["workflow", "run", "my-flow", "--args", "-1"][..],
+        &["workflow", "run", "my-flow", "--args", r#""-""#][..],
+        &["workflow", "run", "my-flow", "--args", " -"][..],
+    ] {
+        let spec = parse(argv).unwrap();
+        assert!(
+            !spec.wants_stdin && spec.refuse_terminal_stdin.is_none(),
+            "{argv:?} must not forward stdin or refuse terminal stdin: {spec:?}"
+        );
+    }
+
     // Commands that must stay in the view.
     for argv in [
         &["agents"][..],
