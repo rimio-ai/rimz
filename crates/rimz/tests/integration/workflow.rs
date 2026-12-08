@@ -1728,3 +1728,187 @@ fn args_stdin_refuses_terminal_on_run_try_and_in_view_forward() {
     }
     assert_eq!(homes(&env), 0, "terminal refusals must leave no run home");
 }
+
+#[test]
+fn catalog_lists_home_workflows_multiline_args_errors_empty_and_json() {
+    let env = Env::new();
+
+    // Empty installed set: exits 0 without a room and prints the one-line empty state.
+    let empty = command(&env, &["workflow", "catalog"]);
+    assert!(empty.status.success(), "{}", text(&empty));
+    insta::assert_snapshot!(
+        String::from_utf8_lossy(&empty.stdout)
+            .replace(&env.agents_home().display().to_string(), "<home>"),
+        @"No workflows installed. Add <home>/workflows/<name>/workflow.js or install a pack with `rimz packs install crew`."
+    );
+    let empty_json = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(empty_json.status.success(), "{}", text(&empty_json));
+    let parsed_empty: Value = serde_json::from_slice(&empty_json.stdout)
+        .unwrap_or_else(|error| panic!("invalid JSON ({error}): {}", text(&empty_json)));
+    assert_eq!(parsed_empty, json!([]));
+
+    // Home workflow with no args (extends existing `install` fixture).
+    install(&env, "echo", "return 1");
+
+    // Home workflow with multi-line template-literal args and a folder name that differs from
+    // `meta.name`, plus a body that does not parse as JS so we prove no script runs.
+    let workflows = env.agents_home().join("workflows");
+    fs::create_dir_all(workflows.join("land")).unwrap();
+    fs::write(
+        workflows.join("land/workflow.js"),
+        concat!(
+            "export const meta = {\n",
+            "  name: 'land-script',\n",
+            "  description: 'Carry a finished PR to merge',\n",
+            "  args: `{\n",
+            "  pr?: integer,\n",
+            "  base?: string,\n",
+            "}`,\n",
+            "}\n",
+            "this is not valid js (\n",
+        ),
+    )
+    .unwrap();
+
+    // Home workflow carrying terminal escape sequences in description and multi-line args.
+    fs::create_dir_all(workflows.join("escapes")).unwrap();
+    fs::write(
+        workflows.join("escapes/workflow.js"),
+        concat!(
+            "export const meta = {\n",
+            "  name: 'escapes',\n",
+            "  description: 'safe \\x1b[31mred\\x1b[0m line\\r\\nsecond',\n",
+            "  args: `{\n",
+            "  // \\x1b[31mnote\\x1b[0m\n",
+            "  target: string,\n",
+            "}`,\n",
+            "}\n",
+            "export default async function () {}\n",
+        ),
+    )
+    .unwrap();
+
+    // Error rows: missing workflow.js, table-format workflow.toml, bad meta, unreadable script.
+    fs::create_dir_all(workflows.join("missing")).unwrap();
+    fs::create_dir_all(workflows.join("legacy")).unwrap();
+    fs::write(workflows.join("legacy/workflow.toml"), "name = 'legacy'\n").unwrap();
+    fs::create_dir_all(workflows.join("bad-meta")).unwrap();
+    fs::write(
+        workflows.join("bad-meta/workflow.js"),
+        "export default async function () {}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(workflows.join("unreadable")).unwrap();
+    fs::write(workflows.join("unreadable/workflow.js"), [0xff, 0xfe]).unwrap();
+
+    let human = command(&env, &["workflow", "catalog"]);
+    assert!(human.status.success(), "{}", text(&human));
+    assert!(
+        human.stderr.is_empty(),
+        "catalog must keep stderr empty on success: {}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    let normalized = stdout.replace(&env.agents_home().display().to_string(), "<home>");
+    insta::assert_snapshot!(normalized, @r"
+    bad-meta [home]
+      error: the workflow's script does not load: line 1: a workflow script starts with `export const meta = { name, description }`
+
+    echo [home]
+      a fixture
+      args: no args declared
+
+    escapes [home]
+      safe \u{1b}[31mred\u{1b}[0m line\r\nsecond
+      args: {
+              // \u{1b}[31mnote\u{1b}[0m
+              target: string,
+            }
+
+    land [home]
+      Carry a finished PR to merge
+      args: {
+              pr?: integer,
+              base?: string,
+            }
+
+    legacy [home]
+      error: <home>/workflows/legacy/workflow.toml is a table-format workflow, a format RimZ no longer runs; write its steps as a script in <home>/workflows/legacy/workflow.js (`rimz workflow types` prints the globals a script calls)
+
+    missing [home]
+      error: <home>/workflows/missing: no workflow.js here
+
+    unreadable [home]
+      error: reading <home>/workflows/unreadable/workflow.js: stream did not contain valid UTF-8
+    ");
+
+    let json_out = command(&env, &["workflow", "catalog", "--json"]);
+    assert!(json_out.status.success(), "{}", text(&json_out));
+    let rows: Value = serde_json::from_slice(&json_out.stdout)
+        .unwrap_or_else(|error| panic!("invalid JSON ({error}): {}", text(&json_out)));
+    assert_eq!(
+        rows,
+        json!([
+            {
+                "name": "bad-meta",
+                "origin": "home",
+                "error": "the workflow's script does not load: line 1: a workflow script starts with `export const meta = { name, description }`",
+            },
+            {
+                "name": "echo",
+                "origin": "home",
+                "description": "a fixture",
+            },
+            {
+                "name": "escapes",
+                "origin": "home",
+                "description": "safe \u{001b}[31mred\u{001b}[0m line\r\nsecond",
+                "args": "{\n  // \u{001b}[31mnote\u{001b}[0m\n  target: string,\n}",
+            },
+            {
+                "name": "land",
+                "origin": "home",
+                "description": "Carry a finished PR to merge",
+                "args": "{\n  pr?: integer,\n  base?: string,\n}",
+            },
+            {
+                "name": "legacy",
+                "origin": "home",
+                "error": format!(
+                    "{} is a table-format workflow, a format RimZ no longer runs; write its steps as a script in {} (`rimz workflow types` prints the globals a script calls)",
+                    workflows.join("legacy/workflow.toml").display(),
+                    workflows.join("legacy/workflow.js").display(),
+                ),
+            },
+            {
+                "name": "missing",
+                "origin": "home",
+                "error": format!("{}: no workflow.js here", workflows.join("missing").display()),
+            },
+            {
+                "name": "unreadable",
+                "origin": "home",
+                "error": format!(
+                    "reading {}: stream did not contain valid UTF-8",
+                    workflows.join("unreadable/workflow.js").display()
+                ),
+            },
+        ]),
+        "{rows:#}"
+    );
+
+    // Unreadable home workflows dir fails with exit 1 (ENOTDIR works for every uid, root included).
+    let broken = Env::new();
+    fs::create_dir_all(broken.agents_home()).unwrap();
+    fs::write(broken.agents_home().join("workflows"), "not a dir").unwrap();
+    let failed = command(&broken, &["workflow", "catalog"]);
+    assert_eq!(failed.status.code(), Some(1), "{}", text(&failed));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "reading {}:",
+            broken.agents_home().join("workflows").display()
+        )),
+        "{stderr}"
+    );
+}

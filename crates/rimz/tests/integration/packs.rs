@@ -1773,3 +1773,107 @@ fn pack_workflows_resolve_by_name_behind_home_copies_exclusions_and_conflicts() 
         )
     );
 }
+
+#[test]
+fn workflow_catalog_shows_pack_override_and_conflict_origins_and_hides_exclusions() {
+    let env = Env::new();
+    let source = installed(&env);
+    // `crew` already ships `ship` (no args), `.draft` (ignored by pack scan), and `notes` (no
+    // workflow.js, ignored by pack scan).
+    write(
+        source.join("crew/workflows/review/workflow.js"),
+        "export const meta = {\n\
+           name: 'review',\n\
+           description: 'Review a branch',\n\
+           args: '{ base?: string }',\n\
+         }\n\
+         export default async function () {}\n",
+    );
+    write(source.join("crew/workflows/both/workflow.js"), SHIP);
+    write(source.join("tools/workflows/both/workflow.js"), SHIP);
+    write(source.join("crew/workflows/drop/workflow.js"), SHIP);
+    env.rimz()
+        .args(["packs", "exclude", "crew:drop", "--type", "workflows"])
+        .assert()
+        .success();
+
+    // Home overrides `crew`'s `ship`, and a home dot entry resolves by name.
+    write(
+        env.agents_home().join("workflows/ship/workflow.js"),
+        "export const meta = {\n\
+           name: 'ship',\n\
+           description: 'Custom home ship',\n\
+           args: '{ target: string }',\n\
+         }\n\
+         export default async function () {}\n",
+    );
+    write(
+        env.agents_home().join("workflows/.draft/workflow.js"),
+        "export const meta = { name: 'draft', description: 'Local scratch' }\n\
+         export default async function () {}\n",
+    );
+
+    let human = env.rimz().args(["workflow", "catalog"]).output().unwrap();
+    assert!(
+        human.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&human.stdout),
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let normalized = String::from_utf8_lossy(&human.stdout)
+        .replace(&env.agents_home().display().to_string(), "<home>");
+    insta::assert_snapshot!(normalized, @r"
+    .draft [home]
+      Local scratch
+      args: no args declared
+
+    both [conflict: crew, tools]
+      error: pack conflict for `both`: crew (<home>/packs/source/crew/workflows/both), tools (<home>/packs/source/tools/workflows/both); exclude conflicting copies (`rimz packs exclude crew:both --type workflows` or `rimz packs exclude tools:both --type workflows`), or add a file of your own named `both`
+
+    review [pack: crew]
+      Review a branch
+      args: { base?: string }
+
+    ship [home, overrides crew]
+      Custom home ship
+      args: { target: string }
+    ");
+
+    let rows = json(&env, &["workflow", "catalog", "--json"]);
+    let entry = env.agents_home().join("packs/source");
+    assert_eq!(
+        rows,
+        serde_json::json!([
+            {
+                "name": ".draft",
+                "origin": "home",
+                "description": "Local scratch",
+            },
+            {
+                "name": "both",
+                "origin": "conflict",
+                "packs": ["crew", "tools"],
+                "error": format!(
+                    "pack conflict for `both`: crew ({}), tools ({}); exclude conflicting copies (`rimz packs exclude crew:both --type workflows` or `rimz packs exclude tools:both --type workflows`), or add a file of your own named `both`",
+                    entry.join("crew/workflows/both").display(),
+                    entry.join("tools/workflows/both").display(),
+                ),
+            },
+            {
+                "name": "review",
+                "origin": "pack",
+                "pack": "crew",
+                "description": "Review a branch",
+                "args": "{ base?: string }",
+            },
+            {
+                "name": "ship",
+                "origin": "home",
+                "overrides": ["crew"],
+                "description": "Custom home ship",
+                "args": "{ target: string }",
+            },
+        ]),
+        "{rows:#}"
+    );
+}

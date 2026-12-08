@@ -3407,7 +3407,8 @@ path = "crates/rimz/src/launcher"
 # `molt::MoltOverrides` carries `--harness`, `--model`, and `--effort` into replacement molt (+1).
 # `trust::non_room_account` and `trust::non_room_account_in` share the non-room-default account guard with the CLI (+2).
 # `answer` (`DEFAULT_ANSWER_WAIT`, `NativeAnswerDelivery`, `NativeAnswerOutcome`, `NativeAnswerErr`, `deliver_native_answer`, `transcript_has_answer`, `PaneHoldReason`, `check_pane_hold`) shares pane-locked native answer delivery and fail-closed focus/typing hold checks between `rimz answer` and the `auto-approve` helper (+9).
-surface-budget = 232
+# `workflow_start::catalog` with `CatalogEntry`, `CatalogOrigin`, and `CatalogStatus` exposes installed workflow catalog rows to the CLI (+4).
+surface-budget = 236
 
 [[verdict]]
 kind = "item"

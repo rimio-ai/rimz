@@ -11,11 +11,13 @@ use clap::{Args, Subcommand};
 use jiff::Timestamp;
 use rimz::disk::paths;
 use rimz::ids::WorkflowRunId;
-use rimz::launcher::workflow_start::{self, StartBy, StartRequest};
+use rimz::launcher::workflow_start::{
+    self, CatalogEntry, CatalogOrigin, CatalogStatus, StartBy, StartRequest,
+};
 use rimz::store::workflow_run::{self as records, Ending, Origin, Record, Starter};
 use serde_json::{Value, json};
 
-use super::render;
+use super::render::{self, palette};
 use crate::cli::render::announce::{MESSAGE_STOP_EXIT, write_message_stop};
 use crate::cli::usage::UsageError;
 
@@ -79,6 +81,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// List installed workflows with their origin, description, and declared args.
+    Catalog {
+        /// Print the workflow catalog as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show a run, or one of its steps.
     Show {
         #[arg(value_name = "RUN")]
@@ -124,7 +132,7 @@ enum Command {
         #[arg(long, value_name = "N")]
         max_launches: Option<u32>,
     },
-    /// Check that a workflow's script loads, and print its `meta`.
+    /// Check that a workflow's script loads, and print its name and description.
     Validate {
         /// Workflow name, or a directory or script file.
         #[arg(value_name = "NAME|DIR")]
@@ -225,6 +233,7 @@ pub(super) fn run(args: WorkflowArgs, globals: &super::GlobalFlags) -> Result<()
             Ok(())
         }
         Command::List { all, json } => list(all, json),
+        Command::Catalog { json } => catalog(json),
         Command::Show {
             id,
             step,
@@ -463,6 +472,92 @@ fn list(all: bool, json: bool) -> Result<()> {
     }
     table.render(&mut render::out())?;
     Ok(())
+}
+
+fn catalog(json: bool) -> Result<()> {
+    let entries = workflow_start::catalog()?;
+    if json {
+        return render::json_pretty(&entries);
+    }
+    if entries.is_empty() {
+        let dir = paths::workflows_dir_under(&paths::agents_home());
+        return render::finish(writeln!(
+            render::out(),
+            "No workflows installed. Add {}/<name>/workflow.js or install a pack with `rimz packs install crew`.",
+            dir.display()
+        ));
+    }
+    render::finish(render_catalog(&entries, &mut render::out()))
+}
+
+fn render_catalog(entries: &[CatalogEntry], w: &mut impl Write) -> std::io::Result<()> {
+    for (index, entry) in entries.iter().enumerate() {
+        if index > 0 {
+            writeln!(w)?;
+        }
+        let (origin_label, origin_style) = match &entry.origin {
+            CatalogOrigin::Home { overrides } if overrides.is_empty() => {
+                ("[home]".to_owned(), palette::muted())
+            }
+            CatalogOrigin::Home { overrides } => (
+                format!("[home, overrides {}]", join_pack_names(overrides)),
+                palette::muted(),
+            ),
+            CatalogOrigin::Pack { pack } => (format!("[pack: {pack}]"), palette::muted()),
+            CatalogOrigin::Conflict { packs } => (
+                format!("[conflict: {}]", join_pack_names(packs)),
+                palette::alarm(),
+            ),
+        };
+        writeln!(
+            w,
+            "{} {}",
+            render::paint(palette::body().bold(), &rimz::packs::one_line(&entry.name)),
+            render::paint(origin_style, &origin_label),
+        )?;
+        match &entry.status {
+            CatalogStatus::Loaded { description, args } => {
+                let description = rimz::packs::one_line(description);
+                if !description.is_empty() {
+                    writeln!(w, "  {description}")?;
+                }
+                let mut kv = render::KeyVals::new().indent(2);
+                match args {
+                    Some(raw) => {
+                        let lines: Vec<Vec<render::Cell>> = raw
+                            .lines()
+                            .map(|line| vec![render::cell(rimz::packs::one_line(line))])
+                            .collect();
+                        kv.push_lines("args", lines);
+                    }
+                    None => {
+                        kv.push(
+                            "args",
+                            render::cell("no args declared").fg(palette::muted()),
+                        );
+                    }
+                }
+                kv.render(w)?;
+            }
+            CatalogStatus::Error { error } => {
+                let mut kv = render::KeyVals::new().indent(2);
+                kv.push(
+                    "error",
+                    render::cell(rimz::packs::one_line(error)).fg(palette::alarm()),
+                );
+                kv.render(w)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn join_pack_names(packs: &[rimz::packs::PackName]) -> String {
+    packs
+        .iter()
+        .map(rimz::packs::PackName::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn show(

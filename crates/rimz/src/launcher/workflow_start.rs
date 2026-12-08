@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::Interaction;
@@ -44,21 +45,122 @@ fn unwritable_home(error: crate::disk::lock::LockErr, action: &str) -> anyhow::E
     ))
 }
 
+fn load_installed(agents_home: &Path) -> Result<crate::packs::InstalledWorkflows> {
+    crate::packs::InstalledWorkflows::load(agents_home).map_err(|error| {
+        anyhow!(
+            "reading {}: {error}",
+            paths::workflows_dir_under(agents_home).display()
+        )
+    })
+}
+
 /// The directory an installed workflow `name` resolves to, the RimZ home's before a pack's,
 /// whatever format it holds: none when nothing claims the name.
 pub fn installed_dir(name: &str) -> Result<Option<PathBuf>> {
-    let home = paths::agents_home();
-    let installed = crate::packs::InstalledWorkflows::load(&home).map_err(|error| {
-        anyhow!(
-            "reading {}: {error}",
-            paths::workflows_dir_under(&home).display()
-        )
-    })?;
+    let installed = load_installed(&paths::agents_home())?;
     let found = installed
         .find(name)
         .map_err(|conflict| anyhow!("{conflict}"))?
         .map(Path::to_owned);
     Ok(found)
+}
+
+/// One installed workflow in the catalog, keyed by its folder name (the name `rimz workflow run`
+/// takes).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CatalogEntry {
+    pub name: String,
+    #[serde(flatten)]
+    pub origin: CatalogOrigin,
+    #[serde(flatten)]
+    pub status: CatalogStatus,
+}
+
+/// Where an installed workflow's name was claimed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "origin", rename_all = "snake_case")]
+pub enum CatalogOrigin {
+    Home {
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        overrides: Vec<crate::packs::PackName>,
+    },
+    Pack {
+        pack: crate::packs::PackName,
+    },
+    Conflict {
+        packs: Vec<crate::packs::PackName>,
+    },
+}
+
+/// Metadata parsed from `workflow.js`, or why this catalog entry could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum CatalogStatus {
+    Loaded {
+        description: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        args: Option<String>,
+    },
+    Error {
+        error: String,
+    },
+}
+
+/// Every workflow name in the installed set, in name order, with its origin and parsed `meta`
+/// (or why its script or claim could not be read). Runs no script.
+pub fn catalog() -> Result<Vec<CatalogEntry>> {
+    let installed = load_installed(&paths::agents_home())?;
+    let mut rows = Vec::new();
+    for (name, resolution, overrides) in installed.entries() {
+        let (origin, status) = match resolution {
+            crate::packs::ClaimResolution::Home(dir) => (
+                CatalogOrigin::Home {
+                    overrides: overrides.into_iter().cloned().collect(),
+                },
+                read_catalog_status(dir),
+            ),
+            crate::packs::ClaimResolution::Pack(claim) => (
+                CatalogOrigin::Pack {
+                    pack: claim.pack.clone(),
+                },
+                read_catalog_status(&claim.path),
+            ),
+            crate::packs::ClaimResolution::Conflict { claims, message } => (
+                CatalogOrigin::Conflict {
+                    packs: claims.iter().map(|claim| claim.pack.clone()).collect(),
+                },
+                CatalogStatus::Error {
+                    error: message.clone(),
+                },
+            ),
+        };
+        rows.push(CatalogEntry {
+            name: name.to_owned(),
+            origin,
+            status,
+        });
+    }
+    Ok(rows)
+}
+
+fn read_catalog_status(dir: &Path) -> CatalogStatus {
+    match read_dir_meta(dir) {
+        Ok(meta) => CatalogStatus::Loaded {
+            description: meta.description,
+            args: meta.args.as_ref().map(|schema| schema.as_str().to_owned()),
+        },
+        Err(error) => CatalogStatus::Error {
+            error: format!("{error:#}"),
+        },
+    }
+}
+
+fn read_dir_meta(dir: &Path) -> Result<crate::harness::workflow_script::Meta> {
+    let script = require_script(dir)?;
+    let text = std::fs::read_to_string(&script)
+        .with_context(|| format!("reading {}", script.display()))?;
+    crate::harness::workflow_script::Meta::parse(&text)
+        .map_err(|error| anyhow!("the workflow's script does not load: {error}"))
 }
 
 /// The directory of the installed script workflow `name`: one an installed name resolves to
@@ -106,11 +208,7 @@ pub fn check_installed_args(name: &str, args: Option<&Value>) -> Result<()> {
     let target = Path::new(name);
     let lookup = installed_name(target).ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
     let dir = installed_dir(lookup)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
-    let script = require_script(&dir)?;
-    let text = std::fs::read_to_string(&script)
-        .with_context(|| format!("reading {}", script.display()))?;
-    let meta = crate::harness::workflow_script::Meta::parse(&text)
-        .map_err(|error| anyhow!("the workflow's script does not load: {error}"))?;
+    let meta = read_dir_meta(&dir)?;
     if let Some(refusal) = meta.args_refusal(args) {
         bail!("{refusal}");
     }
