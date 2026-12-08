@@ -198,7 +198,7 @@ impl<'a> PackOverride<'a> {
                 struct Parent {
                     extends: Option<String>,
                 }
-                if serde_saphyr::from_str::<Parent>(yaml)
+                if frontmatter::from_yaml::<Parent>(yaml)
                     .ok()
                     .and_then(|parent| parent.extends)
                     .as_deref()
@@ -354,6 +354,7 @@ impl<'a> PackOverride<'a> {
         struct Description {
             description: Option<String>,
         }
+        impl frontmatter::Frontmatter for Description {}
         let description: Description = frontmatter::parse(&self.item.path, yaml)?;
         frontmatter::description(
             &self.item.path,
@@ -394,8 +395,17 @@ impl<'a> PackOverride<'a> {
             if matches!(field.as_str(), "extends" | "name") {
                 return Err(refuse("customize writes this field itself".to_owned()));
             }
-            let parsed: serde_json::Value = serde_saphyr::from_str(value)
-                .map_err(|error| refuse(format!("is not one YAML value: {error}")))?;
+            let parsed = if field == "env" {
+                let env = frontmatter::parse_env_value(&self.item.path, value).map_err(refuse)?;
+                serde_json::Value::Object(
+                    env.into_iter()
+                        .map(|(k, v)| (k, serde_json::Value::String(v)))
+                        .collect(),
+                )
+            } else {
+                serde_saphyr::from_str(value)
+                    .map_err(|error| refuse(format!("is not one YAML value: {error}")))?
+            };
             match entries.iter_mut().find(|(key, _)| key == field) {
                 Some(entry) => entry.1 = parsed,
                 None => entries.push((field.clone(), parsed)),

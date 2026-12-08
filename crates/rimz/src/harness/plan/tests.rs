@@ -2667,6 +2667,7 @@ fn configured_profile(
         mcps: None,
         allowed_tools: None,
         args: args.map(str::to_owned),
+        env: Default::default(),
     }
 }
 

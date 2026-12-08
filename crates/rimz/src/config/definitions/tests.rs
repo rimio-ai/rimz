@@ -3171,13 +3171,13 @@ fn chains_inherit_launch_fields_but_render_each_own_craft() {
     definition(
         root.path(),
         "agents/parent.md",
-        "model: astra\ntools: [Bash, Skill]\nskills: [one]\nsubagents: [general]\nbudget: 2.5\nmodel-reminder: false\ntraits: [asking]",
+        "model: astra\ntools: [Bash, Skill]\nskills: [one]\nsubagents: [general]\nbudget: 2.5\nmodel-reminder: false\ntraits: [asking]\nenv:\n  PARENT_ONLY: \"1\"\n  OVERRIDE: parent\n  CLEAR_ME: set",
         "Parent\n\n${traits}",
     );
     definition(
         root.path(),
         "agents/child.md",
-        "extends: parent\neffort: low\nauto-compact: 200000\ntraits: [writing]\nskills: null\nsubagents: null",
+        "extends: parent\neffort: low\nauto-compact: 200000\ntraits: [writing]\nskills: null\nsubagents: null\nenv:\n  OVERRIDE: child\n  CLEAR_ME: \"\"\n  CHILD_ONLY: 2",
         "Child\n\n${traits}\n\n${shell}",
     );
     let loaded = clean(root.path());
@@ -3190,6 +3190,15 @@ fn chains_inherit_launch_fields_but_render_each_own_craft() {
     assert_eq!(child.model_reminder, Some(false));
     assert_eq!(child.skills, Some(vec![]));
     assert_eq!(child.subagents, Some(vec![]));
+    assert_eq!(
+        child.env,
+        BTreeMap::from([
+            ("CHILD_ONLY".to_owned(), "2".to_owned()),
+            ("CLEAR_ME".to_owned(), String::new()),
+            ("OVERRIDE".to_owned(), "child".to_owned()),
+            ("PARENT_ONLY".to_owned(), "1".to_owned()),
+        ])
+    );
     assert_eq!(
         texts(child),
         ["Parent\n\nAsk well.", "Child\n\nWrite well.\n\n${shell}"]
@@ -5782,14 +5791,24 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
     write(
         root.path(),
         "agents/claude.md",
-        "---\ndescription: Base\nharness: claude\nfast: on\ncode-mode: auto\neffort: low\nauto-compact: 300k\nmodel: opus\ntools: [Bash, Skill]\n---\nBase.",
+        "---\ndescription: Base\nharness: claude\nfast: on\ncode-mode: auto\neffort: low\nauto-compact: 300k\nmodel: opus\ntools: [Bash, Skill]\nenv: { BASE_ONLY: \"claude\", BASE_NUM: 1 }\n---\nBase.",
     );
     write(
         root.path(),
         "agents/minimax.md",
         "---\ndescription: Base\nharness: mcode\n---\nBase.",
     );
+    definition(
+        root.path(),
+        "agents/worker.md",
+        "harness: claude",
+        "Worker.",
+    );
     let loaded = clean(root.path());
+    let expected_base_env = BTreeMap::from([
+        ("BASE_NUM".to_owned(), "1".to_owned()),
+        ("BASE_ONLY".to_owned(), "claude".to_owned()),
+    ]);
     for profiles in [&loaded.agent_profiles, &loaded.subagent_profiles] {
         let base = &profiles.0["claude"];
         assert_eq!(
@@ -5801,6 +5820,7 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
                 base.auto_compact.as_deref(),
                 base.model.as_deref(),
                 base.tools.as_ref().map(crate::agents::ToolSet::bases),
+                &base.env,
             ),
             (
                 true,
@@ -5809,11 +5829,29 @@ fn kind_bases_take_every_profile_field_and_refuse_by_name() {
                 Some("low"),
                 Some("300k"),
                 Some("opus"),
-                Some(["Bash".to_owned(), "Skill".to_owned()].as_slice())
+                Some(["Bash".to_owned(), "Skill".to_owned()].as_slice()),
+                &expected_base_env,
             )
         );
         assert!(profiles.0["minimax"].kind_base);
+        assert!(profiles.0["minimax"].env.is_empty());
     }
+    assert!(
+        loaded.agent_profiles.0["worker"].env.is_empty(),
+        "harness base env must not fold into dependent profiles at load"
+    );
+    assert!(
+        loaded.agent_profiles.0["worker"]
+            .definition
+            .as_ref()
+            .unwrap()
+            .built_in_base("opencode")
+            .unwrap()
+            .env
+            .is_empty(),
+        "built-in harness base carries empty env"
+    );
+    std::fs::remove_file(root.path().join("agents/worker.md")).unwrap();
 
     definition(
         root.path(),
@@ -11317,5 +11355,849 @@ fn home_reserved_profile_name_fails_alone_without_blocking_other_launches() {
     assert!(
         me_detail.contains("agents/me.md") && me_detail.contains("@me"),
         "{me_detail}"
+    );
+}
+
+#[test]
+fn env_key_accepts_strings_and_plain_decimal_ints_and_refuses_other_shapes() {
+    let run_load = |root: &Path| {
+        load(
+            root,
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(crate::config::AutoCompactDefault::BuiltIn),
+        )
+    };
+
+    // Accepted forms: flow map, block map, empty map, plain & quoted strings, block scalar,
+    // explicit `!!str`, plain decimal integers (including `-0`, bounds, comments, CRLF,
+    // non-ASCII prefix, anchors/aliases), and YAML-1.1-bool-shaped env var names.
+    type AcceptedCase<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
+    let accepted: &[AcceptedCase<'_>] = &[
+        (
+            "flow_map",
+            "harness: pi\nenv: { KEY: \"value\", NUM: 1 }",
+            &[("KEY", "value"), ("NUM", "1")],
+        ),
+        (
+            "block_map",
+            "harness: pi\nenv:\n  FOO: bar\n  URL: http://localhost:8080\n  VER: 1.2.3\n  UPPER_HEX: 0X10\n  UPPER_OCT: 0O17\n  UPPER_BIN: 0B10\n  SIGNED_NAN_POS: +.nan\n  SIGNED_NAN_NEG: -.nan",
+            &[
+                ("FOO", "bar"),
+                ("SIGNED_NAN_NEG", "-.nan"),
+                ("SIGNED_NAN_POS", "+.nan"),
+                ("UPPER_BIN", "0B10"),
+                ("UPPER_HEX", "0X10"),
+                ("UPPER_OCT", "0O17"),
+                ("URL", "http://localhost:8080"),
+                ("VER", "1.2.3"),
+            ],
+        ),
+        ("empty_map", "harness: pi\nenv: {}", &[]),
+        (
+            "quoted_scalars_and_block_and_str_tag",
+            "harness: pi\nenv:\n  B1: \"true\"\n  B2: 'false'\n  B3: \"yes\"\n  B4: 'no'\n  B5: \"on\"\n  B6: 'off'\n  B7: \"y\"\n  B8: 'n'\n  F1: \"1.5\"\n  F2: \".inf\"\n  F3: \".nan\"\n  N1: \"null\"\n  N2: \"~\"\n  EMPTY: \"\"\n  H1: \"0x10\"\n  O1: \"0o17\"\n  BIN1: \"0b10\"\n  U1: \"1_000\"\n  P1: \"+1\"\n  Z1: \"007\"\n  Z2: \"-007\"\n  TAGGED: !!str 1\n  MULTILINE: |-\n    line1\n    line2",
+            &[
+                ("B1", "true"),
+                ("B2", "false"),
+                ("B3", "yes"),
+                ("B4", "no"),
+                ("B5", "on"),
+                ("B6", "off"),
+                ("B7", "y"),
+                ("B8", "n"),
+                ("BIN1", "0b10"),
+                ("EMPTY", ""),
+                ("F1", "1.5"),
+                ("F2", ".inf"),
+                ("F3", ".nan"),
+                ("H1", "0x10"),
+                ("MULTILINE", "line1\nline2"),
+                ("N1", "null"),
+                ("N2", "~"),
+                ("O1", "0o17"),
+                ("P1", "+1"),
+                ("TAGGED", "1"),
+                ("U1", "1_000"),
+                ("Z1", "007"),
+                ("Z2", "-007"),
+            ],
+        ),
+        (
+            "plain_decimal_ints_and_spans",
+            "harness: pi\nenv:\n  ZERO: 0\n  NEG_ZERO: -0\n  ONE: 1\n  NEG_ONE: -1\n  ANSWER: 42   # trailing comment\n  MIN_I64: -9223372036854775808\n  MAX_I64: 9223372036854775807\n  MAX_U64: 18446744073709551615\n  OVER_U64: 18446744073709551616\n  UNDER_I64: -9223372036854775809\n  HUGE_INT: 99999999999999999999999999999999999999999\n  ANCHOR: &port 8080\n  ALIAS: *port",
+            &[
+                ("ALIAS", "8080"),
+                ("ANCHOR", "8080"),
+                ("ANSWER", "42"),
+                ("HUGE_INT", "99999999999999999999999999999999999999999"),
+                ("MAX_I64", "9223372036854775807"),
+                ("MAX_U64", "18446744073709551615"),
+                ("MIN_I64", "-9223372036854775808"),
+                ("NEG_ONE", "-1"),
+                ("NEG_ZERO", "-0"),
+                ("ONE", "1"),
+                ("OVER_U64", "18446744073709551616"),
+                ("UNDER_I64", "-9223372036854775809"),
+                ("ZERO", "0"),
+            ],
+        ),
+        (
+            "bool_like_env_var_names",
+            "harness: pi\nenv:\n  ON: \"1\"\n  NO: \"0\"\n  Y: \"1\"\n  N: \"0\"",
+            &[("N", "0"), ("NO", "0"), ("ON", "1"), ("Y", "1")],
+        ),
+    ];
+    let mut accepted_mismatches = Vec::new();
+    for (label, fields, expected) in accepted {
+        let root = fixture();
+        definition(root.path(), "agents/probe.md", fields, "Probe.");
+        let loaded = run_load(root.path());
+        if !loaded.errors.is_empty() {
+            accepted_mismatches.push(format!("{label}: unexpected errors {:?}", loaded.errors));
+            continue;
+        }
+        let expected_map: BTreeMap<String, String> = expected
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let actual = &loaded.agent_profiles.0["probe"].env;
+        if actual != &expected_map {
+            accepted_mismatches.push(format!(
+                "{label}: expected {expected_map:?}, got {actual:?}"
+            ));
+        }
+    }
+    // Non-ASCII prefix and CRLF line endings keep byte-offset integer spans aligned.
+    {
+        let root = fixture();
+        write(
+            root.path(),
+            "agents/probe.md",
+            "---\r\ndescription: Café € 🚀\r\nharness: pi\r\nenv:\r\n  NUM: 123\r\n---\r\nBody.\r\n",
+        );
+        let loaded = run_load(root.path());
+        if !loaded.errors.is_empty() {
+            accepted_mismatches.push(format!("utf8_crlf: unexpected errors {:?}", loaded.errors));
+        } else {
+            let expected = BTreeMap::from([("NUM".to_owned(), "123".to_owned())]);
+            let actual = &loaded.agent_profiles.0["probe"].env;
+            if actual != &expected {
+                accepted_mismatches
+                    .push(format!("utf8_crlf: expected {expected:?}, got {actual:?}"));
+            }
+        }
+    }
+    assert!(
+        accepted_mismatches.is_empty(),
+        "accepted cases failed:\n{}",
+        accepted_mismatches.join("\n")
+    );
+
+    // Refused top-level `env:` shapes (list, null, blank, scalars).
+    let top_level_refused = [
+        (
+            "flow_list",
+            "env: [KEY=1]",
+            "sets `env:` as a list, not a map; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "block_list",
+            "env:\n  - KEY=1",
+            "sets `env:` as a list, not a map; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "null_value",
+            "env: null",
+            "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "tilde_null",
+            "env: ~",
+            "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "blank_value",
+            "env:",
+            "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "scalar_string",
+            "env: FOO=1",
+            "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "scalar_int",
+            "env: 1",
+            "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+        (
+            "scalar_bool",
+            "env: true",
+            "sets `env:` to a non-map value; write `env:` as a YAML mapping of `KEY: value` pairs",
+        ),
+    ];
+
+    // Refused value shapes inside `env:`: booleans (incl. YAML 1.1), floats (incl. non-finite),
+    // null/empty, non-plain integer spellings, nested lists, and nested maps.
+    let value_refused = [
+        ("bool_true", "KEY: true", "a boolean"),
+        ("bool_false", "KEY: false", "a boolean"),
+        ("bool_True", "KEY: True", "a boolean"),
+        ("bool_FALSE", "KEY: FALSE", "a boolean"),
+        ("bool_yes", "KEY: yes", "a boolean"),
+        ("bool_no", "KEY: no", "a boolean"),
+        ("bool_Yes", "KEY: Yes", "a boolean"),
+        ("bool_NO", "KEY: NO", "a boolean"),
+        ("bool_on", "KEY: on", "a boolean"),
+        ("bool_off", "KEY: off", "a boolean"),
+        ("bool_On", "KEY: On", "a boolean"),
+        ("bool_OFF", "KEY: OFF", "a boolean"),
+        ("bool_y", "KEY: y", "a boolean"),
+        ("bool_n", "KEY: n", "a boolean"),
+        ("bool_Y", "KEY: Y", "a boolean"),
+        ("bool_N", "KEY: N", "a boolean"),
+        ("bool_tagged", "KEY: !!bool \"true\"", "a boolean"),
+        ("float_pos", "KEY: 1.5", "a float"),
+        ("float_neg", "KEY: -0.5", "a float"),
+        ("float_whole", "KEY: 1.0", "a float"),
+        ("float_sci", "KEY: 1e5", "a float"),
+        ("float_neg_sci", "KEY: -1e-2", "a float"),
+        ("float_inf", "KEY: .inf", "a float"),
+        ("float_neg_inf", "KEY: -.inf", "a float"),
+        ("float_pos_inf", "KEY: +.inf", "a float"),
+        ("float_Inf", "KEY: .Inf", "a float"),
+        ("float_nan", "KEY: .nan", "a float"),
+        ("float_NaN", "KEY: .NaN", "a float"),
+        ("float_overflow", "KEY: 1e999", "a float"),
+        ("float_tagged", "KEY: !!float 1", "a float"),
+        ("null_word", "KEY: null", "null"),
+        ("null_cap", "KEY: Null", "null"),
+        ("null_upper", "KEY: NULL", "null"),
+        ("null_tilde", "KEY: ~", "null"),
+        ("null_empty", "KEY:", "null"),
+        ("null_tagged", "KEY: !!null \"\"", "null"),
+        ("int_hex", "KEY: 0x10", "a non-plain integer"),
+        ("int_neg_hex", "KEY: -0x10", "a non-plain integer"),
+        ("int_oct", "KEY: 0o17", "a non-plain integer"),
+        ("int_neg_oct", "KEY: -0o17", "a non-plain integer"),
+        ("int_bin", "KEY: 0b10", "a non-plain integer"),
+        ("int_neg_bin", "KEY: -0b10", "a non-plain integer"),
+        ("int_underscore", "KEY: 1_000", "a non-plain integer"),
+        ("int_neg_underscore", "KEY: -1_000", "a non-plain integer"),
+        ("int_plus", "KEY: +1", "a non-plain integer"),
+        ("int_plus_zero", "KEY: +0", "a non-plain integer"),
+        ("int_leading_zero", "KEY: 007", "a non-plain integer"),
+        ("int_neg_leading_zero", "KEY: -007", "a non-plain integer"),
+        ("int_plus_leading_zero", "KEY: +007", "a non-plain integer"),
+        ("int_double_zero", "KEY: 00", "a non-plain integer"),
+        (
+            "int_tagged_quoted",
+            "KEY: !!int \"1\"",
+            "a non-plain integer",
+        ),
+        (
+            "int_alias_hex",
+            "BAD: &h 0x10\n  KEY: *h",
+            "a non-plain integer",
+        ),
+        ("nested_list", "KEY: [1, 2]", "a list"),
+        ("nested_list_nonfinite", "KEY: [.inf]", "a list"),
+        ("nested_map", "KEY: { a: 1 }", "a map"),
+        ("nested_map_nonfinite", "KEY: { a: .nan }", "a map"),
+    ];
+
+    let mut refused_mismatches = Vec::new();
+    for (label, env_block, expected) in top_level_refused {
+        let root = fixture();
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("harness: pi\n{env_block}"),
+            "Probe.",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/probe.md");
+        if loaded.agent_profiles.0.contains_key("probe") {
+            refused_mismatches.push(format!("{label}: unexpectedly loaded"));
+            continue;
+        }
+        let actual = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.message.as_str());
+        if actual != Some(expected) {
+            refused_mismatches.push(format!(
+                "{label}: expected {expected:?}, got {actual:?} (all errors: {:?})",
+                loaded.errors
+            ));
+        }
+    }
+    for (label, entry, expected_kind) in value_refused {
+        let root = fixture();
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("harness: pi\nenv:\n  {entry}"),
+            "Probe.",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/probe.md");
+        if loaded.agent_profiles.0.contains_key("probe") {
+            refused_mismatches.push(format!("{label}: unexpectedly loaded"));
+            continue;
+        }
+        let expected_key = if label == "int_alias_hex" {
+            "BAD"
+        } else {
+            "KEY"
+        };
+        let expected = format!(
+            "sets `env.{expected_key}` to {expected_kind}; env values must be strings or plain decimal integers, so quote the value"
+        );
+        let actual = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.message.as_str());
+        if actual != Some(expected.as_str()) {
+            refused_mismatches.push(format!(
+                "{label}: expected {expected:?}, got {actual:?} (all errors: {:?})",
+                loaded.errors
+            ));
+        }
+    }
+    // Alias pointing to a non-plain hex integer anchored outside `env:` refuses via
+    // `spanned.defined`.
+    {
+        let root = fixture();
+        write(
+            root.path(),
+            "agents/probe.md",
+            "---\ndescription: &h 0x10\nharness: pi\nenv:\n  KEY: *h\n---\nProbe.\n",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/probe.md");
+        let expected = "sets `env.KEY` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value";
+        let actual = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.message.as_str());
+        if loaded.agent_profiles.0.contains_key("probe") || actual != Some(expected) {
+            refused_mismatches.push(format!(
+                "int_alias_external_hex: expected {expected:?}, got {actual:?} (all errors: {:?})",
+                loaded.errors
+            ));
+        }
+    }
+    // Invalid `env:` key names (empty, whitespace, NUL, `=`, leading `-`) refuse at load.
+    let key_refused = [
+        ("key_empty", "\"\": \"1\"", "\"\""),
+        ("key_space", "\"FOO PATH\": \"1\"", "\"FOO PATH\""),
+        ("key_tab", "\"FOO\\tBAR\": \"1\"", "\"FOO\\tBAR\""),
+        ("key_newline", "\"FOO\\nBAR\": \"1\"", "\"FOO\\nBAR\""),
+        ("key_nul", "\"FOO\\0BAR\": \"1\"", "\"FOO\\0BAR\""),
+        ("key_equals", "\"FOO=BAR\": \"1\"", "\"FOO=BAR\""),
+        ("key_leading_dash", "\"-BAD\": \"1\"", "\"-BAD\""),
+    ];
+    for (label, entry, expected_key) in key_refused {
+        let root = fixture();
+        definition(
+            root.path(),
+            "agents/probe.md",
+            &format!("harness: pi\nenv:\n  {entry}"),
+            "Probe.",
+        );
+        let loaded = run_load(root.path());
+        let path = root.path().join("agents/probe.md");
+        if loaded.agent_profiles.0.contains_key("probe") {
+            refused_mismatches.push(format!("{label}: unexpectedly loaded"));
+            continue;
+        }
+        let expected = format!(
+            "sets invalid `env` key {expected_key}; env keys must be non-empty, must not start \
+             with `-`, and must not contain `=`, whitespace, or NUL"
+        );
+        let actual = loaded
+            .errors
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.message.as_str());
+        if actual != Some(expected.as_str()) {
+            refused_mismatches.push(format!(
+                "{label}: expected {expected:?}, got {actual:?} (all errors: {:?})",
+                loaded.errors
+            ));
+        }
+    }
+    assert!(
+        refused_mismatches.is_empty(),
+        "refused cases failed:\n{}",
+        refused_mismatches.join("\n")
+    );
+
+    // `rimz packs customize --set env=...` validates generated frontmatter the same way.
+    {
+        let mut customize_mismatches = Vec::new();
+        for (label, raw, expected_reason) in [
+            (
+                "bool",
+                "{ DEBUG: true }",
+                "sets `env.DEBUG` to a boolean; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "list",
+                "[DEBUG=1]",
+                "sets `env:` as a list, not a map; write `env:` as a YAML mapping of `KEY: value` pairs",
+            ),
+            (
+                "hex",
+                "{ PORT: 0x10 }",
+                "sets `env.PORT` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "octal",
+                "{ PORT: 0o17 }",
+                "sets `env.PORT` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "binary",
+                "{ PORT: 0b10 }",
+                "sets `env.PORT` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "underscore",
+                "{ PORT: 1_000 }",
+                "sets `env.PORT` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "plus",
+                "{ PORT: +1 }",
+                "sets `env.PORT` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "leading_zero",
+                "{ PORT: 007 }",
+                "sets `env.PORT` to a non-plain integer; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "inf",
+                "{ INF: .inf }",
+                "sets `env.INF` to a float; env values must be strings or plain decimal integers, so quote the value",
+            ),
+            (
+                "bad_key_space",
+                "{ \"FOO PATH\": 1 }",
+                "sets invalid `env` key \"FOO PATH\"; env keys must be non-empty, must not start with `-`, and must not contain `=`, whitespace, or NUL",
+            ),
+        ] {
+            let root = fixture();
+            let pack = linked_pack(root.path(), "crew");
+            definition(
+                pack.path(),
+                "agents/worker.md",
+                "harness: pi",
+                "Pack worker.",
+            );
+            let loaded = run_load(root.path());
+            let item = loaded
+                .pack_items
+                .iter()
+                .find(|item| item.name == "worker")
+                .unwrap();
+            let expected = format!(
+                "--set env={raw}: {}: {expected_reason}",
+                item.path.display()
+            );
+            match customization::customize(
+                root.path(),
+                &[item],
+                false,
+                &[("env".to_owned(), raw.to_owned())],
+            ) {
+                Ok(written) => {
+                    customize_mismatches.push(format!("{label}: unexpectedly wrote {written:?}"));
+                }
+                Err(error) => {
+                    let actual = error.to_string();
+                    if actual != expected {
+                        customize_mismatches
+                            .push(format!("{label}: expected {expected:?}, got {actual:?}"));
+                    }
+                }
+            }
+        }
+        let root = fixture();
+        let pack = linked_pack(root.path(), "crew");
+        definition(
+            pack.path(),
+            "agents/worker.md",
+            "harness: pi",
+            "Pack worker.",
+        );
+        let loaded = run_load(root.path());
+        let item = loaded
+            .pack_items
+            .iter()
+            .find(|item| item.name == "worker")
+            .unwrap();
+        let bad_inject = customization::customize(
+            root.path(),
+            &[item],
+            false,
+            &[("env".to_owned(), "{ PORT: 1 }\nmode: yolo".to_owned())],
+        )
+        .expect_err("customize --set multi-key must refuse")
+        .to_string();
+        if !bad_inject.starts_with("--set env={ PORT: 1 }\nmode: yolo: is not one YAML value: ") {
+            customize_mismatches.push(format!("multi_key: unexpected error {bad_inject:?}"));
+        }
+        let written = customization::customize(
+            root.path(),
+            &[item],
+            false,
+            &[(
+                "env".to_owned(),
+                "{ DEBUG: \"1\", PORT: 8080, NEG_ZERO: -0, ONE: 1 }".to_owned(),
+            )],
+        )
+        .unwrap();
+        assert_eq!(written.len(), 1);
+        let stub = std::fs::read_to_string(&written[0]).unwrap();
+        if !stub.contains("\"NEG_ZERO\":\"-0\"") || !stub.contains("\"ONE\":\"1\"") {
+            customize_mismatches.push(format!(
+                "stub did not store validated env values as JSON strings:\n{stub}"
+            ));
+        }
+        let reloaded = clean(root.path());
+        let expected_env = BTreeMap::from([
+            ("DEBUG".to_owned(), "1".to_owned()),
+            ("NEG_ZERO".to_owned(), "-0".to_owned()),
+            ("ONE".to_owned(), "1".to_owned()),
+            ("PORT".to_owned(), "8080".to_owned()),
+        ]);
+        if reloaded.agent_profiles.0["worker"].env != expected_env {
+            customize_mismatches.push(format!(
+                "reloaded env mismatch: expected {expected_env:?}, got {:?}",
+                reloaded.agent_profiles.0["worker"].env
+            ));
+        }
+        assert!(
+            customize_mismatches.is_empty(),
+            "customize --set env cases failed:\n{}",
+            customize_mismatches.join("\n")
+        );
+    }
+}
+
+#[test]
+fn env_key_is_home_only_across_every_tree_while_inherited_home_env_loads() {
+    let run_load = |root: &Path| {
+        load(
+            root,
+            SkillCheck::Skip,
+            &CommandsConfig::default(),
+            &root.join("config.toml"),
+            &crate::config::tiers::TierConfig::default(),
+            Some(crate::config::AutoCompactDefault::BuiltIn),
+        )
+    };
+
+    let root = fixture();
+    // Home base, home agent, home subagent, and home parent all accept `env:`.
+    write(
+        root.path(),
+        "agents/claude.md",
+        "---\ndescription: Claude base\ntools: [Read]\nenv:\n  BASE_KEY: claude\n---\nBase.",
+    );
+    definition(
+        root.path(),
+        "agents/home-parent.md",
+        "harness: claude\nenv:\n  HOME_PARENT: \"1\"\n  SHARED: parent",
+        "Home parent.",
+    );
+    definition(
+        root.path(),
+        "agents/home-empty-child.md",
+        "extends: home-parent\nenv: {}",
+        "Empty env keeps parent.",
+    );
+    definition(
+        root.path(),
+        "agents/home-grandchild.md",
+        "extends: home-empty-child\nenv:\n  SHARED: grand\n  GRAND: 3",
+        "Grandchild.",
+    );
+    definition(
+        root.path(),
+        "subagents/home-sub.md",
+        "extends: home-parent\nenv:\n  SUB_ONLY: ok",
+        "Subagent extending direct parent.",
+    );
+    definition(
+        root.path(),
+        "subagents/home-sub-direct.md",
+        "harness: pi\nenv: { DIRECT_SUB: 9 }",
+        "Direct subagent.",
+    );
+    // Healthy shared namesake beside failing workflow-embedded file.
+    definition(
+        root.path(),
+        "agents/shared-wf.md",
+        "harness: pi\nenv: { SAFE: \"yes\" }",
+        "Shared home.",
+    );
+    // Team seat inherits its profile chain's `env:`.
+    write(
+        root.path(),
+        "teams/squad.md",
+        "---\ndescription: Squad\nleader: lead\nstages: [Work]\nroles:\n  - profile: home-grandchild\n    role: lead\n    owns: [Work]\n---\nPipeline.",
+    );
+
+    // Pack definitions: written `env:` refuses across agents, subagents, and harness bases
+    // (including `env: {}` and invalid values like `.inf`), while inheriting home parent env loads.
+    let pack = linked_pack(root.path(), "crew");
+    write(
+        pack.path(),
+        "agents/opencode.md",
+        "---\ndescription: Pack opencode base\nenv: { BAD_BASE: \"1\" }\n---\nBase.",
+    );
+    definition(
+        pack.path(),
+        "agents/pack-env.md",
+        "harness: pi\nenv: { PACK_KEY: \"1\" }",
+        "Pack agent with env.",
+    );
+    definition(
+        pack.path(),
+        "agents/pack-empty-env.md",
+        "harness: pi\nenv: {}",
+        "Pack agent with empty env.",
+    );
+    definition(
+        pack.path(),
+        "agents/pack-nonfinite-env.md",
+        "harness: pi\nenv: { BAD: .inf }",
+        "Pack agent with non-finite env.",
+    );
+    definition(
+        pack.path(),
+        "subagents/pack-sub-env.md",
+        "harness: pi\nenv: { SUB_PACK: \"1\" }",
+        "Pack subagent with env.",
+    );
+    definition(
+        pack.path(),
+        "agents/pack-inherits.md",
+        "extends: home-parent",
+        "Pack agent inheriting home env.",
+    );
+    definition(
+        pack.path(),
+        "subagents/pack-sub-inherits.md",
+        "extends: home-parent",
+        "Pack subagent inheriting home env.",
+    );
+
+    // Home workflow-embedded and pack workflow-embedded definitions refuse written `env:`,
+    // while workflow-embedded definitions extending a home parent inherit its `env:`.
+    write(root.path(), "workflows/land/workflow.js", "");
+    definition(
+        root.path(),
+        "workflows/land/agents/shared-wf.md",
+        "harness: pi\nenv: { WF_KEY: \"1\" }",
+        "Embedded agent with env.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/subagents/wf-sub-env.md",
+        "harness: pi\nenv: { WF_SUB: .nan }",
+        "Embedded subagent with env.",
+    );
+    definition(
+        root.path(),
+        "workflows/land/agents/wf-inherits.md",
+        "extends: home-parent",
+        "Embedded agent inheriting home env.",
+    );
+    write(pack.path(), "workflows/ship/workflow.js", "");
+    definition(
+        pack.path(),
+        "workflows/ship/agents/pack-wf-env.md",
+        "harness: pi\nenv: { PACK_WF: \"1\" }",
+        "Pack workflow-embedded agent with env.",
+    );
+
+    let loaded = run_load(root.path());
+
+    // Home definitions, chains, subagent cross-tree inheritance, and team seats load cleanly.
+    let home_parent_env = BTreeMap::from([
+        ("HOME_PARENT".to_owned(), "1".to_owned()),
+        ("SHARED".to_owned(), "parent".to_owned()),
+    ]);
+    assert_eq!(loaded.agent_profiles.0["home-parent"].env, home_parent_env);
+    assert_eq!(
+        loaded.agent_profiles.0["home-empty-child"].env, home_parent_env,
+        "empty child `env: {{}}` must keep parent keys"
+    );
+    let grand_env = BTreeMap::from([
+        ("GRAND".to_owned(), "3".to_owned()),
+        ("HOME_PARENT".to_owned(), "1".to_owned()),
+        ("SHARED".to_owned(), "grand".to_owned()),
+    ]);
+    assert_eq!(loaded.agent_profiles.0["home-grandchild"].env, grand_env);
+    assert_eq!(
+        loaded.agent_profiles.0["squad.lead"].env, grand_env,
+        "team seat must inherit its profile chain env without base env"
+    );
+    assert_eq!(
+        loaded.subagent_profiles.0["home-sub"].env,
+        BTreeMap::from([
+            ("HOME_PARENT".to_owned(), "1".to_owned()),
+            ("SHARED".to_owned(), "parent".to_owned()),
+            ("SUB_ONLY".to_owned(), "ok".to_owned()),
+        ])
+    );
+    assert_eq!(
+        loaded.subagent_profiles.0["home-sub-direct"].env,
+        BTreeMap::from([("DIRECT_SUB".to_owned(), "9".to_owned())])
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["shared-wf"].env,
+        BTreeMap::from([("SAFE".to_owned(), "yes".to_owned())])
+    );
+    // `DefinitionSource::build` under another kind keeps chain env without pulling base env.
+    let rebuilt = loaded.agent_profiles.0["home-grandchild"]
+        .definition
+        .as_ref()
+        .unwrap()
+        .build(None, "pi", None)
+        .unwrap();
+    assert_eq!(rebuilt.env, grand_env);
+
+    // Pack and workflow-embedded definitions WITHOUT written `env:` inherit home parent's `env:`.
+    assert_eq!(
+        loaded.agent_profiles.0["pack-inherits"].env,
+        home_parent_env
+    );
+    assert_eq!(
+        loaded.subagent_profiles.0["pack-sub-inherits"].env,
+        home_parent_env
+    );
+    assert_eq!(
+        loaded.agent_profiles.0["land~wf-inherits"].env,
+        home_parent_env
+    );
+
+    // Every pack definition that wrote `env:` fails with home-only refusal + pack exclusion fix.
+    let mut tier_mismatches = Vec::new();
+    for (name, rel_path, expected_tier, expect_exclude) in [
+        ("opencode", "agents/opencode.md", "pack", true),
+        ("pack-env", "agents/pack-env.md", "pack", true),
+        ("pack-empty-env", "agents/pack-empty-env.md", "pack", true),
+        (
+            "pack-nonfinite-env",
+            "agents/pack-nonfinite-env.md",
+            "pack",
+            true,
+        ),
+        ("pack-sub-env", "subagents/pack-sub-env.md", "pack", true),
+        (
+            "land~shared-wf",
+            "workflows/land/agents/shared-wf.md",
+            "workflow-embedded",
+            false,
+        ),
+        (
+            "land~wf-sub-env",
+            "workflows/land/subagents/wf-sub-env.md",
+            "workflow-embedded",
+            false,
+        ),
+        (
+            "ship~pack-wf-env",
+            "workflows/ship/agents/pack-wf-env.md",
+            "workflow-embedded",
+            false,
+        ),
+    ] {
+        if loaded.agent_profiles.0.contains_key(name)
+            || loaded.subagent_profiles.0.contains_key(name)
+        {
+            tier_mismatches.push(format!("{name}: unexpectedly loaded"));
+            continue;
+        }
+        let err = loaded.errors.iter().find(|e| e.path.ends_with(rel_path));
+        match err {
+            None => tier_mismatches.push(format!(
+                "{name}: missing error for {rel_path}; errors: {:?}",
+                loaded.errors
+            )),
+            Some(e) => {
+                let prefix = format!(
+                    "sets `env:`, which only home definitions may set; remove `env:` from this {expected_tier} definition and set it in a home definition instead"
+                );
+                let ok_prefix = if expect_exclude {
+                    e.message.starts_with(&prefix) && e.message.contains("rimz packs exclude")
+                } else {
+                    e.message == prefix
+                };
+                if !ok_prefix {
+                    tier_mismatches.push(format!(
+                        "{name}: unexpected message {:?} (expected prefix {prefix:?}, exclude={expect_exclude})",
+                        e.message
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        tier_mismatches.is_empty(),
+        "non-home env refusals failed:\n{}",
+        tier_mismatches.join("\n")
+    );
+    // Pack items with `env:` record `ItemFate::Failed` and `opencode` base failure is attributed.
+    for pack_name in [
+        "opencode",
+        "pack-env",
+        "pack-empty-env",
+        "pack-nonfinite-env",
+        "pack-sub-env",
+    ] {
+        let fate = &loaded
+            .pack_items
+            .iter()
+            .find(|item| item.name == pack_name)
+            .unwrap()
+            .fate;
+        assert!(
+            matches!(fate, ItemFate::Failed { message } if message.contains("only home definitions may set")),
+            "{pack_name}: {fate:?}"
+        );
+    }
+
+    // Team role writing `env:` refuses as an unknown field on `RoleFrontmatter`.
+    let team_root = fixture();
+    definition(team_root.path(), "agents/worker.md", "harness: pi", "W.");
+    write(
+        team_root.path(),
+        "teams/bad.md",
+        "---\ndescription: Bad\nleader: lead\nstages: [Work]\nroles:\n  - profile: worker\n    role: lead\n    owns: [Work]\n    env: { FOO: \"1\" }\n---\nBody.",
+    );
+    let team_loaded = run_load(team_root.path());
+    assert!(!team_loaded.teams.0.contains_key("bad"));
+    let team_err = team_loaded
+        .errors
+        .iter()
+        .find(|e| e.path.ends_with("teams/bad.md"))
+        .expect("team role env must fail");
+    assert!(
+        team_err.message.contains("unknown field `env`"),
+        "{}",
+        team_err.message
     );
 }

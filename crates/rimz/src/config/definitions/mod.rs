@@ -740,6 +740,9 @@ impl BaseLoad<'_> {
         built_in: bool,
     ) -> Result<(AgentFrontmatter, (Profile, Profile)), DefinitionErr> {
         let kind = definition.spec().kind;
+        if pack.is_some() {
+            refuse_non_home_env(path, yaml, "pack")?;
+        }
         let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
         fm.check_plus()
             .map_err(|message| DefinitionErr::new(path, message))?;
@@ -970,6 +973,19 @@ fn refuse_embedded_frontmatter(path: &Path, fm: &AgentFrontmatter) -> Result<(),
     Ok(())
 }
 
+fn refuse_non_home_env(path: &Path, yaml: &str, tier: &str) -> Result<(), DefinitionErr> {
+    if frontmatter::has_key(yaml, "env") {
+        return Err(DefinitionErr::new(
+            path,
+            format!(
+                "sets `env:`, which only home definitions may set; remove `env:` from this \
+                 {tier} definition and set it in a home definition instead"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Shared name check for ordinary definitions (Markdown and project TOML): safe identifier,
 /// not a provider runtime name, and valid in the launch namespace against `validate_teams`.
 fn check_definition_name(
@@ -1064,7 +1080,7 @@ fn load_embedded_workflows(
                     .ok()
                     .and_then(|text| {
                         let (yaml, _) = frontmatter::split(&path, &text).ok()?;
-                        serde_saphyr::from_str::<FrontmatterName>(yaml).ok()?.name
+                        frontmatter::from_yaml::<FrontmatterName>(yaml).ok()?.name
                     })
                     .unwrap_or(stem);
                 let stored_key = format!("{workflow}~{bare_name}");
@@ -1102,6 +1118,7 @@ fn load_embedded_workflows(
                         .read_text(&path)
                         .map_err(|error| DefinitionErr::new(&path, error.to_string()))?;
                     let (yaml, body) = frontmatter::split(&path, &text)?;
+                    refuse_non_home_env(&path, yaml, "workflow-embedded")?;
                     let fm: AgentFrontmatter = frontmatter::parse(&path, yaml)?;
                     fm.check_plus()
                         .map_err(|message| DefinitionErr::new(&path, message))?;
@@ -1365,6 +1382,9 @@ fn load_resolved(
                         ));
                     }
                     names.insert(key.clone(), path.clone());
+                }
+                if item.pack.is_some() {
+                    refuse_non_home_env(path, yaml, "pack")?;
                 }
                 let fm: AgentFrontmatter = frontmatter::parse(path, yaml)?;
                 fm.check_plus()

@@ -730,6 +730,7 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     );
     config.subagents.profiles.0.insert(
@@ -771,6 +772,7 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     );
     config.subagents.profiles.0.insert(
@@ -812,6 +814,7 @@ fn subagent_reports_exclude_agent_profiles_and_built_in_kinds() {
             seat_consensus_skill: false,
             mcps: None,
             args: None,
+            env: Default::default(),
         },
     );
 

@@ -1757,6 +1757,7 @@ fn profile(agent: &str, args: Option<&str>) -> Profile {
         seat_consensus_skill: false,
         mcps: None,
         args: args.map(ToOwned::to_owned),
+        env: Default::default(),
     }
 }
 
@@ -7064,4 +7065,58 @@ fn local_profiles_harness_bases_and_packs_may_set_auto_approve() {
         Some(crate::agents::PermissionMode::AutoApprove),
         "repo profile inherits user's local claude.md opt-in"
     );
+}
+
+#[test]
+fn project_toml_profiles_refuse_env_as_unknown_key() {
+    let home = tempdir().unwrap();
+    let project = tempdir().unwrap();
+    let (_, launch) = load_definitions_in_project(
+        home.path(),
+        project.path(),
+        &[],
+        "\"opus\"",
+        concat!(
+            "[profiles.bad_inline]\n",
+            "description = \"Inline env\"\n",
+            "harness = \"claude\"\n",
+            "env = { KEY = \"1\" }\n",
+            "[profiles.bad_table]\n",
+            "description = \"Table env\"\n",
+            "harness = \"claude\"\n",
+            "[profiles.bad_table.env]\n",
+            "KEY = \"1\"\n",
+            "[subagents.profiles.bad_sub]\n",
+            "description = \"Subagent env\"\n",
+            "harness = \"claude\"\n",
+            "env = { KEY = \"1\" }\n",
+        ),
+    );
+    let config_path = project.path().join(".rimz/config.toml");
+    let path_str = config_path.display().to_string();
+    let mut mismatches = Vec::new();
+    for (table, row) in [
+        ("profiles", "bad_inline"),
+        ("profiles", "bad_table"),
+        ("subagents.profiles", "bad_sub"),
+    ] {
+        if launch.profiles.0.contains_key(row) || launch.subagent_profiles.0.contains_key(row) {
+            mismatches.push(format!("[{table}.{row}]: unexpectedly loaded"));
+            continue;
+        }
+        match launch.definition_failure_for(row) {
+            None => mismatches.push(format!("[{table}.{row}]: missing failure detail")),
+            Some(detail) => {
+                let expected = format!(
+                    "{path_str}: [{table}.{row}]: has unknown key(s): `env`; remove or rename them"
+                );
+                if detail != expected {
+                    mismatches.push(format!(
+                        "[{table}.{row}]: expected {expected:?}, got {detail:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
