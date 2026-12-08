@@ -28,7 +28,7 @@ Every bullet here is an invariant, and a change to one is a product decision. [D
 The house style is explicit Rust, and [rust-conventions.md](./docs/contributing/rust-conventions.md) is its authority.
 
 - `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states, with a comment naming why the state is impossible.
-- Source comments wrap to 100 columns through `cargo xtask fmt --fix`, never bare `cargo fmt`; wrap by hand what rustfmt skips. The no-hard-wrap rule covers messages and Markdown, not source comments.
+- Source comments wrap to 100 columns through `cargo xtask fmt --fix`, never bare `cargo fmt`; wrap by hand what rustfmt skips.
 - A refactor you noticed on the way becomes a note unless it blocks you.
 - Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when the runtime shape changes, and [DESIGN.md](./DESIGN.md) only when a product or runtime invariant changes.
 - Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a pull request, except for moved-page link retargets ([docs/AGENTS.md](./docs/AGENTS.md)).
@@ -39,10 +39,9 @@ The house style is explicit Rust, and [rust-conventions.md](./docs/contributing/
 
 These hold for a change anywhere in the tree, and no gate catches a skipped one.
 
-- **Rule on every writer and reader.** Before you change a predicate, filter, guard, lookup, default, trigger claim, or when a field is set or cleared, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
+- **Rule on every writer and reader.** Before you change a predicate, guard, lookup, default, or when a field is set or cleared, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
 - **Name what a guard protects before you drop it.** Before you remove a condition, premise, or check, read why it is there (rustdoc, `git log -S '<condition>'`), say in the plan or hand-off what still protects that case, and delete any branches left redundant around it.
 - **Delete what a removed call served.** When a change removes a call or stops reading an input, delete each orphaned callee (and its `refactor-target.toml` lines) and any trigger that existed only for it; gate a test-only survivor to `#[cfg(test)]`, or move its tests to its replacement and delete it.
-- **Prove timing at the consumer.** That the producer emitted, or that a timestamp is fresh, is not evidence that the consumer saw it in time ([Timestamps and clocks](./docs/contributing/rust-conventions.md#timestamps-and-clocks)).
 - **Sweep the sentences you made false.** After a changed rule, name, set, output, path, argv, or refusal, grep the old stems across `docs/`, `AGENTS.md`, comments, help text, tests, and `refactor-target.toml`, and fix each hit before hand-off ([Sweeps](./docs/AGENTS.md#sweeps)).
 - **Run the tests that name what you changed.** Grep `crates/rimz/src` and `crates/rimz/tests` for the field, command, or message you changed, and run each module that names it ([Tests outside the change](./docs/contributing/running-gates.md#tests-outside-the-change)).
 
@@ -56,7 +55,7 @@ These hold for a change anywhere in the tree, and no gate catches a skipped one.
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never a bare `cargo test`, `cargo nextest run`, or a test binary: those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`.
 - Run no stress batch, mass repeat, or parallel copies of a test unless the user asks or allows it: the host is shared.
 - Stage new files with `git add -N` before `cargo xtask invariants` or a gate: the check reads tracked files only.
-- Read [running-gates.md](./docs/contributing/running-gates.md) before you [rebase](./docs/contributing/running-gates.md#rebasing) or select a test. Read [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before you write or delete a test. Read [flakes.md](./docs/contributing/flakes.md) before you run the live tier, report a failure you leave unfixed, or debug a flake. Read [probes.md](./docs/contributing/probes.md) before you plan a check that needs a real provider turn, build a probe by hand, isolate a home, or run a branch binary against real state.
+- Read [running-gates.md](./docs/contributing/running-gates.md) before you [rebase](./docs/contributing/running-gates.md#rebasing) or select a test; [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before you write or delete a test; [flakes.md](./docs/contributing/flakes.md) before you run the live tier, leave a failure unfixed, or debug a flake; and [probes.md](./docs/contributing/probes.md) before you plan a real provider turn, build a probe, isolate a home, or run a branch binary against real state.
 
 ## Code map
 
