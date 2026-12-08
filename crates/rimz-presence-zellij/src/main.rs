@@ -17,7 +17,8 @@ mod shell {
         self, PaneFields, RawPaneFocusFields, RawStablePaneFields, RawTabFocusFields,
     };
     use rimz_presence_zellij::wire::{
-        self, DUMP_TOPOLOGY_PIPE, FOCUSED_KEY_PIPE, GUARD_PIPE, KEY_PIPE, PALETTE_PIPE, RETIRE_PIPE,
+        self, DUMP_TOPOLOGY_PIPE, FOCUS_PANE_PIPE, FOCUSED_KEY_PIPE, GUARD_PIPE, KEY_PIPE,
+        PALETTE_PIPE, RETIRE_PIPE,
     };
     use zellij_tile::prelude::*;
     use zellij_utils::input::mouse::MouseEventType;
@@ -290,6 +291,17 @@ mod shell {
                 execute(engine.on_dump_topology_pipe(now, &host));
                 return false;
             }
+            if pipe_message.name == FOCUS_PANE_PIPE {
+                let payload = pipe_message.payload.as_deref();
+                let focus = payload.and_then(|_| focused_pane());
+                let host = ShellHost {
+                    commands: self.commands,
+                    last_failure: self.last_failure.as_ref(),
+                    zellij_version: &self.zellij_version,
+                };
+                execute(engine.on_focus_pane_pipe(payload, focus, now, &host));
+                return false;
+            }
             if pipe_message.name == RETIRE_PIPE {
                 execute(engine.on_retire_pipe(pipe_message.payload.as_deref()));
                 return false;
@@ -332,6 +344,7 @@ mod shell {
                 Effect::SetTimeout(delay_ms) => set_timeout(delay_ms as f64 / 1_000.0),
                 Effect::ListClients => list_clients(),
                 Effect::ClosePane(pane) => close_pane_with_id(zellij_pane_id(pane)),
+                Effect::FocusPane(pane) => focus_pane_with_id(zellij_pane_id(pane), false, false),
                 Effect::MovePane(direction) => {
                     move_pane_with_direction(zellij_direction(direction))
                 }

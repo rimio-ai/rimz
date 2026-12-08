@@ -4129,3 +4129,364 @@ fn topology_after_foreground_change_carries_overlaid_command() {
 
     assert_eq!(topology["panes"][0]["pane_command"], "vim README.md");
 }
+
+#[test]
+fn focus_pane_pipe_requires_grant_and_ignores_missing_or_invalid_payload() {
+    let host = FakeHost::default();
+    let mut engine = Engine::new(0, config());
+    let payload = Some(r#"{"target":"terminal_2","source":"terminal_1"}"#);
+
+    assert!(
+        engine
+            .on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(1)), 10, &host)
+            .is_empty(),
+        "ungranted replica must ignore focus pipe",
+    );
+
+    grant(&mut engine, 20, &host);
+    let _ = engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 25, &host);
+    seed_manifest(&mut engine, tabs(vec![pane(1), pane(2)]), 30, &host);
+
+    assert!(
+        engine
+            .on_focus_pane_pipe(None, Some(ProjectedPaneId::Terminal(1)), 100, &host)
+            .is_empty(),
+        "None EOF payload must be ignored",
+    );
+    assert!(
+        engine
+            .on_focus_pane_pipe(
+                Some("not-json"),
+                Some(ProjectedPaneId::Terminal(1)),
+                100,
+                &host
+            )
+            .is_empty(),
+        "invalid payload must be ignored",
+    );
+}
+
+#[test]
+fn focus_pane_pipe_focuses_only_when_own_focus_matches_source_and_bypasses_mute() {
+    let host = FakeHost::default();
+    let payload = Some(r#"{"target":"terminal_2","source":"terminal_1"}"#);
+
+    // Unmuted replica focused on the source focuses the target and immediately
+    // queues a post-focus ListClients after FocusPane.
+    let mut acting = Engine::new(0, config());
+    grant(&mut acting, 1, &host);
+    let _ = acting.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 5, &host);
+    seed_manifest(&mut acting, tabs(vec![pane(1), pane(2)]), 10, &host);
+    let _ = acting.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 15, &host);
+
+    let effects =
+        acting.on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(1)), 100, &host);
+    assert_eq!(
+        effects.first(),
+        Some(&Effect::FocusPane(ProjectedPaneId::Terminal(2))),
+        "{effects:?}",
+    );
+    let focus_pos = effects
+        .iter()
+        .position(|effect| *effect == Effect::FocusPane(ProjectedPaneId::Terminal(2)))
+        .expect("focus effect");
+    let list_pos = effects
+        .iter()
+        .position(|effect| *effect == Effect::ListClients)
+        .expect("post-focus ListClients");
+    assert!(
+        focus_pos < list_pos,
+        "FocusPane must precede ListClients so Zellij executes focus first: {effects:?}",
+    );
+
+    // Muted replica focused on the source still focuses the target (bypassing
+    // topology muting) without issuing ListClients.
+    let mut muted_acting = Engine::new(0, config());
+    grant(&mut muted_acting, 1, &host);
+    let _ = muted_acting.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 5, &host);
+    seed_manifest(&mut muted_acting, tabs(vec![pane(1), pane(2)]), 10, &host);
+    assert!(
+        muted_acting
+            .on_retire_pipe(Some(r#"{"plugin_id":9,"loaded_at_ms":20}"#))
+            .is_empty()
+    );
+    let effects =
+        muted_acting.on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(1)), 100, &host);
+    assert_eq!(
+        effects,
+        vec![Effect::FocusPane(ProjectedPaneId::Terminal(2))],
+        "muted replica must still execute FocusPane without topology queries",
+    );
+
+    // Replica whose own client is on another pane or unknown does not focus.
+    let mut bystander = Engine::new(0, config());
+    grant(&mut bystander, 1, &host);
+    let _ = bystander.on_list_clients(vec![client(2, ProjectedPaneId::Terminal(9))], 5, &host);
+    seed_manifest(
+        &mut bystander,
+        tabs(vec![pane(1), pane(2), pane(9)]),
+        10,
+        &host,
+    );
+    for focus in [Some(ProjectedPaneId::Terminal(9)), None] {
+        let effects = bystander.on_focus_pane_pipe(payload, focus, 200, &host);
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::FocusPane(_))),
+            "non-matching focus {focus:?} must not focus: {effects:?}",
+        );
+    }
+
+    // Muted non-matching replica emits nothing at all.
+    assert!(
+        bystander
+            .on_retire_pipe(Some(r#"{"plugin_id":9,"loaded_at_ms":20}"#))
+            .is_empty()
+    );
+    assert!(
+        bystander
+            .on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(9)), 300, &host)
+            .is_empty(),
+    );
+}
+
+#[test]
+fn focus_pane_pipe_forces_post_dispatch_sample_even_when_clients_stay_unchanged() {
+    let host = FakeHost::default();
+    let payload = Some(r#"{"target":"terminal_2","source":"terminal_1"}"#);
+
+    // 1. Acting unmuted replica: even when ListClients returns the exact same ClientSample (e.g.,
+    //    already-focused or missing target), the post-focus reply must still publish a fresh
+    //    topology wake.
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 1, &host);
+    seed_manifest(&mut engine, tabs(vec![pane(1), pane(2)]), 10, &host);
+    let _ = engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 20, &host);
+    let _ = engine.on_timer(20 + POKE_FLOOR_MS, &host);
+
+    // Put an earlier ListClients in flight before the focus pipe arrives so we
+    // also prove a pre-focus in-flight reply cannot satisfy the post-focus wake.
+    let _ = engine.on_session_update(Some(2), 500, &host);
+    let effects =
+        engine.on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(1)), 510, &host);
+    assert_eq!(
+        effects.first(),
+        Some(&Effect::FocusPane(ProjectedPaneId::Terminal(2))),
+    );
+    assert!(
+        !effects.contains(&Effect::ListClients),
+        "waits for the pre-focus in-flight query to finish before re-querying: {effects:?}",
+    );
+
+    // Pre-focus reply arrives unchanged: must NOT satisfy the post-focus publish,
+    // and must immediately issue the fresh post-focus ListClients.
+    let pre_reply =
+        engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 520, &host);
+    assert!(
+        run_commands(&pre_reply).is_empty(),
+        "pre-focus reply must not publish as post-focus observation: {pre_reply:?}",
+    );
+    assert!(
+        pre_reply.contains(&Effect::ListClients),
+        "must issue fresh post-focus ListClients after pre-focus reply: {pre_reply:?}",
+    );
+
+    // Post-focus reply returns the exact same sample: MUST still publish.
+    let post_reply =
+        engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 600, &host);
+    assert_eq!(
+        reasons(&post_reply),
+        vec!["panes-changed"],
+        "unchanged post-focus client sample must still publish: {post_reply:?}",
+    );
+
+    // 2. Unmuted non-acting replica (when a muted peer acted on another client): schedules a short
+    //    settle ListClients and forces publication even if the client sample comes back unchanged.
+    let mut writer = Engine::new(0, config());
+    grant(&mut writer, 1, &host);
+    let initial = vec![
+        client(1, ProjectedPaneId::Terminal(1)),
+        client(2, ProjectedPaneId::Terminal(9)),
+    ];
+    let _ = writer.on_list_clients(initial.clone(), 5, &host);
+    seed_manifest(
+        &mut writer,
+        tabs(vec![pane(1), pane(2), pane(9)]),
+        10,
+        &host,
+    );
+    let _ = writer.on_list_clients(initial.clone(), 20, &host);
+    let _ = writer.on_timer(20 + POKE_FLOOR_MS, &host);
+
+    let peer_effects =
+        writer.on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(9)), 500, &host);
+    assert!(
+        !peer_effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::FocusPane(_))),
+    );
+    assert!(has_timeout(&peer_effects, policy::ACTION_FOCUS_SETTLE_MS));
+    let timer_effects = writer.on_timer(500 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(timer_effects.contains(&Effect::ListClients));
+    let peer_reply = writer.on_list_clients(initial, 600, &host);
+    assert_eq!(
+        reasons(&peer_reply),
+        vec!["panes-changed"],
+        "unmuted writer observing a muted peer's focus must publish unchanged sample: {peer_reply:?}",
+    );
+}
+
+#[test]
+fn focus_invalidated_changed_reply_is_not_published_as_fresh_sample() {
+    let host = FakeHost::default();
+    let payload = Some(r#"{"target":"terminal_2","source":"terminal_1"}"#);
+
+    let mut engine = Engine::new(0, config());
+    grant(&mut engine, 1, &host);
+    seed_manifest(
+        &mut engine,
+        tabs(vec![pane(1), pane(2), pane(3)]),
+        10,
+        &host,
+    );
+    let _ = engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(3))], 20, &host);
+    let _ = engine.on_timer(20 + POKE_FLOOR_MS, &host);
+
+    // Put a pre-focus ListClients in flight before the focus pipe arrives.
+    let _ = engine.on_session_update(Some(2), 500, &host);
+    let effects =
+        engine.on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(1)), 510, &host);
+    assert_eq!(
+        effects.first(),
+        Some(&Effect::FocusPane(ProjectedPaneId::Terminal(2))),
+    );
+    assert!(
+        !effects.contains(&Effect::ListClients),
+        "waits for the pre-focus in-flight query to finish: {effects:?}",
+    );
+
+    // Pre-focus reply arrives with a *changed* sample (e.g. click's focus on sidebar):
+    // must not publish as a fresh post-focus observation and must issue the fresh query.
+    let pre_reply =
+        engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(1))], 520, &host);
+    assert!(
+        run_commands(&pre_reply).is_empty(),
+        "focus-invalidated reply with changed sample must not publish: {pre_reply:?}",
+    );
+    assert!(
+        pre_reply.contains(&Effect::ListClients),
+        "must issue fresh post-focus ListClients after invalidated reply: {pre_reply:?}",
+    );
+
+    // An unrelated topology wake while the post-focus query is still in flight
+    // must withhold the stale pre-focus client sample.
+    let mid = engine.on_cwd_changed(
+        ProjectedPaneId::Terminal(3),
+        Some("/repo/work".to_owned()),
+        525,
+        &host,
+    );
+    let mid_argv = run_commands(&mid);
+    assert_eq!(reasons(&mid), vec!["panes-changed"]);
+    let mid_topology = topology_json(mid_argv[0]);
+    assert_eq!(mid_topology["clients_withheld"], true, "{mid_topology}");
+    assert!(mid_topology.get("clients").is_none(), "{mid_topology}");
+
+    // The fresh post-focus reply clears the withhold and publishes even if it
+    // matches the prior pre-focus client sample (`T == W`).
+    let post_reply =
+        engine.on_list_clients(vec![client(1, ProjectedPaneId::Terminal(3))], 650, &host);
+    assert_eq!(
+        reasons(&post_reply),
+        vec!["panes-changed"],
+        "fresh post-focus reply must publish: {post_reply:?}",
+    );
+    let post_topology = topology_json(run_commands(&post_reply)[0]);
+    assert!(
+        post_topology.get("clients_withheld").is_none(),
+        "{post_topology}",
+    );
+    assert_eq!(
+        post_topology["clients"]["views"][0]["pane_id"],
+        serde_json::json!({"kind": "terminal", "id": 3}),
+    );
+}
+
+#[test]
+fn peer_focus_observation_ignores_pre_settle_queued_general_query() {
+    let host = FakeHost::default();
+    let payload = Some(r#"{"target":"terminal_2","source":"terminal_1"}"#);
+
+    let mut writer = Engine::new(0, config());
+    grant(&mut writer, 1, &host);
+    let initial = vec![
+        client(1, ProjectedPaneId::Terminal(1)),
+        client(2, ProjectedPaneId::Terminal(9)),
+    ];
+    let manifest = tabs(vec![pane(1), pane(2), pane(9)]);
+    let initial_focus = focus_sig_with_focused(&manifest, |_, p| p.id == 1);
+    let shifted_focus = focus_sig_with_focused(&manifest, |_, p| p.id == 9);
+    let _ = writer.on_pane_manifest(
+        raw_hash(&manifest),
+        initial_focus,
+        |_| manifest.clone(),
+        10,
+        &host,
+    );
+    let _ = writer.on_list_clients(initial.clone(), 20, &host);
+    let _ = writer.on_list_clients(initial.clone(), 30, &host);
+    let _ = writer.on_timer(30 + POKE_FLOOR_MS, &host);
+
+    // Put one ListClients in flight (at 490) and queue a General query behind it (at 495).
+    let in_flight = writer.on_session_update(Some(2), 490, &host);
+    assert!(in_flight.contains(&Effect::ListClients), "{in_flight:?}");
+    let queued = writer.on_pane_manifest(
+        raw_hash(&manifest),
+        shifted_focus,
+        |_| manifest.clone(),
+        495,
+        &host,
+    );
+    assert!(
+        !queued.contains(&Effect::ListClients),
+        "General query stays queued behind in-flight query: {queued:?}",
+    );
+
+    // At 500, focus pipe arrives on non-acting writer -> peer observation settles at 500 + 50.
+    let pipe = writer.on_focus_pane_pipe(payload, Some(ProjectedPaneId::Terminal(9)), 500, &host);
+    assert!(
+        !pipe
+            .iter()
+            .any(|effect| matches!(effect, Effect::FocusPane(_))),
+    );
+
+    // At 501 (now + 1), the pre-pipe in-flight query completes and issues the already-queued
+    // General query at issued_at = 501.
+    let drain = writer.on_list_clients(initial.clone(), 501, &host);
+    assert!(
+        drain.contains(&Effect::ListClients),
+        "queued General query issues at now + 1: {drain:?}",
+    );
+
+    // At 505, that General query (issued at 501 < 550) completes: must NOT satisfy
+    // the peer focus observation!
+    let early_reply = writer.on_list_clients(initial.clone(), 505, &host);
+    assert!(
+        run_commands(&early_reply).is_empty(),
+        "pre-settle General query issued at now + 1 must not satisfy peer observation: {early_reply:?}",
+    );
+
+    // At 550 (now + ACTION_FOCUS_SETTLE_MS), the settle query fires and its reply publishes.
+    let settle_timer = writer.on_timer(500 + policy::ACTION_FOCUS_SETTLE_MS, &host);
+    assert!(
+        settle_timer.contains(&Effect::ListClients),
+        "settle timer must still issue ListClients: {settle_timer:?}",
+    );
+    let settle_reply = writer.on_list_clients(initial, 620, &host);
+    assert_eq!(
+        reasons(&settle_reply),
+        vec!["panes-changed"],
+        "post-settle peer query must publish unchanged sample: {settle_reply:?}",
+    );
+}

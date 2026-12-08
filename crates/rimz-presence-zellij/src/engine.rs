@@ -50,6 +50,8 @@ pub enum Effect {
     ListClients,
     /// Close this pane by id, for this replica's client.
     ClosePane(ProjectedPaneId),
+    /// Focus this pane by id, for this replica's client.
+    FocusPane(ProjectedPaneId),
     /// Move this client's focused pane, as the native `MovePane`.
     MovePane(wire::Direction),
     /// Split this client's focused pane, as the native `NewPane`.
@@ -67,6 +69,7 @@ struct InFlightClientQuery {
     purpose: ClientQueryPurpose,
     issued_at: u64,
     roster_invalidated: bool,
+    focus_invalidated: bool,
     deadline: u64,
 }
 
@@ -365,6 +368,7 @@ struct FocusSync {
     connected_clients: Option<usize>,
     client_sample: Option<policy::ClientSample>,
     roster_changed_at: Option<u64>,
+    publish_sample_from: Option<u64>,
 }
 
 impl FocusSync {
@@ -376,12 +380,35 @@ impl FocusSync {
         self.request_general_observation();
     }
 
+    fn mark_focus_publish(&mut self, now: u64) {
+        self.publish_sample_from = Some(
+            self.publish_sample_from
+                .map_or(now, |existing| existing.max(now)),
+        );
+        if let Some(query) = self.in_flight.as_mut() {
+            query.focus_invalidated = true;
+        }
+    }
+
+    fn request_focus_observation(&mut self, now: u64) {
+        self.mark_focus_publish(now);
+        self.request_general_observation();
+    }
+
+    fn request_peer_focus_observation(&mut self, now: u64) {
+        let settle_at = now.saturating_add(policy::ACTION_FOCUS_SETTLE_MS);
+        self.mark_focus_publish(settle_at);
+        self.action_focus_due_at = Some(settle_at);
+    }
+
     fn request_action_observation(&mut self, now: u64) {
         self.action_focus_due_at = Some(now.saturating_add(policy::ACTION_FOCUS_SETTLE_MS));
     }
 
     fn request_general_observation(&mut self) {
-        self.action_focus_due_at = None;
+        if self.publish_sample_from.is_none() {
+            self.action_focus_due_at = None;
+        }
         self.queue(ClientQueryPurpose::General);
     }
 
@@ -390,7 +417,9 @@ impl FocusSync {
         self.active_tab = active;
         match (previous_active, active) {
             (Some(previous), Some(next)) if previous != next => {
-                self.action_focus_due_at = None;
+                if self.publish_sample_from.is_none() {
+                    self.action_focus_due_at = None;
+                }
                 self.generation = self.generation.wrapping_add(1);
                 let pending = PendingSwitch {
                     generation: self.generation,
@@ -424,6 +453,9 @@ impl FocusSync {
         now: u64,
     ) -> FocusUpdate {
         let query = self.consume_reply(now);
+        if query.is_some_and(|query| query.focus_invalidated) {
+            return FocusUpdate::default();
+        }
         let sample = client_sample(&clients);
         let sample_changed = self.client_sample.as_ref() != Some(&sample);
         self.client_sample = Some(sample);
@@ -438,7 +470,14 @@ impl FocusSync {
         if cleared_roster_mark {
             self.roster_changed_at = None;
         }
-        update.sample_changed = sample_changed || cleared_roster_mark;
+        let satisfied_focus_publish = self.publish_sample_from.is_some_and(|at| {
+            query.is_some_and(|query| !query.focus_invalidated && query.issued_at >= at)
+        });
+        if satisfied_focus_publish {
+            self.publish_sample_from = None;
+        }
+        update.sample_changed = self.publish_sample_from.is_none()
+            && (sample_changed || cleared_roster_mark || satisfied_focus_publish);
         update
     }
 
@@ -468,6 +507,7 @@ impl FocusSync {
             purpose,
             issued_at: now,
             roster_invalidated: false,
+            focus_invalidated: false,
             deadline: now.saturating_add(policy::KEEPALIVE_MS),
         });
         Some(FocusWork::ListClients)
@@ -495,8 +535,12 @@ impl FocusSync {
         .min()
     }
 
+    fn clients_withheld(&self) -> bool {
+        self.roster_changed_at.is_some() || self.publish_sample_from.is_some()
+    }
+
     fn client_sample(&self) -> Option<&policy::ClientSample> {
-        if self.roster_changed_at.is_some() {
+        if self.clients_withheld() {
             return None;
         }
         self.client_sample.as_ref()
@@ -1156,6 +1200,43 @@ impl Engine {
         self.finish_dump(now, host, Vec::new())
     }
 
+    /// Focus a target pane only when this replica's client currently focuses
+    /// the named source sidebar pane (`rimz:focus_pane`).
+    pub fn on_focus_pane_pipe(
+        &mut self,
+        payload: Option<&str>,
+        focused_pane: Option<ProjectedPaneId>,
+        now: u64,
+        host: &impl Host,
+    ) -> Vec<Effect> {
+        if !self.granted {
+            return Vec::new();
+        }
+        let Some(request) = wire::focus_pane_request(payload) else {
+            return Vec::new();
+        };
+        if focused_pane == Some(request.source) {
+            let effects = vec![Effect::FocusPane(request.target)];
+            if self.muted {
+                // Topology muting must not silence this client's focus jump;
+                // the unmuted writer handles the post-focus client sample.
+                return effects;
+            }
+            self.focus.request_focus_observation(now);
+            return self.finish_update(now, host, effects);
+        }
+        if self.muted {
+            return Vec::new();
+        }
+        // Another (possibly muted) replica may have focused its client; sample
+        // clients after the action settle window so even an unchanged sample
+        // publishes a post-dispatch observation.
+        self.focus.request_peer_focus_observation(now);
+        let mut effects = Vec::new();
+        self.rearm(now, &mut effects);
+        effects
+    }
+
     pub fn on_retire_pipe(&mut self, payload: Option<&str>) -> Vec<Effect> {
         let Some(generation) = wire::retire_generation(payload) else {
             return Vec::new();
@@ -1379,7 +1460,7 @@ impl Engine {
             now,
             writer,
             self.focus.client_sample(),
-            self.focus.roster_changed_at.is_some(),
+            self.focus.clients_withheld(),
             &panes,
         );
         let Some(argv) = wire::wake_argv(&self.wake_context(), request, topology.as_deref()) else {
