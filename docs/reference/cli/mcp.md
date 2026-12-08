@@ -28,8 +28,8 @@ Each tool call but `guide`'s does the job of one `rimz` command, inside the serv
 | `rimz-lsp` | `lsp` | `verb` (`def`, `hover`, `refs`, `callers`, `callees`, `impl`, `symbols`, `find`, `show`, `check`), `targets[]`; optional `all`, `no_tests`, `external`, `full`, `fix`, `cwd` | `rimz lsp <verb> [flags] -- <targets>` |
 | `rimz-shell` | `shell` | `command`; optional `on` (`fail`, `success`), `label`, `cwd`, `timeout` (a duration) | `rimz shell [flags] -- <command>` |
 | `rimz-watch` | `watch` | `when`, one expression; optional `label`, `cwd`, `timeout` (a duration) | `rimz watch '<expr>' [flags]` |
-| `rimz-subagents` | `subagent` | `profile` and `prompt`, neither blank; optional `description`, `cwd`, `timeout` (a duration), `model` (refuses `inherit`), `effort`, `harness` (registered harness) | `rimz subagents <profile> <prompt> [flags]` |
-| `rimz-agents` | `agent` | `profile` (one seat, never a team) and `prompt`, neither blank; optional `description`, `name`, `model`, `effort`, `harness` (registered harness), at most one of `worktree` and `cwd`, `existing` (only with `worktree`), `stay` (default `true`; `false` closes the agent at its clean turn end once nothing is owed, such as an open raised ask or a schema answer, after any report goes out; a duration such as `"10m"` closes it once it has rested that long after its first turn ends, as [`rimz agents stop --when-idle`](./agents.md#stop) would, and the strings `"true"` and `"false"` read as the booleans), `timeout` (a duration after which RimZ stops the agent), and `report` (`true` asks for an `AGENT_REPORT`, `false` drops a `stay: false` run's report; absent follows `stay`, so staying agents send no report while `stay: false` reports) | `rimz agents <profile> --bg --new-tab [flags] <prompt>` |
+| `rimz-subagents` | `subagent` | `profile` and `prompt`, neither blank; optional `description`, `cwd`, `timeout` (a duration), `model` (refuses `inherit`), `effort`, `harness` (registered harness; requires `model` and refuses no-model harnesses such as `droid` and `deepseek`) | `rimz subagents <profile> <prompt> [flags]` |
+| `rimz-agents` | `agent` | `profile` (one seat, never a team) and `prompt`, neither blank; optional `description`, `name`, `model`, `effort`, `harness` (registered harness; requires `model` and refuses no-model harnesses such as `droid` and `deepseek`), at most one of `worktree` and `cwd`, `existing` (only with `worktree`), `stay` (default `true`; `false` closes the agent at its clean turn end once nothing is owed, such as an open raised ask or a schema answer, after any report goes out; a duration such as `"10m"` closes it once it has rested that long after its first turn ends, as [`rimz agents stop --when-idle`](./agents.md#stop) would, and the strings `"true"` and `"false"` read as the booleans), `timeout` (a duration after which RimZ stops the agent), and `report` (`true` asks for an `AGENT_REPORT`, `false` drops a `stay: false` run's report; absent follows `stay`, so staying agents send no report while `stay: false` reports) | `rimz agents <profile> --bg --new-tab [flags] <prompt>` |
 | `rimz-teams` | `team` | `team` (a configured team), `prompt`, and `worktree`, none blank; optional `existing`, `description`, `timeout` (a duration after which RimZ stops every seat the launch opened), and `report` (`true` asks for a `TEAM_REPORT` each time the board reaches `Done`; absent or `false` sends no report) | `rimz teams launch <team> [flags] <prompt>` |
 | `rimz-workflow` | `workflow` | `name`, an installed workflow's name and not a path; optional `args` (any JSON value, checked against `meta.args` when declared), `worktree` (not blank), `timeout`, `max_launches`, `detach` | `rimz workflow run <name> [flags]`, answering once the run is created |
 | `rimz-loop` | `schedule` | `name`, `trigger` (`at`, `cron`, `when`), `value`, `tool` (`agent`, `team`, `workflow`, `shell`), `arguments` (the named tool's arguments without `worktree`; no `report` on `agent` or `team`, no `detach` on `workflow`, `workflow` `args` checked against `meta.args` at book time and each fire, pass `on` top-level rather than inside `shell` `arguments`); optional `repeat` (`when` only), `worktree`, `overlap`, `on` (`fail`, `success`) | the booking of `rimz loop add` in the caller's room, for an agent, team, workflow, or shell command; it declares no command, since `rimz loop add` is not routine |
@@ -40,7 +40,7 @@ Each tool call but `guide`'s does the job of one `rimz` command, inside the serv
 | - | `stop` | `id` | `rimz agents stop`, `rimz subagents stop`, `rimz teams stop`, `rimz workflow cancel`, `rimz shell cancel`, `rimz watch cancel`, or `rimz asks withdraw`, by kind; for a schedule, the removal of its booking |
 | `rimz-control` | `self_stop` | optional `when_idle` (a duration, or `off`) | `rimz agents stop --when-idle[=<value>] -- @me` |
 | `rimz-control` | `self_compact` | optional `no_continue` | `rimz agents compact [--no-continue] -- @me` |
-| `rimz-control` | `self_molt` | `prompt`; optional `model`, `effort`, `harness` (registered harness), `when_idle` (a duration) | `rimz agents molt [--harness <harness>] [--model <model>] [--effort <level>] [--when-idle <value>] -- <prompt>` |
+| `rimz-control` | `self_molt` | `prompt`; optional `model`, `effort`, `harness` (registered harness; requires `model` and refuses no-model harnesses such as `droid` and `deepseek`), `when_idle` (a duration) | `rimz agents molt [--harness <harness>] [--model <model>] [--effort <level>] [--when-idle <value>] -- <prompt>` |
 | `rimz-notes` | `notes` | `kind`, `title`, and `body` or `file`, not both; optional `meta{}` (keys without `=`) | `rimz notes add [flags] -- <kind> <title>` |
 | `rimz-blackboard` | `blackboard_flip` | `stage` and `note`, neither blank | `rimz teams flip <stage> <note>` on the caller's own cohort |
 | `rimz-blackboard` | `blackboard_record` | `section` (`goal`, `decisions`, `result`, case-insensitive), `text`, not blank | `rimz teams record <section> <text>` on the caller's own cohort |
@@ -61,8 +61,8 @@ CAPABILITY       TOOL               TOKENS
 rimz-lsp         lsp                  ~546
 rimz-shell       shell                ~391
 rimz-watch       watch                ~313
-rimz-subagents   subagent             ~493
-rimz-agents      agent                ~699
+rimz-subagents   subagent             ~540
+rimz-agents      agent                ~746
 rimz-teams       team                 ~458
 rimz-workflow    workflow             ~456
 rimz-loop        schedule             ~677
@@ -73,13 +73,13 @@ rimz-ask         ask                  ~233
 -                stop                 ~192
 rimz-control     self_stop            ~309
 rimz-control     self_compact         ~131
-rimz-control     self_molt            ~423
+rimz-control     self_molt            ~473
 rimz-notes       notes                ~202
 rimz-blackboard  blackboard_flip      ~145
 rimz-blackboard  blackboard_record     ~77
 rimz-submit      submit               ~149
 -                guide                 ~70
-total: ~7043 tokens in 21 tools
+total: ~7187 tokens in 21 tools
 ```
 
 Every command a tool stands for is on the [routine list](../agent-support.md) an installed agent runs without asking, so a tool does nothing such an agent may not do unasked, with two exceptions, which run unasked all the same: a `stop` of a schedule removes its booking, and `schedule` makes one, in the caller's room, for an agent, team, workflow, or shell command, which `rimz loop add` does only with a permission prompt. The commands themselves are documented on their own pages: [Language servers](./lsp.md), [Shell](./shell.md), [Watch](./watch.md), [Subagents](./subagents.md), [Workflow](./workflow.md), [Message](./message.md), [Asks](./asks.md), [Agents](./agents.md), [Teams](./teams.md), and [Notes](./notes.md).
