@@ -14,16 +14,17 @@ use crate::ids::{AgentKind, AgentSessionId, AskId, LoginKey, LoginName, MessageI
 use crate::pane::{PaneRef, RuntimeOwner};
 
 use super::background_script::BackgroundScript;
-use super::background_shell::BackgroundShell;
+use super::background_shell::{BackgroundShell, BackgroundShellReport};
 use super::context::{
     AgentContext, AgentTokenUsage, AgentTurnError, SignIn, TurnErrorClass, TurnSettle,
     TurnSettleOutcome,
 };
+use super::hook_types::HookOutput;
 use super::lifecycle::{
     self, AskKind, LifecycleSignal, LifecycleState, PingEdge, PriorTurnIds, Transition,
     TransitionKind, TurnPhase,
 };
-use super::observation::AgentUsageSummary;
+use super::observation::{AgentLifecycleObservation, AgentUsageSummary};
 
 /// Durable identity and summary for the blocking prompt currently owning an
 /// agent's input, including its extra-question count. Full questions and options
@@ -3075,12 +3076,60 @@ impl AgentState {
         }
     }
 
+    /// Decide what a provider's rest report ([`HookOutput::reports_provider_rest`]) at
+    /// `reported_at` records against this hook-folded row. A turn the row still holds open ends
+    /// with `TurnInterrupted`, as another provider's interrupt hook ends it; when the row also
+    /// lists background shells, the same observation empties the list. A parked turn ends cleanly
+    /// with an unparked `TurnEnded` when the report rules out live native subagents too, keeping
+    /// any owed compaction continue and emptying listed shells when present. Any other row
+    /// (including a parked row whose report carries a live subagent) that still lists shells
+    /// clears them with a keyless `AskResolved` carrying an empty
+    /// `BackgroundShellReport::Snapshot`: `lifecycle::step` ignores `AskResolved` on every
+    /// non-waiting row, leaving status, phase, an owed compaction continue, and any open
+    /// supervised run untouched while `assemble_agent_state` still applies the empty snapshot.
+    /// Copies `transcript_path` and `worktree_path` from the row. Any other row, or a hook output
+    /// that does not report provider rest, returns `None`.
+    pub fn provider_rest_observation(
+        &self,
+        decoded: &HookOutput,
+        reported_at: Timestamp,
+    ) -> Option<AgentLifecycleObservation> {
+        let rest = decoded.provider_rest()?;
+        let interrupts = self.rest_interrupts_turn(reported_at);
+        let ends_parked = rest.ends_parked_turn() && self.rest_ends_parked_turn(reported_at);
+        let clears_shells = self.rest_clears_background_shells(reported_at);
+        if !interrupts && !ends_parked && !clears_shells {
+            return None;
+        }
+        let signal = if interrupts {
+            LifecycleSignal::TurnInterrupted { turn_id: None }
+        } else if ends_parked {
+            LifecycleSignal::TurnEnded {
+                errored: false,
+                parked_on_background: false,
+                turn_id: None,
+            }
+        } else {
+            LifecycleSignal::AskResolved { native_key: None }
+        };
+        let mut observation = AgentLifecycleObservation::new(Some(self.agent_id.clone()), signal);
+        observation
+            .transcript_path
+            .clone_from(&self.transcript_path);
+        observation.worktree_path.clone_from(&self.worktree_path);
+        if clears_shells {
+            observation.background_shells =
+                Some(BackgroundShellReport::Snapshot { shells: Vec::new() });
+        }
+        Some(observation)
+    }
+
     /// Whether a provider's report at `reported_at` that it rests ends a turn the hooks still hold
     /// open on this hook-folded row (agy's Escape): running and not parked on background work, or
     /// waiting, with no activity as new as the report. A rest after a normal turn end, or one a
     /// later hook superseded, must not read as an interrupt, which clears an owed compaction
     /// continue.
-    pub fn rest_interrupts_turn(&self, reported_at: Timestamp) -> bool {
+    fn rest_interrupts_turn(&self, reported_at: Timestamp) -> bool {
         matches!(self.status, AgentStatus::Running | AgentStatus::Waiting)
             && self.phase != TurnPhase::Parked
             && reported_at > self.last_activity
@@ -3089,14 +3138,14 @@ impl AgentState {
     /// Whether a provider's report at `reported_at` that it rests clears this hook-folded row's
     /// listed background shells: the row still lists at least one shell and has no activity as new
     /// as the report.
-    pub fn rest_clears_background_shells(&self, reported_at: Timestamp) -> bool {
+    fn rest_clears_background_shells(&self, reported_at: Timestamp) -> bool {
         !self.background_shells.is_empty() && reported_at > self.last_activity
     }
 
     /// Whether a provider's report at `reported_at` that no background work remains finishes a
     /// turn this hook-folded row holds parked on background work: running in `TurnPhase::Parked`
     /// with no activity as new as the report.
-    pub fn rest_ends_parked_turn(&self, reported_at: Timestamp) -> bool {
+    fn rest_ends_parked_turn(&self, reported_at: Timestamp) -> bool {
         self.status == AgentStatus::Running
             && self.phase == TurnPhase::Parked
             && reported_at > self.last_activity

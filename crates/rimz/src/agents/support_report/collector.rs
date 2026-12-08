@@ -23,8 +23,8 @@ use crate::agents::samples::{
 };
 use crate::agents::state::AgentStatus;
 use crate::agents::{
-    AgentHookClass, ContextObservation, HookOutput, LocalContextRefreshCtx,
-    LocalSessionObservation, RefreshTrigger,
+    AgentHookClass, AgentLifecycleObservation, ContextObservation, HookOutput,
+    LocalContextRefreshCtx, LocalSessionObservation, PROVIDER_REST_EVENT, RefreshTrigger,
 };
 use crate::disk::paths::StatePaths;
 use crate::ids::{AgentKind, AgentSessionId, MuxName, PaneId, WorkspaceId};
@@ -128,7 +128,16 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                             continue;
                         }
                         if decoded.reports_provider_rest() {
-                            return Err(provider_rest_error(sample));
+                            apply_provider_rest(
+                                agent,
+                                &workspace_id,
+                                &paths,
+                                &mut cursor,
+                                &decoded,
+                                step_time,
+                                &mut session_id,
+                            )?;
+                            continue;
                         }
                         if let Some(mut obs) = decoded.take_observed_context() {
                             normalize_context_observation(&mut obs, step_time);
@@ -140,31 +149,22 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                 &mut context_records,
                             );
                         }
-                        if let Some(mut obs) = decoded.take_lifecycle() {
-                            obs.pane_id.get_or_insert_with(synthetic_pane_id);
-                            if obs.parent_agent_id.is_none()
-                                && let Some(id) = obs.agent_id.as_ref()
-                            {
-                                session_id = Some(id.clone());
-                            }
-                            let mut envelope = EventEnvelope::agent_lifecycle(
-                                workspace_id.clone(),
-                                SYNTHETIC_SESSION_NAME,
-                                agent.spec().kind,
+                        if let Some(obs) = decoded.take_lifecycle() {
+                            append_lifecycle_observation(
+                                agent,
+                                &workspace_id,
+                                &paths,
                                 decoded.event_name(),
-                                &obs,
-                            );
-                            envelope.timestamp = step_time;
-                            event_log::append(&paths.events_log, &envelope)
-                                .map_err(|err| format!("appending lifecycle event: {err}"))?;
+                                obs,
+                                step_time,
+                                &mut session_id,
+                            )?;
                         }
                     }
                     ChannelInput::Statusline { payload } => {
                         let resolved = resolve_provider_home(payload, provider_home.path());
                         if let Some(mut obs) = agent.observe_context(agent.spec().kind, &resolved) {
-                            if obs.provider_at_rest {
-                                return Err(provider_rest_error(sample));
-                            }
+                            let provider_at_rest = obs.provider_at_rest;
                             normalize_context_observation(&mut obs, step_time);
                             record_context_observation(
                                 agent,
@@ -173,6 +173,24 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
                                 &mut session_id,
                                 &mut context_records,
                             );
+                            if provider_at_rest {
+                                let decoded = agent
+                                    .decode_hook(PROVIDER_REST_EVENT, &resolved, &login_env)
+                                    .map_err(|err| {
+                                        format!("decoding hook `{PROVIDER_REST_EVENT}`: {err}")
+                                    })?;
+                                if decoded.reports_provider_rest() {
+                                    apply_provider_rest(
+                                        agent,
+                                        &workspace_id,
+                                        &paths,
+                                        &mut cursor,
+                                        &decoded,
+                                        step_time,
+                                        &mut session_id,
+                                    )?;
+                                }
+                            }
                         }
                     }
                 }
@@ -248,10 +266,62 @@ pub(super) fn replay_sample(sample: &Sample) -> Result<ReplayedSample, String> {
     })
 }
 
-fn provider_rest_error(sample: &Sample) -> String {
-    format!(
-        "sample {}/{}/{}: provider rest is not replayed",
-        sample.adapter, sample.version, sample.scenario
+fn append_lifecycle_observation(
+    agent: &AgentDefinition,
+    workspace_id: &WorkspaceId,
+    paths: &StatePaths,
+    event_name: &str,
+    mut obs: AgentLifecycleObservation,
+    step_time: Timestamp,
+    session_id: &mut Option<AgentSessionId>,
+) -> Result<(), String> {
+    obs.pane_id.get_or_insert_with(synthetic_pane_id);
+    if obs.parent_agent_id.is_none()
+        && let Some(id) = obs.agent_id.as_ref()
+    {
+        *session_id = Some(id.clone());
+    }
+    let mut envelope = EventEnvelope::agent_lifecycle(
+        workspace_id.clone(),
+        SYNTHETIC_SESSION_NAME,
+        agent.spec().kind,
+        event_name,
+        &obs,
+    );
+    envelope.timestamp = step_time;
+    event_log::append(&paths.events_log, &envelope)
+        .map_err(|err| format!("appending lifecycle event: {err}"))
+}
+
+fn apply_provider_rest(
+    agent: &AgentDefinition,
+    workspace_id: &WorkspaceId,
+    paths: &StatePaths,
+    cursor: &mut RollupCursor,
+    decoded: &HookOutput,
+    step_time: Timestamp,
+    session_id: &mut Option<AgentSessionId>,
+) -> Result<(), String> {
+    let Some(agent_id) = decoded.event_agent_id() else {
+        return Ok(());
+    };
+    let (_, rollup, _) = cursor
+        .fold(paths)
+        .map_err(|err| format!("folding event log: {err}"))?;
+    let Some(row) = rollup.find(agent.spec().kind, agent_id) else {
+        return Ok(());
+    };
+    let Some(obs) = row.provider_rest_observation(decoded, step_time) else {
+        return Ok(());
+    };
+    append_lifecycle_observation(
+        agent,
+        workspace_id,
+        paths,
+        decoded.event_name(),
+        obs,
+        step_time,
+        session_id,
     )
 }
 

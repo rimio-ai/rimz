@@ -3162,6 +3162,123 @@ fn a_provider_rest_ends_only_a_parked_turn_older_than_the_report() {
     );
 }
 
+#[test]
+fn provider_rest_observation_decides_interrupt_parked_end_shell_clear_and_noop() {
+    use crate::agents::hook_types::ProviderRest;
+    use crate::agents::{AgentHookClass, ClassifiedHook};
+
+    let reported_at = Timestamp::from_second(1_050).unwrap();
+    let rest_output = |kind: Option<ProviderRest>| {
+        let mut output = HookOutput::new(ClassifiedHook {
+            class: AgentHookClass::Unknown,
+            ask_kind: None,
+            event_name: crate::agents::PROVIDER_REST_EVENT.to_owned(),
+        });
+        if let Some(rest) = kind {
+            output.set_provider_rest(rest);
+        }
+        output
+    };
+    let with_paths = |mut row: AgentState| {
+        row.transcript_path = Some("/tmp/transcript.jsonl".into());
+        row.worktree_path = Some("/workspace/repo".into());
+        row
+    };
+    let with_shell = |mut row: AgentState| {
+        row.background_shells.push(BackgroundShell {
+            id: "task-1".into(),
+            command: Some("sleep 60".into()),
+            description: None,
+            started_at: Timestamp::from_second(990).unwrap(),
+        });
+        row
+    };
+
+    let complete = rest_output(Some(ProviderRest::Complete));
+    let foreground = rest_output(Some(ProviderRest::Foreground));
+    let non_rest = rest_output(None);
+
+    // Non-rest hook output always returns None, even on a running row.
+    assert_eq!(
+        with_paths(test_agent(AgentStatus::Running, 1_000))
+            .provider_rest_observation(&non_rest, reported_at),
+        None
+    );
+
+    // Open running turn with shell -> TurnInterrupted carrying empty shell snapshot and paths.
+    let interrupted = with_shell(with_paths(test_agent(AgentStatus::Running, 1_000)))
+        .provider_rest_observation(&foreground, reported_at)
+        .expect("open turn interrupted even on foreground rest");
+    assert_eq!(interrupted.agent_id.as_deref(), Some("sess"));
+    assert_eq!(
+        interrupted.signal,
+        LifecycleSignal::TurnInterrupted { turn_id: None }
+    );
+    assert_eq!(
+        interrupted.transcript_path.as_deref(),
+        Some("/tmp/transcript.jsonl")
+    );
+    assert_eq!(
+        interrupted.worktree_path.as_deref(),
+        Some("/workspace/repo")
+    );
+    assert_eq!(
+        interrupted.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    // Parked turn: Complete ends cleanly; Foreground with shell clears shell via AskResolved;
+    // Foreground without shell records nothing.
+    let mut parked_with_shell = with_shell(with_paths(test_agent(AgentStatus::Running, 1_000)));
+    parked_with_shell.phase = TurnPhase::Parked;
+    let ended = parked_with_shell
+        .provider_rest_observation(&complete, reported_at)
+        .expect("complete rest finishes parked turn");
+    assert_eq!(
+        ended.signal,
+        LifecycleSignal::TurnEnded {
+            errored: false,
+            parked_on_background: false,
+            turn_id: None,
+        }
+    );
+    assert_eq!(
+        ended.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    let cleared = parked_with_shell
+        .provider_rest_observation(&foreground, reported_at)
+        .expect("foreground rest clears listed shells without ending parked turn");
+    assert_eq!(
+        cleared.signal,
+        LifecycleSignal::AskResolved { native_key: None }
+    );
+    assert_eq!(
+        cleared.background_shells,
+        Some(BackgroundShellReport::Snapshot { shells: Vec::new() })
+    );
+
+    let mut parked_no_shell = with_paths(test_agent(AgentStatus::Running, 1_000));
+    parked_no_shell.phase = TurnPhase::Parked;
+    assert_eq!(
+        parked_no_shell.provider_rest_observation(&foreground, reported_at),
+        None
+    );
+
+    // Resting row without shells records nothing; strict timestamp equality records nothing.
+    assert_eq!(
+        with_paths(test_agent(AgentStatus::Success, 1_000))
+            .provider_rest_observation(&complete, reported_at),
+        None
+    );
+    assert_eq!(
+        with_paths(test_agent(AgentStatus::Running, 1_050))
+            .provider_rest_observation(&complete, reported_at),
+        None
+    );
+}
+
 /// An interrupt settled after the queue withdraws an owed continue, except one owed past the
 /// stop, which marks the turn as RimZ's to end until the card ends.
 #[test]
