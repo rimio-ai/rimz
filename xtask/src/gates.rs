@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -415,7 +415,12 @@ pub(crate) fn gate(root: &Path, args: &[String]) -> Result<()> {
         }
         failed.push(name);
     }
-    report_gate_complete(&failed, behind_warning.as_deref());
+    let cross_check_hint = cross_check_hint(root);
+    report_gate_complete(
+        &failed,
+        behind_warning.as_deref(),
+        cross_check_hint.as_deref(),
+    );
     if !failed.is_empty() {
         bail!("gate failed at {}", failed.join(", "));
     }
@@ -972,20 +977,149 @@ fn compiler_died_without_diagnostic(output: &str) -> bool {
     clippy::print_stderr,
     reason = "xtask prints compact gate completion to the operator's stderr"
 )]
-fn report_gate_complete(failed: &[&str], behind_warning: Option<&str>) {
-    eprintln!("{}", format_gate_complete(failed, behind_warning));
+fn report_gate_complete(
+    failed: &[&str],
+    behind_warning: Option<&str>,
+    cross_check_hint: Option<&str>,
+) {
+    eprintln!(
+        "{}",
+        format_gate_complete(failed, behind_warning, cross_check_hint)
+    );
 }
 
-fn format_gate_complete(failed: &[&str], behind_warning: Option<&str>) -> String {
+fn format_gate_complete(
+    failed: &[&str],
+    behind_warning: Option<&str>,
+    cross_check_hint: Option<&str>,
+) -> String {
     let verdict = if failed.is_empty() {
         "gate: pass".to_owned()
     } else {
         format!("gate: fail ({})", failed.join(", "))
     };
-    match behind_warning {
-        Some(warning) => format!("{warning}\n{verdict}"),
-        None => verdict,
+    let mut lines = Vec::new();
+    if let Some(warning) = behind_warning {
+        lines.push(warning);
     }
+    lines.push(&verdict);
+    if let Some(hint) = cross_check_hint {
+        lines.push(hint);
+    }
+    lines.join("\n")
+}
+
+const CROSS_CHECK_HINT_FILE_LIMIT: usize = 5;
+// `cross-check` compiles only `-p rimz`, so scope both git queries to that crate.
+const CROSS_CHECK_PATHSPEC: &str = "crates/rimz/*.rs";
+// POSIX ERE using bracket classes rather than `\b` so non-GNU regex engines
+// enforce the same word boundaries.
+const CROSS_CHECK_TRIGGER_RE: &str = r"(^|[^[:alnum:]_])(target_(os|arch|env|vendor|pointer_width)([^[:alnum:]_]|$)|(nix|libc|rustix)::)";
+
+/// Advisory hint printed beside the gate completion verdict when the branch's
+/// working-tree diff since the `origin/main` merge base (including untracked
+/// `crates/rimz` `.rs` files) touches platform-gated or platform-crate code.
+/// Silent on any git failure, matching `behind_trunk_warning`.
+fn cross_check_hint(root: &Path) -> Option<String> {
+    let files = cross_check_trigger_files(root)?;
+    format_cross_check_hint(&files)
+}
+
+fn cross_check_trigger_files(root: &Path) -> Option<BTreeSet<String>> {
+    let base = crate::source_files::resolve_base(root, "origin/main").ok()?;
+    let diff = Command::new("git")
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-G",
+            CROSS_CHECK_TRIGGER_RE,
+            &base,
+            "--",
+            CROSS_CHECK_PATHSPEC,
+        ])
+        .output()
+        .ok()?;
+    if !diff.status.success() {
+        return None;
+    }
+    let mut files = nul_terminated_paths(&diff.stdout);
+
+    let untracked = Command::new("git")
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .args([
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            CROSS_CHECK_PATHSPEC,
+        ])
+        .output()
+        .ok()?;
+    if !untracked.status.success() {
+        return None;
+    }
+    let untracked_paths = nul_terminated_paths(&untracked.stdout);
+    // Only fold untracked hits when `git grep` succeeds, so a grep failure
+    // (no match, or `E2BIG` on a large untracked tree) preserves tracked hits.
+    if !untracked_paths.is_empty()
+        && let Ok(grep) = Command::new("git")
+            .current_dir(root)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .args([
+                "--literal-pathspecs",
+                "grep",
+                "-l",
+                "-z",
+                "--no-color",
+                "--no-recurse-submodules",
+                "--untracked",
+                "-E",
+                CROSS_CHECK_TRIGGER_RE,
+                "--",
+            ])
+            .args(&untracked_paths)
+            .output()
+        && grep.status.success()
+    {
+        files.extend(nul_terminated_paths(&grep.stdout));
+    }
+    Some(files)
+}
+
+fn nul_terminated_paths(stdout: &[u8]) -> BTreeSet<String> {
+    stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .filter_map(|raw| std::str::from_utf8(raw).ok().map(str::to_owned))
+        .collect()
+}
+
+fn format_cross_check_hint(files: &BTreeSet<String>) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = files
+        .iter()
+        .take(CROSS_CHECK_HINT_FILE_LIMIT)
+        .map(String::as_str)
+        .collect();
+    let remaining = files.len().saturating_sub(shown.len());
+    let summary = if remaining == 0 {
+        shown.join(", ")
+    } else {
+        format!("{} (+{remaining} more)", shown.join(", "))
+    };
+    Some(format!(
+        "NEXT: cargo xtask cross-check (platform code changed in {summary})"
+    ))
 }
 
 pub(crate) fn failure_detail(output: &str) -> String {

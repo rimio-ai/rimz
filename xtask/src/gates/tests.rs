@@ -921,18 +921,46 @@ fn behind_trunk_warning_repeats_beside_gate_completion_verdict() {
         "warning: branch is 7 commits behind origin/main; rebase first"
     );
 
-    assert_eq!(format_gate_complete(&[], None), "gate: pass");
+    assert_eq!(format_gate_complete(&[], None, None), "gate: pass");
     assert_eq!(
-        format_gate_complete(&["lint", "test"], None),
+        format_gate_complete(&["lint", "test"], None, None),
         "gate: fail (lint, test)"
     );
     assert_eq!(
-        format_gate_complete(&[], Some(&seven)),
+        format_gate_complete(&[], Some(&seven), None),
         format!("{seven}\ngate: pass")
     );
     assert_eq!(
-        format_gate_complete(&["test"], Some(&seven)),
+        format_gate_complete(&["test"], Some(&seven), None),
         format!("{seven}\ngate: fail (test)")
+    );
+
+    let hint = format_cross_check_hint(&BTreeSet::from(["src/proc.rs".to_owned()])).unwrap();
+    assert_eq!(
+        hint,
+        "NEXT: cargo xtask cross-check (platform code changed in src/proc.rs)"
+    );
+    assert_eq!(format_cross_check_hint(&BTreeSet::new()), None);
+    assert_eq!(
+        format_gate_complete(&[], None, Some(&hint)),
+        format!("gate: pass\n{hint}")
+    );
+    assert_eq!(
+        format_gate_complete(&[], Some(&seven), Some(&hint)),
+        format!("{seven}\ngate: pass\n{hint}")
+    );
+    assert_eq!(
+        format_gate_complete(&["test"], Some(&seven), Some(&hint)),
+        format!("{seven}\ngate: fail (test)\n{hint}")
+    );
+
+    let many: BTreeSet<String> = (1..=7).map(|i| format!("src/f{i}.rs")).collect();
+    assert_eq!(
+        format_cross_check_hint(&many).as_deref(),
+        Some(
+            "NEXT: cargo xtask cross-check (platform code changed in \
+             src/f1.rs, src/f2.rs, src/f3.rs, src/f4.rs, src/f5.rs (+2 more))"
+        )
     );
 }
 
@@ -973,4 +1001,273 @@ fn require_cross_check_tools_fails_with_setup_pointer_for_each_missing_tool() {
         missing_both.contains("docs/contributing/build-and-ci.md#release-packaging"),
         "{missing_both}"
     );
+}
+
+#[test]
+fn cross_check_hint_inspects_uncommitted_and_untracked_rs_against_merge_base() {
+    fn git(root: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Cross Test",
+                "-c",
+                "user.email=cross@example.test",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    git(root, &["init", "-b", "main"]);
+    fs::create_dir_all(root.join("crates/rimz/src")).unwrap();
+    fs::create_dir_all(root.join("crates/rimz/docs")).unwrap();
+    fs::create_dir_all(root.join("xtask/src")).unwrap();
+    fs::write(root.join(".gitignore"), "target/\n").unwrap();
+    fs::write(
+        root.join("crates/rimz/src/context_only.rs"),
+        "#[cfg(target_os = \"linux\")]\npub fn old() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/target_os.rs"),
+        "pub fn old() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/removed_line.rs"),
+        "#[cfg(target_os = \"linux\")]\npub fn kept() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/deleted_file.rs"),
+        "use libc::kill;\n",
+    )
+    .unwrap();
+    git(root, &["add", ".gitignore", "crates"]);
+    git(root, &["commit", "-m", "base"]);
+    git(root, &["branch", "feature"]);
+
+    // Advance origin/main with a platform-gated file that the branch does not touch.
+    fs::write(
+        root.join("crates/rimz/src/trunk_only.rs"),
+        "#[cfg(target_os = \"macos\")]\npub fn darwin() {}\n",
+    )
+    .unwrap();
+    git(root, &["add", "crates/rimz/src/trunk_only.rs"]);
+    git(root, &["commit", "-m", "trunk platform commit"]);
+    git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    git(root, &["checkout", "feature"]);
+    assert_eq!(cross_check_hint(root), None);
+
+    // One file per trigger-table case: matching and non-matching tracked edits
+    // (committed, staged, unstaged, intent-to-add, removed line, deleted file)
+    // alongside matching and non-matching untracked, xtask, and gitignored files.
+    let matching_committed = [
+        (
+            "crates/rimz/src/match_cfg_target_os.rs",
+            "#[cfg(target_os = \"linux\")]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/match_cfg_not_target_os.rs",
+            "#[cfg(not(target_os = \"macos\"))]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/match_cfg_attr.rs",
+            "#[cfg_attr(not(target_os = \"linux\"), allow(dead_code))]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/match_cfg_macro.rs",
+            "pub fn f() -> bool { cfg!(target_os = \"macos\") }\n",
+        ),
+        (
+            "crates/rimz/src/match_target_arch.rs",
+            "pub fn f() -> bool { cfg!(target_arch = \"aarch64\") }\n",
+        ),
+        (
+            "crates/rimz/src/match_target_env.rs",
+            "#[cfg(target_env = \"musl\")]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/match_target_vendor.rs",
+            "#[cfg(target_vendor = \"apple\")]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/match_target_pointer_width.rs",
+            "#[cfg(target_pointer_width = \"64\")]\npub fn f() {}\n",
+        ),
+        ("crates/rimz/src/match_nix.rs", "use nix::unistd::Pid;\n"),
+        (
+            "crates/rimz/src/match_unix_and_nix.rs",
+            "pub fn f() { let _ = (std::os::unix::fs::PermissionsExt::mode, nix::unistd::Pid::this()); }\n",
+        ),
+    ];
+    let non_matching_committed = [
+        (
+            "crates/rimz/src/skip_std_os_unix.rs",
+            "use std::os::unix::process::ExitStatusExt;\n",
+        ),
+        (
+            "crates/rimz/src/skip_cfg_unix.rs",
+            "#[cfg(unix)]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/skip_cfg_windows.rs",
+            "#[cfg(windows)]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/skip_target_family.rs",
+            "#[cfg(target_family = \"unix\")]\npub fn f() {}\n",
+        ),
+        (
+            "crates/rimz/src/skip_target_os_name.rs",
+            "let target_os_name = 1;\n",
+        ),
+        (
+            "crates/rimz/src/skip_my_target_os.rs",
+            "let my_target_os = 1;\n",
+        ),
+        ("crates/rimz/src/skip_my_libc.rs", "use my_libc::foo;\n"),
+        (
+            "crates/rimz/docs/notes.md",
+            "#[cfg(target_os = \"linux\")]\n",
+        ),
+        (
+            "xtask/src/gates.rs",
+            "#[cfg(target_os = \"linux\")]\npub fn outside_rimz() {}\n",
+        ),
+    ];
+    for (path, body) in matching_committed
+        .iter()
+        .chain(non_matching_committed.iter())
+    {
+        fs::write(root.join(path), body).unwrap();
+    }
+    git(root, &["add", "crates", "xtask"]);
+    git(root, &["commit", "-m", "branch cases"]);
+
+    // Staged, unstaged (including context-only, filename-only, removed line,
+    // deleted file), and intent-to-add edits.
+    fs::write(
+        root.join("crates/rimz/src/match_libc.rs"),
+        "pub type P = libc::pid_t;\n",
+    )
+    .unwrap();
+    git(root, &["add", "crates/rimz/src/match_libc.rs"]);
+    fs::write(
+        root.join("crates/rimz/src/context_only.rs"),
+        "#[cfg(target_os = \"linux\")]\npub fn new() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/target_os.rs"),
+        "pub fn new() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/removed_line.rs"),
+        "pub fn kept() {}\n",
+    )
+    .unwrap();
+    fs::remove_file(root.join("crates/rimz/src/deleted_file.rs")).unwrap();
+    fs::write(
+        root.join("crates/rimz/src/match_rustix.rs"),
+        "pub fn pid() { let _ = rustix::process::getpid(); }\n",
+    )
+    .unwrap();
+    git(root, &["add", "-N", "crates/rimz/src/match_rustix.rs"]);
+
+    // Untracked matching, non-matching, out-of-crate, non-.rs, and gitignored files.
+    fs::write(
+        root.join("crates/rimz/src/untracked_rustix.rs"),
+        "pub fn pid() { let _ = rustix::process::getpid(); }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/untracked_target_env.rs"),
+        "target_env\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/rimz/src/untracked_plain.rs"),
+        "use std::os::unix::fs::PermissionsExt;\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("xtask/src/untracked.rs"),
+        "#[cfg(target_os = \"linux\")]\npub fn x() {}\n",
+    )
+    .unwrap();
+    fs::write(root.join("crates/rimz/notes.md"), "target_os = \"macos\"\n").unwrap();
+    fs::create_dir_all(root.join("crates/rimz/target")).unwrap();
+    fs::write(
+        root.join("crates/rimz/target/gen.rs"),
+        "use nix::unistd::Pid;\n",
+    )
+    .unwrap();
+
+    // `submodule.recurse=true` must not break `git grep --untracked`.
+    git(root, &["config", "submodule.recurse", "true"]);
+
+    let expected_tracked: BTreeSet<String> = matching_committed
+        .iter()
+        .map(|(path, _)| (*path).to_owned())
+        .chain([
+            "crates/rimz/src/deleted_file.rs".to_owned(),
+            "crates/rimz/src/match_libc.rs".to_owned(),
+            "crates/rimz/src/match_rustix.rs".to_owned(),
+            "crates/rimz/src/removed_line.rs".to_owned(),
+        ])
+        .collect();
+    let mut expected_all = expected_tracked.clone();
+    expected_all.insert("crates/rimz/src/untracked_rustix.rs".to_owned());
+    expected_all.insert("crates/rimz/src/untracked_target_env.rs".to_owned());
+    assert_eq!(cross_check_trigger_files(root), Some(expected_all));
+
+    // When untracked .rs files exist and none match (`git grep` exits 1),
+    // tracked matches still trigger.
+    fs::remove_file(root.join("crates/rimz/src/untracked_rustix.rs")).unwrap();
+    fs::remove_file(root.join("crates/rimz/src/untracked_target_env.rs")).unwrap();
+    assert_eq!(cross_check_trigger_files(root), Some(expected_tracked));
+
+    // Resetting branch changes leaves only non-matching untracked files (no hint),
+    // and adding one matching untracked .rs file triggers on it alone.
+    git(root, &["reset", "--hard", "HEAD~1"]);
+    assert_eq!(cross_check_trigger_files(root), Some(BTreeSet::new()));
+    assert_eq!(cross_check_hint(root), None);
+    fs::write(
+        root.join("crates/rimz/src/untracked_rustix.rs"),
+        "pub fn pid() { let _ = rustix::process::getpid(); }\n",
+    )
+    .unwrap();
+    assert_eq!(
+        cross_check_hint(root).as_deref(),
+        Some(
+            "NEXT: cargo xtask cross-check (platform code changed in crates/rimz/src/untracked_rustix.rs)"
+        )
+    );
+
+    // Missing origin/main and non-git directories fail silent.
+    let no_origin = tempfile::tempdir().unwrap();
+    git(no_origin.path(), &["init"]);
+    fs::create_dir_all(no_origin.path().join("crates/rimz/src")).unwrap();
+    fs::write(
+        no_origin.path().join("crates/rimz/src/lib.rs"),
+        "#[cfg(target_os = \"linux\")]\nfn x() {}\n",
+    )
+    .unwrap();
+    assert_eq!(cross_check_hint(no_origin.path()), None);
+
+    let not_a_repo = tempfile::tempdir().unwrap();
+    assert_eq!(cross_check_hint(not_a_repo.path()), None);
 }

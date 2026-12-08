@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::Serialize;
 
 use super::contract::{
@@ -380,7 +379,7 @@ pub(super) fn run(root: &Path, raw: &[String]) -> Result<()> {
             Some(path.as_path()),
         ),
     };
-    let base_commit = resolve_base(root, &base)?;
+    let base_commit = crate::source_files::resolve_base(root, &base)?;
     let mut base_facts = Facts::load_at(root, Path::new("."), &base_commit, true)?;
     let contract = contract_path
         .map(|path| {
@@ -473,36 +472,6 @@ fn parse_args(args: &[String]) -> Result<Option<Args>> {
         top: top.unwrap_or(DEFAULT_TOP),
         output,
     }))
-}
-
-/// The base commit: the merge base of `reference` and `HEAD`, so a branch
-/// name such as `main` judges the pass against where it forked rather than
-/// against trunk's later movement. An ancestor SHA resolves to itself.
-fn resolve_base(root: &Path, reference: &str) -> Result<String> {
-    let verify = format!("{reference}^{{commit}}");
-    let commit = git_commit(root, &["rev-parse", "--verify", &verify])
-        .with_context(|| format!("resolving atlas diff base `{reference}`"))?;
-    git_commit(root, &["merge-base", &commit, "HEAD"])
-        .with_context(|| format!("atlas diff base `{reference}` shares no history with HEAD"))
-}
-
-fn git_commit(root: &Path, args: &[&str]) -> Result<String> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .with_context(|| format!("running git {}", args.join(" ")))?;
-    if !output.status.success() {
-        bail!(
-            "git {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8(output.stdout)
-        .context("git returned a non-UTF-8 commit")?
-        .trim()
-        .to_owned())
 }
 
 fn build_report(

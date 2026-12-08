@@ -176,6 +176,37 @@ pub(crate) fn raw_string_start(bytes: &[u8]) -> Option<(usize, usize)> {
     (bytes.get(index) == Some(&b'"')).then_some((index + 1, index - hash_start))
 }
 
+/// The base commit: the merge base of `reference` and `HEAD`, so a branch name
+/// such as `origin/main` judges changes against where the branch forked rather
+/// than against trunk's later movement. An ancestor SHA resolves to itself.
+pub(crate) fn resolve_base(root: &Path, reference: &str) -> Result<String> {
+    let verify = format!("{reference}^{{commit}}");
+    let commit = git_commit(root, &["rev-parse", "--verify", &verify])
+        .with_context(|| format!("resolving base `{reference}`"))?;
+    git_commit(root, &["merge-base", &commit, "HEAD"])
+        .with_context(|| format!("base `{reference}` shares no history with HEAD"))
+}
+
+fn git_commit(root: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .with_context(|| format!("running git {}", args.join(" ")))?;
+    if !output.status.success() {
+        bail!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)
+        .context("git returned a non-UTF-8 commit")?
+        .trim()
+        .to_owned())
+}
+
 fn git_tracked_files(root: &Path) -> Result<Vec<PathBuf>> {
     let output = Command::new("git")
         .args(["ls-files"])
