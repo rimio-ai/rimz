@@ -210,13 +210,15 @@ struct SubagentLaunchArgs {
         conflicts_with_all = ["prompt", "prompt_flag"]
     )]
     prompt_file: Option<PathBuf>,
-    /// Model for the child.
+    /// Model for the child (switches to that model's provider; Pi/OpenCode profiles keep their
+    /// harness).
     #[arg(long, value_name = "MODEL", conflicts_with = "tier")]
     model: Option<String>,
     /// Capability tier for the child.
     #[arg(long, value_name = "TIER")]
     tier: Option<rimz::config::tiers::ModelTier>,
-    /// Harness to run the child on (name, alias, or launch variant).
+    /// Harness to run the child on (name, alias, or launch variant); requires `--model` or
+    /// `--tier` and refuses no-model harnesses (`droid`, `deepseek`).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]

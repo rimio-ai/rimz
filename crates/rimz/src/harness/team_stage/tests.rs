@@ -619,8 +619,8 @@ fn only_the_seat_written_as_leader_takes_the_resume_continue() {
             index: 0,
         })
     );
-    // `--harness claude` and `--tier principal` route both cells to claude, and `--harness codex`
-    // routes both to codex.
+    // `--harness claude --model opus` (or `--tier principal`) routes both cells to claude, and
+    // `--harness codex --model gpt-5` routes both to codex.
     for kind in ["claude", "codex"] {
         let leads = [Some(0), Some(1), None]
             .map(|ordinal| leads_resumed_team(peer_seat.as_ref(), &seat(kind, ordinal, None)));

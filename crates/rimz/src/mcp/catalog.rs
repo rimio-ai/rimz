@@ -1043,11 +1043,14 @@ pub struct SubagentArgs {
     /// Cut off after this duration: one number and one unit (`90m`, `150m`, `2h`; not `2h30m`;
     /// default profile's or `30m`).
     pub timeout: Option<String>,
-    /// Override the profile's model; omit unless asked.
+    /// Model override (switches agents to that model's provider; Pi/OpenCode profiles keep their
+    /// engine); omit unless asked.
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Harness (name, alias, or launch variant); omit unless asked.
+    /// Harness (name, alias, or launch variant) to run `model` through another provider's plan;
+    /// requires `model` (no-model harnesses such as `droid` and `deepseek` refuse); omit unless
+    /// asked.
     pub harness: Option<String>,
 }
 
@@ -1085,11 +1088,14 @@ struct AgentArgs {
     pub description: Option<String>,
     /// Custom `@handle` instead of the profile name.
     pub name: Option<String>,
-    /// Override the profile's model; omit unless asked.
+    /// Model override (switches agents to that model's provider; Pi/OpenCode profiles keep their
+    /// engine); omit unless asked.
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Harness (name, alias, or launch variant); omit unless asked.
+    /// Harness (name, alias, or launch variant) to run `model` through another provider's plan;
+    /// requires `model` (no-model harnesses such as `droid` and `deepseek` refuse); omit unless
+    /// asked.
     pub harness: Option<String>,
     /// RimZ worktree name (kebab-case, <=2 words); created if missing. Mutually exclusive with
     /// `cwd`.
@@ -1481,11 +1487,14 @@ impl ToolArgs for SelfStopArgs {}
 pub struct SelfMoltArgs {
     /// Successor's first prompt: molt note path and starting task.
     pub prompt: String,
-    /// Model for the fresh session; defaults to yours.
+    /// Model for the fresh session (switches agents to that model's provider; Pi/OpenCode profiles
+    /// keep their engine); defaults to yours.
     pub model: Option<String>,
     /// Reasoning effort for the fresh session; defaults to yours.
     pub effort: Option<String>,
-    /// Harness (name, alias, or launch variant); defaults to yours.
+    /// Harness (name, alias, or launch variant) to run `model` through another provider's plan;
+    /// requires `model` (no-model harnesses such as `droid` and `deepseek` refuse); defaults to
+    /// yours.
     pub harness: Option<String>,
     /// Rest after this turn before closing (`s`/`m`/`h`/`d`); closes at turn end if omitted.
     pub when_idle: Option<String>,
