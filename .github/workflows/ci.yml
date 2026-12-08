@@ -53,7 +53,7 @@ jobs:
   # - `full`: the merge queue and a manual dispatch run every job.
   # - `warm`: a push to main whose commit already has a green `merge_group`
   #   run compiles what the queue's runs read from main's sccache entries (the
-  #   test build, `cargo xtask checks`, the cross-target checks) and runs no
+  #   test build, `cargo xtask checks`, `cargo xtask cross-check`) and runs no
   #   tests. The queue fast-forwards main to the commit it tested, and both runs
   #   share the workflow concurrency group keyed on the SHA, so the push run
   #   starts only once the queue's run has finished. A push that bypassed the
@@ -226,31 +226,10 @@ jobs:
         with:
           version: "v0.16.0"
 
-      # The Release cross-build is the only other Darwin compile, and it runs
-      # after merge; this type-checks the macOS target in the merge queue. Both
-      # runs are needed: the plain one checks the shipped library and binary,
-      # and `--tests` checks the test targets, which the crate's self
-      # dev-dependency builds with `testkit` on, so it never sees the install
-      # shape.
-      - name: darwin check
+      - name: cargo xtask cross-check
         run: |
           export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
-          cargo-zigbuild check -p rimz --target aarch64-apple-darwin --locked
-          cargo-zigbuild check -p rimz --tests --target aarch64-apple-darwin --locked
-
-      # The installer sends musl and ARM Linux users to cargo install. No other
-      # queue job compiles these targets, and the only other aarch64 Linux
-      # compile is GitHub's arm64 Docker image build at release; this
-      # type-checks both in the merge queue.
-      - name: musl linux check
-        run: |
-          export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
-          cargo-zigbuild check -p rimz --target x86_64-unknown-linux-musl --locked
-
-      - name: aarch64 linux check
-        run: |
-          export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
-          cargo-zigbuild check -p rimz --target aarch64-unknown-linux-gnu --locked
+          cargo xtask cross-check
 
       - name: sccache stats
         if: always()

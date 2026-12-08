@@ -77,31 +77,10 @@ jobs:
           export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
           mold -run cargo xtask checks
 
-      # The Release cross-build is the only other Darwin compile, and it runs
-      # after merge; this type-checks the macOS target on every PR. Both runs
-      # are needed: the plain one checks the shipped library and binary, and
-      # `--tests` checks the test targets, which the crate's self
-      # dev-dependency builds with `testkit` on, so it never sees the install
-      # shape.
-      - name: darwin check
+      - name: cargo xtask cross-check
         run: |
           export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
-          cargo-zigbuild check -p rimz --target aarch64-apple-darwin --locked
-          cargo-zigbuild check -p rimz --tests --target aarch64-apple-darwin --locked
-
-      # The installer sends musl and ARM Linux users to cargo install. No other
-      # PR job compiles these targets, and the only other aarch64 Linux compile
-      # is GitHub's arm64 Docker image build at release; this type-checks both
-      # on every PR.
-      - name: musl linux check
-        run: |
-          export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
-          cargo-zigbuild check -p rimz --target x86_64-unknown-linux-musl --locked
-
-      - name: aarch64 linux check
-        run: |
-          export PATH="/usr/local/cargo/bin:/usr/local/bin:$PATH"
-          cargo-zigbuild check -p rimz --target aarch64-unknown-linux-gnu --locked
+          cargo xtask cross-check
 
       - name: sccache stats
         if: always()
