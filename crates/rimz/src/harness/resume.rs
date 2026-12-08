@@ -442,6 +442,8 @@ pub enum PostureDegrade {
     PromptUnsupported { profile: String, reason: String },
     #[error("{reason}")]
     TeamPromptRejected { reason: String },
+    #[error(transparent)]
+    IncompatibleHarness(#[from] crate::config::HarnessRefusal),
 }
 
 impl ResumePosture {
@@ -3864,11 +3866,16 @@ fn restore_resume_cell(
         is_resume,
         &mut warnings,
     )
-    .map_err(|error| PostureDegrade::Unresolved {
-        profile: profile
-            .map(str::to_owned)
-            .unwrap_or_else(|| cell.kind.to_string()),
-        reason: error.to_string(),
+    .map_err(|error| match error {
+        crate::harness::plan::LaunchFinalizeError::IncompatibleHarnessModel(refusal) => {
+            PostureDegrade::IncompatibleHarness(refusal)
+        }
+        error => PostureDegrade::Unresolved {
+            profile: profile
+                .map(str::to_owned)
+                .unwrap_or_else(|| cell.kind.to_string()),
+            reason: error.to_string(),
+        },
     })?;
     Ok(warnings)
 }

@@ -1048,6 +1048,40 @@ pub fn resolve_launch(
     selection: &crate::config::Selection,
     embedded: EmbeddedAdmission<'_>,
 ) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
+    let result = resolve_launch_inner(launch, scope, commands, spec, selection, embedded);
+    match (result, selection.fresh_harness_fallback()) {
+        (
+            Err(ResolveLaunchError::Layout(crate::harness::spec::LayoutErr::Harness(mut refusal))),
+            _,
+        ) => {
+            let profile_scope = if spec
+                .and_then(|spec| crate::harness::spec::spec_team(spec, &launch.teams))
+                .is_some()
+            {
+                crate::config::effective::ProfileScope::Agents
+            } else {
+                scope
+            };
+            refusal.apply_scope(profile_scope);
+            Err(ResolveLaunchError::Layout(
+                crate::harness::spec::LayoutErr::Harness(refusal),
+            ))
+        }
+        (_, Some(refusal)) => Err(ResolveLaunchError::Layout(
+            crate::harness::spec::LayoutErr::Harness(Box::new(refusal)),
+        )),
+        (other, None) => other,
+    }
+}
+
+fn resolve_launch_inner(
+    launch: &crate::config::effective::LaunchAgents,
+    scope: crate::config::effective::ProfileScope,
+    commands: &crate::config::CommandsConfig,
+    spec: Option<&str>,
+    selection: &crate::config::Selection,
+    embedded: EmbeddedAdmission<'_>,
+) -> std::result::Result<ResolvedLaunch, ResolveLaunchError> {
     if let Some(spec) = spec {
         embedded
             .check_spec(spec)
@@ -1069,6 +1103,9 @@ pub fn resolve_launch(
         selection,
     ) {
         Ok(layout) => layout,
+        // Harness/model refusals stand on their own and are never masked by failed-definition
+        // diagnoses for the spec or the pinned harness's base.
+        Err(err @ crate::harness::spec::LayoutErr::Harness(_)) => return Err(err.into()),
         Err(err @ crate::harness::spec::LayoutErr::UnknownSpec(_))
         | Err(err @ crate::harness::spec::LayoutErr::UnknownCell(_)) => {
             launch.block_untrusted_reference(scope, spec, commands)?;
@@ -1847,8 +1884,8 @@ pub enum LaunchFinalizeError {
     },
     #[error("{reason}")]
     PromptValidation { reason: String },
-    #[error("{reason}")]
-    IncompatibleHarnessModel { reason: String },
+    #[error(transparent)]
+    IncompatibleHarnessModel(#[from] crate::config::HarnessRefusal),
     #[error("{agent} does not support --max-turns")]
     UnsupportedMaxTurns {
         agent: &'static str,
@@ -2079,8 +2116,7 @@ pub(super) fn finalize_agent_cell(
         && let Some(default) = adapter.default_launch_model(&crate::agents::ambient_env())
     {
         if let Some(harness) = fresh_harness {
-            crate::config::engine::check_harness_model(harness, &default)
-                .map_err(|reason| LaunchFinalizeError::IncompatibleHarnessModel { reason })?;
+            crate::config::engine::check_harness_model(harness, &default)?;
         }
         cell.args.extend(
             adapter
@@ -2291,9 +2327,7 @@ fn reconcile_preset_args(
                 && let Some(winner) = occurrences.last()
             {
                 if let Some(harness) = fresh_harness {
-                    crate::config::engine::check_harness_model(harness, &winner.value).map_err(
-                        |reason| LaunchFinalizeError::IncompatibleHarnessModel { reason },
-                    )?;
+                    crate::config::engine::check_harness_model(harness, &winner.value)?;
                 }
                 for occurrence in &occurrences[..occurrences.len() - 1] {
                     if occurrence.value != winner.value {

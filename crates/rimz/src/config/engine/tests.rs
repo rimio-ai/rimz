@@ -93,6 +93,7 @@ fn spell(engine: &Engine) -> String {
 fn spell_err(error: &EngineErr) -> String {
     let name = match error {
         EngineErr::Conflict(_) => "Conflict",
+        EngineErr::Harness(_) => "Harness",
         EngineErr::DependsOnFailed(_) => "DependsOnFailed",
         EngineErr::Unbuildable(_) => "Unbuildable",
         EngineErr::NoEligible {
@@ -155,8 +156,16 @@ fn def<'a>(
 }
 
 fn launch_of<'a>(l: Side<'a>, harness: Option<agents::Runtime>) -> Launch<'a> {
+    let target_kind = if l.file {
+        HarnessTargetKind::AgentProfile
+    } else {
+        HarnessTargetKind::BareHarness
+    };
     Launch {
         l,
+        target_kind,
+        target_name: None,
+        base_model: None,
         harness,
         role: None,
         model: None,
@@ -392,7 +401,7 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 };
                 launch(&req, t, p)
             }),
-            "Conflict: --harness codex cannot run model `opus` (claude); pass a codex `--model` or `--tier`, or omit `--harness`",
+            "Harness: `opus` is a Claude model, and harness `codex` cannot run it; pass a Codex `model` or drop `harness`.",
         ),
         (
             "launch: --tier and --model refuse together",
@@ -489,7 +498,7 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "claude/-/opus/senior",
         ),
         (
-            "launch: a role's model harness cannot run refuses",
+            "launch: a role's model under harness alone refuses",
             world().run(|t, p| {
                 let req = Launch {
                     role: Some("astra"),
@@ -497,10 +506,10 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 };
                 launch(&req, t, p)
             }),
-            "Conflict: --harness claude cannot run model `astra` (codex); pass a claude `--model` or `--tier`, or omit `--harness`",
+            "Harness: Agent profile `rev` runs `astra`, a Codex model; `harness` alone does not change the model. Pass the `model` you want; it moves `rev` to that model's provider. Add `harness` only to run that model through another provider's plan.",
         ),
         (
-            "launch: a role's model under same-kind harness of L's kind still refuses if incompatible",
+            "launch: a role's model under same-kind harness alone still refuses",
             world().run(|t, p| {
                 let req = Launch {
                     role: Some("astra"),
@@ -508,10 +517,10 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 };
                 launch(&req, t, p)
             }),
-            "Conflict: --harness claude cannot run model `astra` (codex); pass a claude `--model` or `--tier`, or omit `--harness`",
+            "Harness: Agent profile `lead` runs `astra`, a Codex model; `harness` alone does not change the model. Pass the `model` you want; it moves `lead` to that model's provider. Add `harness` only to run that model through another provider's plan.",
         ),
         (
-            "launch: a role's model under harness of the kind it moves to stays",
+            "launch: a role's model under matching-kind harness alone still refuses",
             world().run(|t, p| {
                 let req = Launch {
                     role: Some("astra"),
@@ -519,7 +528,7 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 };
                 launch(&req, t, p)
             }),
-            "codex/-/astra/-",
+            "Harness: Agent profile `lead` runs `astra`, a Codex model; `harness` alone does not change the model. Pass the `model` you want; it moves `lead` to that model's provider. Add `harness` only to run that model through another provider's plan.",
         ),
         (
             "launch: --tier under a model-client harness keeps its variant",
@@ -544,7 +553,7 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             "codex/-/astra/junior^senior",
         ),
         (
-            "launch: a harness that cannot run L's model refuses",
+            "launch: a harness alone on a profile with a model refuses",
             world().run(|t, p| {
                 let req = launch_of(
                     def("rev", "claude", Some("sonnet"), None),
@@ -552,10 +561,10 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 );
                 launch(&req, t, p)
             }),
-            "Conflict: --harness codex cannot run model `sonnet` (claude); pass a codex `--model` or `--tier`, or omit `--harness`",
+            "Harness: Agent profile `rev` runs `sonnet`, a Claude model; `harness` alone does not change the model. Pass the `model` you want; it moves `rev` to that model's provider. Add `harness` only to run that model through another provider's plan.",
         ),
         (
-            "launch: a model-client harness keeps L's model",
+            "launch: a model-client harness alone on a profile with a model refuses",
             world().run(|t, p| {
                 let req = launch_of(
                     def("rev", "claude", Some("sonnet"), None),
@@ -563,15 +572,15 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                 );
                 launch(&req, t, p)
             }),
-            "opencode/-/sonnet/-",
+            "Harness: Agent profile `rev` runs `sonnet`, a Claude model; `harness` alone does not change the model. Pass the `model` you want; it moves `rev` to that model's provider. Add `harness` only to run that model through another provider's plan.",
         ),
         (
-            "launch: L's tier walks under harness's eligible entries",
+            "launch: a harness alone on a tiered profile refuses",
             world().run(|t, p| {
                 let req = launch_of(def("rev", "codex", None, Some(Senior)), Some(rt("claude")));
                 launch(&req, t, p)
             }),
-            "claude/-/opus/senior",
+            "Harness: Agent profile `rev` runs the senior tier; `harness` alone does not change the model. Pass the `model` you want; it moves `rev` to that model's provider. Add `harness` only to run that model through another provider's plan.",
         ),
         (
             "launch: the variant is harness's when harness is given",
@@ -580,9 +589,13 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
                     variant: mini(),
                     ..def("rev", "opencode", None, None)
                 };
-                launch(&launch_of(l, Some(rt("opencode"))), t, p)
+                let req = Launch {
+                    model: Some("sonnet"),
+                    ..launch_of(l, Some(rt("opencode")))
+                };
+                launch(&req, t, p)
             }),
-            "opencode/-/base/-",
+            "opencode/-/sonnet/-",
         ),
         (
             "launch: the variant is L's with no harness",
@@ -728,7 +741,10 @@ fn each_entry_chooses_kind_model_tier_and_variant_by_one_rule() {
             world()
                 .broken("codex", DefinitionCause::Invalid)
                 .run(|t, p| {
-                    let req = launch_of(def("rev", "claude", None, None), Some(rt("codex")));
+                    let req = Launch {
+                        model: Some("astra"),
+                        ..launch_of(def("rev", "claude", None, None), Some(rt("codex")))
+                    };
                     launch(&req, t, p)
                 }),
             "Unbuildable: codex does not build",
@@ -1076,24 +1092,41 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
             && mismatch.contains("claude"),
         "{mismatch}"
     );
-    // Rule 4: launch-time --harness that cannot run parent's model refuses; model-client accepts.
-    let harness_mismatch = World::default().run(|t, p| {
+    // Rule 4: launch-time harness alone refuses on `model: inherit` even when a model client could
+    // run the parent's model; pairing harness with an explicit model succeeds or refuses on
+    // compatibility.
+    for harness in ["codex", "pi"] {
+        let harness_alone = World::default().run(|t, p| {
+            let req = Launch {
+                parent: Some(&claude_parent),
+                ..launch_of(inherit_side("general", ""), Some(rt(harness)))
+            };
+            launch(&req, t, p)
+        });
+        assert!(
+            harness_alone.starts_with("Harness:") && harness_alone.contains("inherits your model"),
+            "{harness}: {harness_alone}"
+        );
+    }
+    let harness_incompatible = World::default().run(|t, p| {
         let req = Launch {
             parent: Some(&claude_parent),
+            model: Some("claude-opus-4-8"),
             ..launch_of(inherit_side("general", ""), Some(rt("codex")))
         };
         launch(&req, t, p)
     });
     assert!(
-        harness_mismatch.starts_with("Conflict:")
-            && harness_mismatch.contains("--harness codex")
-            && harness_mismatch.contains("claude-opus-4-8"),
-        "{harness_mismatch}"
+        harness_incompatible.starts_with("Harness:")
+            && harness_incompatible.contains("`claude-opus-4-8` is a Claude model")
+            && harness_incompatible.contains("harness `codex`"),
+        "{harness_incompatible}"
     );
     assert_eq!(
         World::default().run(|t, p| {
             let req = Launch {
                 parent: Some(&claude_parent),
+                model: Some("claude-opus-4-8"),
                 ..launch_of(inherit_side("general", ""), Some(rt("pi")))
             };
             launch(&req, t, p)
@@ -1120,23 +1153,37 @@ fn model_inherit_chooses_parent_engine_and_enforces_refusals() {
         }),
         "claude/-/base/-"
     );
-    // Rule 6: no parent with kindless profile refuses unless --harness or --model given.
+    // Rule 6: no parent with kindless profile refuses advising `--model` (without `--tier`, since
+    // molt surfaces have no tier); --harness alone refuses for missing model.
     let no_parent = World::default().run(|t, p| {
         let req = launch_of(inherit_side("general", ""), None);
         launch(&req, t, p)
     });
     assert!(
         no_parent.starts_with("Conflict:")
-            && no_parent.contains("--harness")
-            && no_parent.contains("--model"),
+            && no_parent.contains("pass `--model`")
+            && !no_parent.contains("--tier")
+            && !no_parent.contains("pass `--harness`"),
         "{no_parent}"
+    );
+    let no_parent_harness_alone = World::default().run(|t, p| {
+        let req = launch_of(inherit_side("general", ""), Some(rt("claude")));
+        launch(&req, t, p)
+    });
+    assert!(
+        no_parent_harness_alone.starts_with("Harness:")
+            && no_parent_harness_alone.contains("inherits your model"),
+        "{no_parent_harness_alone}"
     );
     assert_eq!(
         World::default().run(|t, p| {
-            let req = launch_of(inherit_side("general", ""), Some(rt("claude")));
+            let req = Launch {
+                model: Some("sonnet"),
+                ..launch_of(inherit_side("general", ""), Some(rt("claude")))
+            };
             launch(&req, t, p)
         }),
-        "claude/-/base/-"
+        "claude/-/sonnet/-"
     );
     assert_eq!(
         World::default().run(|t, p| {
@@ -1444,4 +1491,408 @@ fn pinned_tier_walk_skips_unowned_entries_across_build_and_pick() {
         "--harness codex has no eligible model at tier junior or above; codex: unsupported tool; \
          pass a codex `--model` or `--tier`, or omit `--harness`"
     );
+}
+
+#[test]
+fn fresh_harness_without_model_refuses_with_structured_facts_and_tool_wording() {
+    use HarnessTargetKind::{AgentProfile, BareHarness, SubagentProfile, TeamRole};
+    use ModelTier::Senior;
+
+    let run = |req: Launch<'_>| World::default().run(|t, p| launch(&req, t, p));
+
+    let mut subagent_inherit = def("advisor", "", None, None);
+    subagent_inherit.inherit_model = true;
+
+    let mut pi_inherit = def("x", "pi", None, None);
+    pi_inherit.inherit_model = true;
+
+    let cases = [
+        (
+            "subagent profile with named provider model",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(
+                    def("advisor", "antigravity", Some("neon"), None),
+                    Some(rt("claude")),
+                )
+            }),
+            "Harness: Subagent profile `advisor` runs `neon`, an Antigravity model; `harness` alone \
+             does not change the model. Pass the `model` you want; it moves `advisor` to that \
+             model's provider. Add `harness` only to run that model through another provider's \
+             plan.",
+        ),
+        (
+            "subagent profile with unowned custom model",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(
+                    def("advisor", "claude", Some("custom-model"), None),
+                    Some(rt("codex")),
+                )
+            }),
+            "Harness: Subagent profile `advisor` runs `custom-model`; `harness` alone does not \
+             change the model. Pass the `model` you want; it moves `advisor` to that model's \
+             provider. Add `harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "subagent profile on pi with named model",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(def("x", "pi", Some("opus"), None), Some(rt("claude")))
+            }),
+            "Harness: Subagent profile `x` runs `opus` on Pi, which keeps its own harness under \
+             any model; `harness` alone does not change the model. Pass both `harness` and the \
+             `model` you want.",
+        ),
+        (
+            "subagent profile on opencode with tier",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(def("x", "opencode", None, Some(Senior)), Some(rt("claude")))
+            }),
+            "Harness: Subagent profile `x` runs the senior tier on Open Code, which keeps its own \
+             harness under any model; `harness` alone does not change the model. Pass both \
+             `harness` and the `model` you want.",
+        ),
+        (
+            "subagent profile on pi with model: inherit",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(pi_inherit, Some(rt("claude")))
+            }),
+            "Harness: Subagent profile `x` inherits your model on Pi, which keeps its own harness \
+             under any model; `harness` alone does not change the model. Pass both `harness` and \
+             the `model` you want.",
+        ),
+        (
+            "subagent profile on pi with no model",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(def("x", "pi", None, None), Some(rt("claude")))
+            }),
+            "Harness: Subagent profile `x` runs Pi's default model, and Pi keeps its own harness \
+             under any model; `harness` alone does not change the model. Pass both `harness` and \
+             the `model` you want.",
+        ),
+        (
+            "subagent profile with model: inherit",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(subagent_inherit, Some(rt("claude")))
+            }),
+            "Harness: Subagent profile `advisor` inherits your model; `harness` alone does not \
+             change the model. Pass the `model` you want; it moves `advisor` to that model's \
+             provider. Add `harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "agent profile with configured tier",
+            run(Launch {
+                target_kind: AgentProfile,
+                ..launch_of(
+                    def("worker", "claude", None, Some(Senior)),
+                    Some(rt("codex")),
+                )
+            }),
+            "Harness: Agent profile `worker` runs the senior tier; `harness` alone does not \
+             change the model. Pass the `model` you want; it moves `worker` to that model's \
+             provider. Add `harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "agent profile with no model (provider default)",
+            run(Launch {
+                target_kind: AgentProfile,
+                ..launch_of(def("worker", "claude", None, None), Some(rt("codex")))
+            }),
+            "Harness: Agent profile `worker` runs Claude's default model; `harness` alone does not \
+             change the model. Pass the `model` you want; it moves `worker` to that model's \
+             provider. Add `harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "agent profile with harness-base model",
+            run(Launch {
+                target_kind: AgentProfile,
+                base_model: Some("sonnet"),
+                ..launch_of(def("worker", "claude", None, None), Some(rt("codex")))
+            }),
+            "Harness: Agent profile `worker` runs `sonnet`, a Claude model; `harness` alone does \
+             not change the model. Pass the `model` you want; it moves `worker` to that model's \
+             provider. Add `harness` only to run that model through another provider's plan.",
+        ),
+        (
+            "bare opencode with harness-base model",
+            run(Launch {
+                target_kind: BareHarness,
+                base_model: Some("opus"),
+                ..launch_of(Side::bare("opencode", "opencode", None), Some(rt("claude")))
+            }),
+            "Harness: `opencode` runs `opus` on Open Code, which keeps its own harness under any \
+             model; `harness` alone does not change the model. Pass both `harness` and the `model` \
+             you want.",
+        ),
+        (
+            "team role with role model",
+            run(Launch {
+                target_kind: TeamRole,
+                target_name: Some("dev.reviewer"),
+                role: Some("astra"),
+                ..launch_of(
+                    def("worker", "claude", Some("sonnet"), None),
+                    Some(rt("claude")),
+                )
+            }),
+            "Harness: Team role `dev.reviewer` runs `astra`, a Codex model; `harness` alone does \
+             not change the model. Pass the `model` you want; it moves `dev.reviewer` to that \
+             model's provider. Add `harness` only to run that model through another provider's \
+             plan.",
+        ),
+        (
+            "bare harness without profile file",
+            run(Launch {
+                target_kind: BareHarness,
+                ..launch_of(Side::bare("claude", "claude", None), Some(rt("codex")))
+            }),
+            "Harness: `claude` runs Claude's default model; `harness` alone does not change the \
+             model. Pass both `harness` and the `model` you want.",
+        ),
+        (
+            "explicit incompatible model",
+            run(Launch {
+                model: Some("neon"),
+                ..launch_of(def("advisor", "claude", None, None), Some(rt("claude")))
+            }),
+            "Harness: `neon` is an Antigravity model, and harness `claude` cannot run it; pass a \
+             Claude `model` or drop `harness`.",
+        ),
+        (
+            "no-model harness pin alone (droid)",
+            run(Launch {
+                target_kind: AgentProfile,
+                ..launch_of(
+                    def("worker", "claude", Some("opus"), None),
+                    Some(rt("droid")),
+                )
+            }),
+            "Harness: Harness `droid` takes no model, so `harness` cannot pin it; launch `droid` \
+             by name instead.",
+        ),
+        (
+            "no-model harness pin with incompatible model (droid)",
+            run(Launch {
+                model: Some("opus"),
+                ..launch_of(def("worker", "claude", None, None), Some(rt("droid")))
+            }),
+            "Harness: Harness `droid` takes no model, so `harness` cannot pin it; launch `droid` \
+             by name instead.",
+        ),
+        (
+            "no-model harness pin with unowned model (droid)",
+            run(Launch {
+                model: Some("custom"),
+                ..launch_of(def("worker", "claude", None, None), Some(rt("droid")))
+            }),
+            "Harness: Harness `droid` takes no model, so `harness` cannot pin it; launch `droid` \
+             by name instead.",
+        ),
+        (
+            "no-model harness pin with tier (droid)",
+            run(Launch {
+                tier: Some(Senior),
+                ..launch_of(def("worker", "claude", None, None), Some(rt("droid")))
+            }),
+            "Harness: Harness `droid` takes no model, so `harness` cannot pin it; launch `droid` \
+             by name instead.",
+        ),
+        (
+            "no-model harness pin alone (deepseek)",
+            run(Launch {
+                target_kind: SubagentProfile,
+                ..launch_of(
+                    def("advisor", "claude", Some("opus"), None),
+                    Some(rt("deepseek")),
+                )
+            }),
+            "Harness: Harness `deepseek` takes no model, so `harness` cannot pin it; launch \
+             `deepseek` by name instead.",
+        ),
+        (
+            "no-model harness pin with model (deepseek)",
+            run(Launch {
+                model: Some("deepseek-v4-pro"),
+                ..launch_of(def("worker", "claude", None, None), Some(rt("deepseek")))
+            }),
+            "Harness: Harness `deepseek` takes no model, so `harness` cannot pin it; launch \
+             `deepseek` by name instead.",
+        ),
+    ];
+
+    let actual: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(name, got, _)| (*name, got.clone()))
+        .collect();
+    let expected: Vec<(&str, String)> = cases
+        .iter()
+        .map(|(name, _, want)| (*name, (*want).to_owned()))
+        .collect();
+    assert_eq!(actual, expected);
+
+    // By-name launch and same-kind resume of a no-model harness still succeed.
+    assert_eq!(
+        run(launch_of(Side::bare("droid", "droid", None), None)),
+        "droid/-/base/-"
+    );
+    assert_eq!(
+        run(launch_of(def("runner", "droid", None, None), None)),
+        "droid/-/base/-"
+    );
+    assert_eq!(
+        World::default().run(|t, p| resume(
+            &Resume {
+                session: "droid",
+                l: Side::bare("droid", "droid", None),
+                harness: Some(rt("droid")),
+                model: None,
+                tier: None,
+                recorded: Some(None),
+                stamp: None,
+            },
+            t,
+            p,
+        )),
+        "droid/-/unset/-"
+    );
+
+    // Plain fallback when definition lookup fails.
+    let plain = HarnessRefusal::NeedsModelPlain {
+        harness: rt("claude"),
+    };
+    assert_eq!(
+        plain.to_string(),
+        "Harness `claude` alone does not change the model; pass the `model` you want with it, \
+         or drop `harness`."
+    );
+
+    // One renderer serves tool terms, CLI terms with `--tier`, and CLI terms without `--tier`.
+    let cli_with_tier = HarnessRefusalSurface {
+        harness: "`--harness`",
+        model: "`--model`",
+        tier: Some("`--tier`"),
+    };
+    let cli_no_tier = HarnessRefusalSurface {
+        harness: "`--harness`",
+        model: "`--model`",
+        tier: None,
+    };
+    assert_eq!(
+        plain.render(cli_with_tier),
+        "Harness `claude` alone does not change the model; pass the `--model` or `--tier` you \
+         want with it, or drop `--harness`."
+    );
+    assert_eq!(
+        plain.render(cli_no_tier),
+        "Harness `claude` alone does not change the model; pass the `--model` you want with it, \
+         or drop `--harness`."
+    );
+
+    // Scope-neutral `Profile` refines cleanly to `AgentProfile` or `SubagentProfile`.
+    let mut profile_refusal = HarnessRefusal::NeedsModel {
+        harness: rt("codex"),
+        target_kind: HarnessTargetKind::Profile,
+        target_name: "advisor".to_owned(),
+        runtime_kind: "antigravity".to_owned(),
+        moves_with_model: true,
+        model: HarnessTargetModel::Named {
+            model: "neon".to_owned(),
+            provider_kind: Some("antigravity"),
+        },
+    };
+    assert!(
+        profile_refusal
+            .to_string()
+            .starts_with("Profile `advisor` runs `neon`")
+    );
+    profile_refusal.apply_scope(crate::config::effective::ProfileScope::Subagents);
+    assert!(
+        profile_refusal
+            .to_string()
+            .starts_with("Subagent profile `advisor` runs `neon`")
+    );
+}
+
+#[test]
+fn harness_refusal_render_escapes_control_and_bidi_chars_while_keeping_facts_raw() {
+    let raw_name = "evil\n\u{1b}[2K\u{202e}name";
+    let raw_model = "custom\r\n\u{1b}[31m\u{202e}id";
+    let raw_incompat = "claude-\n\u{1b}[2K\u{202e}bad";
+
+    let cli_surface = HarnessRefusalSurface {
+        harness: "`--harness`",
+        model: "`--model`",
+        tier: Some("`--tier`"),
+    };
+
+    let needs_default = HarnessRefusal::NeedsModel {
+        harness: rt("codex"),
+        target_kind: HarnessTargetKind::TeamRole,
+        target_name: raw_name.to_owned(),
+        runtime_kind: "claude".to_owned(),
+        moves_with_model: true,
+        model: HarnessTargetModel::Named {
+            model: raw_model.to_owned(),
+            provider_kind: None,
+        },
+    };
+    let needs_pi = HarnessRefusal::NeedsModel {
+        harness: rt("codex"),
+        target_kind: HarnessTargetKind::AgentProfile,
+        target_name: raw_name.to_owned(),
+        runtime_kind: "pi".to_owned(),
+        moves_with_model: false,
+        model: HarnessTargetModel::Named {
+            model: raw_model.to_owned(),
+            provider_kind: None,
+        },
+    };
+    let incompat = HarnessRefusal::IncompatibleModel {
+        harness: rt("codex"),
+        model: raw_incompat.to_owned(),
+        model_kind: "claude",
+    };
+
+    // Structured facts remain raw.
+    if let HarnessRefusal::NeedsModel {
+        target_name,
+        model: HarnessTargetModel::Named { model, .. },
+        ..
+    } = &needs_default
+    {
+        assert_eq!(target_name, raw_name);
+        assert_eq!(model, raw_model);
+    } else {
+        panic!("expected NeedsModel");
+    }
+    if let HarnessRefusal::IncompatibleModel { model, .. } = &incompat {
+        assert_eq!(model, raw_incompat);
+    } else {
+        panic!("expected IncompatibleModel");
+    }
+
+    for (label, refusal) in [
+        ("needs_default", &needs_default),
+        ("needs_pi", &needs_pi),
+        ("incompat", &incompat),
+    ] {
+        for rendered in [refusal.to_string(), refusal.render(cli_surface)] {
+            assert!(
+                !rendered.contains('\n')
+                    && !rendered.contains('\r')
+                    && !rendered.contains('\u{1b}')
+                    && !rendered.contains('\u{202e}'),
+                "{label}: raw control/bidi leaked into rendered output: {rendered:?}"
+            );
+            assert!(
+                rendered.contains("\\u{1b}") && rendered.contains("\\u{202e}"),
+                "{label}: expected escaped control/bidi markers: {rendered:?}"
+            );
+        }
+    }
 }

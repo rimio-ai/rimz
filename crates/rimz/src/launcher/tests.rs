@@ -1426,7 +1426,12 @@ fn one_chain_rule_and_tier_fallback_through_direct_entry() {
     )
     .expect_err("reviewer --harness codex without --model must refuse");
     assert!(
-        refused.to_string().contains("--harness codex") && refused.to_string().contains("opus"),
+        refused
+            .to_string()
+            .contains("Agent profile `reviewer` runs `opus`, a Claude model")
+            && refused
+                .to_string()
+                .contains("`harness` alone does not change the model"),
         "{refused}"
     );
 
@@ -2014,13 +2019,13 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
         .expect_err(&format!("{spec} --harness codex must refuse"))
         .to_string();
         assert!(
-            err.contains("--harness codex")
+            err.contains("Team role `")
                 && err.contains(expected_model)
-                && err.contains("--model"),
+                && err.contains("`harness` alone does not change the model"),
             "{spec}: {err}"
         );
     }
-    let f1_native = resolve::resolve_finalized_layout(
+    let f1_native_alone = resolve::resolve_finalized_layout(
         None,
         &machine,
         &effective,
@@ -2038,7 +2043,36 @@ roles = [{ role = "lead", profile = "toml_claude", model = "sol" }]
         None,
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("toml_squad_native --harness codex");
+    .expect_err("toml_squad_native --harness codex alone must refuse")
+    .to_string();
+    assert!(
+        f1_native_alone.contains("Team role `toml_squad_native.")
+            && f1_native_alone.contains("`sol`"),
+        "{f1_native_alone}"
+    );
+    let f1_native = resolve::resolve_finalized_layout(
+        None,
+        &machine,
+        &effective,
+        ProfileScope::Agents,
+        Some("toml_squad_native"),
+        None,
+        &super::LaunchOverrides {
+            harness: Some(codex),
+            preset: crate::agents::LaunchPreset {
+                model: Some("sol".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        None,
+        None,
+        None,
+        false,
+        None,
+        crate::harness::plan::EmbeddedAdmission::None,
+    )
+    .expect("toml_squad_native --harness codex --model sol");
     let f1_native_cell = f1_native.resolved.layout.agent_cells().next().unwrap();
     assert_eq!(f1_native_cell.kind.as_str(), "codex");
     assert_eq!(f1_native_cell.launch.model.as_deref(), Some("sol"));
@@ -2423,13 +2457,13 @@ roles = [{ role = "lead", profile = "toml_l", model = "sonnet" }]
             ("md_team.lead", Some(("md_team", "lead")), None, None, None),
             ("claude", false, Some("sonnet"), None),
         ),
-        // `--harness` forms: compatible kind, variant, bare kind + model/tier.
+        // `--harness` forms: compatible kind + model, variant, bare kind + model/tier.
         (
-            ("md_l", None, Some("pi"), None, None),
+            ("md_l", None, Some("pi"), Some("opus"), None),
             ("pi", false, Some("opus"), None),
         ),
         (
-            ("toml_l", None, Some("opencode"), None, None),
+            ("toml_l", None, Some("opencode"), Some("opus"), None),
             ("opencode", false, Some("opus"), None),
         ),
         (

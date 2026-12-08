@@ -1448,7 +1448,12 @@ upward-dependencies = [
 # load_team_leader_seat} share effective team loading and written leader-seat matching across
 # `@leader` resolution and team resume/stage delivery (+6).
 # effective::on_project_task_auto_approve_check registers the CLI's parsed project-task auto-approve check without config depending on cli (+1, within budget).
-surface-budget = 379
+# engine::{HarnessRefusal, HarnessRefusalSurface, HarnessTargetKind, HarnessTargetModel} (4) and
+# their config.rs re-exports (4), Selection::fresh_harness_fallback (1), and
+# HarnessRefusal::{check_pin, render, apply_scope} (3) share structured harness-needs-model
+# refusals and their parameterized renderer across engine, harness::spec/plan/resume, and CLI
+# rendering (+12).
+surface-budget = 391
 
 [[verdict]]
 kind = "item"

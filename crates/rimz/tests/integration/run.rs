@@ -2107,6 +2107,13 @@ fn assert_subagent_checkout_case(
     );
     let presence = env.project_root.join("presence.wasm");
     std::fs::write(&presence, b"test-presence").expect("write presence fixture");
+    let override_model = agent.map(|name| {
+        if name == "claude" {
+            "sonnet"
+        } else {
+            "gpt-5.4"
+        }
+    });
     let mut command = env.rimz();
     command.args(["--mux", "zellij", "subagents"]);
     if fanout {
@@ -2114,11 +2121,11 @@ fn assert_subagent_checkout_case(
             std::fs::write(
                 foreign.join("tasks.json"),
                 serde_json::to_vec(&json!([
-                    {"profile":"researcher", "harness":agent,
+                    {"profile":"researcher", "harness":agent, "model":override_model,
                      "prompt_file":"brief.md", "cwd":foreign,
                      "add_dirs":if fallback { vec![] } else { vec![foreign.clone()] },
                      "empty_dir":!fallback},
-                    {"profile":"researcher", "harness":agent,
+                    {"profile":"researcher", "harness":agent, "model":override_model,
                      "prompt_file":"brief.md", "cwd":foreign,
                      "add_dirs":if fallback { vec![] } else { vec![foreign.clone()] },
                      "empty_dir":!fallback}
@@ -2139,7 +2146,7 @@ fn assert_subagent_checkout_case(
             "brief.md",
         ]);
         if let Some(agent) = agent {
-            command.args(["--harness", agent]);
+            command.args(["--harness", agent, "--model", override_model.unwrap()]);
         }
     }
     if let Some(cwd) = cwd.filter(|_| !fanout) {
@@ -2860,7 +2867,9 @@ fn assert_subagent_checkout_case(
             )),
             "{stderr}"
         );
-        let override_arg = agent.map_or(String::new(), |agent| format!(" --harness {agent}"));
+        let override_arg = agent.map_or(String::new(), |agent| {
+            format!(" --harness {agent} --model {}", override_model.unwrap())
+        });
         let equivalent = format!(
             "rimz subagents researcher{override_arg} --cwd {target} --empty-dir --add-dir {target} \"<brief>\""
         );

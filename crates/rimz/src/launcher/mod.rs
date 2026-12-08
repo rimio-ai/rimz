@@ -229,6 +229,8 @@ pub enum Notice<'a> {
         provider: &'a str,
         profile: &'a str,
         harness: Option<&'a str>,
+        model: Option<&'a str>,
+        tier: Option<crate::config::tiers::ModelTier>,
         target: &'a Path,
         cwd: &'a Path,
     },
@@ -285,16 +287,21 @@ impl Notice<'_> {
                 provider,
                 profile,
                 harness,
+                model,
+                tier,
                 target,
                 cwd,
             } => {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
                 let target = fallback_shell_path(target, home.as_deref());
                 let cwd = fallback_shell_path(cwd, home.as_deref());
+                let tier_arg = tier.map(|tier| tier.to_string());
                 let command = shell_command(
                     ["rimz", "subagents", profile]
                         .into_iter()
-                        .chain(harness.iter().flat_map(|harness| ["--harness", *harness])),
+                        .chain(harness.iter().flat_map(|harness| ["--harness", *harness]))
+                        .chain(model.iter().flat_map(|model| ["--model", *model]))
+                        .chain(tier_arg.iter().flat_map(|tier| ["--tier", tier.as_str()])),
                 );
                 format!(
                     "warning: {target} has no {provider} folder-trust decision; started as\n  \

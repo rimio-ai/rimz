@@ -214,6 +214,22 @@ impl Selection {
         self.tier
     }
 
+    /// The fact-free refusal for a fresh launch's pinned harness:
+    /// [`HarnessRefusal::NoModelSupport`] whenever the harness takes no per-launch model, else
+    /// [`HarnessRefusal::NeedsModelPlain`] when neither `--model` nor `--tier` is set. Always
+    /// `None` on a resume.
+    pub(crate) fn fresh_harness_fallback(&self) -> Option<HarnessRefusal> {
+        if self.session.is_some() {
+            return None;
+        }
+        let harness = self.harness?;
+        if let Err(refusal) = HarnessRefusal::check_pin(harness) {
+            return Some(refusal);
+        }
+        (self.model.is_none() && self.tier.is_none())
+            .then_some(HarnessRefusal::NeedsModelPlain { harness })
+    }
+
     pub(crate) fn tiers(&self) -> &TierConfig {
         &self.tiers
     }
@@ -285,12 +301,302 @@ impl Model {
     }
 }
 
+/// The kind of launch target a [`HarnessRefusal::NeedsModel`] describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarnessTargetKind {
+    /// A configured profile before the launch layer attaches its
+    /// [`super::effective::ProfileScope`].
+    Profile,
+    /// A profile under `subagents/`.
+    SubagentProfile,
+    /// A profile under `agents/`.
+    AgentProfile,
+    /// A team's role binding (`<team>.<role>`).
+    TeamRole,
+    /// A bare provider kind or harness base (`claude`, `pi`, `opencode-mini`).
+    BareHarness,
+}
+
+/// Surface-specific input names used when rendering a [`HarnessRefusal`] (tool field names vs CLI
+/// flags, with or without a tier option).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HarnessRefusalSurface {
+    /// How this surface spells the harness input (for example ``"`harness`"`` or
+    /// ``"`--harness`"``).
+    pub harness: &'static str,
+    /// How this surface spells the model input (for example ``"`model`"`` or ``"`--model`"``).
+    pub model: &'static str,
+    /// How this surface spells the tier input when it offers one (for example `Some("`--tier`")`).
+    pub tier: Option<&'static str>,
+}
+
+const TOOL_SURFACE: HarnessRefusalSurface = HarnessRefusalSurface {
+    harness: "`harness`",
+    model: "`model`",
+    tier: None,
+};
+
+/// What model a launch target would have run without an explicit `harness`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HarnessTargetModel {
+    /// An explicit model from the role, profile chain, or harness base, with its owning provider
+    /// kind when known.
+    Named {
+        model: String,
+        provider_kind: Option<&'static str>,
+    },
+    /// `model: inherit` on a subagent profile.
+    Inherit,
+    /// A configured capability tier.
+    Tier(ModelTier),
+    /// No written model, tier, or harness-base model: the provider's own default model.
+    ProviderDefault,
+}
+
+/// Why a launch's harness and model combination cannot run, carried as structured facts so each
+/// surface renders in its own terms through [`HarnessRefusal::render`].
+///
+/// [`std::fmt::Display`] renders in tool-field terms (`harness` and `model`, without CLI flags or
+/// `tier`); CLI surfaces supply their own [`HarnessRefusalSurface`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HarnessRefusal {
+    /// A fresh launch pinned `harness` without also naming a model (or on the CLI, a tier),
+    /// naming the target and what model it would have run.
+    NeedsModel {
+        harness: agents::Runtime,
+        target_kind: HarnessTargetKind,
+        target_name: String,
+        runtime_kind: String,
+        moves_with_model: bool,
+        model: HarnessTargetModel,
+    },
+    /// A fresh launch pinned `harness` without a model or tier and no definition facts could be
+    /// resolved (lookup failed or layout had no agent cell).
+    NeedsModelPlain { harness: agents::Runtime },
+    /// A fresh launch pinned a `harness` whose adapter takes no per-launch model, so the
+    /// harness-needs-model rule cannot be satisfied on it.
+    NoModelSupport { harness: agents::Runtime },
+    /// An explicit `harness` cannot run `model`, which belongs to `model_kind`.
+    IncompatibleModel {
+        harness: agents::Runtime,
+        model: String,
+        model_kind: &'static str,
+    },
+}
+
+fn provider_display_name(kind: &str) -> &str {
+    agents::spec_by_kind(kind).map_or(kind, |spec| spec.display_name)
+}
+
+fn indefinite_article(word: &str) -> &'static str {
+    match word.bytes().next().map(|byte| byte.to_ascii_lowercase()) {
+        Some(b'a' | b'e' | b'i' | b'o' | b'u') => "an",
+        _ => "a",
+    }
+}
+
+impl HarnessRefusal {
+    /// Refuses when `harness` cannot take a per-launch model override (for example `droid` or
+    /// `deepseek`), so a fresh launch cannot satisfy the harness-needs-model rule on it.
+    pub fn check_pin(harness: agents::Runtime) -> Result<(), Self> {
+        if harness
+            .definition
+            .spec()
+            .launch
+            .supports_preset(agents::PresetField::Model)
+        {
+            return Ok(());
+        }
+        Err(Self::NoModelSupport { harness })
+    }
+
+    /// Refuses when an explicit harness cannot run `model`, returning structured facts for the
+    /// calling surface to render.
+    pub fn check_model(harness: agents::Runtime, model: &str) -> Result<(), Self> {
+        if harness.runs_model(model) {
+            return Ok(());
+        }
+        let model_kind = agents::definition_model_kind(model)
+            .expect("runs_model returns false only when model names another kind");
+        Err(Self::IncompatibleModel {
+            harness,
+            model: model.to_owned(),
+            model_kind,
+        })
+    }
+
+    /// Render this refusal using `surface`'s input names.
+    pub fn render(&self, surface: HarnessRefusalSurface) -> String {
+        let mut out = String::new();
+        let _ = self.write_for(surface, &mut out);
+        out
+    }
+
+    /// Refine a scope-neutral [`HarnessTargetKind::Profile`] refusal once the caller knows its
+    /// [`super::effective::ProfileScope`].
+    pub(crate) fn apply_scope(&mut self, scope: super::effective::ProfileScope) {
+        if let Self::NeedsModel { target_kind, .. } = self
+            && *target_kind == HarnessTargetKind::Profile
+        {
+            *target_kind = match scope {
+                super::effective::ProfileScope::Agents => HarnessTargetKind::AgentProfile,
+                super::effective::ProfileScope::Subagents => HarnessTargetKind::SubagentProfile,
+            };
+        }
+    }
+
+    fn write_for(
+        &self,
+        surface: HarnessRefusalSurface,
+        f: &mut impl std::fmt::Write,
+    ) -> std::fmt::Result {
+        let harness_input = surface.harness;
+        let model_choice: std::borrow::Cow<'static, str> = match surface.tier {
+            Some(tier) => std::borrow::Cow::Owned(format!("{} or {tier}", surface.model)),
+            None => std::borrow::Cow::Borrowed(surface.model),
+        };
+        match self {
+            Self::NeedsModel {
+                target_kind,
+                target_name,
+                runtime_kind,
+                moves_with_model,
+                model,
+                ..
+            } => {
+                let target_name = crate::packs::one_line(target_name);
+                let subject = match target_kind {
+                    HarnessTargetKind::Profile => format!("Profile `{target_name}`"),
+                    HarnessTargetKind::SubagentProfile => {
+                        format!("Subagent profile `{target_name}`")
+                    }
+                    HarnessTargetKind::AgentProfile => format!("Agent profile `{target_name}`"),
+                    HarnessTargetKind::TeamRole => format!("Team role `{target_name}`"),
+                    HarnessTargetKind::BareHarness => format!("`{target_name}`"),
+                };
+                let runs_any = agents::runs_other_providers_models(runtime_kind);
+                let host_provider = provider_display_name(runtime_kind);
+                if runs_any {
+                    let clause = match model {
+                        HarnessTargetModel::Named { model, .. } => {
+                            let model = crate::packs::one_line(model);
+                            format!("runs `{model}` on {host_provider}, which")
+                        }
+                        HarnessTargetModel::Inherit => {
+                            format!("inherits your model on {host_provider}, which")
+                        }
+                        HarnessTargetModel::Tier(tier) => {
+                            format!("runs the {tier} tier on {host_provider}, which")
+                        }
+                        HarnessTargetModel::ProviderDefault => {
+                            format!("runs {host_provider}'s default model, and {host_provider}")
+                        }
+                    };
+                    write!(
+                        f,
+                        "{subject} {clause} keeps its own harness under any model; \
+                         {harness_input} alone does not change the model. Pass both \
+                         {harness_input} and the {model_choice} you want."
+                    )
+                } else {
+                    let current = match model {
+                        HarnessTargetModel::Named {
+                            model,
+                            provider_kind: Some(kind),
+                        } => {
+                            let model = crate::packs::one_line(model);
+                            let provider = provider_display_name(kind);
+                            let article = indefinite_article(provider);
+                            format!("runs `{model}`, {article} {provider} model")
+                        }
+                        HarnessTargetModel::Named {
+                            model,
+                            provider_kind: None,
+                        } => {
+                            let model = crate::packs::one_line(model);
+                            format!("runs `{model}`")
+                        }
+                        HarnessTargetModel::Inherit => "inherits your model".to_owned(),
+                        HarnessTargetModel::Tier(tier) => format!("runs the {tier} tier"),
+                        HarnessTargetModel::ProviderDefault => {
+                            if runtime_kind.is_empty() {
+                                "runs its default model".to_owned()
+                            } else {
+                                format!("runs {host_provider}'s default model")
+                            }
+                        }
+                    };
+                    if *moves_with_model {
+                        write!(
+                            f,
+                            "{subject} {current}; {harness_input} alone does not change the \
+                             model. Pass the {model_choice} you want; it moves `{target_name}` \
+                             to that model's provider. Add {harness_input} only to run that model \
+                             through another provider's plan."
+                        )
+                    } else {
+                        write!(
+                            f,
+                            "{subject} {current}; {harness_input} alone does not change the \
+                             model. Pass both {harness_input} and the {model_choice} you want."
+                        )
+                    }
+                }
+            }
+            Self::NeedsModelPlain { harness } => write!(
+                f,
+                "Harness `{}` alone does not change the model; pass the {model_choice} you want \
+                 with it, or drop {harness_input}.",
+                harness.name(),
+            ),
+            Self::NoModelSupport { harness } => write!(
+                f,
+                "Harness `{name}` takes no model, so {harness_input} cannot pin it; launch \
+                 `{name}` by name instead.",
+                name = harness.name(),
+            ),
+            Self::IncompatibleModel {
+                harness,
+                model,
+                model_kind,
+            } => {
+                let model = crate::packs::one_line(model);
+                let model_provider = provider_display_name(model_kind);
+                let model_article = indefinite_article(model_provider);
+                let harness_provider = harness.definition.spec().display_name;
+                let harness_article = indefinite_article(harness_provider);
+                let or_drop = if surface.tier.is_some() {
+                    ", or drop"
+                } else {
+                    " or drop"
+                };
+                write!(
+                    f,
+                    "`{model}` is {model_article} {model_provider} model, and harness `{}` cannot \
+                     run it; pass {harness_article} {harness_provider} {model_choice}{or_drop} \
+                     {harness_input}.",
+                    harness.name(),
+                )
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for HarnessRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.write_for(TOOL_SURFACE, f)
+    }
+}
+
 /// Why no engine could be chosen.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum EngineErr {
     /// The written lines or the flags contradict each other.
     #[error("{0}")]
     Conflict(String),
+    /// A launch-time harness and model combination cannot run.
+    #[error(transparent)]
+    Harness(#[from] HarnessRefusal),
     /// A definition the build under the chosen engine depends on failed: the chain or the final
     /// kind's base.
     #[error("{}", .0.message)]
@@ -390,6 +696,12 @@ impl<'a> Side<'a> {
 /// `--model` and `--tier` flags, and the parent's engine on a supervised subagent launch.
 pub(crate) struct Launch<'a> {
     pub l: Side<'a>,
+    pub target_kind: HarnessTargetKind,
+    pub target_name: Option<&'a str>,
+    /// The model the launched target's harness base supplies when the target's own lines set none.
+    /// Read only by [`needs_model_refusal`] so refusals name that model instead of the provider
+    /// default; [`launch`] keeps reading [`Side::model`] and `Model::FromBase`.
+    pub base_model: Option<&'a str>,
     pub harness: Option<agents::Runtime>,
     pub role: Option<&'a str>,
     pub model: Option<&'a str>,
@@ -502,28 +814,55 @@ pub(super) fn file<T>(
     }
 }
 
-/// Refuses when an explicit `--harness` cannot run `model`, naming the harness, model, and
-/// recovery flags.
-pub(crate) fn check_harness_model(harness: agents::Runtime, model: &str) -> Result<(), String> {
-    if harness.runs_model(model) {
-        return Ok(());
-    }
-    let implied = agents::definition_model_kind(model)
-        .expect("runs_model returns false only when model names another kind");
-    Err(format!(
-        "--harness {} cannot run model `{model}` ({implied}); pass a {} `--model` or `--tier`, \
-         or omit `--harness`",
-        harness.name(),
-        harness.kind()
-    ))
+/// Refuses when an explicit harness cannot run `model`, returning structured facts for the
+/// calling surface to render.
+pub(crate) fn check_harness_model(
+    harness: agents::Runtime,
+    model: &str,
+) -> Result<(), HarnessRefusal> {
+    HarnessRefusal::check_model(harness, model)
 }
 
-/// Refuses flags that contradict each other or `--harness`.
+fn needs_model_refusal(harness: agents::Runtime, req: &Launch<'_>) -> HarnessRefusal {
+    let runs_any = agents::runs_other_providers_models(req.l.kind);
+    let moves_with_model = !runs_any && (req.l.file || req.l.kind.is_empty());
+    let model = if req.l.inherit_model {
+        HarnessTargetModel::Inherit
+    } else if let Some(role_model) = req.role {
+        HarnessTargetModel::Named {
+            model: role_model.to_owned(),
+            provider_kind: agents::definition_model_kind(role_model),
+        }
+    } else if let Some(tier) = req.l.tier {
+        HarnessTargetModel::Tier(tier)
+    } else if let Some(model) = req.l.model.or(req.base_model) {
+        HarnessTargetModel::Named {
+            model: model.to_owned(),
+            provider_kind: agents::definition_model_kind(model),
+        }
+    } else {
+        HarnessTargetModel::ProviderDefault
+    };
+    HarnessRefusal::NeedsModel {
+        harness,
+        target_kind: req.target_kind,
+        target_name: req.target_name.unwrap_or(req.l.name).to_owned(),
+        runtime_kind: req.l.kind.to_owned(),
+        moves_with_model,
+        model,
+    }
+}
+
+/// Refuses flags that contradict each other or an explicit harness, including pinning a harness
+/// whose adapter takes no per-launch model.
 pub(crate) fn check_flags(
     harness: Option<agents::Runtime>,
     model: Option<&str>,
     tier: Option<ModelTier>,
 ) -> Result<(), EngineErr> {
+    if let Some(harness) = harness {
+        HarnessRefusal::check_pin(harness)?;
+    }
     if tier.is_some() && model.is_some() {
         return Err(EngineErr::Conflict(
             "choose one of --tier and --model".to_owned(),
@@ -540,22 +879,30 @@ pub(crate) fn check_flags(
         ));
     }
     if let (Some(harness), Some(model)) = (harness, model) {
-        check_harness_model(harness, model).map_err(EngineErr::Conflict)?;
+        check_harness_model(harness, model)?;
     }
     Ok(())
 }
 
-/// A fresh launch's engine, flags first: with an explicit `--harness` H, a tier walks entries H
-/// owns or keeps ([`agents::Runtime::runs_tier_model`]), and any other model (flag,
-/// `model: inherit`, role, profile chain, else H's base) is refused if H cannot run it
-/// ([`agents::Runtime::runs_model`]); without H, a model moves the seat unless its chain keeps it.
-/// The chosen engine is built through `probe`.
+/// A fresh launch's engine, flags first: pinning a harness whose adapter takes no per-launch model
+/// refuses with [`HarnessRefusal::NoModelSupport`]; any other explicit harness H must also be
+/// given a model (or on the CLI, a tier), otherwise it refuses with [`HarnessRefusal::NeedsModel`].
+/// With H and a tier, the tier walks entries H owns or keeps
+/// ([`agents::Runtime::runs_tier_model`]); with H and an explicit model, H runs it if
+/// [`agents::Runtime::runs_model`] accepts it. Without H, a model moves the seat unless its chain
+/// keeps it. The chosen engine is built through `probe`.
 pub(crate) fn launch<T>(
     req: &Launch<'_>,
     tiers: &TierConfig,
     probe: &mut Probe<'_, T>,
 ) -> Result<(Engine, T), EngineErr> {
     check_flags(req.harness, req.model, req.tier)?;
+    if let Some(harness) = req.harness
+        && req.model.is_none()
+        && req.tier.is_none()
+    {
+        return Err(EngineErr::Harness(needs_model_refusal(harness, req)));
+    }
     if let Some(tier) = req.tier {
         return walk_tier(
             tiers,
@@ -608,14 +955,14 @@ pub(crate) fn launch<T>(
         } else {
             return Err(EngineErr::Conflict(format!(
                 "profile `{}` has `model: inherit` and no `harness`, and this launch has no \
-                 parent; pass `--harness` or `--model`",
+                 parent; pass `--model`",
                 req.l.name
             )));
         }
     } else if let Some(model) = req.role {
         match req.harness {
             Some(harness) => {
-                check_harness_model(harness, model).map_err(EngineErr::Conflict)?;
+                check_harness_model(harness, model)?;
                 (
                     harness.kind(),
                     harness.variant,
@@ -645,7 +992,7 @@ pub(crate) fn launch<T>(
         match req.harness {
             Some(harness) => {
                 if let Some(model) = req.l.model {
-                    check_harness_model(harness, model).map_err(EngineErr::Conflict)?;
+                    check_harness_model(harness, model)?;
                     (
                         harness.kind(),
                         harness.variant,
@@ -704,7 +1051,7 @@ fn inherit_from_parent<T>(
                         harness.name()
                     )));
                 };
-                check_harness_model(harness, id).map_err(EngineErr::Conflict)?;
+                check_harness_model(harness, id)?;
                 build(
                     harness.kind(),
                     harness.variant,

@@ -908,7 +908,9 @@ struct RetiredAgentFlagErr;
 
 impl std::fmt::Display for RetiredAgentFlagErr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("`--agent` was replaced by `--harness` (and `--model` for a model choice)")
+        f.write_str(
+            "`--agent` was replaced by `--harness` with `--model` (a fresh harness needs a model)",
+        )
     }
 }
 
@@ -923,7 +925,7 @@ fn parse_retired_agent_flag(_raw: &str) -> std::result::Result<String, RetiredAg
 /// old flag refuses at parse time with exit `2`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Args)]
 pub(in crate::cli) struct RetiredAgentFlagArg {
-    /// Retired; use `--harness` (and `--model` for a model choice).
+    /// Retired; use `--harness` with `--model` (a fresh harness needs a model).
     #[arg(
         long = "agent",
         id = "agent",

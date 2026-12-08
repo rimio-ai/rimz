@@ -1320,8 +1320,8 @@ fn agent_block_takes_model_effort_harness_and_refuses_retired_agent_in_script_an
             match parse::<Agent>(obj.clone(), caller) {
                 Ok(_) => problems.push(format!("Agent accepted agent={label} for {caller:?}")),
                 Err(err)
-                    if !err.contains("harness")
-                        || !err.contains("model")
+                    if !err.contains("`harness` with `model`")
+                        || !err.contains("a harness needs a model")
                         || err.contains("unknown field") =>
                 {
                     problems.push(format!(
@@ -1341,8 +1341,8 @@ fn agent_block_takes_model_effort_harness_and_refuses_retired_agent_in_script_an
         match parse::<Schedule>(booked, Caller::Script) {
             Ok(_) => problems.push(format!("booked Schedule accepted agent={label}")),
             Err(err)
-                if !err.contains("harness")
-                    || !err.contains("model")
+                if !err.contains("`harness` with `model`")
+                    || !err.contains("a harness needs a model")
                     || err.contains("unknown field") =>
             {
                 problems.push(format!(

@@ -2889,14 +2889,20 @@ fn seat_added_rimz_message_is_settled_at_launch() {
     };
     let seat_cell = |loaded: &crate::config::definitions::LoadedDefinitions,
                      spec: &str,
-                     harness: Option<&str>| {
-        let layout = crate::harness::spec::resolve_spec_with_harness(
+                     harness: Option<(&str, &str)>| {
+        let mut selection = crate::config::Selection::default();
+        if let Some((harness, model)) = harness {
+            selection = selection
+                .harness(Some(crate::agents::resolve_harness(harness).unwrap()))
+                .model(Some(model));
+        }
+        let layout = crate::harness::spec::resolve_spec_with_selection(
             Some(spec),
             &loaded.agent_profiles,
             &loaded.agent_profiles,
             &base_machine.agents.commands,
             &loaded.teams,
-            harness,
+            selection,
         )
         .unwrap();
         layout.agent_cells().next().unwrap().clone()
@@ -3015,7 +3021,7 @@ fn seat_added_rimz_message_is_settled_at_launch() {
         "---\nname: rimz-message\ndescription: Message.\n---\nMessage.\n",
     );
     let checked = load_defs(true);
-    let rebased = seat_cell(&checked, "probe.judge", Some("codex"));
+    let rebased = seat_cell(&checked, "probe.judge", Some(("codex", "gpt-5")));
     let rebased_req = ExecRequest::fresh(&rebased, ExecIdentity::default(), None, false);
     for isolation in [Isolation::Host, Isolation::Scoped] {
         let plan = try_compile(&checked, &rebased_req, isolation)
@@ -3040,7 +3046,7 @@ fn seat_added_rimz_message_is_settled_at_launch() {
         "---\nname: rimz-message\ndescription: Message.\n---\nMessage.\n",
     );
     let checked = load_defs(true);
-    let rebased = seat_cell(&checked, "probe.judge", Some("codex"));
+    let rebased = seat_cell(&checked, "probe.judge", Some(("codex", "gpt-5")));
     let rebased_req = ExecRequest::fresh(&rebased, ExecIdentity::default(), None, false);
     for isolation in [Isolation::Host, Isolation::Scoped] {
         let plan = try_compile(&checked, &rebased_req, isolation)
@@ -3126,7 +3132,7 @@ fn seat_added_rimz_message_is_settled_at_launch() {
     )
     .unwrap();
     let skipped = load_defs(false);
-    for (label, agent_override) in [("claude", None), ("codex", Some("codex"))] {
+    for (label, agent_override) in [("claude", None), ("codex", Some(("codex", "gpt-5")))] {
         let cell = seat_cell(&skipped, "probe.judge", agent_override);
         let req = ExecRequest::fresh(&cell, ExecIdentity::default(), None, false);
         for isolation in [Isolation::Host, Isolation::Scoped] {
@@ -3346,13 +3352,13 @@ fn seat_added_rimz_message_reads_trusted_project_env() {
         base_machine.harness.auto_compact_default(),
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
-    let layout = crate::harness::spec::resolve_spec_with_harness(
+    let layout = crate::harness::spec::resolve_spec_with_selection(
         Some("probe.judge"),
         &loaded.agent_profiles,
         &loaded.agent_profiles,
         &base_machine.agents.commands,
         &loaded.teams,
-        None,
+        crate::config::Selection::default(),
     )
     .unwrap();
     let cell = layout.agent_cells().next().unwrap().clone();
@@ -3732,13 +3738,13 @@ fn built_in_bases_keep_native_delegation_and_non_denied_launches_keep_native_ask
         let mut request = launch(kind, None, &[]);
         request.subagent = subagent;
         if let Some(spec) = spec {
-            let layout = crate::harness::spec::resolve_spec_with_harness(
+            let layout = crate::harness::spec::resolve_spec_with_selection(
                 Some(spec),
                 &loaded.agent_profiles,
                 &loaded.agent_profiles,
                 &machine.agents.commands,
                 &loaded.teams,
-                None,
+                crate::config::Selection::default(),
             )
             .unwrap();
             let cell = layout.agent_cells().next().unwrap();

@@ -339,7 +339,7 @@ fn molt_onto_antigravity_with_a_broken_base_refuses_before_swap() {
             &[1],
             false,
             seat_launch(),
-            &["--harness", "antigravity"],
+            &["--harness", "antigravity", "--model", "neon"],
             |env| {
                 write_seat(env, base);
             },
@@ -454,24 +454,30 @@ fn molt_reroute_hook_trust_fix_advises_refused_kind() {
         profile: Some("worker".to_owned()),
         ..LaunchParams::default()
     };
-    let (env, output) = molt_over(&[1], false, launch, &["--harness", "codex"], |env| {
-        env.install_agent_hooks("codex");
-        crate::common::trust_codex_project(env, &env.project_root);
-        crate::common::write_definition(
-            env,
-            "agents",
-            "claude",
-            "description: Claude base\nharness: claude",
-            "Base instructions for claude.",
-        );
-        crate::common::write_definition(
-            env,
-            "agents",
-            "worker",
-            "description: Worker\nharness: claude\ntools: []",
-            "",
-        );
-    });
+    let (env, output) = molt_over(
+        &[1],
+        false,
+        launch,
+        &["--harness", "codex", "--model", "gpt-5.4"],
+        |env| {
+            env.install_agent_hooks("codex");
+            crate::common::trust_codex_project(env, &env.project_root);
+            crate::common::write_definition(
+                env,
+                "agents",
+                "claude",
+                "description: Claude base\nharness: claude",
+                "Base instructions for claude.",
+            );
+            crate::common::write_definition(
+                env,
+                "agents",
+                "worker",
+                "description: Worker\nharness: claude\ntools: []",
+                "",
+            );
+        },
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{output:?}");
     for expected in [

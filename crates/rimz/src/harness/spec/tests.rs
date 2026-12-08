@@ -56,7 +56,9 @@ fn mini_runtime_is_explicit_and_rebases_with_the_engine() {
             &profiles,
             &CommandsConfig::default(),
             &TeamsConfig::default(),
-            Selection::default().harness(base.map(|n| crate::agents::resolve_harness(n).unwrap())),
+            Selection::default()
+                .harness(base.map(|n| crate::agents::resolve_harness(n).unwrap()))
+                .model(base.map(|_| "sonnet")),
         )
         .map(|layout| {
             let cell = layout.agent_cells().next().unwrap();
@@ -558,7 +560,8 @@ fn tools_determine_skill_callability_after_layering_and_rebase() {
                 &CommandsConfig::default(),
                 &TeamsConfig::default(),
                 Selection::default()
-                    .harness(target.map(|n| crate::agents::resolve_harness(n).unwrap())),
+                    .harness(target.map(|n| crate::agents::resolve_harness(n).unwrap()))
+                    .model(target.map(|_| "custom-model")),
             )
             .unwrap();
             let cell = layout.agent_cells().next().unwrap();
@@ -588,7 +591,9 @@ fn pi_native_tools_render_portably_after_an_engine_switch() {
         &profiles,
         &CommandsConfig::default(),
         &TeamsConfig::default(),
-        Selection::default().harness(Some(crate::agents::resolve_harness("claude").unwrap())),
+        Selection::default()
+            .harness(Some(crate::agents::resolve_harness("claude").unwrap()))
+            .model(Some("sonnet")),
     )
     .unwrap();
     let cell = layout.agent_cells().next().unwrap();
@@ -620,17 +625,43 @@ fn tools_follow_nearest_role_value_with_explicit_empty_and_base_fallback() {
     for (spec, expected) in [
         (
             "child",
-            vec!["--thinking", "xhigh", "--tools", "read", "--no-skills"],
+            vec![
+                "--model",
+                "sonnet",
+                "--thinking",
+                "xhigh",
+                "--tools",
+                "read",
+                "--no-skills",
+            ],
         ),
         (
             "empty",
-            vec!["--thinking", "xhigh", "--no-tools", "--no-skills"],
+            vec![
+                "--model",
+                "sonnet",
+                "--thinking",
+                "xhigh",
+                "--no-tools",
+                "--no-skills",
+            ],
         ),
         (
             "bare",
-            vec!["--thinking", "xhigh", "--tools", "bash", "--no-skills"],
+            vec![
+                "--model",
+                "sonnet",
+                "--thinking",
+                "xhigh",
+                "--tools",
+                "bash",
+                "--no-skills",
+            ],
         ),
-        ("amp", vec!["--tools", "bash", "--no-skills"]),
+        (
+            "amp",
+            vec!["--model", "sonnet", "--tools", "bash", "--no-skills"],
+        ),
     ] {
         let layout = resolve_spec_with_selection(
             Some(spec),
@@ -638,7 +669,7 @@ fn tools_follow_nearest_role_value_with_explicit_empty_and_base_fallback() {
             &profiles,
             &CommandsConfig::default(),
             &TeamsConfig::default(),
-            Selection::default().harness(Some(pi)),
+            Selection::default().harness(Some(pi)).model(Some("sonnet")),
         )
         .unwrap();
         assert_eq!(
@@ -657,12 +688,12 @@ fn tools_follow_nearest_role_value_with_explicit_empty_and_base_fallback() {
         &plain_pi,
         &CommandsConfig::default(),
         &TeamsConfig::default(),
-        Selection::default().harness(Some(pi)),
+        Selection::default().harness(Some(pi)).model(Some("sonnet")),
     )
     .unwrap();
     assert_eq!(
         layout.agent_cells().next().unwrap().args,
-        vec!["--thinking", "xhigh"]
+        vec!["--model", "sonnet", "--thinking", "xhigh"]
     );
 }
 
@@ -756,7 +787,7 @@ fn allowed_tools_override_preserves_explicit_empty() {
             ("worker", &worker_md),
         ]);
         assert_eq!(
-            resolve_profile_under("worker", Some(codex), &profiles, None)
+            resolve_profile_under("worker", Some(codex), Some("gpt-5.4"), &profiles, None)
                 .unwrap()
                 .allowed_tools,
             rules.or_else(|| base_rules.clone())
@@ -835,13 +866,13 @@ fn overridden_profile_skills_preserve_explicit_empty() {
         ),
     ]);
     assert_eq!(
-        resolve_profile_under("worker", Some(codex), &profiles, None)
+        resolve_profile_under("worker", Some(codex), Some("gpt-5.4"), &profiles, None)
             .unwrap()
             .skills,
         base_skills
     );
     assert_eq!(
-        resolve_profile_under("cleared", Some(codex), &profiles, None)
+        resolve_profile_under("cleared", Some(codex), Some("gpt-5.4"), &profiles, None)
             .unwrap()
             .skills,
         Some(Vec::new())
@@ -878,7 +909,7 @@ fn profile_mcps_inherit_replace_clear_and_survive_override() {
             expected
         );
         assert_eq!(
-            resolve_profile_under("leaf", Some(codex), &profiles, None)
+            resolve_profile_under("leaf", Some(codex), Some("gpt-5.4"), &profiles, None)
                 .unwrap()
                 .mcps,
             expected
@@ -902,13 +933,13 @@ fn overridden_profile_isolation_keeps_the_job_default() {
         ),
     ]);
     assert_eq!(
-        resolve_profile_under("unset", Some(codex), &profiles, None)
+        resolve_profile_under("unset", Some(codex), Some("gpt-5.4"), &profiles, None)
             .unwrap()
             .isolation_default,
         Some(Scoped)
     );
     assert_eq!(
-        resolve_profile_under("host_job", Some(codex), &profiles, None)
+        resolve_profile_under("host_job", Some(codex), Some("gpt-5.4"), &profiles, None)
             .unwrap()
             .isolation_default,
         Some(Host)
@@ -1687,9 +1718,9 @@ fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_whe
         unbuildable: Vec::new(),
         skipped: Vec::new(),
     }));
-    // `planner` writes a Claude-owned model, so `--harness codex` refuses without a replacement
-    // model.
-    let err = resolve_spec_with_selection(
+    // `planner` writes a Claude-owned model; `--harness codex` alone refuses with profile facts,
+    // and `--harness codex --model claude-model` refuses as incompatible.
+    let alone_err = resolve_spec_with_selection(
         Some("planner"),
         &profiles,
         &profiles,
@@ -1697,28 +1728,47 @@ fn cross_kind_harness_refuses_incompatible_model_and_carries_portable_fields_whe
         &TeamsConfig::default(),
         Selection::default().harness(Some(codex)),
     )
+    .expect_err("harness alone must refuse")
+    .to_string();
+    assert!(
+        alone_err.contains("Profile `planner` runs `claude-model`, a Claude model")
+            && alone_err.contains("`harness` alone does not change the model"),
+        "{alone_err}"
+    );
+    let err = resolve_spec_with_selection(
+        Some("planner"),
+        &profiles,
+        &profiles,
+        &no_commands(),
+        &TeamsConfig::default(),
+        Selection::default()
+            .harness(Some(codex))
+            .model(Some("claude-model")),
+    )
     .expect_err("incompatible Claude model must refuse --harness codex")
     .to_string();
     assert!(
-        err.contains("codex") && err.contains("claude-model"),
+        err.contains("`claude-model` is a Claude model")
+            && err.contains("harness `codex` cannot run it"),
         "{err}"
     );
 
-    // Without an incompatible model, `--harness codex` carries portable fields and drops provider
-    // args.
+    // With a compatible model, `--harness codex` carries portable fields and drops provider args.
     let spec = resolve_spec_with_selection(
         Some("portable"),
         &profiles,
         &profiles,
         &no_commands(),
         &TeamsConfig::default(),
-        Selection::default().harness(Some(codex)),
+        Selection::default()
+            .harness(Some(codex))
+            .model(Some("gpt-5.4")),
     )
     .expect("rebase");
 
     let cell = agent_at(&spec, 0, 0);
     assert_eq!(cell.kind, "codex");
-    assert_eq!(cell.launch.model, None);
+    assert_eq!(cell.launch.model.as_deref(), Some("gpt-5.4"));
     assert!(
         cell.launch.tier.is_none(),
         "an unrouted rebase must not keep the old engine's stamp"
@@ -1844,18 +1894,31 @@ fn same_kind_and_cross_kind_harness_pins_resolve_chains_cleanly() {
     assert_eq!(resolved.layers, ["codex"]);
     assert_eq!(resolved.kind, "codex");
     assert_eq!(resolved.into_chain(), ["codex"]);
-    let rebased = resolve_profile_under("codex", Some(claude), &self_named, None).unwrap();
+    let rebased =
+        resolve_profile_under("codex", Some(claude), Some("sonnet"), &self_named, None).unwrap();
     assert_eq!(rebased.kind, "claude");
     assert_eq!(rebased.into_chain(), ["codex", "claude"]);
 
     let writer_profiles =
         md_defs(&[("writer", "---\ndescription: Writer\nharness: claude\n---\n")]);
-    for (name, harness, kind, chain) in [
-        ("writer", Some(claude), "claude", vec!["writer", "claude"]),
-        ("writer", Some(codex), "codex", vec!["writer", "codex"]),
-        ("claude", None, "claude", vec!["claude"]),
+    for (name, harness, model, kind, chain) in [
+        (
+            "writer",
+            Some(claude),
+            Some("sonnet"),
+            "claude",
+            vec!["writer", "claude"],
+        ),
+        (
+            "writer",
+            Some(codex),
+            Some("gpt-5.4"),
+            "codex",
+            vec!["writer", "codex"],
+        ),
+        ("claude", None, None, "claude", vec!["claude"]),
     ] {
-        let resolved = resolve_profile_under(name, harness, &writer_profiles, None).unwrap();
+        let resolved = resolve_profile_under(name, harness, model, &writer_profiles, None).unwrap();
         assert_eq!(resolved.kind, kind);
         assert_eq!(resolved.into_chain(), chain);
     }
@@ -1865,12 +1928,24 @@ fn same_kind_and_cross_kind_harness_pins_resolve_chains_cleanly() {
          model = 'claude-model'\nargs = '--profile planner'\n\
          [profiles.portable]\ndescription = 'Portable'\nharness = 'claude'\n",
     );
-    for (name, harness, kind, expected_chain) in [
-        ("planner", None, "claude", vec!["planner", "claude"]),
-        ("planner", Some(claude), "claude", vec!["planner", "claude"]),
-        ("portable", Some(codex), "codex", vec!["portable", "codex"]),
+    for (name, harness, model, kind, expected_chain) in [
+        ("planner", None, None, "claude", vec!["planner", "claude"]),
+        (
+            "planner",
+            Some(claude),
+            Some("claude-model"),
+            "claude",
+            vec!["planner", "claude"],
+        ),
+        (
+            "portable",
+            Some(codex),
+            Some("gpt-5.4"),
+            "codex",
+            vec!["portable", "codex"],
+        ),
     ] {
-        let resolved = resolve_profile_under(name, harness, &profiles, None).unwrap();
+        let resolved = resolve_profile_under(name, harness, model, &profiles, None).unwrap();
         assert_eq!(resolved.kind, kind);
         assert_eq!(resolved.into_chain(), expected_chain);
     }
@@ -1880,7 +1955,9 @@ fn same_kind_and_cross_kind_harness_pins_resolve_chains_cleanly() {
         &profiles,
         &no_commands(),
         &TeamsConfig::default(),
-        Selection::default().harness(Some(claude)),
+        Selection::default()
+            .harness(Some(claude))
+            .model(Some("claude-model")),
     )
     .expect("same kind");
     let cell = agent_at(&same, 0, 0);
@@ -1915,32 +1992,67 @@ fn kind_defaults_follow_the_final_kind_and_model() {
     let mut expected = Vec::new();
     for (source, target, kind, model, mode, effort) in [
         ("markdown", None, "claude", None, None, Some("xhigh")),
-        ("markdown", Some("opencode"), "opencode", None, None, None),
-        ("markdown", Some("qwen"), "qwen", None, None, None),
+        (
+            "markdown",
+            Some("opencode"),
+            "opencode",
+            Some("custom-model"),
+            None,
+            None,
+        ),
+        (
+            "markdown",
+            Some("qwen"),
+            "qwen",
+            Some("custom-model"),
+            None,
+            None,
+        ),
         (
             "inherited",
             Some("codex"),
             "codex",
-            None,
+            Some("custom-model"),
             None,
             Some("xhigh"),
         ),
-        ("markdown", Some("pi"), "pi", None, None, Some("xhigh")),
+        (
+            "markdown",
+            Some("pi"),
+            "pi",
+            Some("custom-model"),
+            None,
+            Some("xhigh"),
+        ),
         (
             "qwen-job",
             Some("claude"),
             "claude",
-            None,
+            Some("custom-model"),
             None,
             Some("xhigh"),
         ),
-        ("toml", Some("codex"), "codex", None, None, Some("xhigh")),
-        ("qwen", Some("codex"), "codex", None, None, None),
+        (
+            "toml",
+            Some("codex"),
+            "codex",
+            Some("custom-model"),
+            None,
+            Some("xhigh"),
+        ),
+        (
+            "qwen",
+            Some("codex"),
+            "codex",
+            Some("custom-model"),
+            None,
+            None,
+        ),
         (
             "written",
             Some("codex"),
             "codex",
-            None,
+            Some("custom-model"),
             Some(Plan),
             Some("high"),
         ),
@@ -1948,7 +2060,7 @@ fn kind_defaults_follow_the_final_kind_and_model() {
             "written",
             Some("qwen"),
             "qwen",
-            None,
+            Some("custom-model"),
             Some(Plan),
             Some("high"),
         ),
@@ -1960,7 +2072,8 @@ fn kind_defaults_follow_the_final_kind_and_model() {
             &no_commands(),
             &TeamsConfig::default(),
             Selection::default()
-                .harness(target.map(|n| crate::agents::resolve_harness(n).unwrap())),
+                .harness(target.map(|n| crate::agents::resolve_harness(n).unwrap()))
+                .model(model),
         )
         .map(|layout| {
             let cell = agent_at(&layout, 0, 0);
@@ -2044,8 +2157,9 @@ fn role_values_survive_defaults_in_both_rebase_orders() {
             fast,
             ..role("coder", "worker")
         };
-        let selection =
-            Selection::default().harness(Some(crate::agents::resolve_harness(target).unwrap()));
+        let selection = Selection::default()
+            .harness(Some(crate::agents::resolve_harness(target).unwrap()))
+            .model(Some(model.unwrap_or("custom-model")));
         let configured = team(vec![binding.clone()]);
         let prepared = prepare_team("forge", &configured, &profiles, &selection, None)
             .map(|team| {
@@ -2131,7 +2245,14 @@ fn harness_pin_keeps_compatible_model_and_role_and_refuses_incompatible_model() 
         ),
     ] {
         let rt = crate::agents::resolve_harness(harness).unwrap();
-        let resolved = resolve_profile_under("fixer", Some(rt), &profiles, None).unwrap();
+        let alone_err = resolve_profile_under("fixer", Some(rt), None, &profiles, None)
+            .expect_err("harness alone must refuse")
+            .to_string();
+        assert!(
+            alone_err.contains("Profile `fixer` runs `fable`, a Claude model"),
+            "{harness}: {alone_err}"
+        );
+        let resolved = resolve_profile_under("fixer", Some(rt), model, &profiles, None).unwrap();
         assert_eq!(resolved.kind, kind, "{harness}");
         assert_eq!(resolved.launch.model.as_deref(), model, "{harness}");
         assert_eq!(resolved.launch.effort.as_deref(), Some(effort), "{harness}");
@@ -2145,10 +2266,13 @@ fn harness_pin_keeps_compatible_model_and_role_and_refuses_incompatible_model() 
         assert_eq!(resolved.into_chain(), chain, "{harness}");
     }
     let codex = crate::agents::resolve_harness("codex").unwrap();
-    let err = resolve_profile_under("fixer", Some(codex), &profiles, None)
+    let err = resolve_profile_under("fixer", Some(codex), Some("fable"), &profiles, None)
         .expect_err("codex cannot run Claude model fable")
         .to_string();
-    assert!(err.contains("codex") && err.contains("fable"), "{err}");
+    assert!(
+        err.contains("`fable` is a Claude model") && err.contains("harness `codex` cannot run it"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -2173,7 +2297,9 @@ fn team_roles_and_virtual_cells_rebase_through_the_same_path() {
         &profiles,
         &no_commands(),
         &teams,
-        Selection::default().harness(Some(codex)),
+        Selection::default()
+            .harness(Some(codex))
+            .model(Some("gpt-5.4")),
     )
     .expect("team rebase");
     let cell = agent_at(&team_spec, 0, 0);
@@ -2197,7 +2323,9 @@ fn team_roles_and_virtual_cells_rebase_through_the_same_path() {
         &profiles,
         &no_commands(),
         &teams,
-        Selection::default().harness(Some(codex)),
+        Selection::default()
+            .harness(Some(codex))
+            .model(Some("gpt-5.4")),
     )
     .expect("single role rebase");
     assert_eq!(
@@ -2211,7 +2339,9 @@ fn team_roles_and_virtual_cells_rebase_through_the_same_path() {
         &profiles,
         &no_commands(),
         &TeamsConfig::default(),
-        Selection::default().harness(Some(codex)),
+        Selection::default()
+            .harness(Some(codex))
+            .model(Some("gpt-5.4")),
     )
     .expect("virtual rebase");
     let virtual_cell = agent_at(&virtual_spec, 0, 0);
@@ -2425,8 +2555,9 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
             assert!(at < raw, "{name}: {:?}", cell.args);
         }
     }
-    let codex_sel =
-        Selection::default().harness(Some(crate::agents::resolve_harness("codex").unwrap()));
+    let codex_sel = Selection::default()
+        .harness(Some(crate::agents::resolve_harness("codex").unwrap()))
+        .model(Some("gpt-5.4"));
     let rebased = profile_cell_with_selection("tooled", &profiles, &codex_sel, None).unwrap();
     assert_eq!(rebased.kind.as_str(), "codex");
     assert_eq!(named(&codex_switch(&rebased.args)), on);
@@ -2492,7 +2623,9 @@ fn profile_code_mode_follows_the_chain_and_renders_before_raw_args() {
     assert!(pilot.args.is_empty(), "{:?}", pilot.args);
 
     // L's written code-mode survives a harness pin onto another kind too.
-    let pi_sel = Selection::default().harness(Some(crate::agents::resolve_harness("pi").unwrap()));
+    let pi_sel = Selection::default()
+        .harness(Some(crate::agents::resolve_harness("pi").unwrap()))
+        .model(Some("sonnet"));
     let rebased = profile_cell_with_selection("tooled", &profiles, &pi_sel, None).unwrap();
     assert_eq!(rebased.kind.as_str(), "pi");
     assert_eq!(rebased.launch.code_mode, Some(true));
@@ -3259,8 +3392,9 @@ fn flip_compact_preflight_uses_effective_policy_and_resolved_launch_kind() {
 
     let empty_profiles = no_profiles();
     let preflight = |candidate: &Team, base: Option<&str>, default| {
-        let selection =
-            Selection::default().harness(base.map(|n| crate::agents::resolve_harness(n).unwrap()));
+        let selection = Selection::default()
+            .harness(base.map(|n| crate::agents::resolve_harness(n).unwrap()))
+            .model(base.map(|_| "custom-model"));
         let prepared = prepare_team("forge", candidate, &empty_profiles, &selection, None)?;
         validate_flip_compact("forge", &prepared, default)
     };
@@ -3341,7 +3475,8 @@ fn team_prompt_base_checks_wait_for_resolution_after_agent_rebase() {
                 &no_commands(),
                 &teams,
                 Selection::default()
-                    .harness(Some(crate::agents::resolve_harness("claude").unwrap())),
+                    .harness(Some(crate::agents::resolve_harness("claude").unwrap()))
+                    .model(Some("sonnet")),
             )
             .unwrap();
             assert_eq!(
@@ -3428,7 +3563,8 @@ fn staged_team_roles_with_a_base_prompt_carry_the_team_layer() {
             &no_commands(),
             &TeamsConfig(BTreeMap::from([("review".to_owned(), team.clone())])),
             Selection::default()
-                .harness(harness.map(|n| crate::agents::resolve_harness(n).unwrap())),
+                .harness(harness.map(|n| crate::agents::resolve_harness(n).unwrap()))
+                .model(harness.map(|_| "sonnet")),
         )
     };
     let layer = |spec: &LayoutSpec, column| agent_at(spec, column, 0).team_prompt.clone();
@@ -3688,12 +3824,16 @@ fn the_built_in_peer_team_is_led_by_its_claude_cell_under_any_selection() {
     for (label, selection) in [
         ("bare", selection()),
         (
-            "--harness codex",
-            selection().harness(Some(crate::agents::resolve_harness("codex").unwrap())),
+            "--harness codex --model gpt-5.4",
+            selection()
+                .harness(Some(crate::agents::resolve_harness("codex").unwrap()))
+                .model(Some("gpt-5.4")),
         ),
         (
-            "--harness claude",
-            selection().harness(Some(crate::agents::resolve_harness("claude").unwrap())),
+            "--harness claude --model sonnet",
+            selection()
+                .harness(Some(crate::agents::resolve_harness("claude").unwrap()))
+                .model(Some("sonnet")),
         ),
         ("--tier principal", selection().tier(principal)),
     ] {
@@ -4065,6 +4205,7 @@ fn kind_base_tuning_fills_below_written_values_and_follows_the_final_kind() {
             resolve_profile_under(
                 name,
                 agent.map(|n| crate::agents::resolve_harness(n).unwrap()),
+                agent.map(|_| "custom-model"),
                 &profiles,
                 None,
             )
@@ -4229,6 +4370,7 @@ fn a_grant_follows_tools_through_a_chain_and_an_agent_switch_and_refuses_rimz_us
             resolve_profile_under(
                 "switched",
                 Some(crate::agents::resolve_harness("claude").unwrap()),
+                Some("sonnet"),
                 &launch.profiles,
                 None,
             )
@@ -4380,7 +4522,7 @@ fn team_seat_and_toml_profiles_follow_one_chain_and_agree_between_fresh_and_repl
     let lead_binding = &forge.roles[0];
     let pi = crate::agents::resolve_harness("pi").unwrap();
     let codex = crate::agents::resolve_harness("codex").unwrap();
-    let pi_sel = Selection::default().harness(Some(pi));
+    let pi_sel = Selection::default().harness(Some(pi)).model(Some("opus"));
     let codex_astra = Selection::default()
         .harness(Some(codex))
         .model(Some("astra"));
@@ -4698,7 +4840,8 @@ fn auto_compact_resolves_per_enforcer_and_remaps_across_agent_switches() {
         );
         let profiles = launch.profiles;
         let selection = Selection::default()
-            .harness(agent_override.map(|n| crate::agents::resolve_harness(n).unwrap()));
+            .harness(agent_override.map(|n| crate::agents::resolve_harness(n).unwrap()))
+            .model(agent_override.map(|_| "custom-model"));
         let cell = profile_cell_with_selection(target, &profiles, &selection, None).unwrap();
         actual.push((
             default,
@@ -4885,16 +5028,39 @@ fn harness_pin_on_model_profile_covers_a3_matrix() {
         resolve(Selection::default()),
         Ok(("claude".into(), Some("opus".into())))
     );
-    // 2. --harness pi -> pi + opus
+    // 2. --harness pi alone refuses with profile facts; --harness pi --model opus -> pi + opus
+    let pi_alone = resolve(Selection::default().harness(Some(rt("pi")))).unwrap_err();
+    assert!(
+        pi_alone.contains("Profile `worker` runs `opus`, a Claude model")
+            && pi_alone.contains("`harness` alone does not change the model"),
+        "{pi_alone}"
+    );
     assert_eq!(
-        resolve(Selection::default().harness(Some(rt("pi")))),
+        resolve(
+            Selection::default()
+                .harness(Some(rt("pi")))
+                .model(Some("opus"))
+        ),
         Ok(("pi".into(), Some("opus".into())))
     );
-    // 3. --harness codex -> refuses naming codex, opus, and --model / --tier
+    // 3. --harness codex alone refuses with profile facts; --harness codex --model opus refuses as
+    //    incompatible.
     let err = resolve(Selection::default().harness(Some(rt("codex")))).unwrap_err();
     assert!(
-        err.contains("codex") && err.contains("opus") && err.contains("--model"),
+        err.contains("Profile `worker` runs `opus`, a Claude model")
+            && err.contains("`harness` alone does not change the model"),
         "{err}"
+    );
+    let incompat = resolve(
+        Selection::default()
+            .harness(Some(rt("codex")))
+            .model(Some("opus")),
+    )
+    .unwrap_err();
+    assert!(
+        incompat.contains("`opus` is a Claude model")
+            && incompat.contains("harness `codex` cannot run it"),
+        "{incompat}"
     );
     // 4. --model neon -> antigravity + neon
     assert_eq!(
@@ -5063,7 +5229,7 @@ fn inherit_model_with_harness_follows_a6_rules() {
     );
     assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
     let rt = |name: &str| crate::agents::find_runtime(name).unwrap();
-    let resolve = |parent: ParentEngine, harness: &str| {
+    let resolve = |parent: ParentEngine, harness: &str, model: Option<&str>| {
         resolve_spec_in_scope(
             Some("helper"),
             &loaded.subagent_profiles,
@@ -5072,7 +5238,8 @@ fn inherit_model_with_harness_follows_a6_rules() {
             &TeamsConfig::default(),
             &Selection::default()
                 .parent(Some(parent))
-                .harness(Some(rt(harness))),
+                .harness(Some(rt(harness)))
+                .model(model),
         )
         .map(|layout| {
             let cell = layout.agent_cells().next().unwrap();
@@ -5081,7 +5248,42 @@ fn inherit_model_with_harness_follows_a6_rules() {
         .map_err(|err| err.to_string())
     };
 
-    // Claude parent + --harness pi -> Pi on parent's Claude model
+    // Harness alone on `model: inherit` refuses regardless of parent or model-client harness.
+    for (parent, harness) in [
+        (
+            ParentEngine::Resolved {
+                kind: "claude".into(),
+                model: Some("claude-opus-4-6".into()),
+                identity: Some("claude-opus-4-6".into()),
+            },
+            "pi",
+        ),
+        (
+            ParentEngine::Resolved {
+                kind: "pi".into(),
+                model: Some("anthropic/claude-opus-4-6".into()),
+                identity: Some("claude-opus-4-6".into()),
+            },
+            "codex",
+        ),
+        (
+            ParentEngine::Resolved {
+                kind: "pi".into(),
+                model: Some("anthropic/claude-opus-4-6".into()),
+                identity: Some("claude-opus-4-6".into()),
+            },
+            "pi",
+        ),
+    ] {
+        let err = resolve(parent, harness, None).unwrap_err();
+        assert!(
+            err.contains("Profile `helper` inherits your model")
+                && err.contains("`harness` alone does not change the model"),
+            "{harness}: {err}"
+        );
+    }
+
+    // Pairing harness with an explicit model succeeds on Pi and refuses when Codex cannot run it.
     assert_eq!(
         resolve(
             ParentEngine::Resolved {
@@ -5090,23 +5292,25 @@ fn inherit_model_with_harness_follows_a6_rules() {
                 identity: Some("claude-opus-4-6".into()),
             },
             "pi",
+            Some("claude-opus-4-6"),
         ),
         Ok(("pi".into(), Some("claude-opus-4-6".into())))
     );
-
-    // Pi parent on anthropic/claude-opus-4-6 + --harness codex -> refuses
-    let err = resolve(
+    let incompat = resolve(
         ParentEngine::Resolved {
             kind: "pi".into(),
             model: Some("anthropic/claude-opus-4-6".into()),
             identity: Some("claude-opus-4-6".into()),
         },
         "codex",
+        Some("claude-opus-4-6"),
     )
     .unwrap_err();
-    assert!(err.contains("codex"), "{err}");
-
-    // Pi parent + --harness pi -> preserves provider/model spelling
+    assert!(
+        incompat.contains("`claude-opus-4-6` is a Claude model")
+            && incompat.contains("harness `codex` cannot run it"),
+        "{incompat}"
+    );
     assert_eq!(
         resolve(
             ParentEngine::Resolved {
@@ -5115,6 +5319,7 @@ fn inherit_model_with_harness_follows_a6_rules() {
                 identity: Some("claude-opus-4-6".into()),
             },
             "pi",
+            Some("anthropic/claude-opus-4-6"),
         ),
         Ok(("pi".into(), Some("anthropic/claude-opus-4-6".into())))
     );
@@ -5195,5 +5400,238 @@ fn auto_approve_virtual_cells_parse_and_respect_adapter_support() {
     assert_eq!(
         auto_approve_cell_in_layout("claude-auto-approve", |name| name == "claude-auto-approve"),
         None
+    );
+}
+
+#[test]
+fn harness_alone_refusal_names_harness_base_model_and_keeps_provider_default_when_unset() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    std::fs::create_dir(root.path().join("subagents")).unwrap();
+    for (rel, body) in [
+        (
+            "agents/claude.md",
+            "---\ndescription: Claude base\nmodel: sonnet\ntools: [Read]\n---\nClaude.\n",
+        ),
+        (
+            "agents/opencode.md",
+            "---\ndescription: OpenCode base\nmodel: opus\ntools: [Read]\n---\nOpenCode.\n",
+        ),
+        (
+            "agents/codex.md",
+            "---\ndescription: Codex base\ntools: [Read]\n---\nCodex.\n",
+        ),
+        (
+            "agents/worker.md",
+            "---\ndescription: Claude worker\nharness: claude\ntools: [Read]\n---\nWork.\n",
+        ),
+        (
+            "agents/explicit_worker.md",
+            "---\ndescription: Explicit Claude worker\nharness: claude\nmodel: haiku\ntools: [Read]\n---\nWork.\n",
+        ),
+        (
+            "agents/codex_worker.md",
+            "---\ndescription: Codex worker\nharness: codex\ntools: [Read]\n---\nWork.\n",
+        ),
+        (
+            "subagents/helper.md",
+            "---\ndescription: Claude helper\nharness: claude\ntools: [Read]\n---\nHelp.\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(rel), body).unwrap();
+    }
+    let machine = crate::config::MachineConfig::default();
+    let loaded = crate::config::definitions::load(
+        root.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &machine.agents.commands,
+        &root.path().join("config.toml"),
+        &machine.tiers,
+        None,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let rt = |name: &str| crate::agents::find_runtime(name).unwrap();
+    let refuse = |spec: &str, own: &ProfilesConfig, fallback: &ProfilesConfig, harness: &str| {
+        resolve_spec_in_scope(
+            Some(spec),
+            own,
+            fallback,
+            &CommandsConfig::default(),
+            &TeamsConfig::default(),
+            &Selection::default().harness(Some(rt(harness))),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+
+    // Model-less agent profile inherits its harness base model (`sonnet`) in the refusal.
+    let worker_err = refuse(
+        "worker",
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        "codex",
+    );
+    assert!(
+        worker_err.contains("Profile `worker` runs `sonnet`, a Claude model")
+            && !worker_err.contains("default model"),
+        "{worker_err}"
+    );
+
+    // Model-less subagent profile also names the harness base model.
+    let helper_err = refuse(
+        "helper",
+        &loaded.subagent_profiles,
+        &loaded.agent_profiles,
+        "codex",
+    );
+    assert!(
+        helper_err.contains("Profile `helper` runs `sonnet`, a Claude model")
+            && !helper_err.contains("default model"),
+        "{helper_err}"
+    );
+
+    // Bare harness whose `agents/<kind>.md` sets `model:` names that model.
+    let bare_claude_err = refuse(
+        "claude",
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        "codex",
+    );
+    assert!(
+        bare_claude_err.contains("`claude` runs `sonnet`, a Claude model")
+            && !bare_claude_err.contains("default model"),
+        "{bare_claude_err}"
+    );
+    let bare_opencode_err = refuse(
+        "opencode",
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        "claude",
+    );
+    assert!(
+        bare_opencode_err
+            .contains("`opencode` runs `opus` on Open Code, which keeps its own harness"),
+        "{bare_opencode_err}"
+    );
+
+    // Profile's own `model:` still wins over the harness base model.
+    let explicit_err = refuse(
+        "explicit_worker",
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        "codex",
+    );
+    assert!(
+        explicit_err.contains("Profile `explicit_worker` runs `haiku`, a Claude model"),
+        "{explicit_err}"
+    );
+
+    // Harness base with no `model:` still reports `ProviderDefault`.
+    let codex_worker_err = refuse(
+        "codex_worker",
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        "claude",
+    );
+    assert!(
+        codex_worker_err.contains("Profile `codex_worker` runs Codex's default model"),
+        "{codex_worker_err}"
+    );
+    let bare_codex_err = refuse(
+        "codex",
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        "claude",
+    );
+    assert!(
+        bare_codex_err.contains("`codex` runs Codex's default model"),
+        "{bare_codex_err}"
+    );
+}
+
+#[test]
+fn harness_refusal_sanitizes_pack_model_and_team_role_control_sequences() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("agents")).unwrap();
+    std::fs::create_dir(root.path().join("teams")).unwrap();
+    std::fs::write(
+        root.path().join("agents/tricky.md"),
+        "---\ndescription: Tricky\nharness: claude\nmodel: \"custom\\n\\x1b[2K\\u202e\"\ntools: [Read]\n---\nWork.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.path().join("teams/crew.md"),
+        "---\ndescription: Crew\nstages: [Work]\nroles:\n  - role: \"rev\\x1b[2K\\u202e\"\n    profile: tricky\n  - role: lead\n    profile: tricky\n    owns: [Work]\n---\nTeam.\n",
+    )
+    .unwrap();
+    let machine = crate::config::MachineConfig::default();
+    let loaded = crate::config::definitions::load(
+        root.path(),
+        crate::config::definitions::SkillCheck::Skip,
+        &machine.agents.commands,
+        &root.path().join("config.toml"),
+        &machine.tiers,
+        None,
+    );
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    let codex = crate::agents::find_runtime("codex").unwrap();
+
+    // Profile with control characters in `model:`: raw fact preserved, rendered output one-line.
+    let profile_err = resolve_spec_in_scope(
+        Some("tricky"),
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        &CommandsConfig::default(),
+        &loaded.teams,
+        &Selection::default().harness(Some(codex)),
+    )
+    .unwrap_err();
+    let LayoutErr::Harness(refusal) = &profile_err else {
+        panic!("expected LayoutErr::Harness, got {profile_err:?}");
+    };
+    if let crate::config::HarnessRefusal::NeedsModel {
+        model: crate::config::HarnessTargetModel::Named { model, .. },
+        ..
+    } = refusal.as_ref()
+    {
+        assert_eq!(model, "custom\n\u{1b}[2K\u{202e}");
+    } else {
+        panic!("expected NeedsModel with Named model, got {refusal:?}");
+    }
+    let rendered = refusal.to_string();
+    assert!(
+        !rendered.contains('\n')
+            && !rendered.contains('\u{1b}')
+            && !rendered.contains('\u{202e}')
+            && rendered.contains("\\n\\u{1b}[2K\\u{202e}"),
+        "{rendered:?}"
+    );
+
+    // Team with an un-owning role holding ESC + bidi override in `role:`: raw fact preserved,
+    // rendered output one-line.
+    let team_err = resolve_spec_in_scope(
+        Some("crew"),
+        &loaded.agent_profiles,
+        &loaded.agent_profiles,
+        &CommandsConfig::default(),
+        &loaded.teams,
+        &Selection::default().harness(Some(codex)),
+    )
+    .unwrap_err();
+    let LayoutErr::Harness(team_refusal) = &team_err else {
+        panic!("expected LayoutErr::Harness for team, got {team_err:?}");
+    };
+    if let crate::config::HarnessRefusal::NeedsModel { target_name, .. } = team_refusal.as_ref() {
+        assert_eq!(target_name, "crew.rev\u{1b}[2K\u{202e}");
+    } else {
+        panic!("expected NeedsModel for team role, got {team_refusal:?}");
+    }
+    let team_rendered = team_refusal.to_string();
+    assert!(
+        !team_rendered.contains('\n')
+            && !team_rendered.contains('\u{1b}')
+            && !team_rendered.contains('\u{202e}')
+            && team_rendered.contains("crew.rev\\u{1b}[2K\\u{202e}"),
+        "{team_rendered:?}"
     );
 }

@@ -1577,3 +1577,28 @@ fn restart_posture_preserves_stamped_auto_approve_for_claude() {
     };
     assert_eq!(cell.launch.mode, Some(AutoApprove));
 }
+
+#[test]
+fn restart_posture_kind_changed_advises_fresh_launch_with_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = crate::config::MachineConfig::default();
+    machine.agents.profiles.0.insert(
+        "worker".to_owned(),
+        toml::from_str("agent = 'codex'").unwrap(),
+    );
+    let mut agent =
+        crate::testkit::agent_state("claude", "sess-kind-changed", jiff::Timestamp::UNIX_EPOCH);
+    agent.profile = Some("worker".into());
+
+    let err = restart_posture(&agent, dir.path(), &machine)
+        .expect_err("profile moved to another provider must refuse restart");
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains("profile `worker` now resolves to codex, but this session is claude")
+            && rendered.contains(
+                "launch it fresh to change providers (rimz agents <profile> --model <model>)"
+            )
+            && !rendered.contains("--harness"),
+        "{rendered}"
+    );
+}

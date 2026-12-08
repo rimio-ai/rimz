@@ -186,26 +186,46 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
         [Some(senior), Some(senior)],
         "--tier outranks the role's model and reaches the layout-only cell: {tiered:?}"
     );
-    // Under `--harness`, a role's model is kept or refused per `runs(H, M)`, never dropped:
-    // `crew.lead` writes `model = 'astra'` (codex), so `--harness claude` refuses while
-    // `--harness codex` keeps `astra`.
-    let refused = launch_under(
+    // Under `--harness`, a role's model does not satisfy the rule on its own: fresh `--harness`
+    // without `--model` or `--tier` refuses even when the role sets `model = 'astra'`. Pairing
+    // `--harness` with an explicit `--model` keeps or refuses per `runs(H, M)`.
+    for harness in ["claude", "codex"] {
+        let refused_text = launch_under(
+            &launch,
+            &machine.tiers,
+            ProfileScope::Agents,
+            "crew.lead",
+            None,
+            None,
+            Some(harness),
+            |_, _| None,
+        )
+        .expect_err("crew.lead with --harness alone must refuse")
+        .to_string();
+        assert!(
+            refused_text.contains("Team role `crew.lead`")
+                && refused_text.contains("`astra`")
+                && refused_text.contains("does not change the model"),
+            "{harness}: {refused_text}"
+        );
+    }
+    let incompatible = launch_under(
         &launch,
         &machine.tiers,
         ProfileScope::Agents,
         "crew.lead",
         None,
-        None,
+        Some("astra"),
         Some("claude"),
         |_, _| None,
     )
-    .expect_err("crew.lead with model=astra must refuse under --harness claude");
-    let refused_text = refused.to_string();
+    .expect_err("crew.lead with --harness claude --model astra must refuse")
+    .to_string();
     assert!(
-        refused_text.contains("--harness claude")
-            && refused_text.contains("astra")
-            && refused_text.contains("--model"),
-        "{refused_text}"
+        incompatible.contains("`astra`")
+            && incompatible.contains("harness `claude`")
+            && incompatible.contains("Claude `model`"),
+        "{incompatible}"
     );
     let lead = first_cell(
         launch_under(
@@ -214,7 +234,7 @@ fn flags_and_role_models_choose_every_agent_cell_of_a_team() {
             ProfileScope::Agents,
             "crew.lead",
             None,
-            None,
+            Some("astra"),
             Some("codex"),
             |_, _| None,
         )
@@ -595,7 +615,7 @@ fn a_team_role_launch_applies_its_agent_to_that_role_alone() {
             ProfileScope::Agents,
             spec,
             None,
-            None,
+            Some("copilot-model"),
             Some("copilot"),
             |_, _| None,
         )
@@ -998,7 +1018,7 @@ fn definition_routing_overlay_keeps_load_choice_and_provider_fields() {
         |_, _| None,
     )
     .unwrap_err();
-    for fragment in ["--harness", "codex", "opus", "claude", "--model"] {
+    for fragment in ["codex", "opus", "Claude", "Codex", "model", "harness"] {
         assert!(error.to_string().contains(fragment), "{error}");
     }
     let selected = first_cell(
@@ -1007,7 +1027,7 @@ fn definition_routing_overlay_keeps_load_choice_and_provider_fields() {
             &machine.tiers,
             ProfileScope::Agents,
             "worker",
-            None,
+            Some(crate::config::tiers::ModelTier::Senior),
             None,
             Some("codex"),
             |_, _| None,
@@ -4011,7 +4031,9 @@ roles = [{ role = "lead", profile = "toml_same" }]
             ProfileScope::Agents,
             &machine.agents.commands,
             Some(spec_a),
-            &crate::config::Selection::default().harness(harness_a),
+            &crate::config::Selection::default()
+                .harness(harness_a)
+                .model(harness_a.map(|_| "opus")),
             crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
@@ -4020,7 +4042,9 @@ roles = [{ role = "lead", profile = "toml_same" }]
             ProfileScope::Agents,
             &machine.agents.commands,
             Some(spec_b),
-            &crate::config::Selection::default().harness(harness_b),
+            &crate::config::Selection::default()
+                .harness(harness_b)
+                .model(harness_b.map(|_| "opus")),
             crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap();
@@ -4220,7 +4244,8 @@ append-system-prompt-files = ["c-app.md"]
         &machine.agents.commands,
         Some("child"),
         &crate::config::Selection::default()
-            .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
+            .harness(Some(crate::agents::resolve_harness("codex").unwrap()))
+            .model(Some("gpt-5.4")),
         crate::harness::plan::EmbeddedAdmission::None,
     )
     .unwrap();
@@ -4970,7 +4995,9 @@ fn subagent_launch_with_harness_refuses_failed_subagent_kind_named_row() {
         ProfileScope::Subagents,
         &machine.agents.commands,
         Some("ok_sub"),
-        &crate::config::Selection::default().harness(Some(claude)),
+        &crate::config::Selection::default()
+            .harness(Some(claude))
+            .model(Some("sonnet")),
         crate::harness::plan::EmbeddedAdmission::None,
     )
     .expect_err(
@@ -5059,17 +5086,18 @@ fn project_subagent_validation_isolates_machine_definitions_and_legacy_replay() 
         "machine definition writing project-only subagent itself must still fail"
     );
 
-    // Building `l` under `--harness codex` launches cleanly.
+    // Building `l` under `--harness codex --model gpt-5.4` launches cleanly.
     let resolved_codex = crate::harness::plan::resolve_launch(
         &launch,
         ProfileScope::Agents,
         &machine.agents.commands,
         Some("l"),
         &crate::config::Selection::default()
-            .harness(Some(crate::agents::resolve_harness("codex").unwrap())),
+            .harness(Some(crate::agents::resolve_harness("codex").unwrap()))
+            .model(Some("gpt-5.4")),
         crate::harness::plan::EmbeddedAdmission::None,
     )
-    .expect("machine l under --harness codex must succeed");
+    .expect("machine l under --harness codex --model gpt-5.4 must succeed");
     assert_eq!(
         resolved_codex
             .layout
@@ -5153,7 +5181,9 @@ fn project_prompt_pieces_keep_trunk_order_and_repeats_across_direct_harness_and_
             ProfileScope::Agents,
             &machine.agents.commands,
             Some(spec),
-            &crate::config::Selection::default().harness(harness),
+            &crate::config::Selection::default()
+                .harness(harness)
+                .model(harness.map(|_| "gpt-5.4")),
             crate::harness::plan::EmbeddedAdmission::None,
         )
         .unwrap_or_else(|e| panic!("resolve {spec} harness={harness:?}: {e}"));
@@ -5322,7 +5352,9 @@ fn machine_definition_allowing_a_failed_project_subagent_fails_in_that_project()
         load_trusted_project(home.path(), project.path(), machine_toml, project_toml);
     let commands = &machine.agents.commands;
     let resolve = |launch: &LaunchAgents, spec: &str, harness: Option<crate::agents::Runtime>| {
-        let selection = crate::config::Selection::new(&machine.tiers).harness(harness);
+        let selection = crate::config::Selection::new(&machine.tiers)
+            .harness(harness)
+            .model(harness.map(|_| "opus"));
         crate::harness::plan::resolve_launch(
             launch,
             ProfileScope::Agents,

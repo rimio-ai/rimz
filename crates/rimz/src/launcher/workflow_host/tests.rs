@@ -250,7 +250,30 @@ fn a_calls_seats_resolve_with_its_agent_and_each_seats_own_profile() {
         seats.sort();
         seats
     };
-    let agent = serde_json::json!({"profile": "lead", "prompt": "p", "harness": "codex"});
+    let harness_alone = seats(
+        &effective,
+        &machine,
+        BlockName::Agent,
+        &serde_json::json!({"profile": "lead", "prompt": "p", "harness": "codex"}),
+        None,
+    )
+    .err()
+    .expect("workflow agent block with harness alone must refuse")
+    .to_string();
+    assert!(
+        harness_alone.contains("Agent profile `lead`")
+            && harness_alone.contains("`harness` alone does not change the model")
+            && !harness_alone.contains("--model")
+            && !harness_alone.contains("--tier")
+            && !harness_alone.contains("--harness"),
+        "{harness_alone}"
+    );
+    let agent = serde_json::json!({
+        "profile": "lead",
+        "prompt": "p",
+        "harness": "codex",
+        "model": "gpt-5.4",
+    });
     let team = serde_json::json!({"team": "forge", "prompt": "p", "worktree": "w"});
     assert_eq!(
         [read(BlockName::Agent, agent), read(BlockName::Team, team)],
@@ -2084,7 +2107,12 @@ fn seats_reads_headroom_from_final_kind_base_under_harness_pin() {
         &effective,
         &machine,
         BlockName::Agent,
-        &serde_json::json!({ "profile": "reviewer", "harness": "codex", "prompt": "check" }),
+        &serde_json::json!({
+            "profile": "reviewer",
+            "harness": "codex",
+            "model": "gpt-5.4",
+            "prompt": "check",
+        }),
         None,
     )
     .unwrap();

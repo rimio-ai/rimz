@@ -414,7 +414,15 @@ fn kind_named_pack_profiles_report_the_kind_name_error() {
             .assert()
             .success();
         env.rimz()
-            .args(["agents", "explain", "claude", "--harness", name])
+            .args([
+                "agents",
+                "explain",
+                "claude",
+                "--harness",
+                name,
+                "--model",
+                "custom-model",
+            ])
             .assert()
             .success();
     }

@@ -973,6 +973,153 @@ fn loop_add_keeps_agent_selector_while_refusing_retired_agent_in_tail() {
         "tail --agent must refuse with migration hint: {stderr}"
     );
 
+    // Fresh tail with `--harness` alone refuses at booking in CLI flag terms, whereas a resume
+    // tail (`--continue --harness`) stays exempt and books cleanly.
+    let harness_alone = env
+        .rimz()
+        .args([
+            "loop",
+            "add",
+            "fresh-harness-only",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+            "--harness",
+            "pi",
+            "go",
+        ])
+        .output()
+        .unwrap();
+    assert!(!harness_alone.status.success(), "{harness_alone:?}");
+    let stderr = String::from_utf8_lossy(&harness_alone.stderr);
+    assert!(
+        stderr.contains("`--harness` alone does not change the model")
+            && stderr.contains("--model")
+            && stderr.contains("--tier"),
+        "fresh loop tail --harness alone must refuse in CLI flag terms: {stderr}"
+    );
+
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "resume-harness",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+            "--continue",
+            "--harness",
+            "claude",
+            "go",
+        ],
+    );
+
+    // Resume tails (`--continue`, `--resume`) still refuse an explicit incompatible
+    // `--harness` + `--model` pair at booking in CLI flag terms, while a compatible pair books.
+    for (name, tail) in [
+        (
+            "resume-incompat-continue",
+            &["--continue", "--harness", "codex", "--model", "opus", "go"][..],
+        ),
+        (
+            "resume-incompat-id",
+            &["--resume=sess-1", "--harness", "codex", "--model", "opus"][..],
+        ),
+    ] {
+        let mut args = vec![
+            "loop",
+            "add",
+            name,
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+        ];
+        args.extend_from_slice(tail);
+        let incompat = env.rimz().args(&args).output().unwrap();
+        assert!(!incompat.status.success(), "{name}: {incompat:?}");
+        let stderr = String::from_utf8_lossy(&incompat.stderr);
+        assert!(
+            stderr.contains("`opus` is a Claude model, and harness `codex` cannot run it")
+                && stderr.contains("pass a Codex `--model` or `--tier`, or drop `--harness`"),
+            "{name}: resume tail incompatible pair must refuse at booking: {stderr}"
+        );
+    }
+
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "resume-compat",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+            "--continue",
+            "--harness",
+            "codex",
+            "--model",
+            "astra",
+            "go",
+        ],
+    );
+
+    // Fresh loop tails pinning a no-model harness (`droid`) refuse at booking in CLI flag terms,
+    // alone or with `--model`, while a same-kind `--continue --harness droid` resume tail books.
+    for (name, tail) in [
+        ("fresh-droid-alone", &["--harness", "droid", "go"][..]),
+        (
+            "fresh-droid-model",
+            &["--harness", "droid", "--model", "opus", "go"][..],
+        ),
+    ] {
+        let mut args = vec![
+            "loop",
+            "add",
+            name,
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "worker",
+            "--",
+        ];
+        args.extend_from_slice(tail);
+        let refused = env.rimz().args(&args).output().unwrap();
+        assert!(!refused.status.success(), "{name}: {refused:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            stderr.contains(
+                "Harness `droid` takes no model, so `--harness` cannot pin it; launch `droid` by name instead."
+            ),
+            "{name}: fresh loop tail pinning droid must refuse in CLI flag terms: {stderr}"
+        );
+    }
+    loop_ok(
+        &env,
+        &[
+            "loop",
+            "add",
+            "resume-droid",
+            "--cron",
+            "0 * * * *",
+            "--agent",
+            "droid",
+            "--",
+            "--continue",
+            "--harness",
+            "droid",
+            "go",
+        ],
+    );
+
     loop_ok(
         &env,
         &[

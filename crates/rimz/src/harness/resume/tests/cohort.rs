@@ -503,8 +503,9 @@ fn team_restore_keeps_stored_posture_without_a3_refusal() {
         "load-time forge.coder inherits claude base MCPs before restore rebuilds for codex"
     );
 
-    // Fixture validity: a fresh `--harness codex` launch of `forge.coder` refuses under A3
-    // because the profile writes Claude's `model: opus`.
+    // Fixture validity: a fresh `--harness codex` launch of `forge.coder` refuses because a fresh
+    // harness needs a model, and pairing it with `opus` refuses because codex cannot run Claude's
+    // `opus`.
     let codex_rt = crate::agents::find_runtime("codex").unwrap();
     let fresh_err = crate::harness::spec::resolve_spec_with_selection(
         Some("forge.coder"),
@@ -514,11 +515,28 @@ fn team_restore_keeps_stored_posture_without_a3_refusal() {
         &machine.agents.teams,
         crate::config::Selection::default().harness(Some(codex_rt)),
     )
-    .expect_err("fresh --harness codex launch of forge.coder must refuse under A3");
+    .expect_err("fresh --harness codex launch of forge.coder must refuse without a model");
     assert_eq!(
         fresh_err.to_string(),
-        "--harness codex cannot run model `opus` (claude); pass a codex `--model` or `--tier`, \
-         or omit `--harness`"
+        "Team role `forge.coder` runs `opus`, a Claude model; `harness` alone does not change the \
+         model. Pass the `model` you want; it moves `forge.coder` to that model's provider. Add \
+         `harness` only to run that model through another provider's plan."
+    );
+    let incompat_err = crate::harness::spec::resolve_spec_with_selection(
+        Some("forge.coder"),
+        &machine.agents.profiles,
+        &machine.agents.profiles,
+        &machine.agents.commands,
+        &machine.agents.teams,
+        crate::config::Selection::default()
+            .harness(Some(codex_rt))
+            .model(Some("opus")),
+    )
+    .expect_err("fresh --harness codex --model opus launch of forge.coder must refuse");
+    assert_eq!(
+        incompat_err.to_string(),
+        "`opus` is a Claude model, and harness `codex` cannot run it; pass a Codex `model` or \
+         drop `harness`."
     );
 
     let mut planner = team_agent("claude", "planner", "planner", "/repo/forge", 2);

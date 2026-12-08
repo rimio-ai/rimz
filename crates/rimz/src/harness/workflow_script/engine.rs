@@ -1802,7 +1802,7 @@ fn call_numbered<'js, B: Block>(
                         if held.halt.is_none() {
                             let reason = format!(
                                 "call {number} passes the retired `agent` field on `{}`; replace \
-                                 `agent` with `harness` (and `model` for a model choice) and \
+                                 `agent` with `harness` and `model` (a harness needs a model) and \
                                  restart from updated source with `rimz workflow resume <RUN>`",
                                 B::NAME.as_str()
                             );
