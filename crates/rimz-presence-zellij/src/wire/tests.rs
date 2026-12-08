@@ -678,3 +678,34 @@ fn retire_generation_parses_writer_payload() {
     assert_eq!(retire_generation(None), None);
     assert_eq!(retire_generation(Some("garbage")), None);
 }
+
+#[test]
+fn focus_pane_request_parses_terminal_and_plugin_ids_and_rejects_invalid_payloads() {
+    assert_eq!(FOCUS_PANE_PIPE, "rimz:focus_pane");
+    assert_eq!(
+        focus_pane_request(Some(r#"{"target":"terminal_7","source":"terminal_2"}"#)),
+        Some(FocusPaneRequest {
+            target: policy::ClientPaneId::Terminal(7),
+            source: policy::ClientPaneId::Terminal(2),
+        }),
+    );
+    assert_eq!(
+        focus_pane_request(Some(r#"{"target":"plugin_3","source":"terminal_1"}"#)),
+        Some(FocusPaneRequest {
+            target: policy::ClientPaneId::Plugin(3),
+            source: policy::ClientPaneId::Terminal(1),
+        }),
+    );
+    for invalid in [
+        None,
+        Some(""),
+        Some("garbage"),
+        Some(r#"{"target":"terminal_7"}"#),
+        Some(r#"{"target":"%7","source":"terminal_1"}"#),
+        Some(r#"{"target":"terminal_","source":"terminal_1"}"#),
+        Some(r#"{"target":"terminal_-1","source":"terminal_1"}"#),
+        Some(r#"{"target":"terminal_7","source":"other_1"}"#),
+    ] {
+        assert_eq!(focus_pane_request(invalid), None, "{invalid:?}");
+    }
+}

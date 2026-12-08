@@ -33,6 +33,10 @@ pub const DUMP_TOPOLOGY_PIPE: &str = "rimz:dump_topology";
 /// writer. Older plugin instances retire by generation.
 pub const RETIRE_PIPE: &str = "rimz:retire";
 
+/// Pipe message name the host broadcasts to focus a pane only for clients
+/// currently focused on a named source sidebar pane.
+pub const FOCUS_PANE_PIPE: &str = "rimz:focus_pane";
+
 /// Private exit status from `rimz sidebar wake`: this plugin's topology writer
 /// lost the durable CAS. Repeated rejections mute the instance.
 pub const STALE_WRITER_EXIT_CODE: i32 = 73;
@@ -59,6 +63,36 @@ pub fn publishes_topology(argv: &[String]) -> bool {
 
 pub fn retire_generation(payload: Option<&str>) -> Option<policy::TopologyWriter> {
     serde_json::from_str(payload?).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusPaneRequest {
+    pub target: policy::ClientPaneId,
+    pub source: policy::ClientPaneId,
+}
+
+#[derive(serde::Deserialize)]
+struct RawFocusPanePayload<'a> {
+    target: &'a str,
+    source: &'a str,
+}
+
+fn parse_raw_pane_id(raw: &str) -> Option<policy::ClientPaneId> {
+    if let Some(id) = raw.strip_prefix("terminal_") {
+        return id.parse().ok().map(policy::ClientPaneId::Terminal);
+    }
+    if let Some(id) = raw.strip_prefix("plugin_") {
+        return id.parse().ok().map(policy::ClientPaneId::Plugin);
+    }
+    None
+}
+
+pub fn focus_pane_request(payload: Option<&str>) -> Option<FocusPaneRequest> {
+    let raw: RawFocusPanePayload<'_> = serde_json::from_str(payload?).ok()?;
+    Some(FocusPaneRequest {
+        target: parse_raw_pane_id(raw.target)?,
+        source: parse_raw_pane_id(raw.source)?,
+    })
 }
 
 fn kdl_string(value: &str) -> String {
