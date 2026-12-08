@@ -216,9 +216,16 @@ interface Agent {
    * is otherwise refused.
    */
   existing?: boolean;
-  /** Harness to run the agent on (name, alias, or launch variant); omit unless asked. */
+  /**
+   * Harness (name, alias, or launch variant) to run `model` through another provider's plan;
+   * requires `model` (no-model harnesses such as `droid` and `deepseek` refuse); omit unless
+   * asked.
+   */
   harness?: string;
-  /** Override the profile's model; omit unless asked. */
+  /**
+   * Model override (switches agents to that model's provider; Pi/OpenCode profiles keep their
+   * engine); omit unless asked.
+   */
   model?: string;
   /** Distinct handle when the channel already holds this profile's, the caller's own included. */
   name?: string;

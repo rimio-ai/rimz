@@ -329,14 +329,16 @@ pub(crate) struct LaunchOverrideArgs {
     /// Skip provider permission prompts where supported.
     #[arg(long)]
     pub(crate) yolo: bool,
-    /// Model for the agents; on resume, becomes the saved launch record.
+    /// Model for the agents (switches to that model's provider; Pi/OpenCode profiles keep their
+    /// harness); on resume, becomes the saved launch record.
     #[arg(long, value_name = "MODEL", conflicts_with = "tier")]
     pub(crate) model: Option<String>,
     /// Capability tier; on resume, picks a same-provider entry and saves the launch record.
     #[arg(long, value_name = "TIER")]
     pub(crate) tier: Option<rimz::config::tiers::ModelTier>,
-    /// Harness to run the agents on (name, alias, or launch variant). On resume, must match the
-    /// session's harness and becomes the saved launch record.
+    /// Harness to run the agents on (name, alias, or launch variant). Fresh launches also require
+    /// `--model` or `--tier` and refuse no-model harnesses (`droid`, `deepseek`); on resume, must
+    /// match the session's harness and becomes the saved launch record.
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     pub(crate) harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]

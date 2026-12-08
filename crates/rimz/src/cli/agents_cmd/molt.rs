@@ -12,12 +12,14 @@ pub(super) struct MoltArgs {
     /// Read the note from stdin; an inline instruction goes first.
     #[arg(long)]
     pub(super) stdin: bool,
-    /// Harness for the fresh session (name, alias, or launch variant).
+    /// Harness for the fresh session (name, alias, or launch variant); requires `--model` and
+    /// refuses no-model harnesses (`droid`, `deepseek`).
     #[arg(long, value_name = "HARNESS", value_parser = rimz::agents::resolve_harness)]
     harness: Option<rimz::agents::Runtime>,
     #[command(flatten)]
     _retired_agent: crate::cli::RetiredAgentFlagArg,
-    /// Model for the fresh session.
+    /// Model for the fresh session (switches to that model's provider; Pi/OpenCode profiles keep
+    /// their harness).
     #[arg(long, value_name = "MODEL")]
     model: Option<String>,
     /// Reasoning effort for the fresh session (provider-specific levels).

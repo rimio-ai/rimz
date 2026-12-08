@@ -273,11 +273,14 @@ pub struct Agent {
     pub description: Option<String>,
     /// Distinct handle when the channel already holds this profile's, the caller's own included.
     pub name: Option<String>,
-    /// Override the profile's model; omit unless asked.
+    /// Model override (switches agents to that model's provider; Pi/OpenCode profiles keep their
+    /// engine); omit unless asked.
     pub model: Option<String>,
     /// Override reasoning effort; omit unless asked.
     pub effort: Option<String>,
-    /// Harness to run the agent on (name, alias, or launch variant); omit unless asked.
+    /// Harness (name, alias, or launch variant) to run `model` through another provider's plan;
+    /// requires `model` (no-model harnesses such as `droid` and `deepseek` refuse); omit unless
+    /// asked.
     pub harness: Option<String>,
     /// Kebab-case worktree name (at most two words); not with `cwd`. A new one branches from
     /// `agents.worktree.base` when set, else from the `HEAD` of the main checkout; a `team.role`
