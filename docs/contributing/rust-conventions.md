@@ -91,7 +91,7 @@ pub enum EventLogErr {
 pub type Result<T> = std::result::Result<T, EventLogErr>;
 ```
 
-The `Result<T>` alias lives next to the enum it shadows. Predicates like `is_recoverable()` or `is_retryable()` go on the enum, not at call sites. `#[from]` covers plain system-error conversions; structured context is kept as fields on the variant.
+The `Result<T>` alias lives next to the enum it shadows. Predicates like `is_recoverable()` or `is_retryable()` go on the enum, not at call sites. `#[from]` covers plain system-error conversions; structured context is kept as fields on the variant. A variant whose message is its inner error's message keeps `#[error(transparent)]`: `#[error("{0}")]` with the inner error as its source puts the same text on the cause chain twice, and `{:#}` prints both. Code that must find the inner type downcasts each wrapper, as `crates/rimz/src/cli/render/harness_refusal.rs::find_refusal` does.
 
 `anyhow` is allowed only at the binary boundary: `crates/rimz/src/main.rs`, the private `cli/` module tree, and `xtask/`. Library modules return their own typed `Result`.
 
