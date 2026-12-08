@@ -180,7 +180,7 @@ A boundary on who may construct a value (a permit, a grant, a proof that a check
 
 `cargo xtask atlas conform --ratchet` is a gate of its own, outside `invariants` ([atlas.md](./atlas.md#conform--keep-the-target) is its reference). It reads target schema v5 from the root `refactor-target.toml` and fails when dependency sites, escaping surface, or strangler counts exceed the checked-in constraints. It also fails on a target file it cannot parse and on a configured path that does not exist. It is inert when that file is absent. `--tighten` only lowers baselines and removes unused dependency admissions, and raising one is a deliberate edit of the target file.
 
-Neither `check` nor `lint` sees it, so a change that passes both can still fail `cargo xtask gate` at its `conform` step. Run it as part of the per-commit checks whenever a change adds an item visible outside its module, a module, or an import of one module from another. `pub(crate)` counts the same as `pub`, so narrowing visibility does not clear the gate, though it is still the right visibility to pick. How to admit a new item is in [the surface ratchet](./running-gates.md#the-surface-ratchet).
+Neither `check` nor `lint` sees it, so a change that passes both can still fail `cargo xtask gate` at its `conform` step. Run it as part of the per-commit checks whenever a change adds an item visible outside its module, widens an item's visibility, adds a module, or adds an import of one module from another. `pub(crate)` counts the same as `pub`, so narrowing visibility does not clear the gate, though it is still the right visibility to pick. How to admit a new item is in [the surface ratchet](./running-gates.md#the-surface-ratchet).
 
 ## The compatibility surface
 
