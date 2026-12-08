@@ -68,8 +68,9 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
     agent.profile = Some("worker".into());
     agent.profile_scope = Some(ProfileScope::Subagents);
 
-    // Cross-kind `--harness codex` refuses `model: opus` on the child profile.
-    let err = replacement_posture(
+    // Harness alone refuses with the subagent profile's facts; pairing `--harness codex` with
+    // Claude's `opus` refuses as an incompatible model.
+    let alone_err = replacement_posture(
         &agent,
         &machine,
         &effective,
@@ -83,8 +84,28 @@ fn replacement_resolves_child_fork_overrides_and_refuses_incompatible_harness() 
     .unwrap_err()
     .to_string();
     assert!(
-        err.contains("--harness codex") && err.contains("opus") && err.contains("--model"),
-        "{err}"
+        alone_err.contains("Subagent profile `worker` runs `opus`, a Claude model")
+            && alone_err.contains("`harness` alone does not change the model"),
+        "{alone_err}"
+    );
+    let incompat_err = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("codex").unwrap()),
+            model: Some("opus".into()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        incompat_err.contains("`opus` is a Claude model")
+            && incompat_err.contains("harness `codex` cannot run it"),
+        "{incompat_err}"
     );
 
     // Passing a codex `--model` alongside `--harness codex` succeeds.
@@ -156,7 +177,9 @@ fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent(
     let mut agent = crate::testkit::agent_state("claude", "fork", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("general".into());
     agent.profile_scope = Some(ProfileScope::Subagents);
-    let (kind, posture) = replacement_posture(
+    // Molt with harness alone on a `model: inherit` child refuses; passing a model succeeds
+    // without leaking `inherit` into launch args.
+    let err = replacement_posture(
         &agent,
         &machine,
         &effective,
@@ -167,7 +190,25 @@ fn replacement_on_model_inherit_child_uses_replacement_kind_base_without_parent(
         None,
         &mut |_| Ok(()),
     )
-    .expect("molt with --harness claude on model: inherit child");
+    .expect_err("molt with --harness claude alone on model: inherit child must refuse")
+    .to_string();
+    assert!(
+        err.contains("Subagent profile `general` inherits your model"),
+        "{err}"
+    );
+    let (kind, posture) = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("claude").unwrap()),
+            model: Some("sonnet".into()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect("molt with --harness claude --model sonnet on model: inherit child");
     assert_eq!(kind.as_str(), "claude");
     assert_eq!(posture.launch.model.as_deref(), Some("sonnet"));
     assert!(
@@ -188,6 +229,23 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
     );
     let mut agent = crate::testkit::agent_state("opencode", "mini", jiff::Timestamp::UNIX_EPOCH);
     agent.profile = Some("worker".into());
+    let harness_alone = replacement_posture(
+        &agent,
+        &machine,
+        &effective,
+        &MoltOverrides {
+            harness: Some(agents::resolve_harness("opencode").unwrap()),
+            ..Default::default()
+        },
+        None,
+        &mut |_| Ok(()),
+    )
+    .expect_err("molt with harness alone must refuse")
+    .to_string();
+    assert!(
+        harness_alone.contains("keeps its own harness under any model"),
+        "{harness_alone}"
+    );
     let actual = ["opencode-mini", "opencode"].map(|harness| {
         replacement_posture(
             &agent,
@@ -195,6 +253,7 @@ fn mini_molt_rebases_the_variant_without_losing_the_role() {
             &effective,
             &MoltOverrides {
                 harness: Some(agents::resolve_harness(harness).unwrap()),
+                model: Some("sonnet".into()),
                 ..Default::default()
             },
             None,
@@ -744,29 +803,63 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
     use crate::agents::PermissionMode::{Ask, Auto, Yolo};
 
     let (_dir, machine, effective) = loaded_molt_fixture(&[], None);
+    let deepseek = agents::resolve_harness("deepseek").unwrap();
+
+    // Pinning `--harness deepseek` on a fresh molt refuses with `NoModelSupport` whether or not a
+    // model is also supplied.
+    for model in [
+        None,
+        Some("deepseek-v4-pro".to_owned()),
+        Some("opus".to_owned()),
+    ] {
+        let err = replacement_posture(
+            &crate::testkit::agent_state("claude", "src", jiff::Timestamp::UNIX_EPOCH),
+            &machine,
+            &effective,
+            &MoltOverrides {
+                harness: Some(deepseek),
+                model,
+                ..Default::default()
+            },
+            None,
+            &mut |_| Ok(()),
+        )
+        .expect_err("molt with --harness deepseek must refuse")
+        .to_string();
+        assert_eq!(
+            err,
+            "Harness `deepseek` takes no model, so `harness` cannot pin it; launch `deepseek` by \
+             name instead."
+        );
+    }
+
+    // A reachable non-empty fresh override (`--effort`) on a deepseek source agent goes through
+    // `replacement_posture`, replays its permission mode, and emits the auto-to-ask remap warning.
+    let overrides = MoltOverrides {
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    assert!(!overrides.is_empty());
     for (source_mode, expected_mode, expect_warning) in [
         (Some(Auto), Some(Ask), true),
         (Some(Yolo), Some(Yolo), false),
         (None, None, false),
     ] {
-        let mut agent = crate::testkit::agent_state("kimi", "src", jiff::Timestamp::UNIX_EPOCH);
+        let mut agent = crate::testkit::agent_state("deepseek", "src", jiff::Timestamp::UNIX_EPOCH);
         agent.mode = source_mode;
         let mut warnings = Vec::new();
         let (kind, posture) = replacement_posture(
             &agent,
             &machine,
             &effective,
-            &MoltOverrides {
-                harness: Some(agents::resolve_harness("deepseek").unwrap()),
-                ..Default::default()
-            },
+            &overrides,
             None,
             &mut |message| {
                 warnings.push(message);
                 Ok(())
             },
         )
-        .expect("molt into deepseek");
+        .expect("molt deepseek with reachable effort override");
         assert_eq!(kind.as_str(), "deepseek");
         assert_eq!(posture.launch.mode, expected_mode, "{source_mode:?}");
         assert!(
@@ -774,17 +867,63 @@ fn molt_into_deepseek_replays_mode_and_warns_on_auto_to_ask_remap() {
             "{source_mode:?}: {:?}",
             posture.launch.args
         );
+        let (remap_warnings, other_warnings): (Vec<&String>, Vec<&String>) = warnings
+            .iter()
+            .partition(|warning| warning.contains("automatic-approval"));
+        assert_eq!(
+            other_warnings.len(),
+            1,
+            "{source_mode:?}: expected effort-skip warning only: {other_warnings:?}"
+        );
+        assert!(
+            other_warnings[0].contains("effort high is unsupported on deepseek"),
+            "{source_mode:?}: {}",
+            other_warnings[0]
+        );
         if expect_warning {
             assert_eq!(
-                warnings,
+                remap_warnings,
                 [
-                    "warning: `deepseek`: deepseek has no automatic-approval mode under RimZ; launching in ask mode"
+                    &"warning: `deepseek`: deepseek has no automatic-approval mode under RimZ; launching in ask mode".to_owned()
                 ],
                 "{source_mode:?}"
             );
         } else {
-            assert!(warnings.is_empty(), "{source_mode:?}: {warnings:?}");
+            assert!(
+                remap_warnings.is_empty(),
+                "{source_mode:?}: {remap_warnings:?}"
+            );
         }
+    }
+
+    // Plain molt replay of a droid or deepseek session with a recorded harness still succeeds.
+    for kind in ["droid", "deepseek"] {
+        let replay_dir = tempfile::tempdir().unwrap();
+        let home = replay_dir.path().join("rimz-home");
+        std::fs::create_dir_all(home.join("agents")).unwrap();
+        let workspace =
+            crate::WorkspaceResolver::resolve_under(replay_dir.path(), None, &home).unwrap();
+        let replay_machine =
+            crate::config::MachineConfig::parse_text(&home.join("config.toml"), "", &home).unwrap();
+        let mut agent =
+            crate::testkit::agent_state(kind, "src-replay", jiff::Timestamp::UNIX_EPOCH);
+        agent.record = Some(Box::new(crate::agents::LaunchRecord {
+            harness: Some(kind.to_owned()),
+            ..Default::default()
+        }));
+        let (posture, warning) =
+            plain_molt_posture(&agent, &workspace, &replay_machine).expect("plain molt replay");
+        assert!(warning.is_none(), "{kind}: {warning:?}");
+        assert!(posture.degraded.is_none(), "{kind}: {:?}", posture.degraded);
+        assert_eq!(
+            posture
+                .launch
+                .record
+                .as_deref()
+                .and_then(|record| record.harness.as_deref()),
+            Some(kind),
+            "{kind}"
+        );
     }
 }
 
@@ -822,6 +961,7 @@ fn molt_preserves_auto_approve_on_claude_and_warns_into_codex() {
         &effective,
         &MoltOverrides {
             harness: Some(agents::resolve_harness("codex").unwrap()),
+            model: Some("gpt-6.1-sol".into()),
             ..Default::default()
         },
         None,
@@ -856,6 +996,11 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
              roles = [{ role = 'coder', profile = 'worker' }]\n",
         ),
     );
+    let overrides = MoltOverrides {
+        effort: Some("high".into()),
+        ..Default::default()
+    };
+    assert!(!overrides.is_empty());
 
     let mut yolo_agent =
         crate::testkit::agent_state("deepseek", "src-yolo", jiff::Timestamp::UNIX_EPOCH);
@@ -866,10 +1011,7 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         &yolo_agent,
         &machine,
         &effective,
-        &MoltOverrides {
-            harness: Some(agents::resolve_harness("deepseek").unwrap()),
-            ..Default::default()
-        },
+        &overrides,
         None,
         &mut |message| {
             yolo_warnings.push(message);
@@ -887,7 +1029,11 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
             .permission_env(Yolo),
         Some(("DSH_PERMISSION_MODE", "danger-full-access"))
     );
-    assert!(yolo_warnings.is_empty(), "{yolo_warnings:?}");
+    assert!(
+        yolo_warnings.len() == 1
+            && yolo_warnings[0].contains("effort high is unsupported on deepseek"),
+        "{yolo_warnings:?}"
+    );
 
     let mut role_agent =
         crate::testkit::agent_state("deepseek", "src-auto", jiff::Timestamp::UNIX_EPOCH);
@@ -900,10 +1046,7 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
         &role_agent,
         &machine,
         &effective,
-        &MoltOverrides {
-            harness: Some(agents::resolve_harness("deepseek").unwrap()),
-            ..Default::default()
-        },
+        &overrides,
         None,
         &mut |message| {
             role_warnings.push(message);
@@ -913,10 +1056,23 @@ fn molt_settles_recorded_mode_once_without_profile_remap_warning_and_keeps_role_
     .expect("molt auto role agent on auto profile");
     assert_eq!(kind.as_str(), "deepseek");
     assert_eq!(posture.launch.mode, Some(Ask));
+    let (remap_warnings, other_warnings): (Vec<&String>, Vec<&String>) = role_warnings
+        .iter()
+        .partition(|warning| warning.contains("automatic-approval"));
     assert_eq!(
-        role_warnings,
+        other_warnings.len(),
+        1,
+        "expected effort-skip warning only: {other_warnings:?}"
+    );
+    assert!(
+        other_warnings[0].contains("effort high is unsupported on deepseek"),
+        "{}",
+        other_warnings[0]
+    );
+    assert_eq!(
+        remap_warnings,
         [
-            "warning: `forge.coder`: deepseek has no automatic-approval mode under RimZ; launching in ask mode"
+            &"warning: `forge.coder`: deepseek has no automatic-approval mode under RimZ; launching in ask mode".to_owned()
         ]
     );
 }

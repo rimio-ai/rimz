@@ -1960,3 +1960,164 @@ fn fanout_accepts_harness_and_refuses_retired_agent_key() {
     }
     assert_eq!(problems, Vec::<String>::new());
 }
+
+#[test]
+fn fanout_preflight_refuses_harness_alone_and_incompatible_model_before_any_launch() {
+    let Some(SubagentsSubcmd::Fanout(fanout)) = parse(&["rimz", "fanout"]).command else {
+        panic!("fanout command");
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("subagents")).unwrap();
+    std::fs::write(
+        dir.path().join("subagents/advisor.md"),
+        "---\ndescription: Advisor\nharness: antigravity\nmodel: neon\n---\nAdvise.\n",
+    )
+    .unwrap();
+    let machine =
+        rimz::config::MachineConfig::parse_text(&dir.path().join("config.toml"), "", dir.path())
+            .unwrap();
+    let effective = rimz::config::effective::load(&machine, dir.path()).unwrap();
+
+    // Task 1 is valid; task 2 passes harness alone (or with blank model). Preflight refuses task 2
+    // before task 1 would launch, rendering in fanout task JSON field vocabulary (`harness`,
+    // `model`, `tier`), never CLI `--` flags.
+    for raw in [
+        r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"claude"}]"#,
+        r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"claude","model":"   "}]"#,
+    ] {
+        let launches = parse_fanout_launches(raw, &fanout).unwrap();
+        let err = preflight_fanout_harnesses_with(&launches, &machine, Some(&effective))
+            .expect_err("task 2 with harness alone must refuse upfront");
+        let rendered =
+            crate::cli::render::format_report_for_test(&err, &["rimz", "subagents", "fanout"]);
+        assert!(
+            rendered.contains("task 2")
+                && rendered
+                    .contains("Subagent profile `advisor` runs `neon`, an Antigravity model")
+                && rendered.contains("`harness` alone does not change the model")
+                && rendered.contains("Pass the `model` or `tier` you want")
+                && !rendered.contains("--harness")
+                && !rendered.contains("--model")
+                && !rendered.contains("--tier"),
+            "{rendered}"
+        );
+    }
+
+    // Explicit incompatible harness + model on task 2 also refuses upfront in fanout JSON field
+    // terms.
+    let incompat = parse_fanout_launches(
+        r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"codex","model":"opus"}]"#,
+        &fanout,
+    )
+    .unwrap();
+    let err = preflight_fanout_harnesses_with(&incompat, &machine, Some(&effective))
+        .expect_err("incompatible harness+model must refuse upfront");
+    let rendered =
+        crate::cli::render::format_report_for_test(&err, &["rimz", "subagents", "fanout"]);
+    assert!(
+        rendered.contains("task 2")
+            && rendered.contains("`opus` is a Claude model, and harness `codex` cannot run it")
+            && rendered.contains("pass a Codex `model` or `tier`, or drop `harness`")
+            && !rendered.contains("--harness")
+            && !rendered.contains("--model")
+            && !rendered.contains("--tier"),
+        "{rendered}"
+    );
+
+    // When effective config did not load (`None`), preflight still refuses both harness-alone and
+    // explicit incompatible `harness` + `model` pairs upfront in fanout JSON field terms.
+    let plain_alone = parse_fanout_launches(
+        r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"claude"}]"#,
+        &fanout,
+    )
+    .unwrap();
+    let err = preflight_fanout_harnesses_with(&plain_alone, &machine, None)
+        .expect_err("harness alone with effective=None must refuse upfront");
+    let rendered =
+        crate::cli::render::format_report_for_test(&err, &["rimz", "subagents", "fanout"]);
+    assert!(
+        rendered.contains("task 2")
+            && rendered.contains(
+                "Harness `claude` alone does not change the model; pass the `model` or `tier` you \
+                 want with it, or drop `harness`."
+            )
+            && !rendered.contains("--harness")
+            && !rendered.contains("--model")
+            && !rendered.contains("--tier"),
+        "{rendered}"
+    );
+
+    let err = preflight_fanout_harnesses_with(&incompat, &machine, None)
+        .expect_err("incompatible harness+model with effective=None must refuse upfront");
+    let rendered =
+        crate::cli::render::format_report_for_test(&err, &["rimz", "subagents", "fanout"]);
+    assert!(
+        rendered.contains("task 2")
+            && rendered.contains("`opus` is a Claude model, and harness `codex` cannot run it")
+            && rendered.contains("pass a Codex `model` or `tier`, or drop `harness`")
+            && !rendered.contains("--harness")
+            && !rendered.contains("--model")
+            && !rendered.contains("--tier"),
+        "{rendered}"
+    );
+
+    // A harness whose adapter takes no per-launch model (`droid`, `deepseek`) refuses upfront
+    // whether paired with `model`, `tier`, or neither, with or without loaded effective config, in
+    // fanout JSON field terms.
+    for (raw, name) in [
+        (
+            r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"droid"}]"#,
+            "droid",
+        ),
+        (
+            r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"droid","model":"opus"}]"#,
+            "droid",
+        ),
+        (
+            r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"droid","model":"custom"}]"#,
+            "droid",
+        ),
+        (
+            r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"droid","tier":"senior"}]"#,
+            "droid",
+        ),
+        (
+            r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"deepseek","model":"deepseek-v4-pro"}]"#,
+            "deepseek",
+        ),
+    ] {
+        let launches = parse_fanout_launches(raw, &fanout).unwrap();
+        let expected = format!(
+            "Harness `{name}` takes no model, so `harness` cannot pin it; launch `{name}` by name \
+             instead."
+        );
+        for (label, eff) in [
+            ("with effective", Some(&effective)),
+            ("without effective", None),
+        ] {
+            let err = preflight_fanout_harnesses_with(&launches, &machine, eff)
+                .expect_err("no-model harness pin must refuse upfront");
+            let rendered =
+                crate::cli::render::format_report_for_test(&err, &["rimz", "subagents", "fanout"]);
+            assert!(
+                rendered.contains("task 2")
+                    && rendered.contains(&expected)
+                    && !rendered.contains("--harness")
+                    && !rendered.contains("--model")
+                    && !rendered.contains("--tier"),
+                "{label} ({raw}): {rendered}"
+            );
+        }
+    }
+
+    // Compatible harness + model passes preflight with or without loaded effective config.
+    let valid = parse_fanout_launches(
+        r#"[{"profile":"claude","prompt":"first"},{"profile":"advisor","prompt":"second","harness":"pi","model":"opus"}]"#,
+        &fanout,
+    )
+    .unwrap();
+    preflight_fanout_harnesses_with(&valid, &machine, Some(&effective))
+        .expect("compatible harness + model passes preflight");
+    preflight_fanout_harnesses_with(&valid, &machine, None)
+        .expect("compatible harness + model passes preflight without effective config");
+}

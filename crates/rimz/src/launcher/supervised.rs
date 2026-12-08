@@ -796,10 +796,20 @@ fn prepare(
                 .as_deref()
                 .expect("a fallback requires empty placement"),
         );
+        let fallback_model = request.harness.and_then(|_| {
+            request
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+        });
+        let fallback_tier = request.harness.and(request.tier);
         interaction.notice(Notice::UntrustedCwdFallback {
             provider: adapter.spec().display_name,
             profile: &request.spec,
             harness: request.harness.map(crate::agents::Runtime::name),
+            model: fallback_model,
+            tier: fallback_tier,
             target,
             cwd: &launch.cwd,
         })?;

@@ -1696,6 +1696,18 @@ pub(super) fn check_loop_launch(
         }
         _ => None,
     };
+    // A resume tail (`--continue`, `--resume`) strips harness and tier at cohort matching, so
+    // probe it the same way; still refuse an explicit incompatible `--harness` + `--model` pair
+    // at booking before stripping, while fresh tails enforce the full harness-needs-model rule.
+    let mut overrides = launch_resolve::typed_overrides(&launch.overrides)?;
+    if launch.cohort.continue_cohort || launch.resume.is_some() {
+        if let (Some(harness), Some(model)) = (overrides.harness, overrides.preset.model.as_deref())
+        {
+            rimz::config::HarnessRefusal::check_model(harness, model)?;
+        }
+        overrides.harness = None;
+        overrides.tier = None;
+    }
     // A tier route can fall back to another kind at any fire, so the kinds are every one the
     // route reaches, not the first a room-less resolve picks.
     let kinds = rimz::launcher::resolve::routable_kinds(
@@ -1705,7 +1717,7 @@ pub(super) fn check_loop_launch(
         scope,
         launch.spec.as_deref(),
         launch.prompt(),
-        &launch_resolve::typed_overrides(&launch.overrides)?,
+        &overrides,
         launch.cohort.budget,
         launch.max_turns,
         lane.as_ref().filter(|_| !launch.subagent_profile),
@@ -2012,7 +2024,11 @@ fn scope_refusal(scope: &str, json: bool) -> UsageError {
 }
 
 fn exit_print_usage_error(err: anyhow::Error) -> ! {
-    let _ = writeln!(std::io::stderr().lock(), "rimz: {err:#}");
+    let _ = writeln!(
+        std::io::stderr().lock(),
+        "rimz: {}",
+        crate::cli::render::error_line(&err)
+    );
     std::process::exit(2);
 }
 

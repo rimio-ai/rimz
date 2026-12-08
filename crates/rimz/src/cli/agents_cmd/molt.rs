@@ -93,7 +93,7 @@ pub(super) fn run_molt_close(request: rimz::launcher::molt::MoltCloseRequest) ->
 fn molt_error(error: MoltErr) -> anyhow::Error {
     match error {
         MoltErr::OutsideAgent | MoltErr::EmptyNote => UsageError::new(error.to_string()).into(),
-        MoltErr::Other(error) => error,
+        MoltErr::Other(error) => crate::cli::render::rewrite_harness_refusal_without_tier(error),
         error => error.into(),
     }
 }
@@ -110,5 +110,81 @@ mod tests {
             super::receipt("@coder", Some("coder"), std::time::Duration::ZERO),
             "molted @coder into a fresh session beside this one; this session closes when this turn ends\nnext: rimz agents show @coder"
         );
+    }
+
+    #[test]
+    fn molt_error_renders_harness_refusals_without_tier_advice() {
+        use rimz::config::{HarnessRefusal, HarnessTargetKind, HarnessTargetModel};
+        use rimz::harness::plan::{LaunchFinalizeError, ResolveLaunchError};
+        use rimz::harness::spec::LayoutErr;
+        use rimz::launcher::molt::MoltErr;
+
+        let claude = rimz::agents::find_runtime("claude").expect("claude");
+        let codex = rimz::agents::find_runtime("codex").expect("codex");
+        let deepseek = rimz::agents::find_runtime("deepseek").expect("deepseek");
+        let cases = [
+            (
+                "needs model",
+                anyhow::Error::from(ResolveLaunchError::Layout(LayoutErr::Harness(Box::new(
+                    HarnessRefusal::NeedsModel {
+                        harness: codex,
+                        target_kind: HarnessTargetKind::AgentProfile,
+                        target_name: "worker".to_owned(),
+                        runtime_kind: "claude".to_owned(),
+                        moves_with_model: true,
+                        model: HarnessTargetModel::Named {
+                            model: "opus".to_owned(),
+                            provider_kind: Some("claude"),
+                        },
+                    },
+                )))),
+                "Agent profile `worker` runs `opus`, a Claude model; `--harness` alone does not \
+                 change the model. Pass the `--model` you want; it moves `worker` to that model's \
+                 provider. Add `--harness` only to run that model through another provider's plan.",
+            ),
+            (
+                "plain fallback",
+                anyhow::Error::from(ResolveLaunchError::Layout(LayoutErr::Harness(Box::new(
+                    HarnessRefusal::NeedsModelPlain { harness: codex },
+                )))),
+                "Harness `codex` alone does not change the model; pass the `--model` you want \
+                 with it, or drop `--harness`.",
+            ),
+            (
+                "no model support",
+                anyhow::Error::from(ResolveLaunchError::Layout(LayoutErr::Harness(Box::new(
+                    HarnessRefusal::NoModelSupport { harness: deepseek },
+                )))),
+                "Harness `deepseek` takes no model, so `--harness` cannot pin it; launch \
+                 `deepseek` by name instead.",
+            ),
+            (
+                "incompatible model",
+                anyhow::Error::from(LaunchFinalizeError::IncompatibleHarnessModel(
+                    HarnessRefusal::IncompatibleModel {
+                        harness: claude,
+                        model: "neon".to_owned(),
+                        model_kind: "antigravity",
+                    },
+                )),
+                "`neon` is an Antigravity model, and harness `claude` cannot run it; pass a \
+                 Claude `--model` or drop `--harness`.",
+            ),
+        ];
+
+        for (label, inner, want) in cases {
+            let err = super::molt_error(MoltErr::Other(inner));
+            let line = crate::cli::render::error_line(&err);
+            assert_eq!(line, want, "{label}");
+            assert!(!line.contains("--tier"), "{label}: {line}");
+            let report =
+                crate::cli::render::format_report_for_test(&err, &["rimz", "agents", "molt"]);
+            assert_eq!(report, format!("error: {want}\n"), "{label}");
+        }
+
+        // Non-harness errors keep their concrete type so Blocker/UsageError rendering survives.
+        let blocker = rimz::blocker::Blocker::new("blocked");
+        let preserved = super::molt_error(MoltErr::Other(anyhow::Error::from(blocker)));
+        assert!(preserved.downcast_ref::<rimz::blocker::Blocker>().is_some());
     }
 }

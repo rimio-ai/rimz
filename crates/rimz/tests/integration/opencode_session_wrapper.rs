@@ -255,20 +255,48 @@ fn explain_opencode_keeps_effort_for_carried_and_cli_models() {
         "description: Worker\nharness: claude\nmodel: opus\neffort: high\ntools: [Read]",
         "",
     );
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "opencode-worker",
+        "description: OpenCode worker\nharness: opencode\nmodel: opus\neffort: high\ntools: [Read]",
+        "",
+    );
     let dir = fake_opencode(&env);
-    for cli_model in [false, true] {
+    for (args, model) in [
+        (
+            &["agents", "explain", "opencode-worker", "--json"][..],
+            "opus",
+        ),
+        (
+            &[
+                "agents",
+                "explain",
+                "model-worker",
+                "--harness",
+                "opencode",
+                "--model",
+                "opus",
+                "--json",
+            ][..],
+            "opus",
+        ),
+        (
+            &[
+                "agents",
+                "explain",
+                "model-worker",
+                "--harness",
+                "opencode",
+                "--model",
+                "deepseek-v4.1-flash",
+                "--json",
+            ][..],
+            "deepseek-v4.1-flash",
+        ),
+    ] {
         let mut command = env.rimz();
-        command.args([
-            "agents",
-            "explain",
-            "model-worker",
-            "--harness",
-            "opencode",
-            "--json",
-        ]);
-        if cli_model {
-            command.args(["--model", "deepseek-v4.1-flash"]);
-        }
+        command.args(args);
         let output = command
             .env("PATH", path_with_front(&dir))
             .env("SHELL", write_fake_login_shell(&env, "opencode-shell", &[]))
@@ -276,16 +304,11 @@ fn explain_opencode_keeps_effort_for_carried_and_cli_models() {
             .unwrap();
         assert!(
             output.status.success(),
-            "{}",
+            "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["effort"], "high");
-        let model = if cli_model {
-            "deepseek-v4.1-flash"
-        } else {
-            "opus"
-        };
         let argv = report["argv"].as_array().unwrap();
         assert!(
             argv.windows(4)

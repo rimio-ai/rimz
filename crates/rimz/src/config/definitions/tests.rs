@@ -8708,15 +8708,18 @@ fn embedded_base(kind: &str) -> (String, String) {
     (yaml.to_owned(), body.trim().to_owned())
 }
 
-/// The cell `spec` launches, under an optional `--harness`, as finalized past
+/// The cell `spec` launches, under optional `--harness` and `--model`, as finalized past
 /// `validate_finalized_cell`.
 fn launch_cell(
     loaded: &LoadedDefinitions,
     spec: &str,
     harness: Option<&str>,
+    model: Option<&str>,
 ) -> crate::harness::spec::AgentCell {
     let harness = harness.map(|name| crate::agents::resolve_harness(name).unwrap());
-    let selection = crate::config::Selection::default().harness(harness);
+    let selection = crate::config::Selection::default()
+        .harness(harness)
+        .model(model);
     let mut layout = crate::harness::spec::resolve_spec_with_selection(
         Some(spec),
         &loaded.agent_profiles,
@@ -8753,7 +8756,7 @@ fn finalize_layout(
 
 /// The prompt `name` launches with: its system prompt text, then each appended text.
 fn launch_prompt(loaded: &LoadedDefinitions, name: &str) -> (Option<String>, Vec<String>) {
-    let cell = launch_cell(loaded, name, None);
+    let cell = launch_cell(loaded, name, None, None);
     prompt_texts(&cell.system_prompt_file, &cell.append_system_prompt_files)
 }
 
@@ -8812,7 +8815,7 @@ fn definitions_with_no_home_or_pack_base_run_on_the_built_in_one() {
             expected.push((kind, None, Vec::new(), true, None, String::new()));
             continue;
         }
-        let worker = launch_cell(&loaded, "worker", None);
+        let worker = launch_cell(&loaded, "worker", None, None);
         let (system, appended) = prompt_texts(
             &worker.system_prompt_file,
             &worker.append_system_prompt_files,
@@ -8871,7 +8874,7 @@ fn a_bodyless_antigravity_definition_on_the_built_in_base_sends_its_body_and_nat
         (Some(embedded_base("antigravity").1), Vec::new())
     );
     assert_eq!(
-        launch_cell(&loaded, "worker", None).tools,
+        launch_cell(&loaded, "worker", None, None).tools,
         None,
         "the body's agent file grants agy's own tools"
     );
@@ -8885,7 +8888,7 @@ fn a_bodyless_definition_on_the_built_in_base_keeps_the_native_prompt_outside_a_
     let loaded = clean(root.path());
     assert_eq!(launch_prompt(&loaded, "worker"), (None, Vec::new()));
     assert_eq!(
-        launch_cell(&loaded, "worker", None).tools,
+        launch_cell(&loaded, "worker", None, None).tools,
         None,
         "the provider's own tools apply"
     );
@@ -8973,7 +8976,7 @@ fn the_built_in_base_adds_no_row_and_leaves_bare_kind_launches_native() {
         );
     }
     for kind in ["claude", "codex", "pi"] {
-        let bare = launch_cell(&loaded, kind, None);
+        let bare = launch_cell(&loaded, kind, None, None);
         assert_eq!(
             (
                 bare.system_prompt_file,
@@ -9009,7 +9012,7 @@ fn overrides_and_tiers_onto_a_kind_with_only_the_built_in_base_resolve() {
     definition(root.path(), "agents/worker.md", "harness: claude", "Craft.");
     definition(root.path(), "agents/tiered.md", "tier: senior", "Craft.");
     let loaded = clean(root.path());
-    let routed = launch_cell(&loaded, "worker", Some("codex"));
+    let routed = launch_cell(&loaded, "worker", Some("codex"), Some("gpt-5"));
     assert_eq!(routed.kind.as_str(), "codex");
     assert_eq!(
         prompt_texts(
@@ -9104,7 +9107,7 @@ fn an_agent_override_from_a_kind_base_onto_a_kind_on_the_built_in_base_takes_tha
         "Home claude.",
     );
     let loaded = clean(root.path());
-    let routed = launch_cell(&loaded, "claude", Some("antigravity"));
+    let routed = launch_cell(&loaded, "claude", Some("antigravity"), Some("neon"));
     assert_eq!(
         (
             routed.kind.as_str(),
@@ -9113,7 +9116,7 @@ fn an_agent_override_from_a_kind_base_onto_a_kind_on_the_built_in_base_takes_tha
         ),
         ("antigravity", Some(embedded_base("antigravity").1), false)
     );
-    let bare = launch_cell(&loaded, "codex", Some("antigravity"));
+    let bare = launch_cell(&loaded, "codex", Some("antigravity"), Some("neon"));
     assert_eq!((bare.system_prompt_file, bare.tools), (None, None));
 }
 

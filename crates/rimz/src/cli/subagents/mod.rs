@@ -453,6 +453,8 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
     };
     let launches = parse_fanout_launches(&raw, &args)
         .with_context(|| format!("validating fanout tasks from {source}"))?;
+    preflight_fanout_harnesses(&launches, globals)
+        .with_context(|| format!("validating fanout tasks from {source}"))?;
     for launch in &launches {
         rimz::launcher::checkout::resolve_launch_cwd(launch.cwd.as_deref())?;
         for dir in &launch.add_dirs {
@@ -477,7 +479,8 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
             }
             Ok(agents_cmd::BackgroundLaunchOutcome::Aborted) => return Ok(()),
             Err(err) => {
-                return Err(err).context(fanout_launch_error_context(index, &launched));
+                return Err(render::rewrite_harness_refusal_for_fanout(err))
+                    .context(fanout_launch_error_context(index, &launched));
             }
         }
     }
@@ -520,6 +523,82 @@ fn fanout_children(args: FanoutArgs, globals: &GlobalFlags) -> Result<()> {
         .map(|child| (child.name.clone(), child.name))
         .collect();
     agents_cmd::wait_agent(names, false, wait_timeout, false, false, args.json, globals)
+}
+
+/// Refuse any fanout task whose `harness` takes no per-launch model, lacks a `model`/`tier`, or
+/// cannot run its explicit `model` before earlier tasks start launching. Resolves profile facts
+/// when workspace config is available, falling back to the plain harness refusal if lookup fails.
+fn preflight_fanout_harnesses(
+    launches: &[agents_cmd::AgentLaunchArgs],
+    globals: &GlobalFlags,
+) -> Result<()> {
+    if !launches
+        .iter()
+        .any(|launch| launch.overrides.harness.is_some())
+    {
+        return Ok(());
+    }
+    let machine = crate::cli::machine_config();
+    let effective = rimz::WorkspaceResolver::resolve_participant(".", globals.root.clone())
+        .ok()
+        .and_then(|workspace| {
+            rimz::config::effective::load(&machine, &workspace.project_root).ok()
+        });
+    preflight_fanout_harnesses_with(launches, &machine, effective.as_ref())
+}
+
+fn preflight_fanout_harnesses_with(
+    launches: &[agents_cmd::AgentLaunchArgs],
+    machine: &rimz::config::MachineConfig,
+    effective: Option<&rimz::config::effective::LaunchAgents>,
+) -> Result<()> {
+    for (index, launch) in launches.iter().enumerate() {
+        let Some(harness) = launch.overrides.harness else {
+            continue;
+        };
+        if let Err(refusal) = rimz::config::HarnessRefusal::check_pin(harness) {
+            return Err(render::rewrite_harness_refusal_for_fanout(
+                anyhow::Error::from(refusal),
+            ))
+            .with_context(|| format!("task {}", index + 1));
+        }
+        let model = rimz::harness::plan::normalized_preset_value(launch.overrides.model.as_deref());
+        let tier = launch.overrides.tier;
+        if let Some(effective) = effective {
+            let selection = rimz::config::Selection::new(&machine.tiers)
+                .harness(Some(harness))
+                .model(model.as_deref())
+                .tier(tier);
+            if let Err(rimz::harness::plan::ResolveLaunchError::Layout(
+                rimz::harness::spec::LayoutErr::Harness(refusal),
+            )) = rimz::harness::plan::resolve_launch(
+                effective,
+                rimz::config::effective::ProfileScope::Subagents,
+                &machine.agents.commands,
+                launch.spec.as_deref(),
+                &selection,
+                rimz::harness::plan::EmbeddedAdmission::Any,
+            ) {
+                return Err(render::rewrite_harness_refusal_for_fanout(
+                    anyhow::Error::from(*refusal),
+                ))
+                .with_context(|| format!("task {}", index + 1));
+            }
+        } else if let Some(model) = model.as_deref() {
+            if let Err(refusal) = rimz::config::HarnessRefusal::check_model(harness, model) {
+                return Err(render::rewrite_harness_refusal_for_fanout(
+                    anyhow::Error::from(refusal),
+                ))
+                .with_context(|| format!("task {}", index + 1));
+            }
+        } else if tier.is_none() {
+            return Err(render::rewrite_harness_refusal_for_fanout(
+                anyhow::Error::from(rimz::config::HarnessRefusal::NeedsModelPlain { harness }),
+            ))
+            .with_context(|| format!("task {}", index + 1));
+        }
+    }
+    Ok(())
 }
 
 fn fanout_launch_error_context(index: usize, launched: &[agents_cmd::BackgroundLaunch]) -> String {

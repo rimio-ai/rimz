@@ -91,7 +91,7 @@ pub fn retired_agent_field<'de, D: serde::Deserializer<'de>>(
 ) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer)?;
     Err(serde::de::Error::custom(
-        "`agent` was replaced by `harness` (and `model` for a model choice)",
+        "`agent` was replaced by `harness` with `model` (a harness needs a model)",
     ))
 }
 

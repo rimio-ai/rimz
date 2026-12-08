@@ -47,7 +47,10 @@ mod edit;
 pub mod effective;
 pub(crate) mod engine;
 use engine::is_inherit_model;
-pub use engine::{INHERIT_MODEL, Selection, TierExclusion};
+pub use engine::{
+    HarnessRefusal, HarnessRefusalSurface, HarnessTargetKind, HarnessTargetModel, INHERIT_MODEL,
+    Selection, TierExclusion,
+};
 mod gc;
 mod glyphs;
 mod harness;

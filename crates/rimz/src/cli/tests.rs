@@ -1347,8 +1347,8 @@ fn retired_agent_flag_refuses_on_every_launch_command_family() {
             Err(err) => {
                 let text = err.to_string();
                 let ok = err.kind() == clap::error::ErrorKind::ValueValidation
-                    && text.contains("--harness")
-                    && text.contains("--model");
+                    && text.contains("`--harness` with `--model`")
+                    && text.contains("a fresh harness needs a model");
                 if !ok {
                     bad.push(format!("{label}: kind={:?} text={text:?}", err.kind()));
                 }

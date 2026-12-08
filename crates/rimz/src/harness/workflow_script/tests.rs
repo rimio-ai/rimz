@@ -5599,7 +5599,8 @@ fn replayed_agent_call_with_retired_agent_key_halts_even_when_caught_while_new_c
             assert_eq!(val[1], json!(null), "{val}");
             let reason = val[2].as_str().unwrap_or_default();
             assert!(
-                reason.contains("harness") && reason.contains("model"),
+                reason.contains("`harness` with `model`")
+                    && reason.contains("a harness needs a model"),
                 "new call refusal: {reason}"
             );
         }
@@ -5621,8 +5622,8 @@ fn replayed_agent_call_with_retired_agent_key_halts_even_when_caught_while_new_c
             assert_eq!(failure.cause, Cause::Replay, "{failure:#?}");
             assert_eq!(failure.step, Some(1), "{failure:#?}");
             assert!(
-                failure.reason.contains("harness")
-                    && failure.reason.contains("model")
+                failure.reason.contains("`harness` and `model`")
+                    && failure.reason.contains("a harness needs a model")
                     && failure.reason.contains("rimz workflow resume"),
                 "replayed halt reason: {}",
                 failure.reason
@@ -5663,8 +5664,8 @@ fn open_retired_agent_call_halts_replay_without_marking_open_steps_answered() {
             assert_eq!(failure.cause, Cause::Replay, "{failure:#?}");
             assert_eq!(failure.step, Some(1), "{failure:#?}");
             assert!(
-                failure.reason.contains("harness")
-                    && failure.reason.contains("model")
+                failure.reason.contains("`harness` and `model`")
+                    && failure.reason.contains("a harness needs a model")
                     && failure.reason.contains("rimz workflow resume"),
                 "open retired-agent halt reason: {}",
                 failure.reason

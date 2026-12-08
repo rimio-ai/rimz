@@ -928,14 +928,22 @@ fn agents_explain_names_definition_prompt_on_kind_override() {
         "Craft.",
     );
     env.rimz()
-        .args(["agents", "explain", "reviewer", "--harness", "amp"])
+        .args([
+            "agents",
+            "explain",
+            "reviewer",
+            "--harness",
+            "amp",
+            "--model",
+            "smart",
+        ])
         .assert()
         .code(1)
         .stderr(
             contains(
-                "invalid profile `reviewer`: cannot run on amp: runs on amp, which takes no system \
-                 prompt, so its craft body cannot be delivered; remove the body or run this \
-                 definition on a kind that takes a system prompt",
+                "reviewer: model 'smart' (amp) cannot run this definition: runs on amp, which \
+                 takes no system prompt, so its craft body cannot be delivered; remove the body \
+                 or run this definition on a kind that takes a system prompt",
             )
             .and(contains("agents/claude.md").not())
             .and(contains("does not support profile field `effort`").not())

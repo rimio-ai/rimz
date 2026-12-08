@@ -10,6 +10,7 @@
 
 pub(crate) mod announce;
 pub(crate) mod diff;
+mod harness_refusal;
 pub(super) mod launch_suggestions;
 pub(crate) mod palette;
 pub(crate) mod prose;
@@ -190,9 +191,9 @@ fn invocation_args() -> Vec<String> {
 #[cfg(test)]
 pub(crate) fn format_report_for_test(error: &anyhow::Error, argv: &[&str]) -> String {
     let args: Vec<String> = argv.iter().map(|s| (*s).to_owned()).collect();
-    let mut buf = Vec::new();
-    let _ = write_report_with_args(&mut buf, error, &args);
-    String::from_utf8(buf).expect("UTF-8 CLI error report")
+    let mut stream = anstream::StripStream::new(Vec::new());
+    let _ = write_report_with_args(&mut stream, error, &args);
+    String::from_utf8(stream.into_inner()).expect("UTF-8 CLI error report")
 }
 
 fn write_report_with_args(
@@ -521,7 +522,31 @@ fn rewrite_channel_flags(argv: &mut [String], channel: &str) -> Option<bool> {
 /// An error's messages outermost first, each trimmed, without any source the
 /// message kept before it already contains.
 fn distinct_messages(error: &anyhow::Error) -> Vec<String> {
-    rimz::utils::distinct_error_messages(error)
+    harness_refusal::rewrite_messages(error, harness_refusal::CLI_SURFACE)
+}
+
+fn rewrite_harness_refusal(
+    error: anyhow::Error,
+    surface: rimz::config::HarnessRefusalSurface,
+) -> anyhow::Error {
+    if harness_refusal::find_refusal(&error).is_none() {
+        return error;
+    }
+    anyhow::anyhow!(harness_refusal::rewrite_messages(&error, surface).join(": "))
+}
+
+/// Rewrite any [`rimz::config::HarnessRefusal`] in `error` into CLI flag terms without `--tier`,
+/// for commands (such as `rimz agents molt`) that accept `--harness` and `--model` but no
+/// `--tier`. Any other error passes through unchanged.
+pub(crate) fn rewrite_harness_refusal_without_tier(error: anyhow::Error) -> anyhow::Error {
+    rewrite_harness_refusal(error, harness_refusal::CLI_NO_TIER_SURFACE)
+}
+
+/// Rewrite any [`rimz::config::HarnessRefusal`] in `error` into fanout task JSON field terms
+/// (`harness`, `model`, `tier`) so `rimz subagents fanout` never advises CLI `--` flags it does
+/// not accept. Any other error passes through unchanged.
+pub(crate) fn rewrite_harness_refusal_for_fanout(error: anyhow::Error) -> anyhow::Error {
+    rewrite_harness_refusal(error, harness_refusal::FANOUT_TASK_SURFACE)
 }
 
 /// The error chain as plain text for a durable record: what `report` prints,

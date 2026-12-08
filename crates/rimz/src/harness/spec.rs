@@ -663,6 +663,9 @@ pub enum LayoutErr {
     /// The engine module could not choose an agent cell's engine under the launch's flags.
     #[error("{0}")]
     Engine(String),
+    /// A launch-time harness and model combination cannot run.
+    #[error(transparent)]
+    Harness(#[from] Box<crate::config::HarnessRefusal>),
     /// A resumed profile now runs on another kind and does not build under the session's.
     #[error("now resolves to {now}, but this session is {was}")]
     KindChanged { was: String, now: String },
@@ -1258,29 +1261,6 @@ fn resolve_spec(
 }
 
 #[cfg(test)]
-pub(crate) fn resolve_spec_with_harness(
-    arg: Option<&str>,
-    profiles: &ProfilesConfig,
-    team_profiles: &ProfilesConfig,
-    commands: &CommandsConfig,
-    teams: &TeamsConfig,
-    harness: Option<&str>,
-) -> Result<LayoutSpec> {
-    let harness = harness
-        .map(crate::agents::resolve_harness)
-        .transpose()
-        .map_err(|err| LayoutErr::Engine(err.to_string()))?;
-    resolve_spec_in_scope(
-        arg,
-        profiles,
-        team_profiles,
-        commands,
-        teams,
-        &Selection::default().harness(harness),
-    )
-}
-
-#[cfg(test)]
 pub(crate) fn resolve_spec_with_selection(
     arg: Option<&str>,
     profiles: &ProfilesConfig,
@@ -1308,7 +1288,10 @@ pub(super) fn resolve_spec_in_scope(
         selection.model_flag(),
         selection.tier_flag(),
     )
-    .map_err(|error| LayoutErr::Engine(error.to_string()))?;
+    .map_err(|error| match error {
+        crate::config::engine::EngineErr::Harness(refusal) => LayoutErr::Harness(Box::new(refusal)),
+        other => LayoutErr::Engine(other.to_string()),
+    })?;
     let Some(raw) = arg.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(LayoutSpec::single(Cell::shell()));
     };
@@ -1708,6 +1691,7 @@ pub fn resolve_profile(name: &str, profiles: &ProfilesConfig) -> Result<Resolved
         own: profiles,
         fallback: None,
         selection: no_flags(),
+        team: None,
         role: None,
         target_kind: None,
         subagent_scope: false,
@@ -1732,6 +1716,7 @@ pub fn resolve_profile_on_kind(
         own: profiles,
         fallback: None,
         selection: no_flags(),
+        team: None,
         role: None,
         target_kind: is_kindless.then_some(kind),
         subagent_scope: false,
@@ -1817,16 +1802,17 @@ fn no_flags() -> &'static Selection {
     &NO_FLAGS
 }
 
-/// Resolve a profile under an optional `--harness` pin using the launch chain rule.
+/// Resolve a profile under optional `--harness` and `--model` pins using the launch chain rule.
 #[cfg(test)]
 pub(crate) fn resolve_profile_under(
     name: &str,
     harness: Option<crate::agents::Runtime>,
+    model: Option<&str>,
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
 ) -> Result<ResolvedProfile> {
-    let selection = Selection::default().harness(harness);
-    resolve_profile_with_fallback(name, profiles, fallback, &selection, None)
+    let selection = Selection::default().harness(harness).model(model);
+    resolve_profile_with_fallback(name, profiles, fallback, &selection, None, None)
 }
 
 /// The inheritance chain `rimz agents explain` reports for `name`: L's file chain, then the final
@@ -1857,6 +1843,7 @@ pub fn explain_profile_chain(
         own: profiles,
         fallback,
         selection: no_flags(),
+        team: None,
         role: None,
         target_kind: target_kind_arg,
         subagent_scope: fallback.is_some(),
@@ -1945,9 +1932,14 @@ struct ChainRequest<'a> {
     own: &'a ProfilesConfig,
     fallback: Option<&'a ProfilesConfig>,
     selection: &'a Selection,
+    /// The team name when resolving a role binding, for refusal messages.
+    team: Option<&'a str>,
     /// The team role the cell launches as, whose `model` is an engine input.
     role: Option<&'a RoleBinding>,
     target_kind: Option<&'a str>,
+    /// Feeds [`strip_direct_only`] on the layers this walk builds, so it changes what the launch
+    /// resolves to: never set it only to label output (a harness refusal's subagent or agent label
+    /// comes from `ProfileScope` in `crate::harness::plan::resolve_launch`).
     subagent_scope: bool,
 }
 
@@ -2000,6 +1992,7 @@ pub(crate) fn pick_in_launch_chain<T>(
         own,
         fallback,
         selection: no_flags(),
+        team: None,
         role: None,
         target_kind,
         subagent_scope,
@@ -2162,6 +2155,7 @@ fn engine_refusal(
                 reason: error.message,
             },
         },
+        EngineErr::Harness(refusal) => LayoutErr::Harness(Box::new(refusal)),
         EngineErr::NoEligible { reason, .. } => LayoutErr::Engine(reason),
         EngineErr::KindChanged { was, now } => LayoutErr::KindChanged { was, now },
         other => LayoutErr::Engine(other.to_string()),
@@ -2296,8 +2290,36 @@ fn launch_layers<'a>(req: ChainRequest<'a>) -> Result<LaunchChain<'a>> {
         } else {
             def.map_or_else(|| selection.tiers(), |def| def.tiers())
         };
+        let target_kind = if req.role.is_some() {
+            crate::config::HarnessTargetKind::TeamRole
+        } else if l.root.is_none_or(|root| root.kind_base) {
+            crate::config::HarnessTargetKind::BareHarness
+        } else if req.subagent_scope {
+            crate::config::HarnessTargetKind::SubagentProfile
+        } else {
+            crate::config::HarnessTargetKind::Profile
+        };
+        let team_role_name = req.role.map(|binding| match req.team {
+            Some(team) => format!("{team}.{}", binding.role),
+            None => binding.role.clone(),
+        });
+        let display_name = req.name.map(crate::config::display_profile_name);
+        let target_name = team_role_name.as_deref().or(display_name);
+        let base_model = (!l.kind.is_empty())
+            .then(|| {
+                l.root
+                    .filter(|profile| profile.kind_base)
+                    .or_else(|| kind_base_for(&l.kind, req.own, req.fallback))
+                    .or_else(|| l.def.and_then(|def| def.built_in_base(&l.kind)))
+                    .or_else(|| built_in_base_for(&l.kind, &req))
+                    .and_then(|base| base.model.as_deref())
+            })
+            .flatten();
         let launch = crate::config::engine::Launch {
             l: l.side(),
+            target_kind,
+            target_name,
+            base_model,
             harness: selection.harness_flag(),
             role: req.role.and_then(|binding| binding.model.as_deref()),
             model: selection.model_flag(),
@@ -2413,9 +2435,10 @@ fn resolve_profile_with_override(
     name: &str,
     profiles: &ProfilesConfig,
     selection: &Selection,
+    team: Option<&str>,
     role: Option<&RoleBinding>,
 ) -> Result<ResolvedProfile> {
-    resolve_profile_with_fallback(name, profiles, None, selection, role)
+    resolve_profile_with_fallback(name, profiles, None, selection, team, role)
 }
 
 fn resolve_profile_with_fallback(
@@ -2423,6 +2446,7 @@ fn resolve_profile_with_fallback(
     profiles: &ProfilesConfig,
     fallback: Option<&ProfilesConfig>,
     selection: &Selection,
+    team: Option<&str>,
     role: Option<&RoleBinding>,
 ) -> Result<ResolvedProfile> {
     let chain = launch_layers(ChainRequest {
@@ -2430,6 +2454,7 @@ fn resolve_profile_with_fallback(
         own: profiles,
         fallback,
         selection,
+        team,
         role,
         target_kind: None,
         subagent_scope: fallback.is_some(),
@@ -2679,7 +2704,7 @@ fn parse_cell(
         return Ok(Cell::shell());
     }
     if let Some(runtime) = crate::agents::find_runtime(raw) {
-        let resolved = resolve_profile_with_override(raw, profiles, selection, None)?;
+        let resolved = resolve_profile_with_override(raw, profiles, selection, None, None)?;
         return Ok(Cell::Agent(agent_cell_from(
             &resolved,
             render_profile_args(raw, &resolved)?,
@@ -2725,7 +2750,7 @@ pub(super) fn profile_cell_with_selection(
     selection: &Selection,
     role: Option<&RoleBinding>,
 ) -> Result<AgentCell> {
-    let resolved = resolve_profile_with_override(name, profiles, selection, role)?;
+    let resolved = resolve_profile_with_override(name, profiles, selection, None, role)?;
     cell_from_profile(name, &resolved)
 }
 
@@ -2741,7 +2766,8 @@ pub(super) fn profile_cell_for_replay(
     selection: &Selection,
     recorded_code_mode: Option<bool>,
 ) -> Result<AgentCell> {
-    let mut resolved = resolve_profile_with_fallback(name, profiles, fallback, selection, role)?;
+    let mut resolved =
+        resolve_profile_with_fallback(name, profiles, fallback, selection, None, role)?;
     if let Some(on) = recorded_code_mode {
         resolved.code_mode = Some(on.into());
         resolved.sources.code_mode = Some(TuningSource::Recorded);
@@ -2960,7 +2986,7 @@ fn virtual_base(
         .0
         .contains_key(kind_name)
         .then(|| kind_name.to_owned());
-    let resolved = resolve_profile_with_override(kind_name, profiles, selection, None)?;
+    let resolved = resolve_profile_with_override(kind_name, profiles, selection, None, None)?;
     Ok((Some(resolved), profile_name))
 }
 
@@ -2988,10 +3014,10 @@ fn fast_suffix_cell(
     }
     let name = profiles.key(raw_base);
     let (mut resolved, profile_name, mode) = if profiles.0.contains_key(name) {
-        let resolved = resolve_profile_with_override(name, profiles, selection, None)?;
+        let resolved = resolve_profile_with_override(name, profiles, selection, None, None)?;
         (resolved, Some(name.to_owned()), None)
     } else if crate::agents::find_definition(name).is_some() {
-        let resolved = resolve_profile_with_override(name, profiles, selection, None)?;
+        let resolved = resolve_profile_with_override(name, profiles, selection, None, None)?;
         (resolved, None, None)
     } else if let Some((kind_name, mode)) = virtual_agent_parts(name) {
         let (resolved, profile_name) = virtual_base(kind_name, profiles, selection)?;
@@ -3458,6 +3484,7 @@ fn prepare_team<'a>(
             &binding.profile,
             profiles,
             role_selection,
+            Some(name),
             Some(binding),
         )?;
         normalize_auto_compact(&mut resolved.auto_compact, &binding.profile)?;

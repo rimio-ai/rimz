@@ -7899,7 +7899,13 @@ fn explain_names_where_each_tuning_value_came_from() {
         tuning(&explain(&["claude-fast"]))[1],
         (serde_json::json!(true), serde_json::json!("claude-fast"))
     );
-    let codex = tuning(&explain(&["plain", "--harness", "codex"]));
+    let codex = tuning(&explain(&[
+        "plain",
+        "--harness",
+        "codex",
+        "--model",
+        "gpt-5.4",
+    ]));
     assert_eq!(
         codex[0],
         (
@@ -7943,7 +7949,7 @@ fn explain_names_where_each_tuning_value_came_from() {
     assert_eq!(lead[1], (serde_json::json!(false), role.clone()));
     assert_eq!(lead[3], (serde_json::json!(400_000), role.clone()));
     assert_eq!(lead[0], effort_high);
-    let lead = explain(&["crew.lead", "--harness", "codex"]);
+    let lead = explain(&["crew.lead", "--harness", "codex", "--model", "gpt-5.4"]);
     assert_eq!(tuning(&lead)[1], (serde_json::json!(false), role));
     assert!(
         lead["provider_argv"]
@@ -7954,7 +7960,13 @@ fn explain_names_where_each_tuning_value_came_from() {
         "{lead}"
     );
     assert_eq!(
-        tuning(&explain(&["crew.mate", "--harness", "codex"]))[1],
+        tuning(&explain(&[
+            "crew.mate",
+            "--harness",
+            "codex",
+            "--model",
+            "gpt-5.4"
+        ]))[1],
         (
             serde_json::json!(true),
             serde_json::json!("harness base codex")
@@ -7962,11 +7974,23 @@ fn explain_names_where_each_tuning_value_came_from() {
     );
     // A Markdown role's own fast outlives `--harness` onto another kind as a TOML role's does.
     assert_eq!(
-        tuning(&explain(&["squad.lead", "--harness", "codex"]))[1],
+        tuning(&explain(&[
+            "squad.lead",
+            "--harness",
+            "codex",
+            "--model",
+            "gpt-5.4"
+        ]))[1],
         (serde_json::json!(false), serde_json::json!("role lead"))
     );
     assert_eq!(
-        tuning(&explain(&["squad.judge", "--harness", "codex"]))[1],
+        tuning(&explain(&[
+            "squad.judge",
+            "--harness",
+            "codex",
+            "--model",
+            "gpt-5.4"
+        ]))[1],
         (
             serde_json::json!(true),
             serde_json::json!("harness base codex")
@@ -8095,7 +8119,16 @@ fn explain_kind_override_uses_only_the_final_kinds_defaults() {
         );
         let output = env
             .rimz()
-            .args(["agents", "explain", "reviewer", "--harness", kind, "--json"])
+            .args([
+                "agents",
+                "explain",
+                "reviewer",
+                "--harness",
+                kind,
+                "--model",
+                "custom-model",
+                "--json",
+            ])
             .assert()
             .success()
             .get_output()
@@ -8116,25 +8149,36 @@ fn explain_kind_override_uses_only_the_final_kinds_defaults() {
             "{report}"
         );
 
-        crate::common::write_definition(
-            &env,
-            "agents",
-            "reviewer",
-            "description: Reviewer\nharness: claude\ntools: [Read]\neffort: high",
-            "Review the code.",
-        );
-        let warning = if kind == "opencode" {
-            "warning: `reviewer` effort high needs a model on opencode; launching without it; \
-             set `model:` or pass --model"
-                .to_owned()
+        let (fm, explain_args, warning) = if kind == "opencode" {
+            (
+                "description: Reviewer\nharness: opencode\ntools: [Read]\neffort: high",
+                vec!["agents", "explain", "reviewer", "--json"],
+                "warning: `reviewer` effort high needs a model on opencode; launching without it; \
+                 set `model:` or pass --model"
+                    .to_owned(),
+            )
         } else {
-            format!(
-                "warning: `reviewer` effort high is unsupported on {kind}; launching without it"
+            (
+                "description: Reviewer\nharness: claude\ntools: [Read]\neffort: high",
+                vec![
+                    "agents",
+                    "explain",
+                    "reviewer",
+                    "--harness",
+                    kind,
+                    "--model",
+                    "custom-model",
+                    "--json",
+                ],
+                format!(
+                    "warning: `reviewer` effort high is unsupported on {kind}; launching without it"
+                ),
             )
         };
+        crate::common::write_definition(&env, "agents", "reviewer", fm, "Review the code.");
         let output = env
             .rimz()
-            .args(["agents", "explain", "reviewer", "--harness", kind, "--json"])
+            .args(explain_args)
             .assert()
             .success()
             .stderr(contains(warning))
@@ -8860,7 +8904,7 @@ fn explain_prints_the_plan_without_side_effects() {
         (
             "worker",
             " pi ",
-            None,
+            Some("fable"),
             "pi",
             serde_json::json!(["worker", "writer", "built-in harness base pi"]),
         ),
@@ -8874,7 +8918,7 @@ fn explain_prints_the_plan_without_side_effects() {
         (
             "codex",
             "claude",
-            None,
+            Some("sonnet"),
             "claude",
             serde_json::json!(["codex", "claude"]),
         ),
@@ -8903,7 +8947,10 @@ fn explain_prints_the_plan_without_side_effects() {
         .args(["agents", "explain", "worker", "--harness", "codex"])
         .assert()
         .failure()
-        .stderr(contains("codex").and(contains("fable")));
+        .stderr(
+            contains("Agent profile `worker` runs `fable`, a Claude model")
+                .and(contains("`--harness` alone does not change the model")),
+        );
     let settings_body = r#"{"env":{"ANTHROPIC_API_KEY":"sk-secret-123"}}"#;
     let settings = env.home_root.join("settings.json");
     std::fs::write(&settings, settings_body).unwrap();
@@ -10751,6 +10798,8 @@ fn rerouted_team_hook_trust_fix_advises_refused_kind_and_account() {
             spec,
             "--harness",
             "codex",
+            "--model",
+            "gpt-5.4",
             "--bg",
         ]);
         if let Some(name) = account {
@@ -16407,13 +16456,16 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
         "{bare_tier}"
     );
 
-    // Markdown L writing `model: opus` refuses `--harness codex` alone, and takes codex base tuning
-    // once `--tier` or `--model` supplies a codex-compatible model.
+    // Markdown L writing `model: opus` refuses `--harness codex` alone with profile facts, and
+    // takes codex base tuning once `--tier` or `--model` supplies a codex-compatible model.
     env.rimz()
         .args(["agents", "explain", "lead", "--harness", "codex"])
         .assert()
         .failure()
-        .stderr(contains("codex").and(contains("opus")));
+        .stderr(
+            contains("Agent profile `lead` runs `opus`, a Claude model")
+                .and(contains("`--harness` alone does not change the model")),
+        );
     for args in [
         &["lead", "--harness", "codex", "--tier", "senior"][..],
         &["lead", "--harness", "codex", "--model", "astra"][..],
@@ -16431,15 +16483,22 @@ fn explain_preserves_override_lines_tuning_sources_and_toml_chains_across_routin
         );
     }
 
-    // Project TOML profiles stay working across `--harness` pins and subagent scope.
-    let tl = explain(&["tl", "--harness", "codex"]);
+    // Project TOML profiles stay working across `--harness` + `--model` pins and subagent scope.
+    let tl = explain(&["tl", "--harness", "codex", "--model", "astra"]);
     assert_eq!(tl["kind"], "codex", "{tl}");
     assert_eq!(tl["effort"], "high", "{tl}");
     assert_eq!(tl["effort_source"], "profile tl", "{tl}");
     assert_eq!(tl["fast"], false, "{tl}");
     assert_eq!(tl["fast_source"], "harness base codex", "{tl}");
 
-    let tsub = explain(&["tsub", "--subagent-profile", "--harness", "codex"]);
+    let tsub = explain(&[
+        "tsub",
+        "--subagent-profile",
+        "--harness",
+        "codex",
+        "--model",
+        "astra",
+    ]);
     assert_eq!(tsub["kind"], "codex", "{tsub}");
     assert_eq!(tsub["effort"], "high", "{tsub}");
     assert_eq!(tsub["fast"], false, "{tsub}");
@@ -16487,12 +16546,27 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        stderr.contains("--harness") && stderr.contains("--model"),
+        stderr.contains("pass `--model`") && !stderr.contains("--tier"),
         "{stderr}"
     );
 
-    // Supplying --harness on kindless inherit runs with the harness base's model, never literal
-    // "inherit".
+    // Supplying --harness alone on kindless inherit refuses with subagent profile facts; pairing
+    // --harness with --model launches cleanly without literal "inherit".
+    env.rimz()
+        .args([
+            "agents",
+            "explain",
+            "general",
+            "--subagent-profile",
+            "--harness",
+            "claude",
+        ])
+        .assert()
+        .failure()
+        .stderr(
+            contains("Subagent profile `general` inherits your model")
+                .and(contains("`--harness` alone does not change the model")),
+        );
     let with_agent = env
         .rimz()
         .args([
@@ -16502,6 +16576,8 @@ fn subagent_profile_with_model_inherit_on_cli_paths_without_parent() {
             "--subagent-profile",
             "--harness",
             "claude",
+            "--model",
+            "sonnet",
             "--json",
         ])
         .bounded_output()
@@ -16916,26 +16992,50 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
     assert_eq!(plain["kind"], "claude", "{plain}");
     assert_eq!(plain["model"], "opus", "{plain}");
 
-    // A3(2): `--harness pi` keeps `opus`.
-    let on_pi = explain(&["writer", "--harness", "pi"]);
-    assert_eq!(on_pi["kind"], "pi", "{on_pi}");
-    assert_eq!(on_pi["model"], "opus", "{on_pi}");
+    // A3(2): `--harness pi` alone refuses in CLI flag terms even for a model client.
+    env.rimz()
+        .args(["agents", "explain", "writer", "--harness", "pi"])
+        .assert()
+        .failure()
+        .stderr(
+            contains("Agent profile `writer` runs `opus`, a Claude model")
+                .and(contains("`--harness` alone does not change the model"))
+                .and(contains("Pass the `--model` or `--tier` you want")),
+        );
 
     // A3(3): `--model opus --harness pi` explains Pi + opus.
     let on_pi_explicit = explain(&["writer", "--model", "opus", "--harness", "pi"]);
     assert_eq!(on_pi_explicit["kind"], "pi", "{on_pi_explicit}");
     assert_eq!(on_pi_explicit["model"], "opus", "{on_pi_explicit}");
 
-    // A3(4): `--harness codex` refuses naming harness, model, and recovery flags.
+    // A3(4): `--harness codex` alone refuses with profile facts; `--harness codex --model opus`
+    // refuses as incompatible in CLI flag terms.
     env.rimz()
         .args(["agents", "explain", "writer", "--harness", "codex"])
         .assert()
         .failure()
         .stderr(
-            contains("--harness codex")
-                .and(contains("opus"))
+            contains("Agent profile `writer` runs `opus`, a Claude model")
+                .and(contains("`--harness` alone does not change the model"))
                 .and(contains("--model"))
                 .and(contains("--tier")),
+        );
+    env.rimz()
+        .args([
+            "agents",
+            "explain",
+            "writer",
+            "--harness",
+            "codex",
+            "--model",
+            "opus",
+        ])
+        .assert()
+        .failure()
+        .stderr(
+            contains("`opus` is a Claude model, and harness `codex` cannot run it").and(contains(
+                "pass a Codex `--model` or `--tier`, or drop `--harness`",
+            )),
         );
 
     // A3(5): `--model neon` moves to Antigravity + neon.
@@ -16956,7 +17056,8 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
                 .and(contains("opencode-mini")),
         );
 
-    // A4 fresh same-pane exec path refuses incompatible `--harness codex` before placement.
+    // A4 fresh same-pane exec path refuses `--harness codex` alone (and incompatible pair) before
+    // placement, rendering CLI flag terms.
     env.record(&env.project_root);
     let workspace = env.resolve_workspace(&env.project_root);
     crate::common::room::seed_live_zellij_room(
@@ -16971,12 +17072,14 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
         .assert()
         .failure()
         .stderr(
-            contains("--harness codex")
-                .and(contains("opus"))
-                .and(contains("--model")),
+            contains("Agent profile `writer` runs `opus`, a Claude model")
+                .and(contains("`--harness` alone does not change the model"))
+                .and(contains("--model"))
+                .and(contains("--tier")),
         );
 
-    // A4 fresh `rimz subagents` path refuses incompatible `--harness codex` before placement.
+    // A4 fresh `rimz subagents` path refuses `--harness codex` alone before placement, rendering
+    // CLI flag terms through `exit_print_usage_error` (`-p`) as well.
     crate::common::wait::register_calling_agent(&env);
     let mut subagent_cmd = crate::common::wait::agent_wait(&env);
     subagent_cmd
@@ -16992,9 +17095,10 @@ fn explain_and_fresh_cli_paths_enforce_a3_and_a4_harness_pin_rules() {
         .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
         .env("ZELLIJ_PANE_ID", "1");
     subagent_cmd.assert().failure().stderr(
-        contains("--harness codex")
-            .and(contains("opus"))
-            .and(contains("--model")),
+        contains("Subagent profile `helper` runs `opus`, a Claude model")
+            .and(contains("`--harness` alone does not change the model"))
+            .and(contains("--model"))
+            .and(contains("--tier")),
     );
 }
 
@@ -17023,6 +17127,8 @@ fn agents_explain_fileless_variant_with_harness_reports_target_chain() {
             "opencode-mini",
             "--harness",
             "codex",
+            "--model",
+            "gpt-5.4",
             "--json",
         ])
         .assert()

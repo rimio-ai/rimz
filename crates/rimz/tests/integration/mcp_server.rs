@@ -742,24 +742,101 @@ fn a_subagent_call_routes_harness_and_refuses_incompatible_model_or_unknown_harn
     let mut server = McpServer::spawn(command);
     server.initialize();
 
+    // Harness alone (and harness with a blank model) refuses with profile facts in tool terms.
+    for (id, args) in [
+        (
+            1,
+            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "codex"}),
+        ),
+        (
+            11,
+            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "codex", "model": "   "}),
+        ),
+    ] {
+        let (alone, is_error) = server.answer(id, "subagent", args);
+        assert!(is_error, "{alone}");
+        let err = alone["error"].as_str().unwrap_or("");
+        assert!(
+            err.contains("Subagent profile `opus-reviewer` runs `opus`, a Claude model")
+                && err.contains("`harness` alone does not change the model")
+                && !err.contains("--model")
+                && !err.contains("--tier")
+                && !err.contains("--harness"),
+            "harness alone must explain in tool terms: {alone}"
+        );
+    }
+
+    // Explicit incompatible harness + model refuses in tool terms with no CLI flags or tier.
     let (incompatible, is_error) = server.answer(
-        1,
+        12,
         "subagent",
-        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "codex"}),
+        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "codex", "model": "opus"}),
     );
     assert!(is_error, "{incompatible}");
     let err = incompatible["error"].as_str().unwrap_or("");
     assert!(
-        err.contains("codex")
-            && err.contains("opus")
-            && (err.contains("--model") || err.contains("--tier")),
-        "incompatible harness/model must explain fix: {incompatible}"
+        err.contains("`opus` is a Claude model, and harness `codex` cannot run it; pass a Codex `model` or drop `harness`.")
+            && !err.contains("--model")
+            && !err.contains("--tier")
+            && !err.contains("--harness"),
+        "incompatible harness/model must explain fix in tool terms: {incompatible}"
     );
+
+    // Unknown profile with harness alone falls back to plain tool-term refusal.
+    let (missing, is_error) = server.answer(
+        13,
+        "subagent",
+        json!({"profile": "no-such-profile", "prompt": "audit", "harness": "codex"}),
+    );
+    assert!(is_error, "{missing}");
+    let err = missing["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains(
+            "Harness `codex` alone does not change the model; pass the `model` you want with it, or drop `harness`."
+        ) && !err.contains("--model")
+            && !err.contains("--tier")
+            && !err.contains("--harness"),
+        "unknown profile + harness alone must fall back to plain refusal: {missing}"
+    );
+
+    // Harnesses whose adapters take no per-launch model refuse the pin in tool terms whether or
+    // not a model is supplied.
+    for (id, name, args) in [
+        (
+            14,
+            "droid",
+            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "droid"}),
+        ),
+        (
+            15,
+            "droid",
+            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "droid", "model": "opus"}),
+        ),
+        (
+            16,
+            "deepseek",
+            json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "deepseek", "model": "deepseek-v4-pro"}),
+        ),
+    ] {
+        let (refused, is_error) = server.answer(id, "subagent", args);
+        assert!(is_error, "{refused}");
+        let err = refused["error"].as_str().unwrap_or("");
+        let want = format!(
+            "Harness `{name}` takes no model, so `harness` cannot pin it; launch `{name}` by name instead."
+        );
+        assert!(
+            err.contains(&want)
+                && !err.contains("--model")
+                && !err.contains("--tier")
+                && !err.contains("--harness"),
+            "no-model harness pin must refuse in tool terms: {refused}"
+        );
+    }
     assert!(
         rimz::harness::run::list(store.paths())
             .expect("list runs")
             .is_empty(),
-        "incompatible harness refusal starts no run"
+        "harness refusals start no run"
     );
 
     let (unknown, is_error) = server.answer(
@@ -784,7 +861,7 @@ fn a_subagent_call_routes_harness_and_refuses_incompatible_model_or_unknown_harn
     let (ok, is_error) = server.answer(
         3,
         "subagent",
-        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "pi"}),
+        json!({"profile": "opus-reviewer", "prompt": "audit", "harness": "pi", "model": "opus"}),
     );
     assert!(!is_error, "{ok}");
     drop(binder);
@@ -10168,8 +10245,38 @@ fn an_agent_schedule_stores_harness_model_effort_and_refuses_incompatible_pair()
     assert!(is_error, "{refused}");
     let err = refused["error"].as_str().unwrap_or("");
     assert!(
-        err.contains("codex") && err.contains("opus"),
-        "schedule must refuse incompatible harness/model at booking time: {refused}"
+        err.contains("Agent profile `opus-worker` runs `opus`, a Claude model")
+            && err.contains("`harness` alone does not change the model")
+            && !err.contains("--model")
+            && !err.contains("--tier")
+            && !err.contains("--harness"),
+        "schedule must refuse harness alone at booking time in tool terms: {refused}"
+    );
+
+    let (incompatible, is_error) = server.answer(
+        11,
+        "schedule",
+        json!({
+            "name": "bad-pair-model",
+            "trigger": "cron",
+            "value": "0 * * * *",
+            "tool": "agent",
+            "arguments": {
+                "profile": "opus-worker",
+                "prompt": "ship it",
+                "harness": "codex",
+                "model": "opus",
+            },
+        }),
+    );
+    assert!(is_error, "{incompatible}");
+    let err = incompatible["error"].as_str().unwrap_or("");
+    assert!(
+        err.contains("`opus` is a Claude model, and harness `codex` cannot run it")
+            && !err.contains("--model")
+            && !err.contains("--tier")
+            && !err.contains("--harness"),
+        "schedule must refuse incompatible harness+model at booking time in tool terms: {incompatible}"
     );
 
     let (booked, is_error) = server.answer(

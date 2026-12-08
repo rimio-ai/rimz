@@ -159,14 +159,14 @@ fn check_launch(args: &AddArgs, name: &str, project_root: &Path) -> Result<LoopL
     };
     check_kind_flags(args, kind)
         .and_then(|()| crate::cli::loop_launch::check(kind, target, &args.args, &place))
-        .map_err(|err| match target {
-            Some(target) => {
-                anyhow::anyhow!(
-                    "loop task `{name}`: --{} `{target}`: {err:#}",
-                    kind.as_str()
-                )
+        .map_err(|err| {
+            let line = crate::cli::render::error_line(&err);
+            match target {
+                Some(target) => {
+                    anyhow::anyhow!("loop task `{name}`: --{} `{target}`: {line}", kind.as_str())
+                }
+                None => anyhow::anyhow!("loop task `{name}`: {line}"),
             }
-            None => anyhow::anyhow!("loop task `{name}`: {err:#}"),
         })
 }
 
