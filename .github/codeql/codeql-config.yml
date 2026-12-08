@@ -1,0 +1,12 @@
+# CodeQL configuration for .github/workflows/codeql.yml.
+#
+# Test and bench code stays out of the database. With `build-mode: none`,
+# `paths-ignore` selects the files the extractor reads, so this shrinks the
+# Rust database and the type inference every Rust query waits on, which had
+# pushed the Rust job past its timeout. Inline `#[cfg(test)]` modules are
+# dropped by the workflow's `cargo_cfg_overrides` instead.
+paths-ignore:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+  - "**/benches/**"
