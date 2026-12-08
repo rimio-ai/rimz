@@ -3,7 +3,8 @@
 //! Single home for the sample schema, provenance meanings, citation contract, and sanitization
 //! rules. Samples live at `crates/rimz/tests/samples/<adapter>/<version>/<scenario>.json`, outside
 //! the shipped crate package, and are read at runtime from `CARGO_MANIFEST_DIR`.
-//! Replayed into `crates/rimz/tests/support-report/report.json` by `cargo xtask support-report`.
+//! Replayed into `crates/rimz/src/agents/support_report/report.json` by
+//! `cargo xtask support-report`.
 //!
 //! # Schema
 //!
@@ -11,7 +12,8 @@
 //!
 //! - `adapter`: canonical built-in kind from [`BUILTINS`] (no aliases or machine plugins), matching
 //!   `<adapter>` in the path.
-//! - `version`: exact tested upstream release string, matching `<version>` in the path.
+//! - `version`: exact tested upstream release as a `semver::Version` (no `v` prefix), matching
+//!   `<version>` in the path.
 //! - `scenario`: scenario slug matching `<scenario>.json`.
 //! - `provenance`: `captured`, `source-derived`, or `synthetic`.
 //! - `citation`: non-empty `docs/externals/agent-adapter/<kind>-reference.md` section plus the
@@ -250,6 +252,12 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
         if value.trim().is_empty() {
             return Err(SampleErr::Invalid(format!("`{field}` must not be empty")));
         }
+    }
+    if semver::Version::parse(&sample.version).is_err() {
+        return Err(SampleErr::Invalid(format!(
+            "`version` must be a semver release such as `1.5.14`, got `{}`",
+            sample.version
+        )));
     }
     if !Path::new(&sample.workspace).is_absolute() {
         return Err(SampleErr::Invalid(format!(

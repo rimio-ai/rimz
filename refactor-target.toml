@@ -608,7 +608,8 @@ upward-dependencies = [
 # RoomAccounts::non_room_account shares the fail-safe non-room-default account guard with rebirth and launcher::trust (+1).
 # LaunchPermissionArgs::auto_approve_eligible exposes adapter auto-approve eligibility, and durable_opt_mode/durable_permission_mode encode auto-approve durably without breaking older 4-mode readers (+7).
 # AgentState::actionable_blocking_ask shares the blocking-ask view of actionable_asks with harness::auto_approve (+1).
-surface-budget = 1517
+# agents::{support_levels, AdapterSupport, AreaProgress, MissingElement, MissingOutcome, ProgressByArea, SupportLevel} expose the embedded built-in support report summary from private mod support_levels for `rimz coverage` (+7).
+surface-budget = 1524
 
 [[module]]
 path = "crates/rimz/src/agents/pane_title.rs"
@@ -13446,3 +13447,38 @@ reason = "Binary available-or-unsupported outcome per ActionVariant returned by 
 kind = "item"
 key = "agents::UnsupportedReason"
 reason = "Typed reason distinguishing unverified_fallback, adapter_unsupported, and no_request_path in ActionSupport::Unsupported."
+
+[[verdict]]
+kind = "item"
+key = "agents::support_levels"
+reason = "Reporting-only accessor returning embedded built-in support levels and area progress from private mod support_levels for `rimz coverage`."
+
+[[verdict]]
+kind = "item"
+key = "agents::AdapterSupport"
+reason = "Per-built-in support summary (kind, tested_version, level, missing, progress) shared between the support report builder and `rimz coverage`."
+
+[[verdict]]
+kind = "item"
+key = "agents::SupportLevel"
+reason = "Three-tier support level enum (not_yet_usable, usable, full) serialized into report.json and rendered by `rimz coverage`."
+
+[[verdict]]
+kind = "item"
+key = "agents::MissingElement"
+reason = "Unsupplied Usable-tier element id and outcome paired in AdapterSupport::missing for `rimz coverage`."
+
+[[verdict]]
+kind = "item"
+key = "agents::MissingOutcome"
+reason = "Typed state (untested or unsupported) distinguishing why a Usable-tier element is missing."
+
+[[verdict]]
+kind = "item"
+key = "agents::ProgressByArea"
+reason = "Canonical eight-area supplied/applicable progress record in Area::ALL order shared between report.json and `rimz coverage`."
+
+[[verdict]]
+kind = "item"
+key = "agents::AreaProgress"
+reason = "Supplied-over-applicable element count within one catalog area."

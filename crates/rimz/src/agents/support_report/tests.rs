@@ -7,17 +7,20 @@ use tempfile::TempDir;
 
 use super::collector::admit_decoded_hook;
 use super::{
-    AcceptedBaseline, ElementOutcome, REPORT_SCHEMA_VERSION, build_report,
+    AcceptedBaseline, ElementOutcome, REPORT_SCHEMA_VERSION, baseline_path, build_report,
     build_report_with_elements, first_diff_summary, parse_baseline, read_baseline, render_baseline,
-    render_report_json, replayed_keys, report_dir, update_checked_in, verify_drift,
-    verify_no_losses,
+    render_report_json, replayed_keys, report_path, summarize_adapter_support, update_checked_in,
+    verify_drift, verify_no_losses,
 };
+use crate::agents::action_report::{ActionSupport, ActionVariant, UnsupportedReason};
 use crate::agents::registry::definition_by_kind;
 use crate::agents::samples::{Step, corpus, corpus_from};
 use crate::agents::state::AgentStatus;
 use crate::agents::support_catalog::{
-    Area, CheckWitness, ObservationElement, ObservationUnsupportedReason,
+    Area, CheckWitness, OBSERVATION_ELEMENTS, ObservationElement, ObservationUnsupportedReason,
+    USABLE,
 };
+use crate::agents::support_levels::{AreaProgress, MissingElement, MissingOutcome, SupportLevel};
 use crate::agents::{AgentHookClass, PROVIDER_REST_EVENT};
 
 const UPDATE_ENV: &str = "RIMZ_SUPPORT_REPORT";
@@ -33,9 +36,8 @@ fn checked_in_support_report_matches_replay() {
     let rendered = render_report_json(&report).expect("support report serializes");
     let keys = replayed_keys(&report);
 
-    let dir = report_dir();
-    let report_path = dir.join("report.json");
-    let baseline_path = dir.join("accepted.txt");
+    let report_path = report_path();
+    let baseline_path = baseline_path();
 
     if std::env::var(UPDATE_ENV).as_deref() == Ok("update") {
         update_checked_in(&rendered, &keys, &report_path, &baseline_path)
@@ -52,7 +54,7 @@ fn checked_in_accepted_baseline_has_no_lost_observations() {
     let report = build_report(&loaded).expect("sample corpus replays");
     let keys = replayed_keys(&report);
 
-    let baseline_path = report_dir().join("accepted.txt");
+    let baseline_path = baseline_path();
     let baseline = read_baseline(&baseline_path).unwrap_or_else(|err| panic!("{err}"));
     verify_no_losses(&keys, &baseline, &baseline_path).unwrap_or_else(|err| panic!("{err}"));
 }
@@ -276,7 +278,7 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
                         return None;
                     };
                     Some((
-                        adapter.kind,
+                        adapter.summary.kind.as_str(),
                         version.version.as_str(),
                         *scenario,
                         *element_id,
@@ -334,8 +336,9 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
         .iter()
         .find_map(|adapter| {
             adapter.versions.iter().find_map(|version| {
-                ((adapter.kind, version.version.as_str()) != (target_adapter, target_version))
-                    .then_some((adapter.kind, version.version.as_str()))
+                ((adapter.summary.kind.as_str(), version.version.as_str())
+                    != (target_adapter, target_version))
+                    .then_some((adapter.summary.kind.as_str(), version.version.as_str()))
             })
         })
         .expect("fixture replay has a second version to delete");
@@ -413,7 +416,7 @@ fn loss_check_rejects_deleted_scenario_version_and_unmet_checkpoint_until_baseli
     let unmet_version = unmet_report
         .adapters
         .iter()
-        .find(|adapter| adapter.kind == target_adapter)
+        .find(|adapter| adapter.summary.kind == target_adapter)
         .unwrap()
         .versions
         .iter()
@@ -610,11 +613,7 @@ fn replay_applies_provider_rest_on_statusline_and_hook_channels() {
 
     let loaded = corpus_from(dir.path()).expect("rest fixture corpus loads");
     let report = build_report(&loaded).expect("provider rest samples replay cleanly");
-    let version = report
-        .adapters
-        .iter()
-        .find(|adapter| adapter.kind == "antigravity")
-        .expect("antigravity adapter present")
+    let version = find_adapter(&report, "antigravity")
         .versions
         .iter()
         .find(|entry| entry.version == "1.5.25-fixture")
@@ -741,7 +740,7 @@ fn find_outcome<'a>(
     report
         .adapters
         .iter()
-        .find(|adapter| adapter.kind == adapter_kind)
+        .find(|adapter| adapter.summary.kind == adapter_kind)
         .unwrap_or_else(|| panic!("adapter `{adapter_kind}` missing"))
         .versions
         .iter()
@@ -882,7 +881,7 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
     let grok = report
         .adapters
         .iter()
-        .find(|adapter| adapter.kind == "grok")
+        .find(|adapter| adapter.summary.kind == "grok")
         .expect("grok adapter present");
     assert!(grok.versions.is_empty());
 
@@ -1138,7 +1137,7 @@ fn codex_samples_replay_identically_with_timestamps_shifted_years_away() {
     let baseline_codex = baseline
         .adapters
         .iter()
-        .find(|adapter| adapter.kind == "codex")
+        .find(|adapter| adapter.summary.kind == "codex")
         .expect("codex adapter in baseline report");
     assert!(
         !baseline_codex.versions.is_empty(),
@@ -1198,4 +1197,404 @@ fn codex_samples_replay_identically_with_timestamps_shifted_years_away() {
             "codex samples shifted to {target_year} must replay identically to checked-in baseline"
         );
     }
+}
+
+fn find_adapter<'a>(report: &'a super::SupportReport, kind: &str) -> &'a super::AdapterReport {
+    report
+        .adapters
+        .iter()
+        .find(|adapter| adapter.summary.kind == kind)
+        .unwrap_or_else(|| panic!("adapter `{kind}` missing"))
+}
+
+fn observation_by_id(id: &str) -> ObservationElement {
+    *OBSERVATION_ELEMENTS
+        .iter()
+        .find(|element| element.id == id)
+        .unwrap_or_else(|| panic!("observation element `{id}` missing"))
+}
+
+fn claude_turn_ends_steps(session_id: &str) -> Value {
+    json!([
+        {
+            "kind": "input",
+            "offset_ms": 0,
+            "channel": {
+                "type": "hook",
+                "event": "UserPromptSubmit",
+                "payload": {
+                    "session_id": session_id,
+                    "cwd": "/workspace/sample",
+                    "permission_mode": "default",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Summarize layout."
+                }
+            }
+        },
+        {
+            "kind": "input",
+            "offset_ms": 2000,
+            "channel": {
+                "type": "hook",
+                "event": "Stop",
+                "payload": {
+                    "session_id": session_id,
+                    "cwd": "/workspace/sample",
+                    "permission_mode": "default",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "last_assistant_message": "Done."
+                }
+            }
+        },
+        { "kind": "checkpoint", "status": "success" }
+    ])
+}
+
+#[test]
+fn support_levels_classify_not_yet_usable_usable_and_full() {
+    let checked_in = corpus().expect("checked-in sample corpus loads");
+    let claude_samples: Vec<_> = checked_in
+        .into_iter()
+        .filter(|entry| entry.sample.adapter == "claude")
+        .collect();
+
+    // 1. Full: all 5 Usable observations observed + 1 typed-unsupported + 1 excepted observation,
+    //    and Claude's actions have zero unverified_fallback entries.
+    let full_elements = [
+        observation_by_id("state.turn_starts"),
+        observation_by_id("state.turn_ends"),
+        observation_by_id("asks.permission_waiting"),
+        observation_by_id("asks.question_waiting"),
+        observation_by_id("live_figures.context_fill"),
+        observation_by_id("state.no_request_alert"),
+        observation_by_id("asks.auto_review_settles"),
+    ];
+    let full_report =
+        build_report_with_elements(&claude_samples, &full_elements).expect("full report builds");
+    let claude_full = find_adapter(&full_report, "claude");
+    assert_eq!(
+        claude_full.summary.tested_version.as_deref(),
+        Some("2.1.296")
+    );
+    assert_eq!(claude_full.summary.level, SupportLevel::Full);
+    assert!(claude_full.summary.missing.is_empty());
+    // state has 2 observed + 1 unsupported = 2/3 (unsupported stays in denominator).
+    assert_eq!(
+        claude_full.summary.progress.state,
+        AreaProgress {
+            supplied: 2,
+            applicable: 3,
+        }
+    );
+    // asks has 2 observed + 1 excepted observation + 3 available answer actions = 5/5.
+    assert_eq!(
+        claude_full.summary.progress.asks,
+        AreaProgress {
+            supplied: 5,
+            applicable: 5,
+        }
+    );
+
+    // 2. Usable: adding one untested applicable observation drops Full to Usable.
+    let mut usable_elements = full_elements.to_vec();
+    usable_elements.push(observation_by_id("state.prompt_shown"));
+    let usable_report = build_report_with_elements(&claude_samples, &usable_elements)
+        .expect("usable report builds");
+    let claude_usable = find_adapter(&usable_report, "claude");
+    assert_eq!(claude_usable.summary.level, SupportLevel::Usable);
+    assert!(claude_usable.summary.missing.is_empty());
+    assert_eq!(
+        claude_usable.summary.progress.state,
+        AreaProgress {
+            supplied: 2,
+            applicable: 4,
+        }
+    );
+
+    // 3. NotYetUsable with both Unsupported and Untested missing Usable elements.
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.296",
+        "turn_starts",
+        claude_turn_starts_steps("00000000-0000-4000-8000-000000000401"),
+    );
+    let partial_loaded = corpus_from(dir.path()).expect("partial fixture loads");
+    let mixed_missing_elements = [
+        observation_by_id("state.turn_starts"),
+        observation_by_id("state.turn_ends")
+            .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded),
+        observation_by_id("asks.permission_waiting"),
+        observation_by_id("asks.question_waiting"),
+        observation_by_id("live_figures.context_fill"),
+    ];
+    let not_yet_report = build_report_with_elements(&partial_loaded, &mixed_missing_elements)
+        .expect("not-yet-usable report builds");
+    let claude_not_yet = find_adapter(&not_yet_report, "claude");
+    assert_eq!(claude_not_yet.summary.level, SupportLevel::NotYetUsable);
+    assert_eq!(
+        claude_not_yet.summary.missing,
+        vec![
+            MissingElement {
+                id: "state.turn_ends".to_owned(),
+                outcome: MissingOutcome::Unsupported,
+            },
+            MissingElement {
+                id: "asks.permission_waiting".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+            MissingElement {
+                id: "asks.question_waiting".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+            MissingElement {
+                id: "live_figures.context_fill".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+        ]
+    );
+}
+
+#[test]
+fn progress_excludes_not_applicable_and_treats_unverified_fallback_as_untested() {
+    let loaded = corpus().expect("checked-in sample corpus loads");
+    let report = build_report(&loaded).expect("full corpus replays");
+
+    let claude = find_adapter(&report, "claude");
+    let codex = find_adapter(&report, "codex");
+    let antigravity = find_adapter(&report, "antigravity");
+    let amp = find_adapter(&report, "amp");
+
+    // Excepted observations shrink the applicable denominator.
+    assert_eq!(codex.summary.progress.state.applicable, 39);
+    assert_eq!(antigravity.summary.progress.state.applicable, 38);
+    assert_eq!(codex.summary.progress.asks.applicable, 27);
+    assert_eq!(claude.summary.progress.asks.applicable, 25);
+    assert_eq!(antigravity.summary.progress.asks.applicable, 25);
+
+    // All 5 subagent actions report no_request_path, leaving only the 22 observations applicable.
+    let subagent_observations = OBSERVATION_ELEMENTS
+        .iter()
+        .filter(|element| element.area == Area::Subagents)
+        .count();
+    assert_eq!(subagent_observations, 22);
+    assert_eq!(
+        claude.summary.progress.subagents.applicable,
+        subagent_observations
+    );
+    assert_eq!(
+        codex.summary.progress.subagents.applicable,
+        subagent_observations
+    );
+    assert_eq!(
+        amp.summary.progress.subagents.applicable,
+        subagent_observations
+    );
+
+    // unverified_fallback deliver actions on Amp count as untested: in missing (Untested) and in
+    // control's applicable denominator, not supplied.
+    assert_eq!(amp.summary.level, SupportLevel::NotYetUsable);
+    assert_eq!(
+        amp.summary.missing,
+        USABLE
+            .iter()
+            .map(|id| MissingElement {
+                id: (*id).to_owned(),
+                outcome: MissingOutcome::Untested,
+            })
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        amp.summary.progress.control,
+        AreaProgress {
+            supplied: 0,
+            applicable: 10,
+        }
+    );
+
+    // A non-Usable unverified_fallback action keeps an otherwise complete adapter at Usable,
+    // whereas adapter_unsupported allows Full.
+    let claude_spec = definition_by_kind("claude")
+        .expect("claude built-in")
+        .spec();
+    let claude_samples: Vec<_> = loaded
+        .into_iter()
+        .filter(|entry| entry.sample.adapter == "claude")
+        .collect();
+    let usable_obs = [
+        observation_by_id("state.turn_starts"),
+        observation_by_id("state.turn_ends"),
+        observation_by_id("asks.permission_waiting"),
+        observation_by_id("asks.question_waiting"),
+        observation_by_id("live_figures.context_fill"),
+    ];
+    let claude_usable_report =
+        build_report_with_elements(&claude_samples, &usable_obs).expect("claude usable report");
+    let claude_versions = &find_adapter(&claude_usable_report, "claude").versions;
+
+    let actions_with_fallback: Vec<(ActionVariant, ActionSupport)> = ActionVariant::ALL
+        .into_iter()
+        .map(|variant| {
+            let support = match variant {
+                ActionVariant::DeliverInterrupt
+                | ActionVariant::DeliverSendNow
+                | ActionVariant::DeliverQueue => ActionSupport::Available,
+                ActionVariant::DeliverSlashCommand => {
+                    ActionSupport::Unsupported(UnsupportedReason::UnverifiedFallback)
+                }
+                _ => ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported),
+            };
+            (variant, support)
+        })
+        .collect();
+    let with_fallback = summarize_adapter_support(
+        claude_spec,
+        &usable_obs,
+        &actions_with_fallback,
+        claude_versions,
+    )
+    .expect("summary with unverified_fallback");
+    assert_eq!(with_fallback.level, SupportLevel::Usable);
+    assert!(with_fallback.missing.is_empty());
+
+    let actions_all_resolved: Vec<(ActionVariant, ActionSupport)> = actions_with_fallback
+        .into_iter()
+        .map(|(variant, support)| match variant {
+            ActionVariant::DeliverSlashCommand => (
+                variant,
+                ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported),
+            ),
+            _ => (variant, support),
+        })
+        .collect();
+    let all_resolved = summarize_adapter_support(
+        claude_spec,
+        &usable_obs,
+        &actions_all_resolved,
+        claude_versions,
+    )
+    .expect("summary with adapter_unsupported");
+    assert_eq!(all_resolved.level, SupportLevel::Full);
+}
+
+#[test]
+fn tested_version_picks_newest_by_semver_not_lexical_order() {
+    let dir = TempDir::new().unwrap();
+    // Lexically "1.5.9" > "1.5.14", but semver puts 1.5.14 newer. Give them disjoint observations
+    // so the test proves both tested_version and outcomes come from 1.5.14.
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "1.5.9",
+        "turn_starts",
+        claude_turn_starts_steps("00000000-0000-4000-8000-000000000501"),
+    );
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "1.5.14",
+        "turn_ends",
+        claude_turn_ends_steps("00000000-0000-4000-8000-000000000502"),
+    );
+    let loaded = corpus_from(dir.path()).expect("semver fixture loads");
+    let report = build_report(&loaded).expect("semver fixture replays");
+    let claude = find_adapter(&report, "claude");
+
+    assert_eq!(claude.summary.tested_version.as_deref(), Some("1.5.14"));
+    assert_eq!(claude.summary.level, SupportLevel::NotYetUsable);
+    assert!(
+        claude
+            .summary
+            .missing
+            .iter()
+            .any(|item| item.id == "state.turn_starts" && item.outcome == MissingOutcome::Untested),
+        "turn_starts was only observed at older 1.5.9: {:?}",
+        claude.summary.missing
+    );
+    assert!(
+        !claude
+            .summary
+            .missing
+            .iter()
+            .any(|item| item.id == "state.turn_ends"),
+        "turn_ends was observed at newest 1.5.14: {:?}",
+        claude.summary.missing
+    );
+}
+
+#[test]
+fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
+    // 1. Full catalog with zero samples: Antigravity still excludes excepted elements and keeps its
+    //    available deliver actions while missing the 5 untested observation Usable elements.
+    let empty_report = build_report(&[]).expect("empty corpus builds");
+    let antigravity = find_adapter(&empty_report, "antigravity");
+    assert_eq!(antigravity.summary.tested_version, None);
+    assert_eq!(antigravity.summary.level, SupportLevel::NotYetUsable);
+    assert_eq!(antigravity.summary.progress.state.applicable, 38);
+    assert_eq!(antigravity.summary.progress.asks.applicable, 25);
+    assert_eq!(
+        antigravity.summary.missing,
+        vec![
+            MissingElement {
+                id: "state.turn_starts".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+            MissingElement {
+                id: "state.turn_ends".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+            MissingElement {
+                id: "asks.permission_waiting".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+            MissingElement {
+                id: "asks.question_waiting".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+            MissingElement {
+                id: "live_figures.context_fill".to_owned(),
+                outcome: MissingOutcome::Untested,
+            },
+        ]
+    );
+
+    // 2. Typed unsupported facts still resolve on sample-less adapters, while version-floored
+    //    RequestStartRecord::Recorded { since: Some(_) } stays untested without a version.
+    let custom_elements = [
+        observation_by_id("state.turn_starts")
+            .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded),
+        observation_by_id("state.turn_ends")
+            .unsupported_if(ObservationUnsupportedReason::NoToolInputKey),
+        observation_by_id("state.follows_compact_rotation"),
+    ];
+    let custom_report =
+        build_report_with_elements(&[], &custom_elements).expect("custom empty report builds");
+
+    let codex = find_adapter(&custom_report, "codex");
+    assert!(codex.summary.missing.contains(&MissingElement {
+        id: "state.turn_starts".to_owned(),
+        outcome: MissingOutcome::Unsupported,
+    }));
+    assert!(codex.summary.missing.contains(&MissingElement {
+        id: "state.turn_ends".to_owned(),
+        outcome: MissingOutcome::Untested,
+    }));
+    assert_eq!(codex.summary.progress.state.applicable, 3);
+
+    let claude = find_adapter(&custom_report, "claude");
+    assert!(claude.summary.missing.contains(&MissingElement {
+        id: "state.turn_starts".to_owned(),
+        outcome: MissingOutcome::Untested,
+    }));
+
+    let muse = find_adapter(&custom_report, "muse");
+    assert!(muse.summary.missing.contains(&MissingElement {
+        id: "state.turn_ends".to_owned(),
+        outcome: MissingOutcome::Unsupported,
+    }));
+
+    let antigravity_custom = find_adapter(&custom_report, "antigravity");
+    assert_eq!(antigravity_custom.summary.progress.state.applicable, 2);
 }

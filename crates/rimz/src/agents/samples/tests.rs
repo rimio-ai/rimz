@@ -83,6 +83,18 @@ fn rejects_missing_empty_and_invalid_metadata() {
         assert_eq!(err, format!("invalid sample: `{field}` must not be empty"));
     }
 
+    for bad_version in ["v1.5.25", "2026.04.01", "1.5"] {
+        let mut doc = valid_sample_json();
+        doc["version"] = json!(bad_version);
+        let err = parse_value(&doc).expect_err(&format!("version `{bad_version}` must fail"));
+        assert_eq!(
+            err,
+            format!(
+                "invalid sample: `version` must be a semver release such as `1.5.14`, got `{bad_version}`"
+            )
+        );
+    }
+
     let mut alias_adapter = valid_sample_json();
     alias_adapter["adapter"] = json!("agy");
     let err = parse_value(&alias_adapter).expect_err("adapter alias `agy` must fail");

@@ -1434,6 +1434,43 @@
   "adapters": [
     {
       "kind": "claude",
+      "tested_version": "2.1.296",
+      "level": "usable",
+      "missing": [],
+      "progress": {
+        "state": {
+          "supplied": 2,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 1,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 1,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 5,
+          "applicable": 25
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 9,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 19,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -2027,6 +2064,43 @@
     },
     {
       "kind": "codex",
+      "tested_version": "0.163.0",
+      "level": "usable",
+      "missing": [],
+      "progress": {
+        "state": {
+          "supplied": 2,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 1,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 1,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 4,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 8,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 17,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -2624,6 +2698,76 @@
     },
     {
       "kind": "amp",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 0,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 4,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -2816,6 +2960,76 @@
     },
     {
       "kind": "copilot",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 3,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 6,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -3003,6 +3217,76 @@
     },
     {
       "kind": "kimi",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 1,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 5,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -3193,6 +3477,64 @@
     },
     {
       "kind": "pi",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 1,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 7,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 13,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -3368,6 +3710,76 @@
     },
     {
       "kind": "opencode",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 3,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 9,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -3552,6 +3964,43 @@
     },
     {
       "kind": "antigravity",
+      "tested_version": "1.5.25",
+      "level": "usable",
+      "missing": [],
+      "progress": {
+        "state": {
+          "supplied": 2,
+          "applicable": 38
+        },
+        "live_figures": {
+          "supplied": 1,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 2,
+          "applicable": 25
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 6,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 12,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -4161,6 +4610,76 @@
     },
     {
       "kind": "droid",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 4,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 6,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -4347,6 +4866,76 @@
     },
     {
       "kind": "kiro",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 1,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 6,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -4536,6 +5125,76 @@
     },
     {
       "kind": "qwen",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 3,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 9,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -4720,6 +5379,64 @@
     },
     {
       "kind": "grok",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 8,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 11,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -4897,6 +5614,76 @@
     },
     {
       "kind": "hermes",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 2,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 5,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -5086,6 +5873,76 @@
     },
     {
       "kind": "qoder",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 2,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 8,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -5272,6 +6129,76 @@
     },
     {
       "kind": "omp",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 2,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 9,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -5457,6 +6384,76 @@
     },
     {
       "kind": "muse",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 1,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 6,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -5646,6 +6643,76 @@
     },
     {
       "kind": "minimax",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.interrupt",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.send_now",
+          "outcome": "untested"
+        },
+        {
+          "id": "deliver.queue",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 2,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 5,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
@@ -5835,6 +6902,64 @@
     },
     {
       "kind": "deepseek",
+      "tested_version": null,
+      "level": "not_yet_usable",
+      "missing": [
+        {
+          "id": "state.turn_starts",
+          "outcome": "untested"
+        },
+        {
+          "id": "state.turn_ends",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.permission_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "asks.question_waiting",
+          "outcome": "untested"
+        },
+        {
+          "id": "live_figures.context_fill",
+          "outcome": "untested"
+        }
+      ],
+      "progress": {
+        "state": {
+          "supplied": 0,
+          "applicable": 39
+        },
+        "live_figures": {
+          "supplied": 0,
+          "applicable": 15
+        },
+        "history": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "account": {
+          "supplied": 0,
+          "applicable": 14
+        },
+        "asks": {
+          "supplied": 0,
+          "applicable": 27
+        },
+        "subagents": {
+          "supplied": 0,
+          "applicable": 22
+        },
+        "control": {
+          "supplied": 5,
+          "applicable": 10
+        },
+        "launch": {
+          "supplied": 3,
+          "applicable": 20
+        }
+      },
       "actions": [
         {
           "id": "deliver.send_now",
