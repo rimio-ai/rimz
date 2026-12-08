@@ -1116,3 +1116,126 @@ fn a_republish_never_replays_a_success_over_a_newer_failure() {
         "republish must emit no health or failure diagnostics: {diagnostics:?}"
     );
 }
+
+#[test]
+fn roll_back_matching_respects_anchor_before_input() {
+    use crate::sidebar_pane::app::fixtures::{pane as pane_ref, snapshot_with_panes, workspace};
+    use crate::sidebar_pane::app::view_state::FocusRollback;
+
+    let clock = clock();
+    let mut views = Views::default();
+    let sidebar = pane(10);
+    let baseline = pane(11);
+    let target = pane(12);
+    let old_nonce = crate::ids::FocusNonce::new();
+    let new_nonce = crate::ids::FocusNonce::new();
+    let snap = snapshot_with_panes(
+        &workspace(),
+        vec![
+            pane_ref("terminal_11", "tab_1"),
+            pane_ref("terminal_12", "tab_1"),
+        ],
+    );
+    let id = views.route(&sidebar, clock.now());
+    views.entry_mut(id).context = Some(ViewContext::new(snap, clock.now()));
+    {
+        let ctx = views.entry_mut(id).context.as_mut().unwrap();
+        ctx.pending_input_focus = Some(target.clone());
+        ctx.focus_rollback = Some(FocusRollback {
+            input: crate::ids::FocusNonce::new(),
+            dispatched_nonce: None,
+            anchor_before_input: Some(old_nonce),
+            observed_nonce: None,
+            started_at_ms: clock.now_ms(),
+            target: target.clone(),
+            baseline: Some(baseline),
+            current_card: None,
+            previous_card: None,
+            older_cards: Vec::new(),
+            entry_focus: None,
+            label: "target".into(),
+            agent: None,
+        });
+    }
+
+    assert!(
+        views
+            .roll_back_matching(&target, old_nonce, clock.now())
+            .is_empty()
+    );
+    let (state, ctx) = views.peek(&sidebar).expect("routed view");
+    assert!(
+        ctx.focus_rollback.is_some(),
+        "prior anchor matching anchor_before_input must not roll back newer unacked pick"
+    );
+    assert_eq!(ctx.pending_input_focus, Some(target.clone()));
+    assert_eq!(ctx.retired_anchor_nonce, None);
+    assert!(!ctx.rollback_refold_pending);
+    assert!(state.notice.is_none());
+
+    assert_eq!(
+        views.roll_back_matching(&target, new_nonce, clock.now()),
+        vec![sidebar.clone()]
+    );
+    let (state, ctx) = views.peek(&sidebar).expect("routed view");
+    assert!(
+        ctx.focus_rollback.is_none(),
+        "new unacked anchor must roll back the matching view"
+    );
+    assert_eq!(ctx.pending_input_focus, None);
+    assert_eq!(ctx.retired_anchor_nonce, Some(new_nonce));
+    assert!(ctx.rollback_refold_pending);
+    assert_eq!(
+        state.notice,
+        Some(crate::sidebar_pane::render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
+    );
+}
+
+#[test]
+fn roll_back_matching_clears_and_notifies_no_rollback_pending_pick() {
+    use crate::sidebar_pane::app::fixtures::{pane as pane_ref, snapshot_with_panes, workspace};
+
+    let clock = clock();
+    let mut views = Views::default();
+    let sidebar = pane(10);
+    let target = pane(12);
+    let other = pane(13);
+    let anchor_nonce = crate::ids::FocusNonce::new();
+    let snap = snapshot_with_panes(&workspace(), vec![pane_ref("terminal_11", "tab_1")]);
+    let id = views.route(&sidebar, clock.now());
+    let entry = views.entry_mut(id);
+    entry.context = Some(ViewContext::new(snap, clock.now()));
+    entry.context.as_mut().unwrap().pending_input_focus = Some(target.clone());
+
+    assert!(
+        views
+            .roll_back_matching(&other, crate::ids::FocusNonce::new(), clock.now())
+            .is_empty()
+    );
+    let (state, ctx) = views.peek(&sidebar).expect("routed view");
+    assert_eq!(ctx.pending_input_focus, Some(target.clone()));
+    assert_eq!(ctx.retired_anchor_nonce, None);
+    assert!(!ctx.rollback_refold_pending);
+    assert!(state.notice.is_none());
+
+    assert_eq!(
+        views.roll_back_matching(&target, anchor_nonce, clock.now()),
+        vec![sidebar.clone()]
+    );
+    let (state, ctx) = views.peek(&sidebar).expect("routed view");
+    assert_eq!(
+        ctx.pending_input_focus, None,
+        "matching no-rollback pending pick must be cleared on bound failure"
+    );
+    assert_eq!(ctx.retired_anchor_nonce, Some(anchor_nonce));
+    assert!(ctx.rollback_refold_pending);
+    assert_eq!(
+        state.notice,
+        Some(crate::sidebar_pane::render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+        "matching no-rollback pending pick must show the focus-failed notice"
+    );
+}

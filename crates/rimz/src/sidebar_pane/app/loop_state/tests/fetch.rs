@@ -2654,6 +2654,7 @@ fn inactive_jump_placement(mux: MuxName, open: bool, home: usize) -> (Option<isi
             applied_at_ms: Some(stamp),
             state: FocusIntentState::Applied,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: Some(FocusPlacement {
                 row_id: target.id.clone(),
                 viewport_row: 8,

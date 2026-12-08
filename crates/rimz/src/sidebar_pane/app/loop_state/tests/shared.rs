@@ -517,6 +517,7 @@ fn a_jump_contending_with_a_heavy_view_reaches_target_output_within_one_click_bu
             applied_at_ms: None,
             state: crate::mux::focus_anchor::FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: None,
             order: None,
         };
@@ -594,6 +595,7 @@ fn a_jump_does_not_change_an_unrelated_clients_view() {
         applied_at_ms: None,
         state: crate::mux::focus_anchor::FocusIntentState::Requested,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     };

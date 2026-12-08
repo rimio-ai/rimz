@@ -75,7 +75,9 @@ use super::timing::{
     FOCUS_RESUME_WATCH_WINDOW, FRAME_MIN_TIMEOUT, animation_frame, duration_millis, frame_clock,
     next_frame_after, self_close_interval, tick_for,
 };
-use super::view_state::{FocusMarker, FocusRollback, ReadContext, SelectionFold, ViewContext};
+use super::view_state::{
+    FocusFailureEffect, FocusMarker, FocusRollback, ReadContext, SelectionFold, ViewContext,
+};
 use super::views::ViewId;
 use super::width_control::{StructuralChange, WidthController};
 use super::{Result, ServeConfig};
@@ -227,17 +229,21 @@ impl FoldPreparation {
     }
 }
 
+struct AnchorRetirement {
+    target: ViewTarget,
+    anchor: crate::mux::focus_anchor::FocusAnchor,
+    outcome: Option<FocusObservationOutcome>,
+    key_diag: Option<FocusKeyDiag>,
+}
+
 #[derive(Default)]
 struct FoldEffects {
     diagnostics: Vec<crate::diag::record::DiagEvent>,
     traces: Vec<FocusTraceEvent>,
     receipts: Vec<(ReadClear, Timestamp)>,
     filter: Option<BodyLens>,
-    retirements: Vec<(
-        ViewTarget,
-        crate::mux::focus_anchor::FocusAnchor,
-        Option<FocusObservationOutcome>,
-    )>,
+    retirements: Vec<AnchorRetirement>,
+    failed_focus: Vec<(PaneId, crate::ids::FocusNonce, bool)>,
     observations: Vec<observe::OwnFrameSig>,
     anomalies: Vec<observe::AnomalyDraft>,
     degraded: Option<String>,
@@ -532,14 +538,40 @@ impl LoopState {
         if let Some(filter) = effects.filter {
             self.persist_body_filter(filter);
         }
-        for (target, anchor, outcome) in effects.retirements {
+        for retirement in effects.retirements {
             self.pane.effects.clear_anchor(
                 self.pane.runtime.clone(),
-                target.shared_id().map(ViewId::raw),
-                anchor,
-                outcome,
+                retirement.target.shared_id().map(ViewId::raw),
+                retirement.anchor,
+                retirement.outcome,
+                retirement.key_diag,
                 self.pane.wake.clone(),
             );
+        }
+        for (pane, nonce, own_match) in effects.failed_focus {
+            if own_match {
+                self.on_focus_failed(pane.clone());
+            }
+            let (changed_panes, subscribers) = {
+                let mut views = self.views.registry.lock();
+                let changed = views.roll_back_matching(&pane, nonce, self.pane.clock.now());
+                (changed, views.subscribers.clone())
+            };
+            if !changed_panes.is_empty() {
+                if changed_panes.contains(&self.pane.config.own_pane) {
+                    self.pane.dirty = true;
+                }
+                let subscribers = subscribers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for subscriber in subscribers.values() {
+                    if subscriber.own_pane != self.pane.config.own_pane
+                        && changed_panes.contains(&subscriber.own_pane)
+                    {
+                        let _ = subscriber.wake.try_send(Wakeup::Tick);
+                    }
+                }
+            }
         }
         for sig in effects.observations {
             self.pane.observer.observe_into(
@@ -1235,20 +1267,7 @@ impl LoopState {
         let Some((state, context)) = views.dispatched(pane) else {
             return false;
         };
-        let pending_matched = context.pending_input_focus.as_ref() == Some(pane);
-        if pending_matched {
-            context.pending_input_focus = None;
-        }
-        if context.roll_back_focus(state, pane, self.pane.clock.now()) {
-            return true;
-        }
-        if pending_matched {
-            state.notice = Some(render::PaneNotice::Failed {
-                action: crate::diag::record::SidebarKeyAction::Focus,
-            });
-            return true;
-        }
-        false
+        context.apply_focus_failure(state, pane, self.pane.clock.now()) != FocusFailureEffect::None
     }
 
     pub(super) fn apply_latest_snapshot(&mut self, update: FetchUpdate) -> bool {
@@ -2449,15 +2468,25 @@ impl LoopState {
         // placeholder cockpit.
         self.on_snapshot();
 
-        let (gate_due, dwell_due) = self.inspect_view(|_, view| {
-            (
-                gate_remaining(&view.gate, self.pane.clock.timestamp())
-                    .is_some_and(|remaining| remaining.is_zero()),
-                view.tab_read_dwell_until
-                    .filter(|_| view.current.own_view.is_some())
-                    .is_some_and(|until| self.pane.clock.now() >= until),
-            )
-        });
+        let (gate_due, dwell_due, focus_bound_due, rollback_refold_pending) =
+            self.inspect_view(|_, view| {
+                (
+                    gate_remaining(&view.gate, self.pane.clock.timestamp())
+                        .is_some_and(|remaining| remaining.is_zero()),
+                    view.tab_read_dwell_until
+                        .filter(|_| view.current.own_view.is_some())
+                        .is_some_and(|until| self.pane.clock.now() >= until),
+                    view.focus_anchor_deadline_remaining(self.pane.clock.now_ms())
+                        .is_some_and(|remaining| remaining.is_zero()),
+                    view.rollback_refold_pending,
+                )
+            });
+        if focus_bound_due || rollback_refold_pending {
+            self.fold_fused_now();
+            if rollback_refold_pending {
+                self.pane.dirty = true;
+            }
+        }
         if gate_due {
             self.pane.fetch.request_if_idle(FetchRequest::default());
         }
@@ -3080,6 +3109,13 @@ impl PaneState {
             );
             timeout = timeout.min(remaining.max(FRAME_MIN_TIMEOUT));
         }
+        if watched
+            && let Some(remaining) = v
+                .context
+                .focus_anchor_deadline_remaining(self.clock.now_ms())
+        {
+            timeout = timeout.min(remaining.max(FRAME_MIN_TIMEOUT));
+        }
         (active, timeout)
     }
 
@@ -3201,6 +3237,9 @@ impl PaneState {
             focus_landing: _,
             focus_rollback: _,
             retired_anchor: _,
+            retired_anchor_nonce: _,
+            fenced_anchor_nonce: _,
+            rollback_refold_pending,
             confirmed_focus_intent_ms: _,
             filter_observed_at: _,
             anim_start: _,
@@ -3217,6 +3256,7 @@ impl PaneState {
             && tab_read_dwell_until.is_none()
             && !self_close.confirming_empty()
             && pending_focus_repair.is_none()
+            && !*rollback_refold_pending
             && pending_input_focus.is_none()
             && held_panes.is_none_or(|panes| {
                 held_ranks.keys().all(|pane| panes.contains(pane))
@@ -3233,18 +3273,18 @@ impl PaneState {
         prepared: &FoldPreparation,
         pane: PaneId,
     ) {
-        let pending_matched = v.context.pending_input_focus.as_ref() == Some(&pane);
-        if pending_matched {
-            v.context.pending_input_focus = None;
-        }
-        if v.context.roll_back_focus(v.state, &pane, self.clock.now()) {
-            self.fold_fused_now(v, prepared);
-            self.dirty = true;
-        } else if pending_matched {
-            v.state.notice = Some(render::PaneNotice::Failed {
-                action: crate::diag::record::SidebarKeyAction::Focus,
-            });
-            self.dirty = true;
+        match v
+            .context
+            .apply_focus_failure(v.state, &pane, self.clock.now())
+        {
+            FocusFailureEffect::RolledBack => {
+                self.fold_fused_now(v, prepared);
+                self.dirty = true;
+            }
+            FocusFailureEffect::NoticeOnly => {
+                self.dirty = true;
+            }
+            FocusFailureEffect::None => {}
         }
     }
 
@@ -3942,6 +3982,7 @@ impl PaneState {
             });
         }
         self.should_exit = applied.should_exit;
+        v.context.rollback_refold_pending = false;
         self.apply_focus_anchor(v, prepared);
         self.observe_commit(v);
         self.dirty = true;
@@ -4036,7 +4077,19 @@ impl PaneState {
             return;
         };
         if v.context.apply_focus_anchor(v.state, &anchor, &self.clock) {
-            self.fold_effects.retirements.push((v.target, anchor, None));
+            self.fold_effects.retirements.push(AnchorRetirement {
+                target: v.target,
+                anchor,
+                outcome: None,
+                key_diag: None,
+            });
+        } else if self
+            .fold_effects
+            .retirements
+            .iter()
+            .any(|retirement| retirement.anchor.nonce == anchor.nonce)
+        {
+            v.context.retired_anchor_nonce = Some(anchor.nonce);
         }
     }
 
@@ -4056,9 +4109,47 @@ impl PaneState {
             now_ms,
         );
         if let (Some(anchor), Some(outcome)) = (anchor, retirement) {
-            self.fold_effects
-                .retirements
-                .push((v.target, anchor, Some(outcome)));
+            let failed = matches!(outcome, FocusObservationOutcome::Failed(_));
+            if failed {
+                v.context.retired_anchor_nonce = Some(anchor.nonce);
+            }
+            let failed_user =
+                failed && anchor.origin == crate::mux::focus_anchor::FocusOrigin::User;
+            let key_diag = (failed_user && anchor.input_at_ms.is_some()).then(|| {
+                let target = v
+                    .context
+                    .focus_rollback
+                    .as_ref()
+                    .filter(|rollback| rollback.target == anchor.pane_id)
+                    .map(|rollback| rollback.label.clone())
+                    .or_else(|| {
+                        v.context
+                            .current
+                            .row_owning_pane(&anchor.pane_id)
+                            .map(|row| row.display_name().to_owned())
+                    })
+                    .unwrap_or_else(|| anchor.pane_id.to_string());
+                FocusKeyDiag {
+                    diag: self.diag.clone(),
+                    target: Some(target),
+                }
+            });
+            if failed_user {
+                let own_match = v
+                    .context
+                    .matches_focus_anchor(&anchor.pane_id, anchor.nonce);
+                self.fold_effects.failed_focus.push((
+                    anchor.pane_id.clone(),
+                    anchor.nonce,
+                    own_match,
+                ));
+            }
+            self.fold_effects.retirements.push(AnchorRetirement {
+                target: v.target,
+                anchor,
+                outcome: Some(outcome),
+                key_diag,
+            });
         }
         presentation
     }

@@ -2904,6 +2904,7 @@ fn decide_holds_on_active_focus_anchor_without_focused_scope() {
         applied_at_ms: Some(crate::utils::time::unix_now_ms()),
         state: crate::mux::focus_anchor::FocusIntentState::Applied,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     };

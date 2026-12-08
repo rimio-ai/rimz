@@ -1,12 +1,13 @@
 //! Durable two-phase intent for RimZ-initiated attached-client focus actions.
 //!
 //! The request supplies a short presentation overlay before mux dispatch.
-//! Command acceptance and native client observations confirm, supersede, or
-//! fence that overlay independently.
+//! Command acceptance and native client observations confirm, supersede,
+//! invalidate, fence, or fail that overlay independently.
 //! A card placement carries the source frame's opening set so its landing paint
 //! can reproduce that geometry.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::time::Duration;
 
@@ -67,6 +68,8 @@ pub struct FocusAnchor {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pre_action: Vec<ClientPaneView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source_pane: Option<PaneId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) placement: Option<FocusPlacement>,
     #[serde(default)]
     pub(crate) order: Option<FrozenOrder>,
@@ -123,6 +126,7 @@ impl FocusObservation {
 
 pub(crate) struct FocusActionRequest<'a> {
     pub pane_id: PaneId,
+    pub source_pane: Option<&'a PaneId>,
     pub origin: FocusOrigin,
     pub input_at_ms: Option<u64>,
     pub repair_generation: Option<u64>,
@@ -162,12 +166,32 @@ impl Default for FocusDispatchRetries {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FocusFailureReason {
+    OffTarget,
+    NoObservation,
+}
+
+impl fmt::Display for FocusFailureReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OffTarget => {
+                f.write_str("focus did not land on target pane before observation bound")
+            }
+            Self::NoObservation => {
+                f.write_str("no post-dispatch focus observation arrived before bound")
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusObservationOutcome {
     Present,
     Fence,
     Confirmed,
     Superseded,
     Invalidated,
+    Failed(FocusFailureReason),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -351,6 +375,7 @@ fn request_action_if_current_with_client_sample(
 ) -> Result<FocusNonce, FocusActionError> {
     let FocusActionRequest {
         pane_id,
+        source_pane,
         origin,
         input_at_ms,
         repair_generation,
@@ -358,6 +383,7 @@ fn request_action_if_current_with_client_sample(
         placement,
         order,
     } = request;
+    let source_pane = source_pane.filter(|_| pane_id.mux() == crate::ids::MuxName::Zellij);
     // Lock order: outer `focus-dispatch.lock` serializes client sampling,
     // anchor storage, and mux dispatches across processes so a repair or slower
     // click observes any in-flight focus change and cannot overwrite a newer
@@ -375,7 +401,20 @@ fn request_action_if_current_with_client_sample(
     if let Some(expected) = expected_pre_action {
         let mut expected = expected.to_vec();
         normalize_views(&mut expected);
-        if pre_action != expected {
+        let matches = match source_pane {
+            Some(source) => {
+                expected.retain(|view| view.pane_id == *source);
+                let mut on_source: Vec<_> = pre_action
+                    .iter()
+                    .filter(|view| view.pane_id == *source)
+                    .cloned()
+                    .collect();
+                normalize_views(&mut on_source);
+                on_source == expected
+            }
+            None => pre_action == expected,
+        };
+        if !matches {
             return Err(FocusActionError::PreObservationChanged {
                 observed: pre_action,
             });
@@ -397,6 +436,7 @@ fn request_action_if_current_with_client_sample(
     }
     let nonce = FocusNonce::new();
     let event_pane_id = pane_id.clone();
+    let source_pane = source_pane.cloned();
     let anchor = FocusAnchor {
         nonce,
         session_name: session_name.to_owned(),
@@ -408,6 +448,7 @@ fn request_action_if_current_with_client_sample(
         applied_at_ms: None,
         state: FocusIntentState::Requested,
         pre_action,
+        source_pane,
         placement,
         order,
     };
@@ -478,7 +519,7 @@ fn dispatch_action_with_focus(
     mut focus: impl FnMut() -> crate::mux::Result<()>,
 ) -> Result<bool, FocusActionError> {
     let attempts = retries.attempts.max(1);
-    let mut accepted = false;
+    let mut accepted_at_ms = None;
     let mut last_error = None;
     for attempt in 0..attempts {
         if attempt > 0 {
@@ -499,22 +540,30 @@ fn dispatch_action_with_focus(
                 return Ok(false);
             };
             if !still_current() {
-                if accepted && anchor.state == FocusIntentState::Requested {
+                if let Some(applied_at_ms) = accepted_at_ms
+                    && anchor.state == FocusIntentState::Requested
+                {
                     anchor.state = FocusIntentState::Applied;
-                    anchor.applied_at_ms = Some(crate::utils::time::unix_now_ms());
+                    anchor.applied_at_ms = Some(applied_at_ms);
                     store(runtime, &anchor)?;
                 }
                 return Ok(false);
             }
         }
+        // Stamp dispatch start before invoking `focus()` so a post-focus sample
+        // published by the plugin while `zellij pipe` is still returning reads
+        // as post-dispatch (`panes_observed_at_ms >= applied_at_ms`).
+        let dispatch_started_at_ms = crate::utils::time::unix_now_ms();
         match focus() {
-            Ok(()) => accepted = true,
+            Ok(()) => {
+                accepted_at_ms.get_or_insert(dispatch_started_at_ms);
+            }
             Err(err) => last_error = Some(err),
         }
         if attempt + 1 == attempts {
             let _anchor_guard =
                 crate::disk::lock::WorkspaceLock::acquire(&runtime.focus_anchor_lock())?;
-            if !accepted {
+            let Some(applied_at_ms) = accepted_at_ms else {
                 let owns_anchor = load(runtime).is_some_and(|anchor| anchor.nonce == nonce);
                 if owns_anchor {
                     if let Err(clear_err) = fs::remove_file(runtime.focus_anchor_path())
@@ -532,10 +581,9 @@ fn dispatch_action_with_focus(
                 return Err(FocusActionError::Dispatch(
                     last_error.expect("focus retry loop ran at least once"),
                 ));
-            }
+            };
             return match load(runtime) {
                 Some(mut anchor) if anchor.nonce == nonce => {
-                    let applied_at_ms = crate::utils::time::unix_now_ms();
                     anchor.state = FocusIntentState::Applied;
                     anchor.applied_at_ms = Some(applied_at_ms);
                     store(runtime, &anchor)?;
@@ -563,6 +611,7 @@ pub fn execute_action(
         session_name,
         FocusActionRequest {
             pane_id: pane_id.clone(),
+            source_pane: None,
             origin: FocusOrigin::User,
             input_at_ms: None,
             repair_generation: None,
@@ -615,8 +664,84 @@ pub(crate) fn observation_outcome_from(
     let Some(applied_at_ms) = anchor.applied_at_ms else {
         return FocusObservationOutcome::Invalidated;
     };
-    if !observation.presence_known {
-        return if is_fresh(applied_at_ms, now_ms) {
+    let fresh = is_fresh(applied_at_ms, now_ms);
+    let obs_at = observation.panes_observed_at_ms;
+    let pre_request = obs_at.is_some_and(|at| at < anchor.issued_at_ms);
+    let post_dispatch = obs_at.is_some_and(|at| at >= applied_at_ms);
+    if let Some(source) = anchor.source_pane.as_ref() {
+        if !observation.presence_known || !post_dispatch {
+            return if fresh {
+                FocusObservationOutcome::Present
+            } else {
+                FocusObservationOutcome::Failed(FocusFailureReason::NoObservation)
+            };
+        }
+        let mut observed = observation.client_views.clone();
+        normalize_views(&mut observed);
+        if observed.is_empty() {
+            return FocusObservationOutcome::Invalidated;
+        }
+        let observed_by_client: HashMap<_, _> = observed
+            .iter()
+            .map(|view| (&view.client_id, &view.pane_id))
+            .collect();
+        let pre_by_client: HashMap<_, _> = anchor
+            .pre_action
+            .iter()
+            .map(|view| (&view.client_id, &view.pane_id))
+            .collect();
+        let any_on_source =
+            *source != anchor.pane_id && observed.iter().any(|view| view.pane_id == *source);
+        let arrived_on_target = observed.iter().any(|view| {
+            view.pane_id == anchor.pane_id
+                && pre_by_client.get(&view.client_id).copied() != Some(&anchor.pane_id)
+        });
+        let any_on_target = observed.iter().any(|view| view.pane_id == anchor.pane_id);
+        let pre_source_all_left_targetless =
+            anchor.pre_action.iter().any(|view| view.pane_id == *source)
+                && anchor
+                    .pre_action
+                    .iter()
+                    .filter(|view| view.pane_id == *source)
+                    .all(|view| {
+                        observed_by_client.get(&view.client_id).copied() != Some(&anchor.pane_id)
+                    });
+        if !any_on_source
+            && (arrived_on_target || (any_on_target && !pre_source_all_left_targetless))
+        {
+            return FocusObservationOutcome::Confirmed;
+        }
+        if any_on_source {
+            return if fresh {
+                FocusObservationOutcome::Present
+            } else {
+                FocusObservationOutcome::Failed(FocusFailureReason::OffTarget)
+            };
+        }
+        if anchor.pre_action.is_empty()
+            || anchor.pre_action.iter().any(|pre| {
+                observed_by_client
+                    .get(&pre.client_id)
+                    .is_some_and(|current| *current != &pre.pane_id)
+            })
+        {
+            return FocusObservationOutcome::Superseded;
+        }
+        if anchor
+            .pre_action
+            .iter()
+            .any(|pre| !observed_by_client.contains_key(&pre.client_id))
+        {
+            return FocusObservationOutcome::Invalidated;
+        }
+        return if fresh {
+            FocusObservationOutcome::Present
+        } else {
+            FocusObservationOutcome::Failed(FocusFailureReason::OffTarget)
+        };
+    }
+    if !observation.presence_known || pre_request {
+        return if fresh {
             FocusObservationOutcome::Present
         } else {
             FocusObservationOutcome::Fence
@@ -647,8 +772,10 @@ pub(crate) fn observation_outcome_from(
     if observed != expected {
         return FocusObservationOutcome::Superseded;
     }
-    if is_fresh(applied_at_ms, now_ms) {
+    if fresh {
         FocusObservationOutcome::Present
+    } else if post_dispatch {
+        FocusObservationOutcome::Failed(FocusFailureReason::OffTarget)
     } else {
         FocusObservationOutcome::Fence
     }

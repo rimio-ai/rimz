@@ -653,6 +653,7 @@ mod tests {
             applied_at_ms: None,
             state: FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: None,
             order: None,
         };

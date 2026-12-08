@@ -1520,6 +1520,7 @@ fn source_baseline_landing_probe(mux: MuxName, retain_baseline: bool) {
         applied_at_ms: None,
         state: crate::mux::focus_anchor::FocusIntentState::Requested,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     };
@@ -2334,6 +2335,7 @@ fn settled_hidden_focus_push_lands_and_paints_on_both_backends() {
             applied_at_ms: None,
             state: crate::mux::focus_anchor::FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: None,
             order: None,
         };
@@ -2383,6 +2385,7 @@ fn a_jump_takes_a_slot_inline_and_an_abandoned_jump_returns_it() {
         applied_at_ms: None,
         state: crate::mux::focus_anchor::FocusIntentState::Requested,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     };
@@ -2427,6 +2430,7 @@ fn jump_anchor(rig: &Rig, target: PaneId) -> crate::mux::focus_anchor::FocusAnch
         applied_at_ms: None,
         state: crate::mux::focus_anchor::FocusIntentState::Requested,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     }
@@ -3450,6 +3454,7 @@ fn hidden_intent_only_drains_its_owner() {
             applied_at_ms: None,
             state: crate::mux::focus_anchor::FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             order: None,
         };
         crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();

@@ -4004,7 +4004,13 @@ path = "crates/rimz/src/mux"
 # `MuxBackend::server_socket_name` lets room teardown snapshot a session's non-display server-socket name before `kill_session` drops its index row, and lets pane-pid backfill stay pure (+1).
 # ObservedInput, ObservedInput::{deadline, input_at_or_after}, and InputSource::observe_input share unexcluded pane input timing alongside corroborated typing deadlines (+4).
 # `MuxBackend::focus_pane_from` routes sidebar-pane focus and strand repair through the Zellij presence plugin for clients viewing the source sidebar pane, delegating to `focus_pane` on tmux (+1).
-surface-budget = 353
+# `focus_anchor::FocusFailureReason` distinguishes off-target focus misses from absent post-dispatch observations at the focus-anchor bound (+1).
+surface-budget = 354
+
+[[verdict]]
+kind = "item"
+key = "mux::focus_anchor::FocusFailureReason"
+reason = "Carries whether an applied focus anchor failed at its observation bound due to an off-target observation or no post-dispatch observation."
 
 [[verdict]]
 kind = "item"

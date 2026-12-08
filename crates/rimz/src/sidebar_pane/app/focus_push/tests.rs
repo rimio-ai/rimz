@@ -180,6 +180,7 @@ fn request_threads_in_reverse_order_cannot_overwrite_the_latest_click() {
             &rig.source.room.session_name,
             crate::mux::focus_anchor::FocusActionRequest {
                 pane_id: a.clone(),
+                source_pane: None,
                 origin: crate::mux::focus_anchor::FocusOrigin::User,
                 input_at_ms: None,
                 repair_generation: None,
@@ -403,6 +404,7 @@ fn cross_tab_push_reaches_the_other_attachment_before_dispatch() {
             applied_at_ms: None,
             state: crate::mux::focus_anchor::FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: None,
             order: None,
         };
@@ -694,6 +696,7 @@ impl TraceRig {
             applied_at_ms: None,
             state: crate::mux::focus_anchor::FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: None,
             order: None,
         }
@@ -1152,6 +1155,7 @@ fn stale_push_carries_rows_and_spends_fit_time_from_the_click_deadline() {
             applied_at_ms: None,
             state: FocusIntentState::Requested,
             pre_action: Vec::new(),
+            source_pane: None,
             placement: None,
             order: None,
         };

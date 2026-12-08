@@ -131,9 +131,14 @@ pub(crate) fn focus_intent_confirmed_from(
     if intent.state != crate::mux::focus_anchor::FocusIntentState::Applied {
         return false;
     }
-    let pulled_confirms = pulled
+    if intent.source_pane.is_some() {
+        return crate::mux::focus_anchor::observation_outcome_from(intent, pulled, false, now_ms)
+            == crate::mux::focus_anchor::FocusObservationOutcome::Confirmed;
+    }
+    let pulled_fresh = pulled
         .panes_observed_at_ms
-        .is_some_and(|observed_at_ms| observed_at_ms >= intent.issued_at_ms)
+        .is_some_and(|observed_at_ms| observed_at_ms >= intent.issued_at_ms);
+    let pulled_confirms = pulled_fresh
         && !pulled.client_views.is_empty()
         && pulled
             .client_views

@@ -69,6 +69,7 @@ fn anchor(pane_id: PaneId, stamp_ms: u64) -> FocusAnchor {
         applied_at_ms: Some(stamp_ms),
         state: crate::mux::focus_anchor::FocusIntentState::Applied,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     }
@@ -986,6 +987,81 @@ fn multi_pane_focus_dump_does_not_confirm_intent() {
 
     assert!(!focus_intent_confirmed(
         &snapshot,
+        &store,
+        &anchor(target, 11),
+        12,
+    ));
+}
+
+#[test]
+fn source_routed_focus_intent_confirms_without_clientless_events() {
+    let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_0");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let other = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let third = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let view = |id: u32, pane: &PaneId| crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(id),
+        pane_id: pane.clone(),
+    };
+
+    let mut source_routed = anchor(target.clone(), 11);
+    source_routed.source_pane = Some(sidebar.clone());
+    source_routed.pre_action = vec![view(1, &other), view(2, &third)];
+
+    // Two-client room with lagged work-pane cache: clicker moves to target while unrelated
+    // client stays elsewhere (and a third joins). Source-routed confirms, unrouted does not.
+    let mut moved = pulled(
+        vec![
+            pane("terminal_1", "zsh"),
+            pane("terminal_2", "zsh"),
+            pane("terminal_3", "zsh"),
+        ],
+        12,
+    );
+    moved.pane_session_name = Some("rimz-test".to_owned());
+    moved.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    moved.panes_observed_at_ms = Some(12);
+    moved.client_views = vec![view(1, &target), view(2, &third), view(3, &other)];
+    assert!(focus_intent_confirmed(
+        &moved,
+        &EventStore::default(),
+        &source_routed,
+        12,
+    ));
+    assert!(!focus_intent_confirmed(
+        &moved,
+        &EventStore::default(),
+        &anchor(target.clone(), 11),
+        12,
+    ));
+
+    // Bystander already on target while clicker remains on source sidebar must NOT confirm.
+    let mut bystander_on_target = source_routed.clone();
+    bystander_on_target.pre_action = vec![view(1, &sidebar), view(2, &target)];
+    let mut missed = moved.clone();
+    missed.client_views = vec![view(1, &sidebar), view(2, &target)];
+    assert!(!focus_intent_confirmed(
+        &missed,
+        &EventStore::default(),
+        &bystander_on_target,
+        12,
+    ));
+
+    // Client-less singleton FocusChanged confirms unrouted anchors, NOT source-routed ones.
+    let mut stale = pulled(vec![pane("terminal_1", "zsh")], 10);
+    stale.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    let mut store = EventStore::default();
+    append(
+        &mut store,
+        12,
+        SidebarEvent::FocusChanged {
+            focused: vec![target.clone()],
+            unfocused: Vec::new(),
+        },
+    );
+    assert!(!focus_intent_confirmed(&stale, &store, &source_routed, 12));
+    assert!(focus_intent_confirmed(
+        &stale,
         &store,
         &anchor(target, 11),
         12,

@@ -914,6 +914,7 @@ fn assert_failed_dispatch_restores_baseline(mux: MuxName) {
         "rimz-test",
         FocusActionRequest {
             pane_id: picked.clone(),
+            source_pane: None,
             origin: FocusOrigin::User,
             input_at_ms: None,
             repair_generation: None,
@@ -1019,13 +1020,14 @@ fn failed_zellij_dispatch_restores_baseline_while_sidebar_is_focused() {
     assert_failed_dispatch_restores_baseline(MuxName::Zellij);
 }
 
-/// Rules out the hypothesized late-confirmation A→B→A revert.
+/// Rules out the hypothesized late-confirmation A→B→A revert through `Fence`.
 #[test]
 fn clicked_selection_stays_painted_through_late_native_confirmation_and_fence() {
-    let mut rig = Rig::new();
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let mut rig = Rig::with_clock(None, BodyLens::default(), None, clock);
     let baseline = zellij("terminal_1");
     let target = zellij("terminal_2");
-    let issued = crate::utils::time::unix_now_ms() - 2_600;
+    let issued = rig.state.pane.clock.now_ms();
     let mut native = snapshot_with_focused_pane(&rig.ws, baseline.clone());
     native.presence = Some(crate::store::snapshot::SidebarPresence::Active);
     native.client_views = vec![crate::pane::ClientPaneView {
@@ -1036,10 +1038,9 @@ fn clicked_selection_stays_painted_through_late_native_confirmation_and_fence() 
     rig.fold(native.clone(), SnapshotSource::Produced);
     rig.state.pane.dirty = true;
     rig.state
-        .paint_now(&mut rig.terminal, Instant::now())
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
         .unwrap();
     let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
-    let now = Instant::now();
     rig.state
         .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
         .unwrap();
@@ -1050,30 +1051,36 @@ fn clicked_selection_stays_painted_through_late_native_confirmation_and_fence() 
     );
     let (tx, rx) = std::sync::mpsc::sync_channel(16);
     rig.state.pane.observe_tx = tx;
-    native.panes_observed_at_ms = Some(issued + 500);
-    rig.fold(native.clone(), SnapshotSource::Produced);
-    rig.state
-        .paint_now(&mut rig.terminal, now + Duration::from_millis(500))
-        .unwrap();
-    assert_eq!(rig.view().ui().drawn_selection, Some(target.to_string()));
     let mut anchor = applied_focus_anchor(target.clone(), 2, issued, None);
     anchor.pre_action = native.client_views.clone();
     crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.pane.clock.advance(Duration::from_millis(500));
     rig.fold(native.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+    assert_eq!(rig.view().ui().drawn_selection, Some(target.to_string()));
+    // Advance past the observation bound with unknown presence (an anchor without source_pane
+    // fences stale A without failing).
+    rig.state.pane.clock.advance(Duration::from_millis(2_100));
+    let mut unknown_presence = native.clone();
+    unknown_presence.presence = None;
+    rig.fold(unknown_presence, SnapshotSource::Produced);
     assert!(
         rig.view().ctx().current.focused_pane.is_none(),
         "aged anchor fences stale A"
     );
     rig.state
-        .paint_now(&mut rig.terminal, now + Duration::from_millis(2_600))
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
         .unwrap();
     assert_eq!(rig.view().ui().drawn_selection, Some(target.to_string()));
+    rig.state.pane.clock.advance(Duration::from_millis(400));
     native.focused_pane = Some(target.clone());
     native.client_views[0].pane_id = target.clone();
     native.panes_observed_at_ms = Some(issued + 3_000);
     rig.fold(native, SnapshotSource::Produced);
     rig.state
-        .paint_now(&mut rig.terminal, now + Duration::from_millis(3_000))
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
         .unwrap();
     assert_eq!(rig.view().ui().drawn_selection, Some(target.to_string()));
     for message in rx.try_iter() {
@@ -1299,6 +1306,7 @@ fn fenced_request(
         "rimz-test",
         FocusActionRequest {
             pane_id: zellij("terminal_9"),
+            source_pane: None,
             origin: FocusOrigin::AutomaticRepair,
             input_at_ms: None,
             repair_generation: Some(3),
@@ -1853,6 +1861,7 @@ fn applied_focus_anchor(
         applied_at_ms: Some(stamp_ms),
         state: crate::mux::focus_anchor::FocusIntentState::Applied,
         pre_action: Vec::new(),
+        source_pane: None,
         order,
     }
 }
@@ -4715,5 +4724,1917 @@ fn pending_read_mark_does_not_suppress_newer_manual_unread_and_failed_write_skip
     assert!(
         rig.next_request().is_some(),
         "a failed read-mark write must still request a convergence fold"
+    );
+}
+
+#[test]
+fn source_routed_focus_miss_at_bound_rolls_back_with_notice_diag_and_retirement() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    rig.state.pane.diag = diag.clone();
+
+    let mut snap = snapshot_with_focused_pane(&rig.ws, baseline.clone());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: baseline.clone(),
+    }];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // Click card B (row 1).
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    assert_eq!(rig.view().ui().selected_pane, Some(target.clone()));
+    let input = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let started_ms = rig.state.pane.clock.now_ms();
+
+    // Dispatch completes 300 ms later (simulating cross-tab paint wait).
+    rig.state.pane.clock.advance(Duration::from_millis(300));
+    let applied_ms = rig.state.pane.clock.now_ms();
+    let pre_action = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(started_ms),
+        issued_at_ms: started_ms + 50,
+        applied_at_ms: Some(applied_ms),
+        state: FocusIntentState::Applied,
+        pre_action: pre_action.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input,
+                nonce: anchor.nonce,
+            },
+        )
+        .unwrap();
+
+    // At started_ms + FOCUS_ANCHOR_FRESH (still 300 ms before applied_ms + FOCUS_ANCHOR_FRESH),
+    // rollback and pending_input_focus must stay alive while the anchor is still open.
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH - Duration::from_millis(300));
+    let mut off_target = snap.clone();
+    off_target.focused_pane = Some(own.clone());
+    off_target.viewed_panes = vec![own.clone()];
+    off_target.client_views = pre_action;
+    off_target.panes_observed_at_ms = Some(applied_ms + 100);
+    rig.fold(off_target.clone(), SnapshotSource::Produced);
+    assert_eq!(rig.view().ctx().pending_input_focus, Some(target.clone()));
+    assert!(rig.view().ctx().focus_rollback.is_some());
+    assert_eq!(rig.view().ui().selected_pane, Some(target));
+    assert!(rig.view().ui().notice.is_none());
+
+    // Advance past applied_ms + FOCUS_ANCHOR_FRESH: off-target post-dispatch observation fails.
+    rig.state.pane.clock.advance(Duration::from_millis(301));
+    rig.fold(off_target, SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    assert_eq!(
+        rig.view().ui().drawn_selection,
+        Some(baseline.to_string()),
+        "failed focus at observation bound must roll back selection to baseline"
+    );
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+    );
+    assert!(rig.view().ctx().pending_input_focus.is_none());
+    assert!(rig.view().ctx().focus_rollback.is_none());
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "failed anchor must be retired on disk"
+    );
+    let log = std::fs::read_to_string(diag.log_path().unwrap()).expect("focus diag log");
+    let events: Vec<_> = log
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<crate::diag::record::DiagEnvelope>(line)
+                .unwrap()
+                .event
+        })
+        .collect();
+    assert_eq!(
+        events.len(),
+        1,
+        "exactly one failure diag record: {events:?}"
+    );
+    assert!(matches!(
+        &events[0],
+        crate::diag::record::DiagEvent::SidebarKeyFailed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+            error,
+            ..
+        } if error.contains("did not land")
+    ));
+}
+
+#[test]
+fn plugin_route_focus_with_no_post_dispatch_observation_fails_at_bound() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    rig.state.pane.diag = diag.clone();
+
+    let mut snap = snapshot_with_focused_pane(&rig.ws, baseline.clone());
+    snap.presence = None;
+    snap.client_views.clear();
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let now_ms = rig.state.pane.clock.now_ms();
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(now_ms),
+        issued_at_ms: now_ms,
+        applied_at_ms: Some(now_ms),
+        state: FocusIntentState::Applied,
+        pre_action: vec![crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: own.clone(),
+        }],
+        source_pane: Some(own),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input,
+                nonce: anchor.nonce,
+            },
+        )
+        .unwrap();
+
+    // Dead plugin: no post-dispatch observation arrives. Maintenance at the bound fails it.
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(1));
+    rig.state.run_maintenance(&mut rig.terminal);
+    rig.flush_effects();
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    assert_eq!(rig.view().ui().drawn_selection, Some(baseline.to_string()));
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+    );
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
+    let log = std::fs::read_to_string(diag.log_path().unwrap()).expect("focus diag log");
+    assert!(log.contains("sidebar_key_failed"));
+    assert!(log.contains("no post-dispatch"));
+}
+
+#[test]
+fn tmux_focus_miss_with_presence_refresh_fails_and_unknown_presence_fences() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = tmux("%0");
+    let baseline = tmux("%1");
+    let target = tmux("%2");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    rig.state.pane.config.room.mux = MuxName::Tmux;
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    rig.state.pane.diag = diag.clone();
+
+    let start_ms = rig.state.pane.clock.now_ms();
+    let mut snap = tmux_focus_snapshot(&rig, "@3", start_ms);
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    let mut panes: Vec<_> = snap.rows().filter_map(|row| row.pane.clone()).collect();
+    let mut sidebar_pane = pane("%0", "@1");
+    sidebar_pane.pane_id = own.clone();
+    sidebar_pane.view_kind = Some(crate::ids::ViewKind::Window);
+    sidebar_pane.command = Some("rimz-sidebar".into());
+    panes.push(sidebar_pane);
+    let mut frame = crate::sidebar::frame::assemble_frame(panes.clone(), start_ms, "rimz-test");
+    frame.client_views = snap.client_views.clone();
+    frame.client_view_fresh = true;
+    frame.client_view_at_ms = Some(start_ms);
+    frame.presence = Some(crate::store::snapshot::PresenceSample {
+        sampled_at_ms: start_ms,
+        human_clients: 1,
+        last_input_ms: Some(start_ms),
+        client_input_ms: Default::default(),
+        client_views: snap.client_views.clone(),
+    });
+    frame.presence_views_at_ms = Some(start_ms);
+    rig.deliver(FetchUpdate::Fold {
+        fold: Arc::new(WorkspaceFold {
+            sampled_at: rig.state.pane.clock.now(),
+            workspace: crate::sidebar::enrich::WorkspaceSnapshot(snap.clone()),
+            frame: Some(Arc::new(frame.clone())),
+        }),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // Click %2 on tmux (anchor without source_pane).
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued_ms = rig.state.pane.clock.now_ms();
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued_ms),
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms + 50),
+        state: FocusIntentState::Applied,
+        pre_action: snap.client_views.clone(),
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input,
+                nonce: anchor.nonce,
+            },
+        )
+        .unwrap();
+
+    // 1 s tmux presence refresh updates presence_views_at_ms while topology observed_at_ms stays
+    // stale (simulating 10 s EVENT_PANE_TTL): client is still on %1.
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(51));
+    let refresh_ms = issued_ms + 1_050;
+    frame.presence.as_mut().unwrap().sampled_at_ms = refresh_ms;
+    frame.presence_views_at_ms = Some(refresh_ms);
+    rig.deliver(FetchUpdate::Fold {
+        fold: Arc::new(WorkspaceFold {
+            sampled_at: rig.state.pane.clock.now(),
+            workspace: crate::sidebar::enrich::WorkspaceSnapshot(snap),
+            frame: Some(Arc::new(frame)),
+        }),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    assert_eq!(rig.view().ui().drawn_selection, Some(baseline.to_string()));
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+    );
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
+    let log = std::fs::read_to_string(diag.log_path().unwrap()).expect("tmux diag log");
+    assert!(log.contains("sidebar_key_failed"));
+
+    // Part 2: unknown presence on a tmux anchor without source_pane still fences (no
+    // rollback/notice).
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    rig.view().ui().notice = None;
+    let input2 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued2 = rig.state.pane.clock.now_ms();
+    let anchor2 = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued2),
+        issued_at_ms: issued2,
+        applied_at_ms: Some(issued2),
+        state: FocusIntentState::Applied,
+        pre_action: vec![crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Tmux("test-client".to_owned()),
+            pane_id: baseline,
+        }],
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor2).unwrap();
+    rig.state.fold_focus_intent(anchor2.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input2,
+                nonce: anchor2.nonce,
+            },
+        )
+        .unwrap();
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(1));
+    let mut unknown_frame = crate::sidebar::frame::assemble_frame(panes, issued2, "rimz-test");
+    unknown_frame.presence = None;
+    unknown_frame.client_view_fresh = false;
+    unknown_frame.client_view_at_ms = None;
+    unknown_frame.presence_views_at_ms = None;
+    let mut unknown_snap = tmux_focus_snapshot(&rig, "@3", issued2);
+    unknown_snap.presence = None;
+    rig.deliver(FetchUpdate::Fold {
+        fold: Arc::new(WorkspaceFold {
+            sampled_at: rig.state.pane.clock.now(),
+            workspace: crate::sidebar::enrich::WorkspaceSnapshot(unknown_snap),
+            frame: Some(Arc::new(unknown_frame)),
+        }),
+        phase: FetchPhase::Final,
+        source: SnapshotSource::Produced,
+    });
+    assert_eq!(rig.view().ui().selected_pane, Some(target));
+    assert!(rig.view().ui().notice.is_none());
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_some(),
+        "unknown presence on tmux anchor without source_pane keeps Fence without retiring"
+    );
+}
+
+#[test]
+fn two_client_landed_jump_and_supersede_never_roll_back_or_show_notice() {
+    use crate::mux::focus_anchor::{FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let third = zellij("terminal_3");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    rig.state.pane.diag = diag.clone();
+
+    let mut snap = snapshot_with_panes(
+        &rig.ws,
+        vec![
+            pane("terminal_1", "tab_1"),
+            pane("terminal_2", "tab_2"),
+            pane("terminal_3", "tab_3"),
+        ],
+    );
+    snap.own_view = Some(crate::store::snapshot::SidebarOwnView {
+        sibling_count: 1,
+        working_pane_ids: vec![baseline.clone()],
+        own_view_is_daemon: false,
+    });
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.focused_pane = Some(baseline.clone());
+    snap.viewed_panes = vec![own.clone(), baseline.clone(), third.clone()];
+    snap.client_views = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: baseline.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: third.clone(),
+        },
+    ];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // Case 1: client 1 clicks target while client 2 stays on third -> confirms cleanly.
+    rig.state.pane.clock.advance(Duration::from_millis(10));
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued_ms = rig.state.pane.clock.now_ms();
+    let pre1 = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: own.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: third.clone(),
+        },
+    ];
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued_ms),
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms),
+        state: FocusIntentState::Applied,
+        pre_action: pre1,
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input,
+                nonce: anchor.nonce,
+            },
+        )
+        .unwrap();
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_some(),
+        "pre-request observation must keep anchor open until post-click landing arrives"
+    );
+
+    rig.state.pane.clock.advance(Duration::from_millis(50));
+    let mut landed = snap.clone();
+    landed.focused_pane = Some(target.clone());
+    landed.viewed_panes = vec![own.clone(), target.clone(), third.clone()];
+    landed.client_views = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: target.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: third.clone(),
+        },
+    ];
+    landed.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(landed.clone(), SnapshotSource::Produced);
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
+    assert_eq!(rig.view().ui().selected_pane, Some(target.clone()));
+    assert!(rig.view().ui().notice.is_none());
+
+    // Case 2: user moves on to third before bound -> supersedes with no rollback or notice.
+    rig.state.pane.clock.advance(Duration::from_millis(10));
+    let row0 = rig.state.pane.ui.interactions.line_for_row(0).unwrap() as u16;
+    rig.state
+        .apply_input(
+            [Wakeup::MouseClick {
+                column: 1,
+                row: row0,
+            }],
+            &mut rig.terminal,
+        )
+        .unwrap();
+    let input2 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued2 = rig.state.pane.clock.now_ms();
+    let pre2 = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: target.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: third.clone(),
+        },
+    ];
+    let anchor2 = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: baseline.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued2),
+        issued_at_ms: issued2,
+        applied_at_ms: Some(issued2),
+        state: FocusIntentState::Applied,
+        pre_action: pre2,
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor2).unwrap();
+    rig.state.fold_focus_intent(anchor2.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input2,
+                nonce: anchor2.nonce,
+            },
+        )
+        .unwrap();
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_some(),
+        "anchor2 stays open until client 1 moves elsewhere"
+    );
+
+    rig.state.pane.clock.advance(Duration::from_millis(50));
+    let mut moved_on = landed;
+    moved_on.focused_pane = Some(third.clone());
+    moved_on.viewed_panes = vec![own.clone(), third.clone()];
+    moved_on.client_views = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: third.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: third.clone(),
+        },
+    ];
+    moved_on.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(moved_on.clone(), SnapshotSource::Produced);
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
+    assert_eq!(rig.view().ui().selected_pane, Some(third.clone()));
+    assert!(rig.view().ui().notice.is_none());
+
+    // Case 3: a newer click before the first click's bound replaces the anchor and lands cleanly.
+    rig.state.pane.clock.advance(Duration::from_millis(10));
+    rig.state
+        .apply_input(
+            [Wakeup::MouseClick {
+                column: 1,
+                row: row0,
+            }],
+            &mut rig.terminal,
+        )
+        .unwrap();
+    let input3 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued3 = rig.state.pane.clock.now_ms();
+    let anchor3 = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: baseline,
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued3),
+        issued_at_ms: issued3,
+        applied_at_ms: Some(issued3),
+        state: FocusIntentState::Applied,
+        pre_action: moved_on.client_views.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor3).unwrap();
+    rig.state.fold_focus_intent(anchor3.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input3,
+                nonce: anchor3.nonce,
+            },
+        )
+        .unwrap();
+
+    // Before anchor3 reaches its bound, the user clicks target instead.
+    rig.state.pane.clock.advance(Duration::from_millis(200));
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input4 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued4 = rig.state.pane.clock.now_ms();
+    let anchor4 = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued4),
+        issued_at_ms: issued4,
+        applied_at_ms: Some(issued4),
+        state: FocusIntentState::Applied,
+        pre_action: moved_on.client_views.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor4).unwrap();
+    rig.state.fold_focus_intent(anchor4.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input4,
+                nonce: anchor4.nonce,
+            },
+        )
+        .unwrap();
+    rig.state.pane.clock.advance(Duration::from_millis(50));
+    let mut landed4 = moved_on;
+    landed4.focused_pane = Some(target.clone());
+    landed4.viewed_panes = vec![own, target.clone(), third.clone()];
+    landed4.client_views = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: target.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: third,
+        },
+    ];
+    landed4.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(landed4, SnapshotSource::Produced);
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_none());
+    assert_eq!(rig.view().ui().selected_pane, Some(target));
+    assert!(rig.view().ui().notice.is_none());
+    assert!(
+        diag.log_path().is_none_or(|path| !path.exists()),
+        "landed and superseded jumps must emit no SidebarKeyFailed diag"
+    );
+}
+
+#[test]
+fn automatic_repair_failure_at_bound_logs_failed_repair_and_retires_anchor() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let sibling = zellij("terminal_1");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let mut snap = snapshot_with_focused_pane(&rig.ws, own.clone());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+
+    let issued_ms = rig.state.pane.clock.now_ms();
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: sibling,
+        origin: FocusOrigin::AutomaticRepair,
+        repair_generation: Some(7),
+        input_at_ms: None,
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms),
+        state: FocusIntentState::Applied,
+        pre_action: snap.client_views.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor);
+
+    crate::diag::focus_repair::take_appends();
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(1));
+    snap.panes_observed_at_ms = Some(issued_ms + 100);
+    rig.fold(snap, SnapshotSource::Produced);
+
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "failed AutomaticRepair anchor must be retired on disk"
+    );
+    assert_eq!(
+        crate::diag::focus_repair::take_appends(),
+        1,
+        "failed AutomaticRepair must append one FocusRepairRecord"
+    );
+}
+
+#[test]
+fn stale_anchor_failure_for_same_target_does_not_roll_back_newer_dispatched_click() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+
+    let mut snap = snapshot_with_focused_pane(&rig.ws, baseline.clone());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: baseline.clone(),
+    }];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // First click on target creates anchor1 (nonce1).
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input1 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued1 = rig.state.pane.clock.now_ms();
+    let pre1 = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+    let anchor1 = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued1),
+        issued_at_ms: issued1,
+        applied_at_ms: Some(issued1),
+        state: FocusIntentState::Applied,
+        pre_action: pre1.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    let mut off_target = snap;
+    off_target.focused_pane = Some(own);
+    off_target.client_views = pre1;
+    off_target.panes_observed_at_ms = Some(issued1);
+    rig.fold(off_target.clone(), SnapshotSource::Produced);
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor1).unwrap();
+    rig.state.fold_focus_intent(anchor1.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input1,
+                nonce: anchor1.nonce,
+            },
+        )
+        .unwrap();
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_some());
+
+    // User clicks target again before anchor1's bound and receives a newer nonce (nonce2),
+    // while anchor1 (nonce1) is still observed past its bound.
+    rig.state.pane.clock.advance(Duration::from_millis(500));
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input2 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let nonce2 = crate::ids::FocusNonce::new();
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input2,
+                nonce: nonce2,
+            },
+        )
+        .unwrap();
+
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH - Duration::from_millis(499));
+    off_target.panes_observed_at_ms = Some(issued1 + 200);
+    rig.fold(off_target, SnapshotSource::Produced);
+
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "stale anchor1 must retire at its bound"
+    );
+    assert_eq!(
+        rig.view().ctx().focus_rollback.as_ref().map(|rb| rb.input),
+        Some(input2),
+        "stale anchor1 failure must not roll back newer dispatched click"
+    );
+    assert_eq!(rig.view().ctx().pending_input_focus, Some(target.clone()));
+    assert_eq!(rig.view().ui().selected_pane, Some(target));
+    assert!(rig.view().ui().notice.is_none());
+}
+
+#[test]
+fn prior_anchor_failure_does_not_roll_back_newer_unacked_click_on_same_target() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+
+    let mut snap = snapshot_with_focused_pane(&rig.ws, baseline.clone());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: baseline,
+    }];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // First click on target creates anchor1 (nonce1).
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input1 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let issued1 = rig.state.pane.clock.now_ms();
+    let pre1 = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+    let anchor1 = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued1),
+        issued_at_ms: issued1,
+        applied_at_ms: Some(issued1),
+        state: FocusIntentState::Applied,
+        pre_action: pre1.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    let mut off_target = snap;
+    off_target.focused_pane = Some(own);
+    off_target.client_views = pre1;
+    off_target.panes_observed_at_ms = Some(issued1);
+    rig.fold(off_target.clone(), SnapshotSource::Produced);
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor1).unwrap();
+    rig.state.fold_focus_intent(anchor1.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input1,
+                nonce: anchor1.nonce,
+            },
+        )
+        .unwrap();
+    assert!(crate::mux::focus_anchor::load(&rig.runtime).is_some());
+
+    // User clicks target again while anchor1 is open, recording anchor_before_input = Some(nonce1),
+    // and click 2 has not yet been acked when anchor1 hits its bound.
+    rig.state.pane.clock.advance(Duration::from_millis(500));
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input2 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    assert_eq!(
+        rig.view()
+            .ctx()
+            .focus_rollback
+            .as_ref()
+            .unwrap()
+            .anchor_before_input,
+        Some(anchor1.nonce),
+    );
+
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH - Duration::from_millis(499));
+    off_target.panes_observed_at_ms = Some(issued1 + 200);
+    rig.fold(off_target, SnapshotSource::Produced);
+
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "prior anchor1 must retire at its bound"
+    );
+    assert_eq!(
+        rig.view().ctx().focus_rollback.as_ref().map(|rb| rb.input),
+        Some(input2),
+        "prior anchor1 failure must not roll back newer unacked click"
+    );
+    assert_eq!(rig.view().ctx().pending_input_focus, Some(target.clone()));
+    assert_eq!(rig.view().ui().selected_pane, Some(target));
+    assert!(rig.view().ui().notice.is_none());
+}
+
+#[test]
+fn carried_over_zellij_views_past_bound_do_not_fail_as_off_target() {
+    use crate::mux::focus_anchor::{
+        FOCUS_ANCHOR_FRESH, FocusAnchor, FocusFailureReason, FocusIntentState,
+        FocusObservationOutcome, FocusPresentation,
+    };
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let target = zellij("terminal_2");
+    let ws = workspace();
+
+    let issued_ms = clock.now_ms();
+    let applied_ms = issued_ms + 50;
+    let carried_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+
+    // Mirrors `enrich_core` after `frame_client_view` carries prior Zellij views on client-read
+    // failure: `snap` carries `presence: Some(Active)` and a post-dispatch `panes_observed_at_ms`,
+    // while `frame` marks `client_view_fresh = false` with `presence_views_at_ms = None`.
+    let mut snap = snapshot_with_focused_pane(&ws, own.clone());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.client_views = carried_views.clone();
+    snap.panes_observed_at_ms = Some(applied_ms + 500);
+
+    let mut panes: Vec<_> = snap.rows().filter_map(|row| row.pane.clone()).collect();
+    let mut sidebar_pane = pane("terminal_0", "tab_1");
+    sidebar_pane.pane_id = own.clone();
+    sidebar_pane.command = Some("rimz-sidebar".into());
+    panes.push(sidebar_pane);
+    let mut frame = crate::sidebar::frame::assemble_frame(panes, applied_ms + 500, "rimz-test");
+    frame.client_views = carried_views.clone();
+    frame.client_view_fresh = false;
+    frame.client_view_at_ms = None;
+    frame.client_sample_withheld = false;
+    frame.presence = Some(crate::store::snapshot::PresenceSample {
+        sampled_at_ms: issued_ms.saturating_sub(1_000),
+        human_clients: 1,
+        last_input_ms: None,
+        client_input_ms: Default::default(),
+        client_views: carried_views.clone(),
+    });
+    frame.presence_views_at_ms = None;
+
+    let bound_ms = applied_ms + FOCUS_ANCHOR_FRESH.as_millis() as u64 + 1;
+    let events = EventStore::default();
+    let mut ctx = ViewContext::new(snap, clock.now());
+    let mut ui = ViewState::default();
+
+    let without_source = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued_ms),
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(applied_ms),
+        state: FocusIntentState::Applied,
+        pre_action: carried_views.clone(),
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    let (presentation, outcome) = ctx.pending_focus_intent(
+        &mut ui,
+        Some(&without_source),
+        Some(&frame),
+        &events,
+        bound_ms,
+    );
+    assert!(
+        matches!(presentation, Some(FocusPresentation::Fence)),
+        "carried-over Zellij views without source_pane must fence as unknown presence, got {presentation:?} / {outcome:?}"
+    );
+    assert_eq!(outcome, None);
+
+    let source_routed = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target,
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued_ms),
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(applied_ms),
+        state: FocusIntentState::Applied,
+        pre_action: carried_views,
+        source_pane: Some(own),
+        placement: None,
+        order: None,
+    };
+    let (presentation, outcome) = ctx.pending_focus_intent(
+        &mut ui,
+        Some(&source_routed),
+        Some(&frame),
+        &events,
+        bound_ms,
+    );
+    assert!(presentation.is_none());
+    assert_eq!(
+        outcome,
+        Some(FocusObservationOutcome::Failed(
+            FocusFailureReason::NoObservation
+        )),
+        "carried-over Zellij views on a source-routed anchor must report NoObservation, not OffTarget"
+    );
+}
+
+#[test]
+fn plugin_route_user_action_from_work_pane_cache_fails_on_miss_and_confirms_with_placement_on_hit()
+{
+    use crate::mux::focus_anchor::{
+        FOCUS_ANCHOR_FRESH, FocusActionRequest, FocusIntentState, FocusPlacement,
+    };
+    use crate::mux::zellij::pane_topology::{
+        PaneTopologyCache, TopologyClientView, TopologyClients, ZellijPaneId,
+    };
+
+    let own = zellij("terminal_0");
+    let work = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let bystander = zellij("terminal_3");
+    let clock = LoopClock::play(Timestamp::now());
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    rig.state.pane.diag = diag.clone();
+
+    let mut snap = snapshot_with_panes(
+        &rig.ws,
+        vec![
+            pane("terminal_1", "tab_1"),
+            pane("terminal_2", "tab_2"),
+            pane("terminal_3", "tab_3"),
+        ],
+    );
+    snap.pane_session_name = Some("rimz-test".to_owned());
+    snap.own_view = Some(SidebarOwnView {
+        sibling_count: 1,
+        working_pane_ids: vec![work.clone()],
+        own_view_is_daemon: false,
+    });
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.focused_pane = Some(work.clone());
+    snap.viewed_panes = vec![own.clone(), work.clone()];
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: work.clone(),
+    }];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+    assert_eq!(rig.view().ui().baseline_pane, Some(work.clone()));
+
+    let write_cache = |runtime: &RuntimePaths, views: Vec<TopologyClientView>| {
+        let path = runtime.lane_path("pane-topology.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let cache = PaneTopologyCache {
+            session_name: "rimz-test".to_owned(),
+            produced_at_ms: crate::utils::time::unix_now_ms(),
+            writer: None,
+            focused_pane: Some(1),
+            clients: Some(TopologyClients {
+                human_clients: Some(views.len() as u32),
+                viewed_panes: Some(vec![1]),
+                views,
+            }),
+            clients_withheld: false,
+            panes: Vec::new(),
+        };
+        std::fs::write(path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    };
+
+    // Part 1 (1b): fresh pre-click cache still has client 1 on work pane W; click focuses
+    // sidebar S, pipe misses leaving client 1 on S -> rollback, notice, and diag at bound.
+    write_cache(
+        &rig.runtime,
+        vec![TopologyClientView {
+            client_id: 1,
+            pane_id: ZellijPaneId::Terminal(1),
+        }],
+    );
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let backend = crate::mux::backend_for(MuxName::Zellij);
+    let nonce = crate::mux::focus_anchor::request_user_action(
+        backend.as_ref(),
+        &rig.runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: target.clone(),
+            source_pane: Some(&own),
+            origin: FocusOrigin::User,
+            input_at_ms: Some(rig.state.pane.clock.now_ms()),
+            repair_generation: None,
+            expected_pre_action: None,
+            placement: None,
+            order: None,
+        },
+        || true,
+    )
+    .expect("request_user_action against fresh work-pane cache");
+    let mut anchor = crate::mux::focus_anchor::load(&rig.runtime).expect("stored anchor");
+    assert_eq!(anchor.nonce, nonce);
+    assert_eq!(anchor.source_pane, Some(own.clone()));
+    assert_eq!(
+        anchor.pre_action,
+        vec![crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: work.clone(),
+        }]
+    );
+    let applied_ms = rig.state.pane.clock.now_ms().max(anchor.issued_at_ms);
+    anchor.issued_at_ms = applied_ms;
+    anchor.state = FocusIntentState::Applied;
+    anchor.applied_at_ms = Some(applied_ms);
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor.clone());
+    rig.state
+        .on_wakeup(&mut rig.terminal, Wakeup::FocusDispatched { input, nonce })
+        .unwrap();
+
+    // Post-dispatch observation: click moved client 1 onto sidebar S, pipe missed.
+    let mut missed = snap.clone();
+    missed.focused_pane = Some(own.clone());
+    missed.viewed_panes = vec![own.clone()];
+    missed.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+    missed.panes_observed_at_ms = Some(applied_ms + 20);
+    let advance_to = applied_ms + FOCUS_ANCHOR_FRESH.as_millis() as u64 + 10;
+    let delta = advance_to.saturating_sub(rig.state.pane.clock.now_ms());
+    rig.state.pane.clock.advance(Duration::from_millis(delta));
+    rig.fold(missed, SnapshotSource::Produced);
+    rig.flush_effects();
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    assert_eq!(
+        rig.view().ui().drawn_selection,
+        Some(work.to_string()),
+        "1b: missed plugin click from work-pane cache must roll back to baseline"
+    );
+    assert_eq!(
+        rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+        "1b: missed plugin click from work-pane cache must show focus failed notice"
+    );
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "1b: failed anchor must retire on disk"
+    );
+    let log = std::fs::read_to_string(diag.log_path().unwrap()).expect("focus diag log");
+    assert!(
+        log.contains("sidebar_key_failed"),
+        "1b: missed plugin click must emit sidebar_key_failed diag:\n{log}"
+    );
+
+    // Part 2 (1a + 1d): two-client fresh pre-click cache with clicker on W and bystander on Z;
+    // plugin hit lands clicker on T while bystander stays on Z -> Confirmed with landing
+    // placement and confirmation stamp.
+    rig.view().ui().notice = None;
+    write_cache(
+        &rig.runtime,
+        vec![
+            TopologyClientView {
+                client_id: 1,
+                pane_id: ZellijPaneId::Terminal(1),
+            },
+            TopologyClientView {
+                client_id: 2,
+                pane_id: ZellijPaneId::Terminal(3),
+            },
+        ],
+    );
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    let target_row_id = rig
+        .view()
+        .ctx()
+        .current
+        .row_owning_pane(&target)
+        .unwrap()
+        .id
+        .clone();
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let input2 = rig.view().ctx().focus_rollback.as_ref().unwrap().input;
+    let placement = FocusPlacement {
+        row_id: target_row_id,
+        viewport_row: 3,
+        held: Default::default(),
+    };
+    let nonce2 = crate::mux::focus_anchor::request_user_action(
+        backend.as_ref(),
+        &rig.runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: target.clone(),
+            source_pane: Some(&own),
+            origin: FocusOrigin::User,
+            input_at_ms: Some(rig.state.pane.clock.now_ms()),
+            repair_generation: None,
+            expected_pre_action: None,
+            placement: Some(placement.clone()),
+            order: None,
+        },
+        || true,
+    )
+    .expect("request_user_action two-client hit");
+    let mut anchor2 = crate::mux::focus_anchor::load(&rig.runtime).expect("stored anchor2");
+    assert_eq!(anchor2.source_pane, Some(own.clone()));
+    let applied2_ms = rig.state.pane.clock.now_ms().max(anchor2.issued_at_ms);
+    anchor2.issued_at_ms = applied2_ms;
+    anchor2.state = FocusIntentState::Applied;
+    anchor2.applied_at_ms = Some(applied2_ms);
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor2).unwrap();
+    rig.state.fold_focus_intent(anchor2.clone());
+    rig.state
+        .on_wakeup(
+            &mut rig.terminal,
+            Wakeup::FocusDispatched {
+                input: input2,
+                nonce: nonce2,
+            },
+        )
+        .unwrap();
+
+    let mut landed = snap;
+    landed.focused_pane = Some(target.clone());
+    landed.viewed_panes = vec![own, target.clone(), bystander.clone()];
+    landed.client_views = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: target.clone(),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: bystander,
+        },
+    ];
+    landed.panes_observed_at_ms = Some(applied2_ms + 25);
+    rig.fold(landed, SnapshotSource::Produced);
+    rig.flush_effects();
+
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "1a/1d: confirmed anchor must retire on disk"
+    );
+    assert_eq!(rig.view().ui().selected_pane, Some(target));
+    assert!(rig.view().ui().notice.is_none());
+    assert_eq!(
+        rig.view().ui().last_focus_anchor_ms,
+        anchor2.issued_at_ms,
+        "1a/1d: confirmation must record the anchor's confirmation stamp"
+    );
+    assert_eq!(
+        rig.view()
+            .ctx()
+            .focus_landing
+            .as_ref()
+            .and_then(|(a, _)| a.placement.as_ref()),
+        Some(&placement),
+        "1a/1d: confirmation must apply the anchor's landing placement"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn zellij_multi_client_strand_repair_survives_bystander_move() {
+    let mut room = IsolatedZellijRoom::new("rimz-bystander-move", "[]");
+    // Evidence had bystander client 2 on terminal_9, but by the time repair samples live
+    // clients, client 2 has moved to terminal_10 while stranded client 1 is still on terminal_1.
+    room.set_shim_clients(
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n2 terminal_10 zsh\n",
+    );
+    room.clear_shim_log();
+
+    let repair = PendingFocusRepair {
+        pane_id: zellij("terminal_1"),
+        generation: 9,
+        clients: vec![
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(1),
+                pane_id: zellij("terminal_1"),
+            },
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(2),
+                pane_id: zellij("terminal_9"),
+            },
+        ],
+        sent_at_ms: room.rig.state.pane.clock.now_ms(),
+    };
+    assert!(room.rig.state.handle_focus_stranded(&repair));
+
+    let expected_pipe = r#"--session rimz-bystander-move pipe --name rimz:focus_pane -- {"target":"terminal_2","source":"terminal_1"}"#;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !room.shim_log().lines().any(|line| line == expected_pipe) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let log = room.shim_log();
+    assert!(
+        log.lines().any(|line| line == expected_pipe),
+        "A6: bystander moving to another pane must not stall multi-client strand repair:\n{log}"
+    );
+}
+
+#[test]
+fn confirmed_focus_before_held_panes_land_disarms_deadline_after_landing() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let (mut rig, own, baseline, target) = sampled_focus_rig(MuxName::Zellij);
+    let snap = rig.view().ctx().current.clone();
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // Click target card (creates pending_input_focus + focus_rollback; dispatch ack delayed).
+    let row = rig.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    rig.state
+        .apply_input([Wakeup::MouseClick { column: 1, row }], &mut rig.terminal)
+        .unwrap();
+    let issued_ms = rig.state.pane.clock.now_ms();
+    // Anchor without source_pane so a singleton FocusChanged confirms before held_panes catches up.
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued_ms),
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms),
+        state: FocusIntentState::Applied,
+        pre_action: vec![crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: baseline.clone(),
+        }],
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor);
+
+    // 1. Confirm through singleton FocusChanged before held_panes lands on target.
+    // The anchor retires on disk while pending_input_focus and focus_rollback remain alive
+    // waiting for held_panes to land (delayed dispatch ack).
+    rig.state.pane.clock.advance(Duration::from_millis(10));
+    rig.event(SidebarEvent::FocusChanged {
+        focused: vec![target.clone()],
+        unfocused: vec![baseline],
+    });
+    rig.flush_effects();
+    while let Ok(wakeup) = rig.wake_rx.try_recv() {
+        rig.state.on_wakeup(&mut rig.terminal, wakeup).unwrap();
+    }
+    assert!(
+        rig.view().ctx().pending_input_focus.is_some(),
+        "pick waits for held_panes to land"
+    );
+    assert!(
+        rig.view().ctx().focus_rollback.is_some(),
+        "rollback waits with pick before landing"
+    );
+
+    // 2. held_panes lands on target, clearing pending_input_focus while focus_rollback
+    // remains behind (anchor was already retired by FocusChanged).
+    let mut panes: Vec<_> = snap.rows().filter_map(|r| r.pane.clone()).collect();
+    let mut sidebar = pane(own.raw(), "tab_1");
+    sidebar.pane_id = own;
+    sidebar.command = Some("rimz-sidebar".into());
+    panes.push(sidebar);
+    let mut landed_snap = snap;
+    landed_snap.focused_pane = Some(target.clone());
+    landed_snap.viewed_panes = vec![target.clone()];
+    let mut frame =
+        crate::sidebar::frame::assemble_frame(panes, rig.state.pane.clock.now_ms(), "rimz-test");
+    frame.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: target,
+    }];
+    frame.client_view_fresh = true;
+    deliver_sampled(&mut rig, landed_snap, frame);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+    assert!(
+        rig.view().ctx().pending_input_focus.is_none(),
+        "landing must clear pending_input_focus"
+    );
+    assert!(
+        rig.view().ctx().focus_rollback.is_some(),
+        "rollback remains behind after landing cleared its pick"
+    );
+
+    // 3. Advance past the observation bound and let maintenance run.
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(500));
+    rig.state.pane.dirty = false;
+    rig.state.run_maintenance(&mut rig.terminal);
+    // Clear any animation/dwell once, then verify maintenance does not keep refolding and
+    // frame_timing does not sit at FRAME_MIN_TIMEOUT.
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+    rig.state.pane.dirty = false;
+    rig.state.run_maintenance(&mut rig.terminal);
+    assert!(
+        !rig.state.pane.dirty,
+        "B2: maintenance must stop refolding once pick has landed"
+    );
+    let (_, timeout) = rig.state.frame_timing();
+    assert_ne!(
+        timeout, FRAME_MIN_TIMEOUT,
+        "B2: frame_timing must not pin at FRAME_MIN_TIMEOUT after pick lands (got {timeout:?})"
+    );
+}
+
+#[test]
+fn idle_room_failed_automatic_repair_wakes_and_resolves_at_bound_then_disarms() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let sibling = zellij("terminal_1");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let mut snap = snapshot_with_focused_pane(&rig.ws, own.clone());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.own_view = Some(SidebarOwnView {
+        sibling_count: 1,
+        working_pane_ids: vec![sibling.clone()],
+        own_view_is_daemon: false,
+    });
+    snap.viewed_panes = vec![own.clone()];
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: own.clone(),
+    }];
+    snap.panes_observed_at_ms = Some(rig.state.pane.clock.now_ms());
+    rig.fold(snap.clone(), SnapshotSource::Produced);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    let issued_ms = rig.state.pane.clock.now_ms();
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: sibling,
+        origin: FocusOrigin::AutomaticRepair,
+        repair_generation: Some(11),
+        input_at_ms: None,
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms),
+        state: FocusIntentState::Applied,
+        pre_action: snap.client_views.clone(),
+        source_pane: Some(own.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor);
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+
+    // While the AutomaticRepair anchor is open in an idle room, frame_timing caps to its bound.
+    let (_, armed_timeout) = rig.state.frame_timing();
+    assert!(
+        armed_timeout <= FOCUS_ANCHOR_FRESH + Duration::from_millis(10),
+        "A5: idle room must cap frame_timing to open AutomaticRepair bound (got {armed_timeout:?})"
+    );
+
+    // Advance past the bound with no external fold: idle maintenance resolves the failed repair.
+    crate::diag::focus_repair::take_appends();
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(1));
+    rig.state.run_maintenance(&mut rig.terminal);
+    rig.flush_effects();
+
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "A5: idle maintenance must retire failed AutomaticRepair anchor at bound"
+    );
+    assert_eq!(
+        crate::diag::focus_repair::take_appends(),
+        1,
+        "A5: idle maintenance must append one FocusRepairOutcome::Failed record"
+    );
+
+    // Once resolved, the deadline disarms and maintenance stops refolding.
+    rig.state
+        .paint_now(&mut rig.terminal, rig.state.pane.clock.now())
+        .unwrap();
+    rig.state.pane.dirty = false;
+    rig.state.run_maintenance(&mut rig.terminal);
+    assert!(
+        !rig.state.pane.dirty,
+        "A5/B2: maintenance must not refold after AutomaticRepair resolves"
+    );
+    let (_, disarmed_timeout) = rig.state.frame_timing();
+    assert_ne!(
+        disarmed_timeout, FRAME_MIN_TIMEOUT,
+        "A5/B2: frame_timing must disarm after AutomaticRepair resolves (got {disarmed_timeout:?})"
+    );
+}
+
+#[test]
+fn destination_attachment_failing_user_anchor_rolls_back_and_wakes_clicker() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let clicker_pane = zellij("terminal_0");
+    let dest_pane = zellij("terminal_10");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+
+    let mut clicker = Rig::with_clock(
+        Some(clicker_pane.clone()),
+        BodyLens::default(),
+        None,
+        clock.clone(),
+    );
+    let mut dest = Rig::with_clock(Some(dest_pane.clone()), BodyLens::default(), None, clock);
+    dest.runtime = clicker.runtime.clone();
+    dest.state.pane.runtime = clicker.runtime.clone();
+
+    let views = clicker.views.clone();
+    let make_frame = |client1_pane: &PaneId, client2_pane: &PaneId| {
+        let mut clicker_sidebar = pane("terminal_0", "tab_1");
+        clicker_sidebar.command = Some("rimz-sidebar".into());
+        let mut dest_sidebar = pane("terminal_10", "tab_2");
+        dest_sidebar.command = Some("rimz-sidebar".into());
+        let mut frame = crate::sidebar::frame::assemble_frame(
+            vec![
+                clicker_sidebar,
+                pane("terminal_1", "tab_1"),
+                dest_sidebar,
+                pane("terminal_2", "tab_2"),
+            ],
+            1,
+            "rimz-test",
+        );
+        frame.client_view_fresh = true;
+        frame.client_views = vec![
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(1),
+                pane_id: client1_pane.clone(),
+            },
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(2),
+                pane_id: client2_pane.clone(),
+            },
+        ];
+        frame
+    };
+    views.lock().reconcile_frame(
+        &make_frame(&baseline, &target),
+        clicker.state.pane.clock.now(),
+        Duration::from_secs(60),
+    );
+    dest.share_views(views.clone());
+
+    let (clicker_wake_tx, clicker_wake_rx) = std::sync::mpsc::sync_channel(8);
+    {
+        let guard = views.lock();
+        let mut subscribers = guard.subscribers.lock().unwrap();
+        subscribers.insert(
+            clicker.state.pane.config.instance_id.as_str().to_owned(),
+            super::super::super::fetch::Subscriber {
+                instance_id: clicker.state.pane.config.instance_id.clone(),
+                own_pane: clicker_pane.clone(),
+                tick_seconds: 10,
+                completion: clicker.completion.clone(),
+                wake: clicker_wake_tx,
+                mirror_offer: Arc::new(AtomicBool::new(false)),
+            },
+        );
+    }
+
+    let make_snap = |ws: &WorkspaceId, own: &PaneId, working: Vec<PaneId>, obs_ms: u64| {
+        let mut s = snapshot_with_panes(
+            ws,
+            vec![pane("terminal_1", "tab_1"), pane("terminal_2", "tab_2")],
+        );
+        s.pane_session_name = Some("rimz-test".to_owned());
+        s.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+        s.own_view = Some(SidebarOwnView {
+            sibling_count: working.len(),
+            working_pane_ids: working,
+            own_view_is_daemon: false,
+        });
+        s.focused_pane = Some(baseline.clone());
+        s.viewed_panes = vec![own.clone(), baseline.clone(), target.clone()];
+        s.client_views = vec![
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(1),
+                pane_id: clicker_pane.clone(),
+            },
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(2),
+                pane_id: dest_pane.clone(),
+            },
+        ];
+        s.panes_observed_at_ms = Some(obs_ms);
+        s
+    };
+
+    let start_ms = clicker.state.pane.clock.now_ms();
+    clicker.fold(
+        make_snap(&clicker.ws, &clicker_pane, vec![baseline.clone()], start_ms),
+        SnapshotSource::Produced,
+    );
+    clicker
+        .state
+        .paint_now(&mut clicker.terminal, clicker.state.pane.clock.now())
+        .unwrap();
+    assert_eq!(clicker.view().ui().baseline_pane, Some(baseline.clone()));
+    dest.fold(
+        make_snap(&dest.ws, &dest_pane, vec![target.clone()], start_ms),
+        SnapshotSource::Produced,
+    );
+    dest.state
+        .paint_now(&mut dest.terminal, dest.state.pane.clock.now())
+        .unwrap();
+
+    // Clicker clicks target (row 1).
+    let row = clicker.state.pane.ui.interactions.line_for_row(1).unwrap() as u16;
+    clicker
+        .state
+        .apply_input(
+            [Wakeup::MouseClick { column: 1, row }],
+            &mut clicker.terminal,
+        )
+        .unwrap();
+    let input = clicker.view().ctx().focus_rollback.as_ref().unwrap().input;
+    // The click put client 1 on the clicker sidebar; the pipe missed leaving it there.
+    views.lock().reconcile_frame(
+        &make_frame(&clicker_pane, &dest_pane),
+        clicker.state.pane.clock.now(),
+        Duration::from_secs(60),
+    );
+    let issued_ms = clicker.state.pane.clock.now_ms();
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target.clone(),
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: Some(issued_ms),
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms),
+        state: FocusIntentState::Applied,
+        pre_action: vec![
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(1),
+                pane_id: clicker_pane.clone(),
+            },
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(2),
+                pane_id: dest_pane.clone(),
+            },
+        ],
+        source_pane: Some(clicker_pane.clone()),
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&clicker.runtime, &anchor).unwrap();
+    clicker.state.fold_focus_intent(anchor.clone());
+    clicker
+        .state
+        .on_wakeup(
+            &mut clicker.terminal,
+            Wakeup::FocusDispatched {
+                input,
+                nonce: anchor.nonce,
+            },
+        )
+        .unwrap();
+
+    // Advance past bound and let the DESTINATION attachment fold first.
+    clicker
+        .state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(1));
+    dest.fold(
+        make_snap(&dest.ws, &dest_pane, vec![target.clone()], issued_ms + 100),
+        SnapshotSource::Produced,
+    );
+    dest.flush_effects();
+
+    assert!(
+        crate::mux::focus_anchor::load(&clicker.runtime).is_none(),
+        "A1: destination folding past bound retires the anchor on disk"
+    );
+    assert!(
+        dest.view().ui().notice.is_none(),
+        "A1: non-initiating destination attachment must not show the clicker's failure notice"
+    );
+    assert_eq!(
+        clicker.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        }),
+        "A1: clicker's view must show the focus failed notice even when destination folds first"
+    );
+    assert!(
+        clicker.view().ctx().pending_input_focus.is_none()
+            && clicker.view().ctx().focus_rollback.is_none(),
+        "A1: clicker's pick and rollback must be cleared when destination folds first"
+    );
+    assert!(
+        matches!(clicker_wake_rx.try_recv(), Ok(Wakeup::Tick)),
+        "A1: clicker attachment must be woken to repaint its rolled-back view"
+    );
+
+    // Woken clicker runs maintenance and paints its rolled-back baseline selection.
+    clicker.state.pane.dirty = false;
+    clicker.state.run_maintenance(&mut clicker.terminal);
+    assert!(
+        clicker.state.pane.dirty,
+        "A1: woken clicker must mark dirty and refold on maintenance"
+    );
+    clicker
+        .state
+        .paint_now(&mut clicker.terminal, clicker.state.pane.clock.now())
+        .unwrap();
+    assert_eq!(
+        clicker.view().ui().drawn_selection,
+        Some(baseline.to_string()),
+        "A1: clicker must repaint rolled-back baseline selection"
+    );
+}
+
+#[test]
+fn failed_typed_execute_action_anchor_emits_no_sidebar_key_failed_diag() {
+    use crate::mux::focus_anchor::{FOCUS_ANCHOR_FRESH, FocusAnchor, FocusIntentState};
+
+    let clock = LoopClock::play("2026-12-08T12:00:00Z".parse().unwrap());
+    let own = zellij("terminal_0");
+    let baseline = zellij("terminal_1");
+    let target = zellij("terminal_2");
+    let mut rig = Rig::with_clock(Some(own.clone()), BodyLens::default(), None, clock);
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        rig.ws.clone(),
+        "rimz-test",
+        None,
+    );
+    rig.state.pane.diag = diag.clone();
+
+    let mut snap = snapshot_with_panes(
+        &rig.ws,
+        vec![pane("terminal_1", "tab_1"), pane("terminal_2", "tab_1")],
+    );
+    snap.pane_session_name = Some("rimz-test".to_owned());
+    snap.presence = Some(crate::store::snapshot::SidebarPresence::Active);
+    snap.own_view = Some(SidebarOwnView {
+        sibling_count: 2,
+        working_pane_ids: vec![baseline.clone(), target.clone()],
+        own_view_is_daemon: false,
+    });
+    snap.focused_pane = Some(baseline.clone());
+    snap.viewed_panes = vec![own.clone(), baseline.clone()];
+    snap.client_views = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: baseline,
+    }];
+    let start_ms = rig.state.pane.clock.now_ms();
+    snap.panes_observed_at_ms = Some(start_ms);
+    let mut panes: Vec<_> = snap.rows().filter_map(|row| row.pane.clone()).collect();
+    let mut sidebar = pane(own.raw(), "tab_1");
+    sidebar.pane_id = own;
+    sidebar.command = Some("rimz-sidebar".into());
+    panes.push(sidebar);
+    let mut frame = crate::sidebar::frame::assemble_frame(panes, start_ms, "rimz-test");
+    frame.client_views = snap.client_views.clone();
+    frame.client_view_fresh = true;
+    frame.client_view_at_ms = Some(start_ms);
+    deliver_sampled(&mut rig, snap.clone(), frame.clone());
+
+    // Typed CLI `execute_action` writes FocusOrigin::User with input_at_ms: None.
+    let issued_ms = rig.state.pane.clock.now_ms();
+    let anchor = FocusAnchor {
+        nonce: crate::ids::FocusNonce::new(),
+        session_name: "rimz-test".into(),
+        pane_id: target,
+        origin: FocusOrigin::User,
+        repair_generation: None,
+        input_at_ms: None,
+        issued_at_ms: issued_ms,
+        applied_at_ms: Some(issued_ms),
+        state: FocusIntentState::Applied,
+        pre_action: snap.client_views.clone(),
+        source_pane: None,
+        placement: None,
+        order: None,
+    };
+    crate::mux::focus_anchor::store(&rig.runtime, &anchor).unwrap();
+    rig.state.fold_focus_intent(anchor);
+
+    rig.state
+        .pane
+        .clock
+        .advance(FOCUS_ANCHOR_FRESH + Duration::from_millis(1));
+    snap.panes_observed_at_ms = Some(issued_ms + 100);
+    frame.client_view_at_ms = Some(issued_ms + 100);
+    deliver_sampled(&mut rig, snap, frame);
+    rig.flush_effects();
+
+    assert!(
+        crate::mux::focus_anchor::load(&rig.runtime).is_none(),
+        "A7: failed typed execute_action anchor must still retire on disk"
+    );
+    assert!(
+        diag.log_path().is_none_or(|path| !path.exists()),
+        "A7: failed typed execute_action anchor (input_at_ms: None) must emit no SidebarKeyFailed diag"
     );
 }

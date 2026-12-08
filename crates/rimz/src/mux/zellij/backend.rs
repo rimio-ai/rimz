@@ -2432,6 +2432,7 @@ pub(super) fn execute_focus_restoration(
         session_name,
         crate::mux::focus_anchor::FocusActionRequest {
             pane_id: pane.clone(),
+            source_pane: None,
             origin: crate::mux::focus_anchor::FocusOrigin::User,
             input_at_ms: None,
             repair_generation: None,

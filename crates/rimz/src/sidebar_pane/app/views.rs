@@ -990,6 +990,45 @@ impl Views {
         }
     }
 
+    /// Roll back or notify any views whose active pick or rollback belongs to
+    /// the failed jump so retirement of the anchor file (including by another
+    /// attachment) cannot strand them without the rollback or failure notice.
+    /// Returns every painted pane currently mapped to a changed view so the
+    /// caller can wake those attachments to refold and repaint.
+    pub(super) fn roll_back_matching(
+        &mut self,
+        pane: &PaneId,
+        nonce: crate::ids::FocusNonce,
+        now: Instant,
+    ) -> Vec<PaneId> {
+        let mut changed_views = HashSet::new();
+        for (&id, entry) in &mut self.entries {
+            let Some(context) = &mut entry.context else {
+                continue;
+            };
+            if !context.matches_focus_anchor(pane, nonce) {
+                continue;
+            }
+            context.retired_anchor_nonce = Some(nonce);
+            let effect = context.apply_focus_failure(&mut entry.state, pane, now);
+            if effect == super::view_state::FocusFailureEffect::RolledBack {
+                super::selection::reconcile_selection(&mut entry.state, &context.current, None);
+            }
+            if effect != super::view_state::FocusFailureEffect::None {
+                context.rollback_refold_pending = true;
+                changed_views.insert(id);
+            }
+        }
+        if changed_views.is_empty() {
+            return Vec::new();
+        }
+        self.panes
+            .iter()
+            .filter(|(_, id)| changed_views.contains(id))
+            .map(|(pane, _)| pane.clone())
+            .collect()
+    }
+
     pub(super) fn retained(&mut self, id: ViewId) -> Option<&mut ViewContext> {
         self.entries.get_mut(&id)?.context.as_mut()
     }
