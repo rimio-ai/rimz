@@ -417,6 +417,7 @@ fn hook_matrix_pins_lifecycle_signals() {
 #[test]
 fn human_report_renders_grid_legend_and_detail() {
     let report = CoverageReport {
+        adapters: &[],
         capabilities: CoverageMatrix {
             agents: Vec::new(),
             rows: Vec::new(),
@@ -484,6 +485,7 @@ fn human_report_renders_grid_legend_and_detail() {
 #[test]
 fn human_report_renders_hook_legend_words() {
     let report = CoverageReport {
+        adapters: &[],
         capabilities: CoverageMatrix {
             agents: Vec::new(),
             rows: Vec::new(),
@@ -508,4 +510,148 @@ fn human_report_renders_hook_legend_words() {
         out.contains("legend ✓ native   ! derived   ✗ absent"),
         "hook legend renders:\n{out}"
     );
+}
+
+#[test]
+fn human_report_renders_support_levels_before_capability_grid_unchanged() {
+    use rimz::agents::{AreaProgress, MissingElement, MissingOutcome};
+
+    let progress = |s: usize| ProgressByArea {
+        state: AreaProgress {
+            supplied: s,
+            applicable: 39,
+        },
+        live_figures: AreaProgress {
+            supplied: 1,
+            applicable: 15,
+        },
+        history: AreaProgress {
+            supplied: 0,
+            applicable: 14,
+        },
+        account: AreaProgress {
+            supplied: 0,
+            applicable: 14,
+        },
+        asks: AreaProgress {
+            supplied: 2,
+            applicable: 15,
+        },
+        subagents: AreaProgress {
+            supplied: 0,
+            applicable: 11,
+        },
+        control: AreaProgress {
+            supplied: 5,
+            applicable: 13,
+        },
+        launch: AreaProgress {
+            supplied: 19,
+            applicable: 20,
+        },
+    };
+    let capabilities = CoverageMatrix {
+        agents: vec!["claude".to_owned(), "amp".to_owned()],
+        rows: vec![MatrixRow {
+            label: "state".to_owned(),
+            cells: vec![MatrixCell::ok("hooks"), MatrixCell::partial("pane")],
+        }],
+    };
+    let without_levels = CoverageReport {
+        adapters: &[],
+        capabilities: CoverageMatrix {
+            agents: capabilities.agents.clone(),
+            rows: vec![MatrixRow {
+                label: "state".to_owned(),
+                cells: vec![MatrixCell::ok("hooks"), MatrixCell::partial("pane")],
+            }],
+        },
+        coverage: None,
+        hooks_matrix: None,
+    };
+    let adapters = [
+        AdapterSupport {
+            kind: "claude".to_owned(),
+            tested_version: Some("2.1.296".to_owned()),
+            level: SupportLevel::Full,
+            missing: Vec::new(),
+            progress: progress(39),
+        },
+        AdapterSupport {
+            kind: "codex".to_owned(),
+            tested_version: Some("0.163.0".to_owned()),
+            level: SupportLevel::Usable,
+            missing: Vec::new(),
+            progress: progress(2),
+        },
+        AdapterSupport {
+            kind: "amp".to_owned(),
+            tested_version: None,
+            level: SupportLevel::NotYetUsable,
+            missing: vec![
+                MissingElement {
+                    id: "state.turn_starts".to_owned(),
+                    outcome: MissingOutcome::Untested,
+                },
+                MissingElement {
+                    id: "deliver.interrupt".to_owned(),
+                    outcome: MissingOutcome::Unsupported,
+                },
+            ],
+            progress: progress(0),
+        },
+    ];
+    let report = CoverageReport {
+        adapters: &adapters,
+        capabilities,
+        coverage: None,
+        hooks_matrix: None,
+    };
+
+    let baseline = strip(|w| render_human(&without_levels, w));
+    let out = strip(|w| render_human(&report, w));
+
+    let header_pos = out.find("RimZ coverage").expect("header");
+    let levels_pos = out.find("SUPPORT LEVELS").expect("support levels section");
+    let missing_pos = out
+        .find("MISSING FOR USABLE")
+        .expect("missing for usable section");
+    let grid_pos = out
+        .find("WHAT EACH AGENT GIVES YOU")
+        .expect("capability grid");
+    assert!(
+        header_pos < levels_pos && levels_pos < missing_pos && missing_pos < grid_pos,
+        "section order wrong:\n{out}"
+    );
+
+    for needle in [
+        "claude",
+        "2.1.296",
+        "Full",
+        "39/39",
+        "codex",
+        "0.163.0",
+        "Usable",
+        "2/39",
+        "amp",
+        "none",
+        "not yet Usable",
+        "0/39",
+        "19/20",
+        "state.turn_starts (untested)",
+        "deliver.interrupt (unsupported)",
+    ] {
+        assert!(out.contains(needle), "missing `{needle}`:\n{out}");
+    }
+
+    // Everything from the capability grid onward stays byte-identical.
+    let baseline_tail = baseline
+        .split_once("WHAT EACH AGENT GIVES YOU")
+        .expect("baseline grid")
+        .1;
+    let out_tail = out
+        .split_once("WHAT EACH AGENT GIVES YOU")
+        .expect("rendered grid")
+        .1;
+    assert_eq!(out_tail, baseline_tail);
 }

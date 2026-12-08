@@ -1218,7 +1218,7 @@ enum Subcmd {
     Daemon(daemon::DaemonArgs),
     /// Inspect and edit the per-machine config.
     Config(config::ConfigArgs),
-    /// Adapter integration and lifecycle-hook coverage matrices.
+    /// Adapter support levels, area progress, and coverage grids.
     Coverage(coverage::CoverageArgs),
     /// Manage the project's executable-surface trust grant.
     Trust(trust::TrustArgs),
