@@ -286,29 +286,37 @@ fn two_clients_split_join_and_carry_the_sidebar_view() {
         .clone();
     second.send(b"\x07");
     second.go_to_tab(2);
-    let clients = poll_until(
+    poll_until(
         Duration::from_secs(15),
         || Ok::<_, String>(second.view().clients),
         |clients| {
             clients.iter().any(|client| {
                 client.client_id == second_id
-                    && (client.pane_id == away_id
-                        || agents.iter().any(|pane| pane.pane_id == client.pane_id))
+                    && agents.iter().any(|pane| pane.pane_id == client.pane_id)
             })
         },
-        "second client enters the agents tab",
+        "second client enters an agent pane in the agents tab",
     );
     wait_screen(
         || second.screen(),
         |s| s.contains("VIEW-AGENTS"),
         "second client's terminal renders the agents tab",
     );
-    if clients
-        .iter()
-        .any(|client| client.client_id == second_id && client.pane_id != away_id)
-    {
-        second.press_alt('h');
-    }
+    // Seat the agents-tab working-pane baseline and let the 250 ms SwitchSettled
+    // window sample the work pane before moving intentionally to the sidebar, so
+    // multi-client strand repair does not pull the client back off `away_id`.
+    wait_frame(
+        &opts.runtime,
+        |frame| {
+            frame.client_views.iter().any(|client| {
+                client.client_id == second_id
+                    && agents.iter().any(|pane| pane.pane_id == client.pane_id)
+            })
+        },
+        &format!("host seats the agents baseline before sidebar focus: {second_id:?}"),
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    second.press_alt_until('h', &away_id, "second client's away sidebar");
     poll_until(
         Duration::from_secs(15),
         || Ok::<_, String>(second.view().clients),
@@ -370,69 +378,85 @@ fn two_clients_split_join_and_carry_the_sidebar_view() {
     );
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(sidebar_view(&first.screen()), bottom);
-    second.send(b"\x07");
-    second.go_to_tab(1);
+    // Scroll the agents incumbent to the bottom and home the first client so the
+    // first client's join onto the agents tab visibly adopts the incumbent's
+    // scrolled view (matching the seated agents[0] baseline), then leaves back to
+    // the plain-shell home tab carrying that view without triggering strand repair
+    // onto an agent card.
+    let joined = bottom_view(&mut second);
+    first.send(b"gg");
+    wait_screen(
+        || first.screen(),
+        |s| {
+            let view = sidebar_view(s);
+            s.contains("VIEW-HOME") && view.top_selected()
+        },
+        "first client returns to top before joining the agents view",
+    );
+    first.send(b"\x07");
+    first.go_to_tab(2);
     poll_until(
         Duration::from_secs(15),
-        || Ok::<_, String>(second.view().clients),
+        || Ok::<_, String>(first.view().clients),
         |clients| {
             clients.iter().any(|client| {
-                client.client_id == second_id
-                    && (client.pane_id == home_id || client.pane_id == home_work.pane_id)
+                client.client_id == first_id
+                    && (client.pane_id == away_id
+                        || agents.iter().any(|pane| pane.pane_id == client.pane_id))
             })
         },
-        "second client joins the home sidebar",
+        "first client joins the agents tab",
     );
     wait_screen(
-        || second.screen(),
-        |s| s.contains("VIEW-HOME") && sidebar_view(s) == bottom,
+        || first.screen(),
+        |s| s.contains("VIEW-AGENTS") && sidebar_view(s) == joined,
         "arrival joins the incumbent's scrolled view",
     );
     wait_frame(
         &opts.runtime,
         |frame| {
             frame.client_views.iter().any(|client| {
-                client.client_id == second_id
-                    && (client.pane_id == home_id || client.pane_id == home_work.pane_id)
+                client.client_id == first_id
+                    && (client.pane_id == away_id
+                        || agents.iter().any(|pane| pane.pane_id == client.pane_id))
             })
         },
         &format!(
             "host samples the joined client before it leaves again: \
-             {second_id:?} on {home_id} or {}",
-            home_work.pane_id
+             {first_id:?} on {away_id} or an agent pane"
         ),
     );
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(sidebar_view(&second.screen()), bottom);
-    second.go_to_tab(2);
+    assert_eq!(sidebar_view(&first.screen()), joined);
+    first.go_to_tab(1);
     poll_until(
         Duration::from_secs(15),
-        || Ok::<_, String>(second.view().clients),
+        || Ok::<_, String>(first.view().clients),
         |clients| {
             clients
                 .iter()
-                .any(|client| client.client_id == second_id && client.pane_id == away_id)
+                .any(|client| client.client_id == first_id && client.pane_id == home_id)
         },
-        "second client returns to the away sidebar",
+        "first client returns to the home sidebar",
     );
     wait_screen(
-        || second.screen(),
-        |s| s.contains("VIEW-AGENTS") && sidebar_view(s) == bottom,
+        || first.screen(),
+        |s| s.contains("VIEW-HOME") && sidebar_view(s) == joined,
         "leaving carries the joined view",
     );
-    second.send(b"\x07");
-    second.send(b"gg");
+    first.send(b"\x07");
+    first.send(b"gg");
     wait_screen(
-        || second.screen(),
+        || first.screen(),
         |s| {
             let view = sidebar_view(s);
-            view.top_selected() && view.selected_card() != bottom.selected_card()
+            view.top_selected() && view.selected_card() != joined.selected_card()
         },
         "fork scrolls independently again",
     );
     std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(sidebar_view(&first.screen()), bottom);
-    let pre = bottom_view(&mut second);
+    assert_eq!(sidebar_view(&second.screen()), joined);
+    let pre = joined;
     drop(first);
     wait_frame(
         &opts.runtime,
