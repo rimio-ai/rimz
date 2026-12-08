@@ -56,7 +56,7 @@ These hold for a change anywhere in the tree, and no gate catches a skipped one.
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never a bare `cargo test`, `cargo nextest run`, or a test binary: those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`.
 - Run no stress batch, mass repeat, or parallel copies of a test unless the user asks or allows it: the host is shared.
 - Stage new files with `git add -N` before `cargo xtask invariants` or a gate: the check reads tracked files only.
-- Read [running-gates.md](./docs/contributing/running-gates.md) before you [rebase](./docs/contributing/running-gates.md#rebasing), run a gate or test from a Codex shell, or select a test. Read [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before you write or delete a test. Read [flakes.md](./docs/contributing/flakes.md) before you run the live tier, report a failure you leave unfixed, or debug a flake. Read [probes.md](./docs/contributing/probes.md) before you plan a check that needs a real provider turn, build a probe by hand, isolate a home, or run a branch binary against real state.
+- Read [running-gates.md](./docs/contributing/running-gates.md) before you [rebase](./docs/contributing/running-gates.md#rebasing) or select a test. Read [Writing a test](./docs/contributing/rust-conventions.md#writing-a-test) before you write or delete a test. Read [flakes.md](./docs/contributing/flakes.md) before you run the live tier, report a failure you leave unfixed, or debug a flake. Read [probes.md](./docs/contributing/probes.md) before you plan a check that needs a real provider turn, build a probe by hand, isolate a home, or run a branch binary against real state.
 
 ## Code map
 
