@@ -1738,8 +1738,8 @@ fn focus_stranded_uses_settled_evidence_despite_stale_viewed_panes() {
 }
 
 #[test]
-fn focus_stranded_refuses_distinct_panes_in_settled_evidence() {
-    let (mut snapshot, sidebar, first_work, _) = focus_fixture();
+fn focus_stranded_repairs_multi_client_distinct_panes_through_plugin_pipe() {
+    let (mut snapshot, sidebar, first_work, second_work) = focus_fixture();
     snapshot.client_views.push(crate::pane::ClientPaneView {
         client_id: crate::ids::MuxClientId::Zellij(2),
         pane_id: first_work.clone(),
@@ -1747,7 +1747,7 @@ fn focus_stranded_refuses_distinct_panes_in_settled_evidence() {
     for viewed_panes in [
         vec![],
         vec![sidebar.clone()],
-        vec![sidebar.clone(), first_work],
+        vec![sidebar.clone(), first_work.clone()],
     ] {
         snapshot.viewed_panes = viewed_panes;
         assert_eq!(
@@ -1761,9 +1761,35 @@ fn focus_stranded_refuses_distinct_panes_in_settled_evidence() {
                 1_050,
             )
             .ok(),
-            None,
+            Some(first_work.clone()),
+            "distinct client views repair on Zellij when a client sits on the stranded sidebar",
         );
     }
+
+    // Without any client viewing the stranded sidebar, settled evidence still abstains.
+    let no_stranded_client = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: first_work,
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: second_work,
+        },
+    ];
+    assert_eq!(
+        focus_stranded_target(
+            &snapshot,
+            &ViewState::default(),
+            &sidebar,
+            &no_stranded_client,
+            &sidebar,
+            1_000,
+            1_050,
+        )
+        .ok(),
+        None,
+    );
 }
 
 fn zellij(raw: &str) -> PaneId {
@@ -3641,7 +3667,11 @@ printf '%s\n' "$*" >> "$dir/zellij.log"
 if [ "$1" = "--version" ]; then printf 'zellij 0.44.3\n'; exit 0; fi
 case " $* " in
   *" action list-clients "*)
-    printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n'
+    if [ -f "$dir/clients.txt" ]; then
+      cat "$dir/clients.txt"
+    else
+      printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n'
+    fi
     ;;
   *" action list-panes --all --json "*)
     cat "$dir/panes.json"
@@ -3771,6 +3801,16 @@ exit 0
         clients_withheld: bool,
         include_agent_pane: bool,
     ) {
+        self.write_topology_with_writer(produced_at_ms, clients_withheld, include_agent_pane, None);
+    }
+
+    fn write_topology_with_writer(
+        &self,
+        produced_at_ms: u64,
+        clients_withheld: bool,
+        include_agent_pane: bool,
+        writer: Option<crate::mux::zellij::pane_topology::TopologyWriter>,
+    ) {
         use crate::mux::zellij::pane_topology::{
             PaneTopologyCache, PaneTopologyPane, TopologyClientView, TopologyClients, ZellijPaneId,
         };
@@ -3819,7 +3859,7 @@ exit 0
         let cache = PaneTopologyCache {
             session_name: self.session.clone(),
             produced_at_ms,
-            writer: None,
+            writer,
             focused_pane: Some(1),
             clients: Some(TopologyClients {
                 human_clients: Some(1),
@@ -3849,6 +3889,10 @@ exit 0
 
     fn set_shim_panes(&self, panes_json: &str) {
         std::fs::write(self._shim_dir.path().join("panes.json"), panes_json).unwrap();
+    }
+
+    fn set_shim_clients(&self, clients_table: &str) {
+        std::fs::write(self._shim_dir.path().join("clients.txt"), clients_table).unwrap();
     }
 
     fn press_enter_and_wait(&mut self) -> Wakeup {
@@ -4040,8 +4084,11 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     .to_string();
     room.set_shim_panes(&authoritative_with_agent);
 
+    let expected_pipe = r#"--session rimz-single-fork pipe --name rimz:focus_pane -- {"target":"terminal_2","source":"terminal_1"}"#;
+    let exact_pipe_count = |log: &str| log.lines().filter(|line| *line == expected_pipe).count();
+
     // 1. Healthy fresh non-withheld topology hosting the clicked agent: 0 list-clients, 0
-    //    list-panes, 1 focus-pane-id.
+    //    list-panes, 0 focus-pane-id, 1 rimz:focus_pane pipe.
     room.write_topology(crate::utils::time::unix_now_ms(), false, true);
     room.clear_shim_log();
     assert!(matches!(
@@ -4061,12 +4108,13 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     );
     assert_eq!(
         command_count(&log, "focus-pane-id"),
-        1,
-        "fresh click log:\n{log}"
+        0,
+        "fresh click must not fall back to focus-pane-id:\n{log}"
     );
+    assert_eq!(exact_pipe_count(&log), 1, "fresh click log:\n{log}");
 
     // 2. clients_withheld: falls back to live list-clients for pre_action, keeps 0 list-panes from
-    //    fresh roster.
+    //    fresh roster, still dispatches through the focus pipe.
     room.write_topology(crate::utils::time::unix_now_ms(), true, true);
     room.clear_shim_log();
     assert!(matches!(
@@ -4082,11 +4130,13 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     assert_eq!(command_count(&log, "list-panes"), 0, "withheld log:\n{log}");
     assert_eq!(
         command_count(&log, "focus-pane-id"),
-        1,
+        0,
         "withheld log:\n{log}"
     );
+    assert_eq!(exact_pipe_count(&log), 1, "withheld log:\n{log}");
 
-    // 3. Stale topology: falls back to live list-clients AND authoritative list-panes.
+    // 3. Stale topology: falls back to live list-clients AND authoritative list-panes, still
+    //    dispatches through the focus pipe.
     let stale_ms = crate::utils::time::unix_now_ms()
         .saturating_sub(crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 + 10_000);
     room.write_topology(stale_ms, false, true);
@@ -4098,7 +4148,8 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     let log = room.shim_log();
     assert_eq!(command_count(&log, "list-clients"), 1, "stale log:\n{log}");
     assert_eq!(command_count(&log, "list-panes"), 1, "stale log:\n{log}");
-    assert_eq!(command_count(&log, "focus-pane-id"), 1, "stale log:\n{log}");
+    assert_eq!(command_count(&log, "focus-pane-id"), 0, "stale log:\n{log}");
+    assert_eq!(exact_pipe_count(&log), 1, "stale log:\n{log}");
 
     // 4. Fresh topology omits terminal_2 for a runtime-visible agent (plugin-floor lag), while
     //    authoritative list-panes includes it: confirms once via list-panes and dispatches.
@@ -4121,9 +4172,10 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     );
     assert_eq!(
         command_count(&log, "focus-pane-id"),
-        1,
+        0,
         "lag confirm log:\n{log}"
     );
+    assert_eq!(exact_pipe_count(&log), 1, "lag confirm log:\n{log}");
 
     // 5. Fresh topology AND authoritative list-panes omit terminal_2: confirms once via list-panes
     //    and refuses without focusing.
@@ -4146,8 +4198,10 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
         0,
         "refusal log:\n{log}"
     );
+    assert_eq!(exact_pipe_count(&log), 0, "refusal log:\n{log}");
 
-    // 6. AutomaticRepair still samples live list-clients even with fresh non-withheld topology.
+    // 6. AutomaticRepair still samples live list-clients even with fresh non-withheld topology, and
+    //    dispatches through the presence focus pipe with the sidebar as source.
     room.write_topology(crate::utils::time::unix_now_ms(), false, true);
     room.clear_shim_log();
     let expected = vec![crate::pane::ClientPaneView {
@@ -4158,6 +4212,7 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
         &room.rig.state.pane.clock,
         Instant::now(),
         zellij("terminal_2"),
+        Some(zellij("terminal_1")),
         &room.session,
         room.runtime.clone(),
         crate::mux::focus_anchor::FocusOrigin::AutomaticRepair,
@@ -4175,7 +4230,7 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
         None,
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline && command_count(&room.shim_log(), "focus-pane-id") == 0 {
+    while Instant::now() < deadline && exact_pipe_count(&room.shim_log()) == 0 {
         std::thread::sleep(Duration::from_millis(10));
     }
     let log = room.shim_log();
@@ -4185,8 +4240,204 @@ fn zellij_user_card_click_uses_single_focus_fork_and_falls_back_when_stale_or_wi
     );
     assert_eq!(
         command_count(&log, "focus-pane-id"),
+        0,
+        "AutomaticRepair must not use CLI focus-pane-id; log:\n{log}"
+    );
+    assert_eq!(
+        exact_pipe_count(&log),
         1,
-        "AutomaticRepair must dispatch focus-pane-id; log:\n{log}"
+        "AutomaticRepair must dispatch rimz:focus_pane pipe; log:\n{log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn zellij_card_rpc_keeps_cli_focus_pane_id_routing() {
+    use crate::mux::zellij::tests::support::command_count;
+    use crate::sidebar_pane::app::card_commands::CardInput;
+    use crate::sidebar_pane::{CardReply, CardRequest};
+
+    let mut room = IsolatedZellijRoom::new("rimz-card-rpc", "[]");
+    let authoritative_with_agent = serde_json::json!([{
+        "id": 2,
+        "tab_id": 0,
+        "tab_position": 0,
+        "pane_command": "claude",
+        "pane_cwd": room.project.to_string_lossy(),
+    }])
+    .to_string();
+    room.set_shim_panes(&authoritative_with_agent);
+    room.write_topology(crate::utils::time::unix_now_ms(), false, true);
+    let now = room.rig.state.pane.clock.now();
+    let clients = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(1),
+        pane_id: zellij("terminal_2"),
+    }];
+    let mut sidebar_pane = pane("terminal_1", "tab_0");
+    sidebar_pane.command = Some("rimz-sidebar".into());
+    let mut frame = crate::sidebar::frame::assemble_frame(
+        vec![sidebar_pane, pane("terminal_2", "tab_0")],
+        room.rig.state.pane.clock.now_ms(),
+        &room.session,
+    );
+    frame.client_views = clients;
+    frame.client_view_fresh = true;
+    let current = room.rig.view().ctx().current.clone();
+    deliver_sampled(&mut room.rig, current, frame);
+    let (view, _) = room
+        .rig
+        .views
+        .lock()
+        .presentation(&zellij("terminal_1"), now, false);
+    let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+    let card_input = Wakeup::Card(Arc::new(CardInput {
+        answer: std::sync::Mutex::new(None),
+        request: CardRequest::Slot { n: 1 },
+        reply: reply_tx,
+        expires: now + Duration::from_secs(5),
+        view,
+    }));
+    room.clear_shim_log();
+    room.rig
+        .state
+        .on_input(card_input, &mut room.rig.terminal)
+        .unwrap();
+    assert_eq!(
+        reply_rx.try_recv(),
+        Ok(CardReply::Done),
+        "card RPC must focus the slot's card"
+    );
+    loop {
+        let wake = room
+            .wake_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("card RPC focus outcome");
+        if matches!(wake, Wakeup::FocusDispatched { .. }) {
+            break;
+        }
+        assert!(
+            !matches!(
+                wake,
+                Wakeup::FocusFailed { .. } | Wakeup::FocusSuperseded { .. }
+            ),
+            "unexpected card RPC focus outcome: {wake:?}"
+        );
+    }
+    let log = room.shim_log();
+    assert!(
+        log.lines()
+            .any(|line| line == "--session rimz-card-rpc action focus-pane-id terminal_2"),
+        "card RPC must keep CLI action focus-pane-id:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "rimz:focus_pane"),
+        0,
+        "card RPC must not take the plugin focus pipe:\n{log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn zellij_sidebar_click_refuses_mismatched_presence_plugin_build_with_reload_notice() {
+    use crate::mux::zellij::pane_topology::TopologyWriter;
+
+    let mut room = IsolatedZellijRoom::new("rimz-build-skew", "[]");
+    let diag_dir = tempfile::tempdir().unwrap();
+    let diag = crate::diag::DiagSink::under(
+        diag_dir.path().to_path_buf(),
+        room.workspace_id.clone(),
+        &room.session,
+        None,
+    );
+    room.rig.state.pane.diag = diag.clone();
+    room.write_topology_with_writer(
+        crate::utils::time::unix_now_ms(),
+        false,
+        true,
+        Some(TopologyWriter {
+            plugin_id: 1,
+            client_id: Some(1),
+            loaded_at_ms: 100,
+            build: Some("stale-plugin-build".to_owned()),
+            config: None,
+        }),
+    );
+    room.clear_shim_log();
+
+    let outcome = room.press_enter_and_wait();
+    assert_eq!(
+        outcome,
+        Wakeup::FocusFailed {
+            pane: zellij("terminal_2"),
+        }
+    );
+    assert!(
+        room.shim_log().is_empty(),
+        "build-skew refusal must spawn no mux command:\n{}",
+        room.shim_log()
+    );
+    room.rig
+        .state
+        .on_wakeup(&mut room.rig.terminal, outcome)
+        .unwrap();
+    assert_eq!(
+        room.rig.view().ui().notice,
+        Some(render::PaneNotice::Failed {
+            action: crate::diag::record::SidebarKeyAction::Focus,
+        })
+    );
+    let diag_log =
+        std::fs::read_to_string(diag.log_path().unwrap()).expect("SidebarKeyFailed diag written");
+    assert!(
+        diag_log.contains("sidebar_key_failed") && diag_log.contains("rimz reload"),
+        "diag must record build-skew reload advice:\n{diag_log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn zellij_multi_client_strand_repair_dispatches_through_focus_pipe() {
+    use crate::mux::zellij::tests::support::command_count;
+
+    let mut room = IsolatedZellijRoom::new("rimz-multi-strand", "[]");
+    room.set_shim_clients(
+        "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 rimz\n2 terminal_9 zsh\n",
+    );
+    room.clear_shim_log();
+
+    let repair = PendingFocusRepair {
+        pane_id: zellij("terminal_1"),
+        generation: 7,
+        clients: vec![
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(1),
+                pane_id: zellij("terminal_1"),
+            },
+            crate::pane::ClientPaneView {
+                client_id: crate::ids::MuxClientId::Zellij(2),
+                pane_id: zellij("terminal_9"),
+            },
+        ],
+        sent_at_ms: room.rig.state.pane.clock.now_ms(),
+    };
+    assert!(
+        room.rig.state.handle_focus_stranded(&repair),
+        "multi-client strand repair must dispatch on Zellij"
+    );
+    let expected_pipe = r#"--session rimz-multi-strand pipe --name rimz:focus_pane -- {"target":"terminal_2","source":"terminal_1"}"#;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !room.shim_log().lines().any(|line| line == expected_pipe) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let log = room.shim_log();
+    assert!(
+        log.lines().any(|line| line == expected_pipe),
+        "multi-client strand repair must dispatch rimz:focus_pane:\n{log}"
+    );
+    assert_eq!(
+        command_count(&log, "focus-pane-id"),
+        0,
+        "multi-client strand repair must not run CLI focus-pane-id:\n{log}"
     );
 }
 

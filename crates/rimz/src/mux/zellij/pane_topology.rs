@@ -753,6 +753,33 @@ pub(super) fn read_fresh_cached_client_view(
     Some((cache.produced_at_ms, view))
 }
 
+#[derive(Deserialize)]
+struct PaneTopologyWriterOnly {
+    session_name: String,
+    produced_at_ms: u64,
+    #[serde(default)]
+    writer: Option<TopologyWriter>,
+}
+
+/// Read only the pushed writer build from a fresh same-session
+/// `pane-topology.json`, skipping pane-roster deserialization and ignoring
+/// `clients_withheld`. Returns `None` when absent, stale, another session,
+/// or when the writer carries no build digest.
+pub(super) fn read_fresh_cached_writer_build(
+    runtime: &RuntimePaths,
+    session: &str,
+    now_ms: u64,
+) -> Option<String> {
+    #[cfg(test)]
+    READS.with(|reads| reads.set(reads.get() + 1));
+    let bytes = std::fs::read(pane_topology_cache_path(runtime)).ok()?;
+    let cache: PaneTopologyWriterOnly = serde_json::from_slice(&bytes).ok()?;
+    if cache.session_name != session || !produced_at_is_fresh(cache.produced_at_ms, now_ms, None) {
+        return None;
+    }
+    cache.writer?.build
+}
+
 /// Whether a same-session plugin topology payload is young enough to use as
 /// Zellij's roster. The window matches the presence liveness window so one
 /// normal keepalive jitter does not fail a read. Normal verification pulls use

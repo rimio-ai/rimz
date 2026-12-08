@@ -989,3 +989,125 @@ exit 0
     assert_eq!(updated.build, presence_plugin_build());
     assert_ne!(updated.config, prior.config);
 }
+
+#[cfg(unix)]
+#[test]
+fn focus_pane_from_broadcasts_focus_pipe_with_raw_ids_and_rejects_build_skew() {
+    use super::super::pane_topology::write_pane_topology_cache;
+    use crate::RuntimePaths;
+    use crate::mux::MuxBackend;
+
+    let (temp, shim) = logging_shim();
+    let backend = ZellijBackend::with_program_and_runtime_for_test(&shim, temp.path());
+    let opts = presence_opts("rimz-test", "/home/user/.cargo/bin/rimz");
+    let runtime = RuntimePaths::under(opts.workspace_id.clone(), temp.path()).unwrap();
+    runtime.ensure_dirs().unwrap();
+    let target = PaneId::from_parts(crate::MuxName::Zellij, "terminal_7");
+    let source = PaneId::from_parts(crate::MuxName::Zellij, "terminal_2");
+    let expected_line = r#"--session rimz-test pipe --name rimz:focus_pane -- {"target":"terminal_7","source":"terminal_2"}"#;
+
+    // 1. No topology cache yet: sends the name-only focus pipe without CLI fallback.
+    backend
+        .focus_pane_from(&target, &source, "rimz-test", &runtime)
+        .expect("missing topology sends focus pipe");
+    assert_eq!(shim_log(&temp).trim(), expected_line);
+
+    // 2. Fresh topology naming this host's plugin build: sends the focus pipe.
+    let _ = std::fs::remove_file(temp.path().join("zellij.log"));
+    let now = unix_now_ms();
+    let mut cache = PaneTopologyCache {
+        session_name: "rimz-test".to_owned(),
+        produced_at_ms: now,
+        writer: Some(current_writer(1, 100)),
+        focused_pane: None,
+        clients: None,
+        clients_withheld: false,
+        panes: Vec::new(),
+    };
+    write_pane_topology_cache(&runtime, &cache).unwrap();
+    backend
+        .focus_pane_from(&target, &source, "rimz-test", &runtime)
+        .expect("matching writer build sends focus pipe");
+    assert_eq!(shim_log(&temp).trim(), expected_line);
+
+    // 3. Fresh topology naming another build (even with clients_withheld): refuses without spawning
+    //    Zellij and tells the user to run `rimz reload`.
+    for clients_withheld in [false, true] {
+        let _ = std::fs::remove_file(temp.path().join("zellij.log"));
+        cache.produced_at_ms = unix_now_ms();
+        cache.clients_withheld = clients_withheld;
+        cache.writer = Some(TopologyWriter {
+            plugin_id: 1,
+            client_id: None,
+            loaded_at_ms: 100,
+            build: Some("stale-plugin-build".to_owned()),
+            config: None,
+        });
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+        let err = backend
+            .focus_pane_from(&target, &source, "rimz-test", &runtime)
+            .expect_err("mismatched writer build must refuse");
+        assert!(
+            matches!(
+                &err,
+                MuxErr::PresenceBuildSkew { running, expected }
+                    if running == "stale-plugin-build" && expected == presence_plugin_build()
+            ),
+            "unexpected error: {err:?}",
+        );
+        assert!(
+            err.to_string().contains("rimz reload"),
+            "error must advise `rimz reload`: {err}",
+        );
+        assert!(
+            shim_log(&temp).is_empty(),
+            "build-skew refusal must add no fork:\n{}",
+            shim_log(&temp),
+        );
+    }
+
+    // 4. Stale topology, another session's topology, or a writer without a build digest: no fresh
+    //    writer build is known, so send anyway.
+    let stale_ms =
+        unix_now_ms().saturating_sub(crate::mux::PRESENCE_STAMP_FRESH.as_millis() as u64 + 10_000);
+    for (label, session_name, produced_at_ms, build) in [
+        ("stale", "rimz-test", stale_ms, Some("stale-plugin-build")),
+        (
+            "other-session",
+            "other-room",
+            unix_now_ms(),
+            Some("stale-plugin-build"),
+        ),
+        ("no-build", "rimz-test", unix_now_ms(), None),
+    ] {
+        let _ = std::fs::remove_file(temp.path().join("zellij.log"));
+        cache.session_name = session_name.to_owned();
+        cache.produced_at_ms = produced_at_ms;
+        cache.clients_withheld = false;
+        cache.writer = Some(TopologyWriter {
+            plugin_id: 1,
+            client_id: None,
+            loaded_at_ms: 100,
+            build: build.map(str::to_owned),
+            config: None,
+        });
+        write_pane_topology_cache(&runtime, &cache).unwrap();
+        backend
+            .focus_pane_from(&target, &source, "rimz-test", &runtime)
+            .unwrap_or_else(|err| panic!("{label}: expected send, got {err}"));
+        assert_eq!(shim_log(&temp).trim(), expected_line, "{label}");
+    }
+
+    // 5. Wrong backend on either pane refuses before spawning.
+    let _ = std::fs::remove_file(temp.path().join("zellij.log"));
+    let tmux_pane = PaneId::from_parts(crate::MuxName::Tmux, "%1");
+    assert!(matches!(
+        backend.focus_pane_from(&tmux_pane, &source, "rimz-test", &runtime),
+        Err(MuxErr::PaneBackendMismatch { .. })
+    ));
+    assert!(matches!(
+        backend.focus_pane_from(&target, &tmux_pane, "rimz-test", &runtime),
+        Err(MuxErr::PaneBackendMismatch { .. })
+    ));
+    assert!(shim_log(&temp).is_empty());
+}

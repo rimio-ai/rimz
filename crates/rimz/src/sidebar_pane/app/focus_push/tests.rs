@@ -63,6 +63,7 @@ fn lease_superseded_while_waiting_for_anchor_lock_never_dispatches() {
                         &runtime,
                         &anchor.session_name,
                         &anchor.pane_id,
+                        None,
                         anchor.nonce,
                         Default::default(),
                         || first.is_current(),

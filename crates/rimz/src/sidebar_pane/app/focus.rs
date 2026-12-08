@@ -169,6 +169,7 @@ struct FocusJob {
     requested_at_ms: u64,
     input_at_ms: Option<u64>,
     pane_id: PaneId,
+    source_pane: Option<PaneId>,
     session_name: String,
     runtime: crate::disk::paths::RuntimePaths,
     origin: FocusOrigin,
@@ -315,8 +316,10 @@ fn spawn_focus_worker() -> std::io::Result<(Sender<FocusWorkerMsg>, JoinHandle<(
 }
 
 /// Focus the pane off the render loop so the keypress/click returns instantly:
-/// `focus_pane` forks the mux client (`zellij action focus-pane-id` / the tmux
-/// equivalent), which must never block the loop. User-initiated clicks run on
+/// `focus_pane_from` / `focus_pane` forks the mux client (`zellij pipe --name
+/// rimz:focus_pane` for sidebar-pane input and automatic repairs, `zellij
+/// action focus-pane-id` for host card RPC, or the tmux equivalent), which
+/// must never block the loop. User-initiated clicks run on
 /// the host's persistent `"rimz-focus"` worker with a warm [`RollupCursor`];
 /// automatic repairs run on a separate detached thread so retry backoff sleeps
 /// never delay user clicks. The pane is focused directly, with no
@@ -355,6 +358,7 @@ pub(super) fn spawn_pane_focus(
     clock: &super::clock::LoopClock,
     clicked: Instant,
     pane_id: PaneId,
+    source_pane: Option<PaneId>,
     session_name: &str,
     runtime: crate::disk::paths::RuntimePaths,
     origin: FocusOrigin,
@@ -382,6 +386,7 @@ pub(super) fn spawn_pane_focus(
             requested_at_ms,
             input_at_ms,
             pane_id,
+            source_pane,
             session_name,
             runtime,
             origin,
@@ -413,6 +418,7 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
         requested_at_ms,
         input_at_ms,
         pane_id,
+        source_pane,
         session_name,
         runtime,
         origin,
@@ -490,6 +496,7 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
                 &runtime,
                 &session_name,
                 &pane_id,
+                source_pane.as_ref(),
                 nonce,
                 Default::default(),
                 || peers.as_ref().is_none_or(FocusPeers::is_current),

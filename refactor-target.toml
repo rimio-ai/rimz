@@ -4002,7 +4002,13 @@ path = "crates/rimz/src/mux"
 # `live_session_shares_pid_namespace` verifies a live mux session belongs to the caller's Linux PID namespace before reload or attach stamps `host_pid_ns` (+1).
 # `MuxBackend::server_socket_name` lets room teardown snapshot a session's non-display server-socket name before `kill_session` drops its index row, and lets pane-pid backfill stay pure (+1).
 # ObservedInput, ObservedInput::{deadline, input_at_or_after}, and InputSource::observe_input share unexcluded pane input timing alongside corroborated typing deadlines (+4).
-surface-budget = 352
+# `MuxBackend::focus_pane_from` routes sidebar-pane focus and strand repair through the Zellij presence plugin for clients viewing the source sidebar pane, delegating to `focus_pane` on tmux (+1).
+surface-budget = 353
+
+[[verdict]]
+kind = "item"
+key = "mux::MuxBackend::focus_pane_from"
+reason = "Routes sidebar-pane input and automatic strand repair through the Zellij presence plugin so focus targets only clients viewing the source sidebar pane, while tmux delegates to focus_pane."
 
 [[verdict]]
 kind = "item"
