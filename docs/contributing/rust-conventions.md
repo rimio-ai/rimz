@@ -258,7 +258,7 @@ Each kind of test has its own rules.
 - Normalize UUIDs, timestamps, absolute paths, and other transient identifiers at the assertion boundary before the snapshot. Snapshot churn from a transient ID is a bug in the test helper, fixed in its normalization.
 - A shared helper is for normalization that several suites need.
 - Sidebar render tests draw through a `vt100::Parser`-backed ratatui backend and snapshot the screen contents, never widget internals.
-- `INSTA_UPDATE=new` writes an `assertion_line:` header into each `.snap.new`. Accept with `cargo insta accept`, or strip the header before you commit a hand-moved `.snap.new`.
+- `INSTA_UPDATE=new` writes an `assertion_line:` header into each `.snap.new`. Accept with `cargo insta accept`, or strip the header before you commit a hand-moved `.snap.new`. Where `cargo insta accept` cannot fetch metadata (a sandboxed shell without network), `INSTA_UPDATE=always cargo xtask test --name <test>` rewrites the `.snap` in place with no such header.
 
 ### Property tests
 
