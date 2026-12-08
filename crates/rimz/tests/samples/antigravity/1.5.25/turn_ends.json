@@ -1,0 +1,268 @@
+{
+  "adapter": "antigravity",
+  "version": "1.5.25",
+  "scenario": "turn_ends",
+  "provenance": "captured",
+  "citation": "docs/externals/agent-adapter/antigravity-reference.md (#common-input, #events, #payload, #agent-state-in-1515, #transcripts); Antigravity CLI 1.5.25 live capture dated 2026-12-06 (SessionStart omitted as uninstalled by RimZ; statusline minimized to working and post-Stop idle transitions with email and transcript_path stripped).",
+  "clock_epoch": "2026-12-06T00:00:00Z",
+  "workspace": "/workspace/sample",
+  "steps": [
+    {
+      "kind": "input",
+      "offset_ms": 0,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-06T00:00:00Z",
+            "content": "<USER_REQUEST>\n<PROMPT_TURN_1>\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-06T00:00:00Z.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (Low). No need to comment on this change if the user doesn't ask about it. If reporting what model you are, please use a human readable name instead of the exact string.\n</USER_SETTINGS_CHANGE>"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 999,
+      "channel": {
+        "type": "hook",
+        "event": "PreInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000001",
+          "conversationId": "00000000-0000-4000-8000-000000000001",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PreInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_TURN_1>",
+          "modelName": "gemini-4-neon-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000001",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 1203,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "conversation_id": "00000000-0000-4000-8000-000000000001",
+          "model": {
+            "id": "Gemini 4 Neon (Low)",
+            "display_name": "Gemini 4 Neon (Low)",
+            "effort": "low"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          },
+          "version": "1.5.25",
+          "context_window": {
+            "total_input_tokens": 0,
+            "total_output_tokens": 0,
+            "context_window_size": 1048576,
+            "used_percentage": 0,
+            "remaining_percentage": 100,
+            "current_usage": null
+          },
+          "exceeds_200k_tokens": null,
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1,
+              "reset_time": "1970-01-01T00:00:00Z",
+              "reset_in_seconds": 0
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1,
+              "reset_time": "1970-01-01T00:00:00Z",
+              "reset_in_seconds": 0
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.99391925,
+              "reset_time": "2026-12-06T04:54:44Z",
+              "reset_in_seconds": 17683
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.9932261,
+              "reset_time": "2026-12-12T17:42:28Z",
+              "reset_in_seconds": 582147
+            }
+          },
+          "agent_state": "working",
+          "vcs": {
+            "type": "git"
+          },
+          "cycle_mode": "auto",
+          "sandbox": {
+            "enabled": false
+          },
+          "plan_tier": "Google AI Ultra",
+          "terminal_width": 120
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "running"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3683,
+      "channel": {
+        "type": "transcript",
+        "path": "brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+        "rows": [
+          {
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-06T00:00:00Z",
+            "model": "gemini-4-neon-low",
+            "input_tokens": 10132,
+            "cache_read_tokens": 0,
+            "output_tokens": 25,
+            "content": "OK"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3683,
+      "channel": {
+        "type": "hook",
+        "event": "PostInvocation",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000001",
+          "conversationId": "00000000-0000-4000-8000-000000000001",
+          "cwd": "/workspace/sample",
+          "hookEventName": "PostInvocation",
+          "initialNumSteps": 1,
+          "invocationNum": 0,
+          "lastUserInput": "<PROMPT_TURN_1>",
+          "modelName": "gemini-4-neon-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000001",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3716,
+      "channel": {
+        "type": "hook",
+        "event": "Stop",
+        "payload": {
+          "artifactDirectoryPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000001",
+          "continuationActive": false,
+          "conversationId": "00000000-0000-4000-8000-000000000001",
+          "cwd": "/workspace/sample",
+          "error": "",
+          "executionNum": 0,
+          "fullyIdle": true,
+          "hookEventName": "Stop",
+          "lastUserInput": "<PROMPT_TURN_1>",
+          "modelName": "gemini-4-neon-low",
+          "rootConversationId": "00000000-0000-4000-8000-000000000001",
+          "terminationReason": "NO_TOOL_CALL",
+          "transcriptPath": "{{provider_home}}/brain/00000000-0000-4000-8000-000000000001/.system_generated/logs/transcript_full.jsonl",
+          "workspacePaths": [
+            "/workspace/sample"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    },
+    {
+      "kind": "input",
+      "offset_ms": 3875,
+      "channel": {
+        "type": "statusline",
+        "payload": {
+          "cwd": "/workspace/sample",
+          "session_id": "00000000-0000-4000-8000-000000000001",
+          "conversation_id": "00000000-0000-4000-8000-000000000001",
+          "model": {
+            "id": "Gemini 4 Neon (Low)",
+            "display_name": "Gemini 4 Neon (Low)",
+            "effort": "low"
+          },
+          "workspace": {
+            "current_dir": "/workspace/sample",
+            "project_dir": "/workspace/sample"
+          },
+          "version": "1.5.25",
+          "context_window": {
+            "total_input_tokens": 14382,
+            "total_output_tokens": 25,
+            "context_window_size": 1048576,
+            "used_percentage": 1.3715744018554688,
+            "remaining_percentage": 98.62842559814453,
+            "current_usage": {
+              "input_tokens": 10132,
+              "output_tokens": 25,
+              "cache_creation_input_tokens": 0,
+              "cache_read_input_tokens": 0
+            }
+          },
+          "exceeds_200k_tokens": false,
+          "product": "antigravity",
+          "quota": {
+            "3p-5h": {
+              "remaining_fraction": 1,
+              "reset_time": "1970-01-01T00:00:00Z",
+              "reset_in_seconds": 0
+            },
+            "3p-weekly": {
+              "remaining_fraction": 1,
+              "reset_time": "1970-01-01T00:00:00Z",
+              "reset_in_seconds": 0
+            },
+            "gemini-5h": {
+              "remaining_fraction": 0.99391925,
+              "reset_time": "2026-12-06T04:54:44Z",
+              "reset_in_seconds": 17680
+            },
+            "gemini-weekly": {
+              "remaining_fraction": 0.9932261,
+              "reset_time": "2026-12-12T17:42:28Z",
+              "reset_in_seconds": 582144
+            }
+          },
+          "agent_state": "idle",
+          "vcs": {
+            "type": "git"
+          },
+          "cycle_mode": "auto",
+          "sandbox": {
+            "enabled": false
+          },
+          "plan_tier": "Google AI Ultra",
+          "terminal_width": 120
+        }
+      }
+    },
+    {
+      "kind": "checkpoint",
+      "status": "success"
+    }
+  ]
+}

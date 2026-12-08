@@ -3728,31 +3728,31 @@
       ],
       "versions": [
         {
-          "version": "1.5.14",
+          "version": "1.5.25",
           "scenarios": [
             {
               "scenario": "context_fill",
-              "provenance": "synthetic",
+              "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "permission_waiting",
-              "provenance": "source-derived",
+              "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "question_waiting",
-              "provenance": "synthetic",
+              "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "turn_ends",
-              "provenance": "source-derived",
+              "provenance": "captured",
               "unmet": []
             },
             {
               "scenario": "turn_starts",
-              "provenance": "source-derived",
+              "provenance": "captured",
               "unmet": []
             }
           ],
@@ -3772,7 +3772,7 @@
             "state.turn_starts": {
               "state": "observed",
               "scenario": "turn_starts",
-              "provenance": "source-derived"
+              "provenance": "captured"
             },
             "state.prompt_shown": {
               "state": "untested"
@@ -3783,7 +3783,7 @@
             "state.turn_ends": {
               "state": "observed",
               "scenario": "turn_ends",
-              "provenance": "source-derived"
+              "provenance": "captured"
             },
             "state.turn_error_label": {
               "state": "untested"
@@ -3884,7 +3884,7 @@
             "live_figures.context_fill": {
               "state": "observed",
               "scenario": "context_fill",
-              "provenance": "synthetic"
+              "provenance": "captured"
             },
             "live_figures.context_window_size": {
               "state": "untested"
@@ -4016,7 +4016,7 @@
             "asks.permission_waiting": {
               "state": "observed",
               "scenario": "permission_waiting",
-              "provenance": "source-derived"
+              "provenance": "captured"
             },
             "asks.shell_permission_listed": {
               "state": "untested"
@@ -4036,7 +4036,7 @@
             "asks.question_waiting": {
               "state": "observed",
               "scenario": "question_waiting",
-              "provenance": "synthetic"
+              "provenance": "captured"
             },
             "asks.question_context_shown": {
               "state": "untested"

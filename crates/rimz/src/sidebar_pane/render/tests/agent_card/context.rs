@@ -3211,37 +3211,30 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     // Captured agy 1.5.25 context_fill statusline push (offset 4334): used_percentage tracks
     // total_input_tokens (14383 / 1048576 * 100 = 1.3716697692871094), not the smaller
     // current_usage input sum (2052 + 0 + 8075 = 10127, 0.97%).
-    let captured_pct = 1.3716697692871094_f64;
-    let payload = serde_json::json!({
-        "cwd": "/workspace/sample",
-        "session_id": "00000000-0000-4000-8000-000000000004",
-        "conversation_id": "00000000-0000-4000-8000-000000000004",
-        "model": {
-            "id": "Gemini 4 Neon (Low)",
-            "display_name": "Gemini 4 Neon (Low)",
-            "effort": "low"
-        },
-        "version": "1.5.25",
-        "context_window": {
-            "total_input_tokens": 14_383,
-            "total_output_tokens": 14,
-            "context_window_size": 1_048_576,
-            "used_percentage": captured_pct,
-            "remaining_percentage": 98.62833023071289_f64,
-            "current_usage": {
-                "input_tokens": 2_052,
-                "output_tokens": 14,
-                "cache_creation_input_tokens": 0,
-                "cache_read_input_tokens": 8_075
+    let sample = crate::agents::samples::load_sample(
+        &crate::agents::samples::corpus_dir().join("antigravity/1.5.25/context_fill.json"),
+    )
+    .expect("checked-in agy 1.5.25 context_fill sample loads");
+    let payload = sample
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            crate::agents::samples::Step::Input(input) if input.offset_ms == 4334 => {
+                match &input.channel {
+                    crate::agents::samples::ChannelInput::Statusline { payload } => Some(payload),
+                    _ => None,
+                }
             }
-        },
-        "product": "antigravity",
-        "agent_state": "idle"
-    });
+            _ => None,
+        })
+        .expect("agy 1.5.25 context_fill sample has statusline push at offset 4334");
+    let captured_pct = payload["context_window"]["used_percentage"]
+        .as_f64()
+        .expect("captured used_percentage");
     let definition =
         crate::agents::definition_by_kind("antigravity").expect("antigravity built-in");
     let mut observed = definition
-        .observe_context("antigravity", &payload)
+        .observe_context("antigravity", payload)
         .expect("antigravity statusline projects context");
     observed.context.observed_at = fixed_now();
 

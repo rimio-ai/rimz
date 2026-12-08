@@ -360,7 +360,7 @@ fn checked_in_corpus_covers_target_adapters_and_core_scenarios() {
     for (adapter, expected_version) in [
         ("claude", "2.1.296"),
         ("codex", "0.163.0"),
-        ("antigravity", "1.5.14"),
+        ("antigravity", "1.5.25"),
     ] {
         let versions = by_adapter
             .get(adapter)
