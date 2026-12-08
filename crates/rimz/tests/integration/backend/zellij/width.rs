@@ -1,9 +1,21 @@
+use std::num::NonZeroU16;
 use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
+use rimz::diag::record::{DiagEvent, SidebarWidthControlTrigger, SidebarWidthIntentVerdict};
 use rimz::ids::{MuxName, PaneId, WorkspaceId};
-use rimz::mux::{LayoutPanes, MuxBackend, PaneCmd, TabOptions, ZellijBackend};
+use rimz::mux::{
+    LayoutPanes, MuxBackend, PaneCmd, SidebarTarget, SidebarWidth, TabOptions, WidthPermille,
+    ZellijBackend,
+};
 use tempfile::TempDir;
+
+use crate::backend::shared_view::wait_frame;
+use crate::backend::{
+    RoomWidthTargetFile, mouse_adopt_intents, read_diag_events, read_room_width_target,
+    wait_for_room_width_target,
+};
+use crate::common::CommandTimeoutExt;
 
 use super::support::*;
 
@@ -137,6 +149,522 @@ fn renderer_hidden_tabs_follow_one_client_without_reveal() {
         sidebar_columns_by_tab(xdg, &name)
             .values()
             .all(|cols| band.contains(cols))
+    );
+}
+
+struct RealPluginWidthRoom {
+    room: LiveZellijSession,
+    _cwd: TempDir,
+    project_root: std::path::PathBuf,
+    sidebar: rimz::mux::SidebarPaneOptions,
+    state: rimz::StatePaths,
+    runtime: rimz::RuntimePaths,
+    backend: ZellijBackend,
+    client: AttachedClient,
+    initial_band: RangeInclusive<u64>,
+    stop_step: u64,
+}
+
+impl RealPluginWidthRoom {
+    fn open(prefix: &str, view_cols: u16, view_rows: u16) -> Self {
+        let room = LiveZellijSession::new(prefix);
+        let xdg = room.path();
+        let name = room.name().to_owned();
+        let cwd = TempDir::new().expect("cwd tempdir");
+        let project_root = cwd.path().canonicalize().expect("canonical cwd");
+        let rimz = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
+        let mut sidebar = sidebar_opts(&name, &project_root, rimz, view_cols);
+        sidebar.workspace_id = WorkspaceId::from_project_root(&project_root);
+        publish_room_bin(xdg, &sidebar);
+        let state =
+            rimz::StatePaths::for_project_root_under(&project_root, xdg).expect("state paths");
+        let runtime = rimz::RuntimePaths::for_state_under(&state, xdg);
+        sidebar.runtime = runtime.clone();
+        let backend = ZellijBackend::with_runtime_dir(xdg);
+        backend
+            .open_sidebar(&sidebar, &[])
+            .expect("open sidebar with real renderer and presence plugin");
+        wait_for_pane_count(xdg, &name, 2);
+        let client = AttachedClient::attach(&room, view_cols, view_rows);
+        let stop_step = u64::from(view_cols).div_ceil(20);
+        let initial_target = default_target_cols(view_cols);
+        let initial_band = settled_band(initial_target, stop_step);
+        assert!(
+            wait_for_sidebar_columns(xdg, &name, std::slice::from_ref(&initial_band)),
+            "birth sidebar did not converge to {initial_band:?}: {:?}",
+            sidebar_columns_by_tab(xdg, &name),
+        );
+        Self {
+            room,
+            _cwd: cwd,
+            project_root,
+            sidebar,
+            state,
+            runtime,
+            backend,
+            client,
+            initial_band,
+            stop_step,
+        }
+    }
+
+    fn wait_for_real_plugin_baseline(&self, visible_pane: &PaneId) {
+        let name = self.room.name();
+        poll_until(
+            Duration::from_secs(15),
+            || {
+                Ok(
+                    rimz::mux::zellij::pane_topology::read_pane_topology_cache(&self.runtime, name)
+                        .is_some_and(|cache| {
+                            cache.writer.is_some() && cache.panes.iter().any(|pane| pane.tab_viewed)
+                        }),
+                )
+            },
+            |ready| *ready,
+            "real presence plugin publishes viewed topology",
+        );
+        wait_for_room_width_target(
+            &self.runtime,
+            Duration::from_secs(15),
+            |file| !file.pinned,
+            "initial unpinned room width target",
+            || {
+                format!(
+                    "widths={:?}",
+                    sidebar_columns_by_tab(self.room.path(), name)
+                )
+            },
+        );
+        wait_frame(
+            &self.runtime,
+            |frame| {
+                frame
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| &tab.panes)
+                    .any(|pane| pane.pane_id == *visible_pane)
+            },
+            "host frame includes visible sidebar pane",
+        );
+    }
+
+    fn width_evidence(&self) -> String {
+        let name = self.room.name();
+        let widths = sidebar_columns_by_tab(self.room.path(), name);
+        let events = read_diag_events(&self.state, name);
+        let intents = mouse_adopt_intents(&events);
+        format!(
+            "widths={widths:?}; width_file={:?}; mouse_intents={intents:?}",
+            read_room_width_target(&self.runtime),
+        )
+    }
+}
+
+#[test]
+fn renderer_manual_resize_is_kept_pinned_and_spreads_quietly() {
+    require_zellij!();
+    const VIEW_COLS: u16 = 300;
+    const VIEW_ROWS: u16 = 80;
+    const QUIET_SPREAD_BUDGET: Duration = Duration::from_secs(20);
+
+    let fixture = RealPluginWidthRoom::open("drag-adopt", VIEW_COLS, VIEW_ROWS);
+    let xdg = fixture.room.path();
+    let name = fixture.room.name().to_owned();
+    let visible = raw_sidebar_pane(xdg, &name);
+    let visible_pane = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", visible.id));
+
+    let before_tabs = list_panes(xdg, &name)
+        .expect("tabs before hidden")
+        .tab_ids();
+    fixture
+        .backend
+        .open_tab(&TabOptions {
+            env: Default::default(),
+            title: "hidden".to_owned(),
+            panes: LayoutPanes {
+                columns: vec![tiled_column(vec![PaneCmd {
+                    argv: vec!["sleep".to_owned(), "600".to_owned()],
+                    name: None,
+                }])],
+                focused_pane: 0,
+            },
+            focus: false,
+            dock_sidebar: true,
+            after: None,
+            sidebar: fixture.sidebar.clone(),
+        })
+        .expect("open hidden tab");
+    wait_for_tab_count(xdg, &name, 2);
+    let snapshot = list_panes(xdg, &name).expect("list tabs after hidden open");
+    let hidden_tab = snapshot
+        .tab_ids()
+        .into_iter()
+        .find(|id| !before_tabs.contains(id))
+        .expect("new hidden tab id");
+    let hidden = wait_for_tab_sidebar_pane(xdg, &name, hidden_tab, || "hidden sidebar".to_owned());
+    assert!(
+        wait_for_sidebar_columns(
+            xdg,
+            &name,
+            &[fixture.initial_band.clone(), fixture.initial_band.clone()],
+        ),
+        "both tabs must settle in {:?}: {:?}",
+        fixture.initial_band,
+        sidebar_columns_by_tab(xdg, &name),
+    );
+    fixture.wait_for_real_plugin_baseline(&visible_pane);
+
+    let visible_panes: Vec<_> = snapshot
+        .panes
+        .iter()
+        .filter(|pane| pane.tab_id == visible.tab_id && !pane.is_plugin)
+        .map(|pane| PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", pane.id)))
+        .collect();
+    let assert_visible_client = || {
+        let view = fixture.client.view();
+        assert_eq!(view.clients.len(), 1);
+        assert!(
+            view.viewed_panes
+                .iter()
+                .any(|pane| visible_panes.contains(pane)),
+            "the sole client must remain on the visible tab: {view:?}",
+        );
+    };
+    assert_visible_client();
+
+    // Let birth/tab-open structural guards expire so siblings_stable_since_ms
+    // strictly precedes the manual resize.
+    std::thread::sleep(SETTLE_WINDOW);
+    let initial_cols = raw_sidebar_pane(xdg, &name).pane_columns;
+    assert!(
+        fixture.initial_band.contains(&initial_cols),
+        "pre-drag width {initial_cols} left {:?}: {}",
+        fixture.initial_band,
+        fixture.width_evidence(),
+    );
+    assert!(
+        read_room_width_target(&fixture.runtime).is_some_and(|file| !file.pinned),
+        "room width file must start unpinned: {}",
+        fixture.width_evidence(),
+    );
+
+    let resized_at = Instant::now();
+    let resize = fixture.room.action(&[
+        "resize",
+        "increase",
+        "right",
+        "--pane-id",
+        &format!("terminal_{}", visible.id),
+    ]);
+    assert!(
+        resize.status.success(),
+        "zellij native resize action failed: {}",
+        String::from_utf8_lossy(&resize.stderr),
+    );
+    let dragged_cols = wait_for_sidebar_columns_matching(
+        xdg,
+        &name,
+        visible.id,
+        |cols| cols > initial_cols && !fixture.initial_band.contains(&cols),
+        "visible sidebar widens on Zellij resize action",
+    );
+
+    // Stay quiet: send no further actions to the session and wait for the
+    // renderer's post-guard verification pull to adopt and pin the width file.
+    let pinned = wait_for_room_width_target(
+        &fixture.runtime,
+        Duration::from_secs(15),
+        |file| file.pinned,
+        "manual Zellij resize pins sidebar-width.json",
+        || fixture.width_evidence(),
+    );
+    let dragged_pane = raw_sidebar_pane(xdg, &name);
+    let dragged_content_u16 =
+        u16::try_from(dragged_pane.pane_content_columns).expect("dragged content cols fit u16");
+    let expected_share = WidthPermille::from_cols(
+        NonZeroU16::new(dragged_content_u16).expect("nonzero dragged content cols"),
+        NonZeroU16::new(VIEW_COLS).expect("nonzero view cols"),
+    );
+    assert_eq!(
+        pinned,
+        RoomWidthTargetFile {
+            permille: expected_share,
+            pinned: true,
+        },
+        "sidebar-width.json must pin the dragged share: {}",
+        fixture.width_evidence(),
+    );
+
+    let width_policy = SidebarWidth::default();
+    let pinned_target = SidebarTarget {
+        share: expected_share,
+        max_cols: width_policy.max_cols,
+        pinned: true,
+    }
+    .zellij_step(Some(VIEW_COLS), width_policy.max_percent)
+    .1;
+    let dragged_band = settled_band(u64::from(pinned_target.get()), fixture.stop_step);
+    assert!(
+        dragged_band.contains(&dragged_cols),
+        "dragged width {dragged_cols} must lie in pinned band {dragged_band:?}",
+    );
+
+    let followed = wait_for_sidebar_columns_matching(
+        xdg,
+        &name,
+        hidden.id,
+        |cols| dragged_band.contains(&cols),
+        "hidden tab sidebar follows manual resize",
+    );
+    let spread_elapsed = resized_at.elapsed();
+    assert!(
+        spread_elapsed < QUIET_SPREAD_BUDGET,
+        "quiet manual resize took {spread_elapsed:?} to spread (expected well inside 60 s keepalive): {}",
+        fixture.width_evidence(),
+    );
+    assert!(
+        followed > initial_cols && !fixture.initial_band.contains(&followed),
+        "hidden tab followed to {followed}, not past initial {initial_cols}: {}",
+        fixture.width_evidence(),
+    );
+
+    std::thread::sleep(SETTLE_WINDOW);
+    assert_visible_client();
+    let final_visible = raw_sidebar_pane(xdg, &name).pane_columns;
+    assert_eq!(
+        final_visible,
+        dragged_cols,
+        "visible sidebar snapped back after settling: {}",
+        fixture.width_evidence(),
+    );
+    let final_widths = sidebar_columns_by_tab(xdg, &name);
+    assert_eq!(
+        final_widths.len(),
+        2,
+        "final listing must include both tabs: {final_widths:?}; {}",
+        fixture.width_evidence(),
+    );
+    assert!(
+        final_widths
+            .values()
+            .all(|cols| dragged_band.contains(cols)),
+        "both tabs must remain in {dragged_band:?}: {final_widths:?}; {}",
+        fixture.width_evidence(),
+    );
+    assert_eq!(
+        read_room_width_target(&fixture.runtime),
+        Some(pinned),
+        "room width pin drifted after settling",
+    );
+    let cache = rimz::mux::zellij::pane_topology::read_pane_topology_cache(&fixture.runtime, &name)
+        .expect("real plugin topology cache");
+    assert!(
+        cache.writer.is_some(),
+        "real presence plugin writer must remain active: {cache:?}",
+    );
+
+    let events = read_diag_events(&fixture.state, &name);
+    let intents = mouse_adopt_intents(&events);
+    assert!(
+        intents.iter().any(|&(own_cols, target_cols, verdict)| {
+            own_cols == dragged_content_u16
+                && target_cols == Some(pinned_target.get())
+                && verdict == SidebarWidthIntentVerdict::Accepted
+        }),
+        "expected accepted mouse-adopt intent for {dragged_content_u16} -> {}: {intents:?}",
+        pinned_target.get(),
+    );
+}
+
+#[test]
+fn renderer_structural_pane_change_is_not_pinned_and_converges() {
+    require_zellij!();
+    let version = ZellijBackend::default().version().expect("version");
+    if version
+        .split('.')
+        .nth(1)
+        .and_then(|part| part.parse::<u32>().ok())
+        .is_none_or(|minor| minor < 45)
+    {
+        crate::common::skip("zellij below 0.45");
+        return;
+    }
+    const VIEW_COLS: u16 = 300;
+    const VIEW_ROWS: u16 = 80;
+
+    let fixture = RealPluginWidthRoom::open("structural-width", VIEW_COLS, VIEW_ROWS);
+    let xdg = fixture.room.path();
+    let name = fixture.room.name().to_owned();
+    let visible = raw_sidebar_pane(xdg, &name);
+    let visible_pane = PaneId::from_parts(MuxName::Zellij, format!("terminal_{}", visible.id));
+    let work_pane = work_pane_geometry(xdg, &name)
+        .into_iter()
+        .next()
+        .expect("birth work pane");
+    fixture.wait_for_real_plugin_baseline(&visible_pane);
+    std::thread::sleep(SETTLE_WINDOW);
+
+    // Pair the sidebar with a sibling in its left container, then widen that
+    // sibling so the sidebar sits stably in its unpinned target band with
+    // both work panes open. Closing that middle sibling then returns its width
+    // straight to the sidebar, widening the sidebar well past its target
+    // alongside a real PaneClosed roster event.
+    let split = fixture
+        .room
+        .command()
+        .env("ZELLIJ_PANE_ID", visible.id.to_string())
+        .args([
+            "--session",
+            &name,
+            "action",
+            "new-pane",
+            "--direction",
+            "right",
+            "--no-focus",
+            "--cwd",
+        ])
+        .arg(&fixture.project_root)
+        .args(["--", "sleep", "600"])
+        .bounded_output()
+        .expect("split sidebar pane");
+    assert!(
+        split.status.success(),
+        "new-pane splitting sidebar failed: {}",
+        String::from_utf8_lossy(&split.stderr),
+    );
+    wait_for_pane_count(xdg, &name, 3);
+    let middle_pane = work_pane_geometry(xdg, &name)
+        .into_iter()
+        .find(|pane| pane.id != work_pane.id)
+        .expect("middle work pane");
+    for _ in 0..4 {
+        let widen = fixture.room.action(&[
+            "resize",
+            "increase",
+            "right",
+            "--pane-id",
+            &format!("terminal_{}", middle_pane.id),
+        ]);
+        assert!(
+            widen.status.success(),
+            "widen middle pane failed: {}",
+            String::from_utf8_lossy(&widen.stderr),
+        );
+    }
+    poll_until(
+        Duration::from_secs(15),
+        || {
+            Ok(list_panes(xdg, &name)?
+                .panes
+                .iter()
+                .find(|pane| !pane.is_plugin && pane.id == visible.id)
+                .map(|pane| pane.pane_content_columns))
+        },
+        |cols| cols.is_some_and(|cols| fixture.initial_band.contains(&cols)),
+        "sidebar content width returns to initial band after adding middle sibling",
+    );
+    std::thread::sleep(SETTLE_WINDOW);
+    assert!(
+        read_room_width_target(&fixture.runtime).is_some_and(|file| !file.pinned),
+        "setup must keep sidebar-width.json unpinned: {}",
+        fixture.width_evidence(),
+    );
+    let pre_close_diag_count = read_diag_events(&fixture.state, &name).len();
+
+    let close = fixture.room.action(&[
+        "close-pane",
+        "--pane-id",
+        &format!("terminal_{}", middle_pane.id),
+    ]);
+    assert!(
+        close.status.success(),
+        "close middle work pane failed: {}",
+        String::from_utf8_lossy(&close.stderr),
+    );
+    poll_until(
+        Duration::from_secs(10),
+        || list_panes(xdg, &name).map(|snapshot| snapshot.pane_refs().len()),
+        |count| *count == 2,
+        "middle work pane closes leaving sidebar and original work pane",
+    );
+
+    // Wait for diag evidence that closing the middle sibling moved the sidebar
+    // off target and the controller handled it structurally without adopting.
+    let post_close = poll_until(
+        Duration::from_secs(15),
+        || {
+            let all = read_diag_events(&fixture.state, &name);
+            Ok(all
+                .into_iter()
+                .skip(pre_close_diag_count)
+                .collect::<Vec<_>>())
+        },
+        |events| {
+            let moved_nudge = events.iter().any(|record| {
+                matches!(
+                    record.event,
+                    DiagEvent::SidebarWidthNudge {
+                        trigger: SidebarWidthControlTrigger::Structural
+                            | SidebarWidthControlTrigger::Classification,
+                        from_cols,
+                        ..
+                    } if !fixture.initial_band.contains(&u64::from(from_cols))
+                )
+            });
+            let rejected = mouse_adopt_intents(events)
+                .iter()
+                .any(|&(_, _, verdict)| verdict == SidebarWidthIntentVerdict::RejectedStructural);
+            moved_nudge || rejected
+        },
+        "closing work pane triggers structural convergence or rejection",
+    );
+    let converged = poll_until(
+        Duration::from_secs(15),
+        || {
+            Ok(list_panes(xdg, &name)?
+                .panes
+                .iter()
+                .find(|pane| !pane.is_plugin && pane.id == visible.id)
+                .map(|pane| pane.pane_content_columns))
+        },
+        |cols| cols.is_some_and(|cols| fixture.initial_band.contains(&cols)),
+        "sidebar content width converges back to room target after structural pane close",
+    )
+    .expect("sidebar pane present after structural close");
+    assert!(
+        fixture.initial_band.contains(&converged),
+        "sidebar did not return to {:?}: {converged}; {}",
+        fixture.initial_band,
+        fixture.width_evidence(),
+    );
+
+    std::thread::sleep(SETTLE_WINDOW);
+    let final_cols = raw_sidebar_pane(xdg, &name).pane_content_columns;
+    assert!(
+        fixture.initial_band.contains(&final_cols),
+        "sidebar drifted off {:?} after structural convergence: {final_cols}; {}",
+        fixture.initial_band,
+        fixture.width_evidence(),
+    );
+    assert!(
+        read_room_width_target(&fixture.runtime).is_some_and(|file| !file.pinned),
+        "structural pane close must never pin sidebar-width.json: {}",
+        fixture.width_evidence(),
+    );
+    let cache = rimz::mux::zellij::pane_topology::read_pane_topology_cache(&fixture.runtime, &name)
+        .expect("real plugin topology cache");
+    assert!(
+        cache.writer.is_some(),
+        "real presence plugin writer must remain active: {cache:?}",
+    );
+
+    let final_events = read_diag_events(&fixture.state, &name);
+    let intents = mouse_adopt_intents(&final_events);
+    assert!(
+        intents
+            .iter()
+            .all(|&(_, _, verdict)| verdict != SidebarWidthIntentVerdict::Accepted),
+        "structural pane close emitted an accepted drag intent: {intents:?}; post_close={post_close:?}",
     );
 }
 
