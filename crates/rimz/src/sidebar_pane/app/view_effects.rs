@@ -41,10 +41,13 @@ pub(super) fn record_focus_resolution(
         return;
     }
     use crate::diag::focus_repair::{FocusRepairOutcome, FocusRepairRecord};
-    let outcome = match outcome {
-        FocusObservationOutcome::Confirmed => FocusRepairOutcome::Confirmed,
-        FocusObservationOutcome::Superseded => FocusRepairOutcome::Superseded,
-        FocusObservationOutcome::Invalidated => FocusRepairOutcome::Invalidated,
+    let (outcome, error) = match outcome {
+        FocusObservationOutcome::Confirmed => (FocusRepairOutcome::Confirmed, None),
+        FocusObservationOutcome::Superseded => (FocusRepairOutcome::Superseded, None),
+        FocusObservationOutcome::Invalidated => (FocusRepairOutcome::Invalidated, None),
+        FocusObservationOutcome::Failed(reason) => {
+            (FocusRepairOutcome::Failed, Some(reason.to_string()))
+        }
         _ => return,
     };
     crate::diag::focus_repair::spawn_append(
@@ -60,7 +63,7 @@ pub(super) fn record_focus_resolution(
             attempts: 0,
             target: anchor.pane_id.clone(),
             outcome,
-            error: None,
+            error,
         },
     );
 }
@@ -85,6 +88,7 @@ enum EffectJob {
         target_view: Option<u64>,
         anchor: Box<FocusAnchor>,
         outcome: Option<FocusObservationOutcome>,
+        key_diag: Option<super::focus::FocusKeyDiag>,
         wake: Option<SyncSender<Wakeup>>,
     },
     #[cfg(any(test, feature = "testkit"))]
@@ -185,6 +189,7 @@ impl ViewEffectsHandle {
         target_view: Option<u64>,
         anchor: FocusAnchor,
         outcome: Option<FocusObservationOutcome>,
+        key_diag: Option<super::focus::FocusKeyDiag>,
         wake: Option<SyncSender<Wakeup>>,
     ) {
         self.enqueue(EffectJob::ClearAnchor {
@@ -192,6 +197,7 @@ impl ViewEffectsHandle {
             target_view,
             anchor: Box::new(anchor),
             outcome,
+            key_diag,
             wake,
         });
     }
@@ -359,9 +365,21 @@ fn run_job(job: EffectJob, pending: &Arc<Mutex<PendingReadMarks>>) {
             target_view,
             anchor,
             outcome,
+            key_diag,
             wake,
         } => {
             if crate::mux::focus_anchor::clear_matching(&runtime, anchor.nonce) {
+                if let (Some(FocusObservationOutcome::Failed(reason)), Some(key_diag)) =
+                    (outcome, key_diag)
+                {
+                    key_diag
+                        .diag
+                        .emit(crate::diag::record::DiagEvent::SidebarKeyFailed {
+                            action: crate::diag::record::SidebarKeyAction::Focus,
+                            target: key_diag.target,
+                            error: reason.to_string(),
+                        });
+                }
                 if let Some(wake) = wake {
                     if let Err(
                         mpsc::TrySendError::Full(wakeup) | mpsc::TrySendError::Disconnected(wakeup),

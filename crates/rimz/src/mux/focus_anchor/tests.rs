@@ -25,6 +25,7 @@ fn anchor(stamp_ms: u64) -> FocusAnchor {
         applied_at_ms: Some(stamp_ms),
         state: FocusIntentState::Applied,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: None,
         order: None,
     }
@@ -260,6 +261,7 @@ fn request_broadcasts_focus_intent_before_dispatch() {
         "rimz-test",
         FocusActionRequest {
             pane_id: pane_id.clone(),
+            source_pane: None,
             origin: FocusOrigin::User,
             input_at_ms: None,
             repair_generation: None,
@@ -300,6 +302,7 @@ fn repair_fence_returns_the_observed_sample_without_replacing_an_intent() {
         "rimz-test",
         FocusActionRequest {
             pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_2"),
+            source_pane: None,
             origin: FocusOrigin::AutomaticRepair,
             input_at_ms: None,
             repair_generation: Some(3),
@@ -331,6 +334,7 @@ fn request_action_samples_outside_focus_anchor_lock_and_fences_prior_change() {
         "rimz-test",
         FocusActionRequest {
             pane_id: pane_id.clone(),
+            source_pane: None,
             origin: FocusOrigin::User,
             input_at_ms: None,
             repair_generation: None,
@@ -365,6 +369,7 @@ fn request_action_samples_outside_focus_anchor_lock_and_fences_prior_change() {
         "rimz-test",
         FocusActionRequest {
             pane_id,
+            source_pane: None,
             origin: FocusOrigin::AutomaticRepair,
             input_at_ms: None,
             repair_generation: Some(4),
@@ -848,6 +853,7 @@ fn repair_request_waits_for_in_flight_dispatch_and_sees_moved_focus() {
                 "rimz-test",
                 FocusActionRequest {
                     pane_id: sibling,
+                    source_pane: None,
                     origin: FocusOrigin::AutomaticRepair,
                     input_at_ms: None,
                     repair_generation: Some(1),
@@ -901,6 +907,7 @@ fn slower_request_cannot_overwrite_newer_focus_request_and_superseded_landed_dis
                 "rimz-test",
                 FocusActionRequest {
                     pane_id: pane_a_clone,
+                    source_pane: None,
                     origin: FocusOrigin::User,
                     input_at_ms: None,
                     repair_generation: None,
@@ -928,6 +935,7 @@ fn slower_request_cannot_overwrite_newer_focus_request_and_superseded_landed_dis
                 "rimz-test",
                 FocusActionRequest {
                     pane_id: pane_b_clone,
+                    source_pane: None,
                     origin: FocusOrigin::User,
                     input_at_ms: None,
                     repair_generation: None,
@@ -978,4 +986,575 @@ fn slower_request_cannot_overwrite_newer_focus_request_and_superseded_landed_dis
         "landed mux focus must not stay Requested on disk"
     );
     assert!(persisted.applied_at_ms.is_some());
+}
+
+#[test]
+fn v4_round_trip_preserves_source_pane_and_defaults_none_when_absent() {
+    let (_dir, runtime) = runtime();
+    let mut unrouted = anchor(1_000);
+    unrouted.source_pane = None;
+    store(&runtime, &unrouted).expect("store unrouted");
+    let raw: serde_json::Value =
+        serde_json::from_slice(&fs::read(runtime.focus_anchor_path()).unwrap()).unwrap();
+    assert!(
+        raw.get("source_pane").is_none(),
+        "absent source_pane must be omitted on disk: {raw}"
+    );
+    assert_eq!(load(&runtime), Some(unrouted.clone()));
+
+    let mut source_routed = anchor(1_000);
+    source_routed.source_pane = Some(PaneId::from_parts(MuxName::Zellij, "terminal_0"));
+    store(&runtime, &source_routed).expect("store source_routed");
+    assert_eq!(load(&runtime), Some(source_routed));
+
+    // Legacy v4 files without `source_pane` load as None.
+    let mut legacy = serde_json::to_value(FocusAnchorFile {
+        v: FOCUS_ANCHOR_VERSION.to_owned(),
+        anchor: unrouted,
+    })
+    .unwrap();
+    legacy.as_object_mut().unwrap().remove("source_pane");
+    atomic::write_temp_then_rename_cache(&runtime.focus_anchor_path(), &legacy).unwrap();
+    let loaded = load(&runtime).expect("legacy v4 loads");
+    assert!(loaded.source_pane.is_none());
+}
+
+#[test]
+fn request_action_records_source_pane_only_on_zellij_plugin_route() {
+    let (_dir, runtime) = runtime();
+    let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_0");
+    let work = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let clients = vec![view(3, &work), view(2, &work)];
+
+    // Plugin route (Zellij + source_pane): records source_pane even when cached pre_action
+    // has no client on the sidebar yet.
+    request_action_with_client_sample(
+        &runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: target.clone(),
+            source_pane: Some(&sidebar),
+            origin: FocusOrigin::User,
+            input_at_ms: None,
+            repair_generation: None,
+            expected_pre_action: None,
+            placement: None,
+            order: None,
+        },
+        || Ok(clients.clone()),
+        || 1_000,
+    )
+    .expect("zellij plugin request");
+    assert_eq!(load(&runtime).unwrap().source_pane, Some(sidebar));
+
+    // CLI route (Zellij + source_pane: None): leaves source_pane None.
+    request_action_with_client_sample(
+        &runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: target,
+            source_pane: None,
+            origin: FocusOrigin::User,
+            input_at_ms: None,
+            repair_generation: None,
+            expected_pre_action: None,
+            placement: None,
+            order: None,
+        },
+        || Ok(clients),
+        || 2_000,
+    )
+    .expect("zellij cli request");
+    assert!(load(&runtime).unwrap().source_pane.is_none());
+
+    // Tmux with source_pane: leaves source_pane None (tmux has no source-routed plugin route).
+    let tmux_sidebar = PaneId::from_parts(MuxName::Tmux, "%0");
+    let tmux_target = PaneId::from_parts(MuxName::Tmux, "%2");
+    let tmux_clients = vec![ClientPaneView {
+        client_id: crate::ids::MuxClientId::Tmux("client-a".into()),
+        pane_id: tmux_sidebar.clone(),
+    }];
+    request_action_with_client_sample(
+        &runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: tmux_target,
+            source_pane: Some(&tmux_sidebar),
+            origin: FocusOrigin::User,
+            input_at_ms: None,
+            repair_generation: None,
+            expected_pre_action: None,
+            placement: None,
+            order: None,
+        },
+        || Ok(tmux_clients),
+        || 3_000,
+    )
+    .expect("tmux request");
+    assert!(load(&runtime).unwrap().source_pane.is_none());
+}
+
+#[test]
+fn source_routed_anchor_judges_relative_to_source_and_target() {
+    let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_0");
+    let work = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let other = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let live = [sidebar.clone(), work.clone(), target.clone(), other.clone()];
+    let ttl_ms = FOCUS_ANCHOR_FRESH.as_millis() as u64;
+
+    let mut intent = anchor(1_000);
+    intent.pane_id = target.clone();
+    intent.applied_at_ms = Some(1_100);
+    intent.pre_action = vec![view(1, &sidebar), view(2, &work)];
+    intent.source_pane = Some(sidebar.clone());
+
+    let snap = |views: Vec<ClientPaneView>, obs_ms: Option<u64>| {
+        let mut s = observed_snapshot("rimz-test", &live, views);
+        s.panes_observed_at_ms = obs_ms;
+        s
+    };
+
+    // Two-client room where only the clicker moves confirms once post-dispatch arrives.
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &target), view(2, &work)], Some(1_100)),
+            1_150,
+        ),
+        FocusObservationOutcome::Confirmed,
+    );
+
+    // Unrelated client joining or leaving neither invalidates nor blocks confirmation.
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(
+                vec![view(1, &sidebar), view(2, &work), view(3, &other)],
+                Some(1_200),
+            ),
+            1_250,
+        ),
+        FocusObservationOutcome::Present,
+    );
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(
+                vec![view(1, &target), view(2, &work), view(3, &other)],
+                Some(1_200),
+            ),
+            1_250,
+        ),
+        FocusObservationOutcome::Confirmed,
+    );
+    assert_eq!(
+        observation_outcome(&intent, &snap(vec![view(1, &sidebar)], Some(1_200)), 1_250),
+        FocusObservationOutcome::Present,
+    );
+    assert_eq!(
+        observation_outcome(&intent, &snap(vec![view(1, &target)], Some(1_200)), 1_250),
+        FocusObservationOutcome::Confirmed,
+    );
+
+    // Bystander moving while clicker stays on source does not supersede; clicker moving elsewhere
+    // does.
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &sidebar), view(2, &other)], Some(1_200)),
+            1_250,
+        ),
+        FocusObservationOutcome::Present,
+    );
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &other), view(2, &work)], Some(1_200)),
+            1_250,
+        ),
+        FocusObservationOutcome::Superseded,
+    );
+
+    // Clicker detaching (while nobody is on source or target) invalidates.
+    assert_eq!(
+        observation_outcome(&intent, &snap(vec![view(2, &work)], Some(1_200)), 1_250),
+        FocusObservationOutcome::Invalidated,
+    );
+
+    // Pre-dispatch observation (older than applied_at_ms) never falsely supersedes or confirms.
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &other), view(2, &work)], Some(999)),
+            1_250,
+        ),
+        FocusObservationOutcome::Present,
+    );
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &target), view(2, &work)], Some(1_050)),
+            1_250,
+        ),
+        FocusObservationOutcome::Present,
+    );
+
+    // At the bound: post-dispatch off-target fails with OffTarget.
+    let at_bound = 1_100 + ttl_ms + 1;
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &sidebar), view(2, &work)], Some(1_100)),
+            at_bound,
+        ),
+        FocusObservationOutcome::Failed(FocusFailureReason::OffTarget),
+    );
+
+    // At the bound on the plugin route: unknown presence, pre-request, or pre-dispatch-only
+    // observations fail with NoObservation.
+    let mut unknown = snap(Vec::new(), Some(1_500));
+    unknown.presence = None;
+    assert_eq!(
+        observation_outcome(&intent, &unknown, at_bound),
+        FocusObservationOutcome::Failed(FocusFailureReason::NoObservation),
+    );
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &sidebar), view(2, &work)], Some(999)),
+            at_bound,
+        ),
+        FocusObservationOutcome::Failed(FocusFailureReason::NoObservation),
+    );
+    assert_eq!(
+        observation_outcome(
+            &intent,
+            &snap(vec![view(1, &sidebar), view(2, &work)], Some(1_050)),
+            at_bound,
+        ),
+        FocusObservationOutcome::Failed(FocusFailureReason::NoObservation),
+    );
+}
+
+#[test]
+fn sourceless_anchor_fails_on_post_dispatch_off_target_and_fences_without_observation() {
+    let prior = PaneId::from_parts(MuxName::Tmux, "%1");
+    let target = PaneId::from_parts(MuxName::Tmux, "%2");
+    let other = PaneId::from_parts(MuxName::Tmux, "%3");
+    let live = [prior.clone(), target.clone(), other.clone()];
+    let c1 = |pane: &PaneId| ClientPaneView {
+        client_id: crate::ids::MuxClientId::Tmux("c1".into()),
+        pane_id: pane.clone(),
+    };
+    let c2 = |pane: &PaneId| ClientPaneView {
+        client_id: crate::ids::MuxClientId::Tmux("c2".into()),
+        pane_id: pane.clone(),
+    };
+    let ttl_ms = FOCUS_ANCHOR_FRESH.as_millis() as u64;
+
+    let mut intent = anchor(1_000);
+    intent.pane_id = target.clone();
+    intent.applied_at_ms = Some(1_100);
+    intent.pre_action = vec![c1(&prior)];
+    let at_bound = 1_100 + ttl_ms + 1;
+
+    // Post-dispatch observation still off target fails at the bound.
+    let mut post_off_target = observed_snapshot("rimz-test", &live, vec![c1(&prior)]);
+    post_off_target.panes_observed_at_ms = Some(1_100);
+    assert_eq!(
+        observation_outcome(&intent, &post_off_target, 1_100 + ttl_ms),
+        FocusObservationOutcome::Present,
+    );
+    assert_eq!(
+        observation_outcome(&intent, &post_off_target, at_bound),
+        FocusObservationOutcome::Failed(FocusFailureReason::OffTarget),
+    );
+
+    // Unknown presence keeps Fence.
+    let mut unknown = observed_snapshot("rimz-test", &live, Vec::new());
+    unknown.presence = None;
+    unknown.panes_observed_at_ms = Some(1_500);
+    assert_eq!(
+        observation_outcome(&intent, &unknown, at_bound),
+        FocusObservationOutcome::Fence,
+    );
+
+    // Pre-dispatch observation keeps Fence (does not false-fail before a post-dispatch sample).
+    let mut pre_dispatch = observed_snapshot("rimz-test", &live, vec![c1(&prior)]);
+    pre_dispatch.panes_observed_at_ms = Some(1_050);
+    assert_eq!(
+        observation_outcome(&intent, &pre_dispatch, at_bound),
+        FocusObservationOutcome::Fence,
+    );
+
+    // Unrelated client joining still invalidates when source_pane is absent (all-clients rule).
+    let mut joined = observed_snapshot("rimz-test", &live, vec![c1(&prior), c2(&other)]);
+    joined.panes_observed_at_ms = Some(1_200);
+    assert_eq!(
+        observation_outcome(&intent, &joined, 1_250),
+        FocusObservationOutcome::Invalidated,
+    );
+}
+
+#[test]
+fn plugin_route_with_lagged_work_pane_cache_confirms_fails_and_supersedes() {
+    let (_dir, runtime) = runtime();
+    let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_0");
+    let work = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let other = PaneId::from_parts(MuxName::Zellij, "terminal_3");
+    let bystander_pane = PaneId::from_parts(MuxName::Zellij, "terminal_4");
+    let live = [
+        sidebar.clone(),
+        work.clone(),
+        target.clone(),
+        other.clone(),
+        bystander_pane.clone(),
+    ];
+    let ttl_ms = FOCUS_ANCHOR_FRESH.as_millis() as u64;
+
+    let make_applied = |target_pane: &PaneId, pre: Vec<ClientPaneView>| {
+        request_action_with_client_sample(
+            &runtime,
+            "rimz-test",
+            FocusActionRequest {
+                pane_id: target_pane.clone(),
+                source_pane: Some(&sidebar),
+                origin: FocusOrigin::User,
+                input_at_ms: Some(1_000),
+                repair_generation: None,
+                expected_pre_action: None,
+                placement: None,
+                order: None,
+            },
+            || Ok(pre),
+            || 1_000,
+        )
+        .expect("plugin request");
+        let mut stored = load(&runtime).expect("stored anchor");
+        stored.state = FocusIntentState::Applied;
+        stored.applied_at_ms = Some(1_100);
+        stored
+    };
+
+    let snap = |views: Vec<ClientPaneView>, obs_ms: Option<u64>| {
+        let mut s = observed_snapshot("rimz-test", &live, views);
+        s.panes_observed_at_ms = obs_ms;
+        s
+    };
+    let at_bound = 1_100 + ttl_ms + 1;
+
+    // 1a/1b/1c/1f: fresh cache still shows clicker (client 1) on work pane W.
+    let single = make_applied(&target, vec![view(1, &work)]);
+
+    // 1a: plugin hit lands client 1 on T -> Confirmed.
+    assert_eq!(
+        observation_outcome(&single, &snap(vec![view(1, &target)], Some(1_150)), 1_200),
+        FocusObservationOutcome::Confirmed,
+        "1a: plugin hit from lagged work-pane cache must confirm"
+    );
+
+    // 1b: plugin miss leaves client 1 on source sidebar S -> Present before bound,
+    // Failed(OffTarget) at bound, never Superseded.
+    assert_eq!(
+        observation_outcome(&single, &snap(vec![view(1, &sidebar)], Some(1_150)), 1_200),
+        FocusObservationOutcome::Present,
+        "1b: click landing on source sidebar must stay Present before bound"
+    );
+    assert_eq!(
+        observation_outcome(
+            &single,
+            &snap(vec![view(1, &sidebar)], Some(1_150)),
+            at_bound
+        ),
+        FocusObservationOutcome::Failed(FocusFailureReason::OffTarget),
+        "1b: missed plugin click leaving client on source sidebar must fail OffTarget at bound"
+    );
+
+    // 1c: dead/absent plugin with no post-dispatch sample -> Failed(NoObservation) at bound.
+    let mut dead = snap(Vec::new(), Some(1_500));
+    dead.presence = None;
+    assert_eq!(
+        observation_outcome(&single, &dead, at_bound),
+        FocusObservationOutcome::Failed(FocusFailureReason::NoObservation),
+        "1c: unknown presence on plugin route must fail NoObservation at bound"
+    );
+    assert_eq!(
+        observation_outcome(&single, &snap(vec![view(1, &work)], Some(1_050)), at_bound),
+        FocusObservationOutcome::Failed(FocusFailureReason::NoObservation),
+        "1c: pre-dispatch-only sample on plugin route must fail NoObservation at bound"
+    );
+
+    // 1f: clicker moves to a third pane X != S, T within the bound -> Superseded.
+    assert_eq!(
+        observation_outcome(&single, &snap(vec![view(1, &other)], Some(1_150)), 1_200),
+        FocusObservationOutcome::Superseded,
+        "1f: move to pane other than source and target must supersede"
+    );
+
+    // 1d: two clients on different panes in lagged cache; clicker lands on T while bystander stays.
+    let two_clients = make_applied(&target, vec![view(1, &work), view(2, &bystander_pane)]);
+    assert_eq!(
+        observation_outcome(
+            &two_clients,
+            &snap(
+                vec![view(1, &target), view(2, &bystander_pane)],
+                Some(1_150)
+            ),
+            1_200,
+        ),
+        FocusObservationOutcome::Confirmed,
+        "1d: two-client clicker landing on target must confirm regardless of bystander"
+    );
+
+    // 1e: click on card of pane clicker last worked in (T == W), single and two-client ->
+    // Confirmed.
+    let self_single = make_applied(&work, vec![view(1, &work)]);
+    assert_eq!(
+        observation_outcome(
+            &self_single,
+            &snap(vec![view(1, &work)], Some(1_150)),
+            1_200
+        ),
+        FocusObservationOutcome::Confirmed,
+        "1e: clicking card for work pane clicker already came from must confirm (single client)"
+    );
+    let self_two = make_applied(&work, vec![view(1, &work), view(2, &bystander_pane)]);
+    assert_eq!(
+        observation_outcome(
+            &self_two,
+            &snap(vec![view(1, &work), view(2, &bystander_pane)], Some(1_150)),
+            1_200,
+        ),
+        FocusObservationOutcome::Confirmed,
+        "1e: clicking card for work pane clicker already came from must confirm (two clients)"
+    );
+}
+
+#[test]
+fn dispatch_action_stamps_applied_at_dispatch_start_for_in_flight_publish() {
+    let (_dir, runtime) = runtime();
+    let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_0");
+    let work = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let target = PaneId::from_parts(MuxName::Zellij, "terminal_2");
+    let live = [sidebar.clone(), work.clone(), target.clone()];
+    let ttl_ms = FOCUS_ANCHOR_FRESH.as_millis() as u64;
+
+    let nonce = request_action_with_client_sample(
+        &runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: target.clone(),
+            source_pane: Some(&sidebar),
+            origin: FocusOrigin::User,
+            input_at_ms: Some(crate::utils::time::unix_now_ms()),
+            repair_generation: None,
+            expected_pre_action: None,
+            placement: None,
+            order: None,
+        },
+        || Ok(vec![view(1, &work)]),
+        crate::utils::time::unix_now_ms,
+    )
+    .expect("request");
+
+    let mut published_at_ms = 0u64;
+    let dispatched = dispatch_action_with_focus(
+        &runtime,
+        nonce,
+        FocusDispatchRetries::default(),
+        || true,
+        || {
+            std::thread::sleep(Duration::from_millis(5));
+            published_at_ms = crate::utils::time::unix_now_ms();
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(())
+        },
+    )
+    .expect("dispatch");
+    assert!(dispatched);
+
+    let stored = load(&runtime).expect("applied anchor");
+    let applied_at_ms = stored.applied_at_ms.expect("applied_at_ms");
+    assert!(
+        applied_at_ms <= published_at_ms,
+        "applied_at_ms ({applied_at_ms}) must be stamped at dispatch start, at or before in-flight publish ({published_at_ms})"
+    );
+
+    let mut hit = observed_snapshot("rimz-test", &live, vec![view(1, &target)]);
+    hit.panes_observed_at_ms = Some(published_at_ms);
+    assert_eq!(
+        observation_outcome(&stored, &hit, published_at_ms + 10),
+        FocusObservationOutcome::Confirmed,
+        "in-flight post-focus sample on target must confirm"
+    );
+
+    let mut miss = observed_snapshot("rimz-test", &live, vec![view(1, &sidebar)]);
+    miss.panes_observed_at_ms = Some(published_at_ms);
+    assert_eq!(
+        observation_outcome(&stored, &miss, applied_at_ms + ttl_ms + 1),
+        FocusObservationOutcome::Failed(FocusFailureReason::OffTarget),
+        "in-flight post-focus miss sample must fail OffTarget, not NoObservation"
+    );
+}
+
+#[test]
+fn zellij_source_routed_repair_fences_only_on_source_pane_clients() {
+    let (_dir, runtime) = runtime();
+    let sidebar = PaneId::from_parts(MuxName::Zellij, "terminal_0");
+    let sibling = PaneId::from_parts(MuxName::Zellij, "terminal_1");
+    let bystander_before = PaneId::from_parts(MuxName::Zellij, "terminal_8");
+    let bystander_after = PaneId::from_parts(MuxName::Zellij, "terminal_9");
+
+    // Bystander (client 2) moved to another pane while stranded client 1 stayed on sidebar:
+    // source-routed repair must proceed without PreObservationChanged.
+    let expected = vec![view(1, &sidebar)];
+    let nonce = request_action_with_client_sample(
+        &runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: sibling.clone(),
+            source_pane: Some(&sidebar),
+            origin: FocusOrigin::AutomaticRepair,
+            input_at_ms: None,
+            repair_generation: Some(1),
+            expected_pre_action: Some(&expected),
+            placement: None,
+            order: None,
+        },
+        || Ok(vec![view(1, &sidebar), view(2, &bystander_after)]),
+        || 1_000,
+    )
+    .expect("bystander move must not fail source-pane fence");
+    let stored = load(&runtime).expect("repair anchor stored");
+    assert_eq!(stored.nonce, nonce);
+    assert_eq!(
+        stored.pre_action,
+        vec![view(1, &sidebar), view(2, &bystander_after)],
+        "anchor still records the full session pre_action snapshot"
+    );
+
+    // Stranded client 1 left sidebar: source-pane fence must refuse.
+    let refused = request_action_with_client_sample(
+        &runtime,
+        "rimz-test",
+        FocusActionRequest {
+            pane_id: sibling,
+            source_pane: Some(&sidebar),
+            origin: FocusOrigin::AutomaticRepair,
+            input_at_ms: None,
+            repair_generation: Some(2),
+            expected_pre_action: Some(&expected),
+            placement: None,
+            order: None,
+        },
+        || Ok(vec![view(1, &bystander_before), view(2, &bystander_after)]),
+        || 2_000,
+    );
+    assert!(
+        matches!(refused, Err(FocusActionError::PreObservationChanged { .. })),
+        "stranded client leaving source sidebar must fail the source-pane fence: {refused:?}"
+    );
 }

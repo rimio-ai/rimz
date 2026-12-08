@@ -1,5 +1,6 @@
 //! Portable reconciliation state advanced by the attachment painting a view.
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,6 +64,13 @@ pub(super) struct SelectionFold<'a> {
     pub(super) parked: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FocusFailureEffect {
+    None,
+    NoticeOnly,
+    RolledBack,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum FocusMarker {
     Dwelling(Instant),
@@ -109,6 +117,9 @@ pub(super) struct ViewContext {
     pub(super) pending_input_focus: Option<PaneId>,
     pub(super) focus_marker: Option<FocusMarker>,
     pub(super) retired_anchor: Option<(Instant, u64)>,
+    pub(super) retired_anchor_nonce: Option<FocusNonce>,
+    pub(super) fenced_anchor_nonce: Option<FocusNonce>,
+    pub(super) rollback_refold_pending: bool,
     pub(super) filter_observed_at: Option<Instant>,
     pub(super) last_pulled_rows: usize,
     /// Deadline for the tab-view read sweep: armed when the own tab comes on
@@ -146,6 +157,9 @@ impl ViewContext {
             pending_input_focus: None,
             focus_marker: None,
             retired_anchor: None,
+            retired_anchor_nonce: None,
+            fenced_anchor_nonce: None,
+            rollback_refold_pending: false,
             filter_observed_at: None,
             last_pulled_rows: 0,
             tab_read_dwell_until: None,
@@ -199,6 +213,20 @@ impl ViewContext {
         self.last_focus_observation = FocusObservation::from_snapshot(baseline, Some(own_pane));
     }
 
+    fn accepts_focus_anchor(&self, anchor: &FocusAnchor, own_pane: Option<&PaneId>) -> bool {
+        self.retired_anchor_nonce != Some(anchor.nonce)
+            && own_pane.is_none_or(|own| {
+                own == &anchor.pane_id
+                    || self
+                        .current
+                        .own_view
+                        .as_ref()
+                        .is_some_and(|view| view.working_pane_ids.contains(&anchor.pane_id))
+                    || self.pending_input_focus.as_ref() == Some(&anchor.pane_id)
+                    || self.live_focus_source == Some(anchor.nonce)
+            })
+    }
+
     pub(super) fn observe_focus_anchor(
         &mut self,
         session: &str,
@@ -207,17 +235,7 @@ impl ViewContext {
         own_pane: Option<&PaneId>,
     ) -> Option<FocusAnchor> {
         let accepts = |anchor: &FocusAnchor| {
-            anchor.session_name == session
-                && own_pane.is_none_or(|own| {
-                    own == &anchor.pane_id
-                        || self
-                            .current
-                            .own_view
-                            .as_ref()
-                            .is_some_and(|view| view.working_pane_ids.contains(&anchor.pane_id))
-                        || self.pending_input_focus.as_ref() == Some(&anchor.pane_id)
-                        || self.live_focus_source == Some(anchor.nonce)
-                })
+            anchor.session_name == session && self.accepts_focus_anchor(anchor, own_pane)
         };
         if let Some(inputs) = &self.fold_inputs {
             if let Some((observed, anchor)) = &self.observed_anchor
@@ -243,6 +261,48 @@ impl ViewContext {
         anchor
     }
 
+    /// Whether this view's active pick or rollback belongs to the focus anchor
+    /// identified by `(pane, nonce)`.
+    pub(super) fn matches_focus_anchor(&self, pane: &PaneId, nonce: FocusNonce) -> bool {
+        match &self.focus_rollback {
+            Some(rollback) => {
+                rollback.dispatched_nonce == Some(nonce)
+                    || (rollback.dispatched_nonce.is_none()
+                        && Some(nonce) != rollback.anchor_before_input
+                        && rollback.target == *pane)
+            }
+            None => self.pending_input_focus.as_ref() == Some(pane),
+        }
+    }
+
+    pub(super) fn focus_anchor_deadline_remaining(
+        &self,
+        now_ms: u64,
+    ) -> Option<std::time::Duration> {
+        let ttl_ms = crate::mux::focus_anchor::FOCUS_ANCHOR_FRESH.as_millis() as u64;
+        if let Some((_, Some(anchor))) = &self.observed_anchor
+            && self.fenced_anchor_nonce != Some(anchor.nonce)
+            && self.accepts_focus_anchor(anchor, self.own_view_pane.as_ref())
+            && (self.matches_focus_anchor(&anchor.pane_id, anchor.nonce)
+                || anchor.origin == FocusOrigin::AutomaticRepair)
+        {
+            let stamp_ms = anchor.applied_at_ms.unwrap_or(anchor.issued_at_ms);
+            let bound_ms = stamp_ms.saturating_add(ttl_ms).saturating_add(1);
+            return Some(std::time::Duration::from_millis(
+                bound_ms.saturating_sub(now_ms),
+            ));
+        }
+        // Only an active pending pick with a rollback has a pre-anchor expiry transition in
+        // `pending_focus_intent`; a rollback left behind after its pick landed must not arm a
+        // timer that nothing disarms.
+        self.pending_input_focus.as_ref()?;
+        let rollback = self.focus_rollback.as_ref()?;
+        let bound_ms = rollback.started_at_ms.saturating_add(ttl_ms);
+        Some(std::time::Duration::from_millis(
+            bound_ms.saturating_sub(now_ms),
+        ))
+    }
+
     pub(super) fn pending_focus_intent(
         &mut self,
         ui: &mut ViewState,
@@ -251,33 +311,38 @@ impl ViewContext {
         events: &EventStore,
         now_ms: u64,
     ) -> (Option<FocusPresentation>, Option<FocusObservationOutcome>) {
-        if self.pending_input_focus.is_some()
-            && let Some(rollback) = &mut self.focus_rollback
-        {
-            if let Some(anchor) = anchor
+        if self.pending_input_focus.is_some() && self.focus_rollback.is_some() {
+            if let Some(rollback) = &mut self.focus_rollback
+                && let Some(anchor) = anchor
                 && Some(anchor.nonce) != rollback.anchor_before_input
                 && anchor.pane_id == rollback.target
             {
                 rollback.observed_nonce = Some(anchor.nonce);
             }
-            // Pending input keeps backstop folds active. Release by the first fold at the
-            // focus-anchor freshness bound (2.5 s), even without an ack or native consensus.
-            // This releases only the pick; the anchor still follows native observations below.
-            let expired = now_ms.saturating_sub(rollback.started_at_ms)
-                >= crate::mux::focus_anchor::FOCUS_ANCHOR_FRESH.as_millis() as u64;
-            // Sidebar anchors carry a separate input stamp, even if dispatch lags.
-            // An ack can beat its sample, and an equal millisecond cannot order inputs;
-            // wait for our nonce or a strictly newer anchor.
-            let replaced = rollback.dispatched_nonce.is_some_and(|nonce| {
-                anchor.is_none_or(|anchor| anchor.nonce != nonce)
-                    && (rollback.observed_nonce == Some(nonce)
-                        || anchor.is_some_and(|anchor| {
-                            Some(anchor.nonce) != rollback.anchor_before_input
-                                && anchor.input_at_ms.unwrap_or(anchor.issued_at_ms)
-                                    > rollback.started_at_ms
-                        }))
+            let matching_anchor = anchor
+                .is_some_and(|anchor| self.matches_focus_anchor(&anchor.pane_id, anchor.nonce));
+            let release = self.focus_rollback.as_ref().is_some_and(|rollback| {
+                // Keep `pending_input_focus` and `focus_rollback` alive while the
+                // matching anchor is still open so observation-bound failures can
+                // roll back; release unacked picks with no matching anchor at the
+                // focus-anchor bound (2.5 s).
+                let expired = now_ms.saturating_sub(rollback.started_at_ms)
+                    >= crate::mux::focus_anchor::FOCUS_ANCHOR_FRESH.as_millis() as u64;
+                // Sidebar anchors carry a separate input stamp, even if dispatch lags.
+                // An ack can beat its sample, and an equal millisecond cannot order inputs;
+                // wait for our nonce or a strictly newer anchor.
+                let replaced = rollback.dispatched_nonce.is_some_and(|nonce| {
+                    anchor.is_none_or(|anchor| anchor.nonce != nonce)
+                        && (rollback.observed_nonce == Some(nonce)
+                            || anchor.is_some_and(|anchor| {
+                                Some(anchor.nonce) != rollback.anchor_before_input
+                                    && anchor.input_at_ms.unwrap_or(anchor.issued_at_ms)
+                                        > rollback.started_at_ms
+                            }))
+                });
+                (!matching_anchor && expired) || replaced
             });
-            if expired || replaced {
+            if release {
                 self.pending_input_focus = None;
                 self.focus_rollback = None;
                 ui.browse = None;
@@ -300,40 +365,52 @@ impl ViewContext {
                 .map(|_| FocusPresentation::Fence);
             return (presentation, None);
         };
-        let outcome =
-            if focus_intent_confirmed_from(&self.last_focus_observation, events, anchor, now_ms) {
-                FocusObservationOutcome::Confirmed
-            } else {
-                let in_frame = frame.is_some_and(|frame| {
-                    frame
-                        .tabs
-                        .iter()
-                        .any(|tab| tab.panes.iter().any(|pane| pane.pane_id == anchor.pane_id))
-                });
-                crate::mux::focus_anchor::observation_outcome_from(
-                    anchor,
-                    &self.last_focus_observation,
-                    in_frame,
-                    now_ms,
-                )
-            };
+        let observation = observation_with_frame(&self.last_focus_observation, frame);
+        let outcome = if focus_intent_confirmed_from(&observation, events, anchor, now_ms) {
+            FocusObservationOutcome::Confirmed
+        } else {
+            let in_frame = frame.is_some_and(|frame| {
+                frame
+                    .tabs
+                    .iter()
+                    .any(|tab| tab.panes.iter().any(|pane| pane.pane_id == anchor.pane_id))
+            });
+            crate::mux::focus_anchor::observation_outcome_from(
+                anchor,
+                &observation,
+                in_frame,
+                now_ms,
+            )
+        };
+        let release_pick = |ctx: &mut Self, ui: &mut ViewState| {
+            if ctx.matches_focus_anchor(&anchor.pane_id, anchor.nonce) {
+                ctx.pending_input_focus = None;
+                ctx.focus_rollback = None;
+                ui.browse = None;
+            }
+        };
         match outcome {
             FocusObservationOutcome::Present => (
                 Some(FocusPresentation::Target(Box::new(anchor.clone()))),
                 None,
             ),
-            FocusObservationOutcome::Fence => (Some(FocusPresentation::Fence), None),
-            FocusObservationOutcome::Confirmed
-            | FocusObservationOutcome::Superseded
-            | FocusObservationOutcome::Invalidated => {
-                if outcome == FocusObservationOutcome::Confirmed
-                    && anchor.origin == FocusOrigin::User
-                {
+            FocusObservationOutcome::Fence => {
+                self.fenced_anchor_nonce = Some(anchor.nonce);
+                release_pick(self, ui);
+                (Some(FocusPresentation::Fence), None)
+            }
+            FocusObservationOutcome::Confirmed => {
+                if anchor.origin == FocusOrigin::User {
                     self.confirmed_focus_intent_ms = anchor.issued_at_ms;
                     return (None, None);
                 }
                 (None, Some(outcome))
             }
+            FocusObservationOutcome::Superseded | FocusObservationOutcome::Invalidated => {
+                release_pick(self, ui);
+                (None, Some(outcome))
+            }
+            FocusObservationOutcome::Failed(_) => (None, Some(outcome)),
         }
     }
 
@@ -384,12 +461,14 @@ impl ViewContext {
                 self.focus_rollback = None;
             }
             self.confirmed_focus_intent_ms = 0;
+            self.retired_anchor_nonce = Some(anchor.nonce);
             return true;
         }
         false
     }
 
     pub(super) fn retire_anchor(&mut self, anchor: &FocusAnchor, retired: Instant) {
+        self.retired_anchor_nonce = Some(anchor.nonce);
         if self.confirmed_focus_intent_ms == anchor.issued_at_ms {
             self.confirmed_focus_intent_ms = 0;
         }
@@ -408,6 +487,31 @@ impl ViewContext {
         {
             self.retired_anchor = Some((retired, anchor.issued_at_ms));
         }
+    }
+
+    /// Clear any matching pending pick and undo a matching optimistic jump on
+    /// failure, recording the failure notice whether a rollback existed or only
+    /// `pending_input_focus` matched.
+    pub(super) fn apply_focus_failure(
+        &mut self,
+        state: &mut ViewState,
+        target: &PaneId,
+        now: Instant,
+    ) -> FocusFailureEffect {
+        let pending_matched = self.pending_input_focus.as_ref() == Some(target);
+        if pending_matched {
+            self.pending_input_focus = None;
+        }
+        if self.roll_back_focus(state, target, now) {
+            return FocusFailureEffect::RolledBack;
+        }
+        if pending_matched {
+            state.notice = Some(render::PaneNotice::Failed {
+                action: crate::diag::record::SidebarKeyAction::Focus,
+            });
+            return FocusFailureEffect::NoticeOnly;
+        }
+        FocusFailureEffect::None
     }
 
     /// Undo this view's optimistic jump to `target` and record the failed-focus
@@ -877,4 +981,62 @@ fn adopted_card<'a>(
     let before = previous.row_owning_pane(pane)?;
     before.as_agent()?;
     (!current.contains(before.id.as_str())).then_some(before.id.as_str())
+}
+
+/// Overlay fresh, non-withheld client views from the live [`PaneFrame`] when
+/// available (including tmux's 1 s presence refresh while the pane frame's
+/// topology stamp is still cached), and treat withheld or carried-over samples
+/// as unknown presence.
+fn observation_with_frame<'a>(
+    base: &'a FocusObservation,
+    frame: Option<&crate::sidebar::frame::PaneFrame>,
+) -> Cow<'a, FocusObservation> {
+    let Some(frame) = frame else {
+        return Cow::Borrowed(base);
+    };
+    if base.pane_session_name.as_deref() != Some(frame.session_name.as_str()) {
+        return Cow::Borrowed(base);
+    }
+    if frame.client_sample_withheld {
+        let mut obs = base.clone();
+        obs.presence_known = false;
+        obs.client_views.clear();
+        return Cow::Owned(obs);
+    }
+    let topology_sample = frame
+        .client_view_fresh
+        .then_some(frame.client_view_at_ms)
+        .flatten()
+        .map(|at_ms| (at_ms, &frame.client_views));
+    let presence_sample = frame
+        .presence
+        .as_ref()
+        .zip(frame.presence_views_at_ms)
+        .map(|(presence, at_ms)| (at_ms, &presence.client_views));
+    if let Some((at_ms, views)) = [presence_sample, topology_sample]
+        .into_iter()
+        .flatten()
+        .max_by_key(|(at_ms, _)| *at_ms)
+    {
+        let mut obs = base.clone();
+        obs.presence_known = true;
+        obs.client_views = views.clone();
+        obs.panes_observed_at_ms = Some(at_ms);
+        return Cow::Owned(obs);
+    }
+    // Carried-over Zellij views from
+    // `crates/rimz/src/sidebar/produce/panes.rs::frame_client_view` lack a fresh
+    // stamp and must read as unknown presence.
+    if !frame.client_view_fresh
+        && frame
+            .presence
+            .as_ref()
+            .is_some_and(|presence| !presence.client_views.is_empty())
+    {
+        let mut obs = base.clone();
+        obs.presence_known = false;
+        obs.client_views.clear();
+        return Cow::Owned(obs);
+    }
+    Cow::Borrowed(base)
 }

@@ -126,6 +126,7 @@ fn card_last_returns_before_an_earlier_jump_lands_in_either_worker_order() {
             applied_at_ms: None,
             state: FocusIntentState::Requested,
             pre_action: snapshot.client_views.clone(),
+            source_pane: None,
             placement: None,
             order: None,
         };
@@ -317,6 +318,7 @@ fn card_pick_ack_ignores_an_earlier_anchor_with_the_same_timestamp() {
         applied_at_ms: Some(rig.state.pane.clock.now_ms()),
         state: FocusIntentState::Applied,
         pre_action: snapshot.client_views.clone(),
+        source_pane: None,
         placement: None,
         order: None,
     };
@@ -364,6 +366,7 @@ fn delayed_earlier_walk(applied: bool) -> Vec<[Option<PaneId>; 3]> {
                 "rimz-test",
                 FocusActionRequest {
                     pane_id: pane(1),
+                    source_pane: None,
                     origin: FocusOrigin::User,
                     input_at_ms: Some(first.started_at_ms),
                     repair_generation: None,
@@ -446,6 +449,7 @@ fn card_focus_confirmation_rejects_observations_before_request() {
         "rimz-test",
         FocusActionRequest {
             pane_id: target.clone(),
+            source_pane: None,
             origin: FocusOrigin::User,
             input_at_ms: Some(input_at_ms),
             repair_generation: None,
@@ -513,6 +517,7 @@ fn card_pick_escapes(ack: bool) {
             applied_at_ms: Some(rig.state.pane.clock.now_ms()),
             state: FocusIntentState::Applied,
             pre_action: snapshot.client_views.clone(),
+            source_pane: None,
             placement: None,
             order: None,
         };
@@ -536,14 +541,23 @@ fn card_pick_escapes(ack: bool) {
     assert_eq!(rig.view().ctx().pending_input_focus, Some(pane(1)));
     rig.state.pane.clock.advance(Duration::from_millis(1));
     sample_focus(&mut rig, &mut snapshot, pane(4));
+    let selected = Some(pane(if ack { 1 } else { 4 }));
+    if ack {
+        // At FOCUS_ANCHOR_FRESH (2500 ms), `is_fresh` is still true so the anchor is
+        // still open (`Present`); rollback and pending pick stay alive until it resolves.
+        assert_eq!(rig.view().ctx().pending_input_focus, Some(pane(1)));
+        assert!(rig.view().ctx().focus_rollback.is_some());
+        rig.state.pane.clock.advance(Duration::from_millis(1));
+        sample_focus(&mut rig, &mut snapshot, pane(4));
+    }
     assert_eq!(rig.view().ctx().pending_input_focus, None);
     assert!(rig.view().ctx().focus_rollback.is_none());
     assert!(rig.view().ui().browse.is_none());
-    let selected = Some(pane(if ack { 1 } else { 4 }));
     assert_eq!(rig.view().ui().selected_pane, selected);
     if ack {
         assert!(crate::mux::focus_anchor::load(&rig.runtime).is_some());
-        // With no native event, an applied anchor fences the unchanged pre-action sample.
+        // With unknown presence, an anchor without source_pane fences the unchanged pre-action
+        // sample.
         for advance in [Duration::from_millis(1), Duration::from_millis(3500)] {
             rig.state.pane.clock.advance(advance);
             sample_focus(&mut rig, &mut snapshot, pane(4));
@@ -613,6 +627,7 @@ fn card_walk_intent_is_not_a_native_landing() {
             applied_at_ms: None,
             state: crate::mux::focus_anchor::FocusIntentState::Requested,
             pre_action: snapshot.client_views.clone(),
+            source_pane: None,
             placement: None,
             order: None,
         });
@@ -653,6 +668,7 @@ fn external_focus_supersedes_a_dispatched_card_pick_without_a_native_landing() {
             applied_at_ms: Some(rig.state.pane.clock.now_ms()),
             state: FocusIntentState::Applied,
             pre_action: snapshot.client_views.clone(),
+            source_pane: None,
             placement: None,
             order: None,
         };

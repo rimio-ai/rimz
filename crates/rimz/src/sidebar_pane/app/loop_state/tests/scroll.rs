@@ -638,6 +638,7 @@ fn external_focus_arrival(mux: MuxName, source_sample_fresh: bool) {
             },
             pane_id: source_focus.clone(),
         }],
+        source_pane: None,
         placement: None,
         order: None,
     };
@@ -1893,6 +1894,7 @@ fn queued_snapshot_tick_does_not_paint_ahead_of_a_focus_push() {
         applied_at_ms: None,
         state: crate::mux::focus_anchor::FocusIntentState::Requested,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: Some(crate::mux::focus_anchor::FocusPlacement {
             row_id: "agent-8".into(),
             viewport_row: 2,
@@ -2298,6 +2300,7 @@ fn hidden_destination() -> (Rig, FrameOutput, crate::mux::focus_anchor::FocusAnc
         applied_at_ms: None,
         state: FocusIntentState::Requested,
         pre_action: Vec::new(),
+        source_pane: None,
         placement: Some(FocusPlacement {
             row_id: target.id,
             viewport_row: 2,
@@ -3073,6 +3076,7 @@ fn shared_placement_uses_the_destination_zone_instead_of_its_offset() {
                 applied_at_ms: Some(stamp),
                 state: FocusIntentState::Applied,
                 pre_action: Vec::new(),
+                source_pane: None,
                 placement: Some(FocusPlacement {
                     row_id: target.id.clone(),
                     viewport_row,

@@ -352,7 +352,7 @@ fn spawn_focus_worker() -> std::io::Result<(Sender<FocusWorkerMsg>, JoinHandle<(
 /// error rollback, on return, and on unwinding. Same-tab requests keep a lease
 /// without pushing or waiting; automatic repairs have none. The durable request
 /// also wakes renderers outside the push path; command acceptance applies it,
-/// and later native observations confirm or supersede it.
+/// and later native observations confirm, supersede, invalidate, fence, or fail it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_pane_focus(
     clock: &super::clock::LoopClock,
@@ -442,6 +442,7 @@ fn run_focus_job(job: FocusJob, cursor: &mut RollupCursor) {
             || {
                 let req = crate::mux::focus_anchor::FocusActionRequest {
                     pane_id: pane_id.clone(),
+                    source_pane: source_pane.as_ref(),
                     origin,
                     input_at_ms,
                     repair_generation,
