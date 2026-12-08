@@ -549,7 +549,10 @@ fn focus_action_count(log: &Path) -> usize {
         .map(|contents| {
             contents
                 .lines()
-                .filter(|line| line.contains("action focus-pane-id"))
+                .filter(|line| {
+                    line.contains("action focus-pane-id")
+                        || line.contains("pipe --name rimz:focus_pane")
+                })
                 .count()
         })
         .unwrap_or_default()
@@ -2261,4 +2264,329 @@ fn zellij_keymap_holds_pane_mode_across_motions_and_exits_to_normal() {
     wait_modes([(id, RoomMode::Pane)].into());
     client.send(b"\x1b");
     wait_modes(BTreeMap::new());
+}
+
+#[test]
+fn keyless_reattach_cross_tab_sidebar_focus_lands_via_presence_pipe() {
+    use rimz::mux::ClientFocusOptions;
+
+    require_zellij!();
+    let room = LiveZellijSession::new("keyless-focus");
+    let wasm = presence_wasm_artifact();
+    seed_presence_permissions(room.path(), &wasm);
+    let cwd = TempDir::new().unwrap();
+    let binary = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
+    let mut opts = sidebar_opts(room.name(), cwd.path(), binary, 160);
+    opts.workspace_id = WorkspaceId::from_project_root(cwd.path());
+    opts.extra_env.insert(
+        "RIMZ_PRESENCE_PLUGIN".to_owned(),
+        wasm.display().to_string(),
+    );
+    publish_room_bin(room.path(), &opts);
+    opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), room.path()).unwrap();
+    let state = rimz::StatePaths::for_project_root_under(cwd.path(), room.path()).unwrap();
+    room.backend().open_sidebar(&opts, &[]).unwrap();
+    wait_for_pane_count(room.path(), room.name(), 2);
+
+    let mut first = AttachedClient::attach(&room, 160, 40);
+    let presence = rimz::mux::PresencePluginOptions {
+        session_name: room.name().to_owned(),
+        workspace_id: opts.workspace_id.clone(),
+        wasm: wasm.clone(),
+        rimz_bin: state.room_bin.clone(),
+        keymap: Default::default(),
+        project_root: cwd.path().to_path_buf(),
+        session_options: zellij::zellij_session_options(&opts.config.zellij),
+    };
+    room.backend()
+        .converge_presence_plugin_for(&presence)
+        .unwrap();
+
+    let before_tabs = PaneSnapshot::expect(room.path(), room.name()).tab_ids();
+    room.backend()
+        .open_tab(&TabOptions {
+            env: Default::default(),
+            title: "target".to_owned(),
+            panes: crate::backend::shared_view::agent_layout(room.path()),
+            focus: false,
+            dock_sidebar: true,
+            after: None,
+            sidebar: opts.clone(),
+        })
+        .unwrap();
+    let snapshot = PaneSnapshot::expect(room.path(), room.name());
+    let birth_work = snapshot
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.is_live_terminal() && !pane.is_sidebar() && before_tabs.contains(&pane.tab_id)
+        })
+        .expect("birth work pane")
+        .pane_ref(room.name())
+        .pane_id;
+    let target_ref = snapshot
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.is_live_terminal() && !pane.is_sidebar() && !before_tabs.contains(&pane.tab_id)
+        })
+        .expect("cross-tab work pane")
+        .pane_ref(room.name());
+    let target_work = target_ref.pane_id.clone();
+    crate::backend::shared_view::seed_agents(&state, &[target_ref], cwd.path());
+
+    // Put the first client on tab 1's work pane, then detach so Zellij clears
+    // its last-active client record (and unloads client-scoped plugins on 0.46+).
+    first.send(b"\x07");
+    first.go_to_tab(1);
+    first.press_alt_until('l', &birth_work, "birth work pane before detach");
+    drop(first);
+    wait_for_human_client_count(room.backend(), room.name(), 0);
+
+    // Re-attach a fresh client and send ZERO keys to it.
+    let mut reattached = AttachedClient::attach(&room, 160, 40);
+    let client_id = reattached.view().clients[0].client_id.clone();
+    // Wait until the re-attached client's presence replica has loaded and
+    // published a fresh topology cache carrying this client id.
+    poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            Ok(rimz::mux::zellij::pane_topology::read_pane_topology_cache(
+                &opts.runtime,
+                room.name(),
+            ))
+        },
+        |cache| {
+            cache.as_ref().is_some_and(|cache| {
+                cache.writer.is_some()
+                    && cache.clients.as_ref().is_some_and(|clients| {
+                        clients
+                            .views
+                            .iter()
+                            .any(|view| rimz::ids::MuxClientId::Zellij(view.client_id) == client_id)
+                    })
+            })
+        },
+        "re-attached presence replica publishes topology for the new client",
+    );
+    let screen = crate::backend::shared_view::wait_screen(
+        || reattached.screen(),
+        |screen| screen.contains("view-card-00"),
+        "re-attached sidebar renders cross-tab target card",
+    );
+    let row = screen
+        .lines()
+        .position(|line| line.contains("view-card-00"))
+        .expect("card row")
+        + 1;
+
+    // Click the cross-tab card with SGR mouse bytes alone (no keystroke).
+    reattached.send(format!("\x1b[<0;2;{row}M\x1b[<0;2;{row}m").as_bytes());
+    let landed = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            room.backend()
+                .client_view(ClientFocusOptions {
+                    session_name: Some(room.name().to_owned()),
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())
+        },
+        |view| {
+            view.clients
+                .iter()
+                .any(|client| client.client_id == client_id && client.pane_id == target_work)
+        },
+        "key-less re-attached client lands on cross-tab target pane after sidebar click",
+    );
+    assert_eq!(landed.clients.len(), 1);
+    assert_eq!(landed.clients[0].pane_id, target_work);
+}
+
+#[test]
+fn two_clients_focus_pane_from_moves_only_client_on_source_sidebar() {
+    use rimz::mux::ClientFocusOptions;
+
+    require_zellij!();
+    let room = LiveZellijSession::new("two-client-focus");
+    let wasm = presence_wasm_artifact();
+    seed_presence_permissions(room.path(), &wasm);
+    let cwd = TempDir::new().unwrap();
+    let binary = crate::common::cargo_bin("rimz", env!("CARGO_BIN_EXE_rimz"));
+    let mut opts = sidebar_opts(room.name(), cwd.path(), binary, 160);
+    opts.workspace_id = WorkspaceId::from_project_root(cwd.path());
+    opts.extra_env.insert(
+        "RIMZ_PRESENCE_PLUGIN".to_owned(),
+        wasm.display().to_string(),
+    );
+    publish_room_bin(room.path(), &opts);
+    opts.runtime = rimz::RuntimePaths::under(opts.workspace_id.clone(), room.path()).unwrap();
+    let state = rimz::StatePaths::for_project_root_under(cwd.path(), room.path()).unwrap();
+    room.backend().open_sidebar(&opts, &[]).unwrap();
+    wait_for_pane_count(room.path(), room.name(), 2);
+
+    let mut first = AttachedClient::attach(&room, 160, 40);
+    let presence = rimz::mux::PresencePluginOptions {
+        session_name: room.name().to_owned(),
+        workspace_id: opts.workspace_id.clone(),
+        wasm: wasm.clone(),
+        rimz_bin: state.room_bin.clone(),
+        keymap: Default::default(),
+        project_root: cwd.path().to_path_buf(),
+        session_options: zellij::zellij_session_options(&opts.config.zellij),
+    };
+    room.backend()
+        .converge_presence_plugin_for(&presence)
+        .unwrap();
+
+    let before_tabs = PaneSnapshot::expect(room.path(), room.name()).tab_ids();
+    room.backend()
+        .open_tab(&TabOptions {
+            env: Default::default(),
+            title: "target".to_owned(),
+            panes: crate::backend::shared_view::agent_layout(room.path()),
+            focus: false,
+            dock_sidebar: true,
+            after: None,
+            sidebar: opts.clone(),
+        })
+        .unwrap();
+    let snapshot = PaneSnapshot::expect(room.path(), room.name());
+    let birth_sidebar = snapshot
+        .panes
+        .iter()
+        .find(|pane| pane.is_sidebar() && before_tabs.contains(&pane.tab_id))
+        .expect("birth sidebar")
+        .pane_ref(room.name())
+        .pane_id;
+    let birth_work = snapshot
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.is_live_terminal() && !pane.is_sidebar() && before_tabs.contains(&pane.tab_id)
+        })
+        .expect("birth work pane")
+        .pane_ref(room.name())
+        .pane_id;
+    let target_sidebar = snapshot
+        .panes
+        .iter()
+        .find(|pane| pane.is_sidebar() && !before_tabs.contains(&pane.tab_id))
+        .expect("target sidebar")
+        .pane_ref(room.name())
+        .pane_id;
+    let target_work = snapshot
+        .panes
+        .iter()
+        .find(|pane| {
+            pane.is_live_terminal() && !pane.is_sidebar() && !before_tabs.contains(&pane.tab_id)
+        })
+        .expect("target work pane")
+        .pane_ref(room.name())
+        .pane_id;
+
+    // Client 1 focuses tab 1's sidebar; client 2 attaches and focuses tab 1's work pane.
+    let first_id = first.view().clients[0].client_id.clone();
+    first.send(b"\x07");
+    first.go_to_tab(1);
+    first.press_alt_until('h', &birth_sidebar, "first client on birth sidebar");
+
+    let mut second = AttachedClient::attach_beside(&room, 160, 40, 1);
+    let second_id = second
+        .view()
+        .clients
+        .into_iter()
+        .find(|client| client.client_id != first_id)
+        .expect("second distinct client id")
+        .client_id;
+    second.send(b"\x07");
+    second.go_to_tab(1);
+    second.press_alt_until('l', &birth_work, "second client on birth work pane");
+
+    // Ensure both clients are in the expected panes before dispatching.
+    let before = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            room.backend()
+                .client_view(ClientFocusOptions {
+                    session_name: Some(room.name().to_owned()),
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())
+        },
+        |view| {
+            view.clients
+                .iter()
+                .any(|c| c.client_id == first_id && c.pane_id == birth_sidebar)
+                && view
+                    .clients
+                    .iter()
+                    .any(|c| c.client_id == second_id && c.pane_id == birth_work)
+        },
+        "two clients positioned on sidebar and work pane",
+    );
+    assert_eq!(before.clients.len(), 2);
+
+    // Focus cross-tab from `birth_sidebar`: ONLY client 1 (on `birth_sidebar`) moves.
+    room.backend()
+        .focus_pane_from(&target_work, &birth_sidebar, room.name(), &opts.runtime)
+        .expect("focus_pane_from via presence pipe");
+    let after = poll_until(
+        SPAWN_TIMEOUT,
+        || {
+            room.backend()
+                .client_view(ClientFocusOptions {
+                    session_name: Some(room.name().to_owned()),
+                    ..Default::default()
+                })
+                .map_err(|err| err.to_string())
+        },
+        |view| {
+            view.clients
+                .iter()
+                .any(|c| c.client_id == first_id && c.pane_id == target_work)
+        },
+        "client on source sidebar moves cross-tab to target work pane",
+    );
+    let second_pane = after
+        .clients
+        .iter()
+        .find(|c| c.client_id == second_id)
+        .expect("second client still attached")
+        .pane_id
+        .clone();
+    assert_eq!(
+        second_pane, birth_work,
+        "client focused on another pane must stay put; clients: {:?}",
+        after.clients
+    );
+
+    // A pipe naming a source sidebar nobody is focused on moves neither client.
+    room.backend()
+        .focus_pane_from(&birth_work, &target_sidebar, room.name(), &opts.runtime)
+        .expect("non-matching focus_pane_from succeeds at pipe level");
+    std::thread::sleep(Duration::from_millis(300));
+    let steady = room
+        .backend()
+        .client_view(ClientFocusOptions {
+            session_name: Some(room.name().to_owned()),
+            ..Default::default()
+        })
+        .expect("list-clients after non-matching focus pipe");
+    assert!(
+        steady
+            .clients
+            .iter()
+            .any(|c| c.client_id == first_id && c.pane_id == target_work),
+        "first client stays on target_work: {:?}",
+        steady.clients
+    );
+    assert!(
+        steady
+            .clients
+            .iter()
+            .any(|c| c.client_id == second_id && c.pane_id == birth_work),
+        "second client stays on birth_work: {:?}",
+        steady.clients
+    );
 }
