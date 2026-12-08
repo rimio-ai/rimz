@@ -9,7 +9,7 @@ on:
   schedule:
     - cron: "0 6 * * 1"
 
-# Pull requests are not scanned: the Rust analysis takes about half an hour,
+# Pull requests are not scanned: the Rust analysis takes close to an hour,
 # and CodeQL is not a required check. Every event keys on the commit, so each
 # landed default-branch commit is scanned.
 concurrency:
@@ -24,7 +24,10 @@ jobs:
   analyze:
     name: analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The Rust job took 40-60 minutes before test code left the scan, and
+    # timed out on about a quarter of its runs; the headroom keeps a slow
+    # runner from reporting the commit red.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +40,9 @@ jobs:
           - language: rust
             build-mode: none
     env:
+      # Read the crates without `cfg(test)`, so inline test modules stay out
+      # of the database. Test files are excluded by the config's paths-ignore.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
       RUST_SARIF: sarif-results/rust.sarif
       FILTERED_RUST_SARIF: sarif-results/rust.filtered.sarif
     steps:
@@ -46,6 +52,7 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
 
       - uses: github/codeql-action/analyze@v4
         with:
@@ -63,8 +70,9 @@ jobs:
       # struct with a field named like a secret. Drop it in test files only
       # (`tests.rs`, `*_tests.rs`, anything under a `tests/` directory);
       # production paths keep the rule. A result goes only when every one of
-      # its locations matches, and an inline `mod tests` in a production file
-      # is out of a path filter's reach, so it stays scanned.
+      # its locations matches. Test code is already kept out of the database
+      # (the config's paths-ignore and `cargo_cfg_overrides`), so this step
+      # is a backstop for a test file the patterns miss.
       - name: Drop cleartext-logging results in test files
         if: matrix.language == 'rust'
         uses: advanced-security/filter-sarif@v1.1
