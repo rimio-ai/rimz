@@ -1,11 +1,15 @@
-//! Static adapter coverage matrices. The report is workspace-independent:
-//! adapter descriptors declare what they give the user and how it is wired, and
-//! this command renders the registry from that declaration.
+//! Static adapter support levels, area progress, and coverage matrices.
 //!
-//! The default report is the six user-facing capabilities — the same grid the
-//! README and [agent support] print, with each cell's limit spelled out.
-//! `--wiring` adds the mechanism beneath it: the integration-concern grid and
-//! the lifecycle-hook grid, which is what an adapter author reads.
+//! The report is workspace-independent: built-in support levels and per-area
+//! progress come from the embedded support report, and the capability and
+//! wiring grids render each adapter's own declarations.
+//!
+//! The default report prints each built-in adapter's tested version, support
+//! level, per-area progress, and missing Usable elements, followed by the six
+//! user-facing capabilities — the same grid the README and [agent support]
+//! print, with each cell's limit spelled out. `--wiring` adds the mechanism
+//! beneath it: the integration-concern grid and the lifecycle-hook grid, which
+//! is what an adapter author reads.
 //!
 //! [agent support]: ../../../../docs/reference/agent-support.md
 
@@ -17,8 +21,9 @@ use serde::Serialize;
 
 use crate::cli::render::{Cell, Table, cell, paint, palette};
 use rimz::agents::{
-    AgentDefinition, CapabilityLevel, ConcernCoverage, HookCoverage, IntegrationConcern,
-    LifecycleSignalKind, UserCapability,
+    AdapterSupport, AgentDefinition, AreaProgress, CapabilityLevel, ConcernCoverage, HookCoverage,
+    IntegrationConcern, LifecycleSignalKind, MissingOutcome, ProgressByArea, SupportLevel,
+    UserCapability,
 };
 
 use super::GlobalFlags;
@@ -26,7 +31,8 @@ use super::render as ui;
 
 #[derive(Debug, Args)]
 pub struct CoverageArgs {
-    /// Emit machine-readable JSON instead of the human report.
+    /// Emit machine-readable JSON (built-in support levels and coverage grids)
+    /// instead of the human report.
     #[arg(long)]
     json: bool,
     /// Add the mechanism grids: integration concerns and the lifecycle hooks
@@ -36,7 +42,8 @@ pub struct CoverageArgs {
 }
 
 #[derive(Debug, Serialize)]
-struct CoverageReport {
+struct CoverageReport<'a> {
+    adapters: &'a [AdapterSupport],
     capabilities: CoverageMatrix,
     #[serde(skip_serializing_if = "Option::is_none")]
     coverage: Option<CoverageMatrix>,
@@ -97,6 +104,7 @@ impl MatrixCell {
 
 pub fn run(args: CoverageArgs, _globals: &GlobalFlags) -> Result<()> {
     let report = CoverageReport {
+        adapters: rimz::agents::support_levels(),
         capabilities: collect_capabilities(),
         coverage: args.wiring.then(collect_coverage),
         hooks_matrix: args.wiring.then(collect_hook_matrix),
@@ -195,8 +203,11 @@ fn hook_coverage(definition: &AgentDefinition, signal_kind: LifecycleSignalKind)
     definition.lifecycle_coverage(signal_kind)
 }
 
-fn render_human(report: &CoverageReport, w: &mut impl Write) -> io::Result<()> {
+fn render_human(report: &CoverageReport<'_>, w: &mut impl Write) -> io::Result<()> {
     writeln!(w, "{}", paint(palette::header(), "RimZ coverage"))?;
+    if !report.adapters.is_empty() {
+        render_support_levels(w, report.adapters)?;
+    }
     render_matrix(
         w,
         "WHAT EACH AGENT GIVES YOU",
@@ -223,6 +234,104 @@ fn render_human(report: &CoverageReport, w: &mut impl Write) -> io::Result<()> {
         )?;
     }
     Ok(())
+}
+
+fn render_support_levels(w: &mut impl Write, adapters: &[AdapterSupport]) -> io::Result<()> {
+    section(w, "SUPPORT LEVELS")?;
+    let mut table = Table::new([
+        "AGENT",
+        "VERSION",
+        "LEVEL",
+        "state",
+        "live_figures",
+        "history",
+        "account",
+        "asks",
+        "subagents",
+        "control",
+        "launch",
+    ])
+    .right(&[3, 4, 5, 6, 7, 8, 9, 10]);
+    for adapter in adapters {
+        let version = match adapter.tested_version.as_deref() {
+            Some(version) => cell(version),
+            None => cell("none").fg(palette::faint()),
+        };
+        let (level_label, level_style) = support_level_parts(adapter.level);
+        let ProgressByArea {
+            state,
+            live_figures,
+            history,
+            account,
+            asks,
+            subagents,
+            control,
+            launch,
+        } = adapter.progress;
+        table.row([
+            cell(adapter.kind.as_str()).fg(palette::identity(&adapter.kind)),
+            version,
+            cell(level_label).fg(level_style),
+            progress_cell(state),
+            progress_cell(live_figures),
+            progress_cell(history),
+            progress_cell(account),
+            progress_cell(asks),
+            progress_cell(subagents),
+            progress_cell(control),
+            progress_cell(launch),
+        ]);
+    }
+    table.render(w)?;
+
+    let with_missing: Vec<&AdapterSupport> = adapters
+        .iter()
+        .filter(|adapter| !adapter.missing.is_empty())
+        .collect();
+    if !with_missing.is_empty() {
+        section(w, "MISSING FOR USABLE")?;
+        let mut missing_table = Table::new(["AGENT", "MISSING"]);
+        for adapter in with_missing {
+            let items: Vec<String> = adapter
+                .missing
+                .iter()
+                .map(|item| {
+                    let outcome = match item.outcome {
+                        MissingOutcome::Untested => "untested",
+                        MissingOutcome::Unsupported => "unsupported",
+                    };
+                    format!("{} ({outcome})", item.id)
+                })
+                .collect();
+            missing_table.row([
+                cell(adapter.kind.as_str()).fg(palette::identity(&adapter.kind)),
+                cell(items.join(", ")).fg(palette::muted()),
+            ]);
+        }
+        missing_table.render(w)?;
+    }
+    Ok(())
+}
+
+fn support_level_parts(level: SupportLevel) -> (&'static str, anstyle::Style) {
+    use crate::cli::render::status::{StateRole, role};
+    match level {
+        SupportLevel::Full => ("Full", role(StateRole::Success).bold()),
+        SupportLevel::Usable => ("Usable", role(StateRole::Success)),
+        SupportLevel::NotYetUsable => ("not yet Usable", role(StateRole::Waiting)),
+    }
+}
+
+fn progress_cell(progress: AreaProgress) -> Cell {
+    use crate::cli::render::status::{StateRole, role};
+    let text = format!("{}/{}", progress.supplied, progress.applicable);
+    if progress.applicable == 0 || progress.supplied == 0 {
+        cell(text).fg(palette::faint())
+    } else if progress.supplied == progress.applicable {
+        cell(text).fg(role(StateRole::Success))
+    } else {
+        cell(text)
+    }
 }
 
 fn section(w: &mut impl Write, title: &str) -> io::Result<()> {

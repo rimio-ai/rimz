@@ -226,3 +226,215 @@ fn published_matrices_match_the_declared_capabilities() {
         }
     }
 }
+
+#[test]
+fn coverage_reports_support_levels_and_progress_in_human_output() {
+    let env = Env::new();
+    let output = env.rimz().arg("coverage").output().expect("spawn coverage");
+    assert!(
+        output.status.success(),
+        "coverage failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8");
+
+    let header = stdout.find("RimZ coverage").expect("header");
+    let levels = stdout.find("SUPPORT LEVELS").expect("support levels");
+    let missing = stdout.find("MISSING FOR USABLE").expect("missing section");
+    let grid = stdout
+        .find("WHAT EACH AGENT GIVES YOU")
+        .expect("capability grid");
+    assert!(
+        header < levels && levels < missing && missing < grid,
+        "unexpected section order:\n{stdout}"
+    );
+
+    let levels_block = &stdout[levels..missing];
+    for (kind, version) in [
+        ("claude", "2.1.296"),
+        ("codex", "0.163.0"),
+        ("antigravity", "1.5.25"),
+    ] {
+        let line = levels_block
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(kind))
+            .unwrap_or_else(|| panic!("missing `{kind}` row in SUPPORT LEVELS:\n{levels_block}"));
+        assert!(
+            line.contains(version) && line.contains("Usable") && !line.contains("not yet Usable"),
+            "expected `{kind}` at Usable with `{version}`: {line}"
+        );
+    }
+
+    for kind in ["amp", "pi"] {
+        let line = levels_block
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(kind))
+            .unwrap_or_else(|| panic!("missing `{kind}` row in SUPPORT LEVELS:\n{levels_block}"));
+        assert!(
+            line.contains("none") && line.contains("not yet Usable"),
+            "expected `{kind}` at not yet Usable with version none: {line}"
+        );
+    }
+
+    let missing_block = &stdout[missing..grid];
+    let amp_missing = missing_block
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some("amp"))
+        .unwrap_or_else(|| panic!("missing amp row in MISSING FOR USABLE:\n{missing_block}"));
+    for element in [
+        "state.turn_starts (untested)",
+        "state.turn_ends (untested)",
+        "asks.permission_waiting (untested)",
+        "asks.question_waiting (untested)",
+        "live_figures.context_fill (untested)",
+        "deliver.interrupt (untested)",
+        "deliver.send_now (untested)",
+        "deliver.queue (untested)",
+    ] {
+        assert!(
+            amp_missing.contains(element),
+            "amp missing `{element}`: {amp_missing}"
+        );
+    }
+    for usable in ["claude", "codex", "antigravity"] {
+        assert!(
+            !missing_block
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(usable)),
+            "Usable adapter `{usable}` should not appear in MISSING FOR USABLE:\n{missing_block}"
+        );
+    }
+}
+
+#[test]
+fn coverage_json_includes_adapter_support_levels_with_and_without_wiring() {
+    const AREAS: [&str; 8] = [
+        "state",
+        "live_figures",
+        "history",
+        "account",
+        "asks",
+        "subagents",
+        "control",
+        "launch",
+    ];
+    let env = Env::new();
+    for args in [
+        &["coverage", "--json"][..],
+        &["coverage", "--json", "--wiring"][..],
+    ] {
+        let output = env.rimz().args(args).output().expect("spawn coverage json");
+        assert!(
+            output.status.success(),
+            "rimz {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).expect("utf8");
+        let report: Value = serde_json::from_str(&stdout).expect("valid json");
+        let adapters = report["adapters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing top-level `adapters` array for {args:?}: {report}"));
+        let cap_agents: Vec<&str> = report["capabilities"]["agents"]
+            .as_array()
+            .expect("capabilities.agents")
+            .iter()
+            .map(|value| value.as_str().expect("agent string"))
+            .collect();
+        let adapter_kinds: Vec<&str> = adapters
+            .iter()
+            .map(|entry| entry["kind"].as_str().expect("adapter.kind"))
+            .collect();
+        assert_eq!(adapter_kinds, cap_agents, "report order for {args:?}");
+
+        // Verify the serialized JSON emits the eight areas in Area::ALL order.
+        let first_progress = stdout
+            .split_once("\"progress\": {")
+            .expect("first adapter progress block")
+            .1;
+        let mut last_pos = 0usize;
+        for area in AREAS {
+            let key = format!("\"{area}\":");
+            let pos = first_progress
+                .find(&key)
+                .unwrap_or_else(|| panic!("missing `{key}` in serialized progress"));
+            assert!(
+                pos >= last_pos,
+                "progress area `{area}` out of canonical Area::ALL order"
+            );
+            last_pos = pos;
+        }
+
+        for entry in adapters {
+            let progress = entry["progress"].as_object().expect("progress object");
+            assert_eq!(
+                progress.len(),
+                AREAS.len(),
+                "progress area count for {}",
+                entry["kind"]
+            );
+            for area in AREAS {
+                let supplied = progress[area]["supplied"].as_u64().expect("supplied");
+                let applicable = progress[area]["applicable"].as_u64().expect("applicable");
+                assert!(
+                    supplied <= applicable,
+                    "{} {area}: {supplied}/{applicable}",
+                    entry["kind"]
+                );
+            }
+            assert!(
+                entry["missing"].is_array(),
+                "missing array always present for {}",
+                entry["kind"]
+            );
+        }
+
+        let by_kind = |kind: &str| {
+            adapters
+                .iter()
+                .find(|entry| entry["kind"].as_str() == Some(kind))
+                .unwrap_or_else(|| panic!("missing adapter `{kind}`"))
+        };
+
+        for (kind, expected_version) in [
+            ("claude", "2.1.296"),
+            ("codex", "0.163.0"),
+            ("antigravity", "1.5.25"),
+        ] {
+            let entry = by_kind(kind);
+            assert_eq!(entry["level"].as_str(), Some("usable"), "{kind}");
+            assert_eq!(
+                entry["tested_version"].as_str(),
+                Some(expected_version),
+                "{kind}"
+            );
+            assert_eq!(
+                entry["missing"].as_array().expect("missing").len(),
+                0,
+                "{kind}"
+            );
+        }
+
+        let amp = by_kind("amp");
+        assert_eq!(amp["level"].as_str(), Some("not_yet_usable"));
+        assert!(amp["tested_version"].is_null());
+        let amp_missing = amp["missing"].as_array().expect("amp missing");
+        assert_eq!(amp_missing.len(), 8);
+        assert!(
+            amp_missing
+                .iter()
+                .all(|item| item["outcome"].as_str() == Some("untested"))
+        );
+
+        let pi = by_kind("pi");
+        assert_eq!(pi["level"].as_str(), Some("not_yet_usable"));
+        assert!(pi["tested_version"].is_null());
+        let pi_missing = pi["missing"].as_array().expect("pi missing");
+        assert_eq!(pi_missing.len(), 5);
+        assert!(
+            pi_missing
+                .iter()
+                .all(|item| item["outcome"].as_str() == Some("untested"))
+        );
+    }
+}
