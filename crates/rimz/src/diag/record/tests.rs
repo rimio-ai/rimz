@@ -1174,6 +1174,30 @@ fn sidebar_width_trace_round_trips() {
         serde_json::from_value::<DiagEvent>(encoded).expect("decode width intent"),
         event
     );
+
+    let structural = DiagEvent::SidebarWidthIntent {
+        trigger: SidebarWidthIntentTrigger::MouseAdopt,
+        own_cols: 83,
+        base_cols: 50,
+        view_cols: 200,
+        step_cols: Some(10),
+        step_exact: false,
+        target_cols: Some(50),
+        verdict: SidebarWidthIntentVerdict::RejectedStructural,
+    };
+    let encoded = serde_json::to_value(&structural).expect("encode structural rejection");
+    assert_eq!(encoded["kind"], "sidebar_width_intent");
+    assert_eq!(encoded["trigger"], "mouse-adopt");
+    assert_eq!(encoded["verdict"], "rejected-structural");
+    assert_eq!(
+        structural.identity_key(),
+        "sidebar_width_intent:mouse-adopt:50:Some(50):rejected-structural"
+    );
+    assert!(structural.summary().contains("rejected-structural"));
+    assert_eq!(
+        serde_json::from_value::<DiagEvent>(encoded).expect("decode structural rejection"),
+        structural
+    );
 }
 
 #[test]
