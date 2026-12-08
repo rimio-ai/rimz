@@ -74,7 +74,7 @@ The typed action report ([`action_report.rs`](../../../crates/rimz/src/agents/ac
 
 Launch and setup selections without an argument-free typed fact stay outside the inventory rather than reporting `Unsupported`: fresh launch (`LaunchCapability::launch_command` overrides), per-mode permission posture and ask enforcement (`LaunchCapability::ask_unenforced` reads provider settings), override-only settings inside `configure_launch_settings` or `configure_launch_args` (Claude, Antigravity, and Grok settings branches, native-question and native-subagent suppression, Muse's nested-sandbox disable), scoped skill views (`LaunchCapability::skills_home` takes a login env map), restricting a provider's own MCP servers, headless runs, named logins and login isolation, statusline and MCP registration inside the hook install transaction, remote-control host and consent, and provider maintenance.
 
-The checked-in support report ([`crates/rimz/tests/support-report/report.json`](../../../crates/rimz/tests/support-report/report.json)) and its hand-owned accepted baseline ([`crates/rimz/tests/support-report/accepted.txt`](../../../crates/rimz/tests/support-report/accepted.txt)) join the test-only element catalog ([`support_catalog.rs`](../../../crates/rimz/src/agents/support_catalog.rs)), `action_report` across all built-ins, and a deterministic replay of the versioned sample corpus ([`support_report/mod.rs`](../../../crates/rimz/src/agents/support_report/mod.rs)). In schema version 2, observation outcomes live per `(adapter, tested version)` with precedence `not_applicable` (from catalog `Applicability::Except`), then `unsupported` with a typed `ObservationUnsupportedReason` id (only where a runtime-read typed capability fact on `AgentSpec`, version-aware where applicable, proves the adapter cannot provide the element), then `observed` (when its bound scenario exists in the corpus at that version, every checkpoint matches the projected card, and a checkpoint asserts its witness) or `untested`. Sample-less adapters keep `versions` empty, and a sample observation that contradicts an `Except` entry or typed unsupported fact fails the report build. Action elements carry `available` or `unsupported` with `action_report::UnsupportedReason`. The catalog, collector, report, and baseline are for reporting only and never feed production runtime decisions.
+The checked-in support report ([`crates/rimz/src/agents/support_report/report.json`](../../../crates/rimz/src/agents/support_report/report.json)) and its hand-owned accepted baseline ([`crates/rimz/tests/support-report/accepted.txt`](../../../crates/rimz/tests/support-report/accepted.txt)) join the test-only element catalog ([`support_catalog.rs`](../../../crates/rimz/src/agents/support_catalog.rs)), `action_report` across all built-ins, and a deterministic replay of the versioned sample corpus ([`support_report/mod.rs`](../../../crates/rimz/src/agents/support_report/mod.rs)). In schema version 2, observation outcomes live per `(adapter, tested version)` with precedence `not_applicable` (from catalog `Applicability::Except`), then `unsupported` with a typed `ObservationUnsupportedReason` id (only where a runtime-read typed capability fact on `AgentSpec`, version-aware where applicable, proves the adapter cannot provide the element), then `observed` (when its bound scenario exists in the corpus at that version, every checkpoint matches the projected card, and a checkpoint asserts its witness) or `untested`. Sample-less adapters keep `versions` empty, and a sample observation that contradicts an `Except` entry or typed unsupported fact fails the report build. Action elements carry `available` or `unsupported` with `action_report::UnsupportedReason`. Each adapter entry also carries its tested version (newest by `semver::Version`, or `null` when sample-less), computed level (`not_yet_usable`, `usable`, or `full`), ordered `missing` Usable elements (`untested` or `unsupported`), and per-area `supplied`/`applicable` `progress` across `Area::ALL` (excluding only `not_applicable` from `applicable`, and counting `unverified_fallback` actions as `untested`). The production module [`support_levels.rs`](../../../crates/rimz/src/agents/support_levels.rs) embeds `report.json` via `include_str!` and shares the level and progress types with the builder; only `rimz coverage` reads it. The catalog, collector, report, embedded summary, and baseline are for reporting only and never feed production runtime decisions.
 
 `capabilities` is operational policy that no coverage claim can derive:
 
@@ -293,11 +293,25 @@ Every adapter declares what it supports in three records on its spec. Each recor
 | `coverage` ([`CoverageAnnotations`](../../../crates/rimz/src/agents/definition.rs)) | `IntegrationConcern`: what the adapter reads from the agent (19) | `Wired { via }`, `Partial { via, gap }`, `Unsupported { reason }` |
 | `lifecycle_hooks` (`LifecycleAnnotations`) | `LifecycleSignalKind`: the native event behind each signal (11) | `Native { event }`, `Derived { via, gap }`, `Absent { reason }` |
 
-`rimz coverage` prints the capability grid with a detail table under it. `--wiring` adds the concern grid and the lifecycle-hook grid, each with its own detail table. Every detail cell carries its text, and a partial cell prints both halves (`via` with `gap`, `shows` with `limit`).
+`rimz coverage` leads with built-in support levels, area progress, and missing Usable elements from the embedded support report, followed by the capability grid with a detail table under it. `--wiring` adds the concern grid and the lifecycle-hook grid, each with its own detail table. Every detail cell carries its text, and a partial cell prints both halves (`via` with `gap`, `shows` with `limit`).
 
 ```console
 $ rimz coverage --wiring
 RimZ coverage
+
+SUPPORT LEVELS
+AGENT        VERSION  LEVEL           state  live_figures  history  account  asks  subagents  control  launch
+claude       2.1.296  Usable           2/39          1/15     0/14     1/14  5/25       0/22     9/10   19/20
+codex        0.163.0  Usable           2/39          1/15     0/14     1/14  4/27       0/22     8/10   17/20
+amp          none     not yet Usable   0/39          0/15     0/14     0/14  0/27       0/22     0/10    4/20
+...
+antigravity  1.5.25   Usable           2/38          1/15     0/14     0/14  2/25       0/22     6/10   12/20
+...
+
+MISSING FOR USABLE
+AGENT     MISSING
+amp       state.turn_starts (untested), state.turn_ends (untested), asks.permission_waiting (untested), asks.question_waiting (untested), live_figures.context_fill (untested), deliver.interrupt (untested), deliver.send_now (untested), deliver.queue (untested)
+...
 
 WHAT EACH AGENT GIVES YOU
 AGENT        state  live  history  account  ask  subagents
