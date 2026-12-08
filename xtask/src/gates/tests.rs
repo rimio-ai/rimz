@@ -140,6 +140,40 @@ fn install_host_lints_cover_both_non_test_feature_shapes() {
 }
 
 #[test]
+fn cross_check_targets_cover_ci_matrix_with_locked_and_darwin_tests_only() {
+    let pairs: Vec<(&str, bool)> = CROSS_TARGET_CHECKS
+        .iter()
+        .map(|check| (check.target, check.tests))
+        .collect();
+    assert_eq!(
+        pairs,
+        vec![
+            ("aarch64-apple-darwin", false),
+            ("aarch64-apple-darwin", true),
+            ("x86_64-unknown-linux-musl", false),
+            ("aarch64-unknown-linux-gnu", false),
+        ]
+    );
+    for check in CROSS_TARGET_CHECKS {
+        let args = check.args();
+        assert!(args.starts_with(&["check", "-p", "rimz"]), "{args:?}");
+        assert!(
+            args.ends_with(&["--target", check.target, "--locked"]),
+            "{args:?}"
+        );
+        assert_eq!(args.contains(&"--tests"), check.tests, "{args:?}");
+    }
+    assert_eq!(
+        CROSS_TARGET_CHECKS
+            .iter()
+            .filter(|check| check.tests)
+            .map(|check| check.target)
+            .collect::<Vec<_>>(),
+        vec!["aarch64-apple-darwin"]
+    );
+}
+
+#[test]
 fn trim_cargo_noise_drops_progress_and_keeps_diagnostics() {
     let output = "\
    Compiling foo v1.2.3
@@ -899,5 +933,44 @@ fn behind_trunk_warning_repeats_beside_gate_completion_verdict() {
     assert_eq!(
         format_gate_complete(&["test"], Some(&seven)),
         format!("{seven}\ngate: fail (test)")
+    );
+}
+
+#[test]
+fn require_cross_check_tools_fails_with_setup_pointer_for_each_missing_tool() {
+    assert!(require_cross_check_tools(|_| true).is_ok());
+
+    let missing_zig = require_cross_check_tools(|tool| tool != "zig")
+        .unwrap_err()
+        .to_string();
+    assert!(missing_zig.contains("`zig` is missing"), "{missing_zig}");
+    assert!(
+        missing_zig.contains("docs/contributing/build-and-ci.md#release-packaging"),
+        "{missing_zig}"
+    );
+    assert!(missing_zig.contains("NEXT:"), "{missing_zig}");
+
+    let missing_zigbuild = require_cross_check_tools(|tool| tool != "cargo-zigbuild")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missing_zigbuild.contains("`cargo-zigbuild` is missing"),
+        "{missing_zigbuild}"
+    );
+    assert!(
+        missing_zigbuild.contains("docs/contributing/build-and-ci.md#release-packaging"),
+        "{missing_zigbuild}"
+    );
+
+    let missing_both = require_cross_check_tools(|_| false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        missing_both.contains("`cargo-zigbuild` and `zig` are missing"),
+        "{missing_both}"
+    );
+    assert!(
+        missing_both.contains("docs/contributing/build-and-ci.md#release-packaging"),
+        "{missing_both}"
     );
 }

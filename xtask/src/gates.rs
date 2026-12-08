@@ -660,6 +660,21 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
+    capture_command_task(root, "cargo", label, args, envs, removed_envs)
+}
+
+fn capture_command_task<I, S>(
+    root: &Path,
+    program: &str,
+    label: &str,
+    args: I,
+    envs: &[(&str, PathBuf)],
+    removed_envs: &[&str],
+) -> Result<Captured>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
     let spinner = Spinner::new(label);
     let mut progress = |line: &str| {
         let line = line.trim();
@@ -668,7 +683,7 @@ where
             spinner.set(format!("{label} — {line}"));
         }
     };
-    let captured = capture_cargo(root, args, envs, removed_envs, &mut progress);
+    let captured = capture_command(root, program, args, envs, removed_envs, &mut progress);
     drop(spinner);
     captured
 }
@@ -684,7 +699,22 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    run_streamed(root, "cargo", args, envs, removed_envs, progress).map_err(|error| {
+    capture_command(root, "cargo", args, envs, removed_envs, progress)
+}
+
+fn capture_command<I, S>(
+    root: &Path,
+    program: &str,
+    args: I,
+    envs: &[(&str, PathBuf)],
+    removed_envs: &[&str],
+    progress: &mut dyn FnMut(&str),
+) -> Result<Captured>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    run_streamed(root, program, args, envs, removed_envs, progress).map_err(|error| {
         match error.downcast_ref::<crate::runner::BudgetOverrun>() {
             Some(timeout) => capture_timeout_error(timeout),
             None => error,
@@ -1080,6 +1110,127 @@ fn strip_ansi_csi(line: &str) -> String {
 // ("machete") as a path. Clear it for the spawn.
 pub(crate) fn deps(root: &Path) -> Result<()> {
     run_with_env_and_removed(root, "cargo", ["machete"], &[], &["CARGO_PKG_NAME"])
+}
+
+struct CrossTargetCheck {
+    target: &'static str,
+    tests: bool,
+}
+
+impl CrossTargetCheck {
+    fn label(&self) -> String {
+        if self.tests {
+            format!("{} (--tests)", self.target)
+        } else {
+            self.target.to_owned()
+        }
+    }
+
+    fn args(&self) -> Vec<&'static str> {
+        let mut args = vec!["check", "-p", "rimz"];
+        if self.tests {
+            args.push("--tests");
+        }
+        args.extend(["--target", self.target, "--locked"]);
+        args
+    }
+}
+
+const CROSS_CHECK_TOOLS: &[&str] = &["cargo-zigbuild", "zig"];
+const CROSS_CHECK_SETUP_DOC: &str = "docs/contributing/build-and-ci.md#release-packaging";
+
+// The Release cross-build is the only other Darwin compile, and it runs after
+// merge; the first two checks type-check the macOS target in CI. Both runs are
+// needed: the plain one checks the shipped library and binary, and `--tests`
+// checks the test targets, which the crate's self dev-dependency builds with
+// `testkit` on, so it never sees the install shape.
+//
+// The installer sends musl and ARM Linux users to `cargo install`. No other CI
+// job compiles these targets, and the only other aarch64 Linux compile is the
+// arm64 leg of GitHub's Docker image build (`docker-image.yml`), which builds
+// release tags (on tag push, its daily schedule, or manual dispatch) rather
+// than PR or branch commits; the last two checks type-check both.
+const CROSS_TARGET_CHECKS: &[CrossTargetCheck] = &[
+    CrossTargetCheck {
+        target: "aarch64-apple-darwin",
+        tests: false,
+    },
+    CrossTargetCheck {
+        target: "aarch64-apple-darwin",
+        tests: true,
+    },
+    CrossTargetCheck {
+        target: "x86_64-unknown-linux-musl",
+        tests: false,
+    },
+    CrossTargetCheck {
+        target: "aarch64-unknown-linux-gnu",
+        tests: false,
+    },
+];
+
+fn require_cross_check_tools(is_on_path: impl Fn(&str) -> bool) -> Result<()> {
+    let missing: Vec<&str> = CROSS_CHECK_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| !is_on_path(tool))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let tools = missing
+        .iter()
+        .map(|tool| format!("`{tool}`"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    let verb = if missing.len() == 1 { "is" } else { "are" };
+    bail!(
+        "cross-check requires `cargo-zigbuild` and `zig` on PATH ({tools} {verb} missing)\n\
+         NEXT: install them per {CROSS_CHECK_SETUP_DOC}, then rerun `cargo xtask cross-check`"
+    );
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "xtask prints per-target headings so CI logs name the target that failed"
+)]
+fn report_cross_check_heading(index: usize, total: usize, label: &str) {
+    eprintln!("==> cross-check [{index}/{total}] {label}");
+}
+
+pub(crate) fn cross_check(root: &Path) -> Result<()> {
+    require_cross_check_tools(crate::runner::program_on_path)?;
+    let start = Instant::now();
+    let mut timings: Vec<(String, Duration)> = Vec::new();
+    let total = CROSS_TARGET_CHECKS.len();
+    let envs = [("RUSTFLAGS", PathBuf::from("-D warnings"))];
+    for (index, check) in CROSS_TARGET_CHECKS.iter().enumerate() {
+        let label = check.label();
+        report_cross_check_heading(index + 1, total, &label);
+        let step_label = format!("cross-check [{}/{}] {label}", index + 1, total);
+        let (name, elapsed, result) = timed(&label, || {
+            let captured = capture_command_task(
+                root,
+                "cargo-zigbuild",
+                &step_label,
+                check.args(),
+                &envs,
+                &["CARGO_ENCODED_RUSTFLAGS"],
+            )?;
+            finish_cargo_task(
+                &label,
+                captured_result(&captured, None),
+                "cargo xtask cross-check",
+            )
+        });
+        timings.push((name, elapsed));
+        if let Err(err) = result {
+            report_timings("cross-check", start.elapsed(), &timings);
+            return Err(err);
+        }
+    }
+    report_timings("cross-check", start.elapsed(), &timings);
+    Ok(())
 }
 
 pub(crate) fn check(root: &Path) -> Result<()> {

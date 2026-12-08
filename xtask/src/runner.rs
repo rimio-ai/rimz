@@ -289,7 +289,7 @@ fn build_command<S: AsRef<OsStr>>(
     if crate::sccache::should_wrap(program, args) {
         command.env("RUSTC_WRAPPER", "sccache");
     }
-    if program == "cargo" {
+    if matches!(program, "cargo" | "cargo-zigbuild") {
         for key in env::vars_os()
             .map(|(key, _)| key)
             .filter(|key| is_cargo_run_package_key(key))
@@ -331,6 +331,27 @@ fn rendered_args<S: AsRef<OsStr>>(args: &[S]) -> String {
         .map(|arg| arg.as_ref().to_string_lossy())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+pub(crate) fn program_on_path(program: &str) -> bool {
+    let Some(path) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&path).any(|dir| is_executable(&dir.join(program)))
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 pub(crate) fn workspace_root() -> Result<PathBuf> {
@@ -469,6 +490,19 @@ mod tests {
             .collect();
         assert!(removed.iter().any(|key| key == "CARGO_MANIFEST_DIR"));
         assert!(removed.iter().any(|key| key == "CARGO_PKG_NAME"));
+
+        let zigbuild = build_command(Path::new("."), "cargo-zigbuild", &["check"], &[], &[]);
+        let zigbuild_removed: Vec<_> = zigbuild
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_owned())
+            .collect();
+        assert!(
+            zigbuild_removed
+                .iter()
+                .any(|key| key == "CARGO_MANIFEST_DIR")
+        );
+        assert!(zigbuild_removed.iter().any(|key| key == "CARGO_PKG_NAME"));
 
         let other = build_command(Path::new("."), "git", &["status"], &[], &[]);
         assert_eq!(other.get_envs().count(), 0);

@@ -118,6 +118,11 @@ const TASKS: &[TaskInfo] = &[
         runs: "cargo check --workspace --all-targets --all-features --locked",
     },
     TaskInfo {
+        name: "cross-check",
+        summary: "Run CI's four cross-target type-checks with warnings denied.",
+        runs: "RUSTFLAGS='-D warnings' cargo-zigbuild check -p rimz --locked for aarch64-apple-darwin (plain and --tests), x86_64-unknown-linux-musl, and aarch64-unknown-linux-gnu",
+    },
+    TaskInfo {
         name: "test",
         summary: "Run nextest filters, batch exact --name selections, or discover tests with --list.",
         runs: "cargo nextest run --workspace --all-features --locked [--name <test>]... [nextest filter]...; --list uses cargo nextest list; --deny-skips fails a run whose self-skip reason .config/allowed-test-skips.txt does not list",
@@ -375,7 +380,15 @@ fn run_task(task: &str, args: &[String], root: &Path) -> Result<()> {
     if result.is_ok()
         && matches!(
             task,
-            "check" | "test" | "lint" | "gate" | "checks" | "ci" | "build" | "test-archive"
+            "check"
+                | "cross-check"
+                | "test"
+                | "lint"
+                | "gate"
+                | "checks"
+                | "ci"
+                | "build"
+                | "test-archive"
         )
     {
         prune::automatic(root);
@@ -412,6 +425,7 @@ fn dispatch(task: &str, args: &[String], root: &Path) -> Result<()> {
         // call `gates::lint` for every feature shape.
         "lint" => gates::fmt(root).and_then(|()| gates::lint_all_features(root)),
         "check" => gates::check(root),
+        "cross-check" => gates::cross_check(root),
         "test" => gates::test(root, args),
         "stress" => stress::run(root, args),
         "test-archive" => gates::test_archive(root, args),
