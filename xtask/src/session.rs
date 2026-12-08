@@ -22,6 +22,7 @@
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +41,7 @@ pub(crate) const IN_SESSION_ARG: &str = "__in-session";
 const IN_SESSION_ARG_PREFIX: &str = "__in-session=";
 const FORWARDED_SIGNALS: [i32; 3] = [SIGINT, SIGTERM, SIGHUP];
 const PARENT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const GROUP_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 const GROUP_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -133,17 +135,29 @@ fn run_outer_command(mut command: Command) -> Result<i32> {
         .and_then(Pid::from_raw)
         .context("in-session xtask returned an invalid pid")?;
 
-    let handle = signals.handle();
     let last_signal = AtomicI32::new(0);
     let child_reaped = AtomicBool::new(false);
+    let stop = (Mutex::new(false), Condvar::new());
 
     let status = thread::scope(|scope| {
         let forwarder = match thread::Builder::new()
             .name("xtask-signal-forward".to_owned())
             .spawn_scoped(scope, || {
-                for sig in signals.forever() {
-                    last_signal.store(sig, Ordering::Release);
-                    forward_signal(child_pid, sig, &child_reaped);
+                // Poll `pending()` instead of blocking in `forever()` + `handle.close()`:
+                // signal-hook wakes its reader via `send()` on an internal socketpair, which
+                // fails with `EPERM` under seccomp filters (such as Codex's sandbox) and would
+                // hang both shutdown and signal delivery.
+                let (lock, wake) = &stop;
+                loop {
+                    for sig in signals.pending() {
+                        last_signal.store(sig, Ordering::Release);
+                        forward_signal(child_pid, sig, &child_reaped);
+                    }
+                    let stopped = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *stopped {
+                        break;
+                    }
+                    let _ = wake.wait_timeout(stopped, SIGNAL_POLL_INTERVAL);
                 }
             }) {
             Ok(forwarder) => forwarder,
@@ -156,11 +170,17 @@ fn run_outer_command(mut command: Command) -> Result<i32> {
 
         let status = child.wait().context("waiting for in-session xtask");
         child_reaped.store(true, Ordering::Release);
+        let mut drained = false;
         if last_signal.load(Ordering::Acquire) != 0 {
             wait_for_group_exit(child_pid, GROUP_DRAIN_TIMEOUT);
+            drained = true;
         }
-        handle.close();
+        *stop.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        stop.1.notify_one();
         let _ = forwarder.join();
+        if !drained && last_signal.load(Ordering::Acquire) != 0 {
+            wait_for_group_exit(child_pid, GROUP_DRAIN_TIMEOUT);
+        }
         status
     })?;
     drop(signals);
