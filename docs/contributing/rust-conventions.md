@@ -188,8 +188,9 @@ Reuse workers and bound retained state rather than relying on allocator tuning. 
 
 ## Timestamps and clocks
 
-These rules hold for any change that stamps, compares, or waits on a time. The root rule, [prove timing at the consumer](../../AGENTS.md#before-a-change), comes first.
+These rules hold for any change that stamps, compares, or waits on a time.
 
+- **Prove timing at the consumer.** That the producer emitted, or that a timestamp is fresh, is not evidence that the consumer saw it in time.
 - A stamp another rule compares with is taken at the instant that rule means, and keyed on the state that rule reads: a stamp set on a raw status misses the rows a consumer partitions by their displayed status (a clean turn end parked on background work is raw running and displays as success).
 - A floor that must expire with an existing cadence takes that cadence's own stamp, passed in, not a fresh `now()` after the pass's work, or it outlasts the cadence and skips the next due pass.
 - A freshness stamp checked against later triggers is taken before the request it covers, or a trigger that lands during the request is absorbed.
