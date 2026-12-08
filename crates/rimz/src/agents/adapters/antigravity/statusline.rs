@@ -28,6 +28,16 @@ fn f64_field(map: &Map<String, Value>, key: &str) -> Option<f64> {
     map.get(key).and_then(Value::as_f64)
 }
 
+/// Derive occupied context tokens from agy's reported fill percentage and window size.
+/// Antigravity's `used_percentage` tracks its own total-context numerator rather than the
+/// `current_usage` input sum, so publishing it as `current_context_tokens` keeps the card gauge
+/// and every `used_tokens` reader aligned with what agy itself shows.
+fn reported_context_tokens(used_pct: Option<f64>, window_size: Option<u64>) -> Option<u64> {
+    let pct = used_pct?;
+    let window = window_size.filter(|&size| size > 0)?;
+    Some((pct.clamp(0.0, 100.0) * window as f64 / 100.0).round() as u64)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Qualifier {
     Effort(&'static str),
@@ -170,7 +180,7 @@ impl<'a> StatuslinePayload<'a> {
             context_window_size: window_size,
             used_percentage: clamp_pct(used_pct),
             remaining_percentage: clamp_pct(remaining_pct),
-            current_context_tokens: None,
+            current_context_tokens: reported_context_tokens(used_pct, window_size),
             current_usage,
             session_usage: None,
         });
