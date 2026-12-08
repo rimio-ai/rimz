@@ -1222,8 +1222,10 @@ pub struct WorkflowArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub args: Option<Value>,
-    /// RimZ worktree name; created if missing.
+    /// RimZ worktree name; created if missing. Mutually exclusive with `cwd`.
     pub worktree: Option<String>,
+    /// Checkout root directory; defaults to yours. Mutually exclusive with `worktree`.
+    pub cwd: Option<PathBuf>,
     /// Maximum run duration (`8h`, `5d`); pauses while an agent or team step waits on the user.
     pub timeout: Option<String>,
     /// Cap on total launches.
@@ -1247,6 +1249,16 @@ impl ToolArgs for WorkflowArgs {
         ) {
             return Some("`name` is an installed workflow's name, not a path".to_owned());
         }
+        if self.worktree.is_some() && self.cwd.is_some() {
+            return Some("give at most one of `worktree` and `cwd`".to_owned());
+        }
+        if self
+            .cwd
+            .as_deref()
+            .is_some_and(|cwd| cwd.to_str().is_some_and(|cwd| cwd.trim().is_empty()))
+        {
+            return Some("`cwd` is blank".to_owned());
+        }
         self.worktree
             .as_deref()
             .is_some_and(|worktree| worktree.trim().is_empty())
@@ -1255,11 +1267,12 @@ impl ToolArgs for WorkflowArgs {
 }
 
 /// A scheduled workflow launch: populated from MCP [`WorkflowArgs`] or from a workflow script's
-/// `schedule` block (which still carries `give_up` and `skip_capacity`).
+/// `schedule` block (which also carries `give_up` and `skip_capacity`).
 #[derive(Debug)]
 pub struct BookedWorkflow {
     pub name: String,
     pub args: Option<Value>,
+    pub cwd: Option<PathBuf>,
     pub timeout: Option<String>,
     pub max_launches: Option<u32>,
     pub give_up: Option<String>,
@@ -1271,6 +1284,7 @@ impl From<WorkflowArgs> for BookedWorkflow {
         Self {
             name: args.name,
             args: args.args,
+            cwd: args.cwd,
             timeout: args.timeout,
             max_launches: args.max_launches,
             give_up: None,
@@ -1292,6 +1306,10 @@ impl Booked for WorkflowArgs {
             .or_else(|| flag_refusal("arguments.name", &self.name))
             .or_else(|| nul_refusal("arguments.timeout", self.timeout.as_deref()))
             .or_else(|| {
+                let cwd = self.cwd.as_deref().map(|path| path.to_string_lossy());
+                nul_refusal("arguments.cwd", cwd.as_deref())
+            })
+            .or_else(|| {
                 self.detach
                     .then(|| "`arguments.detach`: a fire's run owes its task a report".to_owned())
             })
@@ -1310,7 +1328,9 @@ struct ScheduleArgs {
     pub value: String,
     /// What each fire runs.
     pub tool: ScheduleTool,
-    /// Arguments for `tool`, without `worktree` (pass top-level `worktree`).
+    /// Arguments for `tool`, without `worktree` (pass top-level `worktree`). For `workflow` and
+    /// `shell`, `arguments.cwd` is also the checkout a `when` condition is read in (unlike
+    /// `agent`, which reads in the booking checkout).
     pub arguments: Map<String, Value>,
     /// `when` only: fire each time the condition becomes true (default once).
     #[serde(default)]

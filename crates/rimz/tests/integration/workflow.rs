@@ -563,11 +563,7 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
          out.agent_rel = (await schedule({ name: 'agent-rel', trigger: 'at', value: '5m', tool: 'agent', arguments: { profile: 'worker', prompt: 'hi', cwd: 'sub' } })).id\n\
          out.agent_wt = (await schedule({ name: 'agent-wt', trigger: 'at', value: '5m', tool: 'agent', worktree: 'feat', arguments: { profile: 'worker', prompt: 'hi' } })).id\n\
          out.wf_default = (await schedule({ name: 'wf-default', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'callee' } })).id\n\
-         try {\n\
-           await schedule({ name: 'wf-bad', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'callee', cwd: 'sub' } })\n\
-         } catch (e) {\n\
-           out.wf_bad = [e.cause, e.reason]\n\
-         }\n\
+         out.wf_rel = (await schedule({ name: 'wf-rel', trigger: 'at', value: '5m', tool: 'workflow', arguments: { name: 'callee', cwd: 'sub' } })).id\n\
          return out",
     );
 
@@ -579,12 +575,6 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
     assert!(
         step1.contains("── Input ") && step1.contains(&other.display().to_string()),
         "workflow call step view must show its `cwd` field:\n{step1}"
-    );
-    let result = &shown["record"]["ended"]["ending"]["result"];
-    assert_eq!(result["wf_bad"][0], "invalid", "{result:#}");
-    assert!(
-        result["wf_bad"][1].as_str().unwrap_or("").contains("cwd"),
-        "{result:#}"
     );
 
     let state = env.state_path_for(&env.project_root);
@@ -603,6 +593,7 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
         "agent-rel",
         "agent-wt",
         "wf-default",
+        "wf-rel",
     ] {
         let row = &tasks[name];
         assert!(row.is_object(), "missing booked task {name}: {tasks:#}");
@@ -657,6 +648,12 @@ fn schedule_under_workflow_cwd_defaults_target_to_base_and_keeps_runs_room() {
         other_canon.as_path(),
         "{:#}",
         tasks["wf-default"]
+    );
+    assert_eq!(
+        Path::new(tasks["wf-rel"]["dir"].as_str().unwrap()),
+        other_sub_canon.as_path(),
+        "{:#}",
+        tasks["wf-rel"]
     );
 }
 
