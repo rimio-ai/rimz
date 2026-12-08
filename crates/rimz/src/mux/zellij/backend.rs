@@ -1407,6 +1407,24 @@ impl MuxBackend for ZellijBackend {
         spec.arg(target).run().map(|_| ())
     }
 
+    fn focus_pane_from(
+        &self,
+        pane: &PaneId,
+        source: &PaneId,
+        session: &str,
+        runtime: &crate::disk::paths::RuntimePaths,
+    ) -> Result<()> {
+        ensure_pane_backend(pane, MuxName::Zellij)?;
+        ensure_pane_backend(source, MuxName::Zellij)?;
+        let target = ZellijPaneId::try_from(pane)
+            .map_err(output_error)?
+            .action_target();
+        let source = ZellijPaneId::try_from(source)
+            .map_err(output_error)?
+            .action_target();
+        self.focus_pane_via_presence_pipe(session, runtime, &target, &source)
+    }
+
     fn toggle_fullscreen(&self, pane: &PaneId, session: Option<&str>) -> Result<()> {
         ensure_pane_backend(pane, MuxName::Zellij)?;
         let session =

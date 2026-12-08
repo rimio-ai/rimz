@@ -440,24 +440,34 @@ pub(crate) fn dispatch_action(
         runtime,
         session_name,
         pane_id,
+        None,
         nonce,
         retries,
         || true,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn dispatch_action_if_current(
     backend: &dyn MuxBackend,
     runtime: &RuntimePaths,
     session_name: &str,
     pane_id: &PaneId,
+    source_pane: Option<&PaneId>,
     nonce: FocusNonce,
     retries: FocusDispatchRetries,
     still_current: impl Fn() -> bool,
 ) -> Result<bool, FocusActionError> {
-    dispatch_action_with_focus(runtime, nonce, retries, still_current, || {
-        backend.focus_pane(pane_id, Some(session_name))
-    })
+    dispatch_action_with_focus(
+        runtime,
+        nonce,
+        retries,
+        still_current,
+        || match source_pane {
+            Some(source) => backend.focus_pane_from(pane_id, source, session_name, runtime),
+            None => backend.focus_pane(pane_id, Some(session_name)),
+        },
+    )
 }
 
 fn dispatch_action_with_focus(

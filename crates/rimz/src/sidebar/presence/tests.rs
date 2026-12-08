@@ -903,6 +903,142 @@ fn settled_switch_classifies_against_the_accepted_topology() {
 }
 
 #[test]
+fn settled_switch_reports_strand_with_other_clients_on_distinct_panes() {
+    let (_dir, state, runtime) = paths();
+    let mut accepted = topology(unix_now_ms(), Some(writer(2, 200)));
+    accepted.panes = vec![
+        topology_pane(1, 0, "work-0"),
+        topology_pane(10, 1, crate::pane::SIDEBAR_CHROME_TITLE),
+        topology_pane(11, 1, "work-1"),
+    ];
+    write_pane_topology_cache(&runtime, &accepted).unwrap();
+
+    // Without a switching client (no topology in the wake), a multi-client wake
+    // abstains so a bystander intentionally sitting on active_tab's sidebar is
+    // not pulled off it.
+    let mut no_topology_multi_client = wake(ZellijWakeReason::SwitchSettled);
+    no_topology_multi_client.active_tab = Some(1);
+    no_topology_multi_client.focus_generation = Some(9);
+    no_topology_multi_client.focus_clients = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: zellij_pane("terminal_1"),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: zellij_pane("terminal_10"),
+        },
+    ];
+    assert_eq!(
+        ingest_zellij_wake(&state, &runtime, &no_topology_multi_client).unwrap(),
+        ZellijWakeOutcome::Accepted {
+            events: Vec::new(),
+            panes_observed_at_ms: None,
+        },
+    );
+
+    // A single-client wake without topology still reports a strand against the
+    // cached topology when that lone client sits on active_tab's sidebar.
+    let mut single_client_no_topology = wake(ZellijWakeReason::SwitchSettled);
+    single_client_no_topology.active_tab = Some(1);
+    single_client_no_topology.focus_generation = Some(10);
+    single_client_no_topology.focus_clients = vec![crate::pane::ClientPaneView {
+        client_id: crate::ids::MuxClientId::Zellij(2),
+        pane_id: zellij_pane("terminal_10"),
+    }];
+    assert_eq!(
+        ingest_zellij_wake(&state, &runtime, &single_client_no_topology).unwrap(),
+        ZellijWakeOutcome::Accepted {
+            events: vec![SidebarEvent::FocusStranded {
+                pane_id: zellij_pane("terminal_10"),
+                generation: 10,
+                clients: single_client_no_topology.focus_clients,
+            }],
+            panes_observed_at_ms: None,
+        },
+    );
+
+    // Neither client is on active_tab's sidebar: healthy, no strand emitted.
+    let mut healthy = wake(ZellijWakeReason::SwitchSettled);
+    healthy.active_tab = Some(1);
+    healthy.focus_generation = Some(10);
+    healthy.focus_clients = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: zellij_pane("terminal_1"),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: zellij_pane("terminal_11"),
+        },
+    ];
+    assert_eq!(
+        ingest_zellij_wake(&state, &runtime, &healthy).unwrap(),
+        ZellijWakeOutcome::Accepted {
+            events: Vec::new(),
+            panes_observed_at_ms: None,
+        },
+    );
+
+    // When the switching client (writer.client_id = 2) lands on a working pane
+    // while another client intentionally sits on active_tab's sidebar, no strand
+    // is emitted so the bystander is not yanked off its sidebar.
+    let mut writer_topology = accepted.clone();
+    writer_topology.produced_at_ms += 1;
+    writer_topology.writer.as_mut().unwrap().client_id = Some(2);
+    let mut bystander_on_sidebar = wake(ZellijWakeReason::SwitchSettled);
+    bystander_on_sidebar.active_tab = Some(1);
+    bystander_on_sidebar.focus_generation = Some(11);
+    bystander_on_sidebar.topology = Some(writer_topology.clone());
+    bystander_on_sidebar.focus_clients = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: zellij_pane("terminal_10"),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: zellij_pane("terminal_11"),
+        },
+    ];
+    assert_eq!(
+        ingest_zellij_wake(&state, &runtime, &bystander_on_sidebar).unwrap(),
+        ZellijWakeOutcome::Accepted {
+            events: Vec::new(),
+            panes_observed_at_ms: Some(writer_topology.produced_at_ms),
+        },
+    );
+
+    // When that same switching client (writer.client_id = 2) itself lands on
+    // active_tab's sidebar while client 1 sits on another tab, a strand IS emitted.
+    writer_topology.produced_at_ms += 1;
+    let mut switcher_stranded = wake(ZellijWakeReason::SwitchSettled);
+    switcher_stranded.active_tab = Some(1);
+    switcher_stranded.focus_generation = Some(12);
+    switcher_stranded.topology = Some(writer_topology.clone());
+    switcher_stranded.focus_clients = vec![
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(1),
+            pane_id: zellij_pane("terminal_1"),
+        },
+        crate::pane::ClientPaneView {
+            client_id: crate::ids::MuxClientId::Zellij(2),
+            pane_id: zellij_pane("terminal_10"),
+        },
+    ];
+    assert_eq!(
+        ingest_zellij_wake(&state, &runtime, &switcher_stranded).unwrap(),
+        ZellijWakeOutcome::Accepted {
+            events: vec![SidebarEvent::FocusStranded {
+                pane_id: zellij_pane("terminal_10"),
+                generation: 12,
+                clients: switcher_stranded.focus_clients,
+            }],
+            panes_observed_at_ms: Some(writer_topology.produced_at_ms),
+        },
+    );
+}
+
+#[test]
 fn one_snapshot_can_open_multiple_card_panes() {
     let current_writer = writer(1, 100);
     let mut existing = topology(1, Some(current_writer.clone()));

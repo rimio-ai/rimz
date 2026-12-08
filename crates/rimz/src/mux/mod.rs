@@ -205,6 +205,10 @@ pub enum MuxErr {
         expected: MuxName,
         actual: MuxName,
     },
+    #[error(
+        "Zellij presence plugin build ({running}) does not match this rimz build ({expected}); run `rimz reload`"
+    )]
+    PresenceBuildSkew { running: String, expected: String },
     #[error("could not parse mux output from `{program}`: {reason}")]
     Output { program: String, reason: String },
     #[error("session `{session}` is not active")]
@@ -1280,6 +1284,21 @@ pub trait MuxBackend: Send + Sync {
     /// [`MuxErr::NoSessionToAddress`] where there is none. tmux ignores the
     /// session because pane ids are server-global.
     fn focus_pane(&self, pane: &PaneId, session: Option<&str>) -> Result<()>;
+    /// Focus `pane` only for clients currently viewing `source`.
+    ///
+    /// Zellij routes this through the presence plugin so focus addresses the
+    /// clicking or stranded client directly without relying on CLI
+    /// last-active-client routing. Backends without source-addressed focus
+    /// delegate to [`Self::focus_pane`].
+    fn focus_pane_from(
+        &self,
+        pane: &PaneId,
+        _source: &PaneId,
+        session: &str,
+        _runtime: &crate::disk::paths::RuntimePaths,
+    ) -> Result<()> {
+        self.focus_pane(pane, Some(session))
+    }
     /// Toggle fullscreen for `pane`. Both backends address `pane` directly;
     /// Zellij requires `Some(session)` because its pane ids are session-scoped,
     /// while tmux ignores `session` because pane ids are server-global.

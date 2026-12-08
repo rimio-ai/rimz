@@ -201,6 +201,10 @@ const PRESENCE_TOPOLOGY_PIPE: &str = "rimz:dump_topology";
 /// Keep in sync with `crates/rimz-presence-zellij/src/wire.rs`.
 const PRESENCE_RETIRE_PIPE: &str = "rimz:retire";
 
+/// Pipe name that focuses a target pane only for clients viewing a source
+/// sidebar pane. Keep in sync with `crates/rimz-presence-zellij/src/wire.rs`.
+const PRESENCE_FOCUS_PANE_PIPE: &str = "rimz:focus_pane";
+
 /// Deadline for the presence-plugin boot pipe.
 const PRESENCE_PIPE_TIMEOUT: Duration = Duration::from_secs(2);
 

@@ -1681,6 +1681,7 @@ impl LoopState {
             &self.pane.clock,
             self.pane.clock.now(),
             target,
+            Some(own_pane),
             &self.pane.config.room.session_name,
             self.pane.runtime.clone(),
             crate::mux::focus_anchor::FocusOrigin::AutomaticRepair,
@@ -2021,6 +2022,7 @@ impl LoopState {
                         &self.pane.clock,
                         clicked,
                         pane,
+                        (!card).then(|| self.pane.config.own_pane.clone()),
                         &self.pane.config.room.session_name,
                         self.pane.runtime.clone(),
                         crate::mux::focus_anchor::FocusOrigin::User,
@@ -4379,16 +4381,21 @@ fn focus_stranded_target(
     if now_ms.saturating_sub(sent_at_ms) > duration_millis(FOCUS_STRANDED_EVENT_TTL) {
         return Err("strand TTL expired");
     }
-    // `focus-pane-id` is session-global: with clients viewing distinct panes it
-    // would yank a client looking elsewhere. Only observed client views count,
-    // never fused focus or intents: Zellij checks settled evidence, fenced by a
-    // live sample at dispatch; tmux checks the pulled client sample.
+    // Only observed client views authorize a repair, never fused focus or
+    // intents. Zellij dispatches source-addressed focus through the presence
+    // plugin (moving only clients focused on `stranded_pane_id`), so distinct
+    // client views proceed as long as settled evidence is non-empty and names
+    // a client on the stranded sidebar. tmux focus is window/pane-global and
+    // keeps the distinct-pane guard against its pulled client sample.
     if stranded_pane_id.mux() == MuxName::Zellij {
-        let Some(first) = evidence.first() else {
+        if evidence.is_empty() {
             return Err("empty settled evidence");
-        };
-        if evidence.iter().any(|view| view.pane_id != first.pane_id) {
-            return Err("distinct panes in settled evidence");
+        }
+        if !evidence
+            .iter()
+            .any(|view| &view.pane_id == stranded_pane_id)
+        {
+            return Err("no client viewing stranded sidebar in settled evidence");
         }
     } else if let Some(first) = snapshot.client_views.first()
         && snapshot

@@ -280,11 +280,23 @@ pub fn ingest_zellij_wake(
             wake.session_name.as_deref(),
         )
     {
+        let switching_client = wake
+            .topology
+            .as_ref()
+            .and_then(|topology| topology.writer.as_ref())
+            .and_then(|writer| writer.client_id)
+            .map(|id| crate::ids::MuxClientId::Zellij(u32::from(id)));
         let topology = accepted_topology
             .filter(|topology| topology.session_name == session_name)
             .or_else(|| read_pane_topology_cache(runtime, session_name));
         if let Some(transition) = topology.as_ref().and_then(|topology| {
-            switch_settled_transition(topology, active_tab, generation, &wake.focus_clients)
+            switch_settled_transition(
+                topology,
+                active_tab,
+                generation,
+                switching_client,
+                &wake.focus_clients,
+            )
         }) {
             transitions.push(transition);
         }
@@ -531,26 +543,11 @@ fn switch_settled_transition(
     topology: &PaneTopologyCache,
     active_tab: u64,
     generation: u64,
+    switching_client: Option<crate::ids::MuxClientId>,
     clients: &[crate::pane::ClientPaneView],
 ) -> Option<PresenceTransition> {
-    let mut viewed = clients.iter().map(|client| &client.pane_id);
-    let first = viewed.next()?;
-    if viewed.any(|pane| pane != first) {
+    if clients.is_empty() {
         return None;
-    }
-    match ZellijPaneId::try_from(first).ok()? {
-        ZellijPaneId::Terminal(id) => {
-            let pane = topology
-                .panes
-                .iter()
-                .find(|pane| pane.native_id() == ZellijPaneId::Terminal(id))?;
-            if !pane.is_live_terminal()
-                || pane.tab_position == active_tab && !topology_pane_is_sidebar(pane)
-            {
-                return None;
-            }
-        }
-        ZellijPaneId::Plugin(_) => {}
     }
     let mut sidebars = topology.panes.iter().filter(|pane| {
         pane.tab_position == active_tab && pane.is_live_terminal() && topology_pane_is_sidebar(pane)
@@ -563,6 +560,20 @@ fn switch_settled_transition(
                 && !topology_pane_is_sidebar(pane)
         })
     {
+        return None;
+    }
+    let sidebar_id = sidebar.native_id();
+    let stranded = match switching_client {
+        Some(client_id) => clients.iter().any(|client| {
+            client.client_id == client_id
+                && ZellijPaneId::try_from(&client.pane_id).ok() == Some(sidebar_id)
+        }),
+        None => matches!(
+            clients,
+            [client] if ZellijPaneId::try_from(&client.pane_id).ok() == Some(sidebar_id)
+        ),
+    };
+    if !stranded {
         return None;
     }
     Some(PresenceTransition::ViewSwitched {

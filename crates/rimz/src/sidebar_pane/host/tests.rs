@@ -1417,7 +1417,8 @@ fn a_room_click_pushes_only_cross_tab_targets_before_dispatch() {
 click_dir=${0%/*}
 case " $* " in
   *" action list-clients "*) printf 'CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n' ;;
-  *" action focus-pane-id "*)
+  *" pipe --name rimz:focus_pane -- "*)
+    printf '%s\n' "$*" > "$click_dir/dispatch_args"
     if [ -e "$click_dir/pushed" ]; then
       printf 'after-push\n'
     else
@@ -1579,6 +1580,12 @@ esac
                 "without-push\n"
             }
         );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("dispatch_args"))
+                .unwrap()
+                .trim(),
+            r#"--session rimz-test pipe --name rimz:focus_pane -- {"target":"terminal_12","source":"terminal_10"}"#,
+        );
         while let Ok(wakeup) = destination.inbox.try_recv() {
             assert_eq!(wakeup, Wakeup::Tick, "no further focus push is expected");
         }
@@ -1588,6 +1595,7 @@ esac
         room.host.leave();
         drop(source);
         std::fs::remove_file(dir.join("dispatched")).unwrap();
+        std::fs::remove_file(dir.join("dispatch_args")).unwrap();
         if cross_tab {
             std::fs::remove_file(dir.join("pushed")).unwrap();
         }

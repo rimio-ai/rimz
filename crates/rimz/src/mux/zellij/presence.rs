@@ -18,8 +18,8 @@ use super::pane_topology::{
     write_presence_desired,
 };
 use super::{
-    PRESENCE_BOOT_PIPE, PRESENCE_PIPE_TIMEOUT, PRESENCE_RETIRE_PIPE, PRESENCE_RETIRE_PROOF_TIMEOUT,
-    PRESENCE_TOPOLOGY_PIPE, TOPOLOGY_CACHE_POLL_STEP, ZellijBackend,
+    PRESENCE_BOOT_PIPE, PRESENCE_FOCUS_PANE_PIPE, PRESENCE_PIPE_TIMEOUT, PRESENCE_RETIRE_PIPE,
+    PRESENCE_RETIRE_PROOF_TIMEOUT, PRESENCE_TOPOLOGY_PIPE, TOPOLOGY_CACHE_POLL_STEP, ZellijBackend,
 };
 use crate::disk::{atomic, paths};
 use crate::ids::PaneId;
@@ -627,6 +627,35 @@ impl ZellijBackend {
             ])
             .run_with_timeout(PRESENCE_PIPE_TIMEOUT)
             .map(|_| ())
+    }
+
+    pub(super) fn focus_pane_via_presence_pipe(
+        &self,
+        session_name: &str,
+        runtime: &paths::RuntimePaths,
+        target: &str,
+        source: &str,
+    ) -> Result<()> {
+        let expected = presence_plugin_build();
+        if let Some(running) = super::pane_topology::read_fresh_cached_writer_build(
+            runtime,
+            session_name,
+            unix_now_ms(),
+        ) && running != expected
+        {
+            return Err(MuxErr::PresenceBuildSkew {
+                running,
+                expected: expected.to_owned(),
+            });
+        }
+        #[derive(serde::Serialize)]
+        struct FocusPanePipePayload<'a> {
+            target: &'a str,
+            source: &'a str,
+        }
+        let payload = serde_json::to_string(&FocusPanePipePayload { target, source })
+            .map_err(|err| super::output_error(format!("encoding focus pipe payload: {err}")))?;
+        self.broadcast_presence_pipe(session_name, PRESENCE_FOCUS_PANE_PIPE, &payload)
     }
 
     pub(super) fn seed_presence_permissions(&self, opts: &super::super::PresencePluginOptions) {
