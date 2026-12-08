@@ -8,7 +8,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
-use super::definition::AgentSpec;
+use super::definition::{AgentSpec, RequestStartRecord};
 use super::samples::Checkpoint;
 use super::state::AgentStatus;
 
@@ -170,12 +170,17 @@ impl ObservationUnsupportedReason {
         }
     }
 
-    /// Whether this typed fact proves the element unsupported for `spec` at `version`.
-    pub(super) fn applies(self, spec: &AgentSpec, version: &str) -> bool {
+    /// Whether this typed fact proves the element unsupported for `spec` at `version` (or across
+    /// all versions when `version` is `None`).
+    pub(super) fn applies(self, spec: &AgentSpec, version: Option<&str>) -> bool {
         match self {
-            Self::RequestStartsUnrecorded => {
-                !spec.capabilities.request_start_record.covers(Some(version))
-            }
+            Self::RequestStartsUnrecorded => match version {
+                Some(version) => !spec.capabilities.request_start_record.covers(Some(version)),
+                None => matches!(
+                    spec.capabilities.request_start_record,
+                    RequestStartRecord::Unrecorded
+                ),
+            },
             Self::NoToolInputKey => spec.tools.input_key.is_none(),
             Self::NoDaemonHookedSessions => !spec.capabilities.daemon_hooked_sessions,
             Self::NoDefaultContextWindow => spec.default_context_window.is_none(),

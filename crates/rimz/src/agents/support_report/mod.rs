@@ -15,16 +15,21 @@ use std::path::{Path, PathBuf};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
-use super::action_report::{ActionSupport, action_report};
+use super::action_report::{ActionSupport, ActionVariant, UnsupportedReason, action_report};
 use super::definition::AgentSpec;
 use super::registry::BUILTINS;
 use super::samples::{LoadedSample, Provenance, Step};
-use super::support_catalog::{self, CatalogElement, OBSERVATION_ELEMENTS, ObservationElement};
+use super::support_catalog::{
+    self, Area, CatalogElement, OBSERVATION_ELEMENTS, ObservationElement,
+};
+use super::support_levels::{
+    AdapterSupport, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
+};
 use collector::{ReplayedSample, UnmetCheckpoint, replay_sample};
 
 const REPORT_SCHEMA_VERSION: u32 = 2;
 
-/// Full support report serialized to `crates/rimz/tests/support-report/report.json`.
+/// Full support report serialized to `crates/rimz/src/agents/support_report/report.json`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct SupportReport {
     schema_version: u32,
@@ -33,10 +38,11 @@ struct SupportReport {
     adapters: Vec<AdapterReport>,
 }
 
-/// One built-in adapter's action support and versioned replay outcomes.
+/// One built-in adapter's level summary, action support, and versioned replay outcomes.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 struct AdapterReport {
-    kind: &'static str,
+    #[serde(flatten)]
+    summary: AdapterSupport,
     actions: Vec<ActionReportEntry>,
     versions: Vec<VersionReport>,
 }
@@ -106,9 +112,14 @@ struct AcceptedBaseline {
     keys: BTreeSet<String>,
 }
 
-/// Path to the checked-in support report directory.
-fn report_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support-report")
+/// Path to the checked-in support report JSON embedded by `support_levels`.
+fn report_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/support_report/report.json")
+}
+
+/// Path to the hand-owned accepted baseline.
+fn baseline_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support-report/accepted.txt")
 }
 
 struct ReplayedVersion<'a> {
@@ -146,8 +157,9 @@ fn build_report_with_elements(
     for definition in BUILTINS {
         let spec = definition.spec();
         let kind = spec.kind;
-        let actions = action_report(definition)
-            .into_iter()
+        let raw_actions = action_report(definition);
+        let actions = raw_actions
+            .iter()
             .map(|(variant, support)| match support {
                 ActionSupport::Available => ActionReportEntry {
                     id: variant.id(),
@@ -199,7 +211,7 @@ fn build_report_with_elements(
                                 )
                             });
                             let outcome =
-                                resolve_element_outcome(element, spec, version, observed)?;
+                                resolve_element_outcome(element, spec, Some(version), observed)?;
                             Ok((element.id, outcome))
                         })
                         .collect::<Result<Vec<_>, String>>()?,
@@ -212,8 +224,11 @@ fn build_report_with_elements(
             })
             .collect::<Result<Vec<_>, String>>()?;
 
+        let summary =
+            summarize_adapter_support(spec, observation_elements, &raw_actions, &versions)?;
+
         adapters.push(AdapterReport {
-            kind,
+            summary,
             actions,
             versions,
         });
@@ -227,13 +242,139 @@ fn build_report_with_elements(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ElementState {
+    Supplied,
+    Unsupported,
+    NotApplicable,
+    Untested,
+}
+
+fn outcome_state(outcome: &ElementOutcome) -> ElementState {
+    match outcome {
+        ElementOutcome::Observed { .. } => ElementState::Supplied,
+        ElementOutcome::Unsupported { .. } => ElementState::Unsupported,
+        ElementOutcome::NotApplicable => ElementState::NotApplicable,
+        ElementOutcome::Untested => ElementState::Untested,
+    }
+}
+
+fn action_state(support: ActionSupport) -> ElementState {
+    match support {
+        ActionSupport::Available => ElementState::Supplied,
+        ActionSupport::Unsupported(UnsupportedReason::AdapterUnsupported) => {
+            ElementState::Unsupported
+        }
+        ActionSupport::Unsupported(UnsupportedReason::NoRequestPath) => ElementState::NotApplicable,
+        ActionSupport::Unsupported(UnsupportedReason::UnverifiedFallback) => ElementState::Untested,
+    }
+}
+
+fn summarize_adapter_support(
+    spec: &AgentSpec,
+    observation_elements: &[ObservationElement],
+    actions: &[(ActionVariant, ActionSupport)],
+    versions: &[VersionReport],
+) -> Result<AdapterSupport, String> {
+    // `samples::validate_sample` admits only semver versions, so the parse cannot fail.
+    let newest = versions.iter().max_by_key(|entry| {
+        semver::Version::parse(&entry.version).expect("sample versions are semver")
+    });
+    let tested_version = newest.map(|entry| entry.version.clone());
+
+    let mut entries: Vec<(&'static str, Area, ElementState)> =
+        Vec::with_capacity(observation_elements.len() + actions.len());
+    if let Some(version_report) = newest {
+        for (element, (id, outcome)) in observation_elements.iter().zip(&version_report.elements.0)
+        {
+            debug_assert_eq!(element.id, *id);
+            entries.push((element.id, element.area, outcome_state(outcome)));
+        }
+    } else {
+        for element in observation_elements {
+            let outcome = resolve_element_outcome(element, spec, None, None)?;
+            entries.push((element.id, element.area, outcome_state(&outcome)));
+        }
+    }
+    for &(variant, support) in actions {
+        entries.push((
+            variant.id(),
+            Area::for_action_family(variant.family()),
+            action_state(support),
+        ));
+    }
+
+    let mut progress = ProgressByArea::default();
+    let mut states_by_id: BTreeMap<&'static str, ElementState> = BTreeMap::new();
+    let mut any_untested = false;
+    for (id, area, state) in entries {
+        states_by_id.insert(id, state);
+        let slot = progress.slot_mut(area);
+        match state {
+            ElementState::Supplied => {
+                slot.supplied += 1;
+                slot.applicable += 1;
+            }
+            ElementState::Unsupported => {
+                slot.applicable += 1;
+            }
+            ElementState::Untested => {
+                slot.applicable += 1;
+                any_untested = true;
+            }
+            ElementState::NotApplicable => {}
+        }
+    }
+
+    let mut missing = Vec::new();
+    for usable_id in support_catalog::USABLE {
+        match states_by_id
+            .get(usable_id)
+            .copied()
+            .unwrap_or(ElementState::Untested)
+        {
+            ElementState::Supplied => {}
+            ElementState::Untested => missing.push(MissingElement {
+                id: usable_id.to_owned(),
+                outcome: MissingOutcome::Untested,
+            }),
+            ElementState::Unsupported => missing.push(MissingElement {
+                id: usable_id.to_owned(),
+                outcome: MissingOutcome::Unsupported,
+            }),
+            ElementState::NotApplicable => {
+                return Err(format!(
+                    "usable element `{usable_id}` resolved not_applicable for `{}`",
+                    spec.kind
+                ));
+            }
+        }
+    }
+
+    let level = if !missing.is_empty() {
+        SupportLevel::NotYetUsable
+    } else if any_untested {
+        SupportLevel::Usable
+    } else {
+        SupportLevel::Full
+    };
+
+    Ok(AdapterSupport {
+        kind: spec.kind.to_owned(),
+        tested_version,
+        level,
+        missing,
+        progress,
+    })
+}
+
 /// Resolve one observation element outcome with precedence
 /// `not_applicable > unsupported > observed/untested`, failing if sample evidence contradicts a
 /// catalog `Except` list or typed capability fact.
 fn resolve_element_outcome(
     element: &ObservationElement,
     spec: &AgentSpec,
-    version: &str,
+    version: Option<&str>,
     observed: Option<ElementOutcome>,
 ) -> Result<ElementOutcome, String> {
     let not_applicable = element.applicability.excepts(spec.kind);
@@ -242,11 +383,12 @@ fn resolve_element_outcome(
         .filter(|reason| reason.applies(spec, version));
 
     if let Some(observed) = observed {
+        let version_label = version.unwrap_or("<none>");
         if not_applicable {
             return Err(format!(
                 "support report contradiction for {} {} element `{}`: sample observed it, \
                  but catalog applicability excepts `{}`",
-                spec.kind, version, element.id, spec.kind
+                spec.kind, version_label, element.id, spec.kind
             ));
         }
         if let Some(reason) = unsupported_reason {
@@ -254,7 +396,7 @@ fn resolve_element_outcome(
                 "support report contradiction for {} {} element `{}`: sample observed it, \
                  but typed fact `{}` proves it unsupported",
                 spec.kind,
-                version,
+                version_label,
                 element.id,
                 reason.id()
             ));
@@ -289,14 +431,14 @@ fn replayed_keys(report: &SupportReport) -> BTreeSet<String> {
             for scenario in &version.scenarios {
                 keys.insert(format!(
                     "{} {} scenario {}",
-                    adapter.kind, version.version, scenario.scenario
+                    adapter.summary.kind, version.version, scenario.scenario
                 ));
             }
             for (element_id, outcome) in &version.elements.0 {
                 if matches!(outcome, ElementOutcome::Observed { .. }) {
                     keys.insert(format!(
                         "{} {} element {element_id}",
-                        adapter.kind, version.version
+                        adapter.summary.kind, version.version
                     ));
                 }
             }
@@ -383,7 +525,7 @@ fn verify_drift(
 ) -> Result<(), String> {
     let existing_json = fs::read_to_string(report_path).map_err(|err| {
         format!(
-            "cannot read support report `{}`: {err}\nrun `cargo xtask support-report` to generate it",
+            "cannot read support report `{}`: {err}\nrestore it from git, then run `cargo xtask support-report`",
             report_path.display()
         )
     })?;

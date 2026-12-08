@@ -64,6 +64,7 @@ pub mod spending;
 pub mod state;
 #[cfg(test)]
 mod support_catalog;
+mod support_levels;
 #[cfg(test)]
 mod support_report;
 #[cfg(test)]
@@ -193,6 +194,10 @@ pub use state::{
     DelegatedWaitStart, IdleStop, KeptVerdict, OpenAsk, PendingIdleStop, PendingWait,
     PendingWaitClass, PendingWaitTarget, PendingWaitTrigger, QueuedAsk, TurnCompletion,
     is_turn_dead, settled_outcome, single_line_description,
+};
+pub use support_levels::{
+    AdapterSupport, AreaProgress, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
+    support_levels,
 };
 use tools::ToolErr;
 pub(crate) use tools::keeps_model;
