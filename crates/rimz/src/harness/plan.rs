@@ -1365,7 +1365,6 @@ pub fn plan_supervised_launch(
                 Ok(model) => crate::config::engine::ParentEngine::Resolved {
                     kind: kind.to_owned(),
                     model,
-                    identity: parent.current_model().map(str::to_owned),
                 },
                 Err(reason) => crate::config::engine::ParentEngine::Unsupported {
                     kind: kind.to_owned(),
@@ -2116,7 +2115,7 @@ pub(super) fn finalize_agent_cell(
         && let Some(default) = adapter.default_launch_model(&crate::agents::ambient_env())
     {
         if let Some(harness) = fresh_harness {
-            crate::config::engine::check_harness_model(harness, &default)?;
+            crate::config::HarnessRefusal::check_model(harness, &default)?;
         }
         cell.args.extend(
             adapter
@@ -2327,7 +2326,7 @@ fn reconcile_preset_args(
                 && let Some(winner) = occurrences.last()
             {
                 if let Some(harness) = fresh_harness {
-                    crate::config::engine::check_harness_model(harness, &winner.value)?;
+                    crate::config::HarnessRefusal::check_model(harness, &winner.value)?;
                 }
                 for occurrence in &occurrences[..occurrences.len() - 1] {
                     if occurrence.value != winner.value {
