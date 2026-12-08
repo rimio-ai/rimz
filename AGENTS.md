@@ -27,7 +27,6 @@ Every bullet here is an invariant, and a change to one is a product decision. [D
 
 The house style is explicit Rust, and [rust-conventions.md](./docs/contributing/rust-conventions.md) is its authority.
 
-- **Fail-fast at the point of use.** The room always opens: a configuration problem warns at entry, and the room runs as if that setting were absent. A configured capability that cannot work fails with the fix at the command that uses it, never reading a broken setting as absent where that would change the account it runs on. Best-effort is for latency and enrichment, never for a precondition the user switched on.
 - `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states, with a comment naming why the state is impossible.
 - Source comments wrap to 100 columns through `cargo xtask fmt --fix`, never bare `cargo fmt`; wrap by hand what rustfmt skips. The no-hard-wrap rule covers messages and Markdown, not source comments.
 - A refactor you noticed on the way becomes a note unless it blocks you.
@@ -40,7 +39,7 @@ The house style is explicit Rust, and [rust-conventions.md](./docs/contributing/
 
 These hold for a change anywhere in the tree, and no gate catches a skipped one.
 
-- **Rule on every writer and reader.** Before you change a predicate, filter, guard, lookup, default, trigger claim, or when a field is set or cleared, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule.
+- **Rule on every writer and reader.** Before you change a predicate, filter, guard, lookup, default, trigger claim, or when a field is set or cleared, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
 - **Name what a guard protects before you drop it.** Before you remove a condition, premise, or check, read why it is there (rustdoc, `git log -S '<condition>'`), say in the plan or hand-off what still protects that case, and delete any branches left redundant around it.
 - **Delete what a removed call served.** When a change removes a call or stops reading an input, delete each orphaned callee (and its `refactor-target.toml` lines) and any trigger that existed only for it; gate a test-only survivor to `#[cfg(test)]`, or move its tests to its replacement and delete it.
 - **Prove timing at the consumer.** That the producer emitted, or that a timestamp is fresh, is not evidence that the consumer saw it in time ([Timestamps and clocks](./docs/contributing/rust-conventions.md#timestamps-and-clocks)).
