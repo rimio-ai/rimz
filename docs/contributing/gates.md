@@ -2,7 +2,7 @@
 
 The gate stack as reference: the composite tasks, each gate they run, the run budgets, the pre-commit hook, the test profiles, the environment a test run gets, the architectural invariants, and the compatibility surface. The everyday commands are in the root [AGENTS.md](../../AGENTS.md#testing). What the commands print and hide, and how to pick one test, is in [running-gates.md](./running-gates.md). The CI jobs that run these gates are in [build-and-ci.md](./build-and-ci.md#continuous-integration).
 
-`cargo xtask <task>` is the entry point for contributor automation, and new automation lands in `xtask/`. `cargo xtask help` lists every task, and `cargo xtask help <task>` prints the command a task runs. CI runs every PR gate under `RUSTFLAGS=-D warnings`, except the plugin build, which sets its own flags. Each gate has a local `cargo xtask` equivalent except the four [cross-target checks](./running-gates.md#cross-target-checks), which call `cargo-zigbuild` directly.
+`cargo xtask <task>` is the entry point for contributor automation, and new automation lands in `xtask/`. `cargo xtask help` lists every task, and `cargo xtask help <task>` prints the command a task runs. CI runs every PR gate under `RUSTFLAGS=-D warnings`, except the plugin build, which sets its own flags. Every gate has a local `cargo xtask` equivalent, including the [cross-target checks](./running-gates.md#cross-target-checks) (`cargo xtask cross-check`).
 
 ## Composites
 
@@ -19,7 +19,8 @@ A new gate task is documented in two places: the row of each composite that runs
 
 ### `gate`
 
-- It prints one compact line per passing step and fails fast with a trimmed excerpt and a `NEXT:` hint. `fmt`, `check`, `lint`, and a captured `test` run report a failure in the same form.
+- It prints one compact line per passing step and fails fast with a trimmed excerpt and a `NEXT:` hint. `fmt`, `check`, `cross-check`, `lint`, and a captured `test` run report a failure in the same form.
+- At completion it also prints `NEXT: cargo xtask cross-check` naming the matching files when a `crates/rimz` `.rs` file in the working-tree diff from the `origin/main` merge base (untracked files included) touches platform-gated or platform-crate code ([cross-target checks](./running-gates.md#cross-target-checks)). It never runs those checks itself, and on a fail-fast stop the failure's own `NEXT:` stands.
 - A test step that passed only on retry adds nextest's `FLAKY` line for each flaky test.
 - `--check` verifies formatting with the same rustfmt check as `cargo xtask fmt` and leaves the tree unmodified. Pass it for a run that must leave the tree untouched, such as a delegated gate.
 - `--keep-going` runs every step and ends with a `gate: fail (<steps>)` line that names each failed step. The lint step runs all three clippy passes under cargo's own `--keep-going`, so one crate's compile failure does not hide another's. The test step adds nextest's `--no-fail-fast`.
@@ -44,6 +45,7 @@ Both gates run, so one pass reports every signal. A vet exemption in `supply-cha
 
 Escalate when the change touches the matching surface:
 
+- `cargo xtask cross-check` when a change touches platform-gated or platform-crate code ([cross-target checks](./running-gates.md#cross-target-checks)).
 - `cargo xtask test -P live` for the live-backend tests and deep mux smokes.
 - `cargo xtask test -P journey` for rendered journeys.
 - `cargo xtask externals` when a `Cargo.toml` dependency changes, optional and feature-gated ones included.
@@ -63,7 +65,7 @@ Every task carries a budget armed at startup ([xtask/src/deadline.rs](../../xtas
 
 | Budget | Tasks |
 | --- | --- |
-| 45 minutes | `ci`, `checks`, `lint`, `test`, `stress`, `test-archive`, `coverage`, `perf`, `semver`, `dist`, `install`, `install-dev`, `install-system`, `stage-install`, `profile-build` |
+| 45 minutes | `ci`, `checks`, `cross-check`, `lint`, `test`, `stress`, `test-archive`, `coverage`, `perf`, `semver`, `dist`, `install`, `install-dev`, `install-system`, `stage-install`, `profile-build` |
 | None | `sandbox`, `screenshot` (the operator drives them) |
 | 15 minutes | Every other task, `gate` included |
 
@@ -78,6 +80,7 @@ One test is bounded by `slow-timeout` in [.config/nextest.toml](../../.config/ne
 | `fmt` | `cargo fmt --all -- --check --config wrap_comments=true,comment_width=100` (`--fix` formats in place; `--staged` checks staged index copies) | Formatting, comment wrapping included |
 | `lint` | `cargo xtask fmt`, then `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Formatting and clippy, with `testkit` on |
 | `check` | `cargo check --workspace --all-targets --all-features --locked` | That the workspace compiles |
+| `cross-check` | `cargo-zigbuild check -p rimz --locked` with `RUSTFLAGS="-D warnings"` for `aarch64-apple-darwin` (plain and `--tests`), `x86_64-unknown-linux-musl`, and `aarch64-unknown-linux-gnu` | CI's four [cross-target type-checks](./running-gates.md#cross-target-checks) |
 | `test` | `cargo nextest run --workspace --all-features --locked` | The suite ([the test runner](./running-gates.md#the-test-runner)) |
 | `test-archive` | `cargo nextest archive --workspace --all-features --locked --archive-file <path>` | Packages the workspace test binaries for portable execution. GitHub CI builds the gate tier with it once, and `cargo xtask test --archive-file <path> --partition <spec>` runs a slice from it |
 | `docs-links` | (xtask) | Every relative inline link in a tracked Markdown file resolves to a file in the working tree, and its `#anchor` to a heading. Offline and deterministic. Reference-style links and external URLs are out of scope |
