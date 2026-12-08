@@ -30,6 +30,7 @@ fn routine_rimz_prefixes_match_documented_list() {
     assert!(super::ROUTINE_RIMZ_PREFIXES.contains(&"rimz lsp show"));
     assert!(super::ROUTINE_RIMZ_PREFIXES.contains(&"rimz packs diff"));
     assert!(super::ROUTINE_RIMZ_PREFIXES.contains(&"rimz workflow run"));
+    assert!(super::ROUTINE_RIMZ_PREFIXES.contains(&"rimz workflow catalog"));
     assert!(
         super::ROUTINE_RIMZ_PREFIXES.iter().all(
             |prefix| *prefix != "rimz workflow" && !prefix.starts_with("rimz workflow advance")

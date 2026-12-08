@@ -251,6 +251,7 @@ fn routine_rimz_settings_union_and_idempotence() {
             "loop logs",
             "workflow run",
             "workflow list",
+            "workflow catalog",
             "workflow show",
             "workflow wait",
             "workflow cancel",
