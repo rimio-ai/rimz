@@ -1025,9 +1025,9 @@ fn preflight_launch_blocker(
     process: &crate::harness::launch::CompiledAgentProcess,
     cwd: &Path,
 ) -> Result<()> {
-    let mut launch_env = crate::agents::ambient_env();
-    launch_env.extend(process.env.clone());
-    if let Some(error) = adapter.launch_blocker(cwd, &launch_env, &process.provider_argv) {
+    if let Some(error) =
+        adapter.launch_blocker(cwd, &process.effective_env(), &process.provider_argv)
+    {
         return Err(error.into());
     }
     Ok(())

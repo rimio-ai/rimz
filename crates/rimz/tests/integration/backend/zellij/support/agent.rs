@@ -60,6 +60,7 @@ pub(in crate::backend::zellij) fn zellij_agent_exec_command(
         rimz_capabilities: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
     };
     let exec = rimz::harness::launch::exec_argv(&env.rimz_bin(), &env.runtime_paths(), &request)
         .expect("exec argv");

@@ -4266,6 +4266,121 @@ fn kind_base_tuning_fills_below_written_values_and_follows_the_final_kind() {
 }
 
 #[test]
+fn kind_base_env_fills_below_profile_env_and_follows_the_final_kind() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("agents")).unwrap();
+    std::fs::create_dir_all(home.path().join("subagents")).unwrap();
+    for (rel, content) in [
+        (
+            "agents/claude.md",
+            "---\ndescription: Claude base\ntools: [Read, Skill]\nenv:\n  CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: 1\n  \
+             SHARED: claude-base\n---\nClaude base.\n",
+        ),
+        (
+            "agents/codex.md",
+            "---\ndescription: Codex base\ntools: [Read, Skill]\nenv:\n  CODEX_ONLY: 1\n  \
+             SHARED: codex-base\n---\nCodex base.\n",
+        ),
+        (
+            "agents/worker.md",
+            "---\ndescription: Claude worker with claude model\nharness: claude\nmodel: opus\n\
+             env:\n  SHARED: worker\n  WORKER_ONLY: yes-quoted\n---\nWorker.\n",
+        ),
+        (
+            "agents/heir.md",
+            "---\ndescription: Heir\nextends: worker\nenv:\n  HEIR_ONLY: 2\n  \
+             SHARED: heir\n---\nHeir.\n",
+        ),
+        (
+            "agents/broken.md",
+            "---\ndescription: Broken\nenv:\n  BAD: true\n---\nBroken.\n",
+        ),
+        (
+            "subagents/scout.md",
+            "---\ndescription: Subagent\nharness: claude\nenv:\n  SCOUT_ONLY: 3\n---\nScout.\n",
+        ),
+    ] {
+        std::fs::write(home.path().join(rel), content).unwrap();
+    }
+    let cfg_path = home.path().join("config.toml");
+    std::fs::write(&cfg_path, "").unwrap();
+    let machine = crate::config::MachineConfig::parse_text(&cfg_path, "", home.path()).unwrap();
+    let agents = &machine.agents.profiles;
+    let subagents = &machine.subagents.profiles;
+    let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    };
+
+    // Bare launch gets its kind's base env.
+    assert_eq!(
+        fold_env_in_launch_chain(None, agents, None, "claude"),
+        map(&[
+            ("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1"),
+            ("SHARED", "claude-base"),
+        ])
+    );
+    // Harness base moved onto another kind gets only the final kind's base env, never the old base.
+    assert_eq!(
+        fold_env_in_launch_chain(Some("claude"), agents, None, "codex"),
+        map(&[("CODEX_ONLY", "1"), ("SHARED", "codex-base")])
+    );
+    // Profile on its own kind overlays the kind's base env (child wins).
+    assert_eq!(
+        fold_env_in_launch_chain(Some("worker"), agents, None, "claude"),
+        map(&[
+            ("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1"),
+            ("SHARED", "worker"),
+            ("WORKER_ONLY", "yes-quoted"),
+        ])
+    );
+    // Cross-kind launch of a profile carrying a Claude model (`model: opus`) must NOT drop the
+    // final kind's base env even though building `worker` under `codex` with no flags fails.
+    assert_eq!(
+        fold_env_in_launch_chain(Some("worker"), agents, None, "codex"),
+        map(&[
+            ("CODEX_ONLY", "1"),
+            ("SHARED", "worker"),
+            ("WORKER_ONLY", "yes-quoted"),
+        ])
+    );
+    // Extends chain carries merged env overlaid onto final kind's base.
+    assert_eq!(
+        fold_env_in_launch_chain(Some("heir"), agents, None, "codex"),
+        map(&[
+            ("CODEX_ONLY", "1"),
+            ("HEIR_ONLY", "2"),
+            ("SHARED", "heir"),
+            ("WORKER_ONLY", "yes-quoted"),
+        ])
+    );
+    // Subagent falls back to agent harness base when no subagent base exists.
+    assert_eq!(
+        fold_env_in_launch_chain(Some("scout"), subagents, Some(agents), "claude"),
+        map(&[
+            ("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1"),
+            ("SCOUT_ONLY", "3"),
+            ("SHARED", "claude-base"),
+        ])
+    );
+    // Failed profile applies only the final kind's base env.
+    assert_eq!(
+        fold_env_in_launch_chain(Some("broken"), agents, None, "claude"),
+        map(&[
+            ("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG", "1"),
+            ("SHARED", "claude-base"),
+        ])
+    );
+    // Kind with built-in base only (no home base env) yields empty map on bare launch.
+    assert_eq!(
+        fold_env_in_launch_chain(None, agents, None, "pi"),
+        BTreeMap::new()
+    );
+}
+
+#[test]
 fn markdown_kind_base_fields_reach_bare_kind_launches() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("agents")).unwrap();

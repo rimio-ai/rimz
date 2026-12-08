@@ -488,6 +488,7 @@ fn request(kind: &str, action: ExecAction) -> ExecRequest {
         result_file: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
         isolation_default: None,
         kind: AgentKind::new_unchecked(kind),
         action,
@@ -3543,11 +3544,25 @@ fn launch_environment_precedence_is_project_adapter_then_identity() {
             "project",
         ),
         (crate::harness::launch::ENV_TEAM, "project"),
+        ("RIMZ_SHARED_TEST_KEY", "project"),
+        ("RIMZ_PROJECT_ONLY", "project"),
+    ]);
+    let definition = env(&[
+        (
+            "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+            "definition",
+        ),
+        (crate::harness::launch::ENV_TEAM, "definition"),
+        ("RIMZ_SHARED_TEST_KEY", "definition"),
+        ("RIMZ_DEFINITION_ONLY", "definition"),
     ]);
 
-    let composed =
-        compose_agent_env(project, adapter, &invocation, &BTreeMap::new()).expect("launch env");
+    let composed = compose_agent_env(project, &definition, adapter, &invocation, &BTreeMap::new())
+        .expect("launch env");
 
+    assert_eq!(composed["RIMZ_PROJECT_ONLY"], "project");
+    assert_eq!(composed["RIMZ_SHARED_TEST_KEY"], "definition");
+    assert_eq!(composed["RIMZ_DEFINITION_ONLY"], "definition");
     assert_eq!(
         composed["OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"],
         "false"
@@ -3568,6 +3583,7 @@ fn process_compiler_names_invalid_environment_key() {
 
     let err = compose_agent_env(
         env(&[("-BROKEN", "value")]),
+        &BTreeMap::new(),
         adapter,
         &invocation,
         &BTreeMap::new(),
@@ -3577,6 +3593,20 @@ fn process_compiler_names_invalid_environment_key() {
     assert_eq!(
         err.to_string(),
         "agent `codex` launch env key `-BROKEN` is invalid; environment variable names must be non-empty, cannot contain `=`, and cannot start with `-`"
+    );
+
+    let def_err = compose_agent_env(
+        BTreeMap::new(),
+        &env(&[("BAD=KEY", "value")]),
+        adapter,
+        &invocation,
+        &BTreeMap::new(),
+    )
+    .expect_err("invalid definition key");
+
+    assert_eq!(
+        def_err.to_string(),
+        "agent `codex` launch env key `BAD=KEY` is invalid; environment variable names must be non-empty, cannot contain `=`, and cannot start with `-`"
     );
 }
 
@@ -3604,6 +3634,7 @@ fn exec_wire_round_trips_maximal_launch_identity() {
         result_file: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
         isolation_default: None,
         kind: AgentKind::new_unchecked("claude"),
         action: ExecAction::Launch {
@@ -4645,6 +4676,7 @@ fn the_room_account_home_wins_over_a_trusted_project_env() {
         },
     );
     let project = env(&[("CLAUDE_CONFIG_DIR", "/project/home")]);
+    let definition = env(&[("CLAUDE_CONFIG_DIR", "/definition/home")]);
     let login = crate::agents::ProviderLogin::named(
         crate::ids::AgentKind::new_unchecked("claude"),
         "work".parse().expect("login name"),
@@ -4652,8 +4684,14 @@ fn the_room_account_home_wins_over_a_trusted_project_env() {
     )
     .expect("named login");
 
-    let composed = compose_agent_env(project, adapter, &invocation, &login.env(&BTreeMap::new()))
-        .expect("launch env");
+    let composed = compose_agent_env(
+        project,
+        &definition,
+        adapter,
+        &invocation,
+        &login.env(&BTreeMap::new()),
+    )
+    .expect("launch env");
 
     assert_eq!(composed["CLAUDE_CONFIG_DIR"], "/srv/work");
 }
@@ -4946,6 +4984,10 @@ fn agent_shell_env_beats_a_trusted_project_shell() {
         env(&[
             ("SHELL", "/project/zsh"),
             (ENV_CLAUDE_CODE_SHELL, "/project/zsh"),
+        ]),
+        &env(&[
+            ("SHELL", "/definition/zsh"),
+            (ENV_CLAUDE_CODE_SHELL, "/definition/zsh"),
         ]),
         adapter,
         &invocation,
@@ -5470,5 +5512,252 @@ fn a_named_native_tool_outranks_a_blanket_rimz_grant_on_every_action() {
             reminders.mcp_capabilities(&pi).contains(&capability)
         )),
         [(false, true), (false, true)]
+    );
+}
+
+#[test]
+fn process_compiler_keeps_definition_env_over_inherited_markers_and_redacts_in_debug() {
+    use crate::agents::PermissionMode::Yolo;
+
+    const PERM_KEY: &str = "DSH_PERMISSION_MODE";
+    const PERM_MARKER: &str = "RIMZ_PERMISSION_MODE_ENV";
+
+    let project = tempfile::tempdir().unwrap();
+    let secret = "def-secret-never-printed";
+    let code_marker = format!("{CODE_MODE_KEY}=1");
+    let mut claude_inv = team_request("claude");
+    claude_inv.identity.params.code_mode = None;
+    let process = compile_agent_process_with_extra_env(
+        None,
+        project.path(),
+        &claude_inv,
+        project.path(),
+        &BTreeMap::new(),
+        &LaunchReminders {
+            settings: Some((
+                project.path().into(),
+                env(&[
+                    (CODE_MODE_KEY, "1"),
+                    (CODE_MODE_MARKER, code_marker.as_str()),
+                ]),
+            )),
+            definition_env: env(&[(CODE_MODE_KEY, "1"), ("DEF_SECRET", secret)]),
+            ..Default::default()
+        },
+    )
+    .expect("claude process");
+
+    assert_eq!(
+        process.env.get(CODE_MODE_KEY).map(String::as_str),
+        Some("1")
+    );
+    assert!(!process.unset.contains(CODE_MODE_KEY));
+    assert!(process.unset.contains(CODE_MODE_MARKER));
+    assert!(process.secret_keys.contains("DEF_SECRET"));
+    assert!(process.secret_keys.contains(CODE_MODE_KEY));
+    assert!(
+        !process
+            .secret_keys
+            .contains(crate::harness::launch_reminders::ENV_DEFINITION_ENV_KEYS)
+    );
+    let debug = format!("{process:?}");
+    assert!(!debug.contains(secret), "{debug}");
+    assert!(debug.contains("DEF_SECRET"), "{debug}");
+    let redacted_argv = redact_env_tokens(&process.argv, |key| process.secret_keys.contains(key));
+    assert!(
+        redacted_argv
+            .iter()
+            .any(|arg| arg == "DEF_SECRET=<redacted>"),
+        "{redacted_argv:?}"
+    );
+
+    // Explicit code_mode = Some(false) still wins over definition env.
+    claude_inv.identity.params.code_mode = Some(false);
+    let off = compile_agent_process_with_extra_env(
+        None,
+        project.path(),
+        &claude_inv,
+        project.path(),
+        &BTreeMap::new(),
+        &LaunchReminders {
+            settings: Some((
+                project.path().into(),
+                env(&[
+                    (CODE_MODE_KEY, "1"),
+                    (CODE_MODE_MARKER, code_marker.as_str()),
+                ]),
+            )),
+            definition_env: env(&[(CODE_MODE_KEY, "1")]),
+            ..Default::default()
+        },
+    )
+    .expect("claude off");
+    assert_eq!(off.env.get(CODE_MODE_KEY).map(String::as_str), Some("0"));
+    assert_eq!(
+        off.env.get(CODE_MODE_MARKER).map(String::as_str),
+        Some(format!("{CODE_MODE_KEY}=0").as_str())
+    );
+
+    // Permission mode marker behaves identically on DeepSeek.
+    let perm_marker = format!("{PERM_KEY}=read-only");
+    let mut ds = team_request("deepseek");
+    ds.identity.params.mode = None;
+    let kept = compile_agent_process_with_extra_env(
+        None,
+        project.path(),
+        &ds,
+        project.path(),
+        &BTreeMap::new(),
+        &LaunchReminders {
+            settings: Some((
+                project.path().into(),
+                env(&[(PERM_KEY, "read-only"), (PERM_MARKER, perm_marker.as_str())]),
+            )),
+            definition_env: env(&[(PERM_KEY, "read-only")]),
+            ..Default::default()
+        },
+    )
+    .expect("deepseek kept");
+    assert_eq!(
+        kept.env.get(PERM_KEY).map(String::as_str),
+        Some("read-only")
+    );
+    assert!(!kept.unset.contains(PERM_KEY));
+    assert!(kept.unset.contains(PERM_MARKER));
+
+    ds.identity.params.mode = Some(Yolo);
+    let stamped = compile_agent_process_with_extra_env(
+        None,
+        project.path(),
+        &ds,
+        project.path(),
+        &BTreeMap::new(),
+        &LaunchReminders {
+            settings: Some((
+                project.path().into(),
+                env(&[(PERM_KEY, "read-only"), (PERM_MARKER, perm_marker.as_str())]),
+            )),
+            definition_env: env(&[(PERM_KEY, "read-only")]),
+            ..Default::default()
+        },
+    )
+    .expect("deepseek yolo");
+    assert_eq!(
+        stamped.env.get(PERM_KEY).map(String::as_str),
+        Some("danger-full-access")
+    );
+    assert_eq!(
+        stamped.env.get(PERM_MARKER).map(String::as_str),
+        Some(format!("{PERM_KEY}=danger-full-access").as_str())
+    );
+}
+
+#[test]
+fn preflight_resolves_definition_env_refuses_invalid_keys_and_drops_inherited_keys() {
+    if std::env::var_os("RIMZ_TEST_PREFLIGHT_DEF_ENV").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "harness::launch::tests::preflight_resolves_definition_env_refuses_invalid_keys_and_drops_inherited_keys",
+                "--nocapture",
+            ])
+            .env("RIMZ_UNIT_TEST_RIMZ_HOME", home.path().join(".rimz"))
+            .env("RIMZ_TEST_PREFLIGHT_DEF_ENV", "1")
+            .env(
+                crate::harness::launch_reminders::ENV_DEFINITION_ENV_KEYS,
+                "PARENT_LEAK SHARED_KEY",
+            )
+            .env("PARENT_LEAK", "from-parent")
+            .env("SHARED_KEY", "from-parent")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let rimz_home = crate::disk::paths::rimz_home();
+    std::fs::create_dir_all(rimz_home.join("agents")).unwrap();
+    std::fs::write(
+        rimz_home.join("agents/claude.md"),
+        "---\ndescription: Base\ntools: [Read, Skill]\nenv:\n  CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: 1\n  \
+         SHARED_KEY: from-base\n---\nBase.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("agents/badkey.md"),
+        "---\ndescription: Bad key\nharness: claude\nenv:\n  \"-BAD\": 1\n---\nBad.\n",
+    )
+    .unwrap();
+    let project = tempfile::tempdir().unwrap();
+
+    // Valid preflight resolves base env, keeps child's SHARED_KEY, and unsets PARENT_LEAK.
+    let bare = ExecRequest::bare_launch(AgentKind::new_unchecked("claude"), Vec::new());
+    let process = preflight_agent_process(
+        project.path(),
+        &bare,
+        project.path(),
+        None,
+        PreflightCheckout::Cwd,
+    )
+    .expect("preflight");
+    assert_eq!(
+        process
+            .env
+            .get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        process.env.get("SHARED_KEY").map(String::as_str),
+        Some("from-base")
+    );
+    assert!(process.unset.contains("PARENT_LEAK"));
+    assert!(!process.unset.contains("SHARED_KEY"));
+    let effective = process.effective_env();
+    assert!(
+        !effective.contains_key("PARENT_LEAK"),
+        "effective_env must drop unset PARENT_LEAK: {effective:?}"
+    );
+    assert_eq!(
+        effective.get("SHARED_KEY").map(String::as_str),
+        Some("from-base")
+    );
+    assert_eq!(
+        effective
+            .get("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG")
+            .map(String::as_str),
+        Some("1")
+    );
+
+    // Invalid definition env key in Markdown fails at definition load, and compose_agent_env
+    // still guards programmatic definition_env keys with InvalidEnvKey.
+    let machine = crate::config::MachineConfig::load_lenient();
+    let failure = machine
+        .definition_failure_for("badkey")
+        .expect("badkey.md with `-BAD` env key must fail at definition load");
+    assert!(
+        failure.contains("\"-BAD\""),
+        "expected `-BAD` load refusal, got: {failure}"
+    );
+    let err = compile_agent_process_with_extra_env(
+        None,
+        project.path(),
+        &bare,
+        project.path(),
+        &BTreeMap::new(),
+        &LaunchReminders {
+            definition_env: env(&[("-BAD", "1")]),
+            ..Default::default()
+        },
+    )
+    .expect_err("invalid definition key must still fail compile");
+    assert!(
+        matches!(err, AgentProcessCompileErr::InvalidEnvKey { ref key, .. } if key == "-BAD"),
+        "unexpected error: {err}"
     );
 }

@@ -1056,9 +1056,9 @@ impl<'a> ExplainReport<'a> {
         let mut env = process.env.clone();
         let account_home = plan.login.home().map(|home| home.to_string_lossy());
         for (key, value) in &mut env {
-            // The account home is RimZ's own override, not the project secret
-            // it shadows, so it stays readable even when the key was declared
-            // in the trusted project env.
+            // The account home is RimZ's own override, not the project or
+            // definition secret it shadows, so it stays readable even when the
+            // key was declared in trusted project or definition env.
             if process.secret_keys.contains(key) && account_home.as_deref() != Some(value.as_str())
             {
                 *value = launch::REDACTED_ENV_VALUE.to_owned();

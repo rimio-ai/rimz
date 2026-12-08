@@ -2,7 +2,7 @@
 //! agent, launch environment (cwd, worktree provenance, shell), scoped view, subagent policy, and
 //! shared language servers.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use super::launch::{ExecRequest, ReminderSection};
@@ -13,6 +13,88 @@ use crate::agents::{LaunchParams, model_display::display_model};
 use crate::mcp::catalog::Capability;
 
 pub use super::launch_context::TeamReminder;
+
+/// Space-separated, sorted definition-env keys this launch applied; keys only, never values.
+/// Nested launches unset each listed key unless their own resolved env sets it.
+pub(super) const ENV_DEFINITION_ENV_KEYS: &str = "RIMZ_DEFINITION_ENV_KEYS";
+
+/// Whether `key` can be written as an `env(1)` assignment: nonempty, no `=`, no leading `-`.
+pub(super) fn valid_env_key(key: &str) -> bool {
+    !key.is_empty() && !key.contains('=') && !key.starts_with('-')
+}
+
+/// Definition env for `request`: the final kind's harness base env overlaid per key by the
+/// launch profile's chain-merged env (child wins). A relaunch whose posture degraded to bare
+/// gets the final kind's base env only. Reads current tables so relaunches follow edits without
+/// storing values in `ExecRequest` or the launch record.
+pub(super) fn definition_env(
+    request: &ExecRequest,
+    machine: &crate::config::MachineConfig,
+    effective: Option<&crate::config::effective::LaunchAgents>,
+) -> BTreeMap<String, String> {
+    let (profiles, subagent_profiles) = effective.map_or(
+        (&machine.agents.profiles, &machine.subagents.profiles),
+        |effective| (&effective.profiles, &effective.subagent_profiles),
+    );
+    let params = &request.identity.params;
+    let profile = (!request.degraded_to_bare)
+        .then_some(params.profile.as_deref())
+        .flatten();
+    let scope =
+        crate::config::effective::ProfileScope::for_launch(params.profile_scope, request.subagent);
+    let (resolved_scope, own) = scope.resolve_launch(profile, profiles, subagent_profiles);
+    let fallback =
+        (resolved_scope == crate::config::effective::ProfileScope::Subagents).then_some(profiles);
+    super::spec::fold_env_in_launch_chain(profile, own, fallback, request.kind.as_str())
+}
+
+/// Resolve definition env for a preflight compile, loading effective project tables when
+/// available and falling back to machine tables otherwise.
+pub(super) fn preflight_definition_env(
+    project_root: &Path,
+    request: &ExecRequest,
+    machine: &crate::config::MachineConfig,
+) -> BTreeMap<String, String> {
+    let effective = crate::config::effective::load(machine, project_root).ok();
+    definition_env(request, machine, effective.as_ref())
+}
+
+/// The valid keys an outer launch listed in `env`'s `RIMZ_DEFINITION_ENV_KEYS`.
+fn inherited_definition_env_keys(env: &BTreeMap<String, String>) -> Vec<String> {
+    env.get(ENV_DEFINITION_ENV_KEYS)
+        .map(|raw| {
+            raw.split_whitespace()
+                .filter(|key| *key != ENV_DEFINITION_ENV_KEYS && valid_env_key(key))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Extracts valid inherited definition-env keys from `RIMZ_DEFINITION_ENV_KEYS`, removing the
+/// marker and each listed key from `env`.
+pub(super) fn take_inherited_definition_env_keys(
+    env: &mut BTreeMap<String, String>,
+) -> Vec<String> {
+    let keys = inherited_definition_env_keys(env);
+    env.remove(ENV_DEFINITION_ENV_KEYS);
+    for key in &keys {
+        env.remove(key);
+    }
+    keys
+}
+
+/// Copy `ambient` without any key named in its `RIMZ_DEFINITION_ENV_KEYS`, while keeping
+/// `RIMZ_DEFINITION_ENV_KEYS` itself so `compile_agent_process_in` still records the unsets.
+pub(super) fn strip_inherited_definition_env(
+    ambient: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut clean = ambient.clone();
+    for key in inherited_definition_env_keys(ambient) {
+        clean.remove(&key);
+    }
+    clean
+}
 
 pub(super) struct LaunchReminders {
     /// The Environment bullets (cwd, worktree, and shell) are on.
@@ -61,8 +143,8 @@ pub(super) struct LaunchReminders {
     pub lsp_configured: bool,
     pub lsp_servers: Vec<String>,
     /// The `rimz-*` skills on disk for the launch's kind and effective environment (login plus
-    /// trusted project `[[agents]]` env, with named-login overrides winning); empty in preflight
-    /// compiles.
+    /// trusted project `[[agents]]` env and definition env, with named-login overrides winning);
+    /// empty in preflight compiles.
     pub rimz_skills: BTreeSet<String>,
     pub subagent_catalog: Option<SubagentCatalog>,
     /// The launch runs on a built-in harness base, or on no profile row: it keeps native
@@ -74,6 +156,9 @@ pub(super) struct LaunchReminders {
     pub result_file: Option<PathBuf>,
     /// The launch's call record carries `answer_type`, so RimZ serves `rimz-submit` up front.
     pub schema_call: bool,
+    /// Chain-merged definition env for this launch (final kind's harness base overlaid by the
+    /// launch profile's env). Resolved at compile time and never serialized into `ExecRequest`.
+    pub definition_env: BTreeMap<String, String>,
 }
 
 /// The two Environment bullets naming where an agent writes files.
@@ -115,6 +200,7 @@ impl Default for LaunchReminders {
             team: None,
             result_file: None,
             schema_call: false,
+            definition_env: BTreeMap::new(),
         }
     }
 }

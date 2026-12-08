@@ -2959,7 +2959,8 @@ path = "crates/rimz/src/harness"
 # Markdown and project TOML team loaders (+2).
 # `spec::auto_approve_cell_in_layout` shares repo-config auto-approve cell detection with `config::effective` (+1).
 # `auto_approve` (module, `AutoApproveRequest`, `AutoApproveReason`, `eligible_permission_ask`, `due_permission_ask`, and `AutoApprover` with `new`, `with_spawner`, `saw`, and `run`) and `assist_log::AutoApproveOutcome` share seen-or-due once-allow selection, the helper request, and assist outcomes across the room host's fetch worker and CLI (+11).
-surface-budget = 1482
+# `launch::CompiledAgentProcess::effective_env` shares ambient-minus-unset-plus-env across the CLI and launcher `launch_blocker` and managed-launch callers (+1).
+surface-budget = 1483
 
 [[verdict]]
 kind = "item"
@@ -6343,7 +6344,8 @@ allowed-dependencies = [
 # ExecRequest::default_always left with the consensus-layer load rule, which the seat rule in
 # LaunchReminders::up_front replaced (-1).
 # `UnloadWakeContext`, `HoldUnloadedRequest`, and `hold_unloaded_argv` carry the thin `--hold-unloaded` wrapper handoff (+3).
-surface-budget = 73
+# `CompiledAgentProcess::effective_env` shares ambient-minus-unset-plus-env across the CLI and launcher `launch_blocker` and managed-launch callers (+1).
+surface-budget = 74
 
 [[verdict]]
 kind = "item"

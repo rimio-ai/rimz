@@ -1500,6 +1500,7 @@ fn check_cell(
         .rimz_capabilities
         .clone_from(&cell.rimz_capabilities);
     request.isolation_default = cell.isolation_default;
+    request.degraded_to_bare = cell.degraded_to_bare;
     request.action = match start {
         CellStart::Pick => crate::harness::launch::ExecAction::Pick {
             extra_args: cell.args.clone(),
@@ -1546,9 +1547,9 @@ fn check_cell(
     })? {
         interaction.notice(Notice::Trust(&notice))?;
     }
-    let mut launch_env = crate::agents::ambient_env();
-    launch_env.extend(process.env.clone());
-    if let Some(error) = adapter.launch_blocker(cwd, &launch_env, &process.provider_argv) {
+    if let Some(error) =
+        adapter.launch_blocker(cwd, &process.effective_env(), &process.provider_argv)
+    {
         return Err(error.into());
     }
     if checked_folder_trust.insert((login.key(), cwd.to_path_buf()))

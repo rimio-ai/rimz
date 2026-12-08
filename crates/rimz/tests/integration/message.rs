@@ -85,6 +85,7 @@ fn running_deepseek_launch_delivers_messages_to_its_pane() {
         rimz_capabilities: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
     };
     let mut wrapper = traced_rimz(&env, "launch.log")
         .args(exec_args(&env, &request))
@@ -10518,6 +10519,7 @@ fn assert_parent_follow_up_case(
         rimz_capabilities: None,
         unload_wake: None,
         discarded_legacy_agent: None,
+        degraded_to_bare: false,
     };
     request.identity.name = Some(child_name.clone());
     request.identity.name_explicit = true;
