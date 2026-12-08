@@ -8,6 +8,7 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
+use super::definition::AgentSpec;
 use super::samples::Checkpoint;
 use super::state::AgentStatus;
 
@@ -78,6 +79,13 @@ pub(super) enum Applicability {
     UnlessNoRequestPath,
 }
 
+impl Applicability {
+    /// Whether this applicability rule explicitly excepts built-in adapter `kind`.
+    pub(super) fn excepts(self, kind: &str) -> bool {
+        matches!(self, Self::Except(kinds) if kinds.contains(&kind))
+    }
+}
+
 /// Checkpoint assertion that witnesses an observation element during corpus replay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CheckWitness {
@@ -118,6 +126,65 @@ pub(super) struct ElementCheck {
     pub(super) witness: CheckWitness,
 }
 
+/// Typed capability fact on [`AgentSpec`] proving an observation element cannot be provided.
+///
+/// Each variant names the runtime-read fact that proves the element unsupported, never hand-drawn
+/// coverage annotations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum ObservationUnsupportedReason {
+    /// `Capabilities::request_start_record.covers(Some(version))` is false.
+    RequestStartsUnrecorded,
+    /// `AgentSpec::tools.input_key` is `None`.
+    NoToolInputKey,
+    /// `Capabilities::daemon_hooked_sessions` is false.
+    NoDaemonHookedSessions,
+    /// `AgentSpec::default_context_window` is `None`.
+    NoDefaultContextWindow,
+    /// `AgentSpec::plan_capacities` is `None`.
+    NoPlanCapacities,
+    /// `Capabilities::permission_before_auto_review` is false.
+    NoAutoReviewPermission,
+}
+
+impl ObservationUnsupportedReason {
+    /// Every defined observation unsupported reason in canonical order.
+    #[cfg(test)]
+    pub(super) const ALL: [Self; 6] = [
+        Self::RequestStartsUnrecorded,
+        Self::NoToolInputKey,
+        Self::NoDaemonHookedSessions,
+        Self::NoDefaultContextWindow,
+        Self::NoPlanCapacities,
+        Self::NoAutoReviewPermission,
+    ];
+
+    /// Stable snake_case identifier serialized into `ElementOutcome::Unsupported`.
+    pub(super) const fn id(self) -> &'static str {
+        match self {
+            Self::RequestStartsUnrecorded => "request_starts_unrecorded",
+            Self::NoToolInputKey => "no_tool_input_key",
+            Self::NoDaemonHookedSessions => "no_daemon_hooked_sessions",
+            Self::NoDefaultContextWindow => "no_default_context_window",
+            Self::NoPlanCapacities => "no_plan_capacities",
+            Self::NoAutoReviewPermission => "no_auto_review_permission",
+        }
+    }
+
+    /// Whether this typed fact proves the element unsupported for `spec` at `version`.
+    pub(super) fn applies(self, spec: &AgentSpec, version: &str) -> bool {
+        match self {
+            Self::RequestStartsUnrecorded => {
+                !spec.capabilities.request_start_record.covers(Some(version))
+            }
+            Self::NoToolInputKey => spec.tools.input_key.is_none(),
+            Self::NoDaemonHookedSessions => !spec.capabilities.daemon_hooked_sessions,
+            Self::NoDefaultContextWindow => spec.default_context_window.is_none(),
+            Self::NoPlanCapacities => spec.plan_capacities.is_none(),
+            Self::NoAutoReviewPermission => !spec.capabilities.permission_before_auto_review,
+        }
+    }
+}
+
 /// One adapter-supplied observational catalog element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ObservationElement {
@@ -127,6 +194,7 @@ pub(super) struct ObservationElement {
     pub(super) applicability: Applicability,
     pub(super) predicate: &'static str,
     pub(super) check: Option<ElementCheck>,
+    pub(super) unsupported_if: Option<ObservationUnsupportedReason>,
 }
 
 impl ObservationElement {
@@ -144,6 +212,7 @@ impl ObservationElement {
             applicability: Applicability::Always,
             predicate,
             check: None,
+            unsupported_if: None,
         }
     }
 
@@ -160,6 +229,12 @@ impl ObservationElement {
         witness: CheckWitness,
     ) -> Self {
         self.check = Some(ElementCheck { scenario, witness });
+        self
+    }
+
+    /// Bind this element to the typed capability fact proving it unsupported on an adapter.
+    pub(super) const fn unsupported_if(mut self, reason: ObservationUnsupportedReason) -> Self {
+        self.unsupported_if = Some(reason);
         self
     }
 }
@@ -348,7 +423,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "S19",
         Area::State,
         "Projected card repeat tracker (AgentCard::tool_repeat) records consecutive identical tool calls for the loop warning.",
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoToolInputKey),
     ObservationElement::new(
         "state.tool_effect_phase",
         "S20",
@@ -378,7 +454,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "S32",
         Area::State,
         "A server-backed session absent from DaemonSessionEvidence::loaded_session_ids is reaped so its AgentCard leaves the projected snapshot.",
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoDaemonHookedSessions),
     ObservationElement::new(
         "state.hookless_turn_error",
         "S33",
@@ -390,7 +467,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "S35",
         Area::State,
         "Projected card status (AgentCard::status) becomes waiting with a no-request AgentCard::turn_error_label when no recorded_request_at arrives after turn start.",
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded),
     ObservationElement::new(
         "state.follows_fresh_clear",
         "S36",
@@ -591,7 +669,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "C29",
         Area::LiveFigures,
         "Projected card context fill (AgentCard::context_gauge_percent and AgentCard::usage.context_window) resolves via AgentSpec::default_context_window before the agent reports a window.",
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoDefaultContextWindow),
     // History (14)
     ObservationElement::new(
         "history.details_effort_tokens",
@@ -743,7 +822,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "F63",
         Area::Account,
         "rimz accounts (ProviderReport::capacity via resolve_plan_capacity) shows the plan's weekly allowance units and unit.",
-    ),
+    )
+    .unsupported_if(ObservationUnsupportedReason::NoPlanCapacities),
     ObservationElement::new(
         "account.lapsed_subscription",
         "F66",
@@ -797,7 +877,8 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::Asks,
         "Matching AgentContext::permission_settle clears a pending auto-reviewed approval so AgentCard::status leaves waiting without ending the turn.",
     )
-    .except(&["claude", "antigravity"]),
+    .except(&["claude", "antigravity"])
+    .unsupported_if(ObservationUnsupportedReason::NoAutoReviewPermission),
     ObservationElement::new(
         "asks.plan_approval_waiting",
         "A14",
@@ -1128,6 +1209,7 @@ mod tests {
         let mut seen_ids = BTreeSet::new();
         let mut seen_rows = BTreeSet::new();
         let mut seen_scenarios = BTreeSet::new();
+        let mut used_unsupported_reasons = BTreeSet::new();
 
         let area_ids: BTreeSet<&str> = Area::ALL.into_iter().map(Area::id).collect();
         let family_ids: BTreeSet<&str> = ActionFamily::ALL
@@ -1194,6 +1276,9 @@ mod tests {
                             );
                         }
                     }
+                    if let Some(reason) = obs.unsupported_if {
+                        used_unsupported_reasons.insert(reason);
+                    }
                     if let Some(check) = obs.check {
                         assert_eq!(
                             check.scenario, slug,
@@ -1220,6 +1305,23 @@ mod tests {
                     assert_eq!(action.applicability, Applicability::UnlessNoRequestPath);
                 }
             }
+        }
+
+        let mut seen_reason_ids = BTreeSet::new();
+        for reason in ObservationUnsupportedReason::ALL {
+            let reason_id = reason.id();
+            assert!(
+                is_valid_snake_slug(reason_id),
+                "unsupported reason id `{reason_id}` must be snake_case (<= 4 words)"
+            );
+            assert!(
+                seen_reason_ids.insert(reason_id),
+                "duplicate unsupported reason id `{reason_id}`"
+            );
+            assert!(
+                used_unsupported_reasons.contains(&reason),
+                "unsupported reason `{reason_id}` is unused in OBSERVATION_ELEMENTS"
+            );
         }
 
         let mut usable_seen = BTreeSet::new();

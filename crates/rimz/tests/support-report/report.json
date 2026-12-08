@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "usable": [
     "state.turn_starts",
     "state.turn_ends",
@@ -1684,13 +1684,15 @@
               "state": "untested"
             },
             "state.closed_daemon_reaped": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_daemon_hooked_sessions"
             },
             "state.hookless_turn_error": {
               "state": "untested"
             },
             "state.no_request_alert": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "request_starts_unrecorded"
             },
             "state.follows_fresh_clear": {
               "state": "untested"
@@ -1892,7 +1894,7 @@
               "state": "untested"
             },
             "asks.auto_review_settles": {
-              "state": "untested"
+              "state": "not_applicable"
             },
             "asks.plan_approval_waiting": {
               "state": "untested"
@@ -1945,7 +1947,7 @@
               "state": "untested"
             },
             "asks.hook_trust_consent": {
-              "state": "untested"
+              "state": "not_applicable"
             },
             "asks.detail_free_question_waits": {
               "state": "untested"
@@ -2285,7 +2287,8 @@
               "state": "untested"
             },
             "state.no_request_alert": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "request_starts_unrecorded"
             },
             "state.follows_fresh_clear": {
               "state": "untested"
@@ -2386,7 +2389,8 @@
               "state": "untested"
             },
             "live_figures.default_window_fill": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_default_context_window"
             },
             "history.details_effort_tokens": {
               "state": "untested"
@@ -3797,7 +3801,8 @@
               "state": "untested"
             },
             "state.tool_loop_warning": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_tool_input_key"
             },
             "state.tool_effect_phase": {
               "state": "untested"
@@ -3812,13 +3817,15 @@
               "state": "untested"
             },
             "state.closed_daemon_reaped": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_daemon_hooked_sessions"
             },
             "state.hookless_turn_error": {
               "state": "untested"
             },
             "state.no_request_alert": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "request_starts_unrecorded"
             },
             "state.follows_fresh_clear": {
               "state": "untested"
@@ -3827,7 +3834,7 @@
               "state": "untested"
             },
             "state.follows_compact_rotation": {
-              "state": "untested"
+              "state": "not_applicable"
             },
             "state.rewind_updates_card": {
               "state": "untested"
@@ -3919,7 +3926,8 @@
               "state": "untested"
             },
             "live_figures.default_window_fill": {
-              "state": "untested"
+              "state": "unsupported",
+              "reason": "no_default_context_window"
             },
             "history.details_effort_tokens": {
               "state": "untested"
@@ -4020,7 +4028,7 @@
               "state": "untested"
             },
             "asks.auto_review_settles": {
-              "state": "untested"
+              "state": "not_applicable"
             },
             "asks.plan_approval_waiting": {
               "state": "untested"
@@ -4073,7 +4081,7 @@
               "state": "untested"
             },
             "asks.hook_trust_consent": {
-              "state": "untested"
+              "state": "not_applicable"
             },
             "asks.detail_free_question_waits": {
               "state": "untested"
