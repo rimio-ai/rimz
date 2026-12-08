@@ -99,6 +99,8 @@ The `Result<T>` alias lives next to the enum it shadows. Predicates like `is_rec
 
 Keep a field required when only tests need to omit it: give the tests a constructor helper instead of adding a production default, which would hide a missing value behind shipped defaults.
 
+Never order by a fallible parse with `.ok()` as the key: `None` sorts below every `Some`, so a value that fails to parse silently loses. Reject the value where it enters, as `crates/rimz/src/agents/samples/mod.rs::validate_sample` does for sample versions, and order by the parsed value.
+
 ## Identifier newtypes
 
 Every identifier that travels through the schema, the store, or the wakeup socket is a newtype, so no bare `String` or `Uuid` flows through a public API.
