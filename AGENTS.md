@@ -4,7 +4,7 @@
 
 ## How to read this contract
 
-An **invariant** is a product promise, an architectural boundary that `cargo xtask invariants` enforces, or a durability rule, and each one is marked. Change one deliberately, in its own commit, with the doc and the gate moving together. Everything else is a default: depart from it when the work argues otherwise, and say why in the PR or hand-off. The invariants are the goal, and the rest describes the current state: where a description and the code disagree, follow the code and fix the file in the same change. Where the code breaks an invariant, the code is wrong.
+An **invariant** is a marked product promise, durability rule, or boundary enforced by `cargo xtask invariants`; change one deliberately, in its own commit, moving the doc and the gate together. Everything else is a default: depart when the work argues otherwise, and say why in the PR or hand-off. Where a description and the code disagree, follow the code and fix the file in the same change; where the code breaks an invariant, the code is wrong.
 
 ## Product invariants
 
@@ -25,19 +25,17 @@ Every bullet here is an invariant, and a change to one is a product decision. [D
 
 ## Engineering principles
 
-The house style is explicit Rust, and [rust-conventions.md](./docs/contributing/rust-conventions.md) is its authority.
+The house style is explicit Rust ([rust-conventions.md](./docs/contributing/rust-conventions.md)).
 
 - `unwrap`, `expect`, and panics belong in tests, build scripts, and provably impossible states, with a comment naming why the state is impossible.
 - Source comments wrap to 100 columns through `cargo xtask fmt --fix`, never bare `cargo fmt`; wrap by hand what rustfmt skips.
 - A refactor you noticed on the way becomes a note unless it blocks you.
-- Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when the runtime shape changes, and [DESIGN.md](./DESIGN.md) only when a product or runtime invariant changes.
+- Update the [code map](#code-map) when modules move, [ARCHITECTURE.md](./ARCHITECTURE.md) when runtime shape changes, and [DESIGN.md](./DESIGN.md) only when an invariant changes.
 - Leave [CHANGELOG.md](./CHANGELOG.md) untouched in a pull request, except for moved-page link retargets ([docs/AGENTS.md](./docs/AGENTS.md)).
 - Do not read `examples/` unless the user asks: it is sample configuration for users to copy, never authority on behaviour.
 - A change to any Markdown file, an `AGENTS.md` included, follows [docs/AGENTS.md](./docs/AGENTS.md).
 
 ## Before a change
-
-These hold for a change anywhere in the tree, and no gate catches a skipped one.
 
 - **Rule on every writer and reader.** Before you change a predicate, guard, lookup, default, or when a field is set or cleared, list every writer and reader (`rimz lsp refs`, `rimz lsp callers`) and decide what each does under the new rule ([edge cases](./docs/contributing/running-gates.md#tests-outside-the-change)).
 - **Name what a guard protects before you drop it.** Before you remove a condition, premise, or check, read why it is there (rustdoc, `git log -S '<condition>'`), say in the plan or hand-off what still protects that case, and delete any branches left redundant around it.
@@ -49,8 +47,8 @@ These hold for a change anywhere in the tree, and no gate catches a skipped one.
 
 [gates.md](./docs/contributing/gates.md) defines the gate stack and the test profiles.
 
-- While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`, and `cargo xtask doc` when you touched rustdoc or narrowed an item's visibility, and `cargo xtask atlas conform --ratchet` when you add an item or widen its visibility (the pre-commit hook runs it; `check` and `lint` do not).
-- Run `cargo xtask gate` before a PR or hand-off, on a cold or loaded tree with `RIMZ_XTASK_TIMEOUT=60m` set. Escalate past it ([cross-check, journey, live, perf, externals, full CI](./docs/contributing/gates.md#past-gate)) when the change touches those surfaces, their fixtures, or shared infrastructure.
+- While iterating, run `cargo xtask fmt --fix`, then `cargo xtask check`, then `cargo xtask lint`.
+- Run `cargo xtask gate` before a PR or hand-off (with `RIMZ_XTASK_TIMEOUT=60m` on a cold or loaded tree). Escalate past it ([cross-check, journey, live, perf, externals, full CI](./docs/contributing/gates.md#past-gate)) when the change touches those surfaces, their fixtures, or shared infrastructure.
 - Run one Cargo-family command at a time in a worktree. When another worktree's Cargo process holds the lock, start yours and let it queue.
 - From a room shell, run tests only through `cargo xtask test` or `cargo xtask stress`, never a bare `cargo test`, `cargo nextest run`, or a test binary: those resolve the shell's `RIMZ_HOME`/`HOME`/`XDG_*`.
 - Run no stress batch, mass repeat, or parallel copies of a test unless the user asks or allows it: the host is shared.
