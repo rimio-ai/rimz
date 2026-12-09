@@ -132,7 +132,7 @@ pub use definition::{
 };
 use definition::{
     CodeModeSwitch, FastSwitch, LaunchPermissionArgs, LaunchSpec, PresetMatchers, PromptStyle,
-    SessionCommand, StaticPresetMatcher, program_names_kind,
+    SessionCommand, StaticPresetMatcher, TurnLifecycleReadiness, program_names_kind,
 };
 pub use delegated_account::expects_usage_reading;
 pub use emblems::{Emblem, EmblemTint};
@@ -1286,8 +1286,7 @@ pub struct RemoteControlStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnLifecycleNeed {
     None,
-    NotUnsupported,
-    Wired,
+    Required,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1348,22 +1347,20 @@ pub(crate) fn not_tracked_hooks(
     })
 }
 
-/// Check the requested turn-lifecycle coverage and, for a kind with a wired
-/// hook install ([`AgentSpec::has_wired_hook_install`]), its managed hook
-/// disablement, installation, and trust before a hook-driven operation starts.
+/// Check turn-lifecycle readiness and, for a kind with a wired hook install
+/// ([`AgentSpec::has_wired_hook_install`]), its managed hook disablement,
+/// installation, and trust before a hook-driven operation starts.
 ///
 /// Kinds without a wired hook install wire hooks outside RimZ, so their
-/// declared lifecycle coverage is the contract and managed-install checks are
-/// skipped.
+/// declared turn-lifecycle readiness is the contract and managed-install
+/// checks are skipped.
 pub fn preflight_hooks(
     adapter: &AgentDefinition,
     login_env: &BTreeMap<String, String>,
     lifecycle: TurnLifecycleNeed,
 ) -> std::result::Result<(), HookPreflightErr> {
-    let coverage = adapter
-        .spec()
-        .concern_coverage(IntegrationConcern::TurnLifecycle);
-    if let Some(reason) = turn_lifecycle_gap(coverage, lifecycle) {
+    if let Some(reason) = turn_lifecycle_gap(adapter.spec().capabilities.turn_lifecycle, lifecycle)
+    {
         return Err(HookPreflightErr::TurnLifecycleUnsupported {
             reason: reason.to_owned(),
         });
@@ -1499,14 +1496,16 @@ pub(crate) fn is_untracked_frontend(kind: &str, cmdline: &str) -> bool {
     find_definition(kind).is_some_and(|adapter| adapter.is_untracked_frontend(cmdline))
 }
 
-fn turn_lifecycle_gap(coverage: ConcernCoverage, need: TurnLifecycleNeed) -> Option<&'static str> {
+fn turn_lifecycle_gap(
+    readiness: TurnLifecycleReadiness,
+    need: TurnLifecycleNeed,
+) -> Option<&'static str> {
     match need {
         TurnLifecycleNeed::None => None,
-        TurnLifecycleNeed::NotUnsupported => match coverage {
-            ConcernCoverage::Unsupported { reason } => Some(reason),
-            ConcernCoverage::Wired { .. } | ConcernCoverage::Partial { .. } => None,
+        TurnLifecycleNeed::Required => match readiness {
+            TurnLifecycleReadiness::Ready => None,
+            TurnLifecycleReadiness::Unavailable { reason } => Some(reason),
         },
-        TurnLifecycleNeed::Wired => (!coverage.is_wired()).then(|| coverage.detail()),
     }
 }
 
@@ -1858,30 +1857,21 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_preflight_preserves_partial_coverage_strictness() {
-        let partial = ConcernCoverage::Partial {
-            via: "derived",
-            gap: "not executable",
-        };
-        let unsupported = ConcernCoverage::Unsupported {
+    fn turn_lifecycle_gap_checks_readiness_when_required() {
+        let ready = TurnLifecycleReadiness::Ready;
+        let unavailable = TurnLifecycleReadiness::Unavailable {
             reason: "no lifecycle signal",
         };
 
+        assert_eq!(turn_lifecycle_gap(ready, TurnLifecycleNeed::None), None);
+        assert_eq!(turn_lifecycle_gap(ready, TurnLifecycleNeed::Required), None);
         assert_eq!(
-            turn_lifecycle_gap(partial, TurnLifecycleNeed::NotUnsupported),
+            turn_lifecycle_gap(unavailable, TurnLifecycleNeed::None),
             None
         );
         assert_eq!(
-            turn_lifecycle_gap(partial, TurnLifecycleNeed::Wired),
-            Some("not executable")
-        );
-        assert_eq!(
-            turn_lifecycle_gap(unsupported, TurnLifecycleNeed::NotUnsupported),
+            turn_lifecycle_gap(unavailable, TurnLifecycleNeed::Required),
             Some("no lifecycle signal")
-        );
-        assert_eq!(
-            turn_lifecycle_gap(unsupported, TurnLifecycleNeed::None),
-            None
         );
     }
 
@@ -1891,11 +1881,7 @@ mod tests {
         let mut unsupported = Vec::new();
         for adapter in registry::BUILTINS {
             let kind = adapter.spec().kind;
-            for need in [
-                TurnLifecycleNeed::None,
-                TurnLifecycleNeed::NotUnsupported,
-                TurnLifecycleNeed::Wired,
-            ] {
+            for need in [TurnLifecycleNeed::None, TurnLifecycleNeed::Required] {
                 if let Err(HookPreflightErr::TurnLifecycleUnsupported { reason }) =
                     preflight_hooks(adapter, &env, need)
                 {

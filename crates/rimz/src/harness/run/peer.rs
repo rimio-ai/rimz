@@ -14,8 +14,8 @@ use crate::store::writer::DeliveryAckMatch;
 use super::{RecordMutation, Result, RunRecord};
 
 pub fn peer_can_report(adapter: &AgentDefinition) -> bool {
-    let hooks = &adapter.spec().lifecycle_hooks;
-    hooks.turn_started.is_native() && hooks.turn_ended.is_native()
+    let signals = adapter.spec().capabilities.native_signals;
+    signals.turn_started && signals.turn_ended
 }
 
 /// `reader` is the launcher's handle, whose `out/` directory receives the response.

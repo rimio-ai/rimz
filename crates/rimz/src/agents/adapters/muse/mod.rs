@@ -13,8 +13,9 @@ use serde_json::Value;
 use crate::agents::capabilities::*;
 use crate::agents::definition::{
     Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations, HookCoverage,
-    LifecycleAnnotations, LocalSessionDiscovery, PlanLabel, RemoteControlCapability,
-    RequestStartRecord, SamePaneSessionPolicy, ThreadKey, ToolClassification, UserCoverage,
+    LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel,
+    RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use crate::agents::hook_types::{HookEventSpec, decode_catalog_hook};
 use crate::agents::payload::decode_or_default;
@@ -44,6 +45,16 @@ static MUSE_DESCRIPTOR: AgentSpec = AgentSpec {
         blocking: &[],
     },
     capabilities: Capabilities {
+        turn_lifecycle: TurnLifecycleReadiness::Ready,
+        native_signals: NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: false,
+        },
+        observes_compaction: false,
+        reads_live_context: false,
         hook_context: None,
         prompt_context: false,
         native_ask_ui: true,

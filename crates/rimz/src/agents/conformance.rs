@@ -3335,3 +3335,109 @@ fn action_report_pins_variant_ids_reasons_and_checked_spot_values() {
         .collect();
     assert_eq!(hooks_per_builtin, expected_hooks);
 }
+
+/// Transitional conformance check between the typed lifecycle facts on
+/// [`super::definition::Capabilities`] and the legacy display annotations on
+/// [`super::AgentSpec`]. Delete this test when the legacy annotations are
+/// retired.
+#[test]
+fn lifecycle_facts_agree_with_legacy_annotations() {
+    use super::definition::TurnLifecycleReadiness;
+
+    let (_fixture_root, mut adapters) = registry_with_fixture_plugin();
+    let extra_root = tempfile::TempDir::new().expect("plugin root");
+    for (dir_name, manifest) in [
+        (
+            "minimalbot",
+            "protocol = 1\nkind = \"minimalbot\"\ndisplay-name = \"Minimal Bot\"\nprocess-names = [\"minimalbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n",
+        ),
+        (
+            "fullbot",
+            "protocol = 1\nkind = \"fullbot\"\ndisplay-name = \"Full Bot\"\nprocess-names = [\"fullbot\"]\nemits = [\"session_start\", \"turn_start\", \"turn_end\", \"tool_use\", \"awaiting_input\", \"subagent_start\", \"subagent_end\", \"compaction_start\", \"compaction_end\", \"session_end\", \"context\"]\nsetup-doc = \"README.md\"\n\n[capabilities]\ncontext-usage = true\nnative-ask-ui = true\n",
+        ),
+        (
+            "partialbot",
+            "protocol = 1\nkind = \"partialbot\"\ndisplay-name = \"Partial Bot\"\nprocess-names = [\"partialbot\"]\nemits = [\"session_start\", \"turn_start\", \"compaction_end\"]\nsetup-doc = \"README.md\"\n\n[capabilities]\ncontext-usage = true\n",
+        ),
+    ] {
+        let plugin_dir = extra_root.path().join(dir_name);
+        fs::create_dir(&plugin_dir).expect("plugin dir");
+        fs::write(plugin_dir.join("README.md"), "hook setup").expect("setup doc");
+        fs::write(plugin_dir.join("agent.toml"), manifest).expect("manifest");
+    }
+    let loaded = super::plugins::load_from_root(extra_root.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    adapters.extend(loaded.definitions.iter().copied());
+
+    for adapter in adapters {
+        let spec = adapter.spec();
+        let kind = spec.kind;
+        let caps = &spec.capabilities;
+
+        match (caps.turn_lifecycle, spec.coverage.turn_lifecycle) {
+            (TurnLifecycleReadiness::Ready, ConcernCoverage::Wired { .. }) => {}
+            (
+                TurnLifecycleReadiness::Unavailable {
+                    reason: fact_reason,
+                },
+                ConcernCoverage::Unsupported {
+                    reason: annotation_reason,
+                },
+            ) => assert_eq!(
+                fact_reason, annotation_reason,
+                "{kind}: turn_lifecycle reason"
+            ),
+            (fact, annotation) => panic!(
+                "{kind}: turn_lifecycle fact {fact:?} disagrees with coverage {annotation:?}"
+            ),
+        }
+
+        assert_eq!(
+            caps.native_signals.turn_started,
+            spec.lifecycle_hooks.turn_started.is_native(),
+            "{kind}: turn_started"
+        );
+        assert_eq!(
+            caps.native_signals.turn_ended,
+            spec.lifecycle_hooks.turn_ended.is_native(),
+            "{kind}: turn_ended"
+        );
+        assert_eq!(
+            caps.native_signals.tool_used,
+            spec.lifecycle_hooks.tool_used.is_native(),
+            "{kind}: tool_used"
+        );
+        assert_eq!(
+            caps.native_signals.awaiting_input,
+            spec.lifecycle_hooks.awaiting_input.is_native(),
+            "{kind}: awaiting_input"
+        );
+        assert_eq!(
+            caps.native_signals.compaction_ended,
+            spec.lifecycle_hooks.compaction_ended.is_native(),
+            "{kind}: compaction_ended"
+        );
+
+        assert_eq!(
+            caps.observes_compaction,
+            !matches!(
+                spec.coverage.compaction,
+                ConcernCoverage::Unsupported { .. }
+            ),
+            "{kind}: observes_compaction"
+        );
+        assert_eq!(
+            caps.reads_live_context,
+            !matches!(
+                spec.coverage.context_usage,
+                ConcernCoverage::Unsupported { .. }
+            ),
+            "{kind}: reads_live_context"
+        );
+        assert_eq!(
+            adapter.answer_actions().supports_any(),
+            !matches!(spec.coverage.answer, ConcernCoverage::Unsupported { .. }),
+            "{kind}: answer_actions.supports_any"
+        );
+    }
+}

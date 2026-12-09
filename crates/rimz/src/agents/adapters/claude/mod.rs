@@ -53,9 +53,9 @@ use super::AskKind;
 use super::RemoteControlStatus;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, PlanCapacities,
-    PlanCapacity, PlanLabel, RemoteControlCapability, RequestStartRecord, ThreadKey,
-    ToolClassification, UserCoverage,
+    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{BackgroundTask, HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -131,6 +131,16 @@ static CLAUDE_DESCRIPTOR: AgentSpec = AgentSpec {
         ],
     },
     capabilities: Capabilities {
+        turn_lifecycle: TurnLifecycleReadiness::Ready,
+        native_signals: NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: true,
+        },
+        observes_compaction: true,
+        reads_live_context: true,
         hook_context: Some(HookContextReply::HookSpecificOutput { event_name: true }),
         prompt_context: true,
         native_ask_ui: true,

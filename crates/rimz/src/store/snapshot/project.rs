@@ -1851,8 +1851,8 @@ fn clear_owed_continue(state: &mut AgentState) {
 /// `compacted_from`) returns false: the predecessor already counted that
 /// compaction and the new row has no prior usage to retire.
 ///
-/// For a kind whose `compaction_ended` annotation is `Native`, only an
-/// unfailed, non-echo `CompactionEnded` that does not follow an already-retired
+/// For a kind whose `native_signals.compaction_ended` capability is true, only
+/// an unfailed, non-echo `CompactionEnded` that does not follow an already-retired
 /// end (`compaction_retired`) completes a compaction, whether or not a bracket
 /// is open; any other signal after `Compacting` only lowers the head. Every
 /// other kind, a kind with no installed spec included, also completes an open
@@ -1893,7 +1893,7 @@ pub(in crate::store) fn compaction_retires_usage(
         return false;
     }
     let native = crate::agents::spec_by_kind(kind)
-        .is_some_and(|spec| spec.lifecycle_hooks.compaction_ended.is_native());
+        .is_some_and(|spec| spec.capabilities.native_signals.compaction_ended);
     if native {
         return false;
     }

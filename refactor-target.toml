@@ -609,6 +609,9 @@ upward-dependencies = [
 # LaunchPermissionArgs::auto_approve_eligible exposes adapter auto-approve eligibility, and durable_opt_mode/durable_permission_mode encode auto-approve durably without breaking older 4-mode readers (+7).
 # AgentState::actionable_blocking_ask shares the blocking-ask view of actionable_asks with harness::auto_approve (+1).
 # agents::{support_levels, AdapterSupport, AreaProgress, MissingElement, MissingOutcome, ProgressByArea, SupportLevel} expose the embedded built-in support report summary from private mod support_levels for `rimz coverage` (+7).
+# TurnLifecycleReadiness, TurnLifecycleReadiness::is_ready, and NativeLifecycleSignals type the
+# lifecycle facts on Capabilities while HookCoverage::is_native moves to test-only (net +2, within
+# budget).
 surface-budget = 1524
 
 [[module]]
@@ -9368,7 +9371,7 @@ reason = "The agents-side kind lookup for a reset credit, carrying the one unsup
 [[verdict]]
 kind = "item"
 key = "agents::preflight_hooks"
-reason = "The lifecycle flag has three live policies: login and dispatch use None, loop add and scheduled sends use NotUnsupported, supervised launch uses Wired (pass 31b)."
+reason = "The lifecycle flag has two live policies: login and dispatch use None; loop add, scheduled sends, and supervised launch use Required."
 
 [[verdict]]
 kind = "item"
@@ -11464,6 +11467,21 @@ reason = "The bundle every adapter implements and AgentDefinition holds as a tra
 kind = "item"
 key = "agents::definition::HookContextReply"
 reason = "Floored pub by the public Capabilities::hook_context field the binary reads (harness/deadline.rs::host_stop_delay calls .carries_stop(), and cli/hooks.rs::root_context_event gates on HookContextReply::event); the binary never names the type, so it is not re-exported from agents (pass 32a)."
+
+[[verdict]]
+kind = "item"
+key = "agents::definition::TurnLifecycleReadiness"
+reason = "Floored pub by the public Capabilities::turn_lifecycle field; store::workflow_run::TimeoutAgent::from_agent reads .is_ready(), and agents::turn_lifecycle_gap matches the Unavailable reason without exposing the type from agents."
+
+[[verdict]]
+kind = "item"
+key = "agents::definition::NativeLifecycleSignals"
+reason = "Floored pub by the public Capabilities::native_signals field that message, store, sidebar, harness, and cli/palette read directly; callers never name the type, so it is not re-exported from agents."
+
+[[verdict]]
+kind = "item"
+key = "agents::answer::AnswerActions::supports_any"
+reason = "Stays #[cfg(any(test, feature = \"testkit\"))] pub(crate): sidebar::scenario is feature-gated behind testkit, so only scenario::parser::reachable and agents::conformance call it."
 
 [[verdict]]
 kind = "item"

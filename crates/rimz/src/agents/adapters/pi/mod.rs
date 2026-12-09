@@ -56,8 +56,9 @@ use super::context::{
 };
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, PlanLabel,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification, UserCoverage,
+    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RemoteControlCapability, RequestStartRecord, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -102,6 +103,16 @@ static PI_DESCRIPTOR: AgentSpec = AgentSpec {
         blocking: &[("ask_user_question", AskKind::Question)],
     },
     capabilities: Capabilities {
+        turn_lifecycle: TurnLifecycleReadiness::Ready,
+        native_signals: NativeLifecycleSignals {
+            turn_started: true,
+            turn_ended: true,
+            tool_used: true,
+            awaiting_input: true,
+            compaction_ended: true,
+        },
+        observes_compaction: true,
+        reads_live_context: true,
         // The extension steers the `tool_result` reply's `context` in as a
         // custom message, seen before the next model call.
         hook_context: Some(HookContextReply::TopLevel {

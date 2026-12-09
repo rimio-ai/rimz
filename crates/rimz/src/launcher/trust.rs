@@ -222,7 +222,7 @@ pub(super) fn workflow_problems(
             match crate::agents::preflight_hooks(
                 adapter,
                 &env,
-                crate::agents::TurnLifecycleNeed::Wired,
+                crate::agents::TurnLifecycleNeed::Required,
             ) {
                 Ok(()) => {}
                 Err(HookPreflightErr::TurnLifecycleUnsupported { reason }) => push(

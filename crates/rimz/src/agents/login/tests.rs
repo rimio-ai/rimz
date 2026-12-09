@@ -1021,14 +1021,22 @@ fn deepseek_default_health_checks_home_and_plugin_install() {
 
     let adapter = crate::agents::find_definition("deepseek").unwrap();
     assert!(matches!(
-        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::Wired),
+        crate::agents::preflight_hooks(
+            adapter,
+            &ambient,
+            crate::agents::TurnLifecycleNeed::Required
+        ),
         Err(crate::agents::HookPreflightErr::HooksMissing)
     ));
     adapter.install_hooks(&ambient, Default::default()).unwrap();
     assert_eq!(default.health(&ambient), Ok(()));
     assert!(
-        crate::agents::preflight_hooks(adapter, &ambient, crate::agents::TurnLifecycleNeed::Wired)
-            .is_ok()
+        crate::agents::preflight_hooks(
+            adapter,
+            &ambient,
+            crate::agents::TurnLifecycleNeed::Required
+        )
+        .is_ok()
     );
 
     // Invalid DSH_HOME fails fast with HooksDisabled rather than falling back to ~/.dsh

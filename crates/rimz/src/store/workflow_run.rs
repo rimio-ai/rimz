@@ -799,12 +799,7 @@ impl TimeoutAgent {
             };
         }
         let turn_lifecycle_supported = crate::agents::find_definition(row.kind.as_str())
-            .is_some_and(|def| {
-                !matches!(
-                    def.spec().coverage.turn_lifecycle,
-                    crate::agents::ConcernCoverage::Unsupported { .. }
-                )
-            });
+            .is_some_and(|def| def.spec().capabilities.turn_lifecycle.is_ready());
         if !turn_lifecycle_supported {
             return Self {
                 handle,

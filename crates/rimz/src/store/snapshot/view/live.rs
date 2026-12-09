@@ -788,16 +788,9 @@ const NATIVE_HOOK_FALLBACK_LAG: jiff::SignedDuration = jiff::SignedDuration::fro
 /// hook-backed durable row stays authoritative inside its local-log flush-lag
 /// window before yielding to a strictly fresher log fold.
 fn kind_owns_native_lifecycle(kind: &str) -> bool {
-    use crate::agents::HookCoverage;
     crate::agents::spec_by_kind(kind).is_some_and(|spec| {
-        matches!(
-            spec.lifecycle_hooks.turn_started,
-            HookCoverage::Native { .. }
-        ) && matches!(spec.lifecycle_hooks.turn_ended, HookCoverage::Native { .. })
-            && matches!(
-                spec.lifecycle_hooks.awaiting_input,
-                HookCoverage::Native { .. }
-            )
+        let signals = spec.capabilities.native_signals;
+        signals.turn_started && signals.turn_ended && signals.awaiting_input
     })
 }
 

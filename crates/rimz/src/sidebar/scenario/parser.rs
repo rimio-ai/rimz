@@ -467,12 +467,15 @@ fn reachable(
     kind: &AgentKind,
     concern: IntegrationConcern,
 ) -> Result<(), ScenarioError> {
-    if find_definition(kind.as_str()).is_some_and(|definition| {
-        matches!(
+    let unsupported = find_definition(kind.as_str()).is_some_and(|definition| match concern {
+        IntegrationConcern::ContextUsage => !definition.spec().capabilities.reads_live_context,
+        IntegrationConcern::Answer => !definition.answer_actions().supports_any(),
+        concern => matches!(
             definition.concern_coverage(concern),
             ConcernCoverage::Unsupported { .. }
-        )
-    }) {
+        ),
+    });
+    if unsupported {
         return Err(ScenarioError::new(
             line,
             column,

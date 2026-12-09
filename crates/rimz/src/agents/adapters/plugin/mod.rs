@@ -29,9 +29,9 @@ use super::account::AccountProbe;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, CodeModeSwitch, ConcernCoverage,
     CoverageAnnotations, FastSwitch, HookCoverage, LaunchPermissionArgs, LaunchSpec,
-    LifecycleAnnotations, LocalSessionDiscovery, PlanLabel, PresetMatchers, PromptStyle,
-    RemoteControlCapability, RequestStartRecord, StaticPresetMatcher, ThreadKey,
-    ToolClassification, UserCoverage,
+    LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, PresetMatchers,
+    PromptStyle, RemoteControlCapability, RequestStartRecord, StaticPresetMatcher, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::observation::{payload_context_pct, payload_total_tokens};
 use super::spending::{SpendCursor, SpendParse};
@@ -375,8 +375,25 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
         "hook wiring is self-managed; see {}",
         setup_doc.display()
     ));
-    let coverage = derive_coverage(manifest, plugin_dir, hook_reason);
-    let user_coverage = derive_user_coverage(manifest, &coverage);
+    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
+    let turn_lifecycle = derive_turn_lifecycle(manifest, plugin_dir);
+    let native_signals = NativeLifecycleSignals {
+        turn_started: has("turn_start"),
+        turn_ended: has("turn_end"),
+        tool_used: has("tool_use"),
+        awaiting_input: has("awaiting_input"),
+        compaction_ended: has("compaction_end"),
+    };
+    let observes_compaction = has("compaction_start") && has("compaction_end");
+    let reads_live_context = manifest.capabilities.context_usage || has("context");
+    let coverage = derive_coverage(
+        manifest,
+        hook_reason,
+        turn_lifecycle,
+        observes_compaction,
+        reads_live_context,
+    );
+    let user_coverage = derive_user_coverage(manifest, turn_lifecycle);
     let lifecycle_hooks = derive_lifecycle_hooks(manifest);
     let launch = manifest
         .launch
@@ -440,6 +457,10 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             blocking: &[],
         },
         capabilities: Capabilities {
+            turn_lifecycle,
+            native_signals,
+            observes_compaction,
+            reads_live_context,
             hook_context: None,
             prompt_context: false,
             native_ask_ui: manifest.capabilities.native_ask_ui,
@@ -489,20 +510,14 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
     }
 }
 
-fn derive_coverage(
-    manifest: &PluginManifest,
-    plugin_dir: &Path,
-    hook_reason: &'static str,
-) -> CoverageAnnotations {
+fn derive_turn_lifecycle(manifest: &PluginManifest, plugin_dir: &Path) -> TurnLifecycleReadiness {
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
     let missing_turn = ["session_start", "turn_start", "turn_end"]
         .into_iter()
         .filter(|event| !has(event))
         .collect::<Vec<_>>();
-    let turn_lifecycle = if missing_turn.is_empty() {
-        ConcernCoverage::Wired {
-            via: "canonical session_start/turn_start/turn_end",
-        }
+    if missing_turn.is_empty() {
+        TurnLifecycleReadiness::Ready
     } else {
         let missing = missing_turn.join(", ");
         let pronoun = if missing_turn.len() == 1 {
@@ -511,12 +526,28 @@ fn derive_coverage(
             "them"
         };
         let manifest_path = plugin_dir.join("agent.toml");
-        ConcernCoverage::Unsupported {
+        TurnLifecycleReadiness::Unavailable {
             reason: leak_string(format!(
                 "missing {missing} in emits: declare and emit {pronoun} in {}",
                 manifest_path.display()
             )),
         }
+    }
+}
+
+fn derive_coverage(
+    manifest: &PluginManifest,
+    hook_reason: &'static str,
+    turn_lifecycle: TurnLifecycleReadiness,
+    observes_compaction: bool,
+    reads_live_context: bool,
+) -> CoverageAnnotations {
+    let has = |name: &str| manifest.emits.iter().any(|event| event == name);
+    let turn_lifecycle = match turn_lifecycle {
+        TurnLifecycleReadiness::Ready => ConcernCoverage::Wired {
+            via: "canonical session_start/turn_start/turn_end",
+        },
+        TurnLifecycleReadiness::Unavailable { reason } => ConcernCoverage::Unsupported { reason },
     };
     let asks = has("awaiting_input") && manifest.capabilities.native_ask_ui;
     let subagents = manifest.capabilities.subagents && has("subagent_start") && has("subagent_end");
@@ -541,7 +572,7 @@ fn derive_coverage(
             reason: "plugin prompts are answered in the agent's own UI",
         },
         compaction: coverage(
-            has("compaction_start") && has("compaction_end"),
+            observes_compaction,
             "canonical compaction_start/compaction_end",
             "canonical compaction pair not declared",
         ),
@@ -569,7 +600,7 @@ fn derive_coverage(
             gap: "canonical protocol has no idle notification",
         },
         context_usage: coverage(
-            manifest.capabilities.context_usage || has("context"),
+            reads_live_context,
             "canonical context/gauge fields",
             "context usage not declared",
         ),
@@ -604,18 +635,19 @@ fn derive_coverage(
 /// concern grid reads. A plugin owns its own payload detail, so the capabilities
 /// whose completeness depends on what it chooses to send stay partial by
 /// construction; the bundle's own docs are the authority on what it publishes.
-fn derive_user_coverage(manifest: &PluginManifest, coverage: &CoverageAnnotations) -> UserCoverage {
+fn derive_user_coverage(
+    manifest: &PluginManifest,
+    turn_lifecycle: TurnLifecycleReadiness,
+) -> UserCoverage {
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
     UserCoverage {
-        state: match coverage.turn_lifecycle {
-            ConcernCoverage::Wired { .. } => CapabilityLevel::Full {
+        state: match turn_lifecycle {
+            TurnLifecycleReadiness::Ready => CapabilityLevel::Full {
                 note: "the plugin reports session start and every turn boundary",
             },
-            ConcernCoverage::Partial { .. } => CapabilityLevel::Partial {
-                shows: "turns land as the plugin reports them",
-                limit: "part of the canonical turn protocol stays undeclared",
-            },
-            ConcernCoverage::Unsupported { reason } => CapabilityLevel::Unsupported { reason },
+            TurnLifecycleReadiness::Unavailable { reason } => {
+                CapabilityLevel::Unsupported { reason }
+            }
         },
         live: if has("context") {
             CapabilityLevel::Partial {

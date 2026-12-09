@@ -2308,7 +2308,7 @@ fn plugin_installed_accepts_version_skew_and_refuses_incomplete_or_foreign_plugi
         let preflight_ok = match crate::agents::preflight_hooks(
             &definition,
             &env(),
-            crate::agents::TurnLifecycleNeed::Wired,
+            crate::agents::TurnLifecycleNeed::Required,
         ) {
             Ok(()) => true,
             Err(crate::agents::HookPreflightErr::HooksMissing) => false,
