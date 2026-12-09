@@ -70,7 +70,7 @@ pub(super) fn render(frame: &mut Frame<'_>, state: &PaletteState, theme: &Palett
         top += 1;
     }
     let footer_y = area.bottom().saturating_sub(1);
-    let notice = state.notice_text();
+    let notice = state.active_notice().map(|notice| notice.text);
     let list_bottom = footer_y.saturating_sub(u16::from(notice.is_some()));
     let capacity = usize::from(list_bottom.saturating_sub(top) / 2);
     if capacity > 0 {

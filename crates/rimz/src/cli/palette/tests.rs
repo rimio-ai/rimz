@@ -1,6 +1,7 @@
 use clap::Parser;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::address::{AddressContext, ChannelOrigin, resolve_many};
 use rimz::agents::{AgentState, AgentStatus};
 use rimz::config::ThemeConfig;
@@ -150,7 +151,10 @@ fn setup() -> LaunchSetup {
         profiles: ["coder", "reviewer"]
             .map(|name| Profile {
                 name: name.to_owned(),
+                kind: "codex".to_owned(),
+                brand_kind: Some("codex".to_owned()),
                 model: "gpt-5".to_owned(),
+                effort: "high".to_owned(),
                 description: format!("{name} profile"),
             })
             .into(),
@@ -164,7 +168,6 @@ fn setup() -> LaunchSetup {
                 })
                 .into(),
         ),
-        unavailable: None,
         new_worktree: false,
     }
 }
@@ -956,7 +959,7 @@ fn launch_commands_parse_to_the_selected_profile_place_and_prompt() {
 
 #[test]
 fn where_step_lists_current_then_root_then_trees_then_new() {
-    let new = "new worktree from trunk";
+    let new = "+ new worktree";
     for (checkout, new_worktree, expected, selected) in [
         (
             Some("/project-worktrees/feature"),
@@ -999,7 +1002,7 @@ fn where_step_lists_current_then_root_then_trees_then_new() {
 /// while a card names its checkout normalized, as a live room records them.
 #[test]
 fn where_step_matches_marker_and_card_spellings_of_one_checkout() {
-    let new = "new worktree from trunk";
+    let new = "+ new worktree";
     let mut marker_spelling = setup();
     for tree in marker_spelling.trees.as_mut().unwrap() {
         tree.path = PathBuf::from(format!("/project/../project-worktrees/{}", tree.name));
@@ -1044,12 +1047,17 @@ fn name_step_refuses_invalid_and_listed_names_and_leaves_empty_to_generate() {
         ),
     ] {
         type_text(&mut state, name);
-        assert_eq!(state.footer(), "nothing to run", "{name}");
+        let (footer, enabled) = state.footer_command();
+        assert!(!enabled, "{name}: {footer}");
         assert!(
-            labels(&state)[0].starts_with(reason),
-            "{name}: {:?}",
-            labels(&state)
+            footer.starts_with("$ rimz agents launch coder -w "),
+            "{name}: {footer}"
         );
+        assert!(state.selected_action().is_none(), "{name}");
+        let notice = state.active_notice().expect("refusal notice");
+        assert_eq!(notice.tone, NoticeTone::Warn, "{name}");
+        assert!(notice.text.starts_with(reason), "{name}: {:?}", notice.text);
+        assert_eq!(labels(&state)[0], format!("{name} from trunk"), "{name}");
         assert!(!state.advance());
         assert_eq!(state.launch_step(), Some(Step::Name));
         for _ in name.chars() {
@@ -1092,12 +1100,20 @@ fn launch_step_keys_step_back_on_empty_fields_and_keep_mode_characters_as_text()
 
 #[test]
 fn launches_are_offered_only_in_a_live_room() {
-    let mut setup = setup();
     let refusal =
         "no live RimZ room `room`; run `rimz start` first or enter one with `rimz attach`";
-    setup.unavailable = Some(refusal.to_owned());
-    let mut state = launch_state(setup, None);
-    assert_eq!(labels(&state), [refusal]);
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room")
+        .with_launch_state(LaunchDataState::NoLiveRoom(refusal.to_owned()));
+    state.refresh(cards(), true);
+    assert!(state.entries().is_empty());
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Warn,
+            text: refusal.to_owned(),
+        })
+    );
+    assert!(state.active_notice().is_none());
     assert_eq!(state.footer(), "nothing to run");
     assert!(!state.advance());
     assert_eq!(state.launch_step(), None);
@@ -1189,16 +1205,19 @@ fn printed_profiles_and_trees_resolve_to_the_entries_shown() {
         &machine,
         &rimz::config::AgentSpecSources::default(),
         &repo,
-        None,
         false,
     );
     assert_eq!(
         setup
             .profiles
             .iter()
-            .map(|profile| profile.name.as_str())
+            .map(|profile| (
+                profile.name.as_str(),
+                profile.kind.as_str(),
+                profile.brand_key(),
+            ))
             .collect::<Vec<_>>(),
-        ["coder"]
+        [("coder", "codex", Some("codex"))]
     );
     let mut state = PaletteState::new(Mode::New, None, "room").with_launch(setup);
     state.refresh(Vec::new(), true);
@@ -1230,7 +1249,13 @@ fn action_failure_keeps_palette_open_and_success_closes_it() {
     state.refresh(cards(), true);
     state.activate(|_| ChildOutcome::Failure("exit 3: pane is gone\nmore detail".to_owned()));
     assert!(!state.closed);
-    assert_eq!(state.notice.as_deref(), Some("exit 3: pane is gone"));
+    assert_eq!(
+        state.notice,
+        Some(Notice {
+            tone: NoticeTone::Alarm,
+            text: "exit 3: pane is gone".to_owned(),
+        })
+    );
     state.activate(|_| ChildOutcome::Success);
     assert!(state.closed);
 }
@@ -1240,9 +1265,13 @@ fn missing_publication_has_no_candidates_and_names_repair() {
     let mut state = PaletteState::new(Mode::Cards, None, "room");
     state.refresh(Vec::new(), false);
     assert!(state.entries().is_empty());
+    assert!(state.active_notice().is_none());
     assert_eq!(
-        state.notice_text(),
-        Some("no sidebar has published this room yet; run `rimz sidebar repair`")
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Warn,
+            text: "no sidebar has published this room yet; run `rimz sidebar repair`".to_owned(),
+        })
     );
 }
 
@@ -1628,7 +1657,10 @@ fn score_card_reports_winning_field_in_priority_order_with_spans() {
 fn score_profile_reports_winning_field_and_description_excerpt_frames_match() {
     let profile = Profile {
         name: "conductor".to_owned(),
+        kind: "antigravity".to_owned(),
+        brand_kind: Some("antigravity".to_owned()),
         model: "neon".to_owned(),
+        effort: "high".to_owned(),
         description: "Designs, writes, or fixes RimZ schedules (cron or condition loop tasks) and workflows (workflow.js, step prompts, checks, and replay tests).".to_owned(),
     };
     let by_name = score_profile("cond", &profile).expect("name match");
@@ -1687,4 +1719,343 @@ fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
     assert_eq!(state.footer(), "$ rimz agents restart @coder#feature");
 
     let _ = (score_worktree, score_where);
+}
+
+#[test]
+fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_paging() {
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    let mut many = cards();
+    for idx in 3..=10 {
+        let mut extra = many[0].clone();
+        extra.id = format!("card-{idx}");
+        extra.label = format!("@agent-{idx}");
+        many.push(extra);
+    }
+    state.refresh(many, true);
+
+    // Typing always filters: plain j/k insert text, never move selection.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 4),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.query, "j");
+    assert_eq!(state.selected, 0);
+
+    // Ctrl-u clears the query and keeps Typing mode.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 4),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.query, "");
+    assert_eq!(state.input_mode, InputMode::Typing);
+
+    // Arrows, Ctrl-n/p, PgDn/PgUp move selection while typing; Tab, Shift-Tab, Ctrl-j/k do nothing.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 4);
+    assert_eq!(state.selected, 1);
+    state.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL, 4);
+    assert_eq!(state.selected, 2);
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL, 4);
+    assert_eq!(state.selected, 1);
+    state.handle_key(KeyCode::Up, KeyModifiers::NONE, 4);
+    assert_eq!(state.selected, 0);
+    state.handle_key(KeyCode::PageDown, KeyModifiers::NONE, 4);
+    assert_eq!(state.selected, 4);
+    state.handle_key(KeyCode::PageUp, KeyModifiers::NONE, 4);
+    assert_eq!(state.selected, 0);
+    for (code, mods) in [
+        (KeyCode::Tab, KeyModifiers::NONE),
+        (KeyCode::BackTab, KeyModifiers::SHIFT),
+        (KeyCode::Char('j'), KeyModifiers::CONTROL),
+        (KeyCode::Char('k'), KeyModifiers::CONTROL),
+    ] {
+        assert_eq!(state.handle_key(code, mods, 4), KeyOutcome::Continue);
+        assert_eq!(state.selected, 0);
+        assert_eq!(state.query, "");
+    }
+
+    // Esc enters Navigating; plain j/k move, `/` returns to Typing without inserting,
+    // other printables return to Typing and insert, Backspace returns to Typing and erases.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 4);
+    assert_eq!(state.selected, 1);
+    state.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 4);
+    assert_eq!(state.selected, 0);
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 4);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.query, "");
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    state.handle_key(KeyCode::Char('r'), KeyModifiers::NONE, 4);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.query, "r");
+
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4);
+    state.handle_key(KeyCode::Backspace, KeyModifiers::NONE, 4);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.query, "");
+
+    // Ctrl-u in Navigating clears and returns to Typing, preserving mode prefix in Commands.
+    state.set_query(">st".to_owned());
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, 4);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.query, ">");
+
+    // Ctrl-c always closes immediately.
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, 4),
+        KeyOutcome::Close
+    );
+}
+
+#[test]
+fn esc_ladder_steps_through_navigation_and_launch_steps_keeping_draft_text() {
+    // Top-level list: Esc -> Navigating -> Close.
+    let mut cards_state = PaletteState::new(Mode::Cards, None, "room");
+    cards_state.refresh(cards(), true);
+    assert_eq!(
+        cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(cards_state.input_mode, InputMode::Navigating);
+    assert_eq!(
+        cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+
+    // Empty/error/loading states: first Esc closes directly (matches footer `esc close`).
+    let mut unpub = PaletteState::new(Mode::Cards, None, "room");
+    unpub.refresh(Vec::new(), false);
+    assert_eq!(
+        unpub.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+    let mut loading = PaletteState::new(Mode::New, None, "room");
+    assert_eq!(
+        loading.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+
+    // 3-step launch (profile -> where -> prompt): 3 Esc to close, prompt text kept across step
+    // back.
+    let mut state = launch_state(setup(), None);
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // reviewer
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Where));
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // feature
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Prompt));
+    type_text(&mut state, "keep me");
+
+    // 1st Esc: Prompt -> Where (navigating), prompt text preserved in draft.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Where));
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    // Going forward again restores the kept prompt!
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Prompt));
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(
+        state.footer(),
+        "$ rimz agents launch reviewer -w feature --prompt 'keep me'"
+    );
+
+    // Now full 3-Esc unwind from Prompt: Prompt -> Where (nav) -> Profile (nav) -> Close.
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Where));
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), None);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(labels(&state)[state.selected], "reviewer");
+    assert_eq!(
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+
+    // 4-step launch with new worktree: Prompt -> Name (typing) -> Where (nav) -> Profile (nav).
+    let mut new_wt = launch_state(setup(), None);
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // profile -> where
+    new_wt.selected = 3; // + new worktree
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // where -> name
+    type_text(&mut new_wt, "my-branch");
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // name -> prompt
+    type_text(&mut new_wt, "do work");
+    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // prompt -> name (text-only: Typing)
+    assert_eq!(new_wt.launch_step(), Some(Step::Name));
+    assert_eq!(new_wt.input_mode, InputMode::Typing);
+    new_wt.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10); // name -> where (nav), name kept
+    assert_eq!(new_wt.launch_step(), Some(Step::Where));
+    assert_eq!(new_wt.input_mode, InputMode::Navigating);
+    new_wt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // back to name -> restores my-branch
+    assert_eq!(new_wt.launch_step(), Some(Step::Name));
+    assert_eq!(
+        new_wt.footer(),
+        "$ rimz agents launch coder -w my-branch --from-trunk"
+    );
+}
+
+#[test]
+fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arrival() {
+    let mut state = PaletteState::new(Mode::New, None, "room");
+    assert_eq!(
+        state.launch_state(),
+        &LaunchDataState::Loading { slow: false }
+    );
+    assert!(state.list_message().is_none());
+    assert_eq!(
+        state.footer_command(),
+        ("$ rimz agents launch".to_owned(), false)
+    );
+
+    // Typing while loading is kept; Enter and movement do nothing.
+    for ch in "rev".chars() {
+        assert_eq!(
+            state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE, 10),
+            KeyOutcome::Continue
+        );
+    }
+    assert_eq!(state.query, "+rev");
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), None);
+
+    // After 150 ms, slow flag flips and list message shows `loading profiles…`.
+    assert!(state.mark_launch_loading_slow());
+    assert!(!state.mark_launch_loading_slow());
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Muted,
+            text: "loading profiles…".to_owned(),
+        })
+    );
+
+    // When data arrives, kept query filters and first matching profile is selected.
+    state.set_launch_state(LaunchDataState::Ready(setup()));
+    assert_eq!(state.query, "+rev");
+    assert_eq!(labels(&state), ["reviewer"]);
+    assert_eq!(state.selected, 0);
+    assert_eq!(
+        state.footer_command(),
+        ("$ rimz agents launch reviewer".to_owned(), true)
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Where));
+}
+
+#[test]
+fn empty_and_error_states_live_in_list_area_and_notices_clear_on_change() {
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.set_read_error("reading the room: boom".to_owned());
+    assert!(state.active_notice().is_none());
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Alarm,
+            text: "reading the room: boom".to_owned(),
+        })
+    );
+
+    state.refresh(Vec::new(), true);
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Muted,
+            text: "no cards yet".to_owned(),
+        })
+    );
+
+    state.refresh(cards(), true);
+    state.activate(|_| ChildOutcome::Failure("exit status: 1: gone".to_owned()));
+    assert!(state.active_notice().is_some());
+    // Entering Navigating via Esc preserves the notice.
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(state.active_notice().is_some());
+    // Moving selection clears the notice.
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 10);
+    assert!(state.active_notice().is_none());
+
+    let mut bad_cfg = PaletteState::new(Mode::New, None, "room").with_launch_state(
+        LaunchDataState::ConfigError("loading machine config: bad".to_owned()),
+    );
+    assert!(bad_cfg.active_notice().is_none());
+    assert_eq!(
+        bad_cfg.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Alarm,
+            text: "loading machine config: bad".to_owned(),
+        })
+    );
+    assert_eq!(
+        bad_cfg.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10),
+        KeyOutcome::Close
+    );
+}
+
+#[test]
+fn scroll_and_input_scroll_retain_position_and_reclamp_on_resize() {
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    // 31 rows, selected at row 10, scrolled to 7 (distance 3 from top).
+    state.scroll = 7;
+    state.clamp_scroll(31, Some(10), 25);
+    assert_eq!(
+        state.scroll, 6,
+        "max scroll for 31 rows in 25 viewport is 6"
+    );
+
+    // Shrink viewport to 12: distance from top (10 - 6 = 4) still fits in 12, so scroll stays 6.
+    state.clamp_scroll(31, Some(10), 12);
+    assert_eq!(state.scroll, 6);
+
+    // Shrink viewport to 4: row 10 no longer fits at scroll 6 (6..10), so reclamps to 7.
+    state.clamp_scroll(31, Some(10), 4);
+    assert_eq!(state.scroll, 7);
+
+    // Grow viewport to 40 (>= 31): scroll resets to 0.
+    state.clamp_scroll(31, Some(10), 40);
+    assert_eq!(state.scroll, 0);
+
+    // Input scroll keeps cursor visible when narrowing and relaxes when widening.
+    let long = "make the palette footer show the exact launch command";
+    state.clamp_input_scroll(long, 20);
+    assert!(state.input_scroll > 0);
+    let narrowed = state.input_scroll;
+    state.clamp_input_scroll(long, 40);
+    assert!(state.input_scroll < narrowed);
+    state.clamp_input_scroll(long, 80);
+    assert_eq!(state.input_scroll, 0);
 }

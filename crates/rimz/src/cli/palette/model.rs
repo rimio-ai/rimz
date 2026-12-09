@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use rimz::address::{
     AddressContext, ChannelOrigin, addressable_agents, agent_handle, resolve_many,
 };
@@ -13,9 +14,12 @@ use rimz::ids::PaneId;
 use rimz::store::snapshot::{
     ProcessState, SidebarRow, SidebarSnapshot, SidebarSubAgent, SidebarWorktreeGroup,
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
-use super::launch::{LaunchFlow, LaunchSetup, Place, Step, launch_args, places};
+use super::launch::{
+    LaunchDataState, LaunchFlow, LaunchSetup, Place, PlaceOption, Step, launch_args, places,
+};
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
 use super::score::{
@@ -573,18 +577,68 @@ fn same_card(previous: &[Candidate], cards: &[Candidate], id: &str) -> Option<St
         .map(|card| card.id.clone())
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum InputMode {
+    #[default]
+    Typing,
+    Navigating,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyOutcome {
+    Continue,
+    Close,
+    Activate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NoticeTone {
+    Warn,
+    Alarm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Notice {
+    pub(super) tone: NoticeTone,
+    pub(super) text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum RoomState {
+    #[default]
+    Unpublished,
+    Published,
+    ReadError(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListMessageTone {
+    Muted,
+    Warn,
+    Alarm,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ListMessage {
+    pub(super) tone: ListMessageTone,
+    pub(super) text: String,
+}
+
 #[derive(Clone)]
 pub(super) struct PaletteState {
     pub(super) query: String,
     pub(super) selected: usize,
-    pub(super) notice: Option<String>,
+    pub(super) scroll: usize,
+    pub(super) input_scroll: usize,
+    pub(super) input_mode: InputMode,
+    pub(super) notice: Option<Notice>,
     pub(super) closed: bool,
     cards: Vec<Candidate>,
     opener: Option<PaneId>,
     session: String,
     card_target: Option<String>,
-    published: bool,
-    launch: LaunchSetup,
+    room_state: RoomState,
+    launch: LaunchDataState,
     flow: Option<LaunchFlow>,
 }
 
@@ -593,21 +647,422 @@ impl PaletteState {
         Self {
             query: mode.prefix().to_owned(),
             selected: 0,
+            scroll: 0,
+            input_scroll: 0,
+            input_mode: InputMode::Typing,
             notice: None,
             closed: false,
             cards: Vec::new(),
             opener,
             session: session.to_owned(),
             card_target: None,
-            published: false,
-            launch: LaunchSetup::default(),
+            room_state: RoomState::Unpublished,
+            launch: LaunchDataState::default(),
             flow: None,
         }
     }
 
-    pub(super) fn with_launch(mut self, launch: LaunchSetup) -> Self {
+    #[cfg(test)]
+    pub(super) fn with_launch_state(mut self, launch: LaunchDataState) -> Self {
         self.launch = launch;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_launch(self, launch: LaunchSetup) -> Self {
+        self.with_launch_state(LaunchDataState::Ready(launch))
+    }
+
+    pub(super) fn set_launch_state(&mut self, launch: LaunchDataState) {
+        self.launch = launch;
+        if !matches!(self.launch, LaunchDataState::Ready(_)) {
+            self.flow = None;
+        }
+        if self.mode() == Mode::New && self.flow.is_none() {
+            self.selected = 0;
+            self.scroll = 0;
+        }
+    }
+
+    /// Transitions `Loading { slow: false }` to `Loading { slow: true }` after the 150 ms
+    /// threshold; returns whether the state changed. Called by T2's off-thread launch loader.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn mark_launch_loading_slow(&mut self) -> bool {
+        if let LaunchDataState::Loading { slow } = &mut self.launch
+            && !*slow
+        {
+            *slow = true;
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn launch_state(&self) -> &LaunchDataState {
+        &self.launch
+    }
+
+    pub(super) fn set_read_error(&mut self, error: String) {
+        self.cards.clear();
+        self.room_state = RoomState::ReadError(error);
+    }
+
+    pub(super) fn room_state(&self) -> &RoomState {
+        &self.room_state
+    }
+
+    pub(super) fn is_direct_esc_close(&self) -> bool {
+        match self.mode() {
+            Mode::Cards | Mode::Worktrees => {
+                !matches!(self.room_state, RoomState::Published) || self.cards.is_empty()
+            }
+            Mode::Commands => false,
+            Mode::New => !matches!(self.launch, LaunchDataState::Ready(_)),
+        }
+    }
+
+    pub(super) fn is_text_only_step(&self) -> bool {
+        self.mode() == Mode::New
+            && matches!(
+                self.flow.as_ref().map(|flow| flow.step),
+                Some(Step::Name | Step::Prompt)
+            )
+    }
+
+    pub(super) fn handle_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        page_size: usize,
+    ) -> KeyOutcome {
+        match (code, modifiers) {
+            (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
+            (KeyCode::Esc, _) => self.handle_esc(),
+            (KeyCode::Tab | KeyCode::BackTab, _) => KeyOutcome::Continue,
+            // Ctrl-j/Ctrl-k stay unbound in T1 until the live mux probe reports (T4).
+            (KeyCode::Char('j' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                KeyOutcome::Continue
+            }
+            (KeyCode::Up, _) => {
+                self.move_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Down, _) => {
+                self.move_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('p'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_selection(-1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('n'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_selection(1);
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageUp, _) => {
+                self.move_selection(-(page_size.max(1) as isize));
+                KeyOutcome::Continue
+            }
+            (KeyCode::PageDown, _) => {
+                self.move_selection(page_size.max(1) as isize);
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char('u'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.clear_field();
+                KeyOutcome::Continue
+            }
+            (KeyCode::Enter, _) => {
+                if self.mode() == Mode::New {
+                    if self.launch.is_loading() {
+                        return KeyOutcome::Continue;
+                    }
+                    if self.advance() {
+                        return KeyOutcome::Activate;
+                    }
+                    return KeyOutcome::Continue;
+                }
+                if self.selected_action().is_some() {
+                    KeyOutcome::Activate
+                } else {
+                    KeyOutcome::Continue
+                }
+            }
+            (KeyCode::Backspace, _) => {
+                self.input_mode = InputMode::Typing;
+                self.backspace();
+                KeyOutcome::Continue
+            }
+            (KeyCode::Char(character), mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if self.input_mode == InputMode::Navigating && !self.is_text_only_step() {
+                    match character {
+                        'j' => self.move_selection(1),
+                        'k' => self.move_selection(-1),
+                        '/' => self.input_mode = InputMode::Typing,
+                        other => {
+                            self.input_mode = InputMode::Typing;
+                            self.type_char(other);
+                        }
+                    }
+                } else {
+                    self.type_char(character);
+                }
+                KeyOutcome::Continue
+            }
+            _ => KeyOutcome::Continue,
+        }
+    }
+
+    fn handle_esc(&mut self) -> KeyOutcome {
+        if self.is_direct_esc_close() {
+            return KeyOutcome::Close;
+        }
+        if self.mode() == Mode::New
+            && let Some(flow) = &mut self.flow
+        {
+            match flow.step {
+                Step::Prompt => {
+                    if flow.place == Some(Place::New) {
+                        flow.step = Step::Name;
+                        self.input_mode = InputMode::Typing;
+                    } else {
+                        flow.step = Step::Where;
+                        let place = flow.place.as_ref().map(Place::id);
+                        self.input_mode = InputMode::Navigating;
+                        self.select(place);
+                    }
+                    self.scroll = 0;
+                    self.input_scroll = 0;
+                    self.notice = None;
+                    return KeyOutcome::Continue;
+                }
+                Step::Name => {
+                    flow.step = Step::Where;
+                    self.input_mode = InputMode::Navigating;
+                    self.select(Some(Place::New.id()));
+                    self.scroll = 0;
+                    self.input_scroll = 0;
+                    self.notice = None;
+                    return KeyOutcome::Continue;
+                }
+                Step::Where => match self.input_mode {
+                    InputMode::Typing => {
+                        self.input_mode = InputMode::Navigating;
+                        return KeyOutcome::Continue;
+                    }
+                    InputMode::Navigating => {
+                        let profile = format!("profile:{}", flow.profile);
+                        let query = format!("+{}", flow.profile_query());
+                        self.set_query(query);
+                        self.select(Some(profile));
+                        self.input_mode = InputMode::Navigating;
+                        return KeyOutcome::Continue;
+                    }
+                },
+            }
+        }
+        match self.input_mode {
+            InputMode::Typing => {
+                self.input_mode = InputMode::Navigating;
+                KeyOutcome::Continue
+            }
+            InputMode::Navigating => KeyOutcome::Close,
+        }
+    }
+
+    fn clear_field(&mut self) {
+        self.input_mode = InputMode::Typing;
+        if let Some(flow) = &mut self.flow {
+            if !flow.field().is_empty() {
+                flow.field().clear();
+                self.selected = 0;
+                self.scroll = 0;
+                self.input_scroll = 0;
+                self.notice = None;
+            }
+            return;
+        }
+        let prefix = self.mode().prefix().to_owned();
+        if self.query != prefix {
+            self.set_query(prefix);
+        }
+    }
+
+    pub(super) fn active_notice(&self) -> Option<Notice> {
+        if self.mode() == Mode::New
+            && let LaunchDataState::Ready(setup) = &self.launch
+            && let Some(flow) = &self.flow
+            && flow.step == Step::Name
+            && let Some(reason) = setup.name_refusal(flow.name.trim())
+        {
+            return Some(Notice {
+                tone: NoticeTone::Warn,
+                text: reason,
+            });
+        }
+        self.notice.clone()
+    }
+
+    pub(super) fn list_message(&self) -> Option<ListMessage> {
+        match self.mode() {
+            Mode::Cards => match &self.room_state {
+                RoomState::Unpublished => Some(ListMessage {
+                    tone: ListMessageTone::Warn,
+                    text: "no sidebar has published this room yet; run `rimz sidebar repair`"
+                        .to_owned(),
+                }),
+                RoomState::ReadError(error) => Some(ListMessage {
+                    tone: ListMessageTone::Alarm,
+                    text: error.clone(),
+                }),
+                RoomState::Published => {
+                    if self.cards.is_empty() {
+                        Some(ListMessage {
+                            tone: ListMessageTone::Muted,
+                            text: "no cards yet".to_owned(),
+                        })
+                    } else if self.entries().is_empty() {
+                        Some(ListMessage {
+                            tone: ListMessageTone::Muted,
+                            text: "no matching card".to_owned(),
+                        })
+                    } else {
+                        None
+                    }
+                }
+            },
+            Mode::Worktrees => match &self.room_state {
+                RoomState::Unpublished => Some(ListMessage {
+                    tone: ListMessageTone::Warn,
+                    text: "no sidebar has published this room yet; run `rimz sidebar repair`"
+                        .to_owned(),
+                }),
+                RoomState::ReadError(error) => Some(ListMessage {
+                    tone: ListMessageTone::Alarm,
+                    text: error.clone(),
+                }),
+                RoomState::Published => {
+                    if self.cards.is_empty() {
+                        Some(ListMessage {
+                            tone: ListMessageTone::Muted,
+                            text: "no cards yet".to_owned(),
+                        })
+                    } else if self.entries().is_empty() {
+                        Some(ListMessage {
+                            tone: ListMessageTone::Muted,
+                            text: "no matching worktree".to_owned(),
+                        })
+                    } else {
+                        None
+                    }
+                }
+            },
+            Mode::Commands => self.entries().is_empty().then(|| ListMessage {
+                tone: ListMessageTone::Muted,
+                text: "no matching command".to_owned(),
+            }),
+            Mode::New => match &self.launch {
+                LaunchDataState::Loading { slow: false } => None,
+                LaunchDataState::Loading { slow: true } => Some(ListMessage {
+                    tone: ListMessageTone::Muted,
+                    text: "loading profiles…".to_owned(),
+                }),
+                LaunchDataState::NoLiveRoom(message) => Some(ListMessage {
+                    tone: ListMessageTone::Warn,
+                    text: message.clone(),
+                }),
+                LaunchDataState::ConfigError(message) => Some(ListMessage {
+                    tone: ListMessageTone::Alarm,
+                    text: message.clone(),
+                }),
+                LaunchDataState::Ready(_) => match self.flow.as_ref().map(|flow| flow.step) {
+                    None if self.entries().is_empty() => Some(ListMessage {
+                        tone: ListMessageTone::Muted,
+                        text: "no matching profile".to_owned(),
+                    }),
+                    Some(Step::Where) if self.entries().is_empty() => Some(ListMessage {
+                        tone: ListMessageTone::Muted,
+                        text: "no matching place".to_owned(),
+                    }),
+                    _ => None,
+                },
+            },
+        }
+    }
+
+    pub(super) fn clamp_scroll(
+        &mut self,
+        total_rows: usize,
+        selected_row: Option<usize>,
+        viewport_height: usize,
+    ) {
+        if viewport_height == 0 || total_rows == 0 {
+            self.scroll = 0;
+            return;
+        }
+        let max_scroll = total_rows.saturating_sub(viewport_height);
+        self.scroll = self.scroll.min(max_scroll);
+        if let Some(selected_row) = selected_row {
+            if selected_row < self.scroll {
+                self.scroll = selected_row;
+            } else if selected_row >= self.scroll + viewport_height {
+                self.scroll = selected_row + 1 - viewport_height;
+            }
+            self.scroll = self.scroll.min(max_scroll);
+        }
+    }
+
+    /// Clamps `input_scroll` (character index into `editable_text`) so the cursor at the end stays
+    /// visible within `avail_width` display columns (including the leading `…` when scrolled).
+    pub(super) fn clamp_input_scroll(&mut self, editable_text: &str, avail_width: usize) {
+        if UnicodeWidthStr::width(editable_text) <= avail_width {
+            self.input_scroll = 0;
+            return;
+        }
+        let suffix_budget = avail_width.saturating_sub(1);
+        let chars: Vec<char> = editable_text.chars().collect();
+        let mut width = 0usize;
+        let mut start = chars.len();
+        for (index, &ch) in chars.iter().enumerate().rev() {
+            let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if width + ch_w > suffix_budget {
+                break;
+            }
+            width += ch_w;
+            start = index;
+        }
+        self.input_scroll = start;
+    }
+
+    pub(super) fn footer_command(&self) -> (String, bool) {
+        if self.mode() == Mode::New {
+            match &self.launch {
+                LaunchDataState::Loading { .. } => {
+                    return ("$ rimz agents launch".to_owned(), false);
+                }
+                LaunchDataState::NoLiveRoom(_) | LaunchDataState::ConfigError(_) => {
+                    return ("nothing to run".to_owned(), false);
+                }
+                LaunchDataState::Ready(setup) => {
+                    if let Some(flow) = &self.flow
+                        && flow.step == Step::Name
+                    {
+                        let name = flow.name.trim();
+                        let place = flow.place.as_ref().unwrap_or(&Place::New);
+                        let action = Action {
+                            args: launch_args(&flow.profile, place, name, ""),
+                            effect: Effect::Launch,
+                        };
+                        let enabled = setup.name_refusal(name).is_none();
+                        return (format!("$ {}", action.command_line()), enabled);
+                    }
+                }
+            }
+        }
+        self.selected_action().map_or_else(
+            || ("nothing to run".to_owned(), false),
+            |action| (format!("$ {}", action.command_line()), true),
+        )
     }
 
     /// The `+` step past the profile, which the query no longer drives; `None` on the profile
@@ -637,12 +1092,16 @@ impl PaletteState {
         };
         flow.field().push(character);
         self.selected = 0;
+        self.scroll = 0;
         self.notice = None;
     }
 
     /// Erases the field's last character; on an empty field, returns to the previous step.
     pub(super) fn backspace(&mut self) {
         let Some(flow) = &mut self.flow else {
+            if self.query.is_empty() {
+                return;
+            }
             let mut query = self.query.clone();
             query.pop();
             return self.set_query(query);
@@ -650,6 +1109,7 @@ impl PaletteState {
         self.notice = None;
         if flow.field().pop().is_some() {
             self.selected = 0;
+            self.scroll = 0;
             return;
         }
         match flow.step {
@@ -666,6 +1126,8 @@ impl PaletteState {
                 self.select(Some(profile));
             }
         }
+        self.scroll = 0;
+        self.input_scroll = 0;
     }
 
     fn select(&mut self, id: Option<String>) {
@@ -681,6 +1143,9 @@ impl PaletteState {
         if self.mode() != Mode::New {
             return true;
         }
+        let Some(setup) = self.launch.ready() else {
+            return false;
+        };
         let Some(id) = self
             .entries()
             .get(self.selected)
@@ -690,19 +1155,23 @@ impl PaletteState {
             return false;
         };
         let current = self.current_checkout();
+        let all_places: Vec<PlaceOption> = places(setup, current.as_deref());
         let Some(flow) = &mut self.flow else {
             let profile = id.strip_prefix("profile:").unwrap_or(&id).to_owned();
             let query = self.query.strip_prefix('+').unwrap_or_default().to_owned();
             self.flow = Some(LaunchFlow::new(profile, query));
-            let places = places(&self.launch, current.as_deref());
-            self.selected = self.launch.default_place(&places);
+            self.selected = setup.default_place(&all_places);
+            self.scroll = 0;
+            self.input_scroll = 0;
+            self.input_mode = InputMode::Typing;
+            self.notice = None;
             return false;
         };
         match flow.step {
             Step::Where => {
-                let place = places(&self.launch, current.as_deref())
+                let place = all_places
                     .into_iter()
-                    .map(|(place, ..)| place)
+                    .map(|option| option.place)
                     .find(|place| place.id() == id);
                 flow.step = if place == Some(Place::New) {
                     Step::Name
@@ -715,6 +1184,10 @@ impl PaletteState {
             Step::Prompt => return true,
         }
         self.selected = 0;
+        self.scroll = 0;
+        self.input_scroll = 0;
+        self.input_mode = InputMode::Typing;
+        self.notice = None;
         false
     }
 
@@ -727,20 +1200,11 @@ impl PaletteState {
     }
 
     fn launch_entries(&self, query: &str) -> Vec<Entry> {
-        if let Some(reason) = &self.launch.unavailable {
-            return vec![Entry {
-                id: "launch:unavailable".to_owned(),
-                label: reason.clone(),
-                meta: String::new(),
-                detail: String::new(),
-                kind: None,
-                group: None,
-                highlight: None,
-                action: None,
-            }];
-        }
+        let Some(setup) = self.launch.ready() else {
+            return Vec::new();
+        };
         let current = self.current_checkout();
-        let places = places(&self.launch, current.as_deref());
+        let all_places = places(setup, current.as_deref());
         let launch = |args| {
             Some(Action {
                 args,
@@ -748,9 +1212,8 @@ impl PaletteState {
             })
         };
         let Some(flow) = &self.flow else {
-            let place = &places[self.launch.default_place(&places)].0;
-            let mut scored = self
-                .launch
+            let place = &all_places[setup.default_place(&all_places)].place;
+            let mut scored = setup
                 .profiles
                 .iter()
                 .filter_map(|profile| {
@@ -764,7 +1227,7 @@ impl PaletteState {
                         label: profile.name.clone(),
                         meta: profile.model.clone(),
                         detail: profile.description.clone(),
-                        kind: None,
+                        kind: (!profile.kind.is_empty()).then(|| profile.kind.clone()),
                         group: None,
                         highlight,
                         action: launch(launch_args(&profile.name, place, "", "")),
@@ -779,30 +1242,25 @@ impl PaletteState {
         match flow.step {
             Step::Where => {
                 let filter = flow.filter.trim();
-                let mut scored = places
+                let mut scored = all_places
                     .into_iter()
-                    .enumerate()
-                    .filter_map(|(index, (place, label, detail))| {
-                        let meta = if index == 0 && place != Place::New {
-                            "current".to_owned()
-                        } else {
-                            String::new()
-                        };
-                        let matched = score_where(filter, &label, &meta, &detail)?;
+                    .filter_map(|option| {
+                        let matched =
+                            score_where(filter, &option.label, &option.detail, &option.branch)?;
                         let highlight =
                             (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
                                 field: MatchField::Where(matched.field),
                                 indices: matched.matched.indices,
                             });
                         let entry = Entry {
-                            id: place.id(),
-                            label,
-                            meta,
-                            detail,
+                            id: option.place.id(),
+                            label: option.label,
+                            meta: option.detail,
+                            detail: option.branch,
                             kind: None,
                             group: None,
                             highlight,
-                            action: launch(launch_args(&flow.profile, &place, "", "")),
+                            action: launch(launch_args(&flow.profile, &option.place, "", "")),
                         };
                         Some(((matched.priority, matched.matched.score), entry))
                     })
@@ -812,17 +1270,16 @@ impl PaletteState {
             }
             Step::Name => {
                 let name = flow.name.trim();
-                let refusal = self.launch.name_refusal(name);
+                let refusal = setup.name_refusal(name);
+                let label = if name.is_empty() {
+                    "generated name from trunk".to_owned()
+                } else {
+                    format!("{name} from trunk")
+                };
                 vec![Entry {
                     id: "launch:name".to_owned(),
-                    label: refusal.clone().unwrap_or_else(|| {
-                        if name.is_empty() {
-                            "generated name".to_owned()
-                        } else {
-                            name.to_owned()
-                        }
-                    }),
-                    meta: "new worktree from trunk".to_owned(),
+                    label,
+                    meta: String::new(),
                     detail: String::new(),
                     kind: None,
                     group: None,
@@ -863,6 +1320,8 @@ impl PaletteState {
         self.flow = None;
         self.query = query;
         self.selected = 0;
+        self.scroll = 0;
+        self.input_scroll = 0;
         self.notice = None;
     }
 
@@ -874,7 +1333,11 @@ impl PaletteState {
             .filter(|_| holds_a_choice)
             .map(|entry| entry.id.clone());
         let previous = std::mem::replace(&mut self.cards, cards);
-        self.published = published;
+        self.room_state = if published {
+            RoomState::Published
+        } else {
+            RoomState::Unpublished
+        };
         let selected = selected.map(|id| same_card(&previous, &self.cards, &id).unwrap_or(id));
         self.card_target = self
             .card_target
@@ -966,14 +1429,21 @@ impl PaletteState {
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {
+        if self.mode() == Mode::New && (self.launch.is_loading() || self.is_text_only_step()) {
+            return;
+        }
         let entries = self.entries();
         if entries.is_empty() {
             return;
         }
-        self.selected = self
+        let next = self
             .selected
             .saturating_add_signed(delta)
             .min(entries.len() - 1);
+        if next != self.selected {
+            self.selected = next;
+            self.notice = None;
+        }
         if self.mode() == Mode::Cards {
             self.card_target = Some(entries[self.selected].id.clone());
         }
@@ -986,17 +1456,7 @@ impl PaletteState {
     }
 
     pub(super) fn footer(&self) -> String {
-        self.selected_action().map_or_else(
-            || "nothing to run".to_owned(),
-            |action| format!("$ {}", action.command_line()),
-        )
-    }
-
-    pub(super) fn notice_text(&self) -> Option<&str> {
-        self.notice.as_deref().or_else(|| {
-            (!self.published)
-                .then_some("no sidebar has published this room yet; run `rimz sidebar repair`")
-        })
+        self.footer_command().0
     }
 
     pub(super) fn activate(&mut self, runner: impl FnOnce(&Action) -> ChildOutcome) {
@@ -1006,7 +1466,10 @@ impl PaletteState {
         match runner(&action) {
             ChildOutcome::Success => self.closed = true,
             ChildOutcome::Failure(error) => {
-                self.notice = Some(error.lines().next().unwrap_or_default().to_owned());
+                self.notice = Some(Notice {
+                    tone: NoticeTone::Alarm,
+                    text: error.lines().next().unwrap_or_default().to_owned(),
+                });
                 self.closed = matches!(action.effect, Effect::Show | Effect::Launch);
             }
         }

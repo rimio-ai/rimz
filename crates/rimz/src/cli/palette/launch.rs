@@ -6,41 +6,108 @@ use std::path::{Path, PathBuf};
 use rimz::utils::path::normalize_path_lexical;
 
 /// One launchable profile, as `rimz agents profiles` lists it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Profile {
     pub(super) name: String,
+    pub(super) kind: String,
+    pub(super) brand_kind: Option<String>,
     pub(super) model: String,
+    pub(super) effort: String,
     pub(super) description: String,
 }
 
+impl Profile {
+    pub(super) fn brand_key(&self) -> Option<&str> {
+        self.brand_kind
+            .as_deref()
+            .or((!self.kind.is_empty() && self.kind != "command").then_some(self.kind.as_str()))
+    }
+}
+
 /// A RimZ-managed worktree `-w NAME` enters.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Tree {
     pub(super) name: String,
     pub(super) path: PathBuf,
     pub(super) branch: String,
 }
 
-/// What the `+` mode reads once when the palette opens.
-#[derive(Clone, Debug, Default)]
+/// What the `+` mode reads once when launch inputs are ready.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct LaunchSetup {
     pub(super) profiles: Vec<Profile>,
     pub(super) root: PathBuf,
     /// `None` when the room cannot hold worktrees, so no `-w` entry is offered.
     pub(super) trees: Option<Vec<Tree>>,
-    /// Why no launch can run now; launches are offered only while the room's mux is live.
-    pub(super) unavailable: Option<String>,
     pub(super) new_worktree: bool,
+}
+
+/// Typed loading and availability state for `+` mode's launch inputs.
+///
+/// T2 feeds transitions from an off-thread loader via
+/// [`super::model::PaletteState::set_launch_state`] and
+/// [`super::model::PaletteState::mark_launch_loading_slow`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LaunchDataState {
+    /// Launch inputs have not been delivered yet; `slow` flips true after 150 ms.
+    Loading { slow: bool },
+    /// Launch inputs loaded and ready to filter and launch.
+    Ready(LaunchSetup),
+    /// The room's multiplexer session is not live (`warn` in the list area).
+    NoLiveRoom(String),
+    /// Machine config could not be loaded (`alarm` in the list area).
+    ConfigError(String),
+}
+
+impl Default for LaunchDataState {
+    fn default() -> Self {
+        Self::Loading { slow: false }
+    }
+}
+
+impl LaunchDataState {
+    pub(super) fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    pub(super) fn ready(&self) -> Option<&LaunchSetup> {
+        match self {
+            Self::Ready(setup) => Some(setup),
+            _ => None,
+        }
+    }
+}
+
+/// One candidate checkout in the `where` step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PlaceOption {
+    pub(super) place: Place,
+    pub(super) label: String,
+    pub(super) detail: String,
+    pub(super) branch: String,
 }
 
 impl LaunchSetup {
     /// The where step's first highlight: the new tree under `--new-worktree`, else the current
     /// checkout.
-    pub(super) fn default_place(&self, places: &[(Place, String, String)]) -> usize {
+    pub(super) fn default_place(&self, places: &[PlaceOption]) -> usize {
         places
             .iter()
-            .position(|(place, ..)| self.new_worktree && *place == Place::New)
+            .position(|option| self.new_worktree && option.place == Place::New)
             .unwrap_or(0)
+    }
+
+    /// Existing managed worktree names that contain `needle` (case-insensitive), for the `TAKEN`
+    /// list on the name step.
+    pub(super) fn taken_names(&self, needle: &str) -> Vec<String> {
+        let needle = needle.trim().to_lowercase();
+        self.trees
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|tree| needle.is_empty() || tree.name.to_lowercase().contains(&needle))
+            .map(|tree| tree.name.clone())
+            .collect()
     }
 
     /// Why `name` cannot name the new tree; an empty name generates one.
@@ -143,7 +210,7 @@ impl LaunchFlow {
 }
 
 /// The checkouts the where step lists, current first and the new tree last.
-pub(super) fn places(setup: &LaunchSetup, current: Option<&Path>) -> Vec<(Place, String, String)> {
+pub(super) fn places(setup: &LaunchSetup, current: Option<&Path>) -> Vec<PlaceOption> {
     let trees = setup.trees.as_deref().unwrap_or_default();
     // A tree's marker keeps its configured `dir` unresolved (`<root>/../<root>-worktrees/NAME`),
     // while a card names the same checkout normalized.
@@ -159,43 +226,71 @@ pub(super) fn places(setup: &LaunchSetup, current: Option<&Path>) -> Vec<(Place,
                 |tree| Place::Tree(tree.name.clone()),
             ),
     };
-    let describe = |place: &Place| match place {
-        Place::Root => (
-            setup.root.file_name().map_or_else(
-                || setup.root.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
-            "root checkout".to_owned(),
-        ),
-        Place::Tree(name) => (
-            name.clone(),
-            trees
-                .iter()
-                .find(|tree| tree.name == *name)
-                .map(|tree| tree.branch.clone())
-                .unwrap_or_default(),
-        ),
-        Place::Cwd(path) => (path.display().to_string(), "checkout".to_owned()),
-        Place::New => ("new worktree from trunk".to_owned(), String::new()),
-    };
-    let mut places = vec![current_place.clone()];
+    let mut ordered = vec![current_place.clone()];
     if current_place != Place::Root {
-        places.push(Place::Root);
+        ordered.push(Place::Root);
     }
-    places.extend(
+    ordered.extend(
         trees
             .iter()
             .map(|tree| Place::Tree(tree.name.clone()))
             .filter(|place| *place != current_place),
     );
     if setup.trees.is_some() {
-        places.push(Place::New);
+        ordered.push(Place::New);
     }
-    places
+    ordered
         .into_iter()
-        .map(|place| {
-            let (label, detail) = describe(&place);
-            (place, label, detail)
+        .enumerate()
+        .map(|(index, place)| {
+            let is_current = index == 0 && place != Place::New;
+            let (label, detail, branch) = match &place {
+                Place::Root => (
+                    setup.root.file_name().map_or_else(
+                        || setup.root.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                    if is_current {
+                        "current checkout".to_owned()
+                    } else {
+                        "root checkout".to_owned()
+                    },
+                    String::new(),
+                ),
+                Place::Tree(name) => (
+                    name.clone(),
+                    if is_current {
+                        "current checkout".to_owned()
+                    } else {
+                        "worktree".to_owned()
+                    },
+                    trees
+                        .iter()
+                        .find(|tree| tree.name == *name)
+                        .map(|tree| tree.branch.clone())
+                        .unwrap_or_default(),
+                ),
+                Place::Cwd(path) => (
+                    path.display().to_string(),
+                    if is_current {
+                        "current checkout".to_owned()
+                    } else {
+                        "checkout".to_owned()
+                    },
+                    String::new(),
+                ),
+                Place::New => (
+                    "+ new worktree".to_owned(),
+                    "from trunk · name next".to_owned(),
+                    String::new(),
+                ),
+            };
+            PlaceOption {
+                place,
+                label,
+                detail,
+                branch,
+            }
         })
         .collect()
 }
