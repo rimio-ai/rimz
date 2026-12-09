@@ -3216,17 +3216,7 @@ fn antigravity_card_follows_reported_context_fill_over_current_usage_sum() {
     )
     .expect("checked-in agy 1.5.25 context_fill sample loads");
     let payload = sample
-        .steps
-        .iter()
-        .find_map(|step| match step {
-            crate::agents::samples::Step::Input(input) if input.offset_ms == 4334 => {
-                match &input.channel {
-                    crate::agents::samples::ChannelInput::Statusline { payload } => Some(payload),
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
+        .statusline_at(4334)
         .expect("agy 1.5.25 context_fill sample has statusline push at offset 4334");
     let captured_pct = payload["context_window"]["used_percentage"]
         .as_f64()
