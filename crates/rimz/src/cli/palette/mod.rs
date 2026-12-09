@@ -482,7 +482,10 @@ fn child_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String])
 /// palette's pane, which placement would otherwise replace.
 fn launch_command(program: &Path, workspace: &ResolvedWorkspace, args: &[String]) -> Command {
     let mut command = child_command(program, workspace, args);
-    command.env_remove("TMUX_PANE").env_remove("ZELLIJ_PANE_ID");
+    command
+        .env_remove("TMUX_PANE")
+        .env_remove("ZELLIJ_PANE_ID")
+        .env(rimz::launch_history::PALETTE_LAUNCH_ENV, "1");
     command
 }
 
