@@ -212,6 +212,7 @@ fn render_catalog_formats_blocks_sanitizes_per_line_and_handles_multi_pack_overr
             origin: CatalogOrigin::Home {
                 overrides: vec![pack("crew"), pack("tools")],
             },
+            repo_held: None,
             status: CatalogStatus::Loaded {
                 description: "Line 1\nLine 2".into(),
                 args: Some("{\n  // \x1b[31mnote\x1b[0m\n  x: string,\n}".into()),
@@ -222,6 +223,7 @@ fn render_catalog_formats_blocks_sanitizes_per_line_and_handles_multi_pack_overr
             origin: CatalogOrigin::Conflict {
                 packs: vec![pack("crew"), pack("tools")],
             },
+            repo_held: None,
             status: CatalogStatus::Error {
                 error: "conflict\nline 2".into(),
             },
@@ -240,5 +242,81 @@ fn render_catalog_formats_blocks_sanitizes_per_line_and_handles_multi_pack_overr
 
     broken [conflict: crew, tools]
       error: conflict\nline 2
+    ");
+}
+
+#[test]
+fn render_catalog_formats_repo_overrides_and_held_rows() {
+    use rimz::launcher::workflow_start::{CatalogEntry, CatalogOrigin, CatalogStatus};
+    use rimz::packs::PackName;
+    use rimz::trust::TrustState;
+
+    let pack = |name: &str| name.parse::<PackName>().unwrap();
+    let entries = vec![
+        CatalogEntry {
+            name: "deploy".into(),
+            origin: CatalogOrigin::Repo {
+                overrides_home: false,
+                overrides: vec![],
+            },
+            repo_held: None,
+            status: CatalogStatus::Loaded {
+                description: "Deploy repo".into(),
+                args: Some("{ env: string }".into()),
+            },
+        },
+        CatalogEntry {
+            name: "ship".into(),
+            origin: CatalogOrigin::Repo {
+                overrides_home: true,
+                overrides: vec![pack("crew")],
+            },
+            repo_held: None,
+            status: CatalogStatus::Loaded {
+                description: "Ship repo".into(),
+                args: None,
+            },
+        },
+        CatalogEntry {
+            name: "fallback".into(),
+            origin: CatalogOrigin::Home {
+                overrides: vec![pack("crew")],
+            },
+            repo_held: Some(TrustState::Untrusted),
+            status: CatalogStatus::Loaded {
+                description: "Home fallback".into(),
+                args: None,
+            },
+        },
+        CatalogEntry {
+            name: "held-only".into(),
+            origin: CatalogOrigin::Repo {
+                overrides_home: false,
+                overrides: vec![],
+            },
+            repo_held: Some(TrustState::Stale),
+            status: CatalogStatus::Error {
+                error: "repository workflow is held (project trust is stale); fix".into(),
+            },
+        },
+    ];
+    let mut out = anstream::StripStream::new(Vec::new());
+    super::render_catalog(&entries, &mut out).unwrap();
+    let rendered = String::from_utf8(out.into_inner()).unwrap();
+    insta::assert_snapshot!(rendered, @r"
+    deploy [repo]
+      Deploy repo
+      args: { env: string }
+
+    ship [repo, overrides home, crew]
+      Ship repo
+      args: no args declared
+
+    fallback [home, overrides crew, repo held: untrusted]
+      Home fallback
+      args: no args declared
+
+    held-only [repo, held: stale]
+      error: repository workflow is held (project trust is stale); fix
     ");
 }

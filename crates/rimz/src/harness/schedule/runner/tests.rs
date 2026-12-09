@@ -1490,6 +1490,65 @@ fn a_placed_workflow_task_sees_a_hand_started_run_in_its_worktree() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn hand_started_run_matches_symlink_alias_to_trusted_repo_workflow_only() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    record_room(&root).unwrap();
+    let state = StatePaths::for_project_root(&root).unwrap();
+    let repo_dir = root.join(".rimz/workflows/deploy");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::write(
+        repo_dir.join("workflow.js"),
+        "export const meta = { name: 'deploy', description: 'repo' }\nexport default () => 1\n",
+    )
+    .unwrap();
+    let alias = root.join(".rimz/workflows/ship-alias");
+    std::os::unix::fs::symlink(&repo_dir, &alias).unwrap();
+
+    let run = crate::store::workflow_run::Record {
+        origin: crate::store::workflow_run::Origin::Name("ship-alias".to_owned()),
+        ..crate::store::workflow_run::Record::sample(crate::ids::WorkflowRunId::new(), &root)
+    };
+    let paths = state.workflow_run(&run.id);
+    std::fs::create_dir_all(&paths.home).unwrap();
+    std::fs::write(&paths.record, serde_json::to_vec(&run).unwrap()).unwrap();
+
+    let catalog = TaskCatalog::load(Some(&root)).unwrap();
+    let fire = launch_fire(
+        &root,
+        &catalog,
+        TaskEntry {
+            kind: Some(LaunchKind::Workflow),
+            target: Some("deploy".to_owned()),
+            ..TaskEntry::default()
+        },
+        LoopRunMode::Scheduled,
+    );
+
+    // Untrusted: repo folders are held, so `deploy` and `ship-alias` do not resolve to the repo
+    // directory and do not match as aliases.
+    assert!(
+        fire.core
+            .hand_started_run(&state, "deploy")
+            .unwrap()
+            .is_none(),
+        "untrusted repo workflow must not match through symlink alias"
+    );
+
+    // Trusted: both names resolve to the same canonical repo workflow directory.
+    crate::trust::grant(&root).unwrap();
+    assert_eq!(
+        fire.core
+            .hand_started_run(&state, "deploy")
+            .unwrap()
+            .map(|found| found.id),
+        Some(run.id),
+        "trusted repo workflow must match hand-started run via symlink alias"
+    );
+}
+
 /// A delivery fire through `prepare`, its row a `wait` with `entry`'s triggers.
 fn delivery_fire<'a>(
     root: &Path,

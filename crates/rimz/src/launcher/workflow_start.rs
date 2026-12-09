@@ -3,6 +3,7 @@
 //! the pass process, cancel, resume, and the command host. Warnings come back as values, so each
 //! caller presents them its own way.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -23,9 +24,62 @@ use crate::{ResolvedWorkspace, StatePaths, Store};
 pub fn not_deployed(name: &Path) -> String {
     let home = paths::workflows_dir_under(&paths::agents_home());
     format!(
-        "{}: no workflow of that name in {} or an installed pack",
+        "{}: no workflow of that name in .rimz/workflows/, {}, or an installed pack",
         name.display(),
         home.display()
+    )
+}
+
+/// The refusal for a repository workflow held by project trust when neither the home nor a pack
+/// provides a fallback of the same name.
+fn held_refusal(name: &str, state: crate::trust::TrustState) -> String {
+    format!(
+        "{}: repository workflow is held (project trust is {}); {}",
+        crate::packs::one_line(name),
+        state.as_str(),
+        crate::trust::blocked_fix(state),
+    )
+}
+
+/// Single-line error for a held repository-only workflow row in `rimz workflow catalog`.
+fn held_catalog_error(state: crate::trust::TrustState) -> String {
+    format!(
+        "repository workflow is held (project trust is {}); {}",
+        state.as_str(),
+        crate::trust::blocked_fix(state).replace('\n', "; "),
+    )
+}
+
+enum FallbackSource {
+    Home,
+    Pack(crate::packs::PackName),
+}
+
+struct ResolvedName {
+    dir: PathBuf,
+    from_repo: bool,
+    held_repo: Option<(crate::trust::TrustState, FallbackSource)>,
+}
+
+fn held_fallback_notice(
+    name: &str,
+    state: crate::trust::TrustState,
+    source: &FallbackSource,
+) -> String {
+    let name = crate::packs::one_line(name);
+    let copy = match source {
+        FallbackSource::Home => "the home copy".to_owned(),
+        FallbackSource::Pack(pack) => {
+            format!(
+                "the copy from pack `{}`",
+                crate::packs::one_line(pack.as_str())
+            )
+        }
+    };
+    format!(
+        "warning: repository workflow `{name}` is held (project trust is {}); using {copy} \
+         instead (`rimz trust` to review, `rimz trust grant` to approve)",
+        state.as_str(),
     )
 }
 
@@ -54,15 +108,58 @@ fn load_installed(agents_home: &Path) -> Result<crate::packs::InstalledWorkflows
     })
 }
 
-/// The directory an installed workflow `name` resolves to, the RimZ home's before a pack's,
-/// whatever format it holds: none when nothing claims the name.
-pub fn installed_dir(name: &str) -> Result<Option<PathBuf>> {
+fn resolve_installed_name(name: &str, project_root: &Path) -> Result<Option<ResolvedName>> {
+    let repo = crate::trust::repo_workflows(project_root)?;
+    let held_state = match repo.folders.get(name) {
+        Some(dir) if repo.state == crate::trust::TrustState::Trusted => {
+            return Ok(Some(ResolvedName {
+                dir: dir.clone(),
+                from_repo: true,
+                held_repo: None,
+            }));
+        }
+        Some(_) => Some(repo.state),
+        None => None,
+    };
     let installed = load_installed(&paths::agents_home())?;
     let found = installed
         .find(name)
-        .map_err(|conflict| anyhow!("{conflict}"))?
-        .map(Path::to_owned);
-    Ok(found)
+        .map_err(|conflict| anyhow!("{conflict}"))?;
+    match (found, held_state) {
+        (Some(dir), Some(state)) => {
+            let source = installed
+                .entries()
+                .find(|(entry_name, ..)| *entry_name == name)
+                .and_then(|(_, resolution, _)| match resolution {
+                    crate::packs::ClaimResolution::Home(_) => Some(FallbackSource::Home),
+                    crate::packs::ClaimResolution::Pack(claim) => {
+                        Some(FallbackSource::Pack(claim.pack.clone()))
+                    }
+                    crate::packs::ClaimResolution::Conflict { .. } => None,
+                })
+                .unwrap_or(FallbackSource::Home);
+            Ok(Some(ResolvedName {
+                dir: dir.to_owned(),
+                from_repo: false,
+                held_repo: Some((state, source)),
+            }))
+        }
+        (Some(dir), None) => Ok(Some(ResolvedName {
+            dir: dir.to_owned(),
+            from_repo: false,
+            held_repo: None,
+        })),
+        (None, Some(state)) => bail!("{}", held_refusal(name, state)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// The directory an installed workflow `name` resolves to at `project_root`: a trusted
+/// repository copy first, then the RimZ home's, then an installed pack's, whatever format it
+/// holds; refuses when a held repository copy has no fallback, and returns `None` when nothing
+/// claims the name.
+pub fn installed_dir(name: &str, project_root: &Path) -> Result<Option<PathBuf>> {
+    Ok(resolve_installed_name(name, project_root)?.map(|resolved| resolved.dir))
 }
 
 /// One installed workflow in the catalog, keyed by its folder name (the name `rimz workflow run`
@@ -72,6 +169,10 @@ pub struct CatalogEntry {
     pub name: String,
     #[serde(flatten)]
     pub origin: CatalogOrigin,
+    /// When a repository copy of this workflow exists under an `untrusted` or `stale` project,
+    /// that trust state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_held: Option<crate::trust::TrustState>,
     #[serde(flatten)]
     pub status: CatalogStatus,
 }
@@ -80,6 +181,12 @@ pub struct CatalogEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "origin", rename_all = "snake_case")]
 pub enum CatalogOrigin {
+    Repo {
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        overrides_home: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        overrides: Vec<crate::packs::PackName>,
+    },
     Home {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         overrides: Vec<crate::packs::PackName>,
@@ -106,37 +213,106 @@ pub enum CatalogStatus {
     },
 }
 
-/// Every workflow name in the installed set, in name order, with its origin and parsed `meta`
-/// (or why its script or claim could not be read). Runs no script.
-pub fn catalog() -> Result<Vec<CatalogEntry>> {
+fn machine_catalog_row(
+    resolution: &crate::packs::ClaimResolution,
+    overrides: &[&crate::packs::PackName],
+) -> (CatalogOrigin, CatalogStatus) {
+    match resolution {
+        crate::packs::ClaimResolution::Home(dir) => (
+            CatalogOrigin::Home {
+                overrides: overrides.iter().map(|pack| (*pack).clone()).collect(),
+            },
+            read_catalog_status(dir),
+        ),
+        crate::packs::ClaimResolution::Pack(claim) => (
+            CatalogOrigin::Pack {
+                pack: claim.pack.clone(),
+            },
+            read_catalog_status(&claim.path),
+        ),
+        crate::packs::ClaimResolution::Conflict { claims, message } => (
+            CatalogOrigin::Conflict {
+                packs: claims.iter().map(|claim| claim.pack.clone()).collect(),
+            },
+            CatalogStatus::Error {
+                error: message.clone(),
+            },
+        ),
+    }
+}
+
+/// Every workflow name in the installed set at `project_root` (repository, home, and installed
+/// packs), in name order, with its origin, held state, and parsed `meta` (or why its script or
+/// claim could not be read). Runs no script, and never reads a held repository copy's script.
+pub fn catalog(project_root: &Path) -> Result<Vec<CatalogEntry>> {
+    let repo = crate::trust::repo_workflows(project_root)?;
     let installed = load_installed(&paths::agents_home())?;
-    let mut rows = Vec::new();
-    for (name, resolution, overrides) in installed.entries() {
-        let (origin, status) = match resolution {
-            crate::packs::ClaimResolution::Home(dir) => (
-                CatalogOrigin::Home {
-                    overrides: overrides.into_iter().cloned().collect(),
+    let machine: BTreeMap<&str, (&crate::packs::ClaimResolution, Vec<&crate::packs::PackName>)> =
+        installed
+            .entries()
+            .map(|(name, resolution, overrides)| (name, (resolution, overrides)))
+            .collect();
+    let names: BTreeSet<&str> = machine
+        .keys()
+        .copied()
+        .chain(repo.folders.keys().map(String::as_str))
+        .collect();
+    let mut rows = Vec::with_capacity(names.len());
+    for name in names {
+        let repo_dir = repo.folders.get(name);
+        let machine_entry = machine.get(name);
+        let (origin, repo_held, status) = match (repo_dir, machine_entry) {
+            (Some(dir), machine_entry) if repo.state == crate::trust::TrustState::Trusted => {
+                let (overrides_home, overrides) = match machine_entry {
+                    None => (false, Vec::new()),
+                    Some((crate::packs::ClaimResolution::Home(_), pack_overrides)) => (
+                        true,
+                        pack_overrides.iter().map(|pack| (*pack).clone()).collect(),
+                    ),
+                    Some((crate::packs::ClaimResolution::Pack(claim), _)) => {
+                        (false, vec![claim.pack.clone()])
+                    }
+                    Some((crate::packs::ClaimResolution::Conflict { claims, .. }, _)) => {
+                        let mut packs: Vec<_> =
+                            claims.iter().map(|claim| claim.pack.clone()).collect();
+                        packs.sort();
+                        packs.dedup();
+                        (false, packs)
+                    }
+                };
+                (
+                    CatalogOrigin::Repo {
+                        overrides_home,
+                        overrides,
+                    },
+                    None,
+                    read_catalog_status(dir),
+                )
+            }
+            (Some(_), Some((resolution, overrides))) => {
+                let (origin, status) = machine_catalog_row(resolution, overrides);
+                (origin, Some(repo.state), status)
+            }
+            (Some(_), None) => (
+                CatalogOrigin::Repo {
+                    overrides_home: false,
+                    overrides: Vec::new(),
                 },
-                read_catalog_status(dir),
-            ),
-            crate::packs::ClaimResolution::Pack(claim) => (
-                CatalogOrigin::Pack {
-                    pack: claim.pack.clone(),
-                },
-                read_catalog_status(&claim.path),
-            ),
-            crate::packs::ClaimResolution::Conflict { claims, message } => (
-                CatalogOrigin::Conflict {
-                    packs: claims.iter().map(|claim| claim.pack.clone()).collect(),
-                },
+                Some(repo.state),
                 CatalogStatus::Error {
-                    error: message.clone(),
+                    error: held_catalog_error(repo.state),
                 },
             ),
+            (None, Some((resolution, overrides))) => {
+                let (origin, status) = machine_catalog_row(resolution, overrides);
+                (origin, None, status)
+            }
+            (None, None) => unreachable!("names is the union of repo and machine keys"),
         };
         rows.push(CatalogEntry {
             name: name.to_owned(),
             origin,
+            repo_held,
             status,
         });
     }
@@ -163,20 +339,70 @@ fn read_dir_meta(dir: &Path) -> Result<crate::harness::workflow_script::Meta> {
         .map_err(|error| anyhow!("the workflow's script does not load: {error}"))
 }
 
-/// The directory of the installed script workflow `name`: one an installed name resolves to
-/// that holds a `workflow.js`.
-pub(super) fn installed(name: &str) -> Result<Option<PathBuf>> {
-    Ok(installed_dir(name)?.filter(|dir| crate::packs::require_script(dir).is_ok()))
+/// The directory of the installed script workflow `name` at `project_root`, plus whether it
+/// resolved to a repository workflow folder: one an installed name resolves to that holds a
+/// `workflow.js`.
+pub(super) fn installed_with_origin(
+    name: &str,
+    project_root: &Path,
+) -> Result<Option<(PathBuf, bool)>> {
+    Ok(resolve_installed_name(name, project_root)?
+        .filter(|resolved| crate::packs::require_script(&resolved.dir).is_ok())
+        .map(|resolved| (resolved.dir, resolved.from_repo)))
+}
+
+/// The directory of the installed script workflow `name` at `project_root`: one an installed name
+/// resolves to that holds a `workflow.js`.
+pub(super) fn installed(name: &str, project_root: &Path) -> Result<Option<PathBuf>> {
+    Ok(installed_with_origin(name, project_root)?.map(|(dir, _)| dir))
+}
+
+/// Whether `path` lands under `project_root`'s `.rimz/workflows/` directory and is admitted by
+/// project trust.
+pub(super) fn check_repo_path(
+    path: &Path,
+    project_root: &Path,
+) -> std::result::Result<bool, String> {
+    let repo = crate::trust::repo_workflows(project_root).map_err(|error| format!("{error:#}"))?;
+    let Ok(canon_path) = path.canonicalize() else {
+        return Ok(false);
+    };
+    if let Some((name, _)) = repo.folders.iter().find(|(_, folder)| {
+        folder
+            .canonicalize()
+            .is_ok_and(|canon_folder| canon_path.starts_with(&canon_folder))
+    }) {
+        if repo.state == crate::trust::TrustState::Trusted {
+            return Ok(true);
+        }
+        return Err(held_refusal(name, repo.state));
+    }
+    let in_workflows_dir = repo
+        .folders
+        .values()
+        .next()
+        .and_then(|folder| folder.parent()?.canonicalize().ok())
+        .is_some_and(|canon_parent| canon_path.starts_with(&canon_parent));
+    if in_workflows_dir {
+        return Err(format!(
+            "{}: path under .rimz/workflows/ is outside any trusted repository workflow folder",
+            crate::packs::one_line(&path.display().to_string()),
+        ));
+    }
+    Ok(false)
 }
 
 /// The script the `workflow` call `calling` names, read in place where a run reads a sealed copy
-/// of it, as a run resolves it against `calling_dir`; and the directory the calls that script
-/// makes read their paths against. `rimz workflow try`'s reader.
+/// of it, as a run resolves it against `calling_dir` and `project_root`; and the directory the
+/// calls that script makes read their paths against. `rimz workflow try`'s reader.
 pub fn read_called(
     calling: &crate::harness::workflow_script::Calling<'_>,
     calling_dir: Option<&Path>,
+    project_root: &Path,
 ) -> Result<(crate::harness::workflow_script::Called, Option<PathBuf>), String> {
-    engine::read_called(calling, calling_dir, &|name| installed(name).ok().flatten())
+    engine::read_called(calling, calling_dir, &|name| {
+        installed(name, project_root).map_err(|error| format!("{error:#}"))
+    })
 }
 
 /// The script of the workflow directory `dir`, refused with the sentence of a table-format one
@@ -202,12 +428,13 @@ fn installed_name(target: &Path) -> Option<&str> {
     }
 }
 
-/// Check `args` against the installed workflow `name`'s `meta.args` schema without running
-/// QuickJS, for booking-time checks (`schedule` and `rimz loop add --workflow`).
-pub fn check_installed_args(name: &str, args: Option<&Value>) -> Result<()> {
+/// Check `args` against the installed workflow `name`'s `meta.args` schema at `project_root`
+/// without running QuickJS, for booking-time checks (`schedule` and `rimz loop add --workflow`).
+pub fn check_installed_args(name: &str, args: Option<&Value>, project_root: &Path) -> Result<()> {
     let target = Path::new(name);
     let lookup = installed_name(target).ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
-    let dir = installed_dir(lookup)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+    let dir =
+        installed_dir(lookup, project_root)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
     let meta = read_dir_meta(&dir)?;
     if let Some(refusal) = meta.args_refusal(args) {
         bail!("{refusal}");
@@ -215,19 +442,25 @@ pub fn check_installed_args(name: &str, args: Option<&Value>) -> Result<()> {
     Ok(())
 }
 
-/// Where a start's target leads: a target of one bare path component is an installed name,
-/// and any other the directory or script file it spells.
-pub fn resolve_target(target: &Path) -> Result<Origin> {
+/// Where a target leads at `project_root`: a target of one bare path component is an installed
+/// name, and any other the directory or script file it spells. Returns any held-fallback warning
+/// when an installed name resolves past an `untrusted` or `stale` repository copy.
+pub fn resolve_target(target: &Path, project_root: &Path) -> Result<(Origin, Option<String>)> {
     if let Some(name) = installed_name(target) {
-        let dir = installed_dir(name)?.ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
-        require_script(&dir)?;
-        return Ok(Origin::Name(name.to_owned()));
+        let resolved = resolve_installed_name(name, project_root)?
+            .ok_or_else(|| anyhow!("{}", not_deployed(target)))?;
+        require_script(&resolved.dir)?;
+        let warning = resolved
+            .held_repo
+            .as_ref()
+            .map(|(state, source)| held_fallback_notice(name, *state, source));
+        return Ok((Origin::Name(name.to_owned()), warning));
     }
     let mapped = crate::sandbox::map_caller_path(target);
     if mapped.is_dir() {
         require_script(&mapped)?;
     }
-    Ok(Origin::Path(std::path::absolute(&mapped)?))
+    Ok((Origin::Path(std::path::absolute(&mapped)?), None))
 }
 
 /// Who starts a run, as its caller resolved it.
@@ -334,7 +567,7 @@ pub fn start(
             )
         }
     };
-    let origin = resolve_target(request.target)?;
+    let (origin, held_warning) = resolve_target(request.target, &request.workspace.project_root)?;
     if !matches!(starter, Starter::Hand) && !matches!(origin, Origin::Name(_)) {
         let who = if matches!(starter, Starter::Task { .. }) {
             "a loop task"
@@ -342,8 +575,9 @@ pub fn start(
             "an agent"
         };
         bail!(
-            "{}: {who} starts only a workflow in {} or an installed pack, by its name; run this \
-             directory from your own shell, or move it there or install its pack",
+            "{}: {who} starts only a workflow in .rimz/workflows/, {}, or an installed pack, by \
+             its name; run this directory from your own shell, or move it there or install its \
+             pack",
             request.target.display(),
             paths::workflows_dir_under(&paths::agents_home()).display()
         );
@@ -374,6 +608,9 @@ pub fn start(
         (None, Some(checkout)) => checkout.to_path_buf(),
         (None, None) => request.workspace.worktree_root.clone(),
     };
+    if let Some(warning) = held_warning.as_deref() {
+        interaction.notice(super::Notice::Warning(warning))?;
+    }
     let id = WorkflowRunId::new();
     let room = room(state, &id);
     engine::create(

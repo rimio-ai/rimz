@@ -1827,3 +1827,60 @@ fn thrown_failure_object_with_invalid_step_records_no_step_on_ending() {
         );
     }
 }
+
+#[test]
+fn repo_workflow_relative_child_reads_sealed_root_and_checks_trust_when_leaving() {
+    let h = Harness::new();
+    let ship = h.workflow(
+        "ship",
+        "await agent({ profile: 'opus', prompt: 'pause' })\n\
+         const land = await workflow({ path: './land' })\n\
+         let added = null\n\
+         try { await workflow({ path: './added' }) } catch (e) { added = [e.cause, e.reason] }\n\
+         let other = null\n\
+         try { await workflow({ path: '../other' }) } catch (e) { other = [e.cause, e.reason] }\n\
+         return { land, added, other }",
+    );
+    let land = ship.join("land");
+    std::fs::create_dir_all(&land).unwrap();
+    std::fs::write(
+        land.join("workflow.js"),
+        module(
+            "const sib = await workflow({ path: '../sub/sib.js' })\n\
+             return { land: 'v1', sib }",
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(ship.join("sub")).unwrap();
+    std::fs::write(ship.join("sub/sib.js"), module("return 'sib-v1'")).unwrap();
+    let other = h.workflow("other", "return 'other-live'");
+
+    h.fake.install_repo("ship", &ship);
+    h.fake
+        .set_repo_path_check(|_| Err("other: repository workflow is held (stale)".to_owned()));
+    h.start_with(h.input(Origin::Name("ship".to_owned())))
+        .unwrap();
+    assert_eq!(h.fake.live().len(), 1);
+
+    // Edit every live child file and add a new child folder after root sealing.
+    std::fs::write(land.join("workflow.js"), module("return 'land-v2'")).unwrap();
+    std::fs::write(ship.join("sub/sib.js"), module("return 'sib-v2'")).unwrap();
+    std::fs::create_dir_all(ship.join("added")).unwrap();
+    std::fs::write(ship.join("added/workflow.js"), module("return 'added'")).unwrap();
+    std::fs::write(other.join("workflow.js"), module("return 'other-v2'")).unwrap();
+
+    h.fake.end("L1", completed("done"));
+    h.advance();
+    assert_eq!(
+        h.done(),
+        json!({
+            "land": { "land": "v1", "sib": "sib-v1" },
+            "added": [
+                "invalid",
+                format!("{} is no workflow file or directory", ship.join("added").display()),
+            ],
+            "other": ["invalid", "other: repository workflow is held (stale)"],
+        })
+    );
+    assert_eq!(h.fake.repo_path_checks(), vec![ship.join("../other")]);
+}

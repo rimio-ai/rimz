@@ -8020,7 +8020,7 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
     assert_eq!(
         start(&mut server, 1, json!({"name": "ghost"})),
         format!(
-            "ghost: no workflow of that name in {} or an installed pack",
+            "ghost: no workflow of that name in .rimz/workflows/, {}, or an installed pack",
             home.display()
         )
     );
@@ -8122,6 +8122,148 @@ fn the_workflow_tool_refuses_what_the_command_refuses() {
         1,
         "the refused command leaves no home: {runs:?}"
     );
+    server.close();
+}
+
+#[test]
+fn mcp_workflow_tool_runs_trusted_repo_workflow_warns_on_held_fallback_and_refuses_held_only() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    crate::common::wait::register_calling_agent(&env);
+    deploy_workflow(
+        &env,
+        "shared",
+        "export const meta = { name: 'shared', description: 'home fixture' }\n\
+         export default async function () {\n  return 'home-shared'\n}\n",
+    );
+    let repo_wf = |name: &str, body: &str| {
+        let dir = env.project_root.join(".rimz/workflows").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("workflow.js"),
+            format!(
+                "export const meta = {{ name: '{name}', description: 'repo fixture' }}\n\
+                 export default async function () {{\n{body}\n}}\n"
+            ),
+        )
+        .unwrap();
+    };
+    repo_wf("shared", "return 'repo-shared'");
+    repo_wf("repo-only", "return 'repo-only'");
+
+    let mut server = serve_as_agent(&env);
+    server.initialize();
+
+    // Untrusted: repo-only refuses with the held refusal; booking repo-only also refuses.
+    let (held_err, is_error) = server.answer(1, "workflow", json!({"name": "repo-only"}));
+    assert!(is_error, "{held_err}");
+    let err = held_err["error"].as_str().unwrap();
+    assert!(
+        err.contains("repo-only")
+            && err.contains("held")
+            && err.contains("untrusted")
+            && err.contains(rimz::trust::blocked_fix(rimz::trust::TrustState::Untrusted)),
+        "expected held refusal from MCP workflow tool: {err}"
+    );
+    let (book_err, is_error) = server.answer(
+        2,
+        "schedule",
+        json!({
+            "name": "repo-job",
+            "trigger": "at",
+            "value": "5m",
+            "tool": "workflow",
+            "arguments": {"name": "repo-only"},
+        }),
+    );
+    assert!(is_error, "{book_err}");
+    assert!(
+        book_err["error"].as_str().unwrap().contains("held"),
+        "expected held refusal from MCP schedule tool: {book_err}"
+    );
+
+    // Untrusted with home fallback: starts home copy and carries a warning in `warnings`.
+    let (fallback, is_error) = server.answer(3, "workflow", json!({"name": "shared"}));
+    assert!(!is_error, "{fallback}");
+    let warnings = fallback["warnings"]
+        .as_array()
+        .expect("fallback must include warnings");
+    assert!(
+        warnings.iter().any(|w| {
+            let text = w.as_str().unwrap_or("");
+            text.contains("repository workflow `shared` is held")
+                && text.contains("untrusted")
+                && text.contains("home copy")
+        }),
+        "expected held fallback warning in MCP answer: {fallback:#}"
+    );
+    let run = fallback["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("workflow:"))
+        .unwrap()
+        .to_owned();
+    let adv = env
+        .rimz()
+        .args(["workflow", "advance", &run])
+        .output()
+        .unwrap();
+    assert!(adv.status.success(), "{adv:?}");
+    let (record, ended) = run_record(&env, &run);
+    assert!(ended, "{record:#}");
+    assert_eq!(
+        record["ended"]["ending"],
+        json!({"state": "done", "result": "home-shared"}),
+        "{record:#}"
+    );
+
+    // Grant trust: agent start by name of trusted repo workflow is admitted (no warnings), and
+    // booking succeeds.
+    let grant = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["trust", "grant"])
+        .output()
+        .unwrap();
+    assert!(grant.status.success(), "{grant:?}");
+
+    let (started, is_error) = server.answer(4, "workflow", json!({"name": "repo-only"}));
+    assert!(!is_error, "{started}");
+    assert!(
+        started.get("warnings").is_none()
+            || started["warnings"].as_array().is_some_and(Vec::is_empty),
+        "trusted repo start must emit no warning: {started:#}"
+    );
+    let run = started["id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("workflow:"))
+        .unwrap()
+        .to_owned();
+    let adv = env
+        .rimz()
+        .args(["workflow", "advance", &run])
+        .output()
+        .unwrap();
+    assert!(adv.status.success(), "{adv:?}");
+    let (record, ended) = run_record(&env, &run);
+    assert!(ended, "{record:#}");
+    assert_eq!(
+        record["ended"]["ending"],
+        json!({"state": "done", "result": "repo-only"}),
+        "{record:#}"
+    );
+
+    let (booked, is_error) = server.answer(
+        5,
+        "schedule",
+        json!({
+            "name": "repo-job",
+            "trigger": "at",
+            "value": "5m",
+            "tool": "workflow",
+            "arguments": {"name": "repo-only"},
+        }),
+    );
+    assert!(!is_error, "{booked}");
     server.close();
 }
 

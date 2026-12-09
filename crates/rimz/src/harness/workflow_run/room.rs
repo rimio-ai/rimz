@@ -140,8 +140,18 @@ pub(crate) trait Room {
         base: &Path,
         owner: Option<&str>,
     ) -> Result<String, String>;
-    /// The directory of the installed workflow `name`.
-    fn installed(&self, name: &str) -> Option<PathBuf>;
+    /// The directory of the installed workflow `name` and whether it resolved to a repository
+    /// workflow folder, or the refusal sentence when lookup fails (for example a held repository
+    /// workflow with no fallback, a pack conflict, or an unreadable lookup).
+    fn installed(&self, name: &str) -> Result<Option<(PathBuf, bool)>, String>;
+    /// Whether `path` lands under the project's `.rimz/workflows/` directory and is admitted by
+    /// project trust: `Ok(false)` outside `.rimz/workflows/`, `Ok(true)` inside a trusted
+    /// claiming repository workflow folder, or `Err(refusal)` when held, unreadable, or outside
+    /// any trusted claiming folder.
+    fn check_repo_path(&self, path: &Path) -> Result<bool, String> {
+        let _ = path;
+        Ok(false)
+    }
     /// What the environment of each command of the run `record` adds, beside the step's own:
     /// the room's pin and saved terminal PATH, and a task-started run's fire. Read under the
     /// lock, so it reads only the record and the room's workspace record.
