@@ -438,7 +438,6 @@ fn verdict_label(verdict: &Verdict) -> String {
         VerdictKind::Shape => "shape",
         VerdictKind::Guard => "guard",
         VerdictKind::Item => "item",
-        VerdictKind::PassThrough => "pass-through",
     };
     format!("{kind}:{}", verdict.key)
 }
@@ -468,8 +467,8 @@ fn shape_collisions_in(shapes: &[ShapeFamily]) -> BTreeMap<String, Vec<String>> 
 /// guard key against the families of the whole tree and of each crate's
 /// source root, with the run's own `--all` gate. A shape key is ambiguous
 /// when one view forms several families under it; a guard family's key is
-/// its grouping key, so a view never holds two. Item and pass-through keys
-/// resolve as `inspect` resolves them: both are syntax-only.
+/// its grouping key, so a view never holds two. Item keys resolve as
+/// `inspect` resolves them, using syntax alone.
 fn verdict_key_check(target: &Target, facts: &Facts, include_all: bool) -> VerdictKeyCheck {
     // A family's key is spelled from the members the detector sees, so one
     // that forms under a crate's own survey can merge into a wider family
@@ -520,7 +519,7 @@ fn verdict_key_check(target: &Target, facts: &Facts, include_all: bool) -> Verdi
             VerdictKind::Guard if !guard_keys.contains(verdict.key.as_str()) => {
                 check.stale.push(verdict_label(verdict));
             }
-            VerdictKind::Guard | VerdictKind::Item | VerdictKind::PassThrough => {}
+            VerdictKind::Guard | VerdictKind::Item => {}
         }
     }
     check

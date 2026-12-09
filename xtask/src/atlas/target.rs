@@ -213,7 +213,6 @@ pub(super) struct Verdict {
 #[serde(rename_all = "kebab-case")]
 pub(super) enum VerdictKind {
     Item,
-    PassThrough,
     Guard,
     Shape,
 }
@@ -600,7 +599,7 @@ path = 'src/store'
 baseline = 8 # remaining uses
 
 [[verdict]]
-kind = "pass-through"
+kind = "item"
 key = "store::open"
 reason = 'keeps the persistence boundary explicit'
 # trailing comment
@@ -630,7 +629,7 @@ path = 'src/store'
 baseline = 2 # remaining uses
 
 [[verdict]]
-kind = "pass-through"
+kind = "item"
 key = "store::open"
 reason = 'keeps the persistence boundary explicit'
 # trailing comment
@@ -778,6 +777,11 @@ reason = 'keeps the persistence boundary explicit'
             "[[verdict]]\nkind = \"guard\"\nkey = \"ready\"\nreason = \"one\"\n[[verdict]]\nkind = \"guard\"\nkey = \"ready\"\nreason = \"two\"\n",
         );
         assert!(error.contains("duplicate verdict"));
+
+        let error = load_verdicts(
+            "[[verdict]]\nkind = \"pass-through\"\nkey = \"store::open\"\nreason = \"removed kind\"\n",
+        );
+        assert!(error.contains("unknown variant"), "{error}");
     }
 
     #[test]
@@ -810,6 +814,6 @@ reason = 'keeps the persistence boundary explicit'
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("target.toml");
         fs::write(&path, format!("version = 5\nlayers = []\n{verdicts}")).unwrap();
-        load(&path).unwrap_err().to_string()
+        format!("{:#}", load(&path).unwrap_err())
     }
 }

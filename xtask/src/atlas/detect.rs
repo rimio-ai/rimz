@@ -4,16 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::facts::Facts;
-use super::modules::{crate_module_for_path, path_in_scope};
-
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct PassThrough {
-    pub(super) module: String,
-    pub(super) path: PathBuf,
-    pub(super) line: usize,
-    pub(super) name: String,
-    pub(super) callee: String,
-}
+use super::modules::path_in_scope;
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct GuardSite {
@@ -36,33 +27,6 @@ pub(super) struct GuardFamily {
 pub(super) struct GuardDrops {
     pub(super) vocabulary: usize,
     pub(super) predicate_use: usize,
-}
-
-pub(super) fn passthroughs(facts: &Facts, scope: &Path) -> Vec<PassThrough> {
-    let mut rows = facts
-        .syntax
-        .files
-        .iter()
-        .filter(|file| path_in_scope(&file.path, scope))
-        .flat_map(|file| {
-            file.fns.iter().filter_map(|function| {
-                function.forwards.as_ref().map(|callee| PassThrough {
-                    module: crate_module_for_path(&file.path),
-                    path: file.path.clone(),
-                    line: function.line,
-                    name: function.name.clone(),
-                    callee: callee.clone(),
-                })
-            })
-        })
-        .collect::<Vec<_>>();
-    rows.sort_by(|left, right| {
-        left.module
-            .cmp(&right.module)
-            .then_with(|| left.path.cmp(&right.path))
-            .then_with(|| left.line.cmp(&right.line))
-    });
-    rows
 }
 
 pub(super) fn guard_families(facts: &Facts, scope: &Path) -> (Vec<GuardFamily>, GuardDrops) {

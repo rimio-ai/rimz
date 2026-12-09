@@ -257,24 +257,6 @@ impl Resolved<'_> {
     }
 }
 
-/// The production function a visible `fn` item declares. A function's span
-/// starts at its attributes and doc comments, the item's line at its name,
-/// so the item sits inside the function's span rather than on its line.
-fn visible_function<'a>(file: &'a FileSyntax, item: &PubItem) -> Option<&'a FnBody> {
-    (item.kind == "fn")
-        .then(|| {
-            file.fns
-                .iter()
-                .filter(|function| {
-                    function.name == item.name
-                        && function.line <= item.line
-                        && item.line <= function.end_line
-                })
-                .max_by_key(|function| function.line)
-        })
-        .flatten()
-}
-
 /// One definition a key resolves to.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct KeyDefinition<'a> {
@@ -285,17 +267,6 @@ pub(super) struct KeyDefinition<'a> {
     /// The build-configuration predicate gating the definition.
     pub(super) cfg: Option<&'a str>,
     pub(super) resolved: Resolved<'a>,
-}
-
-impl<'a> KeyDefinition<'a> {
-    /// The production function this definition is, if it is one.
-    pub(super) fn function(&self) -> Option<&'a FnBody> {
-        match self.resolved {
-            Resolved::Visible(item) => visible_function(self.file, item),
-            Resolved::Function(function) => Some(function),
-            Resolved::Private(_) => None,
-        }
-    }
 }
 
 /// Every definition an item key names, whatever its spelling: `Name`,
