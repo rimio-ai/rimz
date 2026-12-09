@@ -3441,3 +3441,108 @@ fn lifecycle_facts_agree_with_legacy_annotations() {
         );
     }
 }
+
+/// Transitional conformance check between the typed hook-install, account-spend,
+/// realtime-cost, and account-login facts on [`super::definition::Capabilities`]
+/// and the legacy display annotations on [`super::AgentSpec`]. Delete this test
+/// when the legacy annotations are retired.
+#[test]
+fn account_facts_agree_with_legacy_annotations() {
+    use super::definition::{HookInstallSupport, RealtimeCostReconciliation};
+
+    let (_fixture_root, mut adapters) = registry_with_fixture_plugin();
+    let extra_root = tempfile::TempDir::new().expect("plugin root");
+    for (dir_name, manifest, files) in [
+        (
+            "minimalbot",
+            "protocol = 1\nkind = \"minimalbot\"\ndisplay-name = \"Minimal Bot\"\nprocess-names = [\"minimalbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n",
+            &[][..],
+        ),
+        (
+            "fullbot",
+            "protocol = 1\nkind = \"fullbot\"\ndisplay-name = \"Full Bot\"\nprocess-names = [\"fullbot\"]\nemits = [\"session_start\", \"turn_start\", \"turn_end\", \"tool_use\", \"awaiting_input\", \"subagent_start\", \"subagent_end\", \"compaction_start\", \"compaction_end\", \"session_end\", \"context\"]\nsetup-doc = \"README.md\"\n\n[capabilities]\ncontext-usage = true\nnative-ask-ui = true\n",
+            &[][..],
+        ),
+        (
+            "probebot",
+            "protocol = 1\nkind = \"probebot\"\ndisplay-name = \"Probe Bot\"\nprocess-names = [\"probebot\"]\nemits = [\"session_start\", \"context\"]\nsetup-doc = \"README.md\"\n\n[probes]\nspend = [\"./spend\"]\naccount = [\"./account\"]\n",
+            &["spend", "account"][..],
+        ),
+    ] {
+        let plugin_dir = extra_root.path().join(dir_name);
+        fs::create_dir(&plugin_dir).expect("plugin dir");
+        fs::write(plugin_dir.join("README.md"), "hook setup").expect("setup doc");
+        for file in files {
+            fs::write(plugin_dir.join(file), "").expect("probe stub");
+        }
+        fs::write(plugin_dir.join("agent.toml"), manifest).expect("manifest");
+    }
+    let loaded = super::plugins::load_from_root(extra_root.path());
+    assert!(loaded.errors.is_empty(), "{:?}", loaded.errors);
+    adapters.extend(loaded.definitions.iter().copied());
+
+    for adapter in adapters {
+        let spec = adapter.spec();
+        let kind = spec.kind;
+        let caps = &spec.capabilities;
+
+        match (caps.hook_install, spec.coverage.hook_install) {
+            (HookInstallSupport::Managed, ConcernCoverage::Wired { .. }) => {}
+            (
+                HookInstallSupport::SelfManaged {
+                    reason: fact_reason,
+                },
+                ConcernCoverage::Unsupported {
+                    reason: annotation_reason,
+                },
+            ) => assert_eq!(
+                fact_reason, annotation_reason,
+                "{kind}: hook_install reason"
+            ),
+            (fact, annotation) => {
+                panic!("{kind}: hook_install fact {fact:?} disagrees with coverage {annotation:?}")
+            }
+        }
+
+        assert_eq!(
+            caps.authoritative_account_spend,
+            spec.coverage.account_spend.is_wired(),
+            "{kind}: authoritative_account_spend"
+        );
+
+        match (
+            caps.realtime_cost_reconciliation,
+            spec.coverage.realtime_cost,
+        ) {
+            (RealtimeCostReconciliation::None, ConcernCoverage::Unsupported { .. })
+            | (RealtimeCostReconciliation::Replace, ConcernCoverage::Partial { .. })
+            | (RealtimeCostReconciliation::Supplement, ConcernCoverage::Wired { .. }) => {}
+            (fact, annotation) => panic!(
+                "{kind}: realtime_cost_reconciliation fact {fact:?} disagrees with coverage {annotation:?}"
+            ),
+        }
+
+        assert_eq!(
+            caps.account_login_surface,
+            !spec.user_coverage.account.is_unsupported(),
+            "{kind}: account_login_surface"
+        );
+    }
+}
+
+/// Every adapter declaring RimZ-managed hook installation supplies a
+/// [`super::ManagedIntegration`] implementation, and every self-managed adapter
+/// omits one.
+#[test]
+fn managed_hook_install_matches_managed_integration() {
+    let (_fixture_root, adapters) = registry_with_fixture_plugin();
+    for adapter in adapters {
+        let spec = adapter.spec();
+        assert_eq!(
+            spec.has_wired_hook_install(),
+            adapter.managed_integration().is_some(),
+            "{}: hook_install fact disagrees with managed_integration()",
+            spec.kind
+        );
+    }
+}

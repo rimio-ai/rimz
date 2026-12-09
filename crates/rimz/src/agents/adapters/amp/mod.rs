@@ -17,9 +17,9 @@ use serde_json::Value;
 
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookCoverage, LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel,
-    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    HookCoverage, HookInstallSupport, LifecycleAnnotations, LocalSessionDiscovery,
+    NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -62,6 +62,10 @@ static AMP_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: false,
         reads_live_context: false,
+        hook_install: HookInstallSupport::Managed,
+        authoritative_account_spend: false,
+        realtime_cost_reconciliation: RealtimeCostReconciliation::None,
+        account_login_surface: true,
         hook_context: None,
         prompt_context: false,
         native_ask_ui: true,

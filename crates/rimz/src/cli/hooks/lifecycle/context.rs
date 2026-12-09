@@ -328,11 +328,12 @@ pub(super) fn supplement_realtime_cost(
     if !turn_ended || refresh_total_cost(refresh.as_ref()).is_some() {
         return;
     }
-    let coverage = realtime_cost_coverage(agent);
-    let partial = matches!(coverage, rimz::agents::ConcernCoverage::Partial { .. });
-    if matches!(coverage, rimz::agents::ConcernCoverage::Unsupported { .. }) {
-        return;
-    }
+    let policy = realtime_cost_reconciliation(agent);
+    let replace = match policy {
+        rimz::agents::definition::RealtimeCostReconciliation::None => return,
+        rimz::agents::definition::RealtimeCostReconciliation::Replace => true,
+        rimz::agents::definition::RealtimeCostReconciliation::Supplement => false,
+    };
 
     let prior_path = refresh
         .as_ref()
@@ -349,7 +350,7 @@ pub(super) fn supplement_realtime_cost(
     let Some(stat) = agent.transcript_stat(&path) else {
         return;
     };
-    if !partial
+    if !replace
         && prior_total_cost(prior).is_some()
         && prior
             .and_then(|record| record.transcript_stat.as_ref())
@@ -369,10 +370,10 @@ pub(super) fn supplement_realtime_cost(
         return;
     };
 
-    // A Wired realtime signal, such as Claude's statusline, is live-session-only
-    // and under-reports a resumed session. Reconcile upward from the transcript
-    // without dragging down a fresher live figure the price book cannot rebuild.
-    if !partial
+    // A Supplement policy, such as Claude's live statusline, reconciles
+    // live-session-only figures upward from the transcript without dragging
+    // down a fresher live figure the price book cannot rebuild.
+    if !replace
         && prior_total_cost(prior)
             .is_some_and(|prior_usd| cost.total_cost_usd.unwrap_or_default() <= prior_usd)
     {
@@ -385,10 +386,10 @@ pub(super) fn supplement_realtime_cost(
     refresh.transcript_stat = Some(stat);
 }
 
-pub(super) fn realtime_cost_coverage(agent: &AgentDefinition) -> rimz::agents::ConcernCoverage {
-    agent
-        .spec()
-        .concern_coverage(rimz::agents::IntegrationConcern::RealtimeCost)
+pub(super) fn realtime_cost_reconciliation(
+    agent: &AgentDefinition,
+) -> rimz::agents::definition::RealtimeCostReconciliation {
+    agent.spec().capabilities.realtime_cost_reconciliation
 }
 
 pub(super) fn refresh_total_cost(
@@ -639,10 +640,10 @@ mod tests {
         let builtins: Vec<_> = rimz::agents::all_definitions().collect();
         assert_eq!(builtins.len(), 18);
 
-        let policy = |agent: &AgentDefinition| match realtime_cost_coverage(agent) {
-            rimz::agents::ConcernCoverage::Wired { .. } => "supplement",
-            rimz::agents::ConcernCoverage::Partial { .. } => "replace",
-            rimz::agents::ConcernCoverage::Unsupported { .. } => "skip",
+        let policy = |agent: &AgentDefinition| match realtime_cost_reconciliation(agent) {
+            rimz::agents::definition::RealtimeCostReconciliation::Supplement => "supplement",
+            rimz::agents::definition::RealtimeCostReconciliation::Replace => "replace",
+            rimz::agents::definition::RealtimeCostReconciliation::None => "skip",
         };
         let mut actual: Vec<_> = builtins
             .iter()

@@ -28,10 +28,11 @@ use super::LaunchPreset;
 use super::account::AccountProbe;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, CodeModeSwitch, ConcernCoverage,
-    CoverageAnnotations, FastSwitch, HookCoverage, LaunchPermissionArgs, LaunchSpec,
-    LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, PresetMatchers,
-    PromptStyle, RemoteControlCapability, RequestStartRecord, StaticPresetMatcher, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    CoverageAnnotations, FastSwitch, HookCoverage, HookInstallSupport, LaunchPermissionArgs,
+    LaunchSpec, LifecycleAnnotations, LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel,
+    PresetMatchers, PromptStyle, RealtimeCostReconciliation, RemoteControlCapability,
+    RequestStartRecord, StaticPresetMatcher, ThreadKey, ToolClassification, TurnLifecycleReadiness,
+    UserCoverage,
 };
 use super::observation::{payload_context_pct, payload_total_tokens};
 use super::spending::{SpendCursor, SpendParse};
@@ -386,14 +387,26 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
     };
     let observes_compaction = has("compaction_start") && has("compaction_end");
     let reads_live_context = manifest.capabilities.context_usage || has("context");
+    let hook_install = HookInstallSupport::SelfManaged {
+        reason: hook_reason,
+    };
+    let authoritative_account_spend = manifest.probes.spend.is_some();
+    let realtime_cost_reconciliation = if has("context") {
+        RealtimeCostReconciliation::Supplement
+    } else {
+        RealtimeCostReconciliation::None
+    };
+    let account_login_surface = manifest.probes.account.is_some();
     let coverage = derive_coverage(
         manifest,
         hook_reason,
         turn_lifecycle,
         observes_compaction,
         reads_live_context,
+        authoritative_account_spend,
+        realtime_cost_reconciliation,
     );
-    let user_coverage = derive_user_coverage(manifest, turn_lifecycle);
+    let user_coverage = derive_user_coverage(manifest, turn_lifecycle, account_login_surface);
     let lifecycle_hooks = derive_lifecycle_hooks(manifest);
     let launch = manifest
         .launch
@@ -461,6 +474,10 @@ fn build_descriptor(manifest: &'static PluginManifest, plugin_dir: &'static Path
             native_signals,
             observes_compaction,
             reads_live_context,
+            hook_install,
+            authoritative_account_spend,
+            realtime_cost_reconciliation,
+            account_login_surface,
             hook_context: None,
             prompt_context: false,
             native_ask_ui: manifest.capabilities.native_ask_ui,
@@ -541,6 +558,8 @@ fn derive_coverage(
     turn_lifecycle: TurnLifecycleReadiness,
     observes_compaction: bool,
     reads_live_context: bool,
+    authoritative_account_spend: bool,
+    realtime_cost_reconciliation: RealtimeCostReconciliation,
 ) -> CoverageAnnotations {
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
     let turn_lifecycle = match turn_lifecycle {
@@ -605,7 +624,7 @@ fn derive_coverage(
             "context usage not declared",
         ),
         realtime_cost: coverage(
-            has("context"),
+            realtime_cost_reconciliation != RealtimeCostReconciliation::None,
             "canonical context total_cost_usd",
             "context event not declared",
         ),
@@ -618,7 +637,7 @@ fn derive_coverage(
             reason: hook_reason,
         },
         account_spend: coverage(
-            manifest.probes.spend.is_some(),
+            authoritative_account_spend,
             "plugin spend probe",
             "spend probe not declared",
         ),
@@ -638,6 +657,7 @@ fn derive_coverage(
 fn derive_user_coverage(
     manifest: &PluginManifest,
     turn_lifecycle: TurnLifecycleReadiness,
+    account_login_surface: bool,
 ) -> UserCoverage {
     let has = |name: &str| manifest.emits.iter().any(|event| event == name);
     UserCoverage {
@@ -669,7 +689,7 @@ fn derive_user_coverage(
                 reason: "the plugin declares no spend probe",
             }
         },
-        account: if manifest.probes.account.is_some() {
+        account: if account_login_surface {
             CapabilityLevel::Partial {
                 shows: "the identity and plan its account probe reports",
                 limit: "usage windows depend on what the plugin sends",

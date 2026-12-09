@@ -924,7 +924,7 @@ impl AccountRow {
             AccountStatus::Ready | AccountStatus::HooksUntrusted
         ) && reading.status == ProviderStatus::LoggedOut
             && rimz::agents::spec_by_kind(self.kind.as_str())
-                .is_some_and(|spec| !spec.user_coverage.account.is_unsupported())
+                .is_some_and(|spec| spec.capabilities.account_login_surface)
         {
             self.status = AccountStatus::LoggedOut;
             self.setup_error = None;
@@ -954,7 +954,7 @@ impl AccountRow {
             return RowState::Lapsed;
         }
         if rimz::agents::spec_by_kind(self.kind.as_str())
-            .is_some_and(|spec| spec.user_coverage.account.is_unsupported())
+            .is_some_and(|spec| !spec.capabilities.account_login_surface)
         {
             return RowState::NoLoginCheck;
         }
@@ -1855,7 +1855,7 @@ fn plan_cell(report: &AccountRow, now: Timestamp) -> render::Cell {
         && report.login == Some(ProviderStatus::LoggedIn)
         && report.probed_at.is_some()
         && rimz::agents::spec_by_kind(report.kind.as_str())
-            .is_some_and(|spec| !spec.user_coverage.account.is_unsupported())
+            .is_some_and(|spec| spec.capabilities.account_login_surface)
     {
         return with_check_failed(
             value_cell(report.plan_label.as_deref().map(render::one_line)),

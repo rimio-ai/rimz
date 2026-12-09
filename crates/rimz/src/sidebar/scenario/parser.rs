@@ -12,6 +12,7 @@ use super::{
     Action, AgentSpec, Beat, Field, Preset, Scenario, ScenarioError, UiAction, Verb, model::Room,
     presets::epoch,
 };
+use crate::agents::definition::RealtimeCostReconciliation;
 use crate::agents::{ConcernCoverage, IntegrationConcern, find_definition, known_kinds};
 use crate::config::ThemeStyle;
 use crate::ids::AgentKind;
@@ -469,6 +470,10 @@ fn reachable(
 ) -> Result<(), ScenarioError> {
     let unsupported = find_definition(kind.as_str()).is_some_and(|definition| match concern {
         IntegrationConcern::ContextUsage => !definition.spec().capabilities.reads_live_context,
+        IntegrationConcern::RealtimeCost => {
+            definition.spec().capabilities.realtime_cost_reconciliation
+                == RealtimeCostReconciliation::None
+        }
         IntegrationConcern::Answer => !definition.answer_actions().supports_any(),
         concern => matches!(
             definition.concern_coverage(concern),

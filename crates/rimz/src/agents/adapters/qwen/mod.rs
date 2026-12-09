@@ -27,9 +27,10 @@ use self::payloads::{
 };
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanLabel, RemoteControlCapability, RequestStartRecord, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
+    TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{BackgroundTask, HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
@@ -89,6 +90,10 @@ static QWEN_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        hook_install: HookInstallSupport::Managed,
+        authoritative_account_spend: false,
+        realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,
+        account_login_surface: true,
         hook_context: Some(HookContextReply::HookSpecificOutput { event_name: true }),
         prompt_context: false,
         native_ask_ui: true,
