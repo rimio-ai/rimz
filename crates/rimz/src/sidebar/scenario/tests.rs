@@ -442,3 +442,66 @@ fn scenario_answered_reachability_pins_every_builtin_and_plugins() {
         );
     }
 }
+
+#[test]
+fn scenario_cost_reachability_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let kind = definition.spec().kind;
+            let script = format!("agent @a {kind}\n0s @a set cost $1.25");
+            match Scenario::parse("test", &script) {
+                Ok(_) => (kind, true),
+                Err(err) => {
+                    let text = err.to_string();
+                    assert!(
+                        text.contains(&format!("cost is not reachable for kind {kind}")),
+                        "unexpected error for {kind} cost: {text}"
+                    );
+                    (kind, false)
+                }
+            }
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", false),
+            ("antigravity", true),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", true),
+            ("deepseek", true),
+            ("droid", true),
+            ("grok", true),
+            ("hermes", false),
+            ("kimi", true),
+            ("kiro", false),
+            ("minimax", false),
+            ("muse", false),
+            ("omp", true),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", false),
+            ("qwen", true),
+        ]
+    );
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    assert!(
+        Scenario::parse("test", "agent @a testbot\n0s @a set cost $1.25").is_ok(),
+        "full plugin declaring context must accept cost"
+    );
+    let err = Scenario::parse("test", "agent @a minimalbot\n0s @a set cost $1.25")
+        .err()
+        .expect("minimal plugin without context must refuse cost");
+    assert!(
+        err.to_string()
+            .contains("cost is not reachable for kind minimalbot"),
+        "unexpected error for minimalbot cost: {err}"
+    );
+}

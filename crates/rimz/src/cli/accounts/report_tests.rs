@@ -3532,3 +3532,118 @@ fn wallet_balance_renders_in_accounts_overview_detail_and_json_without_changing_
     let plain_json = serde_json::to_value(&plain).unwrap();
     assert!(plain_json[0].get("balance").is_none());
 }
+
+#[test]
+fn account_row_login_surface_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = rimz::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let logged_out = LoginReading {
+        status: ProviderStatus::LoggedOut,
+        entitlement: Entitlement::default(),
+        metered: None,
+        windows: Vec::new(),
+        extra_credits: None,
+        reset_credits: None,
+        balance: None,
+        spend_step: SpendStep::Subscription,
+    };
+    let render_plan_cell = |row: &AccountRow| -> String {
+        let mut table = render::Table::new(["PLAN"]);
+        table.row(vec![plan_cell(row, now)]);
+        let mut out = anstream::StripStream::new(Vec::new());
+        table.render(&mut out).unwrap();
+        let text = String::from_utf8(out.into_inner()).unwrap();
+        text.lines().nth(1).unwrap_or_default().trim().to_owned()
+    };
+    let inspect = |kind: &'static str| {
+        let mut row = group(kind, vec![("default", panel(kind))])
+            .pop()
+            .expect("one row");
+        row.installed = true;
+        row.status = AccountStatus::Ready;
+        row.login = Some(ProviderStatus::LoggedIn);
+        row.probed_at = Some(now);
+        row.plan_label = Some("Pro".to_owned());
+
+        let logged_in_state = match row.state() {
+            RowState::LoggedIn => "logged_in",
+            RowState::NoLoginCheck => "no_login_check",
+            _ => "other",
+        };
+        let plan_text = render_plan_cell(&row);
+
+        row.read(Some(&logged_out), || format!("rimz start {kind}"));
+        let read_logged_out = row.status == AccountStatus::LoggedOut
+            && row
+                .problem
+                .as_deref()
+                .is_some_and(|problem| problem.contains("is logged out; log in once:"))
+            && row.start_command.is_some();
+
+        (kind, read_logged_out, logged_in_state, plan_text)
+    };
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| inspect(definition.spec().kind))
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _, _, _)| *kind);
+    let expected = [
+        ("amp", true),
+        ("antigravity", true),
+        ("claude", true),
+        ("codex", true),
+        ("copilot", true),
+        ("deepseek", true),
+        ("droid", false),
+        ("grok", true),
+        ("hermes", false),
+        ("kimi", true),
+        ("kiro", false),
+        ("minimax", false),
+        ("muse", false),
+        ("omp", true),
+        ("opencode", true),
+        ("pi", true),
+        ("qoder", false),
+        ("qwen", true),
+    ]
+    .map(|(kind, has_login_surface)| {
+        if has_login_surface {
+            (kind, true, "logged_in", "Pro".to_owned())
+        } else {
+            (kind, false, "no_login_check", "no login check".to_owned())
+        }
+    });
+    assert_eq!(actual, expected);
+
+    let account_manifest = r#"protocol = 1
+kind = "accountbot"
+display-name = "Account Bot"
+process-names = ["accountbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[probes]
+account = ["./account"]
+"#;
+    let _plugins = rimz::agents::registry::overlay_test_plugins(&[
+        ("testbot", rimz::agents::registry::TEST_FULL_PLUGIN_MANIFEST),
+        (
+            "minimalbot",
+            rimz::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("accountbot", account_manifest),
+    ]);
+    assert_eq!(
+        inspect("accountbot"),
+        ("accountbot", true, "logged_in", "Pro".to_owned())
+    );
+    for kind in ["testbot", "minimalbot"] {
+        assert_eq!(
+            inspect(kind),
+            (kind, false, "no_login_check", "no login check".to_owned())
+        );
+    }
+}

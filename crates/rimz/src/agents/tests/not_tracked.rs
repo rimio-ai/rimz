@@ -233,3 +233,188 @@ fn mode_fix_defaults_to_none_and_definition_reaches_override() {
         Some("unregistered without --detached, then restart".to_owned())
     );
 }
+
+/// A login env over an empty scratch home. Copilot and Droid resolve their hook files from the
+/// process environment instead, so hooks another test leaves in the shared sandbox home read as
+/// installed here: the pins below count an installed kind with a checked or reported one.
+fn empty_home_env(dir: &std::path::Path) -> BTreeMap<String, String> {
+    let home = dir.display().to_string();
+    let config = dir.join("config").display().to_string();
+    let data = dir.join("data").display().to_string();
+    BTreeMap::from([
+        ("HOME".to_owned(), home),
+        ("XDG_CONFIG_HOME".to_owned(), config),
+        ("XDG_DATA_HOME".to_owned(), data),
+    ])
+}
+
+#[test]
+fn preflight_hooks_managed_install_pins_every_builtin_and_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = empty_home_env(dir.path());
+    let builtins: Vec<_> = registry::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|adapter| {
+            let kind = adapter.spec().kind;
+            let checked = match preflight_hooks(adapter, &env, TurnLifecycleNeed::None) {
+                Ok(()) => adapter.hooks_installed(&env),
+                Err(
+                    HookPreflightErr::HooksMissing
+                    | HookPreflightErr::HooksDisabled { .. }
+                    | HookPreflightErr::HooksUntrusted { .. },
+                ) => true,
+                Err(other) => panic!("unexpected preflight error for {kind}: {other}"),
+            };
+            (kind, checked)
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", true),
+            ("antigravity", true),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", true),
+            ("deepseek", true),
+            ("droid", true),
+            ("grok", true),
+            ("hermes", true),
+            ("kimi", true),
+            ("kiro", true),
+            ("minimax", true),
+            ("muse", true),
+            ("omp", true),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", true),
+            ("qwen", true),
+        ]
+    );
+
+    let _plugins = registry::overlay_standard_test_plugins();
+    for kind in ["testbot", "minimalbot"] {
+        let adapter = definition_by_kind(kind).unwrap();
+        let result = preflight_hooks(adapter, &env, TurnLifecycleNeed::None);
+        assert!(
+            result.is_ok(),
+            "self-managed plugin {kind} must skip managed hook preflight checks, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn not_tracked_hooks_pins_every_builtin_and_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = empty_home_env(dir.path());
+    let builtins: Vec<_> = registry::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|adapter| {
+            let kind = adapter.spec().kind;
+            let reported =
+                not_tracked_hooks(adapter, &env).is_some() || adapter.hooks_installed(&env);
+            (kind, reported)
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", true),
+            ("antigravity", false),
+            ("claude", false),
+            ("codex", false),
+            ("copilot", true),
+            ("deepseek", false),
+            ("droid", true),
+            ("grok", false),
+            ("hermes", true),
+            ("kimi", true),
+            ("kiro", false),
+            ("minimax", true),
+            ("muse", true),
+            ("omp", true),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", true),
+            ("qwen", true),
+        ]
+    );
+
+    let _plugins = registry::overlay_standard_test_plugins();
+    for kind in ["testbot", "minimalbot"] {
+        let adapter = definition_by_kind(kind).unwrap();
+        assert_eq!(
+            not_tracked_hooks(adapter, &env),
+            None,
+            "self-managed plugin {kind} must not report not_tracked_hooks"
+        );
+    }
+}
+
+#[test]
+fn managed_source_wiring_input_paths_pins_every_builtin_and_plugins() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = empty_home_env(dir.path());
+    let builtins: Vec<_> = registry::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let sample = crate::agents::managed_source::ManagedSource::new(
+        "sample",
+        "// _rimz_managed\n",
+        &[],
+        "hook",
+        |env| Ok(PathBuf::from(env.get("HOME").unwrap()).join("hooks.json")),
+    );
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|adapter| {
+            let spec = adapter.spec();
+            (spec.kind, !sample.wiring_input_paths(spec, &env).is_empty())
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", true),
+            ("antigravity", false),
+            ("claude", false),
+            ("codex", false),
+            ("copilot", true),
+            ("deepseek", false),
+            ("droid", true),
+            ("grok", false),
+            ("hermes", true),
+            ("kimi", true),
+            ("kiro", false),
+            ("minimax", true),
+            ("muse", true),
+            ("omp", true),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", true),
+            ("qwen", true),
+        ]
+    );
+
+    let _plugins = registry::overlay_standard_test_plugins();
+    for kind in ["testbot", "minimalbot"] {
+        let adapter = definition_by_kind(kind).unwrap();
+        assert!(
+            sample.wiring_input_paths(adapter.spec(), &env).is_empty(),
+            "ManagedSource::wiring_input_paths must return empty for self-managed plugin {kind}"
+        );
+        assert!(
+            adapter.wiring_input_paths(&env).is_empty(),
+            "plugin {kind} has no managed integration wiring inputs"
+        );
+    }
+}

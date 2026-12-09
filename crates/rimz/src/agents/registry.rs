@@ -74,12 +74,19 @@ pub(super) static BUILTINS: &[&AgentDefinition] = &[
 
 /// Every built-in and valid machine-tier plugin definition, in display order.
 pub fn all_definitions() -> impl Iterator<Item = &'static AgentDefinition> {
-    BUILTINS.iter().copied().chain(
-        super::adapters::plugin::loaded()
-            .definitions
-            .iter()
-            .copied(),
-    )
+    let builtins = BUILTINS.iter().copied();
+    let loaded = super::adapters::plugin::loaded()
+        .definitions
+        .iter()
+        .copied();
+    #[cfg(any(test, feature = "testkit"))]
+    {
+        builtins.chain(test_overlay_definitions()).chain(loaded)
+    }
+    #[cfg(not(any(test, feature = "testkit")))]
+    {
+        builtins.chain(loaded)
+    }
 }
 
 /// Resolve a definition for the `--source <agent>` CLI tag.
@@ -702,6 +709,11 @@ fn test_overlay_find(
     TEST_PLUGIN_OVERLAY.with(|slot| slot.borrow().iter().copied().find(matches))
 }
 
+#[cfg(any(test, feature = "testkit"))]
+fn test_overlay_definitions() -> Vec<&'static AgentDefinition> {
+    TEST_PLUGIN_OVERLAY.with(|slot| slot.borrow().clone())
+}
+
 /// Full protocol-1 plugin manifest shared across plugin unit tests and kind-keyed
 /// reader pins.
 #[cfg(any(test, feature = "testkit"))]
@@ -749,6 +761,15 @@ pub struct TestPluginOverlay {
 }
 
 #[cfg(any(test, feature = "testkit"))]
+impl TestPluginOverlay {
+    /// Temporary manifest root holding the overlaid test plugins.
+    #[doc(hidden)]
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+}
+
+#[cfg(any(test, feature = "testkit"))]
 impl Drop for TestPluginOverlay {
     fn drop(&mut self) {
         TEST_PLUGIN_OVERLAY.with(|slot| {
@@ -759,8 +780,8 @@ impl Drop for TestPluginOverlay {
 }
 
 /// Load protocol-1 plugin manifests through [`super::adapters::plugin::load_from_root`]
-/// and expose them to [`find_definition`] and [`spec_by_kind`] on the current thread
-/// until the returned guard drops.
+/// and expose them to [`all_definitions`], [`find_definition`], and [`spec_by_kind`]
+/// on the current thread until the returned guard drops.
 #[cfg(any(test, feature = "testkit"))]
 #[doc(hidden)]
 pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {

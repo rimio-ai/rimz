@@ -550,6 +550,78 @@ fn hook_install_and_uninstall_report_self_managed_setup_doc() {
 }
 
 #[test]
+fn hook_install_capabilities_pin_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let spec = definition.spec();
+            (
+                spec.kind,
+                definition.managed_integration().is_some(),
+                spec.has_wired_hook_install(),
+                spec.hook_install_failure_detail(),
+            )
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _, _, _)| *kind);
+    let expected = [
+        "amp",
+        "antigravity",
+        "claude",
+        "codex",
+        "copilot",
+        "deepseek",
+        "droid",
+        "grok",
+        "hermes",
+        "kimi",
+        "kiro",
+        "minimax",
+        "muse",
+        "omp",
+        "opencode",
+        "pi",
+        "qoder",
+        "qwen",
+    ]
+    .map(|kind| (kind, true, true, None));
+    assert_eq!(actual, expected);
+
+    let env = BTreeMap::new();
+    let guard = crate::agents::registry::overlay_standard_test_plugins();
+    for kind in ["testbot", "minimalbot"] {
+        let plugin = crate::agents::definition_by_kind(kind).unwrap();
+        let expected = format!(
+            "hook wiring is self-managed; see {}",
+            guard.root().join(kind).join("README.md").display()
+        );
+        assert!(plugin.managed_integration().is_none(), "{kind}");
+        for err in [
+            plugin
+                .install_hooks(&env, Default::default())
+                .expect_err("install_hooks must refuse"),
+            plugin
+                .preview_hook_install(&env, Default::default())
+                .expect_err("preview_hook_install must refuse"),
+            plugin
+                .uninstall_hooks(&env)
+                .expect_err("uninstall_hooks must refuse"),
+        ] {
+            match err {
+                crate::agents::AgentErr::Install { agent, reason } => {
+                    assert_eq!(agent, kind);
+                    assert_eq!(reason, expected);
+                }
+                other => panic!("expected AgentErr::Install for {kind}, got {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
 fn action_report_follows_plugin_manifest_capabilities() {
     use crate::agents::{
         ActionFamily, ActionSupport, ActionVariant, AgentDefinition, UnsupportedReason,
