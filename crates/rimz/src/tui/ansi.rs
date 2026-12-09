@@ -1,3 +1,6 @@
+//! Line-oriented ANSI serializer for ratatui [`Buffer`] frames, shared by the
+//! sidebar line renderer and palette fixture `.ansi` export.
+
 use std::io::{self, Write};
 
 use ratatui::buffer::{Buffer, Cell};
@@ -8,13 +11,6 @@ use unicode_width::UnicodeWidthStr;
 /// background in `xtask/src/screenshot/palette.rs`.
 const TOKYONIGHT_DEFAULT_FG: (u8, u8, u8) = (192, 202, 245);
 
-pub(super) fn infallible<T>(result: Result<T, std::convert::Infallible>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(err) => match err {},
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LineAnsiStyle {
     fg: Color,
@@ -22,7 +18,13 @@ struct LineAnsiStyle {
     modifier: Modifier,
 }
 
-pub(super) fn write_buffer_line_ansi<W: Write>(writer: &mut W, buffer: &Buffer) -> io::Result<()> {
+/// Serialize every row of `buffer` as SGR-styled UTF-8 terminated by `\x1b[0m\n`.
+///
+/// `Color::Reset` foreground is emitted as TokyoNight Night's default foreground
+/// `(192, 202, 245)` (`#c0caf5`) to pair with `xtask`'s `#1a1b26` screenshot
+/// canvas, and `Color::Reset` background is omitted so the canvas background
+/// shows through.
+pub fn write_buffer_line_ansi<W: Write>(writer: &mut W, buffer: &Buffer) -> io::Result<()> {
     let width = usize::from(buffer.area.width.max(1));
     for row in buffer.content.chunks(width) {
         write_row_ansi(writer, row)?;
@@ -30,7 +32,7 @@ pub(super) fn write_buffer_line_ansi<W: Write>(writer: &mut W, buffer: &Buffer) 
     Ok(())
 }
 
-pub(super) fn write_row_ansi<W: Write>(writer: &mut W, row: &[Cell]) -> io::Result<()> {
+pub(crate) fn write_row_ansi<W: Write>(writer: &mut W, row: &[Cell]) -> io::Result<()> {
     let mut current: Option<LineAnsiStyle> = None;
     for cell in display_cells(row) {
         let next = LineAnsiStyle {
@@ -47,7 +49,7 @@ pub(super) fn write_row_ansi<W: Write>(writer: &mut W, row: &[Cell]) -> io::Resu
     writer.write_all(b"\x1b[0m\n")
 }
 
-pub(super) fn display_cells(row: &[Cell]) -> impl Iterator<Item = &Cell> {
+pub(crate) fn display_cells(row: &[Cell]) -> impl Iterator<Item = &Cell> {
     let mut covered = 0;
     row.iter().filter(move |cell| {
         if covered > 0 {
@@ -146,4 +148,72 @@ fn push_color_code(color: Color, base: u8, bright_base: u8, extended: u8, codes:
         }
     };
     codes.push(code.to_string());
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::{Color, Modifier, Style};
+
+    use super::{display_cells, write_buffer_line_ansi, write_row_ansi};
+
+    #[test]
+    fn buffer_line_ansi_maps_colors_modifiers_and_row_resets() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 2));
+        buffer[(0, 0)]
+            .set_symbol("A")
+            .set_style(Style::default().fg(Color::Reset));
+        buffer[(1, 0)].set_symbol("B").set_style(
+            Style::default()
+                .fg(Color::Rgb(1, 2, 3))
+                .bg(Color::Indexed(4))
+                .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        );
+        buffer[(0, 1)]
+            .set_symbol("C")
+            .set_style(Style::default().fg(Color::Indexed(9)).bg(Color::Reset));
+        buffer[(1, 1)].set_symbol("D").set_style(
+            Style::default()
+                .fg(Color::Green)
+                .bg(Color::Blue)
+                .add_modifier(Modifier::DIM),
+        );
+
+        let mut ansi = Vec::new();
+        write_buffer_line_ansi(&mut ansi, &buffer).unwrap();
+        let ansi = String::from_utf8(ansi).unwrap();
+
+        assert_eq!(
+            ansi,
+            "\x1b[0;38;2;192;202;245mA\
+             \x1b[0;1;4;38;2;1;2;3;48;5;4mB\
+             \x1b[0m\n\
+             \x1b[0;38;5;9mC\
+             \x1b[0;2;32;44mD\
+             \x1b[0m\n"
+        );
+    }
+
+    #[test]
+    fn row_ansi_skips_wide_char_continuation_cells_and_coalesces_matching_styles() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 1));
+        let style = Style::default().fg(Color::Rgb(10, 20, 30));
+        buffer[(0, 0)].set_symbol("你").set_style(style);
+        buffer[(1, 0)].set_symbol(" ").set_style(style);
+        buffer[(2, 0)].set_symbol("a").set_style(style);
+        buffer[(3, 0)].set_symbol("b").set_style(style);
+
+        let visible: Vec<&str> = display_cells(&buffer.content)
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(visible, vec!["你", "a", "b"]);
+
+        let mut ansi = Vec::new();
+        write_row_ansi(&mut ansi, &buffer.content).unwrap();
+        assert_eq!(
+            String::from_utf8(ansi).unwrap(),
+            "\x1b[0;38;2;10;20;30m你ab\x1b[0m\n"
+        );
+    }
 }

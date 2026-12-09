@@ -15,7 +15,6 @@
 //! refresh health.
 
 mod animation;
-mod ansi;
 mod chrome;
 mod compose;
 mod fmt;
@@ -32,7 +31,6 @@ mod theme;
 mod ui_state;
 
 use self::animation::{AnimationCadence, animation_cadence};
-use self::ansi::{infallible, write_buffer_line_ansi};
 use self::chrome::{hairline_rule, help_lines};
 #[cfg(test)]
 pub(in crate::sidebar_pane) use self::compose::compose_lines;
@@ -54,6 +52,7 @@ pub(in crate::sidebar_pane) use self::ui_state::{
     Browse, DashboardTab, FrozenOrder, FrozenRow, LayoutFreeze,
 };
 pub(in crate::sidebar_pane) use crate::sidebar_pane::view::BodyFilter;
+use crate::tui::write_buffer_line_ansi;
 use odometer::CLICK_PHASES;
 pub(in crate::sidebar_pane) use odometer::{CostRolls, TallyAnim};
 pub(in crate::sidebar_pane) use scroll_ease::{SCROLL_EASE_FRAME, ScrollEase};
@@ -762,6 +761,13 @@ fn render_line_ansi<W: Write>(
         return Ok(());
     }
     write_buffer_line_ansi(&mut writer, buffer)
+}
+
+fn infallible<T>(result: Result<T, std::convert::Infallible>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(err) => match err {},
+    }
 }
 
 #[cfg(test)]

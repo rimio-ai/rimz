@@ -4,7 +4,8 @@ use std::io::{self, Write};
 
 use ratatui::buffer::{Buffer, Cell};
 
-use super::{UiState, ansi};
+use super::UiState;
+use crate::tui;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::sidebar_pane) struct SectionLabel(pub(super) String);
@@ -28,7 +29,7 @@ impl FrameRow<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(in crate::sidebar_pane) fn plain_text(&self) -> String {
         let mut text = String::with_capacity(self.cells.len());
-        for cell in ansi::display_cells(self.cells) {
+        for cell in tui::display_cells(self.cells) {
             for part in anstream::adapter::strip_str(cell.symbol()) {
                 text.push_str(part);
             }
@@ -37,7 +38,7 @@ impl FrameRow<'_> {
     }
 
     pub(in crate::sidebar_pane) fn write_ansi<W: Write>(&self, writer: &mut W) -> io::Result<()> {
-        ansi::write_row_ansi(writer, self.cells)
+        tui::write_row_ansi(writer, self.cells)
     }
 }
 
