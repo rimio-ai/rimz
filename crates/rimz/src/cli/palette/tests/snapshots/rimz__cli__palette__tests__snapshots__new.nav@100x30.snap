@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
   planner         claude · fable · high                   │
   prompter        antigravity · neon · high              ↓│
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch coder                              j k move  / type  ⏎ next: where  esc close
+ $ rimz agents launch coder                              esc close  ⏎ next: where  / type  j k move

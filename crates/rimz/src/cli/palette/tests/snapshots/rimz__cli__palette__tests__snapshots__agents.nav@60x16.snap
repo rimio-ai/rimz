@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
   @open-river     claude  stage the file split         idle
   @deft-forge     codex   ralph schema                 idle↓
  #main · branch main · success
- $ rimz pane focus @early-flare#main       j k move  / type
+ $ rimz pane focus @early-flare#main              esc close

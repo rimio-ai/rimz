@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  branch stage-file · @open-river
- $ rimz pane focus @open-river#stage-file
+ $ rimz pane focus @…en-river#stage-file  ⏎ go to first card

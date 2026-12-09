@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz agents launch brainstormer -w engine-dedup --prompt 'make the palette footer show the exac…'
+ $ rimz agents launch brainstormer -w engine-dedup --prompt 'make the palette…'  ⏎ launch  esc back
