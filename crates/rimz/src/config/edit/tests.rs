@@ -794,6 +794,9 @@ fn validates_config_key_read_and_write_surfaces() {
         "agents.pets.enabled",
         "notifications.handler",
         "notifications.handler.command",
+        "palette",
+        "palette.pins",
+        "palette.pins.profile",
         "theme.providers.claude.nope",
         "theme.animations",
         "theme.animations.nope.frames",
@@ -4131,6 +4134,9 @@ fn unset_refuses_what_set_refuses_and_named_accounts() {
     for (key, reason) in [
         ("agents.profiles.coder", "edit "),
         ("notifications.handler", "is an array of tables"),
+        ("palette", "contains the array of tables `palette.pins`"),
+        ("palette.pins", "is an array of tables"),
+        ("palette.pins.profile", "is an array of tables"),
         ("loop", "is the whole of"),
         ("accounts.claude.work", "rimz accounts remove claude work"),
         ("accounts.claude", "rimz accounts remove claude <name>"),
@@ -4423,4 +4429,362 @@ units = 500
             .as_integer(),
         Some(500)
     );
+}
+
+#[test]
+fn palette_pins_set_unset_get_and_merge_match_array_of_tables_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+
+    for key in ["palette.pins", "palette.pins.profile"] {
+        let err = editor.set(key, "coder").unwrap_err().to_string();
+        assert!(
+            err.starts_with(&format!("config key `{key}` is an array of tables; edit ")),
+            "{key}: {err}"
+        );
+    }
+
+    assert!(matches!(
+        editor.get(Some("palette.pins")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+    assert!(matches!(
+        editor.get(Some("palette.pins.profile")),
+        Err(ConfigEditErr::UnknownKey { .. })
+    ));
+
+    std::fs::write(
+        &path,
+        "[[palette.pins]]\nprofile = \"coder\"\n\n[[palette.pins]]\nprofile = \"brainstormer\"\nmodel = \"neon\"\neffort = \"high\"\nmode = \"yolo\"\n",
+    )
+    .unwrap();
+    let got = editor.get(Some("palette.pins")).unwrap();
+    let pins = got.as_array().expect("palette.pins array");
+    assert_eq!(pins.len(), 2);
+
+    let report = editor.merge_defaults().unwrap();
+    assert!(report.files[0].skipped.is_empty(), "{report:?}");
+    let config = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
+    assert_eq!(config.palette.pins().len(), 2);
+    assert_eq!(config.palette.pins()[0].profile(), "coder");
+    assert_eq!(
+        config.palette.pins()[1].display_text(),
+        "brainstormer · neon · high · yolo"
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\n[[palette.pins]]\n"), "{text}");
+    assert!(
+        text.find("[palette]") < text.find("\n[[palette.pins]]\n")
+            && text.find("\n[[palette.pins]]\n") < text.find("[web]"),
+        "merged pins should stay under [palette] before [web]:\n{text}"
+    );
+}
+
+#[test]
+fn append_and_remove_pin_preserve_comments_and_report_noops() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+
+    let coder = super::super::CombinationKey::for_profile("coder").unwrap();
+    let brainstormer = super::super::CombinationKey::new(super::super::CombinationFields {
+        profile: "brainstormer".to_owned(),
+        model: Some("neon".to_owned()),
+        effort: Some("high".to_owned()),
+        fast: Some(true),
+        mode: Some(crate::agents::definition::PermissionMode::Yolo),
+        ..super::super::CombinationFields::default()
+    })
+    .unwrap();
+
+    // Removing from a missing file is a no-op and writes nothing.
+    assert!(!editor.remove_pin(&coder).unwrap());
+    assert!(!path.exists());
+
+    // Start with a commented config containing [palette] and [web].
+    std::fs::write(
+        &path,
+        "# top comment\n[sidebar]\nspend_window = \"today\" # keep inline\n\n[palette]\n# palette notes\n\n[web]\n# web notes\nport = 8200\n",
+    )
+    .unwrap();
+
+    assert!(editor.append_pin(&coder).unwrap());
+    let after_first = std::fs::read_to_string(&path).unwrap();
+    assert!(after_first.contains("# top comment"), "{after_first}");
+    assert!(after_first.contains("# keep inline"), "{after_first}");
+    assert!(after_first.contains("# palette notes"), "{after_first}");
+    assert!(after_first.contains("# web notes"), "{after_first}");
+    assert!(
+        after_first.find("[palette]") < after_first.find("[[palette.pins]]")
+            && after_first.find("[[palette.pins]]") < after_first.find("[web]"),
+        "pin should land under [palette] before [web]:\n{after_first}"
+    );
+
+    // Duplicate append is a no-op and leaves bytes identical.
+    assert!(!editor.append_pin(&coder).unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after_first);
+
+    // Second pin appends after the first and stays before [web].
+    assert!(editor.append_pin(&brainstormer).unwrap());
+    let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
+    assert_eq!(
+        loaded.palette.pins(),
+        &[coder.clone(), brainstormer.clone()]
+    );
+    let after_second = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after_second.rfind("[[palette.pins]]") < after_second.find("[web]"),
+        "second pin should stay before [web]:\n{after_second}"
+    );
+
+    // Removing an absent pin is a no-op.
+    let absent = super::super::CombinationKey::for_profile("reviewer").unwrap();
+    assert!(!editor.remove_pin(&absent).unwrap());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after_second);
+
+    // Removing the first pin keeps the second and all surrounding comments.
+    assert!(editor.remove_pin(&coder).unwrap());
+    let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
+    assert_eq!(loaded.palette.pins(), std::slice::from_ref(&brainstormer));
+    let after_remove_first = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after_remove_first.contains("# palette notes"),
+        "{after_remove_first}"
+    );
+    assert!(
+        after_remove_first.contains("# web notes"),
+        "{after_remove_first}"
+    );
+
+    // Removing the last pin leaves the file valid and keeps surrounding comments.
+    assert!(editor.remove_pin(&brainstormer).unwrap());
+    let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
+    assert!(loaded.palette.pins().is_empty());
+    let after_remove_all = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after_remove_all.contains("# top comment"),
+        "{after_remove_all}"
+    );
+    assert!(
+        after_remove_all.contains("# palette notes"),
+        "{after_remove_all}"
+    );
+    assert!(
+        after_remove_all.contains("# web notes"),
+        "{after_remove_all}"
+    );
+    assert!(!editor.remove_pin(&brainstormer).unwrap());
+}
+
+#[test]
+fn append_pin_keeps_existing_broken_pin_and_refuses_non_array_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+    let coder = super::super::CombinationKey::for_profile("coder").unwrap();
+
+    std::fs::write(
+        &path,
+        "[[palette.pins]]\nprofile = \"broken\"\nmodel = \"neon\"\ntier = \"senior\"\n",
+    )
+    .unwrap();
+    assert!(editor.append_pin(&coder).unwrap());
+    let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
+    assert_eq!(loaded.palette.pins(), std::slice::from_ref(&coder));
+    assert_eq!(loaded.palette.invalid_pins().len(), 1);
+    assert_eq!(loaded.palette.invalid_pins()[0].index, 1);
+
+    // Removing the valid pin leaves the broken row untouched.
+    assert!(editor.remove_pin(&coder).unwrap());
+    let loaded = MachineConfig::load_from(&path, editor.files.agents_home()).unwrap();
+    assert!(loaded.palette.pins().is_empty());
+    assert_eq!(loaded.palette.invalid_pins().len(), 1);
+
+    // A non-array palette.pins is refused on append rather than overwritten.
+    std::fs::write(&path, "[palette]\npins = \"coder\"\n").unwrap();
+    assert!(matches!(
+        editor.append_pin(&coder),
+        Err(ConfigEditErr::DocumentShape { .. })
+    ));
+}
+
+#[test]
+fn concurrent_core_pin_and_set_edits_serialize_under_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let agents = dir.path().join("agents-home");
+    std::fs::write(&path, "[sidebar]\nspend_window = \"session\"\n").unwrap();
+
+    let workers = 8usize;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers + 1));
+    let mut handles = Vec::with_capacity(workers + 1);
+    for idx in 0..workers {
+        let editor = ConfigEditor::new(MachineConfigFiles::from_paths(&path, &agents));
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            let key = super::super::CombinationKey::for_profile(format!("prof-{idx}")).unwrap();
+            barrier.wait();
+            assert!(editor.append_pin(&key).unwrap());
+        }));
+    }
+    {
+        let editor = ConfigEditor::new(MachineConfigFiles::from_paths(&path, &agents));
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            editor.set("sidebar.spend_window", "today").unwrap();
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker finished cleanly");
+    }
+
+    let loaded = MachineConfig::load_from(&path, &agents).unwrap();
+    assert_eq!(loaded.sidebar.spend_window, crate::SpendWindowMode::Today);
+    let profiles: std::collections::BTreeSet<&str> = loaded
+        .palette
+        .pins()
+        .iter()
+        .map(super::super::CombinationKey::profile)
+        .collect();
+    let expected: std::collections::BTreeSet<String> =
+        (0..workers).map(|idx| format!("prof-{idx}")).collect();
+    let expected_refs: std::collections::BTreeSet<&str> =
+        expected.iter().map(String::as_str).collect();
+    assert_eq!(profiles, expected_refs);
+}
+
+#[test]
+fn pin_edits_invalidate_core_and_full_config_memos_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let agents = dir.path().join("agents-home");
+    std::fs::write(&path, "[sidebar]\nspend_window = \"session\"\n").unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(&path, &agents));
+    let coder = super::super::CombinationKey::for_profile("coder").unwrap();
+
+    // Warm both CORE_MEMO and LOAD_MEMO.
+    assert!(
+        super::super::read_core_lenient(&path)
+            .palette
+            .pins()
+            .is_empty()
+    );
+    assert!(
+        MachineConfig::load_lenient_with_memo(&path, &agents)
+            .palette
+            .pins()
+            .is_empty()
+    );
+
+    assert!(editor.append_pin(&coder).unwrap());
+    assert_eq!(
+        super::super::read_core_lenient(&path).palette.pins(),
+        std::slice::from_ref(&coder),
+        "CORE_MEMO must see the appended pin immediately"
+    );
+    assert_eq!(
+        MachineConfig::load_lenient_with_memo(&path, &agents)
+            .palette
+            .pins(),
+        std::slice::from_ref(&coder),
+        "LOAD_MEMO must see the appended pin immediately"
+    );
+
+    assert!(editor.remove_pin(&coder).unwrap());
+    assert!(
+        super::super::read_core_lenient(&path)
+            .palette
+            .pins()
+            .is_empty(),
+        "CORE_MEMO must see the removed pin immediately"
+    );
+    assert!(
+        MachineConfig::load_lenient_with_memo(&path, &agents)
+            .palette
+            .pins()
+            .is_empty(),
+        "LOAD_MEMO must see the removed pin immediately"
+    );
+}
+
+#[test]
+fn palette_parent_key_set_and_unset_are_refused_without_writing_and_get_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        &path,
+        dir.path().join("agents-home"),
+    ));
+
+    // When [palette] is absent, `get palette` stays a known unset key.
+    assert!(matches!(
+        editor.get(Some("palette")),
+        Err(ConfigEditErr::UnsetKey { ref key }) if key == "palette"
+    ));
+
+    let original = "\
+[[palette.pins]]
+profile = \"coder\"
+
+[[palette.pins]]
+profile = \"brainstormer\"
+model = \"neon\"
+";
+    std::fs::write(&path, original).unwrap();
+    let expected_parent_msg = format!(
+        "config key `palette` contains the array of tables `palette.pins`; edit {}",
+        path.display()
+    );
+
+    // `set palette ...` refuses with InvalidKey before writing.
+    for value in ["{ pins = \"garbage\" }", "coder"] {
+        let err = editor
+            .set("palette", value)
+            .expect_err(&format!("set palette {value} must refuse"));
+        assert!(
+            matches!(&err, ConfigEditErr::InvalidKey(msg) if msg == &expected_parent_msg),
+            "set palette {value}: expected InvalidKey({expected_parent_msg:?}), got {err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            original.as_bytes(),
+            "set palette {value} must leave config.toml byte-identical"
+        );
+    }
+
+    // `unset palette` refuses with InvalidKey before writing.
+    let err = editor
+        .unset("palette")
+        .expect_err("unset palette must refuse");
+    assert!(
+        matches!(&err, ConfigEditErr::InvalidKey(msg) if msg == &expected_parent_msg),
+        "unset palette: expected InvalidKey({expected_parent_msg:?}), got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original.as_bytes(),
+        "unset palette must leave config.toml byte-identical"
+    );
+
+    // `get palette` still reads the table and its pins.
+    let got = editor
+        .get(Some("palette"))
+        .expect("get palette must succeed");
+    let pins = got
+        .as_table()
+        .and_then(|table| table.get("pins"))
+        .and_then(toml::Value::as_array)
+        .expect("palette.pins array");
+    assert_eq!(pins.len(), 2, "{got:?}");
 }

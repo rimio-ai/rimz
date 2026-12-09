@@ -138,6 +138,14 @@ impl ConfigEditor {
         Self { files }
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_home(home: &Path) -> Self {
+        Self::new(MachineConfigFiles::from_paths(
+            home.join(super::CONFIG_FILE),
+            home.to_path_buf(),
+        ))
+    }
+
     pub fn files(&self) -> &MachineConfigFiles {
         &self.files
     }
@@ -185,7 +193,7 @@ impl ConfigEditor {
         validate_set_key(&self.files, &key)?;
         let kind = file_kind_for_key(&key);
         let file = self.files.file(kind);
-        with_loop_lock(kind, file.path(), || {
+        with_edit_lock(kind, file.path(), || {
             let existing = read_existing(file.path())?;
             let text = existing.as_deref().unwrap_or(file.template());
             let mut doc = parse_document(file.path(), text)?;
@@ -246,7 +254,7 @@ impl ConfigEditor {
         let path = key;
         let key = path.join(".");
         let unchanged = format!("unset {key}  (unchanged)");
-        with_loop_lock(kind, file.path(), || {
+        with_edit_lock(kind, file.path(), || {
             let Some(existing) = read_existing(file.path())? else {
                 return Ok(unchanged);
             };
@@ -343,8 +351,11 @@ impl ConfigEditor {
         history: Option<super::AccountHistory>,
         label: Option<&str>,
     ) -> Result<()> {
-        let text = self.named_account_text(kind, name, home, history, label)?;
-        write(self.files.core_path(), text.as_bytes())
+        let path = self.files.core_path();
+        with_edit_lock(MachineConfigFileKind::Core, path, || {
+            let text = self.named_account_text(kind, name, home, history, label)?;
+            write_file(MachineConfigFileKind::Core, path, text.as_bytes())
+        })
     }
 
     /// Check the update [`Self::upsert_named_account`] would make to a
@@ -416,14 +427,20 @@ impl ConfigEditor {
                 .map(|_| ());
         }
         let file = self.files.file(MachineConfigFileKind::Core);
-        let Some(text) = read_existing(file.path())? else {
-            return Ok(());
-        };
-        let mut doc = parse_document(file.path(), &text)?;
-        if clear_account_use(&mut doc, kind, None)? {
-            write(file.path(), doc.to_string().as_bytes())?;
-        }
-        Ok(())
+        with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
+            let Some(text) = read_existing(file.path())? else {
+                return Ok(());
+            };
+            let mut doc = parse_document(file.path(), &text)?;
+            if clear_account_use(&mut doc, kind, None)? {
+                write_file(
+                    MachineConfigFileKind::Core,
+                    file.path(),
+                    doc.to_string().as_bytes(),
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Drop `[accounts.<kind>.<name>]`, and the kind table with it once it
@@ -434,29 +451,212 @@ impl ConfigEditor {
         name: &crate::ids::LoginName,
     ) -> Result<bool> {
         let file = self.files.file(MachineConfigFileKind::Core);
-        let Some(text) = read_existing(file.path())? else {
-            return Ok(false);
-        };
-        let mut doc = parse_document(file.path(), &text)?;
-        let kinds = vec!["accounts".to_owned(), kind.to_string()];
-        let key = [kinds.as_slice(), &[name.to_string()]].concat();
-        if !preserve_removed_table_comments(&mut doc, &key, false, |doc| {
-            Ok(table_at_mut(doc, &kinds)?
-                .remove(name.as_str())
-                .unwrap_or_default())
-        })? {
-            return Ok(false);
-        }
-        if table_at_mut(&mut doc, &kinds)?.is_empty() {
-            preserve_removed_table_comments(&mut doc, &kinds, false, |doc| {
-                Ok(table_at_mut(doc, &kinds[..1])?
-                    .remove(kind.as_str())
+        with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
+            let Some(text) = read_existing(file.path())? else {
+                return Ok(false);
+            };
+            let mut doc = parse_document(file.path(), &text)?;
+            let kinds = vec!["accounts".to_owned(), kind.to_string()];
+            let key = [kinds.as_slice(), &[name.to_string()]].concat();
+            if !preserve_removed_table_comments(&mut doc, &key, false, |doc| {
+                Ok(table_at_mut(doc, &kinds)?
+                    .remove(name.as_str())
                     .unwrap_or_default())
-            })?;
-        }
-        clear_account_use(&mut doc, kind, Some(name))?;
-        write(file.path(), doc.to_string().as_bytes())?;
-        Ok(true)
+            })? {
+                return Ok(false);
+            }
+            if table_at_mut(&mut doc, &kinds)?.is_empty() {
+                preserve_removed_table_comments(&mut doc, &kinds, false, |doc| {
+                    Ok(table_at_mut(doc, &kinds[..1])?
+                        .remove(kind.as_str())
+                        .unwrap_or_default())
+                })?;
+            }
+            clear_account_use(&mut doc, kind, Some(name))?;
+            write_file(
+                MachineConfigFileKind::Core,
+                file.path(),
+                doc.to_string().as_bytes(),
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Append `key` to `[[palette.pins]]` in `config.toml` if not already present.
+    /// Reports whether the file was changed.
+    pub fn append_pin(&self, key: &super::CombinationKey) -> Result<bool> {
+        let file = self.files.file(MachineConfigFileKind::Core);
+        with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
+            let text = read_config_or_template(file.path(), file.template())?;
+            let mut doc = parse_document(file.path(), &text)?;
+            let palette_path = ["palette".to_owned()];
+            let pins_path = ["palette".to_owned(), "pins".to_owned()];
+            if let Some(palette) = doc.get("palette")
+                && palette.as_table_like().is_none()
+            {
+                return Err(ConfigEditErr::DocumentShape {
+                    segment: "palette".to_owned(),
+                });
+            }
+            if let Some(pins) = item_at(&doc, &pins_path) {
+                match pins {
+                    Item::ArrayOfTables(blocks) => {
+                        if blocks.iter().any(|block| pin_table_matches(block, key)) {
+                            return Ok(false);
+                        }
+                    }
+                    Item::Value(Value::Array(array)) => {
+                        if array.iter().any(|value| pin_value_matches(value, key)) {
+                            return Ok(false);
+                        }
+                    }
+                    Item::None => {}
+                    _ => {
+                        return Err(ConfigEditErr::DocumentShape {
+                            segment: "palette.pins".to_owned(),
+                        });
+                    }
+                }
+            }
+            convert_inline_tables(&mut doc, &palette_path)?;
+            match item_at(&doc, &pins_path) {
+                Some(Item::ArrayOfTables(blocks)) => {
+                    let after = blocks
+                        .iter()
+                        .filter_map(Table::position)
+                        .max()
+                        .unwrap_or_else(|| last_table_position(doc.as_table()));
+                    let insert_pos = after + 1;
+                    for_each_table_mut(doc.as_table_mut(), &mut |table| {
+                        if let Some(at) = table.position().filter(|at| *at >= insert_pos) {
+                            table.set_position(Some(at + 1));
+                        }
+                    });
+                    let mut new_block = pin_table(key);
+                    new_block.set_position(Some(insert_pos));
+                    new_block.decor_mut().set_prefix("\n");
+                    if let Some(Item::ArrayOfTables(blocks)) = doc
+                        .get_mut("palette")
+                        .and_then(Item::as_table_like_mut)
+                        .and_then(|palette| palette.get_mut("pins"))
+                    {
+                        blocks.push(new_block);
+                    }
+                }
+                Some(Item::Value(Value::Array(_))) => {
+                    if let Some(Item::Value(Value::Array(array))) = doc
+                        .get_mut("palette")
+                        .and_then(Item::as_table_like_mut)
+                        .and_then(|palette| palette.get_mut("pins"))
+                    {
+                        array.push(Value::InlineTable(pin_inline_table(key)));
+                    }
+                }
+                _ => {
+                    let mut blocks = ArrayOfTables::new();
+                    blocks.push(pin_table(key));
+                    set_item_keeping_comments(&mut doc, &pins_path, Item::ArrayOfTables(blocks))?;
+                }
+            }
+            let rendered = doc.to_string();
+            validate_merged_text(file.path(), &rendered, self.files.agents_home())?;
+            write_file(
+                MachineConfigFileKind::Core,
+                file.path(),
+                rendered.as_bytes(),
+            )?;
+            Ok(true)
+        })
+    }
+
+    /// Remove `key` from `[[palette.pins]]` in `config.toml` if present.
+    /// Reports whether the file was changed.
+    pub fn remove_pin(&self, key: &super::CombinationKey) -> Result<bool> {
+        let file = self.files.file(MachineConfigFileKind::Core);
+        with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
+            let Some(existing) = read_existing(file.path())? else {
+                return Ok(false);
+            };
+            let mut doc = parse_document(file.path(), &existing)?;
+            let palette_path = ["palette".to_owned()];
+            let pins_path = ["palette".to_owned(), "pins".to_owned()];
+            let matches: Vec<usize> = match item_at(&doc, &pins_path) {
+                Some(Item::ArrayOfTables(blocks)) => blocks
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, block)| pin_table_matches(block, key))
+                    .map(|(index, _)| index)
+                    .collect(),
+                Some(Item::Value(Value::Array(array))) => array
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, value)| pin_value_matches(value, key))
+                    .map(|(index, _)| index)
+                    .collect(),
+                _ => return Ok(false),
+            };
+            if matches.is_empty() {
+                return Ok(false);
+            }
+            convert_inline_tables(&mut doc, &palette_path)?;
+            let became_empty = match item_at(&doc, &pins_path) {
+                Some(Item::ArrayOfTables(_)) => {
+                    let mut became_empty = false;
+                    preserve_removed_table_comments(&mut doc, &pins_path, false, |doc| {
+                        let Some(palette) = doc.get_mut("palette").and_then(Item::as_table_mut)
+                        else {
+                            return Ok(Item::None);
+                        };
+                        let mut dropped = ArrayOfTables::new();
+                        if let Some(Item::ArrayOfTables(blocks)) = palette.get_mut("pins") {
+                            let mut kept = ArrayOfTables::new();
+                            let old = std::mem::replace(blocks, ArrayOfTables::new());
+                            for (index, block) in old.into_iter().enumerate() {
+                                if matches.contains(&index) {
+                                    dropped.push(block);
+                                } else {
+                                    kept.push(block);
+                                }
+                            }
+                            *blocks = kept;
+                            became_empty = blocks.is_empty();
+                        }
+                        Ok(Item::ArrayOfTables(dropped))
+                    })?;
+                    became_empty
+                }
+                Some(Item::Value(Value::Array(_))) => match doc
+                    .get_mut("palette")
+                    .and_then(Item::as_table_mut)
+                    .and_then(|palette| palette.get_mut("pins"))
+                {
+                    Some(Item::Value(Value::Array(array))) => {
+                        for &index in matches.iter().rev() {
+                            array.remove(index);
+                        }
+                        array.is_empty()
+                    }
+                    _ => false,
+                },
+                _ => return Ok(false),
+            };
+            if became_empty
+                && let Some(palette) = doc.get_mut("palette").and_then(Item::as_table_mut)
+            {
+                palette.remove("pins");
+                if palette.is_empty() && !renders_header(palette) {
+                    doc.remove("palette");
+                }
+            }
+            let rendered = doc.to_string();
+            validate_merged_text(file.path(), &rendered, self.files.agents_home())?;
+            write_file(
+                MachineConfigFileKind::Core,
+                file.path(),
+                rendered.as_bytes(),
+            )?;
+            Ok(true)
+        })
     }
 
     /// Write the shipped template for each file. Without `force` a file that
@@ -469,7 +669,7 @@ impl ConfigEditor {
             if !force && entry_exists(file.path())? {
                 continue;
             }
-            with_loop_lock(kind, file.path(), || {
+            with_edit_lock(kind, file.path(), || {
                 if !force && entry_exists(file.path())? {
                     return Ok(());
                 }
@@ -483,29 +683,35 @@ impl ConfigEditor {
 
     pub fn retire_idle_compact_keys(&self) -> Result<Vec<String>> {
         let file = self.files.file(MachineConfigFileKind::Core);
-        let Some(text) = read_existing(file.path())? else {
-            return Ok(Vec::new());
-        };
-        let mut doc = parse_document(file.path(), &text)?;
-        let Some(harness) = doc.get_mut("harness").and_then(Item::as_table_like_mut) else {
-            return Ok(Vec::new());
-        };
-        let mut removed = Vec::new();
-        if harness.remove("idle_compact_after").is_some() {
-            removed.push("harness.idle_compact_after".to_owned());
-        }
-        if let Some(mode) = harness
-            .get("idle_compact")
-            .and_then(Item::as_str)
-            .filter(|mode| mode.parse::<super::IdleCompact>().is_err())
-        {
-            removed.push(format!("harness.idle_compact = \"{mode}\""));
-            harness.remove("idle_compact");
-        }
-        if !removed.is_empty() {
-            write(file.path(), doc.to_string().as_bytes())?;
-        }
-        Ok(removed)
+        with_edit_lock(MachineConfigFileKind::Core, file.path(), || {
+            let Some(text) = read_existing(file.path())? else {
+                return Ok(Vec::new());
+            };
+            let mut doc = parse_document(file.path(), &text)?;
+            let Some(harness) = doc.get_mut("harness").and_then(Item::as_table_like_mut) else {
+                return Ok(Vec::new());
+            };
+            let mut removed = Vec::new();
+            if harness.remove("idle_compact_after").is_some() {
+                removed.push("harness.idle_compact_after".to_owned());
+            }
+            if let Some(mode) = harness
+                .get("idle_compact")
+                .and_then(Item::as_str)
+                .filter(|mode| mode.parse::<super::IdleCompact>().is_err())
+            {
+                removed.push(format!("harness.idle_compact = \"{mode}\""));
+                harness.remove("idle_compact");
+            }
+            if !removed.is_empty() {
+                write_file(
+                    MachineConfigFileKind::Core,
+                    file.path(),
+                    doc.to_string().as_bytes(),
+                )?;
+            }
+            Ok(removed)
+        })
     }
 
     pub fn merge_defaults(&self) -> Result<MergeReport> {
@@ -519,7 +725,7 @@ impl ConfigEditor {
     fn merge_one(&self, kind: MachineConfigFileKind) -> Result<FileMergeOutcome> {
         let file = self.files.file(kind);
         let path = file.path();
-        with_loop_lock(kind, path, || {
+        with_edit_lock(kind, path, || {
             let Some(old_text) = read_existing(path)? else {
                 validate_merged_text(path, file.template(), self.files.agents_home())?;
                 write_file(kind, path, file.template().as_bytes())?;
@@ -683,22 +889,39 @@ fn entry_exists(path: &Path) -> Result<bool> {
     })
 }
 
-/// Hold the task-store edit lock around edits of the machine `loop.toml`, so a
-/// detached `rimz loop run` cannot race `remove_at_root` against `config init`,
-/// `config set`/`unset`, or `setup` template merges.
-fn with_loop_lock<T>(
+fn core_edit_lock_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    path.with_file_name(name)
+}
+
+/// Hold the owning edit lock around edits of `config.toml` (sibling `config.toml.lock`)
+/// or the machine `loop.toml` (the task-store edit lock), so concurrent config or pin
+/// edits and a detached `rimz loop run` never interleave read-modify-write passes.
+fn with_edit_lock<T>(
     kind: MachineConfigFileKind,
     path: &Path,
     edit: impl FnOnce() -> Result<T>,
 ) -> Result<T> {
-    let _held = (kind == MachineConfigFileKind::Loop && path == super::MachineConfig::loop_path())
+    let _loop_lock = (kind == MachineConfigFileKind::Loop
+        && path == super::MachineConfig::loop_path())
+    .then(|| {
+        crate::harness::schedule::catalog::TaskCatalog::lock_edits().map_err(|source| {
+            ConfigEditErr::Lock {
+                path: path.to_path_buf(),
+                source,
+            }
+        })
+    })
+    .transpose()?;
+    let _core_lock = (kind == MachineConfigFileKind::Core)
         .then(|| {
-            crate::harness::schedule::catalog::TaskCatalog::lock_edits().map_err(|source| {
-                ConfigEditErr::Lock {
+            crate::disk::lock::WorkspaceLock::acquire(&core_edit_lock_path(path)).map_err(
+                |source| ConfigEditErr::Lock {
                     path: path.to_path_buf(),
                     source,
-                }
-            })
+                },
+            )
         })
         .transpose()?;
     edit()
@@ -706,10 +929,50 @@ fn with_loop_lock<T>(
 
 fn write_file(kind: MachineConfigFileKind, path: &Path, bytes: &[u8]) -> Result<()> {
     write(path, bytes)?;
-    if kind == MachineConfigFileKind::Loop {
-        super::forget_loop_memos();
+    match kind {
+        MachineConfigFileKind::Core => super::forget_core_memos(),
+        MachineConfigFileKind::Loop => super::forget_loop_memos(),
+        MachineConfigFileKind::Theme => {}
     }
     Ok(())
+}
+
+fn pin_table(key: &super::CombinationKey) -> Table {
+    let mut table = Table::new();
+    table.insert("profile", Item::Value(Value::from(key.profile())));
+    if let Some(model) = key.model() {
+        table.insert("model", Item::Value(Value::from(model)));
+    }
+    if let Some(tier) = key.tier() {
+        table.insert("tier", Item::Value(Value::from(tier.to_string())));
+    }
+    if let Some(harness) = key.harness() {
+        table.insert("harness", Item::Value(Value::from(harness)));
+    }
+    if let Some(effort) = key.effort() {
+        table.insert("effort", Item::Value(Value::from(effort)));
+    }
+    if let Some(fast) = key.fast() {
+        table.insert("fast", Item::Value(Value::from(fast)));
+    }
+    if let Some(mode) = key.mode() {
+        table.insert("mode", Item::Value(Value::from(mode.to_string())));
+    }
+    table
+}
+
+fn pin_inline_table(key: &super::CombinationKey) -> InlineTable {
+    table_to_inline(&pin_table(key))
+}
+
+fn pin_table_matches(table: &Table, key: &super::CombinationKey) -> bool {
+    pin_value_matches(&Value::InlineTable(table_to_inline(table)), key)
+}
+
+fn pin_value_matches(value: &Value, key: &super::CombinationKey) -> bool {
+    as_toml_value(value)
+        .and_then(|raw| super::palette::decode_pin_value(raw).ok())
+        .is_some_and(|decoded| decoded == *key)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -1278,9 +1541,9 @@ struct NewTablePlace {
     decor: Option<Decor>,
 }
 
-/// Place a newly rendered `[accounts.*]` or `[tasks.*]` header right after its
-/// section's last table, rather than at the end of the file. Later tables shift down
-/// one. The comments a section carries after its last table are stored as the next
+/// Place a newly rendered `[accounts.*]`, `[tasks.*]`, or `[[palette.pins]]` header
+/// right after its section's last table, rather than at the end of the file. Later tables shift
+/// down one. The comments a section carries after its last table are stored as the next
 /// header's prefix; the part up to its last blank line stays with the section, above
 /// the new header, and the next header keeps only the comments directly above it.
 /// Other sections, a section the document lacks, or one that ends the file, append.
@@ -1288,7 +1551,7 @@ fn place_new_table(doc: &mut DocumentMut, path: &[String]) -> NewTablePlace {
     let end = last_table_position(doc.as_table()) + 1;
     let section_last = path
         .first()
-        .filter(|section| matches!(section.as_str(), "accounts" | "tasks"))
+        .filter(|section| matches!(section.as_str(), "accounts" | "tasks" | "palette"))
         .and_then(|section| doc.as_table().get(section))
         .and_then(Item::as_table)
         .and_then(|section| {
@@ -1739,7 +2002,18 @@ fn validate_unset_key(files: &MachineConfigFiles, path: &[String]) -> Result<()>
 
 fn reject_reserved_set_key(path: &[String], core_path: &Path) -> Result<()> {
     let joined = path.join(".");
-    if matches!(path, [root, child, ..] if root == "notifications" && child == "handler") {
+    if matches!(path, [root] if root == "palette") {
+        return Err(ConfigEditErr::InvalidKey(format!(
+            "config key `palette` contains the array of tables `palette.pins`; edit {}",
+            core_path.display()
+        )));
+    }
+    if matches!(
+        path,
+        [root, child, ..]
+            if (root == "notifications" && child == "handler")
+                || (root == "palette" && child == "pins")
+    ) {
         return Err(ConfigEditErr::InvalidKey(format!(
             "config key `{joined}` is an array of tables; edit {}",
             core_path.display()
@@ -1831,7 +2105,8 @@ fn clear_account_use(
 }
 
 fn is_unknown_get_shape(path: &[String]) -> bool {
-    matches!(path, [root, child, ..] if (root == "agents" && matches!(child.as_str(), "profiles" | "teams")) || (root == "subagents" && child == "profiles"))
+    matches!(path, [root, child, _, ..] if root == "palette" && child == "pins")
+        || matches!(path, [root, child, ..] if (root == "agents" && matches!(child.as_str(), "profiles" | "teams")) || (root == "subagents" && child == "profiles"))
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "usage_limit_usd" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "budget" && path.len() > 3)
         || matches!(path, [root, child, _, ..] if root == "accounts" && child == "use" && path.len() > 3)

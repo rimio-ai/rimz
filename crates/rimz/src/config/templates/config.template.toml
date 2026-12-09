@@ -121,6 +121,17 @@
 # spend_window = "session"            # cockpit & provider headline window: "session", "24h", or "today"
 ## trunk = "develop"                  # optional preferred branch for worktree comparison stats
 
+[palette]
+# Pinned launch combinations, kept in file order.
+# Fields: profile (required), model or tier (not both), harness, effort, fast, mode (ask, auto-approve, yolo).
+## [[palette.pins]]
+## profile = "coder"
+## [[palette.pins]]
+## profile = "brainstormer"
+## model = "neon"
+## effort = "high"
+## mode = "yolo"
+
 [web]
 # Browser access through a writable daemon with named sign-in tokens and an always-on gate.
 # The gate listens on loopback by default; `rimz remote connect --web` forwards the private upstream over SSH.

@@ -61,6 +61,7 @@ mod lsp;
 mod mcps;
 mod mux;
 mod notifications;
+mod palette;
 mod pets;
 mod project_file;
 mod remote;
@@ -143,6 +144,7 @@ pub(crate) use notifications::{
 pub use notifications::{NotificationKind, NotificationsPrefs};
 #[cfg(test)]
 pub(crate) use notifications::{NotificationTrigger, NotifyCondition, NotifyHandler};
+pub use palette::{CombinationFields, CombinationKey, CombinationKeyErr, PaletteConfig, PinNotice};
 pub(crate) use pets::PetsGlyphMode;
 pub use pets::{CellAspect, PetsConfig};
 pub use project_file::{ProjectKeyNotice, project_key_notices};
@@ -297,6 +299,17 @@ static LOAD_MEMO: OnceLock<Mutex<Option<LoadMemo>>> = OnceLock::new();
 // Each narrow memo retains only the most recently requested path.
 static CORE_MEMO: OnceLock<Mutex<Option<FileMemo<CoreConfig>>>> = OnceLock::new();
 static LOOP_MEMO: OnceLock<Mutex<Option<FileMemo<LoopConfig>>>> = OnceLock::new();
+
+/// Drop the memos that hold `config.toml`, the core memo and the full machine load, so a read
+/// after this process's own write of it sees the write within their TTL too.
+pub(crate) fn forget_core_memos() {
+    if let Ok(mut memo) = CORE_MEMO.get_or_init(|| Mutex::new(None)).lock() {
+        *memo = None;
+    }
+    if let Ok(mut memo) = LOAD_MEMO.get_or_init(|| Mutex::new(None)).lock() {
+        *memo = None;
+    }
+}
 
 /// Drop the memos that hold `loop.toml`, the loop memo and the full machine load, so a read
 /// after this process's own write of it sees the write within their TTL too.
@@ -655,6 +668,8 @@ pub struct MachineConfig {
     pub remote_control: RemoteControlConfig,
     pub remote: RemoteConfig,
     pub notifications: NotificationsPrefs,
+    #[serde(default, skip_serializing_if = "PaletteConfig::is_empty")]
+    pub palette: PaletteConfig,
     pub sidebar: SidebarConfig,
     pub zellij: ZellijConfig,
     pub tmux: TmuxConfig,
@@ -925,6 +940,7 @@ impl MachineConfig {
             remote_control: core.remote_control,
             remote: core.remote,
             notifications: core.notifications,
+            palette: core.palette,
             sidebar: core.sidebar,
             zellij: core.zellij,
             tmux: core.tmux,
@@ -1419,6 +1435,7 @@ struct CoreConfig {
     remote_control: RemoteControlConfig,
     remote: RemoteConfig,
     notifications: NotificationsPrefs,
+    palette: PaletteConfig,
     sidebar: SidebarConfig,
     zellij: ZellijConfig,
     tmux: TmuxConfig,
