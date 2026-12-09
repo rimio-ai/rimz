@@ -108,10 +108,20 @@ pub enum ConfigEditErr {
 }
 
 fn unknown_key_message(key: &str) -> String {
-    match super::retired_redeem_fix(key) {
-        Some(fix) => format!("config key `{key}` is retired; {fix}"),
-        None => format!("unknown config key `{key}`"),
+    if let Some(fix) = super::retired_redeem_fix(key) {
+        return format!("config key `{key}` is retired; {fix}");
     }
+    // A `[tiers.display]` key is a model name, and a dotted one splits into more segments than
+    // the table holds.
+    if let Some(model) = key.strip_prefix("tiers.display.")
+        && model.contains('.')
+    {
+        return format!(
+            "config key `{key}` splits the model name `{model}` at its dots; write \
+             `\"{model}\" = \"<tier>\"` under `[tiers.display]` in ~/.rimz/config.toml instead"
+        );
+    }
+    format!("unknown config key `{key}`")
 }
 
 #[derive(Clone, Debug)]

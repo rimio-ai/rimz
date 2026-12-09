@@ -321,10 +321,25 @@ fn tier_display_entries_round_trip_and_refuse_invalid_tiers() {
         editor.set("tiers.display", "senior"),
         Err(ConfigEditErr::UnknownKey { .. })
     ));
-    assert!(matches!(
-        editor.set("tiers.display.deepseek-v4.1-flash", "junior"),
-        Err(ConfigEditErr::UnknownKey { .. })
-    ));
+    for err in [
+        editor
+            .set("tiers.display.deepseek-v4.1-flash", "junior")
+            .unwrap_err(),
+        editor
+            .unset("tiers.display.deepseek-v4.1-flash")
+            .unwrap_err(),
+        editor
+            .get(Some("tiers.display.deepseek-v4.1-flash"))
+            .unwrap_err(),
+    ] {
+        assert!(matches!(err, ConfigEditErr::UnknownKey { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(
+            message.contains(r#"`"deepseek-v4.1-flash" = "<tier>"`"#)
+                && message.contains("[tiers.display]"),
+            "a dotted model key should name the file form: {message}"
+        );
+    }
 
     editor.unset("tiers.display.argon").unwrap();
     assert!(matches!(
