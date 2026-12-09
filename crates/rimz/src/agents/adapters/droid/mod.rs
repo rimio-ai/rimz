@@ -28,9 +28,10 @@ use self::payloads::{
 use super::AgentHookClass;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanLabel, RemoteControlCapability, RequestStartRecord, ThreadKey,
-    ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, ThreadKey, ToolClassification,
+    TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, SessionSource, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal};
@@ -77,6 +78,10 @@ static DROID_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        hook_install: HookInstallSupport::Managed,
+        authoritative_account_spend: false,
+        realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,
+        account_login_surface: false,
         hook_context: Some(HookContextReply::HookSpecificOutput { event_name: false }),
         prompt_context: false,
         // Droid draws its own permission and question prompts; `Notification`

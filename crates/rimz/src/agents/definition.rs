@@ -2076,6 +2076,18 @@ pub struct Capabilities {
     /// RimZ reads the agent's live context fill (from hooks, statuslines,
     /// transcripts, or plugin context declarations).
     pub reads_live_context: bool,
+    /// Whether RimZ installs and manages the adapter's hooks, or hook wiring is
+    /// self-managed with a user-facing reason.
+    pub hook_install: HookInstallSupport,
+    /// Whether the adapter publishes authoritative account-level dollars safe
+    /// to enforce a provider-account budget.
+    pub authoritative_account_spend: bool,
+    /// Turn-end realtime-cost reconciliation policy when the hook carried no
+    /// live dollar figure of its own.
+    pub realtime_cost_reconciliation: RealtimeCostReconciliation,
+    /// Whether RimZ reads the adapter's login state for account rows (logged-out
+    /// status, login remediation, and plan labels).
+    pub account_login_surface: bool,
     /// The reply shape when the agent accepts additive model context in a
     /// native hook reply; `None` when it has no such channel.
     pub hook_context: Option<HookContextReply>,
@@ -2173,6 +2185,32 @@ pub struct NativeLifecycleSignals {
     pub compaction_ended: bool,
 }
 
+/// Whether RimZ installs and manages an adapter's hooks, or the user wires
+/// hooks outside RimZ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookInstallSupport {
+    /// RimZ installs, previews, audits, and uninstalls the adapter's hooks.
+    Managed,
+    /// Hooks are wired outside RimZ; `reason` is the user-facing message shown
+    /// when an install, uninstall, or doctor check asks about hook wiring.
+    SelfManaged { reason: &'static str },
+}
+
+/// How a turn end reconciles realtime session cost when the hook delivered no
+/// dollar total of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RealtimeCostReconciliation {
+    /// Do not price or reconcile realtime cost from the transcript.
+    None,
+    /// Recompute session cost from the transcript on turn end and replace any
+    /// prior live figure, even when the transcript stat is unchanged.
+    Replace,
+    /// Reconcile upward from the transcript when the transcript stat changed
+    /// or no live cost was recorded yet, without dragging down a higher live
+    /// figure.
+    Supplement,
+}
+
 /// A provider's own record of a turn's model request starting, read from its local
 /// transcript into `AgentContext::recorded_request_at`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2243,27 +2281,23 @@ impl AgentSpec {
         self.coverage.get(concern)
     }
 
-    /// Whether RimZ can install hooks this adapter executes.
+    /// Whether RimZ installs and manages hooks this adapter executes.
     pub const fn has_wired_hook_install(&self) -> bool {
-        self.concern_coverage(IntegrationConcern::HookInstall)
-            .is_wired()
+        matches!(self.capabilities.hook_install, HookInstallSupport::Managed)
     }
 
     /// User-facing reason shown when hook installation is unavailable.
     pub const fn hook_install_failure_detail(&self) -> Option<&'static str> {
-        match self.concern_coverage(IntegrationConcern::HookInstall) {
-            ConcernCoverage::Wired { .. } => None,
-            coverage => Some(coverage.detail()),
+        match self.capabilities.hook_install {
+            HookInstallSupport::Managed => None,
+            HookInstallSupport::SelfManaged { reason } => Some(reason),
         }
     }
 
     /// Whether this adapter publishes authoritative account-level dollars that
     /// can safely enforce a provider-account budget.
     pub fn has_authoritative_account_spend(&self) -> bool {
-        matches!(
-            self.concern_coverage(IntegrationConcern::AccountSpend),
-            ConcernCoverage::Wired { .. }
-        )
+        self.capabilities.authoritative_account_spend
     }
 
     /// The kind as a typed identity — the one sanctioned mint of an

@@ -38,10 +38,10 @@ use serde_json::Value;
 use super::AgentHookClass;
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel, RemoteControlCapability,
-    RequestStartRecord, SamePaneSessionPolicy, ThreadKey, ToolClassification,
-    TurnLifecycleReadiness, UserCoverage,
+    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanCapacities, PlanCapacity, PlanLabel,
+    RealtimeCostReconciliation, RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy,
+    ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, PROVIDER_REST_EVENT, decode_catalog_hook};
 use super::lifecycle::{LifecycleSignal, ToolEffect};
@@ -233,6 +233,10 @@ static ANTIGRAVITY_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        hook_install: HookInstallSupport::Managed,
+        authoritative_account_spend: false,
+        realtime_cost_reconciliation: RealtimeCostReconciliation::Supplement,
+        account_login_surface: true,
         // The `PreInvocation` reply injects a deadline warning or the
         // smart-compaction reminder as a system message the next model call
         // reads; `PostToolUse` replies carry no context.

@@ -88,6 +88,13 @@ fn adapter(hooks: Hooks, discovery: LocalSessionDiscovery, wired: bool) -> Agent
         kind: "unregistered",
         capabilities: definition::Capabilities {
             local_session_discovery: discovery,
+            hook_install: if wired {
+                definition::HookInstallSupport::Managed
+            } else {
+                definition::HookInstallSupport::SelfManaged {
+                    reason: "self-managed",
+                }
+            },
             ..base.capabilities
         },
         coverage: CoverageAnnotations {

@@ -24,9 +24,10 @@ use crate::agents::payload::decode_or_default;
 
 use super::definition::{
     AgentSpec, Brand, Capabilities, CapabilityLevel, ConcernCoverage, CoverageAnnotations,
-    HookContextReply, HookCoverage, LifecycleAnnotations, LocalSessionDiscovery,
-    NativeLifecycleSignals, PlanLabel, RemoteControlCapability, RequestStartRecord,
-    SamePaneSessionPolicy, ThreadKey, ToolClassification, TurnLifecycleReadiness, UserCoverage,
+    HookContextReply, HookCoverage, HookInstallSupport, LifecycleAnnotations,
+    LocalSessionDiscovery, NativeLifecycleSignals, PlanLabel, RealtimeCostReconciliation,
+    RemoteControlCapability, RequestStartRecord, SamePaneSessionPolicy, ThreadKey,
+    ToolClassification, TurnLifecycleReadiness, UserCoverage,
 };
 use super::hook_types::{HookEventSpec, decode_catalog_hook};
 use super::lifecycle::{AskKind, LifecycleSignal, ToolEffect};
@@ -105,6 +106,10 @@ static GROK_DESCRIPTOR: AgentSpec = AgentSpec {
         },
         observes_compaction: true,
         reads_live_context: true,
+        hook_install: HookInstallSupport::Managed,
+        authoritative_account_spend: true,
+        realtime_cost_reconciliation: RealtimeCostReconciliation::Replace,
+        account_login_surface: true,
         hook_context: Some(HookContextReply::HookSpecificOutput { event_name: false }),
         prompt_context: false,
         native_ask_ui: true,
