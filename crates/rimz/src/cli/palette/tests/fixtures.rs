@@ -87,6 +87,11 @@ pub(crate) const FIXTURES: &[PaletteFixture] = &[
         build: build_agents_nav,
     },
     PaletteFixture {
+        name: "agents.nav-filtered",
+        sizes: &[FixtureSize::L, FixtureSize::S],
+        build: build_agents_nav_filtered,
+    },
+    PaletteFixture {
         name: "agents.scrolled",
         sizes: &[FixtureSize::L],
         build: build_agents_scrolled,
@@ -889,6 +894,12 @@ fn build_agents_nav() -> PaletteState {
     state.refresh(room16(), true);
     state.selected = 4; // @early-flare
     state.input_mode = InputMode::Navigating;
+    state
+}
+
+fn build_agents_nav_filtered() -> PaletteState {
+    let mut state = build_agents_filtered();
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
     state
 }
 

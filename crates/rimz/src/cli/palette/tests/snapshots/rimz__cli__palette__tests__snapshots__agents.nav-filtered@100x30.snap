@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ palette                                                                                     j/k  6
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+▶ @ux-palette-r1  claude  palette UX round 1     running  │ @ux-palette-r1 · claude
+  @level-kernel   claude  palette overhaul       running  │ running
+  @early-flare    claude  palette pop-up brief   success  │ ───────────────────────────────────────
+  @simple-trace   codex   palette launch feasib… success  │ palette UX round 1
+  @prompt-mirror  claude  palette capture + lat… success  │ ───────────────────────────────────────
+  @novel-cobalt   codex   palette find/commands… success  │   where   #main · branch main
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @ux-palette-r1#main                    esc close  ⏎ go to pane  / type  j k move

@@ -5,7 +5,7 @@ expression: buffer_text(&buffer)
   Agents  [+ New]  > Commands                                                             rimz-7552
  +                                                                                          j/k  39
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- PROFILES                                             39  │ coder · claude
+ PROFILES                                                 │ coder · claude
   antigravity     antigravity                             │ Plans or takes a plan, delegates
   architect       claude · opus · xhigh                   │ implementation to subagents, and
   astra           codex · astra · high                    │ reviews and gates the diff. For one

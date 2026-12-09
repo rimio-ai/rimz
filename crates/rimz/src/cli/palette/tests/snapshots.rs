@@ -1,4 +1,4 @@
-//! Insta text snapshots across all 33 round1 fixtures plus targeted style assertions in colour
+//! Insta text snapshots across all 34 palette fixtures plus targeted style assertions in colour
 //! and no-colour renders.
 
 use std::collections::HashSet;
@@ -48,11 +48,11 @@ fn assert_all_reset(buffer: &Buffer) {
 
 #[test]
 fn fixture_table_matches_round1_section_4_inventory() {
-    assert_eq!(FIXTURES.len(), 33);
+    assert_eq!(FIXTURES.len(), 34);
     let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
-    assert_eq!(unique.len(), 33);
+    assert_eq!(unique.len(), 34);
     let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
-    assert_eq!(total_renders, 52);
+    assert_eq!(total_renders, 54);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         }
     }
 
-    // 4. Nav badge `j/k` and hidden cursor.
+    // 4. Nav badge `j/k`, hidden cursor, and dimmed query while navigating.
     for no_color in [false, true] {
         let buf = render_fixture_buffer(fixture("agents.nav"), FixtureSize::L, no_color);
         if no_color {
@@ -179,6 +179,24 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         assert!(buf[(badge_x, 1)].modifier.contains(Modifier::BOLD));
         if !no_color {
             assert_eq!(buf[(badge_x, 1)].fg, accent);
+        }
+
+        let nav_filtered =
+            render_fixture_buffer(fixture("agents.nav-filtered"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&nav_filtered);
+        }
+        assert!(!row_text(&nav_filtered, 1).contains('█'));
+        let nf_badge_x = find_substring_x(&nav_filtered, 1, "j/k");
+        let nf_query_x = find_substring_x(&nav_filtered, 1, "palette");
+        assert!(
+            nav_filtered[(nf_badge_x, 1)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        if !no_color {
+            assert_eq!(nav_filtered[(nf_badge_x, 1)].fg, accent);
+            assert_eq!(nav_filtered[(nf_query_x, 1)].fg, muted);
         }
     }
 

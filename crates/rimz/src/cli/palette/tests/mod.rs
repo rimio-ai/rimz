@@ -2557,3 +2557,114 @@ fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting
         "at the 24-col floor `⏎ run` must survive: {narrow_cmd_footer:?}"
     );
 }
+
+#[test]
+fn wrap_lines_keeps_backticked_span_on_one_line_when_it_fits() {
+    let mut unpub = PaletteState::new(Mode::Cards, None, "room");
+    unpub.refresh(Vec::new(), false);
+
+    // At both 100x30 (list content 55) and 60x16 (list content 57), wrap before the backticked
+    // command so `` `rimz sidebar repair` `` stays unbroken on one line.
+    for (width, height, first_body_y) in [(100u16, 30u16, 3u16), (60u16, 16u16, 2u16)] {
+        let buf = fixtures::render_state_buffer(&mut unpub, width, height, true);
+        let row = |y: u16| -> String { (0..width).map(|x| buf[(x, y)].symbol()).collect() };
+        let line1 = row(first_body_y);
+        let line2 = row(first_body_y + 1);
+        assert!(
+            line1.contains("no sidebar has published this room yet; run")
+                && !line1.contains("`rimz"),
+            "{width}x{height} line 1 should wrap before backticked span: {line1:?}"
+        );
+        assert!(
+            line2.contains("`rimz sidebar repair`"),
+            "{width}x{height} line 2 should hold whole backticked span: {line2:?}"
+        );
+    }
+
+    // When a backticked span is wider than the column, fall back to word wrapping instead of
+    // splitting words mid-token, and handle unmatched backticks normally.
+    let mut narrow = PaletteState::new(Mode::Cards, None, "room");
+    narrow.set_read_error(
+        "run `rimz agents launch brainstormer --from-trunk` or check `unmatched".to_owned(),
+    );
+    let buf = fixtures::render_state_buffer(&mut narrow, 32, 8, true);
+    let text = fixtures::buffer_text(&buf);
+    assert!(
+        text.contains("brainstormer"),
+        "oversized backticked span should still wrap on word boundaries: {text:?}"
+    );
+}
+
+#[test]
+fn right_aligned_columns_leave_a_blank_column_before_scroll_gutter() {
+    // Build a 16-card Agents list at 60x16 so row 13 carries the bottom scroll marker `↓`.
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    let mut many = Vec::new();
+    for id in 1..=16u32 {
+        let mut card = cards().remove(0);
+        card.id = id.to_string();
+        card.label = format!("@agent-{id:02}");
+        card.status = "running".to_owned();
+        many.push(card);
+    }
+    state.refresh(many, true);
+    let buf = fixtures::render_state_buffer(&mut state, 60, 16, true);
+    assert_eq!(buf[(59, 13)].symbol(), "↓", "gutter col 59 holds ↓");
+    assert_eq!(
+        buf[(58, 13)].symbol(),
+        " ",
+        "col 58 between status and scroll gutter must stay blank"
+    );
+    let row_line: String = (0..60).map(|x| buf[(x, 13)].symbol()).collect();
+    assert!(
+        row_line.ends_with("running ↓"),
+        "status must sit one column left of scroll gutter: {row_line:?}"
+    );
+
+    // Worktrees list also leaves col 58 blank between card count and gutter col 59.
+    let mut wt = PaletteState::new(Mode::Worktrees, None, "room");
+    wt.refresh(cards(), true);
+    let wt_buf = fixtures::render_state_buffer(&mut wt, 60, 16, true);
+    let wt_line: String = (0..60).map(|x| wt_buf[(x, 3)].symbol()).collect();
+    assert_eq!(wt_buf[(58, 3)].symbol(), " ", "worktree row col 58 blank");
+    assert!(
+        wt_line.ends_with("2 cards  "),
+        "worktree card count must leave one blank col before gutter: {wt_line:?}"
+    );
+}
+
+#[test]
+fn header_counts_appear_only_when_list_has_two_or_more_groups() {
+    // Single-group PROFILES omits header count (input line already carries `2`).
+    let mut profiles = launch_state(setup(), None);
+    let buf = fixtures::render_state_buffer(&mut profiles, 100, 30, true);
+    let header_line: String = (0..58).map(|x| buf[(x, 3)].symbol()).collect();
+    assert_eq!(
+        header_line.trim(),
+        "PROFILES",
+        "single-group PROFILES must not repeat count: {header_line:?}"
+    );
+
+    // Single-group WHERE omits header count.
+    profiles.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(profiles.launch_step(), Some(Step::Where));
+    let buf = fixtures::render_state_buffer(&mut profiles, 100, 30, true);
+    let where_header: String = (0..58).map(|x| buf[(x, 3)].symbol()).collect();
+    assert_eq!(
+        where_header.trim(),
+        "WHERE",
+        "single-group WHERE must not repeat count: {where_header:?}"
+    );
+
+    // Multi-group NEW WORKTREE + TAKEN keeps TAKEN's count.
+    profiles.selected = 3; // + new worktree
+    profiles.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(profiles.launch_step(), Some(Step::Name));
+    type_text(&mut profiles, "feat");
+    let buf = fixtures::render_state_buffer(&mut profiles, 100, 30, true);
+    let taken_header: String = (0..58).map(|x| buf[(x, 6)].symbol()).collect();
+    assert!(
+        taken_header.contains("TAKEN") && taken_header.trim_end().ends_with('1'),
+        "two-group NEW WORKTREE + TAKEN must keep TAKEN count: {taken_header:?}"
+    );
+}

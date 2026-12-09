@@ -4,9 +4,9 @@ expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands
  █                           16
-  @ux-palette-r1        running
-▶ @level-kernel         running
-  @sure-vista           success
-  @even-glyph           success↓
+  @ux-palette-r1       running
+▶ @level-kernel        running
+  @sure-vista          success
+  @even-glyph          success ↓
  #main · branch main · running
  $ rimz pane foc…vel-kernel#main

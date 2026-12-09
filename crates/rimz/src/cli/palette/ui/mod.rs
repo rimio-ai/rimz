@@ -876,27 +876,13 @@ pub(super) fn wrap_lines(text: &str, max_width: usize) -> Vec<String> {
     for paragraph in text.split('\n') {
         let mut current = String::new();
         let mut current_w = 0usize;
-        for word in paragraph.split_whitespace() {
-            let word_w = UnicodeWidthStr::width(word);
-            if current.is_empty() {
-                if word_w <= max_width {
-                    current.push_str(word);
-                    current_w = word_w;
-                } else {
-                    push_broken_word(&mut lines, &mut current, &mut current_w, word, max_width);
-                }
-            } else if current_w + 1 + word_w <= max_width {
-                current.push(' ');
-                current.push_str(word);
-                current_w += 1 + word_w;
+        for token in split_wrap_tokens(paragraph) {
+            if UnicodeWidthStr::width(token) <= max_width || !token.chars().any(char::is_whitespace)
+            {
+                push_wrap_unit(&mut lines, &mut current, &mut current_w, token, max_width);
             } else {
-                lines.push(std::mem::take(&mut current));
-                current_w = 0;
-                if word_w <= max_width {
-                    current.push_str(word);
-                    current_w = word_w;
-                } else {
-                    push_broken_word(&mut lines, &mut current, &mut current_w, word, max_width);
+                for word in token.split_whitespace() {
+                    push_wrap_unit(&mut lines, &mut current, &mut current_w, word, max_width);
                 }
             }
         }
@@ -905,6 +891,69 @@ pub(super) fn wrap_lines(text: &str, max_width: usize) -> Vec<String> {
         }
     }
     lines
+}
+
+fn split_wrap_tokens(paragraph: &str) -> Vec<&str> {
+    let mut tokens = Vec::new();
+    let mut idx = 0;
+    while idx < paragraph.len() {
+        while let Some(ch) = paragraph[idx..].chars().next()
+            && ch.is_whitespace()
+        {
+            idx += ch.len_utf8();
+        }
+        if idx >= paragraph.len() {
+            break;
+        }
+        let start = idx;
+        let mut in_backticks = false;
+        while let Some(ch) = paragraph[idx..].chars().next() {
+            if ch == '`' {
+                let after = idx + ch.len_utf8();
+                if in_backticks {
+                    in_backticks = false;
+                } else if paragraph[after..].contains('`') {
+                    in_backticks = true;
+                }
+            } else if ch.is_whitespace() && !in_backticks {
+                break;
+            }
+            idx += ch.len_utf8();
+        }
+        tokens.push(&paragraph[start..idx]);
+    }
+    tokens
+}
+
+fn push_wrap_unit(
+    lines: &mut Vec<String>,
+    current: &mut String,
+    current_w: &mut usize,
+    word: &str,
+    max_width: usize,
+) {
+    let word_w = UnicodeWidthStr::width(word);
+    if current.is_empty() {
+        if word_w <= max_width {
+            current.push_str(word);
+            *current_w = word_w;
+        } else {
+            push_broken_word(lines, current, current_w, word, max_width);
+        }
+    } else if *current_w + 1 + word_w <= max_width {
+        current.push(' ');
+        current.push_str(word);
+        *current_w += 1 + word_w;
+    } else {
+        lines.push(std::mem::take(current));
+        *current_w = 0;
+        if word_w <= max_width {
+            current.push_str(word);
+            *current_w = word_w;
+        } else {
+            push_broken_word(lines, current, current_w, word, max_width);
+        }
+    }
 }
 
 fn push_broken_word(

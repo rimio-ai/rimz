@@ -4,7 +4,7 @@ expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands                     rimz-7552
  + █                                                     39
- PROFILES                                               39
+ PROFILES
   antigravity     antigravity
   architect       claude · opus · xhigh
   astra           codex · astra · high

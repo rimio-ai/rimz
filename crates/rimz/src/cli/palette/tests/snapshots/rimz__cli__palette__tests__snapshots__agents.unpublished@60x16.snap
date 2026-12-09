@@ -4,8 +4,8 @@ expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                     rimz-7552
  █                                                        0
-  no sidebar has published this room yet; run `rimz sidebar
-  repair`
+  no sidebar has published this room yet; run
+  `rimz sidebar repair`
 
 
 
