@@ -154,13 +154,13 @@ rimz trust grant --harness [HARNESS,...] [--json]
 rimz trust grant --empty-dir [--harness HARNESS,...] [--json]
 ```
 
-A repository's `.rimz/config.toml` can declare language servers, agents, profiles, subagent profiles, teams, loop tasks, hooks, env, and accounts. RimZ hashes every field among them that runs a command, plus the `[accounts]` table that picks which provider account the room launches into, into the executable surface and applies the project config only while this machine holds a grant for that exact hash. The list of hashed fields is in [security and trust](../../guide/security.md#project-trust). Trust is per project root, as resolved from the current directory or [`--root`](../cli.md#global-flags).
+A repository's `.rimz/config.toml` can declare language servers, agents, profiles, subagent profiles, teams, loop tasks, hooks, env, and accounts, and `.rimz/workflows/<name>/` can ship repository workflows (each non-dot UTF-8 folder holding `workflow.js` or `workflow.toml`). RimZ hashes every command-running config field, the `[accounts]` table that picks which provider account the room launches into, and every file under each claiming repository workflow folder into one executable surface, and applies project config and repository workflows only while this machine holds a grant for that exact hash. The list of hashed fields is in [security and trust](../../guide/security.md#project-trust). Trust is per project root, as resolved from the current directory or [`--root`](../cli.md#global-flags).
 
 | Verb | What it does |
 | --- | --- |
-| `status` (the default) | Reads only. Re-hashes the live config and prints the state. |
-| `grant` | Pins the current hash and surface on this machine, and clears declined project and folder-trust birth prompts. When it replaces a grant for a different hash, it prints the surface diff. With no project config it creates no project grant and prints `no project config`; agent folder trust can still be granted. With `--empty-dir`, grants only machine-wide empty-directory folder trust, without pinning the project or clearing declined prompts. |
-| `revoke` | Deletes the project grant, leaving the project `untrusted` (or `no project config`). Does not modify agent configuration or revoke provider folder trust. |
+| `status` (the default) | Reads only. Re-hashes the live surface (`.rimz/config.toml` and claiming `.rimz/workflows/<name>/` folders) and prints the state. |
+| `grant` | Pins the current hash and surface on this machine, and clears declined project and folder-trust birth prompts. When it replaces a grant for a different hash, it prints the surface diff. With neither project config nor claiming repository workflows it creates no project grant and prints `no project config`; agent folder trust can still be granted. With `--empty-dir`, grants only machine-wide empty-directory folder trust, without pinning the project or clearing declined prompts. |
+| `revoke` | Deletes the project grant, leaving the project `untrusted` (or `no project config` when neither project config nor claiming repository workflows exist). Does not modify agent configuration or revoke provider folder trust. |
 
 All three exit 0 whatever the state, and 1 when the project config or a grant record cannot be read or parsed. When RimZ cannot resolve the folder-trust rows of a section, it prints `trust: agents: <error>` or `trust: empty-dir: <error>` on stderr, shows that section empty, and still exits 0. Two cases exit 1 instead: the `agents:` rows under `grant --harness`, and the empty-directory rows under `grant --empty-dir`. An agent grant also exits 1 when a named kind is unknown or undetected (`trust: KIND: unknown or undetected agent with folder trust`), names a restricted kind, or a write fails. It attempts the remaining selected kinds first, then ends with `one or more agent folder-trust grants failed`. `--json` works on each verb, before or after it. Previews, questions, and grant notices go to stderr.
 
@@ -184,14 +184,14 @@ Status adds an `empty-dir:` heading after the project's agent rows, then a `fold
 
 ### Trust states
 
-Every read re-hashes the config, so an edit shows on the next command with no background sweep. The human line and the `--json` `state` spell the states differently:
+Every read re-hashes the live surface, so an edit shows on the next command with no background sweep. The human line and the `--json` `state` spell the states differently:
 
 | Printed | `state` | Meaning |
 | --- | --- | --- |
-| `no project config` | `no_config` | No `.rimz/config.toml` at the project root; nothing to gate. |
-| `untrusted` | `untrusted` | Config present and no grant on this machine. Project config does not apply. |
-| `trusted` | `trusted` | The grant matches the live hash. Project config applies. |
-| `stale — executable surface changed since last grant` | `stale` | A hashed field changed since the grant. Treated as `untrusted` until you grant again. |
+| `no project config` | `no_config` | Neither `.rimz/config.toml` nor any claiming `.rimz/workflows/<name>/` folder exists at the project root; nothing to gate. |
+| `untrusted` | `untrusted` | Project config or claiming repository workflows present and no grant on this machine. Neither applies. |
+| `trusted` | `trusted` | The grant matches the live hash. Project config and repository workflows apply. |
+| `stale — executable surface changed since last grant` | `stale` | A hashed field or workflow file changed since the grant. Treated as `untrusted` until you grant again. |
 
 A trust-gated command refused in an `untrusted` or `stale` project names the fix: review with `rimz trust`, then approve with `rimz trust grant`.
 
@@ -215,14 +215,15 @@ trust: stale — executable surface changed since last grant
       + cargo test && ./deploy.sh
 ```
 
-The hash and grant lines appear only when they have a value. For project commands, `--json` prints one object with every key present:
+The `workflows`, hash, and grant lines appear only when they have a value. For project commands, `--json` prints one object with every key present:
 
 | Field | Value |
 | --- | --- |
 | `state` | `no_config`, `untrusted`, `trusted`, or `stale` |
 | `workspace_id` | The workspace id |
 | `project_root`, `config_path`, `record_path` | Absolute paths; `record_path` is the grant file under `~/.rimz/trust/` |
-| `current_hash` | `sha256:<hex>` of the live surface, or `null` with no config |
+| `workflows` | Sorted names of claiming repository workflow folders under `.rimz/workflows/` (`[]` when none) |
+| `current_hash` | `sha256:<hex>` of the live surface, or `null` when `state` is `no_config` |
 | `granted_hash`, `granted_at` | The grant's hash and RFC 3339 time, or `null` with no grant |
 | `surface_diff` | `null`, or an array of `{kind, path, granted, current}` where `kind` is `added`, `removed`, or `changed`, `path` is an array of segments, and `granted` or `current` is omitted when that side has no value |
 | `agents` | Folder-trust rows: `kind`, `login`, `state` (`decided`, `undecided`, or `restricted`); undecided rows add `key`, `path`, and `fix`; restricted rows add `key` and `fix` |
@@ -236,8 +237,8 @@ Three other commands ask for a grant or re-pin one:
 
 | Command | What it does about trust |
 | --- | --- |
-| `rimz start` that creates the room, from a terminal | Offers a grant, default no, when the project has config and no grant. A `stale` project gets no offer. Declining records the current hash, and RimZ asks again only after a hashed field changes. The rows are in [prompts at room birth](./getting-started.md#prompts-at-room-birth). |
+| `rimz start` that creates the room, from a terminal | Offers a grant, default no, when the project has config or claiming repository workflows and no grant. A `stale` project gets no offer. Declining records the current hash, and RimZ asks again only after a hashed field or workflow file changes. The rows are in [prompts at room birth](./getting-started.md#prompts-at-room-birth). |
 | `rimz loop fire` of a project task, from a terminal | When the project is `untrusted` or `stale`, prints the state (and the diff when `stale`) and asks `grant trust and fire?`. Without a terminal it refuses. |
-| `rimz loop add --project`, `remove`, and `rename` of a project task | From a `trusted` project or one with no config, re-pins the grant for their own edit without asking. Otherwise asks `grant trust now?` from a terminal, or prints a `rimz trust grant` hint. See [loop](./loop.md). |
+| `rimz loop add --project`, `remove`, and `rename` of a project task | From a `trusted` project or one with `no_config`, re-pins the grant for their own edit without asking. Otherwise asks `grant trust now?` from a terminal, or prints a `rimz trust grant` hint. See [loop](./loop.md). |
 
 How the grant record, the decline record, and launch-time enforcement work is in [project trust internals](../../internals/harness/trust.md).

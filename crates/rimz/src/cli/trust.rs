@@ -1,8 +1,9 @@
 //! `rimz trust` — manage project and provider folder-trust grants.
 //!
 //! Three subcommands: `status` (default), `grant`, `revoke`. Status re-hashes
-//! the live `.rimz/config.toml` every call, so a drifted hash surfaces as
-//! `stale` automatically — no separate sweep needed.
+//! the live `.rimz/config.toml` and claiming `.rimz/workflows/<name>/` folders
+//! every call, so a drifted hash surfaces as `stale` automatically — no
+//! separate sweep needed.
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -76,7 +77,7 @@ enum TrustSubcmd {
         )]
         _retired_agents: Option<Vec<String>>,
     },
-    /// Drop the trust grant; the next read of project config is untrusted.
+    /// Drop the trust grant; the next read of the project executable surface is untrusted.
     Revoke,
 }
 
@@ -258,6 +259,7 @@ struct ReportJson<'a> {
     project_root: String,
     config_path: String,
     record_path: String,
+    workflows: &'a [String],
     current_hash: Option<&'a str>,
     granted_hash: Option<&'a str>,
     granted_at: Option<String>,
@@ -280,6 +282,7 @@ fn print_json_report(
         project_root: report.project_root.display().to_string(),
         config_path: report.config_path.display().to_string(),
         record_path: report.record_path.display().to_string(),
+        workflows: &report.workflows,
         current_hash: report.current_hash.as_deref(),
         granted_hash: report.granted_hash.as_deref(),
         granted_at: report.granted_at.map(|t| t.to_string()),
@@ -315,6 +318,15 @@ fn print_project_report(report: &TrustReport) -> Result<()> {
         "record path",
         render::cell(report.record_path.display().to_string()),
     );
+    if !report.workflows.is_empty() {
+        let names = report
+            .workflows
+            .iter()
+            .map(|name| rimz::packs::one_line(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        kv.push("workflows", render::cell(names));
+    }
     if let Some(hash) = &report.current_hash {
         kv.push(
             "current hash",
@@ -421,6 +433,15 @@ pub(crate) fn offer_inline_grant(project_root: &Path, question: &str) -> Result<
         "  config: {}",
         render::home_relative(&report.config_path.display().to_string())
     )?;
+    if !report.workflows.is_empty() {
+        let names = report
+            .workflows
+            .iter()
+            .map(|name| rimz::packs::one_line(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "  workflows: {names}")?;
+    }
     render_surface_diff(
         &mut out,
         report.surface_diff.as_deref(),

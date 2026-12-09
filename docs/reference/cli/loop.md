@@ -281,7 +281,7 @@ A trusted project task wins over a machine task of the same name. While the proj
 
 | Trust before | Result |
 | --- | --- |
-| `trusted`, or no project config | Trust is granted again for the new config. `add` prints `trust: granted — task enabled and ready to fire`; `remove` and `rename` print `trust: kept`. |
+| `trusted`, or `no_config` (neither project config nor claiming repository workflows) | Trust is granted again for the new surface. `add` prints `trust: granted — task enabled and ready to fire`; `remove` and `rename` print `trust: kept`. |
 | `untrusted` or `stale`, stdin a terminal | The surface diff and `grant trust now?`. Accepting grants trust. |
 | `untrusted` or `stale`, no terminal, or declined | ``trust: <state> — project tasks stay inert until you run `rimz trust grant` (review with `rimz trust`)``. |
 

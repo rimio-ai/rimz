@@ -1065,6 +1065,36 @@ fn prompt_folder_trust(
     Ok(())
 }
 
+struct ProjectTrustCopy {
+    header: &'static str,
+    question: &'static str,
+    granted_notice: &'static str,
+    decline_line: &'static str,
+}
+
+fn project_trust_copy(offer: &rimz::trust::BirthPromptOffer) -> ProjectTrustCopy {
+    match (offer.has_config, !offer.summary.workflows.is_empty()) {
+        (false, _) => ProjectTrustCopy {
+            header: "This project ships workflows in .rimz/workflows/ that stay inert",
+            question: "Trust this project's workflows on this machine?",
+            granted_notice: "rimz: trusted — repository workflows are now active.",
+            decline_line: "RimZ won't ask again until .rimz/workflows/ changes.",
+        },
+        (true, true) => ProjectTrustCopy {
+            header: "This project ships .rimz/config.toml and .rimz/workflows/ that stay inert",
+            question: "Trust this project's config and workflows on this machine?",
+            granted_notice: "rimz: trusted — scheduled loops, project config, and repository workflows are now active.",
+            decline_line: "RimZ won't ask again until .rimz/config.toml or .rimz/workflows/ changes.",
+        },
+        (true, false) => ProjectTrustCopy {
+            header: "This project ships .rimz/config.toml with config that stays inert",
+            question: "Trust this project's config on this machine?",
+            granted_notice: "rimz: trusted — scheduled loops and project config are now active.",
+            decline_line: "RimZ won't ask again until .rimz/config.toml changes.",
+        },
+    }
+}
+
 fn prompt_project_trust(project_root: &Path) {
     let offer = match rimz::trust::birth_prompt(project_root) {
         Ok(Some(offer)) => offer,
@@ -1087,12 +1117,11 @@ fn prompt_project_trust(project_root: &Path) {
         tracing::warn!(error = %err, "trust birth prompt render failed");
         return;
     }
-    match confirm_with_default("Trust this project's config on this machine?", false) {
+    let copy = project_trust_copy(&offer);
+    match confirm_with_default(copy.question, false) {
         Ok(true) => match rimz::trust::grant(project_root) {
             Ok(_) => {
-                if let Err(err) = write_project_trust_notice(&[
-                    "rimz: trusted — scheduled loops and project config are now active.",
-                ]) {
+                if let Err(err) = write_project_trust_notice(&[copy.granted_notice]) {
                     tracing::warn!(error = %err, "trust grant notice failed");
                 }
             }
@@ -1115,7 +1144,7 @@ fn prompt_project_trust(project_root: &Path) {
             }
             if let Err(err) = write_project_trust_notice(&[
                 "rimz: left untrusted; run `rimz trust grant` when ready.",
-                "RimZ won't ask again until .rimz/config.toml changes.",
+                copy.decline_line,
             ]) {
                 tracing::warn!(error = %err, "trust decline notice failed");
             }
@@ -1134,10 +1163,7 @@ fn write_project_trust_offer_to(
     offer: &rimz::trust::BirthPromptOffer,
 ) -> std::io::Result<()> {
     let summary = &offer.summary;
-    writeln!(
-        out,
-        "This project ships .rimz/config.toml with config that stays inert"
-    )?;
+    writeln!(out, "{}", project_trust_copy(offer).header)?;
     writeln!(out, "until you trust it on this machine:")?;
     write_project_trust_list(&mut *out, "loop tasks", &summary.task_names)?;
     write_project_trust_list(&mut *out, "profiles", &summary.profiles)?;
@@ -1146,6 +1172,7 @@ fn write_project_trust_offer_to(
     write_project_trust_list(&mut *out, "env for", &summary.env_agents)?;
     write_project_trust_list(&mut *out, "accounts", &summary.accounts)?;
     write_project_trust_list(&mut *out, "language servers", &summary.lsp_servers)?;
+    write_project_trust_list(&mut *out, "workflows", &summary.workflows)?;
     if summary.hooks > 0 {
         writeln!(out, "  hooks: {}", summary.hooks)?;
     }

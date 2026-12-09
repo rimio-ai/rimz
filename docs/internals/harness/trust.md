@@ -1,10 +1,10 @@
 # Project trust
 
-> How RimZ decides whether a repository's `.rimz/config.toml` may run commands on this machine: the executable-surface hash, launch-time enforcement, the grant entry points, the stale-grant diff, and the records on disk. The code is `crates/rimz/src/trust.rs`, and [fleet.md](./fleet.md) is the map for this area. For users, [security.md](../../guide/security.md) owns the threat model, [configuration.md § Project config](../../guide/configuration.md#project-config) the config surface a repo ships, and the [`rimz trust` reference](../../reference/cli/hooks-trust.md#project-trust) the command.
+> How RimZ decides whether a repository's `.rimz/config.toml` and `.rimz/workflows/` may run commands on this machine: the executable-surface hash, launch-time enforcement, the grant entry points, the stale-grant diff, and the records on disk. The code is `crates/rimz/src/trust.rs`, and [fleet.md](./fleet.md) is the map for this area. For users, [security.md](../../guide/security.md) owns the threat model, [configuration.md § Project config](../../guide/configuration.md#project-config) the config surface a repo ships, and the [`rimz trust` reference](../../reference/cli/hooks-trust.md#project-trust) the command.
 
-Command-running project settings are inert until a human trusts them on this machine. A clone can ship agents, profiles, teams, loop tasks, hooks, language servers, account selections, and env in `<project_root>/.rimz/config.toml`, and each of those can run a command or change what one runs as. A grant pins a SHA-256 over every command-running field and stores the granted surface beside it. Every later trust read re-hashes the live config. When the hash differs, the workspace is `stale` and the grant stops applying until someone grants again.
+Command-running project settings and repository workflows are inert until a human trusts them on this machine. A clone can ship agents, profiles, teams, loop tasks, hooks, language servers, account selections, and env in `<project_root>/.rimz/config.toml`, and claiming workflow folders under `<project_root>/.rimz/workflows/<name>/`, and each of those can run a command or change what one runs as. A grant pins a SHA-256 over every command-running field and hashed workflow file and stores the granted surface beside it. Every later trust read re-hashes the live surface. When the hash differs, the workspace is `stale` and the grant stops applying until someone grants again.
 
-The pin covers the surface itself because agents in the room can write `.rimz/config.toml`. An agent's edit or a pulled change to any command-running field breaks the hash, so neither can grant itself command execution at the next launch.
+The pin covers the surface itself because agents in the room can write `.rimz/config.toml` and `.rimz/workflows/`. An agent's edit or a pulled change to any command-running field or workflow file breaks the hash, so neither can grant itself command execution at the next launch.
 
 ## States
 
@@ -12,8 +12,8 @@ The pin covers the surface itself because agents in the room can write `.rimz/co
 
 | State | Condition | Effect |
 | --- | --- | --- |
-| `no_config` | No `.rimz/config.toml`, or the project root's `.rimz` is the RimZ home itself. | Nothing to gate. |
-| `untrusted` | Config present, no grant record on this machine. | Every command-running field is inert. |
+| `no_config` | Neither `.rimz/config.toml` nor any claiming `.rimz/workflows/<name>/` folder exists, or the project root's `.rimz` is the RimZ home itself (and any `.rimz/workflows/` that is the agents home's own workflows directory is excluded). | Nothing to gate. |
+| `untrusted` | Config or claiming repository workflows present, no grant record on this machine. | Every command-running field and repository workflow is inert. |
 | `trusted` | Grant record present, and its hash matches the live surface. | Trusted surfaces apply at launch. |
 | `stale` | Grant record present, and its hash differs. | Same as `untrusted`. The report carries the [surface diff](#the-surface-diff). |
 
@@ -23,9 +23,9 @@ Before a grant, `config::effective::load_with_roots` checks only the [refused pr
 
 ## The executable surface
 
-`trust::ExecutableSurface` projects the fields that can cause a process to run, and only those enter the hash. Each entry's name is hashed with it, so renaming a profile, team, task, agent entry, or server drifts the grant.
+`trust::ExecutableSurface` projects the fields and repository workflow trees that can cause a process to run, and only those enter the hash. Each entry's name is hashed with it, so renaming a profile, team, task, agent entry, server, or workflow drifts the grant.
 
-| Config table | Hashed keys |
+| Surface | Hashed entries |
 | --- | --- |
 | `[[agents]]` | `name`, `launch_command`, `env` |
 | `[profiles.<name>]` | `harness`, `extends`, the retired `agent` key (hashed as written, so a non-string old value still changes the hash and leaves trust status readable while the profile loader refuses that row alone), `skills`, `mcps`, `mode`, `model`, `effort`, `fast`, `code-mode`, `auto-compact`, `system-prompt-file`, `append-system-prompt-files`, `args` |
@@ -36,18 +36,19 @@ Before a grant, `config::effective::load_with_roots` checks only the [refused pr
 | `[env]` | every key and value |
 | `[lsp.servers.<name>]` | `command` argv, `init-options` as canonical JSON with every object's keys sorted, and `editor-check-on-save` when set |
 | `[accounts]` | every `<kind> = "<name>"` selection, because it redirects every agent's credentials |
+| `.rimz/workflows/<name>/` | every entry under each claiming folder (a non-dot UTF-8 subfolder holding `workflow.js` or `workflow.toml`), keyed by `/`-separated path relative to the folder (with non-UTF-8 components encoded injectively as `/raw:<hex>`). Regular files hash as `sha256:<hex>` (with a `+x` suffix on Unix when any execute bit is set). Every symlink records its link target (using a `-raw` prefix with hex target bytes when non-UTF-8): in-folder directory links record `symlink-dir:<target>` and recurse unless the target is already in `seen`; in-folder file links record `symlink-file:<digest>:<target>`; in-folder special-file links record `symlink-special:<kind>:<target>`; refused links (escaping the folder, broken, or looping) record `symlink:<target>` instead of failing the trust read. Special files (FIFO, socket, device) record `special:<kind>` without opening them. Excluded when `<project_root>/.rimz` is the RimZ home or `<project_root>/.rimz/workflows` is the agents home's own workflows directory. |
 
-The hash input is canonical JSON, and the wire format is `sha256:<hex>`. Struct field order is fixed, `BTreeMap` keys sort, and an unset `Option` serializes as `null`, so the same config always hashes to the same bytes.
+The hash input is canonical JSON, and the wire format is `sha256:<hex>`. Struct field order is fixed, `BTreeMap` keys sort, and an unset `Option` serializes as `null`, so the same surface always hashes to the same bytes. A project with claiming repository workflows and no `.rimz/config.toml` hashes an empty config alongside `workflows`, so it still enters `untrusted`, `trusted`, and `stale` and never reads as `no_config`. `crates/rimz/src/trust.rs::repo_workflows` returns the trust state and claiming repository workflow folders together from the one listing the hash reads, so trust and workflow lookup agree on which folders exist.
 
 A field added to the projection after grants existed is left out of the JSON while it is empty or unset, so that those grants keep their hash. Two profile and role keys also keep an older JSON name for the same reason.
 
 | Projection | Left out when |
 | --- | --- |
-| top level | `lsp_servers`, `subagent_profiles`, and `accounts` are empty |
+| top level | `lsp_servers`, `subagent_profiles`, `accounts`, and `workflows` are empty |
 | profile and subagent profile | `harness`, `extends`, `skills`, `mcps`, `auto_compact`, `fast`, and `code_mode` are unset |
 | team | `consensus_file` is unset, or `consensus` or `append_system_prompt_files` is empty |
 | team role | `signals` is empty, or `auto_compact` and `fast` are unset |
-| task | `repeat` is unset |
+| task | `kind`, `target`, `args`, `worktree`, and `repeat` are unset |
 | language server | `editor_check_on_save` is unset |
 
 A profile's and a role's `append-system-prompt-files` serialize under the singular key `append_system_prompt_file`. A team's list keeps the plural key. A profile's retired `agent` keeps its JSON key (serializing an absent key as `""`, a written empty string as `null` because that row refuses while a row without the key launches, and any other value raw, with TOML NaN and infinity also serializing as JSON `null` while still refusing their rows) while `harness` and `extends` serialize only when set, so an unconverted repository keeps its grant and each old row refuses singly, whereas converting a row or removing a stray `agent` line beside `harness` changes the hash. An explicit `fast = false` hashes differently from an absent `fast`, and `fast = "auto"` differently from both, because each shapes provider argv and cost; `code-mode` follows the same rule. Absent, `true`, and `false` hash as the boolean they were before the third state existed. The legacy spelling `"unset"` reads as `auto` and hashes as `"auto"`, so a project trusted while its profile wrote `"unset"` asks for trust again.
@@ -146,7 +147,7 @@ A project puts credentials in `[[agents]]` env and a user may put credentials in
 
 ## Granting trust
 
-`rimz trust [status|grant|revoke] [--json]` is the direct surface ([`cli/trust.rs`](../../../crates/rimz/src/cli/trust.rs)), and `status` is the default. `grant` pins the live hash and surface, deletes `birth-prompt.toml`, and clears the folder-trust decline. It then prints the report, with the diff against any prior record, so a grant made over a stale record shows what it just approved. It asks nothing before the project grant. On a TTY it then offers folder trust for undecided kinds ([below](#provider-folder-trust)). On a project without config, `grant` records nothing and deletes no birth-prompt record, but still clears the folder-trust decline. `revoke` deletes `trust.toml`, which returns the workspace to `untrusted`, or `no_config` when the config is absent.
+`rimz trust [status|grant|revoke] [--json]` is the direct surface ([`cli/trust.rs`](../../../crates/rimz/src/cli/trust.rs)), and `status` is the default. `grant` pins the live hash and surface, deletes `birth-prompt.toml`, and clears the folder-trust decline. It then prints the report, with the diff against any prior record, so a grant made over a stale record shows what it just approved. It asks nothing before the project grant. On a TTY it then offers folder trust for undecided kinds ([below](#provider-folder-trust)). On a project with neither config nor claiming repository workflows, `grant` records nothing and deletes no birth-prompt record, but still clears the folder-trust decline. `revoke` deletes `trust.toml`, which returns the workspace to `untrusted`, or `no_config` when neither config nor claiming repository workflows exist.
 
 Three other entry points grant on the user's behalf:
 
@@ -170,8 +171,8 @@ Trust records are per-machine, under `~/.rimz/trust/<workspace_id>/`, and each i
 
 | File | Fields | Written by | Removed by |
 | --- | --- | --- | --- |
-| `trust.toml` | `project_root`, `surface_hash`, `surface_json`, `granted_at` | every grant on a project with config | `rimz trust revoke` |
-| `birth-prompt.toml` | `dismissed_hash`, `dismissed_at` | a declined birth prompt | a grant on a project with config |
+| `trust.toml` | `project_root`, `surface_hash`, `surface_json`, `granted_at` | every grant on a project with config or claiming repository workflows | `rimz trust revoke` |
+| `birth-prompt.toml` | `dismissed_hash`, `dismissed_at` | a declined birth prompt | a grant on a project with config or claiming repository workflows |
 | `folder-trust-prompt.toml` | `dismissed_kinds`, `dismissed_at` | an attended `rimz start` that declines the folder-trust offer, or that shows only undecided kinds it cannot grant and so records them without asking | `rimz trust grant` without `--empty-dir`, and an accepted folder-trust birth offer |
 
 ```toml
@@ -207,8 +208,8 @@ The verdict each launch class gets for an undecided or restricted folder (warn, 
 
 ## Adding a command-running field
 
-A new field that can run a process must be projected into `ExecutableSurface`, with cases in the `hash_covers_every_documented_surface_field` unit test (`crates/rimz/src/trust/tests.rs`). The test hashes one config per case and fails when two cases collide, so a field dropped from the projection shows up as a collision.
+A new field or repository file surface that can run a process must be projected into `ExecutableSurface`, with cases in the `hash_covers_every_documented_surface_field` unit test (`crates/rimz/src/trust/tests.rs`). The test hashes one surface per case (config fields and `workflows` entries alike) and fails when two cases collide, so a field dropped from the projection shows up as a collision.
 
 A case proves its field only when another case is identical but for that field. Add a field as a pair: the bare case for its surface, and one that differs from it only in the new field. Add the pair once per surface that carries the field. The cases are hand-listed, so a projected field that nobody wrote a case for is the one gap this test cannot catch. A field left out of the projection on purpose gets an assertion that it does not move the hash, as the test does for profile `empty-dir`.
 
-If the field must not re-key existing grants, skip it when unset and add it to the [omission table](#the-executable-surface). Three tests pin literal hashes of existing configs, `lsp_default_trust_hash_is_unchanged`, `task_labels_do_not_change_the_executable_hash`, and `unconverted_profiles_and_profileless_configs_keep_pinned_hashes`, and fail when a projection change moves any of those hashes. They cover a language-server config, a task config, a hooks-only config, and an unconverted profiles config, not every surface. Nothing checks the docs automatically: add the field to the hashed-keys table above and to the operator list in [security.md](../../guide/security.md#project-trust) in the same change.
+If the field must not re-key existing grants, skip it when unset or empty and add it to the [omission table](#the-executable-surface). Five tests pin literal hashes of existing configs, `lsp_default_trust_hash_is_unchanged`, `task_labels_do_not_change_the_executable_hash`, and `unconverted_profiles_and_profileless_configs_keep_pinned_hashes` in `crates/rimz/src/trust/tests.rs` plus `config_without_retired_prompt_field_keeps_legacy_surface_hash` and `config_without_auto_compact_keeps_subagent_and_role_surface_hashes` in `crates/rimz/tests/integration/trust.rs`, and fail when a projection change moves any of those hashes. They cover a language-server config, a task config, a hooks-only config, a subagent and role config, and an unconverted profiles config, not every surface. Nothing checks the docs automatically: add the field to the hashed-keys table above and to the operator list in [security.md](../../guide/security.md#project-trust) in the same change.
