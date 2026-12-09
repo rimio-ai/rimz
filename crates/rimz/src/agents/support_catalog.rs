@@ -9,6 +9,7 @@ use serde::{Serialize, Serializer};
 
 use super::action_report::{ActionFamily, ActionVariant};
 use super::definition::{AgentSpec, RequestStartRecord};
+use super::lifecycle::TurnPhase;
 use super::samples::Checkpoint;
 use super::state::AgentStatus;
 
@@ -91,16 +92,96 @@ impl Applicability {
 pub(super) enum CheckWitness {
     /// A checkpoint in the scenario asserts this projected card [`AgentStatus`].
     Status(AgentStatus),
+    /// A checkpoint in the scenario asserts one of these projected card [`AgentStatus`] values.
+    StatusIn(&'static [AgentStatus]),
     /// A checkpoint in the scenario asserts `context_fill_pct`.
     ContextFillPct,
+    /// A checkpoint in the scenario asserts whether the synthetic pane holds a projected card.
+    CardPresent(bool),
+    /// A checkpoint in the scenario asserts this `agent_row_count`.
+    AgentRowCount(usize),
+    /// A checkpoint in the scenario asserts a non-provisional `row_id`.
+    RowId,
+    /// A checkpoint in the scenario asserts `pane_id`.
+    PaneId,
+    /// A checkpoint in the scenario asserts `first_prompt`.
+    FirstPrompt,
+    /// A checkpoint in the scenario asserts `prompt`.
+    Prompt,
+    /// A checkpoint in the scenario asserts `activity_description`.
+    ActivityDescription,
+    /// A checkpoint in the scenario asserts `turn_error_label`.
+    TurnErrorLabel,
+    /// A checkpoint in the scenario asserts this projected card [`TurnPhase`].
+    Phase(TurnPhase),
+    /// A checkpoint in the scenario asserts non-empty `tool_calls` with nonzero counts.
+    ToolCalls,
+    /// A checkpoint in the scenario asserts `tool_repeat` with `count >= 2`.
+    ToolRepeat,
+    /// A checkpoint in the scenario asserts this `compacting` flag value.
+    Compacting(bool),
+    /// A checkpoint in the scenario asserts `compaction_count >= 1`.
+    CompactionCount,
+    /// A checkpoint in the scenario asserts `model`.
+    Model,
+    /// A checkpoint in the scenario asserts `effort`.
+    Effort,
+    /// A checkpoint in the scenario asserts this `thinking_enabled` flag value.
+    ThinkingEnabled(bool),
+    /// A checkpoint in the scenario asserts this `fast` flag value.
+    Fast(bool),
+    /// A checkpoint in the scenario asserts `last_activity_offset_ms` strictly later than the
+    /// `offset_ms` of the input before the input the checkpoint follows (never matches with fewer
+    /// than two inputs before the checkpoint).
+    LastActivityOffsetMs,
+    /// A checkpoint in the scenario asserts `registered_at_offset_ms`.
+    RegisteredAtOffsetMs,
 }
 
 impl CheckWitness {
     /// Whether `checkpoint` asserts this witness.
-    pub(super) fn matches(self, checkpoint: &Checkpoint) -> bool {
+    ///
+    /// `prior_input_offset_ms` is the `offset_ms` of the input before the input `checkpoint`
+    /// follows (`None` when fewer than two inputs precede `checkpoint`).
+    pub(super) fn matches(
+        self,
+        checkpoint: &Checkpoint,
+        prior_input_offset_ms: Option<u32>,
+    ) -> bool {
         match self {
             Self::Status(expected) => checkpoint.status == Some(expected),
+            Self::StatusIn(allowed) => checkpoint
+                .status
+                .is_some_and(|status| allowed.contains(&status)),
             Self::ContextFillPct => checkpoint.context_fill_pct.is_some(),
+            Self::CardPresent(expected) => checkpoint.card_present == Some(expected),
+            Self::AgentRowCount(expected) => checkpoint.agent_row_count == Some(expected),
+            Self::RowId => checkpoint.row_id.is_some(),
+            Self::PaneId => checkpoint.pane_id.is_some(),
+            Self::FirstPrompt => checkpoint.first_prompt.is_some(),
+            Self::Prompt => checkpoint.prompt.is_some(),
+            Self::ActivityDescription => checkpoint.activity_description.is_some(),
+            Self::TurnErrorLabel => checkpoint.turn_error_label.is_some(),
+            Self::Phase(expected) => checkpoint.phase == Some(expected),
+            Self::ToolCalls => checkpoint
+                .tool_calls
+                .as_ref()
+                .is_some_and(|calls| !calls.is_empty() && calls.values().all(|&count| count > 0)),
+            Self::ToolRepeat => checkpoint
+                .tool_repeat
+                .as_ref()
+                .is_some_and(|repeat| repeat.count >= 2),
+            Self::Compacting(expected) => checkpoint.compacting == Some(expected),
+            Self::CompactionCount => checkpoint.compaction_count.is_some_and(|count| count >= 1),
+            Self::Model => checkpoint.model.is_some(),
+            Self::Effort => checkpoint.effort.is_some(),
+            Self::ThinkingEnabled(expected) => checkpoint.thinking_enabled == Some(expected),
+            Self::Fast(expected) => checkpoint.fast == Some(expected),
+            Self::LastActivityOffsetMs => checkpoint
+                .last_activity_offset_ms
+                .zip(prior_input_offset_ms)
+                .is_some_and(|(actual, prior)| actual > i64::from(prior)),
+            Self::RegisteredAtOffsetMs => checkpoint.registered_at_offset_ms.is_some(),
         }
     }
 }
@@ -113,17 +194,62 @@ impl Serialize for CheckWitness {
         let mut map = serializer.serialize_map(Some(1))?;
         match self {
             Self::Status(status) => map.serialize_entry("status", status)?,
+            Self::StatusIn(statuses) => map.serialize_entry("status_in", statuses)?,
             Self::ContextFillPct => map.serialize_entry("context_fill_pct", &true)?,
+            Self::CardPresent(present) => map.serialize_entry("card_present", present)?,
+            Self::AgentRowCount(count) => map.serialize_entry("agent_row_count", count)?,
+            Self::RowId => map.serialize_entry("row_id", &true)?,
+            Self::PaneId => map.serialize_entry("pane_id", &true)?,
+            Self::FirstPrompt => map.serialize_entry("first_prompt", &true)?,
+            Self::Prompt => map.serialize_entry("prompt", &true)?,
+            Self::ActivityDescription => map.serialize_entry("activity_description", &true)?,
+            Self::TurnErrorLabel => map.serialize_entry("turn_error_label", &true)?,
+            Self::Phase(phase) => map.serialize_entry("phase", phase)?,
+            Self::ToolCalls => map.serialize_entry("tool_calls", &true)?,
+            Self::ToolRepeat => map.serialize_entry("tool_repeat", &true)?,
+            Self::Compacting(compacting) => map.serialize_entry("compacting", compacting)?,
+            Self::CompactionCount => map.serialize_entry("compaction_count", &true)?,
+            Self::Model => map.serialize_entry("model", &true)?,
+            Self::Effort => map.serialize_entry("effort", &true)?,
+            Self::ThinkingEnabled(enabled) => map.serialize_entry("thinking_enabled", enabled)?,
+            Self::Fast(fast) => map.serialize_entry("fast", fast)?,
+            Self::LastActivityOffsetMs => map.serialize_entry("last_activity_offset_ms", &true)?,
+            Self::RegisteredAtOffsetMs => map.serialize_entry("registered_at_offset_ms", &true)?,
         }
         map.end()
     }
 }
 
-/// Replay check binding an observation element to one scenario and checkpoint witness.
+/// Replay check binding an observation element to one scenario and its checkpoint witnesses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub(super) struct ElementCheck {
     pub(super) scenario: &'static str,
-    pub(super) witness: CheckWitness,
+    pub(super) witnesses: &'static [CheckWitness],
+}
+
+/// Structural reason an observation element cannot be proven by sample replay channels alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum NotReplayProvableReason {
+    /// Predicate depends on live launch or pane process recognition that synthetic replay panes
+    /// bypass.
+    NeedsLiveLaunch,
+    /// Predicate depends on a live provider background server (daemon owner or loaded-session
+    /// evidence) outside the local replay channels.
+    NeedsProviderServer,
+}
+
+impl NotReplayProvableReason {
+    /// Every defined not-replay-provable reason in canonical order.
+    #[cfg(test)]
+    pub(super) const ALL: [Self; 2] = [Self::NeedsLiveLaunch, Self::NeedsProviderServer];
+
+    /// Stable snake_case identifier serialized into `elements[].not_replay_provable`.
+    pub(super) const fn id(self) -> &'static str {
+        match self {
+            Self::NeedsLiveLaunch => "needs_live_launch",
+            Self::NeedsProviderServer => "needs_provider_server",
+        }
+    }
 }
 
 /// Typed capability fact on [`AgentSpec`] proving an observation element cannot be provided.
@@ -199,6 +325,7 @@ pub(super) struct ObservationElement {
     pub(super) applicability: Applicability,
     pub(super) predicate: &'static str,
     pub(super) check: Option<ElementCheck>,
+    pub(super) not_replay_provable: Option<NotReplayProvableReason>,
     pub(super) unsupported_if: Option<ObservationUnsupportedReason>,
 }
 
@@ -217,6 +344,7 @@ impl ObservationElement {
             applicability: Applicability::Always,
             predicate,
             check: None,
+            not_replay_provable: None,
             unsupported_if: None,
         }
     }
@@ -227,13 +355,32 @@ impl ObservationElement {
         self
     }
 
-    /// Bind this element to a replay scenario and checkpoint witness.
+    /// Bind this element to a replay scenario and required checkpoint witnesses.
     pub(super) const fn with_check(
         mut self,
         scenario: &'static str,
-        witness: CheckWitness,
+        witnesses: &'static [CheckWitness],
     ) -> Self {
-        self.check = Some(ElementCheck { scenario, witness });
+        self.check = Some(ElementCheck {
+            scenario,
+            witnesses,
+        });
+        self
+    }
+
+    /// Bind a non-State element to a scenario slug before its witness kinds land (empty witnesses
+    /// never observe in replay).
+    pub(super) const fn with_scenario(mut self, scenario: &'static str) -> Self {
+        self.check = Some(ElementCheck {
+            scenario,
+            witnesses: &[],
+        });
+        self
+    }
+
+    /// Mark this element as structurally unprovable by sample replay channels alone.
+    pub(super) const fn not_replay_provable(mut self, reason: NotReplayProvableReason) -> Self {
+        self.not_replay_provable = Some(reason);
         self
     }
 
@@ -291,6 +438,7 @@ struct SerializedObservationElement {
     kind: &'static str,
     predicate: &'static str,
     check: Option<ElementCheck>,
+    not_replay_provable: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -315,6 +463,7 @@ impl Serialize for CatalogElement {
                 kind: "observation",
                 predicate: element.predicate,
                 check: element.check,
+                not_replay_provable: element.not_replay_provable.map(NotReplayProvableReason::id),
             }
             .serialize(serializer),
             Self::Action(element) => SerializedActionElement {
@@ -348,43 +497,73 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         "S1",
         Area::State,
         "A projected card (SidebarRow with AgentCard::status idle and non-provisional SidebarRow::id) appears before the first prompt.",
+    )
+    .with_check(
+        "session_startup",
+        &[CheckWitness::Status(AgentStatus::Idle), CheckWitness::RowId],
     ),
     ObservationElement::new(
         "state.hand_started_session",
         "S3",
         Area::State,
         "Projected card (SidebarRow::id and SidebarRow::pane) binds a hand-started room-pane session to its provider session id.",
-    ),
+    )
+    .not_replay_provable(NotReplayProvableReason::NeedsLiveLaunch),
     ObservationElement::new(
         "state.resumed_session_attaches",
         "S4",
         Area::State,
         "Projected card (SidebarRow::id and SidebarRow::pane) attaches to the resumed provider session before a new prompt.",
+    )
+    .with_check(
+        "resume_session",
+        &[
+            CheckWitness::Status(AgentStatus::Idle),
+            CheckWitness::RowId,
+            CheckWitness::PaneId,
+        ],
     ),
     ObservationElement::new(
         "state.daemon_session_tracked",
         "S5",
         Area::State,
         "A session owned by a provider background server projects a live AgentCard in the snapshot without a local pane process.",
-    ),
+    )
+    .not_replay_provable(NotReplayProvableReason::NeedsProviderServer),
     ObservationElement::new(
         "state.turn_starts",
         "S7",
         Area::State,
         "Projected card status (AgentCard::status) becomes running when a prompt starts a turn.",
     )
-    .with_check("turn_starts", CheckWitness::Status(AgentStatus::Running)),
+    .with_check("turn_starts", &[CheckWitness::Status(AgentStatus::Running)]),
     ObservationElement::new(
         "state.prompt_shown",
         "S8",
         Area::State,
         "Projected card prompt and activity text (AgentCard::first_prompt, AgentCard::prompt, and AgentCard::activity_description) reflect what the user typed.",
+    )
+    .with_check(
+        "turn_starts",
+        &[
+            CheckWitness::FirstPrompt,
+            CheckWitness::Prompt,
+            CheckWitness::ActivityDescription,
+        ],
     ),
     ObservationElement::new(
         "state.mid_turn_description_updates",
         "S9",
         Area::State,
         "Projected card latest prompt (AgentCard::prompt, and AgentCard::activity_description when no earlier label pins it) updates when a message is taken in mid-turn.",
+    )
+    .with_check(
+        "mid_turn_steer",
+        &[
+            CheckWitness::Status(AgentStatus::Running),
+            CheckWitness::Prompt,
+            CheckWitness::ActivityDescription,
+        ],
     ),
     ObservationElement::new(
         "state.turn_ends",
@@ -392,67 +571,117 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "Projected card status (AgentCard::status) becomes success when a normal reply ends the turn.",
     )
-    .with_check("turn_ends", CheckWitness::Status(AgentStatus::Success)),
+    .with_check("turn_ends", &[CheckWitness::Status(AgentStatus::Success)]),
     ObservationElement::new(
         "state.turn_error_label",
         "S11",
         Area::State,
         "Projected card status (AgentCard::status) leaves running and AgentCard::turn_error_label carries the provider error text.",
+    )
+    .with_check(
+        "turn_error",
+        &[
+            CheckWitness::StatusIn(&[AgentStatus::Failed, AgentStatus::Paused]),
+            CheckWitness::TurnErrorLabel,
+        ],
     ),
     ObservationElement::new(
         "state.turn_limit_outcome",
         "S12",
         Area::State,
         "Projected card status (AgentCard::status) becomes failed or paused rather than success when a turn hits a turn or token limit.",
+    )
+    .with_check(
+        "turn_limit",
+        &[CheckWitness::StatusIn(&[
+            AgentStatus::Failed,
+            AgentStatus::Paused,
+        ])],
     ),
     ObservationElement::new(
         "state.denial_vs_interrupt",
         "S13",
         Area::State,
         "Projected card status (AgentCard::status) settles to idle on Escape interruption and to failed with AgentCard::turn_error_label on a provider denial or refusal.",
+    )
+    .with_check(
+        "denial_vs_interrupt",
+        &[
+            CheckWitness::Status(AgentStatus::Idle),
+            CheckWitness::Status(AgentStatus::Failed),
+            CheckWitness::TurnErrorLabel,
+        ],
     ),
     ObservationElement::new(
         "state.pre_tool_activity",
         "S17",
         Area::State,
         "Projected row activity (SidebarRow::last_activity) and running state update from a pre-tool signal before the tool completes.",
+    )
+    .with_check(
+        "tool_progress",
+        &[
+            CheckWitness::Status(AgentStatus::Running),
+            CheckWitness::LastActivityOffsetMs,
+        ],
     ),
     ObservationElement::new(
         "state.tool_call_counted",
         "S18",
         Area::State,
         "Projected card tool tally (AgentCard::tool_calls) increments the completed tool's count under its reported name.",
-    ),
+    )
+    .with_check("tool_progress", &[CheckWitness::ToolCalls]),
     ObservationElement::new(
         "state.tool_loop_warning",
         "S19",
         Area::State,
         "Projected card repeat tracker (AgentCard::tool_repeat) records consecutive identical tool calls for the loop warning.",
     )
+    .with_check("tool_loop", &[CheckWitness::ToolRepeat])
     .unsupported_if(ObservationUnsupportedReason::NoToolInputKey),
     ObservationElement::new(
         "state.tool_effect_phase",
         "S20",
         Area::State,
         "Projected card phase (AgentCard::phase) becomes acting on a file-editing tool and stays reasoning on non-editing tool progress.",
+    )
+    .with_check(
+        "tool_progress",
+        &[
+            CheckWitness::Phase(TurnPhase::Reasoning),
+            CheckWitness::Phase(TurnPhase::Acting),
+        ],
     ),
     ObservationElement::new(
         "state.manual_compact_starts",
         "S25",
         Area::State,
         "Projected card compaction flag (AgentCard::compacting) becomes true when manual compaction starts.",
-    ),
+    )
+    .with_check("manual_compact", &[CheckWitness::Compacting(true)]),
     ObservationElement::new(
         "state.compaction_finishes",
         "S26",
         Area::State,
         "Projected card compaction flag (AgentCard::compacting) clears and AgentCard::compaction_count increments when compaction finishes.",
+    )
+    .with_check(
+        "manual_compact",
+        &[CheckWitness::Compacting(false), CheckWitness::CompactionCount],
     ),
     ObservationElement::new(
         "state.clean_session_exit",
         "S29",
         Area::State,
         "Clean session exit removes the session's AgentCard from the projected live SidebarSnapshot rows.",
+    )
+    .with_check(
+        "clean_exit",
+        &[
+            CheckWitness::CardPresent(true),
+            CheckWitness::CardPresent(false),
+        ],
     ),
     ObservationElement::new(
         "state.closed_daemon_reaped",
@@ -460,12 +689,20 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "A server-backed session absent from DaemonSessionEvidence::loaded_session_ids is reaped so its AgentCard leaves the projected snapshot.",
     )
+    .not_replay_provable(NotReplayProvableReason::NeedsProviderServer)
     .unsupported_if(ObservationUnsupportedReason::NoDaemonHookedSessions),
     ObservationElement::new(
         "state.hookless_turn_error",
         "S33",
         Area::State,
         "Projected card status (AgentCard::status) becomes failed or paused with AgentCard::turn_error_label from context turn_error when no Stop hook arrived.",
+    )
+    .with_check(
+        "hookless_turn_error",
+        &[
+            CheckWitness::StatusIn(&[AgentStatus::Failed, AgentStatus::Paused]),
+            CheckWitness::TurnErrorLabel,
+        ],
     ),
     ObservationElement::new(
         "state.no_request_alert",
@@ -473,115 +710,204 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::State,
         "Projected card status (AgentCard::status) becomes waiting with a no-request AgentCard::turn_error_label when no recorded_request_at arrives after turn start.",
     )
+    .with_check(
+        "no_request_alert",
+        &[
+            CheckWitness::Status(AgentStatus::Waiting),
+            CheckWitness::TurnErrorLabel,
+        ],
+    )
     .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded),
     ObservationElement::new(
         "state.follows_fresh_clear",
         "S36",
         Area::State,
         "The pane's projected card (SidebarRow::id) switches to the new SessionOrigin::Fresh session after /clear without duplicating the card.",
+    )
+    .with_check(
+        "fresh_clear",
+        &[CheckWitness::RowId, CheckWitness::AgentRowCount(1)],
     ),
     ObservationElement::new(
         "state.follows_same_pane_fork",
         "S37",
         Area::State,
         "The pane's projected card (SidebarRow::id) switches to the SessionOrigin::Forked session in the same pane.",
-    ),
+    )
+    .with_check("same_pane_fork", &[CheckWitness::RowId]),
     ObservationElement::new(
         "state.follows_compact_rotation",
         "S39",
         Area::State,
         "The pane's projected card (SidebarRow::id) follows the compacted_from successor session while preserving card continuity (AgentCard::registered_at).",
     )
-    .except(&["antigravity"]),
+    .except(&["antigravity"])
+    .with_check(
+        "compact_rotation",
+        &[CheckWitness::RowId, CheckWitness::RegisteredAtOffsetMs],
+    ),
     ObservationElement::new(
         "state.rewind_updates_card",
         "S40",
         Area::State,
         "Rewinding a conversation updates the existing AgentCard for the same SidebarRow::id without creating a second card.",
+    )
+    .with_check(
+        "conversation_rewind",
+        &[
+            CheckWitness::RowId,
+            CheckWitness::AgentRowCount(1),
+            CheckWitness::Prompt,
+        ],
     ),
     ObservationElement::new(
         "state.model_live_switches",
         "S41",
         Area::State,
         "Projected card model (AgentCard::context.model_id and AgentCard::model) reflects the active model and updates on live model switches.",
-    ),
+    )
+    .with_check("model_switch", &[CheckWitness::Model]),
     ObservationElement::new(
         "state.reasoning_effort",
         "S42",
         Area::State,
         "Projected card effort (AgentCard::context.effort and AgentCard::effort) reports the session's active reasoning effort.",
-    ),
+    )
+    .with_check("turn_ends", &[CheckWitness::Effort]),
     ObservationElement::new(
         "state.thinking_label",
         "S43",
         Area::State,
         "Projected card context (AgentCard::context.thinking_enabled) reports true when thinking is enabled without a named effort level.",
-    ),
+    )
+    .with_check("thinking_mode", &[CheckWitness::ThinkingEnabled(true)]),
     ObservationElement::new(
         "state.fast_mode_live",
         "S44",
         Area::State,
         "Projected card fast-mode flag (AgentCard::fast) follows live fast-mode toggles reported in AgentContext::fast.",
+    )
+    .with_check(
+        "fast_mode_toggle",
+        &[CheckWitness::Fast(true), CheckWitness::Fast(false)],
     ),
     ObservationElement::new(
         "state.session_title_description",
         "S47",
         Area::State,
         "Projected card activity text (AgentCard::activity_description) uses AgentContext::session_name when the session has a title.",
-    ),
+    )
+    .with_check("session_title", &[CheckWitness::ActivityDescription]),
     ObservationElement::new(
         "state.usage_limit_pauses",
         "S50",
         Area::State,
         "Projected card status (AgentCard::status) becomes paused with AgentCard::turn_error_label rather than failed on a usage-limit error.",
+    )
+    .with_check(
+        "usage_limit_pause",
+        &[
+            CheckWitness::Status(AgentStatus::Paused),
+            CheckWitness::TurnErrorLabel,
+        ],
     ),
     ObservationElement::new(
         "state.overload_pauses",
         "S53",
         Area::State,
         "Projected card status (AgentCard::status) becomes paused with AgentCard::turn_error_label when the provider reports overload.",
+    )
+    .with_check(
+        "overload_pause",
+        &[
+            CheckWitness::Status(AgentStatus::Paused),
+            CheckWitness::TurnErrorLabel,
+        ],
     ),
     ObservationElement::new(
         "state.late_tool_ignored",
         "S56",
         Area::State,
         "Projected card status (AgentCard::status) remains settled when a late ToolUsed arrives carrying the ended turn's turn_id.",
+    )
+    .with_check(
+        "late_tool_after_stop",
+        &[CheckWitness::Status(AgentStatus::Success)],
     ),
     ObservationElement::new(
         "state.editing_phase",
         "S62",
         Area::State,
         "Projected card phase (AgentCard::phase) advances to acting once the turn observes its first ToolEffect::Editing call.",
-    ),
+    )
+    .with_check("tool_progress", &[CheckWitness::Phase(TurnPhase::Acting)]),
     ObservationElement::new(
         "state.non_edit_progress",
         "S63",
         Area::State,
         "Non-editing tool progress advances SidebarRow::last_activity while leaving AgentCard::phase at reasoning rather than acting.",
+    )
+    .with_check(
+        "tool_progress",
+        &[
+            CheckWitness::LastActivityOffsetMs,
+            CheckWitness::Phase(TurnPhase::Reasoning),
+        ],
     ),
     ObservationElement::new(
         "state.hookless_review_settles",
         "S65",
         Area::State,
         "Projected card status (AgentCard::status) settles to success from TurnSettleOutcome::Complete when a review finishes without a Stop hook.",
+    )
+    .with_check(
+        "hookless_review",
+        &[CheckWitness::Status(AgentStatus::Success)],
     ),
     ObservationElement::new(
         "state.manual_compact_releases",
         "S66",
         Area::State,
         "Projected card status (AgentCard::status) settles to idle when a manual CompactionEnded (auto: Some(false)) finishes over a stale running or waiting state.",
+    )
+    .with_check(
+        "manual_compact",
+        &[
+            CheckWitness::Compacting(false),
+            CheckWitness::Status(AgentStatus::Idle),
+        ],
     ),
     ObservationElement::new(
         "state.safety_outage_pauses",
         "S67",
         Area::State,
         "Projected card status (AgentCard::status) becomes paused with an outage AgentCard::turn_error_label rather than failed on a safety-check outage.",
+    )
+    .with_check(
+        "safety_outage_pause",
+        &[
+            CheckWitness::Status(AgentStatus::Paused),
+            CheckWitness::TurnErrorLabel,
+        ],
     ),
     ObservationElement::new(
         "state.side_question_isolated",
         "S70",
         Area::State,
         "A SessionOrigin::SideConversation creates no SidebarRow and leaves the main pane's AgentCard status, id, and prompt unchanged.",
+    )
+    .with_check(
+        "side_question",
+        &[
+            CheckWitness::StatusIn(&[
+                AgentStatus::Idle,
+                AgentStatus::Success,
+                AgentStatus::Running,
+            ]),
+            CheckWitness::RowId,
+            CheckWitness::Prompt,
+            CheckWitness::AgentRowCount(1),
+        ],
     ),
     // LiveFigures (15)
     ObservationElement::new(
@@ -590,7 +916,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
         Area::LiveFigures,
         "Projected card context fill (AgentCard::context_gauge_percent) reports the context window percentage.",
     )
-    .with_check("context_fill", CheckWitness::ContextFillPct),
+    .with_check("context_fill", &[CheckWitness::ContextFillPct]),
     ObservationElement::new(
         "live_figures.context_window_size",
         "F2",
@@ -856,7 +1182,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     )
     .with_check(
         "permission_waiting",
-        CheckWitness::Status(AgentStatus::Waiting),
+        &[CheckWitness::Status(AgentStatus::Waiting)],
     ),
     ObservationElement::new(
         "asks.shell_permission_listed",
@@ -898,7 +1224,7 @@ pub(super) const OBSERVATION_ELEMENTS: &[ObservationElement] = &[
     )
     .with_check(
         "question_waiting",
-        CheckWitness::Status(AgentStatus::Waiting),
+        &[CheckWitness::Status(AgentStatus::Waiting)],
     ),
     ObservationElement::new(
         "asks.question_context_shown",
@@ -1171,314 +1497,4 @@ pub(super) fn usable_check_scenarios() -> Vec<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-
-    use serde_json::json;
-
-    use super::*;
-    use crate::agents::registry::BUILTINS;
-    use crate::agents::samples;
-
-    fn is_valid_snake_slug(slug: &str) -> bool {
-        if slug.is_empty() || slug.starts_with('_') || slug.ends_with('_') || slug.contains("__") {
-            return false;
-        }
-        let words: Vec<&str> = slug.split('_').collect();
-        words.len() <= 4
-            && slug
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    }
-
-    fn validate_except_list(kinds: &[&str]) -> Result<(), String> {
-        if kinds.is_empty() {
-            return Err("except list must not be empty".to_owned());
-        }
-        let builtins: BTreeSet<&str> = BUILTINS.iter().map(|def| def.spec().kind).collect();
-        let mut seen = BTreeSet::new();
-        for kind in kinds {
-            if !builtins.contains(kind) {
-                return Err(format!("unknown built-in kind `{kind}` in except list"));
-            }
-            if !seen.insert(*kind) {
-                return Err(format!("duplicate kind `{kind}` in except list"));
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn catalog_integrity_holds() {
-        let all = elements();
-        let mut seen_ids = BTreeSet::new();
-        let mut seen_rows = BTreeSet::new();
-        let mut seen_scenarios = BTreeSet::new();
-        let mut used_unsupported_reasons = BTreeSet::new();
-
-        let area_ids: BTreeSet<&str> = Area::ALL.into_iter().map(Area::id).collect();
-        let family_ids: BTreeSet<&str> = ActionFamily::ALL
-            .into_iter()
-            .map(ActionFamily::id)
-            .collect();
-        assert!(
-            area_ids.is_disjoint(&family_ids),
-            "area ids and action family ids must stay disjoint"
-        );
-
-        let corpus_scenarios: BTreeSet<String> = samples::corpus()
-            .expect("checked-in sample corpus loads")
-            .into_iter()
-            .map(|entry| entry.sample.scenario)
-            .collect();
-
-        let mut last_area_rank = 0usize;
-        for element in &all {
-            let id = element.id();
-            assert!(seen_ids.insert(id), "duplicate catalog element id `{id}`");
-            match *element {
-                CatalogElement::Observation(obs) => {
-                    let area_rank = Area::ALL
-                        .iter()
-                        .position(|area| *area == obs.area)
-                        .expect("observation area exists in Area::ALL");
-                    assert!(
-                        area_rank >= last_area_rank,
-                        "observation `{id}` area {:?} appears out of Area::ALL order",
-                        obs.area
-                    );
-                    last_area_rank = area_rank;
-                    let prefix = format!("{}.", obs.area.id());
-                    let slug = id.strip_prefix(&prefix).unwrap_or_else(|| {
-                        panic!("observation id `{id}` must start with `{prefix}`")
-                    });
-                    assert!(
-                        is_valid_snake_slug(slug),
-                        "observation id `{id}` slug `{slug}` must be snake_case (<= 4 words)"
-                    );
-                    assert!(
-                        !obs.row.trim().is_empty(),
-                        "observation `{id}` must carry a worksheet row id"
-                    );
-                    assert!(
-                        seen_rows.insert(obs.row),
-                        "duplicate worksheet row id `{}` on `{id}`",
-                        obs.row
-                    );
-                    assert!(
-                        !obs.predicate.trim().is_empty(),
-                        "observation `{id}` must describe a predicate"
-                    );
-                    match obs.applicability {
-                        Applicability::Always => {}
-                        Applicability::Except(kinds) => {
-                            validate_except_list(kinds)
-                                .unwrap_or_else(|err| panic!("observation `{id}`: {err}"));
-                        }
-                        Applicability::UnlessNoRequestPath => {
-                            panic!(
-                                "observation `{id}` must not use `unless_no_request_path` applicability"
-                            );
-                        }
-                    }
-                    if let Some(reason) = obs.unsupported_if {
-                        used_unsupported_reasons.insert(reason);
-                    }
-                    if let Some(check) = obs.check {
-                        assert_eq!(
-                            check.scenario, slug,
-                            "check scenario on `{id}` must equal its post-area slug"
-                        );
-                        assert!(
-                            seen_scenarios.insert(check.scenario),
-                            "duplicate check scenario `{}`",
-                            check.scenario
-                        );
-                        assert!(
-                            corpus_scenarios.contains(check.scenario),
-                            "check scenario `{}` on `{id}` must appear in the checked-in corpus",
-                            check.scenario
-                        );
-                    }
-                }
-                CatalogElement::Action(action) => {
-                    let prefix = format!("{}.", action.variant.family().id());
-                    assert!(
-                        id.starts_with(&prefix),
-                        "action id `{id}` must start with `{prefix}`"
-                    );
-                    assert_eq!(action.applicability, Applicability::UnlessNoRequestPath);
-                }
-            }
-        }
-
-        let mut seen_reason_ids = BTreeSet::new();
-        for reason in ObservationUnsupportedReason::ALL {
-            let reason_id = reason.id();
-            assert!(
-                is_valid_snake_slug(reason_id),
-                "unsupported reason id `{reason_id}` must be snake_case (<= 4 words)"
-            );
-            assert!(
-                seen_reason_ids.insert(reason_id),
-                "duplicate unsupported reason id `{reason_id}`"
-            );
-            assert!(
-                used_unsupported_reasons.contains(&reason),
-                "unsupported reason `{reason_id}` is unused in OBSERVATION_ELEMENTS"
-            );
-        }
-
-        let mut usable_seen = BTreeSet::new();
-        let mut usable_checked_observations = 0;
-        let mut usable_actions = 0;
-        for usable_id in USABLE {
-            assert!(
-                usable_seen.insert(usable_id),
-                "duplicate USABLE id `{usable_id}`"
-            );
-            let element = all
-                .iter()
-                .find(|element| element.id() == usable_id)
-                .unwrap_or_else(|| panic!("USABLE id `{usable_id}` missing from catalog"));
-            match element {
-                CatalogElement::Observation(obs) => {
-                    assert!(
-                        obs.check.is_some(),
-                        "USABLE observation `{usable_id}` must carry a check"
-                    );
-                    usable_checked_observations += 1;
-                }
-                CatalogElement::Action(_) => {
-                    usable_actions += 1;
-                }
-            }
-        }
-        assert_eq!(USABLE.len(), 8);
-        assert_eq!(usable_checked_observations, 5);
-        assert_eq!(usable_actions, 3);
-        assert_eq!(
-            usable_check_scenarios(),
-            vec![
-                "turn_starts",
-                "turn_ends",
-                "permission_waiting",
-                "question_waiting",
-                "context_fill",
-            ]
-        );
-    }
-
-    #[test]
-    fn catalog_serialization_matches_report_contract() {
-        let areas: Vec<serde_json::Value> = Area::ALL
-            .into_iter()
-            .map(|area| serde_json::to_value(area).unwrap())
-            .collect();
-        assert_eq!(
-            areas,
-            vec![
-                json!("state"),
-                json!("live_figures"),
-                json!("history"),
-                json!("account"),
-                json!("asks"),
-                json!("subagents"),
-                json!("control"),
-                json!("launch"),
-            ]
-        );
-
-        let turn_starts = *OBSERVATION_ELEMENTS
-            .iter()
-            .find(|element| element.id == "state.turn_starts")
-            .expect("state.turn_starts present");
-        let checked_status = CatalogElement::Observation(turn_starts);
-        assert_eq!(
-            serde_json::to_value(checked_status).unwrap(),
-            json!({
-                "id": "state.turn_starts",
-                "row": "S7",
-                "area": "state",
-                "applicability": "always",
-                "kind": "observation",
-                "predicate": turn_starts.predicate,
-                "check": {
-                    "scenario": "turn_starts",
-                    "witness": {"status": "running"}
-                }
-            })
-        );
-
-        let context_fill = *OBSERVATION_ELEMENTS
-            .iter()
-            .find(|element| element.id == "live_figures.context_fill")
-            .expect("live_figures.context_fill present");
-        let checked_fill = CatalogElement::Observation(context_fill);
-        assert_eq!(
-            serde_json::to_value(checked_fill).unwrap(),
-            json!({
-                "id": "live_figures.context_fill",
-                "row": "F1",
-                "area": "live_figures",
-                "applicability": "always",
-                "kind": "observation",
-                "predicate": context_fill.predicate,
-                "check": {
-                    "scenario": "context_fill",
-                    "witness": {"context_fill_pct": true}
-                }
-            })
-        );
-
-        let auto_review = *OBSERVATION_ELEMENTS
-            .iter()
-            .find(|element| element.id == "asks.auto_review_settles")
-            .expect("asks.auto_review_settles present");
-        let unchecked_except = CatalogElement::Observation(auto_review);
-        assert_eq!(
-            serde_json::to_value(unchecked_except).unwrap(),
-            json!({
-                "id": "asks.auto_review_settles",
-                "row": "A11",
-                "area": "asks",
-                "applicability": {"except": ["claude", "antigravity"]},
-                "kind": "observation",
-                "predicate": auto_review.predicate,
-                "check": null
-            })
-        );
-        validate_except_list(&["claude", "antigravity"]).expect("valid built-in kinds pass");
-        assert!(validate_except_list(&[]).is_err());
-        assert!(validate_except_list(&["agy"]).is_err());
-        assert!(validate_except_list(&["claude", "claude"]).is_err());
-
-        let action =
-            CatalogElement::Action(ActionElement::from_variant(ActionVariant::DeliverSendNow));
-        assert_eq!(
-            serde_json::to_value(action).unwrap(),
-            json!({
-                "id": "deliver.send_now",
-                "area": "control",
-                "applicability": "unless_no_request_path",
-                "kind": "action"
-            })
-        );
-    }
-
-    #[test]
-    fn check_witness_matches_only_asserted_checkpoint_fields() {
-        let running = Checkpoint {
-            status: Some(AgentStatus::Running),
-            context_fill_pct: None,
-        };
-        let fill = Checkpoint {
-            status: Some(AgentStatus::Running),
-            context_fill_pct: Some(10),
-        };
-        assert!(CheckWitness::Status(AgentStatus::Running).matches(&running));
-        assert!(!CheckWitness::Status(AgentStatus::Success).matches(&running));
-        assert!(!CheckWitness::ContextFillPct.matches(&running));
-        assert!(CheckWitness::ContextFillPct.matches(&fill));
-    }
-}
+mod tests;

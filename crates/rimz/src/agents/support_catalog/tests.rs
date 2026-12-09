@@ -1,0 +1,620 @@
+use std::collections::BTreeSet;
+
+use serde_json::json;
+
+use super::*;
+use crate::agents::registry::BUILTINS;
+use crate::agents::samples;
+
+fn is_valid_snake_slug(slug: &str) -> bool {
+    if slug.is_empty() || slug.starts_with('_') || slug.ends_with('_') || slug.contains("__") {
+        return false;
+    }
+    let words: Vec<&str> = slug.split('_').collect();
+    words.len() <= 4
+        && slug
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn validate_except_list(kinds: &[&str]) -> Result<(), String> {
+    if kinds.is_empty() {
+        return Err("except list must not be empty".to_owned());
+    }
+    let builtins: BTreeSet<&str> = BUILTINS.iter().map(|def| def.spec().kind).collect();
+    let mut seen = BTreeSet::new();
+    for kind in kinds {
+        if !builtins.contains(kind) {
+            return Err(format!("unknown built-in kind `{kind}` in except list"));
+        }
+        if !seen.insert(*kind) {
+            return Err(format!("duplicate kind `{kind}` in except list"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_element_classification(
+    obs: &ObservationElement,
+    registered_scenarios: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let id = obs.id;
+    if obs.check.is_some() && obs.not_replay_provable.is_some() {
+        return Err(format!(
+            "observation `{id}` cannot carry both `check` and `not_replay_provable`"
+        ));
+    }
+    if obs.area == Area::State && obs.check.is_none() && obs.not_replay_provable.is_none() {
+        return Err(format!(
+            "State observation `{id}` must carry `with_check` or `not_replay_provable`"
+        ));
+    }
+    if let Some(check) = obs.check {
+        if !is_valid_snake_slug(check.scenario) {
+            return Err(format!(
+                "check scenario `{}` on `{id}` must be snake_case (<= 4 words)",
+                check.scenario
+            ));
+        }
+        if !registered_scenarios.contains(check.scenario) {
+            return Err(format!(
+                "check scenario `{}` on `{id}` is missing from samples::SCENARIOS",
+                check.scenario
+            ));
+        }
+        if obs.area == Area::State && check.witnesses.is_empty() {
+            return Err(format!(
+                "State observation `{id}` cannot use empty witnesses"
+            ));
+        }
+        for witness in check.witnesses {
+            if let CheckWitness::StatusIn(statuses) = witness {
+                if statuses.is_empty() {
+                    return Err(format!("observation `{id}` has empty `StatusIn` witness"));
+                }
+                for (idx, status) in statuses.iter().enumerate() {
+                    if statuses[..idx].contains(status) {
+                        return Err(format!(
+                            "observation `{id}` has duplicate status {status:?} in `StatusIn`"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn catalog_integrity_holds() {
+    let all = elements();
+    let mut seen_ids = BTreeSet::new();
+    let mut seen_rows = BTreeSet::new();
+    let mut used_scenarios = BTreeSet::new();
+    let mut used_unsupported_reasons = BTreeSet::new();
+    let mut used_not_replay_reasons = BTreeSet::new();
+
+    let area_ids: BTreeSet<&str> = Area::ALL.into_iter().map(Area::id).collect();
+    let family_ids: BTreeSet<&str> = ActionFamily::ALL
+        .into_iter()
+        .map(ActionFamily::id)
+        .collect();
+    assert!(
+        area_ids.is_disjoint(&family_ids),
+        "area ids and action family ids must stay disjoint"
+    );
+
+    let mut registered_scenarios = BTreeSet::new();
+    for spec in samples::SCENARIOS {
+        assert!(
+            is_valid_snake_slug(spec.slug),
+            "scenario slug `{}` must be snake_case (<= 4 words)",
+            spec.slug
+        );
+        assert!(
+            registered_scenarios.insert(spec.slug),
+            "duplicate scenario slug `{}` in samples::SCENARIOS",
+            spec.slug
+        );
+        assert!(
+            !spec.provider_action.trim().is_empty(),
+            "scenario `{}` must describe a provider action",
+            spec.slug
+        );
+        assert!(
+            !spec.expected_native_events.trim().is_empty(),
+            "scenario `{}` must describe expected native events",
+            spec.slug
+        );
+    }
+
+    let corpus_scenarios: BTreeSet<String> = samples::corpus()
+        .expect("checked-in sample corpus loads")
+        .into_iter()
+        .map(|entry| entry.sample.scenario)
+        .collect();
+    for scenario in &corpus_scenarios {
+        assert!(
+            registered_scenarios.contains(scenario.as_str()),
+            "checked-in corpus scenario `{scenario}` is missing from samples::SCENARIOS"
+        );
+    }
+
+    let mut last_area_rank = 0usize;
+    for element in &all {
+        let id = element.id();
+        assert!(seen_ids.insert(id), "duplicate catalog element id `{id}`");
+        match *element {
+            CatalogElement::Observation(obs) => {
+                let area_rank = Area::ALL
+                    .iter()
+                    .position(|area| *area == obs.area)
+                    .expect("observation area exists in Area::ALL");
+                assert!(
+                    area_rank >= last_area_rank,
+                    "observation `{id}` area {:?} appears out of Area::ALL order",
+                    obs.area
+                );
+                last_area_rank = area_rank;
+                let prefix = format!("{}.", obs.area.id());
+                let slug = id
+                    .strip_prefix(&prefix)
+                    .unwrap_or_else(|| panic!("observation id `{id}` must start with `{prefix}`"));
+                assert!(
+                    is_valid_snake_slug(slug),
+                    "observation id `{id}` slug `{slug}` must be snake_case (<= 4 words)"
+                );
+                assert!(
+                    !obs.row.trim().is_empty(),
+                    "observation `{id}` must carry a worksheet row id"
+                );
+                assert!(
+                    seen_rows.insert(obs.row),
+                    "duplicate worksheet row id `{}` on `{id}`",
+                    obs.row
+                );
+                assert!(
+                    !obs.predicate.trim().is_empty(),
+                    "observation `{id}` must describe a predicate"
+                );
+                match obs.applicability {
+                    Applicability::Always => {}
+                    Applicability::Except(kinds) => {
+                        validate_except_list(kinds)
+                            .unwrap_or_else(|err| panic!("observation `{id}`: {err}"));
+                    }
+                    Applicability::UnlessNoRequestPath => {
+                        panic!(
+                            "observation `{id}` must not use `unless_no_request_path` applicability"
+                        );
+                    }
+                }
+                validate_element_classification(&obs, &registered_scenarios)
+                    .unwrap_or_else(|err| panic!("{err}"));
+                if let Some(reason) = obs.unsupported_if {
+                    used_unsupported_reasons.insert(reason);
+                }
+                if let Some(reason) = obs.not_replay_provable {
+                    used_not_replay_reasons.insert(reason);
+                }
+                if let Some(check) = obs.check {
+                    used_scenarios.insert(check.scenario);
+                }
+            }
+            CatalogElement::Action(action) => {
+                let prefix = format!("{}.", action.variant.family().id());
+                assert!(
+                    id.starts_with(&prefix),
+                    "action id `{id}` must start with `{prefix}`"
+                );
+                assert_eq!(action.applicability, Applicability::UnlessNoRequestPath);
+            }
+        }
+    }
+
+    for scenario in &registered_scenarios {
+        assert!(
+            used_scenarios.contains(scenario),
+            "scenario `{scenario}` in samples::SCENARIOS is unused by OBSERVATION_ELEMENTS"
+        );
+    }
+
+    let mut seen_reason_ids = BTreeSet::new();
+    for reason in ObservationUnsupportedReason::ALL {
+        let reason_id = reason.id();
+        assert!(
+            is_valid_snake_slug(reason_id),
+            "unsupported reason id `{reason_id}` must be snake_case (<= 4 words)"
+        );
+        assert!(
+            seen_reason_ids.insert(reason_id),
+            "duplicate unsupported reason id `{reason_id}`"
+        );
+        assert!(
+            used_unsupported_reasons.contains(&reason),
+            "unsupported reason `{reason_id}` is unused in OBSERVATION_ELEMENTS"
+        );
+    }
+
+    let mut seen_not_replay_ids = BTreeSet::new();
+    for reason in NotReplayProvableReason::ALL {
+        let reason_id = reason.id();
+        assert!(
+            is_valid_snake_slug(reason_id),
+            "not-replay-provable reason id `{reason_id}` must be snake_case (<= 4 words)"
+        );
+        assert!(
+            seen_not_replay_ids.insert(reason_id),
+            "duplicate not-replay-provable reason id `{reason_id}`"
+        );
+        assert!(
+            used_not_replay_reasons.contains(&reason),
+            "not-replay-provable reason `{reason_id}` is unused in OBSERVATION_ELEMENTS"
+        );
+    }
+
+    let mut usable_seen = BTreeSet::new();
+    let mut usable_checked_observations = 0;
+    let mut usable_actions = 0;
+    for usable_id in USABLE {
+        assert!(
+            usable_seen.insert(usable_id),
+            "duplicate USABLE id `{usable_id}`"
+        );
+        let element = all
+            .iter()
+            .find(|element| element.id() == usable_id)
+            .unwrap_or_else(|| panic!("USABLE id `{usable_id}` missing from catalog"));
+        match element {
+            CatalogElement::Observation(obs) => {
+                assert!(
+                    obs.check.is_some_and(|check| !check.witnesses.is_empty()),
+                    "USABLE observation `{usable_id}` must carry a check with witnesses"
+                );
+                usable_checked_observations += 1;
+            }
+            CatalogElement::Action(_) => {
+                usable_actions += 1;
+            }
+        }
+    }
+    assert_eq!(USABLE.len(), 8);
+    assert_eq!(usable_checked_observations, 5);
+    assert_eq!(usable_actions, 3);
+    assert_eq!(
+        usable_check_scenarios(),
+        vec![
+            "turn_starts",
+            "turn_ends",
+            "permission_waiting",
+            "question_waiting",
+            "context_fill",
+        ]
+    );
+}
+
+#[test]
+fn with_scenario_is_allowed_only_outside_state_and_never_paired_with_not_replay_provable() {
+    let registered: BTreeSet<&str> = samples::SCENARIOS.iter().map(|spec| spec.slug).collect();
+
+    let non_state = ObservationElement::new(
+        "live_figures.pending_witness",
+        "T1",
+        Area::LiveFigures,
+        "Non-state element awaiting later witness kinds.",
+    )
+    .with_scenario("context_fill");
+    assert!(
+        validate_element_classification(&non_state, &registered).is_ok(),
+        "empty witnesses must be allowed outside Area::State"
+    );
+    assert_eq!(non_state.check.unwrap().witnesses, &[]);
+
+    let state_empty = ObservationElement::new(
+        "state.pending_witness",
+        "T2",
+        Area::State,
+        "State element must not omit witnesses.",
+    )
+    .with_scenario("turn_starts");
+    assert!(
+        validate_element_classification(&state_empty, &registered)
+            .unwrap_err()
+            .contains("cannot use empty witnesses")
+    );
+
+    let both = non_state.not_replay_provable(NotReplayProvableReason::NeedsLiveLaunch);
+    assert!(
+        validate_element_classification(&both, &registered)
+            .unwrap_err()
+            .contains("cannot carry both")
+    );
+}
+
+#[test]
+fn catalog_serialization_matches_report_contract() {
+    let areas: Vec<serde_json::Value> = Area::ALL
+        .into_iter()
+        .map(|area| serde_json::to_value(area).unwrap())
+        .collect();
+    assert_eq!(
+        areas,
+        vec![
+            json!("state"),
+            json!("live_figures"),
+            json!("history"),
+            json!("account"),
+            json!("asks"),
+            json!("subagents"),
+            json!("control"),
+            json!("launch"),
+        ]
+    );
+
+    let turn_starts = *OBSERVATION_ELEMENTS
+        .iter()
+        .find(|element| element.id == "state.turn_starts")
+        .expect("state.turn_starts present");
+    let checked_status = CatalogElement::Observation(turn_starts);
+    assert_eq!(
+        serde_json::to_value(checked_status).unwrap(),
+        json!({
+            "id": "state.turn_starts",
+            "row": "S7",
+            "area": "state",
+            "applicability": "always",
+            "kind": "observation",
+            "predicate": turn_starts.predicate,
+            "check": {
+                "scenario": "turn_starts",
+                "witnesses": [{"status": "running"}]
+            },
+            "not_replay_provable": null
+        })
+    );
+
+    let hand_started = *OBSERVATION_ELEMENTS
+        .iter()
+        .find(|element| element.id == "state.hand_started_session")
+        .expect("state.hand_started_session present");
+    assert_eq!(
+        serde_json::to_value(CatalogElement::Observation(hand_started)).unwrap(),
+        json!({
+            "id": "state.hand_started_session",
+            "row": "S3",
+            "area": "state",
+            "applicability": "always",
+            "kind": "observation",
+            "predicate": hand_started.predicate,
+            "check": null,
+            "not_replay_provable": "needs_live_launch"
+        })
+    );
+
+    let context_fill = *OBSERVATION_ELEMENTS
+        .iter()
+        .find(|element| element.id == "live_figures.context_fill")
+        .expect("live_figures.context_fill present");
+    let checked_fill = CatalogElement::Observation(context_fill);
+    assert_eq!(
+        serde_json::to_value(checked_fill).unwrap(),
+        json!({
+            "id": "live_figures.context_fill",
+            "row": "F1",
+            "area": "live_figures",
+            "applicability": "always",
+            "kind": "observation",
+            "predicate": context_fill.predicate,
+            "check": {
+                "scenario": "context_fill",
+                "witnesses": [{"context_fill_pct": true}]
+            },
+            "not_replay_provable": null
+        })
+    );
+
+    let auto_review = *OBSERVATION_ELEMENTS
+        .iter()
+        .find(|element| element.id == "asks.auto_review_settles")
+        .expect("asks.auto_review_settles present");
+    let unchecked_except = CatalogElement::Observation(auto_review);
+    assert_eq!(
+        serde_json::to_value(unchecked_except).unwrap(),
+        json!({
+            "id": "asks.auto_review_settles",
+            "row": "A11",
+            "area": "asks",
+            "applicability": {"except": ["claude", "antigravity"]},
+            "kind": "observation",
+            "predicate": auto_review.predicate,
+            "check": null,
+            "not_replay_provable": null
+        })
+    );
+    validate_except_list(&["claude", "antigravity"]).expect("valid built-in kinds pass");
+    assert!(validate_except_list(&[]).is_err());
+    assert!(validate_except_list(&["agy"]).is_err());
+    assert!(validate_except_list(&["claude", "claude"]).is_err());
+
+    let action = CatalogElement::Action(ActionElement::from_variant(ActionVariant::DeliverSendNow));
+    assert_eq!(
+        serde_json::to_value(action).unwrap(),
+        json!({
+            "id": "deliver.send_now",
+            "area": "control",
+            "applicability": "unless_no_request_path",
+            "kind": "action"
+        })
+    );
+}
+
+#[test]
+fn check_witness_matches_only_asserted_checkpoint_fields() {
+    let empty = Checkpoint::default();
+    let populated = Checkpoint {
+        offset_ms: Some(1000),
+        status: Some(AgentStatus::Running),
+        context_fill_pct: Some(10),
+        card_present: Some(true),
+        agent_row_count: Some(1),
+        row_id: Some("sess-1".to_owned()),
+        pane_id: Some("tmux:%1".to_owned()),
+        first_prompt: Some("First".to_owned()),
+        prompt: Some("Latest".to_owned()),
+        activity_description: Some("Session title".to_owned()),
+        turn_error_label: Some("Overloaded".to_owned()),
+        phase: Some(TurnPhase::Acting),
+        tool_calls: Some(std::collections::BTreeMap::from([("Read".to_owned(), 1)])),
+        tool_repeat: Some(samples::CheckpointToolRepeat {
+            tool: "Read".to_owned(),
+            count: 2,
+        }),
+        compacting: Some(true),
+        compaction_count: Some(1),
+        model: Some("claude-sonnet-4-6".to_owned()),
+        effort: Some("high".to_owned()),
+        thinking_enabled: Some(true),
+        fast: Some(true),
+        last_activity_offset_ms: Some(1000),
+        registered_at_offset_ms: Some(0),
+    };
+    let matching_witnesses = [
+        CheckWitness::Status(AgentStatus::Running),
+        CheckWitness::StatusIn(&[AgentStatus::Running, AgentStatus::Paused]),
+        CheckWitness::ContextFillPct,
+        CheckWitness::CardPresent(true),
+        CheckWitness::AgentRowCount(1),
+        CheckWitness::RowId,
+        CheckWitness::PaneId,
+        CheckWitness::FirstPrompt,
+        CheckWitness::Prompt,
+        CheckWitness::ActivityDescription,
+        CheckWitness::TurnErrorLabel,
+        CheckWitness::Phase(TurnPhase::Acting),
+        CheckWitness::ToolCalls,
+        CheckWitness::ToolRepeat,
+        CheckWitness::Compacting(true),
+        CheckWitness::CompactionCount,
+        CheckWitness::Model,
+        CheckWitness::Effort,
+        CheckWitness::ThinkingEnabled(true),
+        CheckWitness::Fast(true),
+        CheckWitness::LastActivityOffsetMs,
+        CheckWitness::RegisteredAtOffsetMs,
+    ];
+    for witness in matching_witnesses {
+        assert!(
+            !witness.matches(&empty, Some(0)),
+            "empty checkpoint must not match {witness:?}"
+        );
+        assert!(
+            witness.matches(&populated, Some(0)),
+            "populated checkpoint must match {witness:?}"
+        );
+    }
+    let mismatched_witnesses = [
+        CheckWitness::Status(AgentStatus::Success),
+        CheckWitness::StatusIn(&[AgentStatus::Failed, AgentStatus::Paused]),
+        CheckWitness::CardPresent(false),
+        CheckWitness::AgentRowCount(0),
+        CheckWitness::AgentRowCount(2),
+        CheckWitness::Phase(TurnPhase::Reasoning),
+        CheckWitness::Compacting(false),
+        CheckWitness::ThinkingEnabled(false),
+        CheckWitness::Fast(false),
+    ];
+    for witness in mismatched_witnesses {
+        assert!(
+            !witness.matches(&populated, Some(0)),
+            "mismatched value must not match {witness:?}"
+        );
+    }
+
+    let constrained_negatives: [(CheckWitness, Checkpoint, Option<u32>); 9] = [
+        (
+            CheckWitness::AgentRowCount(1),
+            Checkpoint {
+                agent_row_count: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::AgentRowCount(1),
+            Checkpoint {
+                agent_row_count: Some(2),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::ToolCalls,
+            Checkpoint {
+                tool_calls: Some(std::collections::BTreeMap::new()),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::ToolCalls,
+            Checkpoint {
+                tool_calls: Some(std::collections::BTreeMap::from([("Read".to_owned(), 0)])),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::CompactionCount,
+            Checkpoint {
+                compaction_count: Some(0),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::ToolRepeat,
+            Checkpoint {
+                tool_repeat: Some(samples::CheckpointToolRepeat {
+                    tool: "Read".to_owned(),
+                    count: 1,
+                }),
+                ..Checkpoint::default()
+            },
+            Some(0),
+        ),
+        (
+            CheckWitness::LastActivityOffsetMs,
+            Checkpoint {
+                last_activity_offset_ms: Some(1000),
+                ..Checkpoint::default()
+            },
+            None,
+        ),
+        (
+            CheckWitness::LastActivityOffsetMs,
+            Checkpoint {
+                last_activity_offset_ms: Some(1000),
+                ..Checkpoint::default()
+            },
+            Some(1000),
+        ),
+        (
+            CheckWitness::LastActivityOffsetMs,
+            Checkpoint {
+                last_activity_offset_ms: Some(500),
+                ..Checkpoint::default()
+            },
+            Some(1000),
+        ),
+    ];
+    for (witness, checkpoint, prior_input_offset_ms) in constrained_negatives {
+        assert!(
+            !witness.matches(&checkpoint, prior_input_offset_ms),
+            "non-proving checkpoint {checkpoint:?} with prior {prior_input_offset_ms:?} must not match {witness:?}"
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(CheckWitness::AgentRowCount(1)).unwrap(),
+        json!({ "agent_row_count": 1 })
+    );
+}

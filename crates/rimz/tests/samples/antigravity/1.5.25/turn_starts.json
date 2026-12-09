@@ -114,7 +114,10 @@
     },
     {
       "kind": "checkpoint",
-      "status": "running"
+      "status": "running",
+      "first_prompt": "<PROMPT_TURN_1>",
+      "prompt": "<PROMPT_TURN_1>",
+      "activity_description": "<PROMPT_TURN_1>"
     }
   ]
 }

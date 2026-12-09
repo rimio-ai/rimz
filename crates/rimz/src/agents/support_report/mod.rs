@@ -20,14 +20,14 @@ use super::definition::AgentSpec;
 use super::registry::BUILTINS;
 use super::samples::{LoadedSample, Provenance, Step};
 use super::support_catalog::{
-    self, Area, CatalogElement, OBSERVATION_ELEMENTS, ObservationElement,
+    self, Area, CatalogElement, CheckWitness, OBSERVATION_ELEMENTS, ObservationElement,
 };
 use super::support_levels::{
     AdapterSupport, MissingElement, MissingOutcome, ProgressByArea, SupportLevel,
 };
 use collector::{ReplayedSample, UnmetCheckpoint, replay_sample};
 
-const REPORT_SCHEMA_VERSION: u32 = 2;
+const REPORT_SCHEMA_VERSION: u32 = 3;
 
 /// Full support report serialized to `crates/rimz/src/agents/support_report/report.json`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -72,7 +72,7 @@ struct ScenarioReport {
     unmet: Vec<UnmetCheckpoint>,
 }
 
-/// Observation element outcome in schema version 2 (`observed`, `unsupported`, `not_applicable`,
+/// Observation element outcome in schema version 3 (`observed`, `unsupported`, `not_applicable`,
 /// or `untested`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -194,16 +194,16 @@ fn build_report_with_elements(
                         .iter()
                         .map(|element| {
                             let observed = element.check.and_then(|check| {
+                                if check.witnesses.is_empty() {
+                                    return None;
+                                }
                                 let (loaded_entry, replayed) = replayed_entries
                                     .iter()
                                     .find(|(_, item)| item.scenario == check.scenario)?;
-                                let witnesses = loaded_entry.sample.steps.iter().any(|step| {
-                                    matches!(
-                                        step,
-                                        Step::Checkpoint(cp) if check.witness.matches(cp)
-                                    )
+                                let all_witnessed = check.witnesses.iter().all(|&witness| {
+                                    checkpoint_matches_witness(&loaded_entry.sample.steps, witness)
                                 });
-                                (replayed.unmet.is_empty() && witnesses).then_some(
+                                (replayed.unmet.is_empty() && all_witnessed).then_some(
                                     ElementOutcome::Observed {
                                         scenario: check.scenario,
                                         provenance: replayed.provenance,
@@ -240,6 +240,25 @@ fn build_report_with_elements(
         elements: support_catalog::elements(),
         adapters,
     })
+}
+
+fn checkpoint_matches_witness(steps: &[Step], witness: CheckWitness) -> bool {
+    let mut prior_input_offset_ms = None;
+    let mut latest_input_offset_ms = None;
+    for step in steps {
+        match step {
+            Step::Input(input) => {
+                prior_input_offset_ms = latest_input_offset_ms;
+                latest_input_offset_ms = Some(input.offset_ms);
+            }
+            Step::Checkpoint(checkpoint) => {
+                if witness.matches(checkpoint, prior_input_offset_ms) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

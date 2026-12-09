@@ -5,6 +5,8 @@
 antigravity 1.5.25 element asks.permission_waiting
 antigravity 1.5.25 element asks.question_waiting
 antigravity 1.5.25 element live_figures.context_fill
+antigravity 1.5.25 element state.prompt_shown
+antigravity 1.5.25 element state.reasoning_effort
 antigravity 1.5.25 element state.turn_ends
 antigravity 1.5.25 element state.turn_starts
 antigravity 1.5.25 scenario context_fill
@@ -15,6 +17,7 @@ antigravity 1.5.25 scenario turn_starts
 claude 2.1.296 element asks.permission_waiting
 claude 2.1.296 element asks.question_waiting
 claude 2.1.296 element live_figures.context_fill
+claude 2.1.296 element state.prompt_shown
 claude 2.1.296 element state.turn_ends
 claude 2.1.296 element state.turn_starts
 claude 2.1.296 scenario context_fill
@@ -25,6 +28,7 @@ claude 2.1.296 scenario turn_starts
 codex 0.163.0 element asks.permission_waiting
 codex 0.163.0 element asks.question_waiting
 codex 0.163.0 element live_figures.context_fill
+codex 0.163.0 element state.prompt_shown
 codex 0.163.0 element state.turn_ends
 codex 0.163.0 element state.turn_starts
 codex 0.163.0 scenario context_fill

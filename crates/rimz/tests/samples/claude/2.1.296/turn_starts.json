@@ -24,7 +24,10 @@
     },
     {
       "kind": "checkpoint",
-      "status": "running"
+      "status": "running",
+      "first_prompt": "Summarize the module layout.",
+      "prompt": "Summarize the module layout.",
+      "activity_description": "Summarize the module layout."
     }
   ]
 }

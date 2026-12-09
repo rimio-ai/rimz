@@ -32,11 +32,45 @@
 //! must match a `transcript` or `session_file` step in the same sample; literal absolute paths
 //! without that prefix are rejected.
 //!
-//! Checkpoints express expected displayed card outcomes via optional `status` ([`AgentStatus`])
-//! and nonzero `context_fill_pct` (`u8`, the full-window integer gauge
-//! [`AgentCard::context_gauge_percent`](crate::store::snapshot::AgentCard::context_gauge_percent),
-//! whatever the [`ContextMeterScale`](crate::config::ContextMeterScale) display setting), with at
-//! least one set.
+//! Checkpoints express expected displayed card outcomes at optional `offset_ms` (defaulting to
+//! the preceding step's `offset_ms`, or `0`) via at least one optional assertion field:
+//!
+//! - `status` ([`AgentStatus`]): projected `AgentCard::status` on the synthetic pane (`tmux:%1`).
+//! - `context_fill_pct` (`u8`, nonzero): full-window integer gauge
+//!   [`AgentCard::context_gauge_percent`](crate::store::snapshot::AgentCard::context_gauge_percent),
+//!   whatever the [`ContextMeterScale`](crate::config::ContextMeterScale) display setting.
+//! - `card_present` (`bool`): whether the synthetic pane holds a projected `AgentCard`.
+//! - `agent_row_count` (`usize`): count of agent rows across the projected `SidebarSnapshot`.
+//! - `row_id` (`String`, non-empty and non-provisional): `SidebarRow::id` on the synthetic pane.
+//! - `pane_id` (`String`, non-empty): bound `SidebarRow::pane.pane_id` (synthetic pane `tmux:%1`).
+//! - `first_prompt` (`String`, non-empty): `AgentCard::first_prompt`.
+//! - `prompt` (`String`, non-empty): `AgentCard::prompt`.
+//! - `activity_description` (`String`, non-empty): `AgentCard::activity_description()`.
+//! - `turn_error_label` (`String`, non-empty): `AgentCard::turn_error_label`.
+//! - `phase` ([`TurnPhase`]): `AgentCard::phase`.
+//! - `tool_calls` (`BTreeMap<String, u32>`): `AgentCard::tool_calls`.
+//! - `tool_repeat` (`{ tool, count }`, non-empty tool and nonzero count): consecutive repeat
+//!   tracker projected from `AgentCard::tool_repeat`.
+//! - `compacting` (`bool`): `AgentCard::compacting`.
+//! - `compaction_count` (`u32`): `AgentCard::compaction_count`.
+//! - `model` (`String`, non-empty): active card model (`AgentContext::model_id` falling back to
+//!   `AgentCard::model`).
+//! - `effort` (`String`, non-empty): active reasoning effort (`AgentContext::effort` falling back
+//!   to `AgentCard::effort`).
+//! - `thinking_enabled` (`bool`): `AgentContext::thinking_enabled`.
+//! - `fast` (`bool`): `AgentCard::fast`.
+//! - `last_activity_offset_ms` (`i64`): `SidebarRow::last_activity - clock_epoch` in milliseconds.
+//! - `registered_at_offset_ms` (`i64`): `AgentCard::registered_at - clock_epoch` in milliseconds.
+//!
+//! # Scenarios
+//!
+//! Valid scenario slugs, provider capture recipes, and expected native events live in the typed
+//! [`SCENARIOS`] table (`crates/rimz/src/agents/samples/scenarios.rs`). Each scenario represents
+//! one capture session rather than a single catalog element; which observation elements a scenario
+//! checks is owned solely by [`crate::agents::support_catalog::OBSERVATION_ELEMENTS`] and rendered
+//! on each element's `check` entry in `report.json`. Integrity tests enforce that every check
+//! scenario and every checked-in corpus sample names a slug in [`SCENARIOS`], and every slug in
+//! [`SCENARIOS`] is named by at least one catalog element.
 //!
 //! # Provenance
 //!
@@ -54,7 +88,7 @@
 //! real prompts, host home paths, and real session ids, replacing them with deterministic
 //! synthetic values while preserving cross-step joins, ordering, and clock offsets.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -63,8 +97,14 @@ use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::agents::lifecycle::TurnPhase;
 use crate::agents::registry::BUILTINS;
 use crate::agents::state::AgentStatus;
+use crate::ids::AgentSessionId;
+
+mod scenarios;
+
+pub(crate) use scenarios::SCENARIOS;
 
 /// Placeholder replaced with the staged temporary provider home directory during replay.
 pub(crate) const PROVIDER_HOME_TOKEN: &str = "{{provider_home}}";
@@ -104,7 +144,7 @@ pub(crate) struct LoadedSample {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Step {
     Input(InputStep),
-    Checkpoint(Checkpoint),
+    Checkpoint(Box<Checkpoint>),
 }
 
 /// A native input delivered at `clock_epoch + offset_ms`.
@@ -125,14 +165,75 @@ pub(crate) enum ChannelInput {
     SessionFile { path: String, rows: Vec<Value> },
 }
 
+/// Expected consecutive identical-tool repeat state asserted by a checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckpointToolRepeat {
+    pub tool: String,
+    pub count: u32,
+}
+
 /// Expected projected card outcome after applying all preceding inputs.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Checkpoint {
-    #[serde(default)]
+    /// Optional replay clock offset for evaluating time-windowed checks; defaults to the
+    /// preceding step's `offset_ms` (or `0`). Not itself an assertion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<AgentStatus>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_fill_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_present: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_row_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_error_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<TurnPhase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_repeat: Option<CheckpointToolRepeat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compacting: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fast: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_activity_offset_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered_at_offset_ms: Option<i64>,
+}
+
+impl Checkpoint {
+    /// Whether this checkpoint asserts at least one projected field (ignoring `offset_ms`).
+    pub(crate) fn has_assertion(&self) -> bool {
+        *self
+            != Self {
+                offset_ms: self.offset_ms,
+                ..Self::default()
+            }
+    }
 }
 
 /// Failure loading or validating a scenario sample.
@@ -332,15 +433,67 @@ fn validate_sample(sample: &Sample) -> Result<(), SampleErr> {
             }
             Step::Checkpoint(checkpoint) => {
                 has_checkpoint = true;
-                if checkpoint.status.is_none() && checkpoint.context_fill_pct.is_none() {
+                if let Some(offset_ms) = checkpoint.offset_ms {
+                    if let Some(prev) = prev_offset
+                        && offset_ms < prev
+                    {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: offset_ms ({offset_ms}) must be >= previous ({prev})"
+                        )));
+                    }
+                    prev_offset = Some(offset_ms);
+                }
+                if !checkpoint.has_assertion() {
                     return Err(SampleErr::Invalid(format!(
-                        "step {index}: checkpoint must assert status or context_fill_pct"
+                        "step {index}: checkpoint must assert at least one field"
                     )));
                 }
                 if checkpoint.context_fill_pct == Some(0) {
                     return Err(SampleErr::Invalid(format!(
                         "step {index}: checkpoint `context_fill_pct` must be nonzero (0% is reachable without a usage report)"
                     )));
+                }
+                if let Some(row_id) = checkpoint.row_id.as_deref() {
+                    if row_id.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `row_id` must not be empty"
+                        )));
+                    }
+                    if AgentSessionId::from(row_id).is_provisional() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `row_id` must be non-provisional, got `{row_id}`"
+                        )));
+                    }
+                }
+                for (field, value) in [
+                    ("pane_id", checkpoint.pane_id.as_deref()),
+                    ("first_prompt", checkpoint.first_prompt.as_deref()),
+                    ("prompt", checkpoint.prompt.as_deref()),
+                    (
+                        "activity_description",
+                        checkpoint.activity_description.as_deref(),
+                    ),
+                    ("turn_error_label", checkpoint.turn_error_label.as_deref()),
+                    ("model", checkpoint.model.as_deref()),
+                    ("effort", checkpoint.effort.as_deref()),
+                ] {
+                    if value.is_some_and(|text| text.trim().is_empty()) {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `{field}` must not be empty"
+                        )));
+                    }
+                }
+                if let Some(repeat) = &checkpoint.tool_repeat {
+                    if repeat.tool.trim().is_empty() {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `tool_repeat.tool` must not be empty"
+                        )));
+                    }
+                    if repeat.count == 0 {
+                        return Err(SampleErr::Invalid(format!(
+                            "step {index}: checkpoint `tool_repeat.count` must be nonzero"
+                        )));
+                    }
                 }
             }
         }

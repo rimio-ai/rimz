@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use super::collector::admit_decoded_hook;
+use super::collector::{admit_decoded_hook, normalize_hook_turn_error};
 use super::{
     AcceptedBaseline, ElementOutcome, REPORT_SCHEMA_VERSION, baseline_path, build_report,
     build_report_with_elements, first_diff_summary, parse_baseline, read_baseline, render_baseline,
@@ -873,9 +873,9 @@ fn v2_outcomes_classify_not_applicable_unsupported_and_untested() {
         ]),
     );
 
-    let loaded = corpus_from(dir.path()).expect("v2 fixture corpus loads");
-    let report = build_report(&loaded).expect("v2 fixture corpus replays");
-    assert_eq!(report.schema_version, 2);
+    let loaded = corpus_from(dir.path()).expect("v3 fixture corpus loads");
+    let report = build_report(&loaded).expect("v3 fixture corpus replays");
+    assert_eq!(report.schema_version, 3);
 
     // Sample-less adapters keep versions empty.
     let grok = report
@@ -1055,7 +1055,7 @@ fn v2_precedence_and_contradiction_errors() {
         "Test contradiction against except.",
     )
     .except(&["claude"])
-    .with_check("turn_starts", CheckWitness::Status(AgentStatus::Running))];
+    .with_check("turn_starts", &[CheckWitness::Status(AgentStatus::Running)])];
     let err = build_report_with_elements(&loaded, &excepted_observed)
         .expect_err("observing an excepted element must fail build_report");
     assert!(
@@ -1074,7 +1074,7 @@ fn v2_precedence_and_contradiction_errors() {
         "Test contradiction against typed fact.",
     )
     .unsupported_if(ObservationUnsupportedReason::RequestStartsUnrecorded)
-    .with_check("turn_starts", CheckWitness::Status(AgentStatus::Running))];
+    .with_check("turn_starts", &[CheckWitness::Status(AgentStatus::Running)])];
     let err = build_report_with_elements(&loaded, &unsupported_observed)
         .expect_err("observing a typed-unsupported element must fail build_report");
     assert!(
@@ -1298,7 +1298,7 @@ fn support_levels_classify_not_yet_usable_usable_and_full() {
 
     // 2. Usable: adding one untested applicable observation drops Full to Usable.
     let mut usable_elements = full_elements.to_vec();
-    usable_elements.push(observation_by_id("state.prompt_shown"));
+    usable_elements.push(observation_by_id("state.card_before_first_prompt"));
     let usable_report = build_report_with_elements(&claude_samples, &usable_elements)
         .expect("usable report builds");
     let claude_usable = find_adapter(&usable_report, "claude");
@@ -1597,4 +1597,1006 @@ fn sampleless_adapter_resolves_typed_unsupported_and_not_applicable() {
 
     let antigravity_custom = find_adapter(&custom_report, "antigravity");
     assert_eq!(antigravity_custom.summary.progress.state.applicable, 2);
+}
+
+struct WitnessFixtureCase {
+    adapter: &'static str,
+    version: &'static str,
+    scenario: &'static str,
+    expected_observed: &'static [&'static str],
+    steps: Value,
+}
+
+fn state_witness_fixture_cases() -> Vec<WitnessFixtureCase> {
+    let claude_hook = |offset_ms: u32, event: &str, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "hook", "event": event, "payload": payload }
+        })
+    };
+    let claude_statusline = |offset_ms: u32, payload: Value| {
+        json!({
+            "kind": "input",
+            "offset_ms": offset_ms,
+            "channel": { "type": "statusline", "payload": payload }
+        })
+    };
+
+    vec![
+        // S1: Status(Idle) + RowId
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "session_startup",
+            expected_observed: &["state.card_before_first_prompt"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001001",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "row_id": "00000000-0000-4000-8000-000000001001"
+                }
+            ]),
+        },
+        // S4: Status(Idle) + RowId + PaneId
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "resume_session",
+            expected_observed: &["state.resumed_session_attaches"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                claude_hook(1000, "SessionEnd", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionEnd"
+                })),
+                claude_hook(2000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001002",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "resume"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "row_id": "00000000-0000-4000-8000-000000001002",
+                    "pane_id": "tmux:%1"
+                }
+            ]),
+        },
+        // S7 + S8: FirstPrompt + Prompt + ActivityDescription
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "turn_starts",
+            expected_observed: &["state.turn_starts", "state.prompt_shown"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001003",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Explain the collector pipeline."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "first_prompt": "Explain the collector pipeline.",
+                    "prompt": "Explain the collector pipeline.",
+                    "activity_description": "Explain the collector pipeline."
+                }
+            ]),
+        },
+        // S11: StatusIn([Failed, Paused]) + TurnErrorLabel via hook turn_error merge (StopFailure)
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "turn_error",
+            expected_observed: &["state.turn_error_label"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Run the check."
+                })),
+                claude_hook(1000, "StopFailure", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001004",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "StopFailure",
+                    "error": "api_error",
+                    "last_assistant_message": "API Error: Bad Request"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "failed",
+                    "turn_error_label": "API Error: Bad Request"
+                }
+            ]),
+        },
+        // S50: Status(Paused) + TurnErrorLabel via Antigravity Stop.error quota merge
+        WitnessFixtureCase {
+            adapter: "antigravity",
+            version: "1.5.25",
+            scenario: "usage_limit_pause",
+            expected_observed: &["state.usage_limit_pauses"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "PreInvocation",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000001005",
+                            "workspacePaths": ["/workspace/sample"],
+                            "modelName": "gemini-4-neon-high",
+                            "lastUserInput": "Run the check.",
+                            "hookEventName": "PreInvocation",
+                            "cwd": "/workspace/sample",
+                            "invocationNum": 0,
+                            "initialNumSteps": 1
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "Stop",
+                        "payload": {
+                            "conversationId": "00000000-0000-4000-8000-000000001005",
+                            "workspacePaths": ["/workspace/sample"],
+                            "modelName": "gemini-4-neon-high",
+                            "lastUserInput": "Run the check.",
+                            "hookEventName": "Stop",
+                            "cwd": "/workspace/sample",
+                            "terminationReason": "ERROR",
+                            "error": "generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h26m55s.",
+                            "fullyIdle": true,
+                            "continuationActive": false
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "paused",
+                    "turn_error_label": "Individual quota reached. Please upgrade your subscription to increase your limits."
+                }
+            ]),
+        },
+        // S17 + S18 + S20 + S62 + S63: LastActivityOffsetMs + ToolCalls + Phase(Reasoning/Acting)
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "tool_progress",
+            expected_observed: &[
+                "state.pre_tool_activity",
+                "state.tool_call_counted",
+                "state.tool_effect_phase",
+                "state.editing_phase",
+                "state.non_edit_progress",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Read then edit README."
+                })),
+                claude_hook(500, "PreToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreToolUse",
+                    "tool_name": "Read",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "reasoning",
+                    "last_activity_offset_ms": 500
+                },
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "reasoning",
+                    "last_activity_offset_ms": 1000,
+                    "tool_calls": { "Read": 1 }
+                },
+                claude_hook(2000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001006",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Edit",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "phase": "acting",
+                    "tool_calls": { "Edit": 1, "Read": 1 }
+                }
+            ]),
+        },
+        // S19: ToolRepeat via agent_activity join
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "tool_loop",
+            expected_observed: &["state.tool_loop_warning"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Repeat a read."
+                })),
+                claude_hook(500, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                claude_hook(1000, "PostToolUse", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001007",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostToolUse",
+                    "tool_name": "Read",
+                    "tool_input": { "file_path": "/workspace/sample/README.md" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "tool_repeat": { "tool": "Read", "count": 2 }
+                }
+            ]),
+        },
+        // S25 + S26 + S66: Compacting(true/false) + CompactionCount + Status(Idle)
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "manual_compact",
+            expected_observed: &[
+                "state.manual_compact_starts",
+                "state.compaction_finishes",
+                "state.manual_compact_releases",
+            ],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001008",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Compact this session."
+                })),
+                claude_hook(500, "PreCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001008",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PreCompact",
+                    "trigger": "manual"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "compacting": true
+                },
+                claude_hook(1500, "PostCompact", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001008",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "PostCompact",
+                    "trigger": "manual"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "idle",
+                    "compacting": false,
+                    "compaction_count": 1
+                }
+            ]),
+        },
+        // S29: CardPresent(true/false) via RuntimeProjection::runtime_from_refs
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "clean_exit",
+            expected_observed: &["state.clean_session_exit"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "card_present": true,
+                    "agent_row_count": 1
+                },
+                claude_hook(1000, "SessionEnd", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001009",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionEnd"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "card_present": false,
+                    "agent_row_count": 0
+                }
+            ]),
+        },
+        // S36: RowId + AgentRowCount(1) after /clear via synthetic pane row + reap_stale_sessions
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "fresh_clear",
+            expected_observed: &["state.follows_fresh_clear"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001010",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "row_id": "00000000-0000-4000-8000-000000001010",
+                    "agent_row_count": 1
+                },
+                claude_hook(1000, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001011",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "clear"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "row_id": "00000000-0000-4000-8000-000000001011",
+                    "agent_row_count": 1
+                }
+            ]),
+        },
+        // S39: RowId + RegisteredAtOffsetMs across Codex compact rotation
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "compact_rotation",
+            expected_observed: &["state.follows_compact_rotation"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000001012",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "SessionStart",
+                            "source": "startup"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 5000,
+                    "channel": {
+                        "type": "session_file",
+                        "path": "sessions/2026/10/09/rollout-2026-10-09T12-00-05-019a0000-0000-7000-8000-000000001013.jsonl",
+                        "rows": [{
+                            "timestamp": "2026-10-09T12:00:05.000Z",
+                            "ordinal": 0,
+                            "type": "session_meta",
+                            "payload": {
+                                "id": "019a0000-0000-7000-8000-000000001013",
+                                "forked_from_id": "019a0000-0000-7000-8000-000000001012",
+                                "cwd": "/workspace/sample"
+                            }
+                        }]
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 5000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000001013",
+                            "transcript_path": "{{provider_home}}/sessions/2026/10/09/rollout-2026-10-09T12-00-05-019a0000-0000-7000-8000-000000001013.jsonl",
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "SessionStart",
+                            "source": "compact"
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "row_id": "019a0000-0000-7000-8000-000000001013",
+                    "registered_at_offset_ms": 0
+                }
+            ]),
+        },
+        // S41: Model live switch
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "model_switch",
+            expected_observed: &["state.model_live_switches"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001014",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                claude_statusline(500, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001014",
+                    "cwd": "/workspace/sample",
+                    "model": { "id": "claude-sonnet-4-6", "display_name": "Sonnet" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "model": "claude-sonnet-4-6"
+                },
+                claude_statusline(1000, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001014",
+                    "cwd": "/workspace/sample",
+                    "model": { "id": "claude-opus-4-8", "display_name": "Opus" }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "model": "claude-opus-4-8"
+                }
+            ]),
+        },
+        // S10 + S42: Effort
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "turn_ends",
+            expected_observed: &["state.turn_ends", "state.reasoning_effort"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001015",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Summarize layout."
+                })),
+                claude_statusline(500, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001015",
+                    "cwd": "/workspace/sample",
+                    "effort": { "level": "high" }
+                })),
+                claude_hook(1000, "Stop", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001015",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "Stop",
+                    "stop_hook_active": false,
+                    "last_assistant_message": "Done."
+                })),
+                {
+                    "kind": "checkpoint",
+                    "status": "success",
+                    "effort": "high"
+                }
+            ]),
+        },
+        // S43: ThinkingEnabled(true)
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "thinking_mode",
+            expected_observed: &["state.thinking_label"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001016",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                claude_statusline(500, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001016",
+                    "cwd": "/workspace/sample",
+                    "thinking": { "enabled": true }
+                })),
+                {
+                    "kind": "checkpoint",
+                    "thinking_enabled": true
+                }
+            ]),
+        },
+        // S44: Fast(true) + Fast(false)
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "fast_mode_toggle",
+            expected_observed: &["state.fast_mode_live"],
+            steps: json!([
+                claude_hook(0, "SessionStart", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001017",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "SessionStart",
+                    "source": "startup"
+                })),
+                claude_statusline(500, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001017",
+                    "cwd": "/workspace/sample",
+                    "fast_mode": true
+                })),
+                {
+                    "kind": "checkpoint",
+                    "fast": true
+                },
+                claude_statusline(1000, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001017",
+                    "cwd": "/workspace/sample",
+                    "fast_mode": false
+                })),
+                {
+                    "kind": "checkpoint",
+                    "fast": false
+                }
+            ]),
+        },
+        // S47: ActivityDescription from session_name
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "session_title",
+            expected_observed: &["state.session_title_description"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001018",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Refactor the store."
+                })),
+                claude_statusline(500, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001018",
+                    "cwd": "/workspace/sample",
+                    "session_name": "store-refactor"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "activity_description": "store-refactor"
+                }
+            ]),
+        },
+        // S35: Checkpoint offset_ms past default 60s window -> Waiting + TurnErrorLabel
+        WitnessFixtureCase {
+            adapter: "claude",
+            version: "2.1.300",
+            scenario: "no_request_alert",
+            expected_observed: &["state.no_request_alert"],
+            steps: json!([
+                claude_hook(0, "UserPromptSubmit", json!({
+                    "session_id": "00000000-0000-4000-8000-000000001019",
+                    "cwd": "/workspace/sample",
+                    "hook_event_name": "UserPromptSubmit",
+                    "prompt": "Wait with no API request."
+                })),
+                claude_statusline(1000, json!({
+                    "session_id": "00000000-0000-4000-8000-000000001019",
+                    "cwd": "/workspace/sample",
+                    "version": "2.1.300"
+                })),
+                {
+                    "kind": "checkpoint",
+                    "offset_ms": 61000,
+                    "status": "waiting",
+                    "turn_error_label": "sent no request to the model 1m after the prompt; look at its pane"
+                }
+            ]),
+        },
+        // S70: SideConversation leaves synthetic pane card untouched
+        WitnessFixtureCase {
+            adapter: "codex",
+            version: "0.163.0",
+            scenario: "side_question",
+            expected_observed: &["state.side_question_isolated"],
+            steps: json!([
+                {
+                    "kind": "input",
+                    "offset_ms": 0,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000001020",
+                            "turn_id": "turn-main",
+                            "transcript_path": null,
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "UserPromptSubmit",
+                            "model": "gpt-5.5-codex",
+                            "permission_mode": "default",
+                            "prompt": "Main task prompt."
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1000,
+                    "channel": {
+                        "type": "hook",
+                        "event": "SessionStart",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000001021",
+                            "transcript_path": null,
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "SessionStart",
+                            "source": "fork"
+                        }
+                    }
+                },
+                {
+                    "kind": "input",
+                    "offset_ms": 1500,
+                    "channel": {
+                        "type": "hook",
+                        "event": "UserPromptSubmit",
+                        "payload": {
+                            "session_id": "019a0000-0000-7000-8000-000000001021",
+                            "turn_id": "turn-side",
+                            "transcript_path": null,
+                            "cwd": "/workspace/sample",
+                            "hook_event_name": "UserPromptSubmit",
+                            "model": "gpt-5.5-codex",
+                            "permission_mode": "default",
+                            "prompt": "Quick side question."
+                        }
+                    }
+                },
+                {
+                    "kind": "checkpoint",
+                    "status": "running",
+                    "row_id": "019a0000-0000-7000-8000-000000001020",
+                    "prompt": "Main task prompt.",
+                    "agent_row_count": 1
+                }
+            ]),
+        },
+    ]
+}
+
+#[test]
+fn state_witness_kinds_observe_through_fixture_replay() {
+    let dir = TempDir::new().unwrap();
+    let cases = state_witness_fixture_cases();
+    for case in &cases {
+        write_fixture_sample(
+            dir.path(),
+            case.adapter,
+            case.version,
+            case.scenario,
+            case.steps.clone(),
+        );
+    }
+
+    let loaded = corpus_from(dir.path()).expect("witness fixture corpus loads");
+    let report = build_report(&loaded).expect("witness fixture corpus replays");
+
+    for case in &cases {
+        let version = find_adapter(&report, case.adapter)
+            .versions
+            .iter()
+            .find(|entry| entry.version == case.version)
+            .unwrap_or_else(|| panic!("missing version {} {}", case.adapter, case.version));
+        let scenario = version
+            .scenarios
+            .iter()
+            .find(|entry| entry.scenario == case.scenario)
+            .unwrap_or_else(|| panic!("missing scenario {}", case.scenario));
+        assert!(
+            scenario.unmet.is_empty(),
+            "fixture `{} {} {}` had unmet checkpoints: {:#?}",
+            case.adapter,
+            case.version,
+            case.scenario,
+            scenario.unmet
+        );
+        for &element_id in case.expected_observed {
+            assert!(
+                matches!(
+                    find_outcome(&report, case.adapter, case.version, element_id),
+                    ElementOutcome::Observed { scenario, .. } if *scenario == case.scenario
+                ),
+                "expected `{element_id}` to be observed via `{}` on {} {}, got {:?}",
+                case.scenario,
+                case.adapter,
+                case.version,
+                find_outcome(&report, case.adapter, case.version, element_id)
+            );
+        }
+    }
+}
+
+#[test]
+fn wrong_witness_checkpoint_value_leaves_element_untested_with_unmet_record() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "model_switch",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "SessionStart",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000001099",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "SessionStart",
+                        "source": "startup"
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 500,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000001099",
+                        "cwd": "/workspace/sample",
+                        "model": { "id": "claude-sonnet-4-6", "display_name": "Sonnet" }
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "model": "claude-opus-4-8"
+            }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("negative fixture loads");
+    let report = build_report(&loaded).expect("negative fixture replays");
+    let scenario = find_adapter(&report, "claude")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "2.1.300")
+        .unwrap()
+        .scenarios
+        .iter()
+        .find(|entry| entry.scenario == "model_switch")
+        .unwrap();
+    assert_eq!(scenario.unmet.len(), 1);
+    assert_eq!(scenario.unmet[0].checkpoint, 0);
+    assert_eq!(
+        scenario.unmet[0].expected.model.as_deref(),
+        Some("claude-opus-4-8")
+    );
+    assert_eq!(
+        scenario.unmet[0].projected.model.as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    assert_eq!(
+        *find_outcome(&report, "claude", "2.1.300", "state.model_live_switches"),
+        ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn with_scenario_empty_witnesses_never_observes_even_when_sample_replays_cleanly() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "turn_starts",
+        claude_turn_starts_steps("00000000-0000-4000-8000-000000001098"),
+    );
+    let loaded = corpus_from(dir.path()).expect("with_scenario fixture loads");
+    let elements = [ObservationElement::new(
+        "live_figures.pending_witness",
+        "T99",
+        Area::LiveFigures,
+        "Element wired with_scenario awaits later witness kinds.",
+    )
+    .with_scenario("turn_starts")];
+    let report =
+        build_report_with_elements(&loaded, &elements).expect("with_scenario report builds");
+    let scenario = find_adapter(&report, "claude")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "2.1.300")
+        .unwrap()
+        .scenarios
+        .iter()
+        .find(|entry| entry.scenario == "turn_starts")
+        .unwrap();
+    assert!(scenario.unmet.is_empty());
+    assert_eq!(
+        *find_outcome(&report, "claude", "2.1.300", "live_figures.pending_witness"),
+        ElementOutcome::Untested
+    );
+}
+
+#[test]
+fn offset_witnesses_are_stable_under_clock_shift() {
+    let cases: Vec<_> = state_witness_fixture_cases()
+        .into_iter()
+        .filter(|case| {
+            matches!(
+                case.scenario,
+                "tool_progress" | "compact_rotation" | "no_request_alert" | "usage_limit_pause"
+            )
+        })
+        .collect();
+    assert_eq!(cases.len(), 4);
+
+    let render_for_year = |year: u16| {
+        let dir = TempDir::new().unwrap();
+        let new_date = format!("{year:04}-10-09");
+        let new_slash = format!("{year:04}/10/09");
+        for case in &cases {
+            let mut steps = case.steps.clone();
+            shift_json_date_strings(
+                &mut steps,
+                "2026-10-09",
+                &new_date,
+                "2026/10/09",
+                &new_slash,
+            );
+            let path = dir
+                .path()
+                .join(case.adapter)
+                .join(case.version)
+                .join(format!("{}.json", case.scenario));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let doc = json!({
+                "adapter": case.adapter,
+                "version": case.version,
+                "scenario": case.scenario,
+                "provenance": "synthetic",
+                "citation": "synthetic clock-shift test fixture",
+                "clock_epoch": format!("{new_date}T12:00:00Z"),
+                "workspace": "/workspace/sample",
+                "steps": steps,
+            });
+            fs::write(&path, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        }
+        let loaded = corpus_from(dir.path()).expect("clock-shifted fixture corpus loads");
+        build_report(&loaded).expect("clock-shifted fixture corpus replays")
+    };
+
+    let baseline = render_for_year(2026);
+    for year in [2016u16, 2036u16] {
+        assert_eq!(
+            render_for_year(year),
+            baseline,
+            "offset-based witnesses must replay identically when shifted to {year}"
+        );
+    }
+}
+
+#[test]
+fn offsetless_checkpoint_after_timed_checkpoint_uses_preceding_step_time() {
+    let dir = TempDir::new().unwrap();
+    write_fixture_sample(
+        dir.path(),
+        "claude",
+        "2.1.300",
+        "no_request_alert",
+        json!([
+            {
+                "kind": "input",
+                "offset_ms": 0,
+                "channel": {
+                    "type": "hook",
+                    "event": "UserPromptSubmit",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000001097",
+                        "cwd": "/workspace/sample",
+                        "hook_event_name": "UserPromptSubmit",
+                        "prompt": "Wait with no API request."
+                    }
+                }
+            },
+            {
+                "kind": "input",
+                "offset_ms": 1000,
+                "channel": {
+                    "type": "statusline",
+                    "payload": {
+                        "session_id": "00000000-0000-4000-8000-000000001097",
+                        "cwd": "/workspace/sample",
+                        "version": "2.1.300"
+                    }
+                }
+            },
+            {
+                "kind": "checkpoint",
+                "offset_ms": 61000,
+                "status": "waiting",
+                "turn_error_label": "sent no request to the model 1m after the prompt; look at its pane"
+            },
+            {
+                "kind": "checkpoint",
+                "status": "waiting",
+                "turn_error_label": "sent no request to the model 1m after the prompt; look at its pane"
+            }
+        ]),
+    );
+
+    let loaded = corpus_from(dir.path()).expect("offset-less checkpoint fixture loads");
+    let report = build_report(&loaded).expect("offset-less checkpoint fixture replays");
+    let scenario = find_adapter(&report, "claude")
+        .versions
+        .iter()
+        .find(|entry| entry.version == "2.1.300")
+        .unwrap()
+        .scenarios
+        .iter()
+        .find(|entry| entry.scenario == "no_request_alert")
+        .unwrap();
+    assert!(
+        scenario.unmet.is_empty(),
+        "offset-less checkpoint after timed checkpoint must stay at 61000ms: {:#?}",
+        scenario.unmet
+    );
+}
+
+#[test]
+fn hook_turn_error_clock_normalization_shifts_refill_at_by_same_delta() {
+    let antigravity = definition_by_kind("antigravity").expect("antigravity adapter present");
+    let payload = json!({
+        "conversationId": "00000000-0000-4000-8000-000000001096",
+        "workspacePaths": ["/workspace/sample"],
+        "modelName": "gemini-4-neon-high",
+        "lastUserInput": "Run the check.",
+        "hookEventName": "Stop",
+        "cwd": "/workspace/sample",
+        "terminationReason": "ERROR",
+        "error": "generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h26m55s.",
+        "fullyIdle": true,
+        "continuationActive": false
+    });
+    let wall_before = jiff::Timestamp::now();
+    let decoded = antigravity
+        .decode_hook("Stop", &payload, &BTreeMap::new())
+        .expect("antigravity Stop quota payload decodes");
+    let wall_after = jiff::Timestamp::now();
+    let mut marker = decoded
+        .turn_error()
+        .expect("quota Stop decodes turn_error")
+        .clone();
+    let expected_refill_span = jiff::SignedDuration::from_secs(3600 + 26 * 60 + 55);
+    let step_time: jiff::Timestamp = "2026-10-09T12:00:01.5Z".parse().unwrap();
+
+    normalize_hook_turn_error(&mut marker, wall_before, wall_after, step_time);
+
+    assert_eq!(marker.at, step_time);
+    assert_eq!(
+        marker.refill_at,
+        Some(step_time.checked_add(expected_refill_span).unwrap())
+    );
+
+    // Payload-sourced timestamps outside [wall_before, wall_after] stay untouched.
+    let mut payload_marker = marker.clone();
+    let unrelated_step: jiff::Timestamp = "2030-01-01T00:00:00Z".parse().unwrap();
+    normalize_hook_turn_error(&mut payload_marker, wall_before, wall_after, unrelated_step);
+    assert_eq!(payload_marker.at, marker.at);
+    assert_eq!(payload_marker.refill_at, marker.refill_at);
 }
