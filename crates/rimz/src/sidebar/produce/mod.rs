@@ -143,6 +143,7 @@ impl HostInputs {
             projection,
             state,
             runtime,
+            None,
         ))
     }
 }

@@ -469,3 +469,193 @@ fn palette_draws_without_cursor_position_query() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn non_new_modes_and_popup_skip_definition_loads_and_unneeded_tput_probes() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    let rimz_home = env.rimz_home();
+    std::fs::create_dir_all(rimz_home.join("agents")).unwrap();
+    std::fs::write(rimz_home.join("config.toml"), "[mux]\ndefault = \"tmux\"\n").unwrap();
+    std::fs::write(
+        rimz_home.join("theme.toml"),
+        "[theme]\nmode = \"truecolor\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        rimz_home.join("agents/sample.md"),
+        "---\ndescription: Sample agent\nharness: claude\n---\nPrompt.\n",
+    )
+    .unwrap();
+
+    // Publish a real pane frame so `refresh` exercises `PublishedSnapshotReader` + `enrich_core`.
+    let frame = rimz::sidebar::frame::assemble_frame(
+        Vec::new(),
+        rimz::utils::time::unix_now_ms(),
+        &session,
+    );
+    let frame_path = env.runtime_paths().pane_frame_path();
+    std::fs::create_dir_all(frame_path.parent().unwrap()).unwrap();
+    std::fs::write(&frame_path, serde_json::to_vec(&frame).unwrap()).unwrap();
+
+    let bin = env.project_root.join("probe-bin");
+    let tput_trace = env.home_root.join("tput-calls");
+    crate::common::write_path_shim(
+        &bin,
+        "tput",
+        "printf 'tput\\n' >> \"$RIMZ_TEST_TPUT_TRACE\"\nexit 1",
+    );
+    let loads = env.home_root.join("machine-config-loads");
+    let path_with_shim = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    let cases: [(&str, &std::path::Path, Vec<&str>, &str); 4] = [
+        (
+            "cards-pinned",
+            &env.home_root,
+            vec![
+                "palette",
+                "--mode",
+                "cards",
+                "--session-name",
+                &session,
+                "--mux",
+                "tmux",
+            ],
+            "esc close",
+        ),
+        (
+            "commands-pinned",
+            &env.home_root,
+            vec![
+                "palette",
+                "--mode",
+                "commands",
+                "--session-name",
+                &session,
+                "--mux",
+                "tmux",
+            ],
+            "$ rimz agents list",
+        ),
+        (
+            "worktrees-pinned",
+            &env.home_root,
+            vec![
+                "palette",
+                "--mode",
+                "worktrees",
+                "--session-name",
+                &session,
+                "--mux",
+                "tmux",
+            ],
+            "esc close",
+        ),
+        (
+            "cards-autodetect-mux",
+            &env.project_root,
+            vec!["palette", "--mode", "cards"],
+            "esc close",
+        ),
+    ];
+
+    for (label, cwd, args, expected_footer) in cases {
+        std::fs::write(&loads, "").unwrap();
+        std::fs::write(&tput_trace, "").unwrap();
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 120,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env.rimz_bin());
+        env.pin_pty_command(&mut command);
+        command.cwd(cwd);
+        command.env("PATH", &path_with_shim);
+        command.env("TERM", "xterm-256color");
+        command.env_remove("COLORTERM");
+        command.env("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG", &loads);
+        command.env("RIMZ_TEST_TPUT_TRACE", &tput_trace);
+        command.args(args);
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let reader_buf = Arc::clone(&captured);
+        let reader_thread = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(count) = reader.read(&mut chunk) {
+                if count == 0 {
+                    break;
+                }
+                reader_buf
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&chunk[..count]);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = captured.lock().unwrap().clone();
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(120).unwrap(),
+                0,
+            );
+            parser.process(&output);
+            let screen = parser.screen().contents();
+            if screen
+                .lines()
+                .next_back()
+                .is_some_and(|line| line.contains(expected_footer))
+            {
+                break;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("{label}: exited ({status:?}) before drawing frame:\n{screen}");
+            }
+            assert!(Instant::now() < deadline, "{label}: timed out:\n{screen}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        writer.write_all(b"\x03").unwrap();
+        writer.flush().unwrap();
+        assert!(child.wait().unwrap().success(), "{label}: non-zero exit");
+        drop(writer);
+        drop(pair.master);
+        let _ = reader_thread.join();
+
+        assert_eq!(
+            std::fs::read_to_string(&loads).unwrap(),
+            "",
+            "{label}: unexpected full machine-config load"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&tput_trace).unwrap(),
+            "",
+            "{label}: unexpected tput probe when theme.mode is explicit truecolor"
+        );
+    }
+
+    // Also prove the outer `--popup` launcher skips full definition loads.
+    let fixture = PopupFixture::new();
+    std::fs::write(&loads, "").unwrap();
+    let output = fixture
+        .command()
+        .env("RIMZ_TEST_MACHINE_CONFIG_LOAD_LOG", &loads)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "popup failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&loads).unwrap(),
+        "",
+        "popup: unexpected full machine-config load"
+    );
+}

@@ -20,7 +20,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::terminal::{self, ClearType};
 use ratatui::crossterm::{cursor, execute};
-use rimz::config::MachineConfig;
+use rimz::config::{MachineConfig, ThemeConfig, ThemeMode};
 use rimz::ids::{MuxClientId, MuxName, PaneId};
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
 use rimz::sidebar::consumer::{PublishedSnapshotReader, published_frame_exists};
@@ -223,7 +223,7 @@ pub(super) fn run(args: PaletteArgs, globals: &GlobalFlags) -> Result<()> {
         cwd: ctx.workspace.project_root.clone(),
         client,
         anchor_pane: opener,
-        size: MachineConfig::load_lenient().theme.display.popup,
+        size: ThemeConfig::load_lenient().display.popup,
     };
     if let Some(pane) = &typing_pane {
         rimz::mux::exclude_pane_input(ctx.store.runtime_paths(), pane);
@@ -327,8 +327,12 @@ fn run_terminal(
         terminal::Clear(ClearType::All),
         cursor::MoveTo(0, 0)
     )?;
-    let config = MachineConfig::load_lenient();
-    let theme = PaletteTheme::resolve(&config.theme, rimz::tui::truecolor(), rimz::tui::no_color());
+    let no_color = rimz::tui::no_color();
+    let theme_config = ThemeConfig::load_lenient();
+    let truecolor = !no_color
+        && matches!(theme_config.effective_theme_mode(), ThemeMode::Auto)
+        && rimz::tui::truecolor();
+    let theme = PaletteTheme::resolve(&theme_config, truecolor, no_color);
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
@@ -392,7 +396,7 @@ fn refresh(state: &mut PaletteState, reader: &mut PublishedSnapshotReader, ctx: 
         state.refresh(Vec::new(), false);
         return;
     }
-    match reader.read(ctx.store.paths()) {
+    match reader.read_with_config(ctx.store.paths(), MachineConfig::load_settings_lenient()) {
         Ok(snapshot) => state.refresh(candidates(&snapshot), true),
         Err(error) => state.set_read_error(format!("reading the room: {error}")),
     }
