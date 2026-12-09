@@ -1829,6 +1829,7 @@ fn is_unknown_get_shape(path: &[String]) -> bool {
         || matches!(path, [root, child, _, field] if root == "accounts" && is_named_account_kind(child) && !matches!(field.as_str(), "home" | "history" | "label" | "budget"))
         || matches!(path, [root, child, _, _, _, ..] if root == "accounts" && is_named_account_kind(child))
         || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
+        || matches!(path, [root, child, _, ..] if root == "tiers" && child == "display" && path.len() > 3)
         || matches!(
             path,
             [root, child, role]
@@ -1895,6 +1896,8 @@ fn is_disallowed_set_container(path: &[String]) -> bool {
         || matches!(path, [root, child] | [root, child, _] if root == "accounts" && child == "capacity")
         || matches!(path, [root, child] if root == "agents" && matches!(child.as_str(), "profiles" | "teams" | "commands"))
         || matches!(path, [root, child, _, ..] if root == "agents" && child == "commands" && path.len() > 3)
+        || matches!(path, [root, child] if root == "tiers" && child == "display")
+        || matches!(path, [root, child, _, ..] if root == "tiers" && child == "display" && path.len() > 3)
         || matches!(path, [root, child, _] if root == "agents" && matches!(child.as_str(), "profiles" | "teams"))
         || matches!(path, [root, child] if root == "theme" && matches!(child.as_str(), "display" | "colors" | "providers" | "animations"))
         || matches!(path, [root, display, child] if root == "theme" && display == "display" && matches!(child.as_str(), "context_meter" | "budget_bar" | "highlight_steps" | "popup"))

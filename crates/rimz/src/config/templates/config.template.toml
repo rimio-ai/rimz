@@ -31,6 +31,12 @@
 # junior = ["sol", "sonnet"]
 # intern = ["luna", "haiku"]
 
+# Show models under a tier without adding them to tier routing.
+# A model in a [tiers] routing row keeps its routing tier.
+## [tiers.display]
+## argon = "principal"
+## "deepseek-v4.1-flash" = "junior"
+
 # Pin a model alias on fresh launches instead of following its family.
 ## [models.codex]
 ## sol = "gpt-6.1-sol"

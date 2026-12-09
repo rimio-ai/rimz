@@ -278,6 +278,82 @@ fn model_tier_list_edit_keeps_the_unwritten_tier_defaults() {
     );
 }
 
+#[test]
+fn tier_display_entries_round_trip_and_refuse_invalid_tiers() {
+    let dir = tempfile::tempdir().unwrap();
+    let editor = ConfigEditor::new(MachineConfigFiles::from_paths(
+        dir.path().join("config.toml"),
+        dir.path().join("definitions"),
+    ));
+    assert!(
+        editor
+            .get(Some("tiers"))
+            .unwrap()
+            .as_table()
+            .unwrap()
+            .get("display")
+            .is_none()
+    );
+    editor.set("tiers.display.argon", "principal").unwrap();
+    assert_eq!(
+        editor.get(Some("tiers.display.argon")).unwrap().as_str(),
+        Some("principal")
+    );
+    assert_eq!(
+        editor
+            .get(Some("tiers.display"))
+            .unwrap()
+            .get("argon")
+            .and_then(toml::Value::as_str),
+        Some("principal")
+    );
+
+    let err = editor
+        .set("tiers.display.argon", "principle")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("tiers.display.argon") && err.contains("principal"),
+        "expected key path and suggestion in {err}"
+    );
+    assert!(editor.set("tiers.display.argon", "123").is_err());
+    assert!(matches!(
+        editor.set("tiers.display", "senior"),
+        Err(ConfigEditErr::UnknownKey { .. })
+    ));
+    assert!(matches!(
+        editor.set("tiers.display.deepseek-v4.1-flash", "junior"),
+        Err(ConfigEditErr::UnknownKey { .. })
+    ));
+
+    editor.unset("tiers.display.argon").unwrap();
+    assert!(matches!(
+        editor.get(Some("tiers.display.argon")),
+        Err(ConfigEditErr::UnsetKey { .. })
+    ));
+
+    // Dotted keys written in the file survive `rimz setup` template merges.
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[tiers.display]\n\"deepseek-v4.1-flash\" = \"junior\"\n",
+    )
+    .unwrap();
+    let merged = editor.merge_defaults().unwrap();
+    assert!(
+        merged.files[0].skipped.is_empty(),
+        "dotted display key must merge cleanly: {:?}",
+        merged.files[0].skipped
+    );
+    assert_eq!(
+        editor
+            .get(Some("tiers.display"))
+            .unwrap()
+            .get("deepseek-v4.1-flash")
+            .and_then(toml::Value::as_str),
+        Some("junior")
+    );
+}
+
 /// Paths only: nothing creates them, and another process may leave a file there, so a test
 /// that loads or writes config takes a tempdir (`inline_editor`).
 fn test_files() -> MachineConfigFiles {
