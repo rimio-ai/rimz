@@ -1091,6 +1091,35 @@ fn context_join_withholds_the_window_a_compaction_retired() {
     assert_eq!(agent.context, Some(sidecar(6_000)));
     agent.attach_context(None);
     assert_eq!(agent.context, None);
+
+    // The split-sum fallback applies only on kinds declaring `context_lags_compaction`:
+    // non-lagging kinds (and kinds with no installed spec) keep a fresh
+    // `current_context_tokens` scalar even when a stale `current_usage` still sums to the stamp.
+    let split_with_fresh_scalar = |kind: &str| {
+        let mut ctx = sidecar(5_000);
+        ctx.source = kind.to_owned();
+        let tokens = ctx.tokens.as_mut().unwrap();
+        tokens.current_context_tokens = Some(18_000);
+        tokens.used_percentage = Some(7);
+        ctx
+    };
+    for kind in ["claude", "omp", "uninstalled-plugin"] {
+        let mut row = test_agent(AgentStatus::Idle, 1_000);
+        row.kind = AgentKind::new_unchecked(kind);
+        row.retired_context_tokens = Some(85_000);
+        let fresh = split_with_fresh_scalar(kind);
+        row.attach_context(Some(fresh.clone()));
+        assert_eq!(row.context, Some(fresh), "{kind}");
+        assert_eq!(row.context_used_tokens(), Some(18_000), "{kind}");
+        assert_eq!(row.occupied_context_tokens(), Some(18_000), "{kind}");
+    }
+    let mut lagging = test_agent(AgentStatus::Idle, 1_000);
+    lagging.kind = AgentKind::new_unchecked("antigravity");
+    lagging.retired_context_tokens = Some(85_000);
+    lagging.attach_context(Some(split_with_fresh_scalar("antigravity")));
+    assert_eq!(lagging.context_used_tokens(), None);
+    assert_eq!(lagging.occupied_context_tokens(), None);
+    assert_eq!(lagging.resolved_context_window(), Some(258_400));
 }
 
 #[test]

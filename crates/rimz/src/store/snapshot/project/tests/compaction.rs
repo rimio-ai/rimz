@@ -1313,6 +1313,81 @@ fn stamped_retired_context_tokens_retires_sidecar_reading_and_hook_usage_still_w
 }
 
 #[test]
+fn antigravity_split_sum_stamp_retires_percent_derived_sidecar_reading() {
+    let sample = crate::agents::samples::load_sample(
+        &crate::agents::samples::corpus_dir().join("antigravity/1.5.25/context_fill.json"),
+    )
+    .expect("checked-in agy 1.5.25 context_fill sample loads");
+    let statusline_at = |offset_ms: u32| {
+        sample
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                crate::agents::samples::Step::Input(input) if input.offset_ms == offset_ms => {
+                    match &input.channel {
+                        crate::agents::samples::ChannelInput::Statusline { payload } => {
+                            Some(payload)
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("agy 1.5.25 context_fill sample has statusline push at offset {offset_ms}")
+            })
+    };
+    let stale_payload = statusline_at(4334);
+    let later_payload = statusline_at(23005);
+    let split = &stale_payload["context_window"]["current_usage"];
+    let split_sum = split["input_tokens"].as_u64().unwrap()
+        + split["cache_creation_input_tokens"].as_u64().unwrap()
+        + split["cache_read_input_tokens"].as_u64().unwrap();
+    let window_size = stale_payload["context_window"]["context_window_size"]
+        .as_u64()
+        .unwrap();
+
+    let definition =
+        crate::agents::definition_by_kind("antigravity").expect("antigravity built-in");
+    let stale_context = definition
+        .observe_context("antigravity", stale_payload)
+        .expect("offset 4334 projects context")
+        .context;
+    let later_context = definition
+        .observe_context("antigravity", later_payload)
+        .expect("offset 23005 projects context")
+        .context;
+
+    let mut agent = reduce_agent_states(&[
+        lifecycle("antigravity", "PreInvocation", signal("turn_started")),
+        lifecycle("antigravity", "PreInvocation", signal("compacting")),
+        raw_lifecycle(
+            "antigravity",
+            serde_json::json!({
+                "event_name": "Stop",
+                "agent_id": "sess-1",
+                "signal": compaction_ended(Some(false)),
+                "retired_context_tokens": split_sum,
+            }),
+        ),
+    ])
+    .remove(0);
+    assert_eq!(agent.retired_context_tokens, Some(split_sum));
+
+    agent.attach_context(Some(stale_context));
+    assert_eq!(agent.context_used_tokens(), None);
+    assert_eq!(agent.occupied_context_tokens(), None);
+    assert_eq!(agent.context_fill_pct(), None);
+    assert_eq!(agent.resolved_context_window(), Some(window_size));
+
+    agent.attach_context(Some(later_context));
+    assert_eq!(agent.context_used_tokens(), Some(14_458));
+    assert_eq!(agent.occupied_context_tokens(), Some(14_458));
+    assert!(agent.context_fill_pct().is_some());
+    assert_eq!(agent.resolved_context_window(), Some(window_size));
+}
+
+#[test]
 fn native_non_end_signals_lower_head_without_counting_or_retiring() {
     let non_ends = [
         ("tool_used", "PostToolUse", tool_used()),
