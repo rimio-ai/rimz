@@ -1,6 +1,8 @@
 //! Palette guards and printed room commands without a live multiplexer.
 
+use std::io::{Read, Write};
 use std::num::NonZeroU16;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -34,20 +36,15 @@ fn palette_footer(env: &Env, query: &str) -> String {
     drop(pair.slave);
     let terminal = FakeTerminal::new(pair.master, Duration::ZERO, Answers::StatusOnly);
     let mut footer = String::new();
-    let mut cursor_replies = 0;
     for input in ["", query] {
         terminal.write(input.as_bytes());
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let output = terminal.output();
-            let cursor_queries = output
-                .windows(4)
-                .filter(|bytes| *bytes == b"\x1b[6n")
-                .count();
-            while cursor_replies < cursor_queries {
-                terminal.write(b"\x1b[1;1R");
-                cursor_replies += 1;
-            }
+            assert!(
+                !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
+                "palette emitted ESC[6n] cursor-position query"
+            );
             let mut parser = vt100::Parser::new(
                 NonZeroU16::new(24).unwrap(),
                 NonZeroU16::new(120).unwrap(),
@@ -378,4 +375,97 @@ fn palette_resolves_the_named_room_before_opening_a_popup() {
         "{stderr}"
     );
     assert!(!stderr.contains("multiplexer command"), "{stderr}");
+}
+
+#[test]
+fn palette_draws_without_cursor_position_query() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    let session = env.resolve_workspace(&env.project_root).session_name;
+    for (mode, expected_footer) in [
+        ("cards", "esc close"),
+        ("commands", "$ rimz agents list"),
+        ("new", "esc close"),
+    ] {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 120,
+                ..Default::default()
+            })
+            .unwrap();
+        let mut command = CommandBuilder::new(env.rimz_bin());
+        env.pin_pty_command(&mut command);
+        command.cwd(&env.home_root);
+        command.args([
+            "palette",
+            "--mode",
+            mode,
+            "--session-name",
+            &session,
+            "--mux",
+            "tmux",
+        ]);
+        let mut child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let reader_buf = Arc::clone(&captured);
+        let reader_thread = std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            while let Ok(count) = reader.read(&mut chunk) {
+                if count == 0 {
+                    break;
+                }
+                reader_buf
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&chunk[..count]);
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let output = captured.lock().unwrap().clone();
+            assert!(
+                !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
+                "mode {mode}: palette emitted ESC[6n] cursor-position query"
+            );
+            let mut parser = vt100::Parser::new(
+                NonZeroU16::new(24).unwrap(),
+                NonZeroU16::new(120).unwrap(),
+                0,
+            );
+            parser.process(&output);
+            let screen = parser.screen().contents();
+            let footer = screen.lines().next_back().unwrap_or_default();
+            if footer.contains(expected_footer) {
+                break;
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!(
+                    "mode {mode}: palette exited ({status:?}) before drawing frame; output: {output:?}, screen:\n{screen}"
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "mode {mode}: timed out waiting for first frame without query replies:\n{screen}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        writer.write_all(b"\x03").unwrap();
+        writer.flush().unwrap();
+        assert!(
+            child.wait().unwrap().success(),
+            "mode {mode}: palette did not exit cleanly on Ctrl-c"
+        );
+        drop(writer);
+        drop(pair.master);
+        let _ = reader_thread.join();
+        let output = captured.lock().unwrap();
+        assert!(
+            !output.windows(4).any(|bytes| bytes == b"\x1b[6n"),
+            "mode {mode}: palette emitted ESC[6n] cursor-position query"
+        );
+    }
 }
