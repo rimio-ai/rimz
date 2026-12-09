@@ -3,6 +3,8 @@
 //! Reporting only: only `rimz coverage` reads [`support_levels`]. No production
 //! runtime decision may read the embedded support report; runtime code must read
 //! typed capability facts on [`super::AgentDefinition`] directly.
+//! `cargo xtask invariants` enforces this boundary across production Rust under
+//! `crates/rimz/src`.
 
 use std::sync::OnceLock;
 
