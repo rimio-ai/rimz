@@ -2406,3 +2406,154 @@ fn commands_keep_group_order_and_rank_by_class_then_score_inside_each_group() {
         ]
     );
 }
+
+fn footer_row(state: &mut PaletteState, width: u16, height: u16) -> String {
+    let buf = fixtures::render_state_buffer(state, width, height, true);
+    (0..width).map(|x| buf[(x, height - 1)].symbol()).collect()
+}
+
+#[test]
+fn navigating_footer_puts_esc_consequence_first_across_populated_and_empty_states() {
+    let mut cards_state = PaletteState::new(Mode::Cards, None, "room");
+    cards_state.refresh(cards(), true);
+    cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(cards_state.input_mode, InputMode::Navigating);
+    assert!(
+        footer_row(&mut cards_state, 100, 30)
+            .ends_with("  esc close  ⏎ go to pane  / type  j k move "),
+        "populated Agents navigating must put esc close first: {:?}",
+        footer_row(&mut cards_state, 100, 30)
+    );
+
+    // Empty / no-match navigating on top-level puts esc close first.
+    cards_state.set_query("zzzz-no-match".to_owned());
+    cards_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(
+        footer_row(&mut cards_state, 100, 30).ends_with("  esc close  ⌫ erase  / type "),
+        "empty Agents navigating must put esc close first: {:?}",
+        footer_row(&mut cards_state, 100, 30)
+    );
+
+    // Launch where step navigating puts esc back first (populated and no-match).
+    let mut where_state = launch_state(setup(), None);
+    where_state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    assert_eq!(where_state.launch_step(), Some(Step::Where));
+    where_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(
+        footer_row(&mut where_state, 100, 30)
+            .ends_with("  esc back  ⏎ next: prompt  / type  j k move "),
+        "populated Where navigating must put esc back first: {:?}",
+        footer_row(&mut where_state, 100, 30)
+    );
+
+    where_state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 10);
+    type_text(&mut where_state, "zzzz");
+    where_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert!(
+        footer_row(&mut where_state, 100, 30).ends_with("  esc back  ⌫ erase  / type "),
+        "empty Where navigating must put esc back first: {:?}",
+        footer_row(&mut where_state, 100, 30)
+    );
+
+    // Narrow Commands navigating drops hints from the right while keeping `esc close` first.
+    let mut cmd_state = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
+    cmd_state.refresh(cards(), true);
+    cmd_state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    let mid_cmd = footer_row(&mut cmd_state, 60, 16);
+    assert!(
+        mid_cmd.ends_with("  esc close  ⏎ run  / type "),
+        "60-col Commands navigating drops rightmost `j k move` first: {mid_cmd:?}"
+    );
+    let narrow_cmd = footer_row(&mut cmd_state, 48, 16);
+    assert!(
+        narrow_cmd.ends_with("  esc close "),
+        "48-col Commands navigating keeps `esc close`: {narrow_cmd:?}"
+    );
+}
+
+#[test]
+fn footer_fitting_cuts_prompt_then_drops_right_hints_then_middle_cuts_protecting_first_hint() {
+    let mock_setup = LaunchSetup {
+        root: PathBuf::from("/project"),
+        trees: Some(vec![Tree {
+            name: "engine-dedup".to_owned(),
+            branch: "engine-dedup".to_owned(),
+            path: PathBuf::from("/project/engine-dedup"),
+        }]),
+        new_worktree: false,
+        profiles: vec![Profile {
+            name: "brainstormer".to_owned(),
+            kind: "claude".to_owned(),
+            brand_kind: Some("claude".to_owned()),
+            model: "opus".to_owned(),
+            effort: "high".to_owned(),
+            description: "Explores problems".to_owned(),
+        }],
+    };
+    let long_prompt =
+        "make the palette footer show the exact launch command, then check it against the CLI";
+
+    // Prompt step at 100x30 cuts --prompt value first so every hint survives with 1-col right pad.
+    let mut prompt = launch_state(mock_setup.clone(), None);
+    prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+    prompt.handle_key(KeyCode::Down, KeyModifiers::NONE, 10); // -> engine-dedup
+    prompt.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Prompt
+    type_text(&mut prompt, long_prompt);
+    assert_eq!(
+        footer_row(&mut prompt, 100, 30),
+        " $ rimz agents launch brainstormer -w engine-dedup --prompt 'make the palette…'  ⏎ launch  esc back "
+    );
+
+    // Prompt step at 60x16 drops right hint, collapses --prompt to '…', then middle-cuts cmd
+    // using the last column while protecting `⏎ launch`.
+    assert_eq!(
+        footer_row(&mut prompt, 60, 16),
+        " $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch"
+    );
+
+    // Where navigating at 60x16 uses the last column so the 49-col command stays uncut beside
+    // `esc back` (1 + 49 + 2 + 8 == 60).
+    let mut where_nav = launch_state(mock_setup.clone(), None);
+    where_nav.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10);
+    where_nav.handle_key(KeyCode::Down, KeyModifiers::NONE, 10);
+    where_nav.handle_key(KeyCode::Esc, KeyModifiers::NONE, 10);
+    assert_eq!(
+        footer_row(&mut where_nav, 60, 16),
+        " $ rimz agents launch brainstormer -w engine-dedup  esc back"
+    );
+
+    // Invalid name at 60x16 protects `fix the name` by middle-cutting the disabled command.
+    let mut bad_name = launch_state(mock_setup, None);
+    bad_name.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Where
+    bad_name.selected = 2; // + new worktree
+    bad_name.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10); // -> Name
+    type_text(&mut bad_name, "engine-dedup");
+    let invalid_footer = footer_row(&mut bad_name, 60, 16);
+    assert!(
+        invalid_footer.ends_with("  fix the name"),
+        "invalid name must keep `fix the name` at 60 cols: {invalid_footer:?}"
+    );
+    assert!(
+        invalid_footer.contains('…'),
+        "invalid name must middle-cut command to fit `fix the name`: {invalid_footer:?}"
+    );
+
+    // 24-column floor: below 24 cols (32x8 with 12-col `⏎ go to pane` -> 17 cols) drops the
+    // first hint; at exactly 24 cols (32x8 with 5-col `⏎ run` -> 24 cols) keeps it.
+    let mut narrow_cards = PaletteState::new(Mode::Cards, None, "room");
+    narrow_cards.refresh(cards(), true);
+    let narrow_cards_footer = footer_row(&mut narrow_cards, 32, 8);
+    assert!(
+        !narrow_cards_footer.contains("go to pane"),
+        "below 24-col floor the first hint must drop: {narrow_cards_footer:?}"
+    );
+
+    let mut narrow_cmd = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
+    narrow_cmd.refresh(cards(), true);
+    narrow_cmd.set_query(">restart".to_owned());
+    let narrow_cmd_footer = footer_row(&mut narrow_cmd, 32, 8);
+    assert!(
+        narrow_cmd_footer.ends_with("  ⏎ run"),
+        "at the 24-col floor `⏎ run` must survive: {narrow_cmd_footer:?}"
+    );
+}

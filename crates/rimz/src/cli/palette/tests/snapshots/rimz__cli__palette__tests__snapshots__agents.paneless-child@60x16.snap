@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 ▶ ↳ explore-1     claude  map sidebar consumers     success
   @open-river     claude  stage the file split         idle↓
  no pane · Enter reopens it in its parent's subagent zone
- $ rimz agents resume @0b7d93c1-4e5a-4c1f-9d2e-6a8f1c2b3d4e
+ $ rimz agents resume @0b…a-4c1f-9d2e-6a8f1c2b3d4e  ⏎ reopen

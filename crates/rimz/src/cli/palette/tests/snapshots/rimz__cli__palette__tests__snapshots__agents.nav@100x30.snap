@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @early-flare#main                      j k move  / type  ⏎ go to pane  esc close
+ $ rimz pane focus @early-flare#main                      esc close  ⏎ go to pane  / type  j k move

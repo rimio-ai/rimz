@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  brainstormer · opus · high · engine-dedup · no prompt
- $ rimz agents launch brainstormer -w engine-dedup
+ $ rimz agents launch …ormer -w engine-dedup  ⏎ next: prompt

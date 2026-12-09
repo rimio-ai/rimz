@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  brainstormer · opus · high · engine-dedup
- $ rimz agents launch brainsto…hen check it against the CLI'
+ $ rimz agents launch bra…ngine-dedup --prompt '…'  ⏎ launch

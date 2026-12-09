@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  ⚠ worktree `engine-dedup` is listed; pick it in the where …
- $ rimz agents launch brainsto… -w engine-dedup --from-trunk
+ $ rimz agents launch b…ine-dedup --from-trunk  fix the name
