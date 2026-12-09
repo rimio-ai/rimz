@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ █                                                                                               31
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+  @early-flare    claude  palette pop-up brief    success↑│ @fair-pine · claude
+  @simple-trace   codex   palette launch feasibi… success │ running
+  @prompt-mirror  claude  palette capture + late… success │ ───────────────────────────────────────
+  @novel-cobalt   codex   palette find/commands … success │ seeded card 28
+  @tidy-valley    claude  cli engine debt         running │ ───────────────────────────────────────
+  @witty-lens     claude  adapter model facts     running │   where   #main · branch main
+  @open-river     claude  stage the file split       idle │
+  @deft-forge     codex   ralph schema               idle │
+  @hardy-badge    codex   ralph usable               idle │
+  @round-brook    codex   ralph coverage             idle │
+  @bold-sprout    codex   emit flake repro        success │
+  sh                                                 idle │
+  @calm-otter     claude  seeded card 16          running │
+  @quick-fern     codex   seeded card 17             idle │
+  @mild-heron     claude  seeded card 18             idle │
+  @bright-moss    codex   seeded card 19          running │
+  @lean-quartz    claude  seeded card 20             idle │
+  @soft-ember     codex   seeded card 21             idle │
+  @keen-slate     claude  seeded card 22          running │
+  @warm-cedar     codex   seeded card 23             idle │
+  @pale-cobalt    claude  seeded card 24             idle │
+  @true-lark      codex   seeded card 25          running │
+  @dry-thistle    claude  seeded card 26             idle │
+  @wide-gale      codex   seeded card 27             idle │
+▶ @fair-pine      claude  seeded card 28          running↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @fair-pine#main                                        ⏎ go to pane  esc for j/k

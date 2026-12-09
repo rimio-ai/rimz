@@ -18,7 +18,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::Mode;
 use super::launch::{
-    LaunchDataState, LaunchFlow, LaunchSetup, Place, PlaceOption, Step, launch_args, places,
+    LaunchDataState, LaunchFlow, LaunchSetup, Place, PlaceOption, Profile, Step, launch_args,
+    places,
 };
 #[cfg(test)]
 pub(super) use super::score::fuzzy_score;
@@ -706,8 +707,62 @@ impl PaletteState {
         self.room_state = RoomState::ReadError(error);
     }
 
-    pub(super) fn room_state(&self) -> &RoomState {
-        &self.room_state
+    pub(super) fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub(super) fn flow(&self) -> Option<&LaunchFlow> {
+        self.flow.as_ref()
+    }
+
+    pub(super) fn launch_setup(&self) -> Option<&LaunchSetup> {
+        self.launch.ready()
+    }
+
+    pub(super) fn card_by_id(&self, id: &str) -> Option<&Candidate> {
+        self.cards.iter().find(|card| card.id == id)
+    }
+
+    pub(super) fn worktree_cards(&self, group_key: &str) -> Vec<&Candidate> {
+        self.cards
+            .iter()
+            .filter(|card| card.group_key == group_key)
+            .collect()
+    }
+
+    pub(super) fn current_places(&self) -> Vec<PlaceOption> {
+        let Some(setup) = self.launch.ready() else {
+            return Vec::new();
+        };
+        let current = self.current_checkout();
+        places(setup, current.as_deref())
+    }
+
+    pub(super) fn default_place_option(&self) -> Option<PlaceOption> {
+        let setup = self.launch.ready()?;
+        let all = self.current_places();
+        let index = setup.default_place(&all);
+        all.into_iter().nth(index)
+    }
+
+    pub(super) fn place_option_for(&self, place: &Place) -> Option<PlaceOption> {
+        self.current_places()
+            .into_iter()
+            .find(|option| option.place == *place)
+    }
+
+    pub(super) fn selected_profile(&self) -> Option<&Profile> {
+        let setup = self.launch.ready()?;
+        if let Some(flow) = &self.flow {
+            return setup
+                .profiles
+                .iter()
+                .find(|profile| profile.name == flow.profile);
+        }
+        let entries = self.entries();
+        let entry = entries.get(self.selected)?;
+        let name = entry.id.strip_prefix("profile:")?;
+        setup.profiles.iter().find(|profile| profile.name == name)
     }
 
     pub(super) fn is_direct_esc_close(&self) -> bool {
@@ -1072,18 +1127,6 @@ impl PaletteState {
         self.flow.as_ref().map(|flow| flow.step)
     }
 
-    pub(super) fn input_line(&self) -> String {
-        let Some(flow) = &self.flow else {
-            return format!("palette: {}", self.query);
-        };
-        let step = match flow.step {
-            Step::Where => "where",
-            Step::Name => "name",
-            Step::Prompt => "prompt",
-        };
-        format!("palette: +{} › {step}: {}", flow.profile, flow.field_text())
-    }
-
     pub(super) fn type_char(&mut self, character: char) {
         let Some(flow) = &mut self.flow else {
             let mut query = self.query.clone();
@@ -1218,10 +1261,11 @@ impl PaletteState {
                 .iter()
                 .filter_map(|profile| {
                     let matched = score_profile(query, profile)?;
-                    let highlight = (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
-                        field: MatchField::Profile(matched.field),
-                        indices: matched.matched.indices,
-                    });
+                    let highlight =
+                        (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
+                            field: MatchField::Profile(matched.field),
+                            indices: matched.matched.indices,
+                        });
                     let entry = Entry {
                         id: format!("profile:{}", profile.name),
                         label: profile.name.clone(),
@@ -1248,7 +1292,7 @@ impl PaletteState {
                         let matched =
                             score_where(filter, &option.label, &option.detail, &option.branch)?;
                         let highlight =
-                            (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                            (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
                                 field: MatchField::Where(matched.field),
                                 indices: matched.matched.indices,
                             });
@@ -1376,7 +1420,7 @@ impl PaletteState {
         cards
             .into_iter()
             .map(|(matched, card)| {
-                let highlight = (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                let highlight = (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
                     field: MatchField::Card(matched.field),
                     indices: matched.matched.indices,
                 });
@@ -1412,7 +1456,7 @@ impl PaletteState {
                     None => String::new(),
                 };
                 let matched = score_worktree(query, &label, &meta, &card.branch)?;
-                let highlight = (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                let highlight = (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
                     field: MatchField::Worktree(matched.field),
                     indices: matched.matched.indices,
                 });
@@ -1455,6 +1499,7 @@ impl PaletteState {
             .and_then(|entry| entry.action.clone())
     }
 
+    #[cfg(test)]
     pub(super) fn footer(&self) -> String {
         self.footer_command().0
     }

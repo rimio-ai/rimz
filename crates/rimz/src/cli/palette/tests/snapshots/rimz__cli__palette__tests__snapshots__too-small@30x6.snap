@@ -1,0 +1,6 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ palette needs 32x8
+ (now 30x6)

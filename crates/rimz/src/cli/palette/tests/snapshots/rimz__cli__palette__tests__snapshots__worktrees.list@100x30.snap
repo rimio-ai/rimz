@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                                             rimz-7552
+ # █                                                                                              6
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ WORKTREES                                                │ #stage-file · PR #2146
+  #main                root                      11 cards │ branch stage-file
+  #engine-dedup                                    1 card │ ───────────────────────────────────────
+  #account-facts                                   1 card │   cards   @open-river · claude · idle
+▶ #stage-file          PR #2146                    1 card │
+  #compact-strand      PR #2149                    1 card │
+  #emit-flake          PR #2144                    1 card │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz pane focus @open-river#stage-file                           ⏎ go to first card  esc for j/k

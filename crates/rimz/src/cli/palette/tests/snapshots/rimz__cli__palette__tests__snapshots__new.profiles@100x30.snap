@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + █                                                                                             39
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ PROFILES                                             39  │ brainstormer · claude
+  antigravity     antigravity                             │ Talks a fuzzy problem, hunch, or
+  architect       claude · opus · xhigh                   │ direction through with the user,
+  astra           codex · astra · high                    │ arguing its own view, until they can
+▶ brainstormer    claude · opus · high                    │ say what they want and what to do next.
+  carbon          antigravity · gemini-4-carbon · medium  │ For a question not yet a defined…
+  claude          claude                                  │ ───────────────────────────────────────
+  coder           claude · fable · high                   │   model   opus
+  coder-slim      antigravity · neon · xhigh              │   effort  high
+  codex           codex                                   │   where   main  current checkout
+  conductor       antigravity · neon · high               │   prompt  none
+  debugger        claude · opus · high                    │
+  deepseek-flash  opencode · deepseek-v4.1-flash          │
+  documenter      claude · opus · high                    │
+  fable           claude · fable · medium                 │
+  haiku           claude · haiku · xhigh                  │
+  hydrogen        antigravity · gemini-4-hydrogen · xhigh │
+  luna            codex · luna · xhigh                    │
+  neon            antigravity · gemini-4-neon · high      │
+  opencode        opencode                                │
+  opus            claude · opus[1m] · medium              │
+  perf            antigravity · neon · xhigh              │
+  pi              pi                                      │
+  planner         claude · fable · high                   │
+  prompter        antigravity · neon · high              ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch brainstormer                                       ⏎ next: where  esc for j/k

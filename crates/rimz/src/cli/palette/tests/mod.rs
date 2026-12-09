@@ -1,3 +1,6 @@
+pub(crate) mod fixtures;
+mod snapshots;
+
 use clap::Parser;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -1459,7 +1462,7 @@ fn renders_complete_cards_selection_and_command_at_normal_and_minimum_size() {
             state.refresh(source, true);
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal
-                .draw(|frame| render(frame, &state, &theme))
+                .draw(|frame| render(frame, &mut state, &theme))
                 .unwrap();
             let buffer = terminal.backend().buffer();
             let lines = (0..height)
@@ -1470,17 +1473,20 @@ fn renders_complete_cards_selection_and_command_at_normal_and_minimum_size() {
                 })
                 .collect::<Vec<_>>();
             let screen = lines.join("\n");
+            assert!(screen.contains("[Agents]"), "{screen}");
             assert!(screen.contains('▶'), "{screen}");
             assert!(lines.last().unwrap().contains("rimz"), "{screen}");
             if width == 32 {
                 assert!(state.footer().len() > usize::from(width));
+                assert!(lines.last().unwrap().contains('…'), "{screen}");
             }
             if width == 80 {
-                assert!(screen.contains("@coder#feature"), "{screen}");
+                assert!(screen.contains("@coder"), "{screen}");
                 assert!(screen.contains("running"), "{screen}");
-                assert_eq!(screen.matches("#42").count(), 2, "{screen}");
-                assert_eq!(screen.matches("feature/keyboard").count(), 2, "{screen}");
-                assert_eq!(screen.matches("ship the popup").count(), 2, "{screen}");
+                assert!(screen.contains("#42"), "{screen}");
+                assert!(screen.contains("#feature"), "{screen}");
+                assert!(screen.contains("ship the popup"), "{screen}");
+                assert!(screen.contains('│'), "{screen}");
             }
             if no_color {
                 assert!(
@@ -1504,22 +1510,16 @@ fn renders_complete_cards_selection_and_command_at_normal_and_minimum_size() {
 
 #[test]
 fn command_target_renders_without_inventing_an_action() {
-    {
-        let state = PaletteState::new(Mode::Commands, None, "room");
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, true);
-        terminal
-            .draw(|frame| render(frame, &state, &theme))
-            .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|c| c.symbol())
-            .collect::<String>();
-        assert!(text.contains("no card"), "{text}");
-    }
+    let mut state = PaletteState::new(Mode::Commands, None, "room");
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    let theme = PaletteTheme::resolve(&ThemeConfig::default(), false, true);
+    terminal
+        .draw(|frame| render(frame, &mut state, &theme))
+        .unwrap();
+    let text = fixtures::buffer_text(terminal.backend().buffer());
+    assert!(!text.contains("FOR "), "{text}");
+    assert!(text.contains("ROOM"), "{text}");
+    assert!(text.contains("$ rimz agents list"), "{text}");
 }
 
 #[test]

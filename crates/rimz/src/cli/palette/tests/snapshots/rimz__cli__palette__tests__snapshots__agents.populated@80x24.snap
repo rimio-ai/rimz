@@ -1,0 +1,28 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+ [Agents]  + New   > Commands                                         rimz-7552
+ █                                                                           16
+──────────────────────────────────────────────┬─────────────────────────────────
+  @ux-palette-r1  claude  palette UX… running │ @level-kernel · claude
+▶ @level-kernel   claude  palette ov… running │ running
+  @sure-vista     codex   m2 anchors  success │ ───────────────────────────────
+  @even-glyph     codex   m1 anchors  success │ palette overhaul
+  @early-flare    claude  palette po… success │ ───────────────────────────────
+  @simple-trace   codex   palette la… success │   where   #main · branch main
+  @prompt-mirror  claude  palette ca… success │
+  @novel-cobalt   codex   palette fi… success │
+  @tidy-valley    claude  cli engine… running │
+  @witty-lens     claude  adapter mo… running │
+  @open-river     claude  stage the …    idle │
+  @deft-forge     codex   ralph sche…    idle │
+  @hardy-badge    codex   ralph usab…    idle │
+  @round-brook    codex   ralph cove…    idle │
+  @bold-sprout    codex   emit flake… success │
+  sh                                     idle │
+                                              │
+                                              │
+                                              │
+──────────────────────────────────────────────┴─────────────────────────────────
+ $ rimz pane focus @level-kernel#main                 ⏎ go to pane  esc for j/k

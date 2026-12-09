@@ -1,6 +1,5 @@
 //! Fuzzy subsequence scoring, winning-field selection, and excerpt slicing.
 
-#[cfg(test)]
 use unicode_width::UnicodeWidthChar;
 
 use super::launch::Profile;
@@ -324,7 +323,6 @@ pub(super) fn score_where(
 /// Slice a description excerpt starting a few words before the first matched character so the
 /// winning match is visible inside `max_width`, returning the excerpt and its adjusted char
 /// indices.
-#[cfg(test)]
 pub(super) fn description_excerpt(
     text: &str,
     indices: &[usize],
@@ -392,7 +390,6 @@ pub(super) fn description_excerpt(
     (out, adjusted)
 }
 
-#[cfg(test)]
 fn walk_back_words(chars: &[char], from: usize, words: usize) -> usize {
     let mut pos = from;
     while pos > 0 && !chars[pos - 1].is_whitespace() {
@@ -414,7 +411,6 @@ fn walk_back_words(chars: &[char], from: usize, words: usize) -> usize {
     pos
 }
 
-#[cfg(test)]
 fn walk_back_cols(chars: &[char], from: usize, max_cols: usize) -> usize {
     let mut pos = from;
     let mut cols = 0usize;

@@ -1,0 +1,20 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents   + New  [> Commands]                    rimz-7552
+ >                                                  j/k  26
+ FOR @level-kernel · claude
+  pane focus
+  agents restart
+  agents stop
+  agents compact
+  agents show
+  agents logs -n 40
+▶ pane capture
+ ROOM
+  agents list
+  asks
+  teams list                                               ↓
+ @level-kernel · prints its output in this terminal
+ $ rimz pane capture @level-kernel#main    j k move  / type

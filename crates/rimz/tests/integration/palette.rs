@@ -55,10 +55,15 @@ fn palette_footer(env: &Env, query: &str) -> String {
             );
             parser.process(&output);
             let screen = parser.screen().contents();
-            let heading = format!("palette: >{input}");
+            let input_prefix = format!(" > {input}█");
+            let input_row = screen.lines().nth(1).unwrap_or_default();
             footer = screen
                 .lines()
                 .next_back()
+                .unwrap_or_default()
+                .trim_start()
+                .split("  ")
+                .next()
                 .unwrap_or_default()
                 .trim_end()
                 .to_owned();
@@ -67,7 +72,7 @@ fn palette_footer(env: &Env, query: &str) -> String {
             } else {
                 format!("$ rimz {input} --session-name")
             };
-            if screen.lines().next().map(str::trim_end) == Some(heading.as_str())
+            if input_row.starts_with(&input_prefix)
                 && (footer == "nothing to run" || footer.starts_with(&prefix))
             {
                 break;
@@ -78,6 +83,32 @@ fn palette_footer(env: &Env, query: &str) -> String {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+    // Commands mode opens in typing; first Esc enters navigating (`j/k` badge), second Esc closes.
+    // Wait for navigating to draw so crossterm does not coalesce back-to-back ESC bytes into
+    // Alt-Esc.
+    terminal.write(b"\x1b");
+    let nav_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let mut parser = vt100::Parser::new(
+            NonZeroU16::new(24).unwrap(),
+            NonZeroU16::new(120).unwrap(),
+            0,
+        );
+        parser.process(&terminal.output());
+        let screen = parser.screen().contents();
+        if screen
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.contains("j/k"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < nav_deadline,
+            "palette did not enter navigating after first Esc: {screen}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
     terminal.write(b"\x1b");
     assert!(child.wait().unwrap().success());

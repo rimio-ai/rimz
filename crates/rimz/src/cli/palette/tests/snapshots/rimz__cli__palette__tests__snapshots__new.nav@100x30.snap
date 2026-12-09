@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ +                                                                                          j/k  39
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ PROFILES                                             39  │ coder · claude
+  antigravity     antigravity                             │ Plans or takes a plan, delegates
+  architect       claude · opus · xhigh                   │ implementation to subagents, and
+  astra           codex · astra · high                    │ reviews and gates the diff. For one
+  brainstormer    claude · opus · high                    │ change beyond one window or needing a
+  carbon          antigravity · gemini-4-carbon · medium  │ plan.
+  claude          claude                                  │ ───────────────────────────────────────
+▶ coder           claude · fable · high                   │   model   fable
+  coder-slim      antigravity · neon · xhigh              │   effort  high
+  codex           codex                                   │   where   main  current checkout
+  conductor       antigravity · neon · high               │   prompt  none
+  debugger        claude · opus · high                    │
+  deepseek-flash  opencode · deepseek-v4.1-flash          │
+  documenter      claude · opus · high                    │
+  fable           claude · fable · medium                 │
+  haiku           claude · haiku · xhigh                  │
+  hydrogen        antigravity · gemini-4-hydrogen · xhigh │
+  luna            codex · luna · xhigh                    │
+  neon            antigravity · gemini-4-neon · high      │
+  opencode        opencode                                │
+  opus            claude · opus[1m] · medium              │
+  perf            antigravity · neon · xhigh              │
+  pi              pi                                      │
+  planner         claude · fable · high                   │
+  prompter        antigravity · neon · high              ↓│
+──────────────────────────────────────────────────────────┴─────────────────────────────────────────
+ $ rimz agents launch coder                              j k move  / type  ⏎ next: where  esc close

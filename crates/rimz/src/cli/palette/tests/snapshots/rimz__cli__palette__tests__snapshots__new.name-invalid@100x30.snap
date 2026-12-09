@@ -1,0 +1,34 @@
+---
+source: crates/rimz/src/cli/palette/tests/snapshots.rs
+expression: buffer_text(&buffer)
+---
+  Agents  [+ New]  > Commands                                                             rimz-7552
+ + brainstormer › new worktree › name: engine-dedup█
+──────────────────────────────────────────────────────────┬─────────────────────────────────────────
+ NEW WORKTREE                                             │ brainstormer · claude
+  engine-dedup from trunk                                 │ Talks a fuzzy problem, hunch, or
+                                                          │ direction through with the user,
+ TAKEN                                                 1  │ arguing its own view, until they can
+  engine-dedup                                            │ say what they want and what to do next.
+                                                          │ For a question not yet a defined…
+                                                          │ ───────────────────────────────────────
+                                                          │   model   opus
+                                                          │   effort  high
+                                                          │ › where   new worktree engine-dedup
+                                                          │   prompt  none
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+                                                          │
+ ⚠ worktree `engine-dedup` is listed; pick it in the where step
+ $ rimz agents launch brainstormer -w engine-dedup --from-trunk              fix the name  esc back

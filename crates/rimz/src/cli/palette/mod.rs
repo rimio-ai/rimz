@@ -338,8 +338,8 @@ fn run_terminal(
         }
         let mut page_size = 1usize;
         terminal.draw(|frame| {
-            page_size = usize::from(frame.area().height.saturating_sub(4)).max(1);
-            render(frame, &state, &theme);
+            page_size = ui::body_height(frame.area());
+            render(frame, &mut state, &theme);
         })?;
         if !event::poll(EVENT_POLL)? {
             continue;

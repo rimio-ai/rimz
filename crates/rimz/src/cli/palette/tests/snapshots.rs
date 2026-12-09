@@ -1,0 +1,241 @@
+//! Insta text snapshots across all 33 round1 fixtures plus targeted style assertions in colour
+//! and no-colour renders.
+
+use std::collections::HashSet;
+
+use ratatui::buffer::Buffer;
+use ratatui::style::{Color, Modifier};
+use rimz::config::ThemeConfig;
+use rimz::theme::Palette;
+
+use super::fixtures::{
+    FIXTURES, FixtureSize, PaletteFixture, buffer_text, render_fixture_buffer, render_state_buffer,
+};
+use crate::cli::render::tui_color;
+
+fn fixture(name: &str) -> &'static PaletteFixture {
+    FIXTURES
+        .iter()
+        .find(|item| item.name == name)
+        .unwrap_or_else(|| panic!("missing fixture {name}"))
+}
+
+fn row_text(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+fn find_substring_x(buffer: &Buffer, y: u16, needle: &str) -> u16 {
+    let line = row_text(buffer, y);
+    let byte_idx = line
+        .find(needle)
+        .unwrap_or_else(|| panic!("row {y} did not contain {needle:?}: {line:?}"));
+    line[..byte_idx].chars().count() as u16
+}
+
+fn assert_all_reset(buffer: &Buffer) {
+    assert!(
+        buffer
+            .content
+            .iter()
+            .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset),
+        "no-colour buffer must leave every cell Color::Reset"
+    );
+}
+
+#[test]
+fn fixture_table_matches_round1_section_4_inventory() {
+    assert_eq!(FIXTURES.len(), 33);
+    let unique: HashSet<&str> = FIXTURES.iter().map(|f| f.name).collect();
+    assert_eq!(unique.len(), 33);
+    let total_renders: usize = FIXTURES.iter().map(|f| f.sizes.len()).sum();
+    assert_eq!(total_renders, 52);
+}
+
+#[test]
+fn fixture_buffer_snapshots() {
+    for item in FIXTURES {
+        for &size in item.sizes {
+            let buffer = render_fixture_buffer(item, size, true);
+            assert_all_reset(&buffer);
+            let snap_name = format!("{}@{}", item.name, size.label());
+            insta::assert_snapshot!(snap_name, buffer_text(&buffer));
+        }
+    }
+}
+
+#[test]
+fn targeted_style_assertions_in_colour_and_no_colour() {
+    let config = ThemeConfig::default();
+    let palette = Palette::resolve(&config, config.effective_theme_mode().depth(true));
+    let selection = tui_color(palette.selection());
+    let selection_bg = tui_color(palette.selection_bg());
+    let accent = tui_color(palette.accent());
+    let muted = tui_color(palette.muted());
+    let alarm = tui_color(palette.alarm());
+    let warn = tui_color(palette.warn());
+
+    // 1. Active tab & selected row background & enabled footer.
+    for no_color in [false, true] {
+        let buf = render_fixture_buffer(fixture("agents.populated"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&buf);
+        }
+        let tab_x = find_substring_x(&buf, 0, "[Agents]");
+        let inactive_x = find_substring_x(&buf, 0, "+ New");
+        let active_cell = &buf[(tab_x, 0)];
+        let inactive_cell = &buf[(inactive_x, 0)];
+        assert!(active_cell.modifier.contains(Modifier::BOLD));
+        assert!(!inactive_cell.modifier.contains(Modifier::BOLD));
+        if !no_color {
+            assert_eq!(active_cell.fg, selection);
+            assert_eq!(active_cell.bg, selection_bg);
+            assert_eq!(inactive_cell.fg, muted);
+            assert_eq!(inactive_cell.bg, Color::Reset);
+        }
+
+        // Row 4 is selected (@level-kernel, index 1, after top rule on row 2).
+        let sel_y = 4;
+        assert_eq!(buf[(0, sel_y)].symbol(), "▶");
+        let handle_x = find_substring_x(&buf, sel_y, "@level-kernel");
+        let desc_x = find_substring_x(&buf, sel_y, "palette overhaul");
+        if !no_color {
+            for x in 0..58 {
+                assert_eq!(buf[(x, sel_y)].bg, selection_bg, "x={x}");
+            }
+            assert_eq!(buf[(0, sel_y)].fg, selection);
+            assert_eq!(buf[(handle_x, sel_y)].fg, selection);
+            assert_eq!(buf[(desc_x, sel_y)].fg, muted);
+            // Unselected row 3 has Reset background.
+            assert_eq!(buf[(0, 3)].bg, Color::Reset);
+            // Enabled footer command uses accent.
+            let footer_x = find_substring_x(&buf, 29, "$ rimz");
+            assert_eq!(buf[(footer_x, 29)].fg, accent);
+        }
+    }
+
+    // 2. Match spans on selected and unselected rows (colour vs no-colour).
+    for no_color in [false, true] {
+        let buf = render_fixture_buffer(fixture("agents.filtered"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&buf);
+        }
+        for (y, selected) in [(3, false), (4, true)] {
+            let match_x = find_substring_x(&buf, y, "palette");
+            let matched = &buf[(match_x, y)];
+            let unmatched = &buf[(match_x + 8, y)];
+            assert!(matched.modifier.contains(Modifier::BOLD));
+            assert!(!unmatched.modifier.contains(Modifier::UNDERLINED));
+            if no_color {
+                assert!(matched.modifier.contains(Modifier::UNDERLINED));
+            } else {
+                assert_eq!(matched.fg, accent);
+                assert_eq!(
+                    matched.bg,
+                    if selected { selection_bg } else { Color::Reset }
+                );
+            }
+        }
+    }
+
+    // 3. Hidden-field match span (#engine-dedup) and description excerpt match span (cron).
+    for (name, needle) in [
+        ("agents.hidden-field", "engine"),
+        ("new.desc-match", "cron"),
+    ] {
+        for no_color in [false, true] {
+            let buf = render_fixture_buffer(fixture(name), FixtureSize::L, no_color);
+            if no_color {
+                assert_all_reset(&buf);
+            }
+            let y = (0..buf.area.height)
+                .find(|&row| buf[(0, row)].symbol() == "▶")
+                .unwrap_or_else(|| panic!("no selected row in {name}"));
+            let x = find_substring_x(&buf, y, needle);
+            assert!(buf[(x, y)].modifier.contains(Modifier::BOLD), "{name}");
+            if no_color {
+                assert!(
+                    buf[(x, y)].modifier.contains(Modifier::UNDERLINED),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(buf[(x, y)].fg, accent, "{name}");
+                assert_eq!(buf[(x, y)].bg, selection_bg, "{name}");
+            }
+        }
+    }
+
+    // 4. Nav badge `j/k` and hidden cursor.
+    for no_color in [false, true] {
+        let buf = render_fixture_buffer(fixture("agents.nav"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&buf);
+        }
+        assert!(!row_text(&buf, 1).contains('█'));
+        let badge_x = find_substring_x(&buf, 1, "j/k");
+        assert!(buf[(badge_x, 1)].modifier.contains(Modifier::BOLD));
+        if !no_color {
+            assert_eq!(buf[(badge_x, 1)].fg, accent);
+        }
+    }
+
+    // 5. Disabled footer tone (invalid name + loading) and notice tones (alarm vs warn).
+    for no_color in [false, true] {
+        let invalid = render_fixture_buffer(fixture("new.name-invalid"), FixtureSize::L, no_color);
+        let failed =
+            render_fixture_buffer(fixture("commands.act-failed"), FixtureSize::L, no_color);
+        let loading = render_fixture_buffer(fixture("new.loading"), FixtureSize::L, no_color);
+        if no_color {
+            assert_all_reset(&invalid);
+            assert_all_reset(&failed);
+            assert_all_reset(&loading);
+        } else {
+            let inv_footer_x = find_substring_x(&invalid, 29, "$ rimz");
+            assert_eq!(invalid[(inv_footer_x, 29)].fg, muted);
+            let load_footer_x = find_substring_x(&loading, 29, "$ rimz");
+            assert_eq!(loading[(load_footer_x, 29)].fg, muted);
+
+            let warn_x = find_substring_x(&invalid, 28, "⚠");
+            assert_eq!(invalid[(warn_x, 28)].fg, warn);
+            let alarm_x = find_substring_x(&failed, 28, "✗");
+            assert_eq!(failed[(alarm_x, 28)].fg, alarm);
+        }
+    }
+
+    // 6. List-area tones: warn (unpublished / no-room), alarm (read-error / config-error), muted.
+    for (name, size, y, expected_fg) in [
+        ("agents.unpublished", FixtureSize::L, 3u16, warn),
+        ("agents.read-error", FixtureSize::S, 2u16, alarm),
+        ("new.no-room", FixtureSize::L, 3u16, warn),
+        ("new.config-error", FixtureSize::S, 2u16, alarm),
+        ("new.loading-slow", FixtureSize::L, 3u16, muted),
+    ] {
+        let colour = render_fixture_buffer(fixture(name), size, false);
+        assert_eq!(colour[(2, y)].fg, expected_fg, "{name}");
+        let plain = render_fixture_buffer(fixture(name), size, true);
+        assert_all_reset(&plain);
+    }
+}
+
+#[test]
+fn height_threshold_drops_top_rule_below_20_and_keeps_split_at_80() {
+    let mut state_20 = (fixture("agents.populated").build)();
+    let buf_20 = render_state_buffer(&mut state_20, 80, 20, true);
+    assert_eq!(buf_20[(46, 2)].symbol(), "┬", "80x20 keeps top rule");
+    assert_eq!(buf_20[(46, 3)].symbol(), "│", "80x20 splits at col 46");
+    assert_eq!(buf_20[(46, 18)].symbol(), "┴", "80x20 keeps bottom rule");
+
+    let mut state_19 = (fixture("agents.populated").build)();
+    let buf_19 = render_state_buffer(&mut state_19, 80, 19, true);
+    assert_eq!(buf_19[(46, 2)].symbol(), "│", "80x19 drops top rule");
+    assert_eq!(buf_19[(46, 17)].symbol(), "┴", "80x19 keeps bottom rule");
+
+    let mut state_79 = (fixture("agents.populated").build)();
+    let buf_79 = render_state_buffer(&mut state_79, 79, 20, true);
+    assert!(!buffer_text(&buf_79).contains('│'), "79x20 folds details");
+    assert!(
+        row_text(&buf_79, 18).contains("#main · branch main · running"),
+        "79x20 shows strip on row h-2"
+    );
+}
