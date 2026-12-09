@@ -758,6 +758,11 @@ impl Env {
     }
 
     /// Open the store for the harness's own project root.
+    ///
+    /// `Store::snapshot` folds in the test process against the ambient plugin registry, so a test
+    /// with plugins under the fixture's `agents.d` reads kind-keyed decisions through
+    /// [`Self::snapshot_json`] instead (docs/contributing/integration-tests.md, Fixtures and their
+    /// processes).
     pub fn store(&self) -> Store {
         self.store_for(&self.project_root)
     }
