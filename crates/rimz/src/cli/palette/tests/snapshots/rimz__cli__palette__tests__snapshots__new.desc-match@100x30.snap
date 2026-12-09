@@ -3,17 +3,17 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
   Agents  [+ New]  > Commands                                                             rimz-7552
- + cron█                                                                                          8
+ + cron█                                                                                          2
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
- PROFILES                                              8  │ conductor · antigravity
-  carbon          antigravity · gemini-4-carbon · medium  │ Designs, writes, or fixes RimZ
-  triage          Categorizes issues and incoming report… │ schedules (cron or condition loop
-  debugger        Investigates crashes, regressions, and… │ tasks) and workflows (workflow.js, step
-  strategist      Evaluates tradeoffs across milestones.  │ prompts, checks, and replay tests).
-  architect       Plans system architecture and reviews … │ ───────────────────────────────────────
-  brainstormer    …fuzzy problem, hunch, or direction th… │   model   neon
-▶ conductor       …RimZ schedules (cron or condition loo… │   effort  high
-  reviewer        …bugs, edge cases, and regressions.     │   where   main  current checkout
+ PROFILES                                              2  │ conductor · antigravity
+▶ conductor       …RimZ schedules (cron or condition loo… │ Designs, writes, or fixes RimZ
+  carbon          antigravity · gemini-4-carbon · medium  │ schedules (cron or condition loop
+                                                          │ tasks) and workflows (workflow.js, step
+                                                          │ prompts, checks, and replay tests).
+                                                          │ ───────────────────────────────────────
+                                                          │   model   neon
+                                                          │   effort  high
+                                                          │   where   main  current checkout
                                                           │   prompt  none
                                                           │
                                                           │

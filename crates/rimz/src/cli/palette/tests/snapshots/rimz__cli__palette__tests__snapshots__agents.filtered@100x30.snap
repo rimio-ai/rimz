@@ -5,10 +5,10 @@ expression: buffer_text(&buffer)
  [Agents]  + New   > Commands                                                             rimz-7552
  palette█                                                                                         6
 ──────────────────────────────────────────────────────────┬─────────────────────────────────────────
-  @ux-palette-r1  claude  palette UX round 1      running │ @level-kernel · claude
-▶ @level-kernel   claude  palette overhaul        running │ running
+▶ @ux-palette-r1  claude  palette UX round 1      running │ @ux-palette-r1 · claude
+  @level-kernel   claude  palette overhaul        running │ running
   @early-flare    claude  palette pop-up brief    success │ ───────────────────────────────────────
-  @simple-trace   codex   palette launch feasibi… success │ palette overhaul
+  @simple-trace   codex   palette launch feasibi… success │ palette UX round 1
   @prompt-mirror  claude  palette capture + late… success │ ───────────────────────────────────────
   @novel-cobalt   codex   palette find/commands … success │   where   #main · branch main
                                                           │
@@ -31,4 +31,4 @@ expression: buffer_text(&buffer)
                                                           │
                                                           │
 ──────────────────────────────────────────────────────────┴─────────────────────────────────────────
- $ rimz pane focus @level-kernel#main                                     ⏎ go to pane  esc for j/k
+ $ rimz pane focus @ux-palette-r1#main                                    ⏎ go to pane  esc for j/k

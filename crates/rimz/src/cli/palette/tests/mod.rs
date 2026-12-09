@@ -19,8 +19,8 @@ use rimz::store::snapshot::{
 use super::launch::*;
 use super::model::*;
 use super::score::{
-    CardField, ProfileField, description_excerpt, fuzzy_match, score_card, score_profile,
-    score_where, score_worktree,
+    CardField, MatchClass, ProfileField, description_excerpt, fuzzy_match, score_card,
+    score_profile, score_where, score_worktree,
 };
 use super::*;
 use std::path::PathBuf;
@@ -364,6 +364,15 @@ fn fuzzy_subsequence_weights_handle_before_description_and_keeps_ties() {
             .iter()
             .map(|e| e.id.as_str())
             .collect::<Vec<_>>(),
+        [source[1].pane.as_ref().unwrap().as_str()]
+    );
+    state.set_query("review".to_owned());
+    assert_eq!(
+        state
+            .entries()
+            .iter()
+            .map(|e| e.id.as_str())
+            .collect::<Vec<_>>(),
         [
             source[1].pane.as_ref().unwrap().as_str(),
             source[0].pane.as_ref().unwrap().as_str()
@@ -388,10 +397,12 @@ fn every_card_search_field_matches() {
     let source = cards().into_iter().take(1).collect();
     let mut state = PaletteState::new(Mode::Cards, None, "room");
     state.refresh(source, true);
-    for query in ["cdr", "cdx", "ftr", "ftr/kyb", "42", "shppp"] {
+    for query in ["cdr", "cdx", "ftr", "ftr/kyb", "42", "popup"] {
         state.set_query(query.to_owned());
         assert_eq!(state.entries().len(), 1, "{query}");
     }
+    state.set_query("shppp".to_owned());
+    assert!(state.entries().is_empty());
 }
 
 #[test]
@@ -2218,4 +2229,180 @@ fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
     let msg = panicked.list_message().expect("config error message");
     assert_eq!(msg.tone, ListMessageTone::Alarm);
     assert!(msg.text.starts_with("loading machine config:"), "{msg:?}");
+}
+
+#[test]
+fn match_classes_rank_word_hit_before_contiguous_before_scattered_and_keep_ties() {
+    // Within a single card, a description word hit beats a higher-priority scattered label hit.
+    let mut mixed = cards().remove(0);
+    mixed.label = "@carbon-bot".to_owned();
+    mixed.worktree = "main".to_owned();
+    mixed.branch = "main".to_owned();
+    mixed.pr = None;
+    mixed.description = "runs cron jobs".to_owned();
+    let matched = score_card("cron", &mixed).expect("cron matches");
+    assert_eq!(matched.field, CardField::Description);
+    assert_eq!(matched.matched.class, MatchClass::WordHit);
+    assert_eq!(matched.matched.indices, vec![5, 6, 7, 8]);
+
+    // Within a single string, a later word hit beats an earlier mid-word contiguous hit.
+    let word_over_mid = fuzzy_match("st", "restart stop").expect("st matches");
+    assert_eq!(word_over_mid.class, MatchClass::WordHit);
+    assert_eq!(word_over_mid.indices, vec![8, 9]);
+    let mid_word = fuzzy_match("st", "restart").expect("mid-word st matches");
+    assert_eq!(mid_word.class, MatchClass::Contiguous);
+    assert_eq!(mid_word.indices, vec![2, 3]);
+    let scattered = fuzzy_match("st", "sidebar slot 1").expect("scattered st matches");
+    assert_eq!(scattered.class, MatchClass::Scattered);
+
+    // Across rows: WordHit(label) > WordHit(desc) > Contiguous(label) > Scattered(label).
+    let make_card = |id: &str, label: &str, desc: &str| {
+        let mut card = cards().remove(0);
+        card.id = id.to_owned();
+        card.label = label.to_owned();
+        card.worktree = "main".to_owned();
+        card.branch = "main".to_owned();
+        card.pr = None;
+        card.description = desc.to_owned();
+        card
+    };
+    let mut state = PaletteState::new(Mode::Cards, None, "room");
+    state.refresh(
+        vec![
+            make_card("scattered", "@carbon-bot", "other"),
+            make_card("contiguous", "@acron-bot", "other"),
+            make_card("word-desc-1", "@alpha", "runs cron jobs"),
+            make_card("word-desc-2", "@beta", "runs cron tasks"),
+            make_card("word-label", "@cron-runner", "other"),
+        ],
+        true,
+    );
+    state.set_query("cron".to_owned());
+    let ordered: Vec<String> = state.entries().into_iter().map(|e| e.id).collect();
+    assert_eq!(
+        ordered,
+        [
+            "word-label",
+            "word-desc-1",
+            "word-desc-2",
+            "contiguous",
+            "scattered"
+        ]
+    );
+
+    // Every word-boundary separator (start, space, -, _, /, ., @, #) outranks mid-word contiguous.
+    for (boundary, text) in [
+        ("start", "cronjob"),
+        ("space", "run cron"),
+        ("hyphen", "run-cron"),
+        ("underscore", "run_cron"),
+        ("slash", "run/cron"),
+        ("dot", "run.cron"),
+        ("at", "@cron"),
+        ("hash", "#cron"),
+    ] {
+        let mut st = PaletteState::new(Mode::Cards, None, "room");
+        st.refresh(
+            vec![
+                make_card("mid", "@acron", "other"),
+                make_card("hit", text, "other"),
+            ],
+            true,
+        );
+        st.set_query("cron".to_owned());
+        let ids: Vec<String> = st.entries().into_iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["hit", "mid"], "boundary {boundary}: {text}");
+    }
+}
+
+#[test]
+fn scattered_matches_are_excluded_in_prose_and_allowed_in_identity_fields() {
+    // Card description is prose: contiguous matches, scattered is excluded.
+    let mut card = cards().remove(0);
+    card.label = "@alpha".to_owned();
+    card.name = "pet-fox".to_owned();
+    card.kind = "codex".to_owned();
+    card.worktree = "feature".to_owned();
+    card.branch = "feature/keyboard".to_owned();
+    card.pr = Some(42);
+    card.description = "ship the popup".to_owned();
+    assert!(score_card("shppp", &card).is_none());
+    let desc_hit = score_card("popup", &card).expect("contiguous prose matches");
+    assert_eq!(desc_hit.field, CardField::Description);
+    for identity_query in ["alp", "pfx", "cdx", "ftr", "ftr/kyb", "42"] {
+        assert!(
+            score_card(identity_query, &card).is_some(),
+            "identity query {identity_query} must still match"
+        );
+    }
+
+    // Profile description is prose; name and model are identity.
+    let prof = Profile {
+        name: "brainstormer".to_owned(),
+        kind: "claude".to_owned(),
+        brand_kind: Some("claude".to_owned()),
+        model: "gemini-4-carbon".to_owned(),
+        effort: "high".to_owned(),
+        description: "Investigates crashes, regressions, and flakes.".to_owned(),
+    };
+    assert!(score_profile("invcr", &prof).is_none());
+    assert_eq!(
+        score_profile("crash", &prof)
+            .expect("contiguous desc")
+            .field,
+        ProfileField::Description
+    );
+    assert_eq!(
+        score_profile("bstm", &prof).expect("scattered name").field,
+        ProfileField::Name
+    );
+    assert_eq!(
+        score_profile("g4c", &prof).expect("scattered model").field,
+        ProfileField::Model
+    );
+
+    // Worktree meta (`root` / `PR #N`) is identity; where detail label is prose.
+    assert!(score_worktree("p46", "#stage-file", "PR #2146", "stage-file").is_some());
+    assert!(score_worktree("rt", "#main", "root", "main").is_some());
+    assert!(score_where("crck", "main", "current checkout", "main").is_none());
+    assert!(score_where("ftnn", "+ new worktree", "from trunk · name next", "").is_none());
+    assert!(score_where("checkout", "main", "current checkout", "main").is_some());
+    assert!(score_where("edp", "engine-dedup", "worktree", "engine-dedup").is_some());
+}
+
+#[test]
+fn commands_keep_group_order_and_rank_by_class_then_score_inside_each_group() {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "room");
+    state.refresh(cards(), true);
+    state.set_query(">st".to_owned());
+    let got = labels(&state);
+    assert_eq!(
+        got,
+        vec![
+            // FOR group: WordHit (`agents stop`), Contiguous (`agents restart`), Scattered
+            // (`agents compact`)
+            "agents stop",
+            "agents restart",
+            "agents compact",
+            // ROOM group: WordHit (`stats`), Contiguous (`teams list`, `agents list`, `worktree
+            // list`)
+            "stats",
+            "teams list",
+            "agents list",
+            "worktree list",
+            // SIDEBAR group: Contiguous (`sidebar last`), Scattered (`sidebar slot 1..9`, `sidebar
+            // walk next`)
+            "sidebar last",
+            "sidebar slot 1",
+            "sidebar slot 2",
+            "sidebar slot 3",
+            "sidebar slot 4",
+            "sidebar slot 5",
+            "sidebar slot 6",
+            "sidebar slot 7",
+            "sidebar slot 8",
+            "sidebar slot 9",
+            "sidebar walk next",
+        ]
+    );
 }

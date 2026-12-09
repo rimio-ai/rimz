@@ -3,10 +3,10 @@ source: crates/rimz/src/cli/palette/tests/snapshots.rs
 expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                     rimz-7552
- sh█                                                      3
+ sh█                                                      1
 ▶ sh                                                   idle
-  @open-river     claude  stage the file split         idle
-  @deft-forge     codex   ralph schema                 idle
+
+
 
 
 
