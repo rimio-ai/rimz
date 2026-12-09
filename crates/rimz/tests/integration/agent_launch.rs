@@ -17578,3 +17578,998 @@ fn profile_listings_keep_parity_across_key_spellings() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn live_team_readds_one_closed_seat_and_keeps_held_and_whole_team_running() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "layout: lead,coder\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: \
+         worker, owns: [Build]}\n  - {role: coder, profile: worker}",
+        "Complete the work.",
+    );
+    env.rimz()
+        .args(["worktree", "new", "topic"])
+        .assert()
+        .success();
+    let worktree =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "topic").unwrap();
+    let worktree = canonical(&worktree);
+    crate::common::trust_claude_project(&env, &worktree);
+    // Keep uncommitted files in the tree to prove re-adding leaves them intact.
+    let wip = worktree.join("wip.txt");
+    std::fs::write(&wip, "in progress\n").unwrap();
+    let forge_team: rimz::config::Team = toml::from_str(concat!(
+        "stages = ['Build']\nleader = 'lead'\n",
+        "[[roles]]\nrole = 'lead'\nprofile = 'worker'\nowns = ['Build']\n",
+        "[[roles]]\nrole = 'coder'\nprofile = 'worker'",
+    ))
+    .unwrap();
+    let notes_dir = rimz::harness::team_notes::register(
+        &env.store(),
+        &worktree,
+        "forge",
+        &forge_team,
+        rimz::harness::team_notes::Launch::Fresh,
+    )
+    .unwrap()
+    .expect("staged team notes dir");
+    // Mark the board Done so we prove re-adding into a live team never rotates `.rimz/team`.
+    std::fs::write(notes_dir.join("blackboard.md"), "Stage: Done\n").unwrap();
+
+    let lane = rimz::worktree::own_lane(&env.project_root, &worktree);
+    let append_member = |session_id: &str,
+                         name: Option<&str>,
+                         role: &str,
+                         pane: &str,
+                         live_owner: bool,
+                         signal: LifecycleSignal| {
+        let observation = AgentLifecycleObservation {
+            agent_name: name.map(str::to_owned),
+            pane_id: Some(rimz::ids::PaneId::parse(pane).unwrap()),
+            runtime_owner: live_owner.then(|| {
+                rimz::pane::RuntimeOwner::new(
+                    rimz::pane::RuntimeOwnerKind::Agent,
+                    session_id,
+                    env.agent_owner_pid(),
+                    None,
+                )
+            }),
+            worktree_path: Some(worktree.display().to_string()),
+            launch: LaunchParams {
+                lane: Some(lane.clone()),
+                team: Some("forge".to_owned()),
+                role: Some(role.to_owned()),
+                ..Default::default()
+            },
+            ..AgentLifecycleObservation::new(Some(session_id.into()), signal)
+        };
+        env.store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &observation,
+            ))
+            .unwrap();
+    };
+    append_member(
+        "lead-sess",
+        Some("lead-pet"),
+        "lead",
+        "zellij:terminal_3",
+        true,
+        LifecycleSignal::Registered,
+    );
+    append_member(
+        "coder-dead",
+        Some("dead-coder"),
+        "coder",
+        "zellij:terminal_4",
+        false,
+        LifecycleSignal::Registered,
+    );
+    append_member(
+        "coder-dead",
+        Some("dead-coder"),
+        "coder",
+        "zellij:terminal_4",
+        false,
+        LifecycleSignal::Ended,
+    );
+
+    let launch_events = || -> Vec<AgentLaunchPayload> {
+        env.store()
+            .read_events()
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.kind() {
+                EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting => {
+                    Some(payload.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let run_zellij = |cwd: &std::path::Path, log_name: &str, panes: &[u64], args: &[&str]| {
+        let log = env.home_root.join(log_name);
+        let _ = std::fs::remove_file(&log);
+        let panes_json = serde_json::Value::Array(
+            panes
+                .iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "id": id,
+                        "is_plugin": false,
+                        "tab_id": 1,
+                        "title": "claude",
+                        "pane_command": "claude",
+                    })
+                })
+                .collect(),
+        )
+        .to_string();
+        let output = env
+            .rimz()
+            .current_dir(cwd)
+            .args(["--mux", "zellij"])
+            .args(args)
+            .env("ZELLIJ_PANE_ID", "1")
+            .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+            .env("RIMZ_TEST_ZELLIJ_TRACE_CONTEXT", "1")
+            .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+            .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_CLIENTS",
+                "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_1 sh\n",
+            )
+            .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+            .env("RIMZ_TEST_ZELLIJ_LIST_PANES", panes_json)
+            .env(
+                "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+                format!("{} [Created 1s ago]\n", workspace.session_name),
+            )
+            .bounded_output()
+            .unwrap();
+        let trace = std::fs::read_to_string(&log).unwrap_or_default();
+        (output, trace)
+    };
+
+    // 1. Re-add closed coder without a prompt from the project root (dirty tree, Done board).
+    let before = launch_events().len();
+    let (out, trace) = run_zellij(
+        &env.project_root,
+        "readd-no-prompt.log",
+        &[1, 3],
+        &["agents", "forge.coder", "-w", "topic"],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    assert!(
+        stderr.contains(
+            "forge#topic is already running without its coder seat; starting a fresh one"
+        ),
+        "stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("launched forge in worktree #topic")
+            && stdout.contains("@coder")
+            && !stdout.contains("<- leader"),
+        "stdout={stdout}"
+    );
+    let launches = launch_events();
+    assert_eq!(launches.len(), before + 1, "launches={launches:?}");
+    let added = launches.last().unwrap();
+    assert_eq!(added.launch.team.as_deref(), Some("forge"));
+    assert_eq!(added.launch.role.as_deref(), Some("coder"));
+    assert_eq!(added.launch.lane.as_ref(), Some(&lane));
+    assert_eq!(added.prompt, None);
+    assert!(trace.contains("new-tab"), "trace={trace}");
+    assert!(
+        !trace.contains("focus-pane-id\tterminal_3"),
+        "trace={trace}"
+    );
+    assert!(
+        env.store().list_messages().unwrap().is_empty(),
+        "re-add must dispatch no message to live members"
+    );
+    assert_eq!(std::fs::read_to_string(&wip).unwrap(), "in progress\n");
+    assert_eq!(
+        canonical(&worktree.join(".rimz/team")),
+        canonical(&notes_dir),
+        "re-adding a seat to a live team must keep its .rimz/team archive even at Done"
+    );
+
+    // 2. Re-add closed coder with a prompt and --timeout (accepted on a fresh seat).
+    let before = launch_events().len();
+    let (out, trace) = run_zellij(
+        &env.project_root,
+        "readd-prompt.log",
+        &[1, 3],
+        &[
+            "agents",
+            "forge.coder",
+            "-w",
+            "topic",
+            "--timeout",
+            "1h",
+            "fix the build",
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    assert!(
+        stderr.contains(
+            "forge#topic is already running without its coder seat; starting a fresh one"
+        ),
+        "stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("  prompt    → @coder  \"fix the build\"\n"),
+        "stdout={stdout}"
+    );
+    let launches = launch_events();
+    assert_eq!(launches.len(), before + 1, "launches={launches:?}");
+    let added = launches.last().unwrap();
+    assert_eq!(added.launch.team.as_deref(), Some("forge"));
+    assert_eq!(added.launch.role.as_deref(), Some("coder"));
+    assert_eq!(added.prompt.as_deref(), Some("fix the build"));
+    assert!(
+        !trace.contains("focus-pane-id\tterminal_3"),
+        "trace={trace}"
+    );
+    assert!(env.store().list_messages().unwrap().is_empty());
+
+    // 3. Bare role with `-w topic` from inside the team's lane re-adds the closed seat.
+    let before = launch_events().len();
+    let (out, _trace) = run_zellij(
+        &worktree,
+        "readd-bare-role.log",
+        &[1, 3],
+        &["agents", "coder", "-w", "topic"],
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    assert!(
+        stderr.contains(
+            "forge#topic is already running without its coder seat; starting a fresh one"
+        ),
+        "stderr={stderr}"
+    );
+    let launches = launch_events();
+    assert_eq!(launches.len(), before + 1, "launches={launches:?}");
+    let added = launches.last().unwrap();
+    assert_eq!(added.launch.team.as_deref(), Some("forge"));
+    assert_eq!(added.launch.role.as_deref(), Some("coder"));
+    assert_eq!(added.launch.lane.as_ref(), Some(&lane));
+
+    // 3b. A loop-driven CLI launch (`RIMZ_LOOP_FIRE` with no `RIMZ_AGENT_ID`) does not re-add an
+    //     unheld role to a live team; it keeps the base missing-seat refusal.
+    let before = launch_events().len();
+    let loop_fire = rimz::ids::FireId::new(&rimz::ids::TaskId::new());
+    let loop_log = env.home_root.join("loop-fire-readd.log");
+    let loop_out = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args([
+            "--mux",
+            "zellij",
+            "agents",
+            "forge.coder",
+            "-w",
+            "topic",
+            "fire check",
+        ])
+        .env("RIMZ_LOOP_FIRE", loop_fire.as_str())
+        .env("RIMZ_LOOP_TASK", "nightly")
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_TEST_ZELLIJ_TRACE_CONTEXT", "1")
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+        .env("RIMZ_TEST_ZELLIJ_LOG", &loop_log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    assert_eq!(loop_out.status.code(), Some(1));
+    let loop_stderr = String::from_utf8_lossy(&loop_out.stderr);
+    assert!(
+        loop_stderr.contains(
+            "forge#topic is already running, but its coder seat is not live; message a live member:"
+        ),
+        "stderr={loop_stderr}"
+    );
+    assert_eq!(launch_events().len(), before);
+
+    // 4. Once coder is held by a live member, `forge.coder -w topic` and `coder -w topic` keep
+    //    "already running", focus the live member, dispatch prompts to coder, and refuse
+    //    `--timeout`.
+    append_member(
+        "coder-live",
+        Some("live-coder"),
+        "coder",
+        "zellij:terminal_5",
+        true,
+        LifecycleSignal::Registered,
+    );
+    // Keep coder mid-turn so the held-role prompt parks cleanly at the Done boundary without
+    // waiting on a live provider's turn-start hook in the fake mux.
+    append_member(
+        "coder-live",
+        Some("live-coder"),
+        "coder",
+        "zellij:terminal_5",
+        true,
+        LifecycleSignal::TurnStarted { turn_id: None },
+    );
+    let before = launch_events().len();
+    for (cwd, args) in [
+        (
+            &env.project_root,
+            &["agents", "forge.coder", "-w", "topic"][..],
+        ),
+        (&worktree, &["agents", "coder", "-w", "topic"][..]),
+    ] {
+        let (out, trace) = run_zellij(cwd, "held-no-prompt.log", &[1, 3, 5], args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: stderr={stderr}");
+        assert!(
+            stderr.contains("forge#topic is already running; focused it")
+                && !stderr.contains("starting a fresh one"),
+            "{args:?}: stderr={stderr}"
+        );
+        assert!(
+            trace.contains("focus-pane-id\tterminal_5"),
+            "{args:?}: expected focus on live coder pane, trace={trace}"
+        );
+    }
+    assert_eq!(launch_events().len(), before);
+
+    let (refused_timeout, _trace) = run_zellij(
+        &env.project_root,
+        "held-timeout.log",
+        &[1, 3, 5],
+        &["agents", "forge.coder", "-w", "topic", "--timeout", "1h"],
+    );
+    assert_eq!(refused_timeout.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused_timeout.stderr);
+    assert!(
+        stderr.contains(
+            "forge#topic is already running; a launch that opens no fresh seat cannot carry a \
+             stay, schema, or timeout"
+        ),
+        "stderr={stderr}"
+    );
+    assert_eq!(launch_events().len(), before);
+
+    let (dispatched, _trace) = run_zellij(
+        &env.project_root,
+        "held-prompt.log",
+        &[1, 3, 5],
+        &["agents", "forge.coder", "-w", "topic", "hello coder"],
+    );
+    let stderr = String::from_utf8_lossy(&dispatched.stderr);
+    assert!(dispatched.status.success(), "stderr={stderr}");
+    assert!(
+        stderr.contains("forge#topic is already running; prompt sent to its coder seat"),
+        "stderr={stderr}"
+    );
+    assert_eq!(launch_events().len(), before);
+    let messages = env.store().list_messages().unwrap();
+    assert_eq!(messages.len(), 1, "messages={messages:?}");
+    assert_eq!(messages[0].agent_id.as_str(), "coder-live");
+
+    // 5. Whole-team launches never re-add even when the leader is dead; an explicit `forge.lead`
+    //    re-add does start a fresh leader seat.
+    append_member(
+        "lead-sess",
+        Some("lead-pet"),
+        "lead",
+        "zellij:terminal_3",
+        false,
+        LifecycleSignal::Ended,
+    );
+    let before = launch_events().len();
+    let (whole_no_prompt, _trace) = run_zellij(
+        &env.project_root,
+        "whole-no-prompt.log",
+        &[1, 5],
+        &["agents", "forge", "-w", "topic"],
+    );
+    let stderr = String::from_utf8_lossy(&whole_no_prompt.stderr);
+    assert!(whole_no_prompt.status.success(), "stderr={stderr}");
+    assert!(
+        stderr.contains("forge#topic is already running")
+            && !stderr.contains("starting a fresh one"),
+        "stderr={stderr}"
+    );
+    assert_eq!(launch_events().len(), before);
+
+    let (whole_prompt, _trace) = run_zellij(
+        &env.project_root,
+        "whole-prompt.log",
+        &[1, 5],
+        &["agents", "forge", "-w", "topic", "kick off"],
+    );
+    assert_eq!(whole_prompt.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&whole_prompt.stderr);
+    assert_eq!(
+        stderr,
+        "error: forge#topic is already running, but its leader is not live; message a live \
+         member: rimz message '@live-coder#topic' 'kick off'\n"
+    );
+    assert_eq!(launch_events().len(), before);
+
+    let (readd_lead, _trace) = run_zellij(
+        &env.project_root,
+        "readd-lead.log",
+        &[1, 5],
+        &["agents", "forge.lead", "-w", "topic"],
+    );
+    let stderr = String::from_utf8_lossy(&readd_lead.stderr);
+    assert!(readd_lead.status.success(), "stderr={stderr}");
+    assert!(
+        stderr
+            .contains("forge#topic is already running without its lead seat; starting a fresh one"),
+        "stderr={stderr}"
+    );
+    let launches = launch_events();
+    assert_eq!(launches.len(), before + 1, "launches={launches:?}");
+    assert_eq!(
+        launches.last().unwrap().launch.role.as_deref(),
+        Some("lead")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn team_seat_exit_hint_prints_resume_and_fresh_commands_with_worktree_when_managed() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("codex");
+    crate::common::trust_codex_hooks(&env);
+    crate::common::trust_codex_project(&env, &env.project_root);
+    write_startup_relaunch_config(&env, "isolation = 'host'\nstartup-relaunch-wait = \"0s\"");
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: codex\ncapabilities: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "layout: lead,coder\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: \
+         worker, owns: [Build]}\n  - {role: coder, profile: worker}",
+        "Complete the work.",
+    );
+    env.rimz()
+        .args(["worktree", "new", "feat-a"])
+        .assert()
+        .success();
+    let worktree =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "feat-a").unwrap();
+    let worktree = canonical(&worktree);
+    crate::common::trust_codex_project(&env, &worktree);
+    let shell = write_fake_login_shell(&env, "rimz-test-sh", &[]);
+    let idle_shell_marker = env.home_root.join("idle-shell.marker");
+    let shim_dir = env.home_root.join("agent-bin");
+    crate::common::write_path_shim(
+        &shim_dir,
+        "codex",
+        r#"if [ "${1:-}" = --version ]; then echo 0.163.0; exit 0; fi
+exit 0"#,
+    );
+
+    let seed_registered = |launch_id: &str,
+                           session_id: &str,
+                           name: &str,
+                           pane: &str,
+                           checkout: &std::path::Path,
+                           params: LaunchParams| {
+        seed_launch(&env, launch_id, name, params.clone());
+        let observation = AgentLifecycleObservation {
+            pane_id: Some(rimz::ids::PaneId::parse(pane).unwrap()),
+            launch_id: Some(launch_id.into()),
+            agent_name: Some(name.to_owned()),
+            worktree_path: Some(checkout.display().to_string()),
+            launch: params,
+            ..AgentLifecycleObservation::new(Some(session_id.into()), LifecycleSignal::Registered)
+        };
+        env.store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "codex",
+                "SessionStart",
+                &observation,
+            ))
+            .unwrap();
+    };
+
+    // 1. Managed worktree seat prints both commands with `-w feat-a`, and the printed fresh command
+    //    re-adds the seat from the project root while lead is live.
+    let wt_lane = rimz::worktree::own_lane(&env.project_root, &worktree);
+    let wt_params = LaunchParams {
+        team: Some("forge".to_owned()),
+        role: Some("coder".to_owned()),
+        lane: Some(wt_lane.clone()),
+        ..LaunchParams::default()
+    };
+    seed_registered(
+        "launch_wt_coder",
+        "sess-wt-coder",
+        "wt-coder",
+        "tmux:%1",
+        &worktree,
+        wt_params.clone(),
+    );
+    let mut wt_req = fresh_exec("codex", None);
+    wt_req.worktree_path = Some(worktree.clone());
+    wt_req.identity = ExecIdentity {
+        name: Some("wt-coder".to_owned()),
+        launch_id: Some("launch_wt_coder".to_owned()),
+        params: wt_params,
+        ..ExecIdentity::default()
+    };
+    let wt_out = env
+        .rimz()
+        .current_dir(&worktree)
+        .args(exec_args(&env, &wt_req))
+        .env("SHELL", &shell)
+        .env("RIMZ_TEST_IDLE_SHELL_MARKER", &idle_shell_marker)
+        .env("PATH", path_with_front(&shim_dir))
+        .env("TMUX_PANE", "%1")
+        .env("RIMZ_PROJECT_ROOT", &env.project_root)
+        .env("RIMZ_WORKSPACE_ID", workspace.workspace_id.as_str())
+        .bounded_output()
+        .expect("worktree team seat exec settles");
+    let wt_stderr = String::from_utf8_lossy(&wt_out.stderr);
+    assert_eq!(wt_out.status.code(), Some(0), "stderr={wt_stderr}");
+    let wt_hints: Vec<_> = wt_stderr
+        .lines()
+        .filter(|line| line.starts_with("rimz: agent `codex` exited"))
+        .collect();
+    assert_eq!(wt_hints.len(), 1, "stderr={wt_stderr}");
+    assert!(
+        wt_hints[0].contains(
+            "resume with `rimz agents forge.coder --continue -w feat-a`, or start fresh with \
+             `rimz agents forge.coder -w feat-a --existing`"
+        ),
+        "hint={:?}",
+        wt_hints[0]
+    );
+
+    // Feed the printed fresh command back from the project root while lead is live in feat-a.
+    let lead_obs = AgentLifecycleObservation {
+        pane_id: Some(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap()),
+        runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "lead-wt",
+            env.agent_owner_pid(),
+            None,
+        )),
+        worktree_path: Some(worktree.display().to_string()),
+        launch: LaunchParams {
+            lane: Some(wt_lane.clone()),
+            team: Some("forge".to_owned()),
+            role: Some("lead".to_owned()),
+            ..Default::default()
+        },
+        ..AgentLifecycleObservation::new(Some("lead-wt".into()), LifecycleSignal::Registered)
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "codex",
+            "SessionStart",
+            &lead_obs,
+        ))
+        .unwrap();
+    let printed_fresh = wt_hints[0]
+        .split("or start fresh with `")
+        .nth(1)
+        .and_then(|tail| tail.strip_suffix('`'))
+        .expect("printed fresh command");
+    let printed_argv = shlex::split(printed_fresh).expect("valid shell argv");
+    assert_eq!(printed_argv[0], "rimz");
+    let readd = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["--mux", "zellij"])
+        .args(&printed_argv[1..])
+        .env("PATH", path_with_front(&shim_dir))
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LOG",
+            env.home_root.join("readd-printed.log"),
+        )
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .expect("printed fresh command runs");
+    assert!(
+        readd.status.success(),
+        "printed command failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&readd.stdout),
+        String::from_utf8_lossy(&readd.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&readd.stderr).contains(
+            "forge#feat-a is already running without its coder seat; starting a fresh one"
+        ),
+        "stderr={}",
+        String::from_utf8_lossy(&readd.stderr)
+    );
+
+    // Feed the exact same printed fresh command back after lead has ended and the worktree holds
+    // uncommitted work: `--existing` admits the closed dirty cohort without refusing.
+    let lead_ended = AgentLifecycleObservation {
+        pane_id: Some(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap()),
+        worktree_path: Some(worktree.display().to_string()),
+        launch: LaunchParams {
+            lane: Some(wt_lane.clone()),
+            team: Some("forge".to_owned()),
+            role: Some("lead".to_owned()),
+            ..Default::default()
+        },
+        ..AgentLifecycleObservation::new(Some("lead-wt".into()), LifecycleSignal::Ended)
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "codex",
+            "SessionEnd",
+            &lead_ended,
+        ))
+        .unwrap();
+    std::fs::write(worktree.join("wip.txt"), "dirty work in closed tree\n").unwrap();
+    let closed_relaunch = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["--mux", "zellij"])
+        .args(&printed_argv[1..])
+        .env("PATH", path_with_front(&shim_dir))
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LOG",
+            env.home_root.join("relaunch-closed-dirty.log"),
+        )
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .expect("printed fresh command runs against closed dirty cohort");
+    assert!(
+        closed_relaunch.status.success(),
+        "printed fresh command must pass its own gate on a closed dirty worktree: stdout={} stderr={}",
+        String::from_utf8_lossy(&closed_relaunch.stdout),
+        String::from_utf8_lossy(&closed_relaunch.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&closed_relaunch.stdout)
+            .contains("launched forge in worktree #feat-a"),
+        "stdout={}",
+        String::from_utf8_lossy(&closed_relaunch.stdout)
+    );
+
+    // 2. Root-lane seat prints both commands without `-w`.
+    let root_lane = crate::common::wait::stamped_lane(&env, &env.project_root, "forge");
+    let root_params = LaunchParams {
+        team: Some("forge".to_owned()),
+        role: Some("coder".to_owned()),
+        lane: Some(root_lane),
+        ..LaunchParams::default()
+    };
+    seed_registered(
+        "launch_root_coder",
+        "sess-root-coder",
+        "root-coder",
+        "tmux:%2",
+        &env.project_root,
+        root_params.clone(),
+    );
+    let mut root_req = fresh_exec("codex", None);
+    root_req.identity = ExecIdentity {
+        name: Some("root-coder".to_owned()),
+        launch_id: Some("launch_root_coder".to_owned()),
+        params: root_params,
+        ..ExecIdentity::default()
+    };
+    let root_out = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(exec_args(&env, &root_req))
+        .env("SHELL", &shell)
+        .env("RIMZ_TEST_IDLE_SHELL_MARKER", &idle_shell_marker)
+        .env("PATH", path_with_front(&shim_dir))
+        .env("TMUX_PANE", "%2")
+        .bounded_output()
+        .expect("root team seat exec settles");
+    let root_stderr = String::from_utf8_lossy(&root_out.stderr);
+    assert_eq!(root_out.status.code(), Some(0), "stderr={root_stderr}");
+    let root_hints: Vec<_> = root_stderr
+        .lines()
+        .filter(|line| line.starts_with("rimz: agent `codex` exited"))
+        .collect();
+    assert_eq!(root_hints.len(), 1, "stderr={root_stderr}");
+    assert!(
+        root_hints[0].contains(
+            "resume with `rimz agents forge.coder --continue`, or start fresh with `rimz agents \
+             forge.coder`"
+        ),
+        "hint={:?}",
+        root_hints[0]
+    );
+    assert!(!root_hints[0].contains("-w"), "hint={:?}", root_hints[0]);
+}
+
+#[cfg(unix)]
+#[test]
+fn live_team_readd_joins_present_members_lane_over_caller_lane() {
+    let env = Env::new();
+    assert!(init_launch_repo(&env.project_root));
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    std::fs::write(
+        env.rimz_home().join("config.toml"),
+        "[agents]\nisolation = 'host'\n",
+    )
+    .unwrap();
+    let workspace = env.resolve_workspace(&env.project_root);
+    env.store().record_workspace(&workspace).unwrap();
+    crate::common::write_definition(
+        &env,
+        "agents",
+        "worker",
+        "description: Worker\nharness: claude\ntools: []",
+        "",
+    );
+    crate::common::write_definition(
+        &env,
+        "teams",
+        "forge",
+        "layout: lead,coder\nleader: lead\nstages: [Build]\nroles:\n  - {role: lead, profile: \
+         worker, owns: [Build]}\n  - {role: coder, profile: worker}",
+        "Complete the work.",
+    );
+    env.rimz()
+        .args(["worktree", "new", "topic"])
+        .assert()
+        .success();
+    let worktree =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "topic").unwrap();
+    let worktree = canonical(&worktree);
+    crate::common::trust_claude_project(&env, &worktree);
+
+    let named_lane: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": worktree.display().to_string(),
+        "name": "review",
+    }))
+    .unwrap();
+    let lead_obs = AgentLifecycleObservation {
+        agent_name: Some("lead-review".to_owned()),
+        pane_id: Some(rimz::ids::PaneId::parse("zellij:terminal_3").unwrap()),
+        runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+            rimz::pane::RuntimeOwnerKind::Agent,
+            "lead-review-sess",
+            env.agent_owner_pid(),
+            None,
+        )),
+        worktree_path: Some(worktree.display().to_string()),
+        launch: LaunchParams {
+            lane: Some(named_lane.clone()),
+            team: Some("forge".to_owned()),
+            role: Some("lead".to_owned()),
+            ..Default::default()
+        },
+        ..AgentLifecycleObservation::new(
+            Some("lead-review-sess".into()),
+            LifecycleSignal::Registered,
+        )
+    };
+    env.store()
+        .append_event(&EventEnvelope::agent_lifecycle(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            "claude",
+            "SessionStart",
+            &lead_obs,
+        ))
+        .unwrap();
+
+    let log = env.home_root.join("readd-named-lane.log");
+    let out = env
+        .rimz()
+        .current_dir(&env.project_root)
+        .args(["--mux", "zellij", "agents", "forge.coder", "-w", "topic"])
+        .env("ZELLIJ_PANE_ID", "1")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+        .env("RIMZ_TEST_ZELLIJ_LOG", &log)
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    let launches: Vec<AgentLaunchPayload> = env
+        .store()
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.kind() {
+            EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting => {
+                Some(payload.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(launches.len(), 1, "launches={launches:?}");
+    assert_eq!(
+        launches[0].launch.lane.as_ref(),
+        Some(&named_lane),
+        "re-added seat must join the live lead's named lane `#review`, not the worktree's own lane"
+    );
+
+    // Mirror case: live lead is in a second worktree's own lane (`#topic-own`), and an agent
+    // caller sitting at that checkout in a different named lane (`#other`) runs `forge.coder -w
+    // topic-own`. The re-added coder must join `#topic-own`, not `#other`.
+    env.rimz()
+        .args(["worktree", "new", "topic-own"])
+        .assert()
+        .success();
+    let wt_own =
+        rimz::worktree::worktree_path(&env.project_root, &Default::default(), "topic-own").unwrap();
+    let wt_own = canonical(&wt_own);
+    crate::common::trust_claude_project(&env, &wt_own);
+    let own_lane = rimz::worktree::own_lane(&env.project_root, &wt_own);
+    let other_lane: rimz::ids::Lane = serde_json::from_value(serde_json::json!({
+        "home": "worktree",
+        "path": wt_own.display().to_string(),
+        "name": "other",
+    }))
+    .unwrap();
+    for (session_id, name, pane, lane, team, role) in [
+        (
+            "lead-own-sess",
+            "lead-own",
+            "zellij:terminal_7",
+            own_lane.clone(),
+            Some("forge".to_owned()),
+            Some("lead".to_owned()),
+        ),
+        (
+            "caller-other-sess",
+            "caller-other",
+            "zellij:terminal_8",
+            other_lane,
+            None,
+            None,
+        ),
+    ] {
+        let obs = AgentLifecycleObservation {
+            agent_name: Some(name.to_owned()),
+            pane_id: Some(rimz::ids::PaneId::parse(pane).unwrap()),
+            runtime_owner: Some(rimz::pane::RuntimeOwner::new(
+                rimz::pane::RuntimeOwnerKind::Agent,
+                session_id,
+                env.agent_owner_pid(),
+                None,
+            )),
+            worktree_path: Some(wt_own.display().to_string()),
+            launch: LaunchParams {
+                lane: Some(lane),
+                team,
+                role,
+                ..Default::default()
+            },
+            ..AgentLifecycleObservation::new(Some(session_id.into()), LifecycleSignal::Registered)
+        };
+        env.store()
+            .append_event(&EventEnvelope::agent_lifecycle(
+                workspace.workspace_id.clone(),
+                &workspace.session_name,
+                "claude",
+                "SessionStart",
+                &obs,
+            ))
+            .unwrap();
+    }
+    let out = env
+        .rimz()
+        .current_dir(&wt_own)
+        .args([
+            "--mux",
+            "zellij",
+            "agents",
+            "forge.coder",
+            "-w",
+            "topic-own",
+        ])
+        .env("RIMZ_AGENT_ID", "caller-other-sess")
+        .env("RIMZ_AGENT_KIND", "claude")
+        .env("ZELLIJ_PANE_ID", "8")
+        .env("ZELLIJ_SESSION_NAME", &workspace.session_name)
+        .env("RIMZ_ZELLIJ_BIN", crate::common::zellij_trace_shim())
+        .env("RIMZ_TEST_ZELLIJ_VERSION", "0.45.1")
+        .env(
+            "RIMZ_TEST_ZELLIJ_LOG",
+            env.home_root.join("readd-own-over-caller.log"),
+        )
+        .env(
+            "RIMZ_TEST_ZELLIJ_LIST_SESSIONS",
+            format!("{} [Created 1s ago]\n", workspace.session_name),
+        )
+        .bounded_output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout={stdout}\nstderr={stderr}");
+    let launches: Vec<AgentLaunchPayload> = env
+        .store()
+        .read_events()
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.kind() {
+            EventKind::AgentLaunch(payload) if payload.state == AgentLaunchState::Starting => {
+                Some(payload.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(launches.len(), 2, "launches={launches:?}");
+    assert_eq!(
+        launches[1].launch.lane.as_ref(),
+        Some(&own_lane),
+        "re-added seat must join the live lead's worktree lane `#topic-own`, not the agent \
+         caller's `#other` lane"
+    );
+}
