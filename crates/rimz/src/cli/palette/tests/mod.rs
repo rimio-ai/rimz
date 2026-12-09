@@ -2059,3 +2059,128 @@ fn scroll_and_input_scroll_retain_position_and_reclamp_on_resize() {
     state.clamp_input_scroll(long, 80);
     assert_eq!(state.input_scroll, 0);
 }
+
+#[test]
+fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_first_match() {
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let worker_barrier = std::sync::Arc::clone(&barrier);
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
+    let mut loader = LaunchLoader::new();
+    let started = Instant::now();
+    loader.start_with(started, &mut state, move || {
+        worker_barrier.wait();
+        LaunchDataState::Ready(setup())
+    });
+
+    assert_eq!(loader.poll_timeout(EVENT_POLL), LAUNCH_POLL_INTERVAL);
+    assert_eq!(state.list_message(), None);
+
+    // Typed text is kept while loading; Enter and movement stay inert.
+    type_text(&mut state, "rev");
+    assert_eq!(state.query, "+rev");
+    assert_eq!(
+        state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Up, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), None);
+
+    // Below 150 ms no loading line flashes; at 150 ms it appears once.
+    assert!(!loader.poll(
+        started + LAUNCH_LOADING_SLOW_AFTER - Duration::from_millis(1),
+        &mut state
+    ));
+    assert_eq!(state.list_message(), None);
+    assert!(loader.poll(started + LAUNCH_LOADING_SLOW_AFTER, &mut state));
+    assert_eq!(
+        state.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Muted,
+            text: "loading profiles…".to_owned(),
+        })
+    );
+    assert!(!loader.poll(
+        started + LAUNCH_LOADING_SLOW_AFTER + Duration::from_millis(50),
+        &mut state
+    ));
+
+    // Release the worker and wait for arrival.
+    barrier.wait();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !loader.poll(Instant::now(), &mut state) {
+        assert!(Instant::now() < deadline, "launch worker did not deliver");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    assert_eq!(loader.poll_timeout(EVENT_POLL), EVENT_POLL);
+    assert_eq!(state.query, "+rev");
+    assert_eq!(labels(&state), ["reviewer"]);
+    assert_eq!(state.selected, 0);
+    assert_eq!(
+        state.footer_command(),
+        ("$ rimz agents launch reviewer".to_owned(), true)
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.launch_step(), Some(Step::Where));
+}
+
+#[test]
+fn launch_loader_handles_fast_arrival_no_live_room_and_worker_panic() {
+    // Fast arrival lands without ever flashing the slow loading message.
+    let mut state = PaletteState::new(Mode::New, Some(pane(1)), "room");
+    let mut loader = LaunchLoader::new();
+    let started = Instant::now();
+    loader.start_with(started, &mut state, || LaunchDataState::Ready(setup()));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !loader.poll(started + Duration::from_millis(10), &mut state) {
+        assert!(Instant::now() < deadline, "fast launch worker did not land");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(labels(&state), ["coder", "reviewer"]);
+    assert!(!loader.poll(started + Duration::from_secs(1), &mut state));
+
+    // NoLiveRoom lands in the list area with warn tone.
+    let mut no_room = PaletteState::new(Mode::New, None, "room");
+    let mut no_room_loader = LaunchLoader::new();
+    no_room_loader.start_with(Instant::now(), &mut no_room, || {
+        LaunchDataState::NoLiveRoom("no live room".to_owned())
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !no_room_loader.poll(Instant::now(), &mut no_room) {
+        assert!(Instant::now() < deadline, "no-room worker did not land");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        no_room.list_message(),
+        Some(ListMessage {
+            tone: ListMessageTone::Warn,
+            text: "no live room".to_owned(),
+        })
+    );
+    assert_eq!(no_room.footer(), "nothing to run");
+
+    // A worker panic becomes a ConfigError instead of stalling or crashing the palette.
+    let mut panicked = PaletteState::new(Mode::New, None, "room");
+    let mut panic_loader = LaunchLoader::new();
+    panic_loader.start_with(Instant::now(), &mut panicked, || {
+        panic!("simulated worker failure")
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !panic_loader.poll(Instant::now(), &mut panicked) {
+        assert!(Instant::now() < deadline, "panicking worker did not settle");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let msg = panicked.list_message().expect("config error message");
+    assert_eq!(msg.tone, ListMessageTone::Alarm);
+    assert!(msg.text.starts_with("loading machine config:"), "{msg:?}");
+}

@@ -44,7 +44,7 @@ pub(super) struct LaunchSetup {
 
 /// Typed loading and availability state for `+` mode's launch inputs.
 ///
-/// T2 feeds transitions from an off-thread loader via
+/// The off-thread launch loader feeds transitions via
 /// [`super::model::PaletteState::set_launch_state`] and
 /// [`super::model::PaletteState::mark_launch_loading_slow`].
 #[derive(Clone, Debug, PartialEq, Eq)]
