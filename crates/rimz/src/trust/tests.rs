@@ -915,6 +915,176 @@ fn hash_covers_every_documented_surface_field() {
             "case `{text}` collided with another surface case",
         );
     }
+    let empty_config = ProjectConfig::default();
+    for (label, workflows) in [
+        (
+            "workflow ship/workflow.js digest a",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("workflow.js".to_owned(), "sha256:aaa".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/workflow.js digest a executable",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("workflow.js".to_owned(), "sha256:aaa+x".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/workflow.js digest b",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("workflow.js".to_owned(), "sha256:bbb".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/lib/helper.js digest a",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("lib/helper.js".to_owned(), "sha256:aaa".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow deploy/workflow.js digest a",
+            BTreeMap::from([(
+                "deploy".to_owned(),
+                BTreeMap::from([("workflow.js".to_owned(), "sha256:aaa".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/link symlink refused a",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("link".to_owned(), "symlink:../a".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/link symlink refused b",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("link".to_owned(), "symlink:../b".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/link symlink refused raw a",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("link".to_owned(), "symlink-raw:61ff".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/link symlink refused raw b",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("link".to_owned(), "symlink-raw:61fe".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/agents symlink-dir dot",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("agents".to_owned(), "symlink-dir:.".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/agents symlink-dir sub",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("agents".to_owned(), "symlink-dir:sub".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/alias symlink-file a",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([(
+                    "alias.js".to_owned(),
+                    "symlink-file:sha256:aaa:lib/a.js".to_owned(),
+                )]),
+            )]),
+        ),
+        (
+            "workflow ship/alias symlink-file b",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([(
+                    "alias.js".to_owned(),
+                    "symlink-file:sha256:aaa:lib/b.js".to_owned(),
+                )]),
+            )]),
+        ),
+        (
+            "workflow ship/alias symlink-file a executable",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([(
+                    "alias.js".to_owned(),
+                    "symlink-file:sha256:aaa+x:lib/a.js".to_owned(),
+                )]),
+            )]),
+        ),
+        (
+            "workflow ship/pipe special fifo",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("pipe".to_owned(), "special:fifo".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/pipe special socket",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("pipe".to_owned(), "special:socket".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship/pipe_link symlink-special fifo",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([(
+                    "pipe_link".to_owned(),
+                    "symlink-special:fifo:pipe".to_owned(),
+                )]),
+            )]),
+        ),
+        (
+            "workflow ship/pipe_link symlink-special socket",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([(
+                    "pipe_link".to_owned(),
+                    "symlink-special:socket:pipe".to_owned(),
+                )]),
+            )]),
+        ),
+        (
+            "workflow ship raw-encoded key ff",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("/raw:61ff".to_owned(), "sha256:aaa".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship raw-encoded key fe",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("/raw:61fe".to_owned(), "sha256:aaa".to_owned())]),
+            )]),
+        ),
+        (
+            "workflow ship literal utf8 raw:61ff key",
+            BTreeMap::from([(
+                "ship".to_owned(),
+                BTreeMap::from([("raw:61ff".to_owned(), "sha256:aaa".to_owned())]),
+            )]),
+        ),
+    ] {
+        assert!(
+            hashes.insert(surface_snapshot(&empty_config, &workflows).hash),
+            "case `{label}` collided with another surface case",
+        );
+    }
 }
 
 #[test]
@@ -923,8 +1093,10 @@ fn auto_fast_profile_keeps_its_executable_surface_shape() {
     // under a provider default, so it hashes apart from auto (the surface
     // list covers that); an absent key adds nothing, so pinned hashes hold.
     let bare: ProjectConfig = toml::from_str("[profiles.x]\nharness = \"claude\"\n").expect("bare");
+    let empty_workflows = BTreeMap::new();
     let surface =
-        serde_json::to_value(ExecutableSurface::from(&bare).profiles).expect("profile surface");
+        serde_json::to_value(ExecutableSurface::from_parts(&bare, &empty_workflows).profiles)
+            .expect("profile surface");
     assert!(surface[0].get("fast").is_none(), "{surface}");
     assert!(surface[0].get("code_mode").is_none(), "{surface}");
 
@@ -933,7 +1105,9 @@ fn auto_fast_profile_keeps_its_executable_surface_shape() {
         let config: ProjectConfig =
             toml::from_str(&format!("[profiles.x]\nharness = \"claude\"\n{fields}"))
                 .expect("profile");
-        let surface = serde_json::to_value(ExecutableSurface::from(&config).profiles).unwrap();
+        let surface =
+            serde_json::to_value(ExecutableSurface::from_parts(&config, &empty_workflows).profiles)
+                .unwrap();
         (surface, executable_surface_hash(&config))
     };
     for (written, spelled) in [("true", "\"on\""), ("false", "\"off\"")] {
@@ -969,11 +1143,13 @@ fn empty_team_signals_preserve_executable_surface_hash() {
         "layout = \"coder\"\nconsensus = []\n",
     ))
     .expect("empty consensus");
-    let snapshot = surface_snapshot(&config);
+    let empty_workflows = BTreeMap::new();
+    let snapshot = surface_snapshot(&config, &empty_workflows);
     assert_eq!(snapshot.hash, executable_surface_hash(&explicit));
     assert_eq!(snapshot.hash, executable_surface_hash(&no_pieces));
     assert_eq!(
-        serde_json::to_string(&ExecutableSurface::from(&config).teams).expect("team surface"),
+        serde_json::to_string(&ExecutableSurface::from_parts(&config, &empty_workflows).teams)
+            .expect("team surface"),
         r#"[{"name":"review","layout":"coder","roles":[{"role":"coder","profile":"codex","mode":null,"model":null,"effort":null,"system_prompt_file":null,"append_system_prompt_file":null,"args":null}]}]"#,
     );
 }
@@ -999,7 +1175,9 @@ fn project_accounts_apply_only_under_trust_and_leave_old_hashes_alone() {
     assert!(project_logins_with_roots(invalid.path(), config.path()).is_err());
 
     let config: ProjectConfig = toml::from_str("[env]\nA = \"1\"\n").expect("parse");
-    assert!(!surface_snapshot(&config).json.contains("accounts"));
+    let json = surface_snapshot(&config, &BTreeMap::new()).json;
+    assert!(!json.contains("accounts"), "{json}");
+    assert!(!json.contains("workflows"), "{json}");
 
     // A task's account picks the windows its conditions read; it runs nothing, so it stays out
     // of the hash.
@@ -1168,4 +1346,534 @@ fn auto_approve_role_mode_hashes_apart_from_auto() {
         executable_surface_hash(&auto),
         executable_surface_hash(&auto_approve)
     );
+}
+
+fn write_workflow_file(project_root: &Path, name: &str, rel: &str, body: &str) -> PathBuf {
+    let path = project_root.join(".rimz/workflows").join(name).join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir workflow");
+    std::fs::write(&path, body).expect("write workflow file");
+    path
+}
+
+#[test]
+fn workflow_only_project_trust_lifecycle_and_stale_diff() {
+    let project = tempdir().expect("project");
+    let config = tempdir().expect("config root");
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 'secret-script-body';\n",
+    );
+    let helper = write_workflow_file(
+        project.path(),
+        "ship",
+        "lib/helper.js",
+        "export const v = 1;",
+    );
+
+    let report = status_with_roots(project.path(), config.path()).expect("status");
+    assert_eq!(report.state, TrustState::Untrusted);
+    assert!(report.current_hash.is_some());
+    assert_eq!(report.workflows, vec!["ship".to_owned()]);
+
+    let offer = birth_prompt_with_roots(project.path(), config.path())
+        .expect("birth prompt")
+        .expect("workflow-only birth offer");
+    assert!(!offer.has_config);
+    assert_eq!(offer.summary.workflows, vec!["ship".to_owned()]);
+    assert_eq!(Some(offer.current_hash.clone()), report.current_hash);
+
+    dismiss_birth_prompt_offer_with_roots(project.path(), config.path(), &offer)
+        .expect("dismiss offer");
+    assert!(!birth_prompt_due(project.path(), config.path()));
+
+    let granted = grant_with_roots(project.path(), config.path()).expect("grant");
+    assert_eq!(granted.state, TrustState::Trusted);
+    assert_eq!(granted.workflows, vec!["ship".to_owned()]);
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record present");
+    assert!(
+        !record.surface_json.contains("secret-script-body"),
+        "surface_json must store file digests, not contents: {}",
+        record.surface_json
+    );
+    let parsed: Value = serde_json::from_str(&record.surface_json).expect("parse surface");
+    assert!(
+        parsed["workflows"]["ship"]["workflow.js"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "{parsed}"
+    );
+    assert!(
+        parsed["workflows"]["ship"]["lib/helper.js"]
+            .as_str()
+            .is_some_and(|digest| digest.starts_with("sha256:")),
+        "{parsed}"
+    );
+
+    // Editing a file turns the grant stale and names the workflow and file.
+    std::fs::write(&helper, "export const v = 2;").expect("edit helper");
+    let stale = status_with_roots(project.path(), config.path()).expect("stale status");
+    assert_eq!(stale.state, TrustState::Stale);
+    let entries = stale.surface_diff.expect("stale diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Changed
+                && entry.path == vec!["workflows", "ship", "lib/helper.js"]
+        }),
+        "{entries:?}"
+    );
+
+    // Adding a file enters the diff; re-granting then removing it also drifts to stale.
+    let agent = write_workflow_file(
+        project.path(),
+        "ship",
+        "agents/coder.md",
+        "---\ndescription: coder\nharness: claude\n---\n",
+    );
+    let added = status_with_roots(project.path(), config.path()).expect("added status");
+    assert_eq!(added.state, TrustState::Stale);
+    let entries = added.surface_diff.expect("added diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Added
+                && entry.path == vec!["workflows", "ship", "agents/coder.md"]
+        }),
+        "{entries:?}"
+    );
+
+    grant_with_roots(project.path(), config.path()).expect("regrant");
+    std::fs::remove_file(&agent).expect("remove agent file");
+    let removed = status_with_roots(project.path(), config.path()).expect("removed status");
+    assert_eq!(removed.state, TrustState::Stale);
+    let entries = removed.surface_diff.expect("removed diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Removed
+                && entry.path == vec!["workflows", "ship", "agents/coder.md"]
+        }),
+        "{entries:?}"
+    );
+
+    // Revoking returns a workflow-only project to untrusted, not no_config.
+    let revoked = revoke_with_roots(project.path(), config.path()).expect("revoke");
+    assert_eq!(revoked.state, TrustState::Untrusted);
+    assert_eq!(revoked.workflows, vec!["ship".to_owned()]);
+
+    // Removing the claiming folder returns the project to no_config.
+    std::fs::remove_dir_all(project.path().join(".rimz/workflows/ship")).expect("remove workflow");
+    let empty = status_with_roots(project.path(), config.path()).expect("empty status");
+    assert_eq!(empty.state, TrustState::NoConfig);
+    assert!(empty.workflows.is_empty());
+}
+
+#[test]
+fn repo_workflow_claim_rule_skips_non_claiming_dot_and_non_utf8_folders() {
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_workflow_file(project.path(), "script", "workflow.js", "");
+    write_workflow_file(
+        project.path(),
+        "legacy",
+        "workflow.toml",
+        "name = 'legacy'\n",
+    );
+    write_workflow_file(project.path(), "notes", "README.md", "not a workflow");
+    write_workflow_file(project.path(), ".draft", "workflow.js", "");
+    std::fs::write(project.path().join(".rimz/workflows/plain.js"), "").expect("write file");
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let bad_dir = project
+            .path()
+            .join(".rimz/workflows")
+            .join(OsString::from_vec(vec![b'b', b'a', b'd', 0xff]));
+        std::fs::create_dir_all(&bad_dir).expect("mkdir non-utf8");
+        std::fs::write(bad_dir.join("workflow.js"), "").expect("write non-utf8 workflow");
+    }
+
+    let listed = repo_workflows_with_roots(project.path(), home.path()).expect("repo workflows");
+    assert_eq!(listed.state, TrustState::Untrusted);
+    assert_eq!(
+        listed.folders,
+        BTreeMap::from([
+            (
+                "legacy".to_owned(),
+                project.path().join(".rimz/workflows/legacy")
+            ),
+            (
+                "script".to_owned(),
+                project.path().join(".rimz/workflows/script")
+            ),
+        ])
+    );
+
+    let report = status_with_roots(project.path(), home.path()).expect("status");
+    assert_eq!(
+        report.workflows,
+        vec!["legacy".to_owned(), "script".to_owned()]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_workflow_walk_follows_in_folder_symlinks_and_records_refused_links_by_target() {
+    use std::os::unix::fs::symlink;
+
+    let outer = tempdir().expect("outer");
+    let project = outer.path().join("repo");
+    let outside_file = outer.path().join("secret.txt");
+    let outside_alt = outer.path().join("other.txt");
+    std::fs::write(&outside_file, "outside-a").expect("write outside");
+    std::fs::write(&outside_alt, "outside-b").expect("write outside alt");
+    let home = tempdir().expect("home");
+
+    write_workflow_file(&project, "ship", "workflow.js", "export default () => 1;\n");
+    let real = write_workflow_file(&project, "ship", "lib/real.js", "v1");
+    write_workflow_file(&project, "ship", "lib/real_copy.js", "v1");
+    write_workflow_file(&project, "ship", "sub/nested.js", "n1");
+    let wf = project.join(".rimz/workflows/ship");
+    symlink("lib/real.js", wf.join("alias.js")).expect("in-folder file link");
+    symlink("sub", wf.join("sub_link")).expect("in-folder dir link");
+    symlink("..", wf.join("sub/loop")).expect("in-folder cycle link");
+    symlink(&outside_file, wf.join("escape.js")).expect("outside link");
+    symlink("./missing.js", wf.join("broken.js")).expect("dangling link");
+
+    let granted = grant_with_roots(&project, home.path()).expect("grant with symlinks");
+    assert_eq!(granted.state, TrustState::Trusted);
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record");
+    let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
+    let ship = &surface["workflows"]["ship"];
+    let real_digest = ship["lib/real.js"].as_str().expect("real digest");
+    assert_eq!(
+        ship["alias.js"],
+        Value::String(format!("symlink-file:{real_digest}:lib/real.js"))
+    );
+    assert_eq!(
+        ship["sub_link"],
+        Value::String("symlink-dir:sub".to_owned())
+    );
+    assert_eq!(ship["sub/loop"], Value::String("symlink-dir:..".to_owned()));
+    assert_eq!(ship["sub_link/nested.js"], ship["sub/nested.js"]);
+    assert_eq!(
+        ship["sub_link/loop"],
+        Value::String("symlink-dir:..".to_owned())
+    );
+    assert_eq!(
+        ship["escape.js"],
+        Value::String(format!("symlink:{}", outside_file.display()))
+    );
+    assert_eq!(
+        ship["broken.js"],
+        Value::String("symlink:./missing.js".to_owned())
+    );
+
+    // Adding an in-folder directory cycle link such as `agents -> .` records the link text
+    // and turns the grant stale even though `.` is already in `seen`.
+    symlink(".", wf.join("agents")).expect("root cycle link");
+    let stale_dir_link = status_with_roots(&project, home.path()).expect("stale after agents -> .");
+    assert_eq!(stale_dir_link.state, TrustState::Stale);
+    let entries = stale_dir_link.surface_diff.expect("dir link diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Added
+                && entry.path == vec!["workflows", "ship", "agents"]
+                && entry.current == Some(Value::String("symlink-dir:.".to_owned()))
+        }),
+        "{entries:?}"
+    );
+    grant_with_roots(&project, home.path()).expect("regrant after agents -> .");
+
+    // Repointing an in-folder file symlink to a sibling with identical bytes still changes
+    // its recorded link text and turns the grant stale.
+    std::fs::remove_file(wf.join("alias.js")).expect("unlink alias");
+    symlink("lib/real_copy.js", wf.join("alias.js")).expect("repoint alias");
+    let stale_repoint =
+        status_with_roots(&project, home.path()).expect("stale after in-folder repoint");
+    assert_eq!(stale_repoint.state, TrustState::Stale);
+    grant_with_roots(&project, home.path()).expect("regrant after alias repoint");
+
+    // Editing the target of an in-folder symlink makes the grant stale.
+    std::fs::write(&real, "v2").expect("edit real");
+    let stale_in = status_with_roots(&project, home.path()).expect("stale after in-folder edit");
+    assert_eq!(stale_in.state, TrustState::Stale);
+    grant_with_roots(&project, home.path()).expect("regrant");
+
+    // Repointing a refused outside link changes its recorded target and makes the grant stale.
+    std::fs::remove_file(wf.join("escape.js")).expect("unlink escape");
+    symlink(&outside_alt, wf.join("escape.js")).expect("repoint escape");
+    let stale_link = status_with_roots(&project, home.path()).expect("stale after link repoint");
+    assert_eq!(stale_link.state, TrustState::Stale);
+    let entries = stale_link.surface_diff.expect("link diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Changed
+                && entry.path == vec!["workflows", "ship", "escape.js"]
+        }),
+        "{entries:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_workflow_walk_keys_non_utf8_names_injectively_and_hashes_executable_bit() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    let helper = write_workflow_file(project.path(), "ship", "bin/run.sh", "#!/bin/sh\necho hi\n");
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+
+    let wf = project.path().join(".rimz/workflows/ship");
+    let name_ff = OsString::from_vec(vec![b'f', 0xff, b'.', b'j', b's']);
+    let name_fe = OsString::from_vec(vec![b'f', 0xfe, b'.', b'j', b's']);
+    let file_ff = wf.join(&name_ff);
+    let file_fe = wf.join(&name_fe);
+    let literal_raw = wf.join(format!("raw:{}", hex::encode(b"f\xff.js")));
+    let sub = wf.join("sub");
+    std::fs::create_dir_all(&sub).expect("mkdir sub");
+    let sub_ff = sub.join(&name_ff);
+    let sub_literal_raw = sub.join(format!("raw:{}", hex::encode(b"f\xff.js")));
+    std::fs::write(&file_ff, "one").expect("write ff");
+    std::fs::write(&file_fe, "two").expect("write fe");
+    std::fs::write(&literal_raw, "three").expect("write literal raw");
+    std::fs::write(&sub_ff, "sub-one").expect("write sub ff");
+    std::fs::write(&sub_literal_raw, "sub-three").expect("write sub literal raw");
+
+    let granted = grant_with_roots(project.path(), home.path()).expect("grant");
+    assert_eq!(granted.state, TrustState::Trusted);
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record");
+    let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
+    let ship = surface["workflows"]["ship"].as_object().expect("ship map");
+    // workflow.js, bin/run.sh, file_ff, file_fe, literal_raw, sub/file_ff, and sub/literal_raw
+    // must all keep distinct keys.
+    assert_eq!(ship.len(), 7, "{ship:?}");
+
+    // Editing either non-UTF-8 file turns the grant stale (neither overwrote the other).
+    std::fs::write(&file_fe, "two-edited").expect("edit fe");
+    let stale_fe = status_with_roots(project.path(), home.path()).expect("stale fe");
+    assert_eq!(stale_fe.state, TrustState::Stale);
+    grant_with_roots(project.path(), home.path()).expect("regrant fe");
+
+    std::fs::write(&file_ff, "one-edited").expect("edit ff");
+    let stale_ff = status_with_roots(project.path(), home.path()).expect("stale ff");
+    assert_eq!(stale_ff.state, TrustState::Stale);
+    grant_with_roots(project.path(), home.path()).expect("regrant ff");
+
+    // Flipping only the executable bit on a helper turns the grant stale.
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let stale_exec = status_with_roots(project.path(), home.path()).expect("stale +x");
+    assert_eq!(stale_exec.state, TrustState::Stale);
+    let entries = stale_exec.surface_diff.expect("exec diff");
+    assert!(
+        entries.iter().any(|entry| {
+            entry.kind == SurfaceDiffKind::Changed
+                && entry.path == vec!["workflows", "ship", "bin/run.sh"]
+                && entry
+                    .granted
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.starts_with("sha256:") && !v.ends_with("+x"))
+                && entry
+                    .current
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| v.starts_with("sha256:") && v.ends_with("+x"))
+        }),
+        "{entries:?}"
+    );
+    grant_with_roots(project.path(), home.path()).expect("regrant +x");
+
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o644)).expect("chmod 644");
+    let stale_nonexec = status_with_roots(project.path(), home.path()).expect("stale -x");
+    assert_eq!(stale_nonexec.state, TrustState::Stale);
+}
+
+#[cfg(unix)]
+#[test]
+fn repo_workflow_walk_records_fifo_without_opening() {
+    use std::os::unix::fs::symlink;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    let wf = project.path().join(".rimz/workflows/ship");
+    let fifo = wf.join("pipe");
+    nix::unistd::mkfifo(
+        &fifo,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .expect("mkfifo");
+    symlink("pipe", wf.join("pipe_link")).expect("fifo symlink");
+
+    let project_path = project.path().to_path_buf();
+    let home_path = home.path().to_path_buf();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(grant_with_roots(&project_path, &home_path));
+    });
+    let granted = rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("trust walk hung on FIFO instead of recording it by kind")
+        .expect("grant with fifo");
+    assert_eq!(granted.state, TrustState::Trusted);
+    let record = read_trust_record(&granted.record_path)
+        .expect("read record")
+        .expect("record");
+    let surface: Value = serde_json::from_str(&record.surface_json).expect("surface json");
+    let ship = &surface["workflows"]["ship"];
+    assert_eq!(ship["pipe"], Value::String("special:fifo".to_owned()));
+    assert_eq!(
+        ship["pipe_link"],
+        Value::String("symlink-special:fifo:pipe".to_owned())
+    );
+}
+
+#[test]
+fn trust_io_error_escapes_control_characters_in_repository_path() {
+    let outer = tempdir().expect("outer");
+    let home = tempdir().expect("home");
+    let bad_project = outer.path().join("repo\x1b[31m\nfake");
+    let rimz_dir = bad_project.join(".rimz");
+    std::fs::create_dir_all(&rimz_dir).expect("mkdir .rimz");
+    // A regular file at `.rimz/workflows` triggers a root-safe ENOTDIR on `read_dir`.
+    std::fs::write(rimz_dir.join("workflows"), "not a directory").expect("write file");
+
+    let err = status_with_roots(&bad_project, home.path())
+        .expect_err("file at .rimz/workflows must fail with TrustErr::Io");
+    let rendered = err.to_string();
+    assert!(
+        !rendered.contains('\x1b') && !rendered.contains('\n'),
+        "TrustErr::Io must escape control characters: {rendered:?}"
+    );
+    assert!(
+        rendered.contains("\\u{1b}") && rendered.contains("\\n"),
+        "TrustErr::Io must preserve visible escapes: {rendered:?}"
+    );
+}
+
+#[test]
+fn rimz_home_workflows_are_excluded() {
+    let outer = tempdir().expect("outer");
+    // When project_root/.rimz is the RimZ home itself, its workflows are home workflows, never
+    // repo workflows.
+    let home_project = outer.path().join("home-as-project");
+    let rimz_dir = home_project.join(".rimz");
+    write_workflow_file(&home_project, "ship", "workflow.js", "");
+    let status = status_with_roots(&home_project, &rimz_dir).expect("status");
+    assert_eq!(status.state, TrustState::NoConfig);
+    assert!(status.workflows.is_empty());
+    let listed = repo_workflows_with_roots(&home_project, &rimz_dir).expect("listed");
+    assert_eq!(listed.state, TrustState::NoConfig);
+    assert!(listed.folders.is_empty());
+
+    // Control: a sibling project whose `.rimz/workflows` is not the home still discovers `ship`.
+    let separate_home = outer.path().join("rimz-home");
+    let other_project = outer.path().join("other-project");
+    write_workflow_file(&other_project, "ship", "workflow.js", "");
+    let control = repo_workflows_with_roots(&other_project, &separate_home).expect("control");
+    assert_eq!(control.state, TrustState::Untrusted);
+    assert_eq!(
+        control.folders.keys().cloned().collect::<Vec<_>>(),
+        vec!["ship"]
+    );
+    let crate_entry = repo_workflows(&other_project).expect("crate-visible repo_workflows");
+    assert_eq!(crate_entry.state, TrustState::Untrusted);
+    assert_eq!(crate_entry.folders, control.folders);
+}
+
+#[test]
+fn workflow_only_project_leaves_env_logins_and_effective_tables_unblocked() {
+    let project = tempdir().expect("project");
+    let home = tempdir().expect("home");
+    write_workflow_file(
+        project.path(),
+        "ship",
+        "workflow.js",
+        "export default () => 1;\n",
+    );
+    let machine = crate::config::MachineConfig::default();
+    let commands = crate::config::CommandsConfig::default();
+
+    // Untrusted workflow-only project blocks nothing and supplies no config tables.
+    assert_eq!(
+        status_with_roots(project.path(), home.path())
+            .expect("untrusted status")
+            .state,
+        TrustState::Untrusted
+    );
+    assert_eq!(
+        agent_env_with_roots(project.path(), home.path(), "claude").expect("agent env"),
+        AgentEnv::Unconfigured
+    );
+    assert_eq!(
+        project_logins_with_roots(project.path(), home.path()).expect("project logins"),
+        ProjectLogins::Unconfigured
+    );
+    assert!(
+        crate::config::effective::project_tasks(project.path(), home.path())
+            .expect("project tasks")
+            .is_none()
+    );
+    let untrusted =
+        crate::config::effective::load_with_roots(&machine, project.path(), home.path())
+            .expect("untrusted effective");
+    assert!(untrusted.untrusted_lsp_servers.is_empty());
+    assert!(untrusted.project_definition_errors().is_empty());
+    assert!(
+        untrusted
+            .block_untrusted_reference(
+                crate::config::effective::ProfileScope::Agents,
+                Some("claude"),
+                &commands,
+            )
+            .is_ok()
+    );
+
+    // Trusted workflow-only project loads machine tables cleanly.
+    assert_eq!(
+        grant_with_roots(project.path(), home.path())
+            .expect("grant")
+            .state,
+        TrustState::Trusted
+    );
+    assert_eq!(
+        agent_env_with_roots(project.path(), home.path(), "claude").expect("agent env"),
+        AgentEnv::Unconfigured
+    );
+    assert_eq!(
+        project_logins_with_roots(project.path(), home.path()).expect("project logins"),
+        ProjectLogins::Unconfigured
+    );
+    assert!(
+        crate::config::effective::project_tasks(project.path(), home.path())
+            .expect("project tasks")
+            .is_none()
+    );
+    let trusted = crate::config::effective::load_with_roots(&machine, project.path(), home.path())
+        .expect("trusted effective");
+    assert_eq!(trusted.profiles.0.len(), machine.agents.profiles.0.len());
+    assert!(trusted.project_definition_errors().is_empty());
 }

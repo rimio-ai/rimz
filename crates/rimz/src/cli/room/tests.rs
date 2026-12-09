@@ -354,6 +354,7 @@ fn recovery_disposition_follows_who_was_asked_and_what_they_answered() {
 fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
     let offer = BirthPromptOffer {
         current_hash: "sha256:test".to_owned(),
+        has_config: true,
         summary: SurfaceSummary {
             lsp_servers: vec!["ru\u{1b}]0;x\u{7}st: rust-analyzer".to_owned()],
             task_names: vec!["sync".to_owned()],
@@ -362,6 +363,7 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
             teams: Vec::new(),
             env_agents: vec!["claude".to_owned()],
             accounts: vec!["claude=work".to_owned()],
+            workflows: Vec::new(),
             hooks: 2,
         },
     };
@@ -381,6 +383,52 @@ fn trust_birth_prompt_offer_renders_only_present_summary_lines() {
             r"  language servers: ru\u{1b}]0;x\u{7}st: rust-analyzer",
             "\n",
             "  hooks: 2\n",
+        )
+    );
+}
+
+#[test]
+fn trust_birth_prompt_offer_renders_workflow_only_and_combined_surfaces() {
+    let workflow_only = BirthPromptOffer {
+        current_hash: "sha256:test".to_owned(),
+        has_config: false,
+        summary: SurfaceSummary {
+            workflows: vec!["ship".to_owned(), "tri\u{1b}[31mage".to_owned()],
+            ..SurfaceSummary::default()
+        },
+    };
+    let mut out = Vec::new();
+    write_project_trust_offer_to(&mut out, &workflow_only).expect("render workflow-only");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert_eq!(
+        rendered,
+        concat!(
+            "This project ships workflows in .rimz/workflows/ that stay inert\n",
+            "until you trust it on this machine:\n",
+            r"  workflows: ship, tri\u{1b}[31mage",
+            "\n",
+        )
+    );
+
+    let combined = BirthPromptOffer {
+        current_hash: "sha256:test".to_owned(),
+        has_config: true,
+        summary: SurfaceSummary {
+            task_names: vec!["sync".to_owned()],
+            workflows: vec!["ship".to_owned()],
+            ..SurfaceSummary::default()
+        },
+    };
+    let mut out = Vec::new();
+    write_project_trust_offer_to(&mut out, &combined).expect("render combined");
+    let rendered = String::from_utf8(out).expect("utf8");
+    assert_eq!(
+        rendered,
+        concat!(
+            "This project ships .rimz/config.toml and .rimz/workflows/ that stay inert\n",
+            "until you trust it on this machine:\n",
+            "  loop tasks: sync\n",
+            "  workflows: ship\n",
         )
     );
 }

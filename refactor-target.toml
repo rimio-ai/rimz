@@ -409,7 +409,7 @@ surface-budget = 27
 [[module]]
 path = "crates/rimz/src/trust.rs"
 upward-dependencies = ["agents"]
-surface-budget = 39
+surface-budget = 41
 
 [[module]]
 path = "crates/rimz/src/tui.rs"
@@ -4494,6 +4494,16 @@ reason = "Cache rebuild estimates use the shared money formatter rather than ren
 kind = "item"
 key = "theme::fmt::dollars_left"
 reason = "Provider extra and API credit rows share a floored, fixed-width dollars-left formatter."
+
+[[verdict]]
+kind = "item"
+key = "trust::RepoWorkflows"
+reason = "Workflow lookup receives the trust state and claiming repository workflow folders together from the one listing."
+
+[[verdict]]
+kind = "item"
+key = "trust::repo_workflows"
+reason = "Workflow lookup shares trust's single listing of claiming repository workflow folders so hash and resolution never drift."
 
 [[verdict]]
 kind = "item"

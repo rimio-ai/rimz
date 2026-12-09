@@ -103,7 +103,7 @@ A `rimz start` that creates the session, run from a terminal, can ask up to five
 | --- | --- | --- |
 | Which multiplexer new rooms use (`1` tmux, `2` zellij); the answer is written to `mux.default` when it differs from tmux, and a failed write warns while the room still opens on that backend | `~/.rimz/config.toml` does not exist and no legacy config root does, both tmux and Zellij are installed, no `--mux`, `--tmux`, or `--zellij` flag, the start is not inside a multiplexer, and no session of this name is live on either backend. `q` or end of input exits nonzero before the room opens, changing nothing | tmux |
 | Install or refresh hooks for the listed agents | A detected agent has no RimZ hooks, or a stale RimZ-owned integration. An agent whose file RimZ refuses to overwrite gets a `!` line, and the others are still offered | Enter installs all; `n` or end of input installs none |
-| Trust this project's config | The project ships `.rimz/config.toml` with an ungranted executable surface, and you have not declined this version | No |
+| Trust this project's config or workflows | The project ships `.rimz/config.toml` or claiming `.rimz/workflows/<name>/` folders with an ungranted executable surface, and you have not declined this version | No |
 | Trust this folder for the listed agents | Detected Codex, Claude, Qoder, Antigravity, or Grok has no folder-trust decision under the room's account; shows the proposed file changes first. A decline is remembered per workspace and harness; `rimz trust grant` clears it. When no listed kind can be written (Claude in `$HOME`, say), it prints each fix, asks nothing, and remembers those kinds as declined | No |
 | Recover prior agents | The room is reborn with agents from its previous session | Yes |
 

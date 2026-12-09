@@ -1328,3 +1328,97 @@ fn untrusted_agent_env_refuses_an_agents_launch_before_side_effects() {
         "final launch validation must precede identity allocation"
     );
 }
+
+#[test]
+fn workflow_only_project_trust_cli_text_json_stale_diff_and_agents_home_exclusion() {
+    let env = Env::new();
+    let wf_dir = env.project_root.join(".rimz/workflows/ship");
+    std::fs::create_dir_all(&wf_dir).expect("mkdir workflow");
+    let script = wf_dir.join("workflow.js");
+    std::fs::write(&script, "export default () => 1;\n").expect("write workflow");
+
+    let output = env.rimz().args(["trust", "status"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("trust: untrusted"), "{stdout}");
+    assert!(!stdout.contains("no project config"), "{stdout}");
+    assert!(
+        stdout.contains("workflows:") && stdout.contains("ship"),
+        "{stdout}"
+    );
+
+    let output = env
+        .rimz()
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "untrusted", "{report}");
+    assert_eq!(report["workflows"], serde_json::json!(["ship"]), "{report}");
+    assert!(
+        report["current_hash"]
+            .as_str()
+            .is_some_and(|hash| hash.starts_with("sha256:")),
+        "{report}"
+    );
+
+    let grant = env.rimz().args(["trust", "grant"]).output().unwrap();
+    let grant_stdout = String::from_utf8_lossy(&grant.stdout);
+    assert!(grant.status.success(), "{grant_stdout}");
+    assert!(grant_stdout.contains("trust: trusted"), "{grant_stdout}");
+    assert!(grant_stdout.contains("ship"), "{grant_stdout}");
+
+    std::fs::write(&script, "export default () => 2;\n").expect("edit workflow");
+    let stale = env.rimz().args(["trust", "status"]).output().unwrap();
+    let stale_stdout = String::from_utf8_lossy(&stale.stdout);
+    assert!(stale.status.success(), "{stale_stdout}");
+    assert!(stale_stdout.contains("trust: stale"), "{stale_stdout}");
+    assert!(
+        stale_stdout.contains("~ workflows.ship.workflow.js"),
+        "{stale_stdout}"
+    );
+
+    let revoke = env.rimz().args(["trust", "revoke"]).output().unwrap();
+    let revoke_stdout = String::from_utf8_lossy(&revoke.stdout);
+    assert!(revoke.status.success(), "{revoke_stdout}");
+    assert!(
+        revoke_stdout.contains("trust: untrusted"),
+        "{revoke_stdout}"
+    );
+    assert!(
+        !revoke_stdout.contains("no project config"),
+        "{revoke_stdout}"
+    );
+
+    // When RIMZ_AGENTS_HOME points at <project_root>/.rimz, its workflows are home workflows,
+    // never repo workflows.
+    let home_override = env
+        .rimz()
+        .env("RIMZ_AGENTS_HOME", env.project_root.join(".rimz"))
+        .args(["trust", "status", "--json"])
+        .output()
+        .unwrap();
+    assert!(home_override.status.success());
+    let home_report: serde_json::Value = serde_json::from_slice(&home_override.stdout).unwrap();
+    assert_eq!(home_report["state"], "no_config", "{home_report}");
+    assert_eq!(
+        home_report["workflows"],
+        serde_json::json!([]),
+        "{home_report}"
+    );
+
+    // An untrusted workflow-only project does not block an agent launch.
+    #[cfg(unix)]
+    {
+        env.record(&env.project_root);
+        let shim_dir = write_env_dump_shim(&env, "codex");
+        let dump = env.home_root.join("codex-workflow-only.env");
+        env.rimz()
+            .args(fresh_exec(&env, "codex"))
+            .env("SHELL", "/definitely/not/a/shell")
+            .env("PATH", path_with_front(&shim_dir))
+            .env("RIMZ_TEST_AGENT_ENV_DUMP", &dump)
+            .assert_success_within_timeout("untrusted workflow-only project allows agent launch");
+    }
+}

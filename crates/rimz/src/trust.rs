@@ -1,10 +1,12 @@
 //! Project trust — the executable-surface hash and the grant record.
 //!
-//! Command-running config at `<project_root>/.rimz/config.toml` is inert until
-//! the workspace is trusted. A trust grant pins a SHA-256 of every command-running
-//! field; every later [`status`] call re-hashes the live config and demotes
-//! the state to `stale` when the hash drifts. That re-hash is the
-//! "auto-revoke" half of the contract — no separate sweep is required.
+//! Command-running config at `<project_root>/.rimz/config.toml` and claiming
+//! repository workflows under `<project_root>/.rimz/workflows/<name>/` are
+//! inert until the workspace is trusted. A trust grant pins a SHA-256 of every
+//! command-running field and hashed workflow file; every later [`status`] call
+//! re-hashes the live surface and demotes the state to `stale` when the hash
+//! drifts. That re-hash is the "auto-revoke" half of the contract — no
+//! separate sweep is required.
 //!
 //! Adding a new command-running field that isn't projected by
 //! `ExecutableSurface` is a CI invariant violation per
@@ -25,15 +27,22 @@ use crate::disk::paths::rimz_home;
 use crate::ids::{RoomLogins, WorkspaceId};
 
 const CONFIG_REL: &str = ".rimz/config.toml";
+const WORKFLOWS_REL: &str = ".rimz/workflows";
+const WORKFLOW_SCRIPT: &str = "workflow.js";
 const TRUST_SUBDIR: &str = "trust";
 const TRUST_FILE: &str = "trust.toml";
 const BIRTH_PROMPT_FILE: &str = "birth-prompt.toml";
 const FOLDER_TRUST_PROMPT_FILE: &str = "folder-trust-prompt.toml";
 const HASH_PREFIX: &str = "sha256:";
+const SPECIAL_PREFIX: &str = "special:";
+
+fn display_path(path: &Path) -> String {
+    crate::packs::one_line(&path.display().to_string())
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum TrustErr {
-    #[error("cannot access {path}: {source}")]
+    #[error("cannot access {}: {source}", display_path(path))]
     Io {
         path: PathBuf,
         #[source]
@@ -90,17 +99,19 @@ impl TrustErr {
 pub type Result<T> = std::result::Result<T, TrustErr>;
 
 /// Trust state for a project workspace. Derived from the executable-surface
-/// hash and the on-disk grant record; never written as state directly.
+/// hash (`.rimz/config.toml` and claiming `.rimz/workflows/<name>/` folders)
+/// and the on-disk grant record; never written as state directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustState {
-    /// No `.rimz/config.toml` exists — the project has no executable surface.
+    /// Neither `.rimz/config.toml` nor any claiming `.rimz/workflows/<name>/`
+    /// folder exists — the project has no executable surface.
     NoConfig,
-    /// Config present, no grant record on this machine.
+    /// Executable surface present, no grant record on this machine.
     Untrusted,
-    /// Config present, grant record present, hashes match.
+    /// Executable surface present, grant record present, hashes match.
     Trusted,
-    /// Config present, grant record present, surface hash drifted.
+    /// Executable surface present, grant record present, surface hash drifted.
     Stale,
 }
 
@@ -136,16 +147,18 @@ pub struct TrustReport {
     pub granted_hash: Option<String>,
     pub granted_at: Option<Timestamp>,
     pub surface_diff: Option<Vec<SurfaceDiffEntry>>,
+    pub workflows: Vec<String>,
 }
 
 /// Offer shown by a fresh interactive `rimz start` for a never-granted project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BirthPromptOffer {
     pub current_hash: String,
+    pub has_config: bool,
     pub summary: SurfaceSummary,
 }
 
-/// Human summary of the executable surface in project config.
+/// Human summary of the project's executable surface.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SurfaceSummary {
     pub lsp_servers: Vec<String>,
@@ -155,10 +168,60 @@ pub struct SurfaceSummary {
     pub teams: Vec<String>,
     pub env_agents: Vec<String>,
     pub accounts: Vec<String>,
+    pub workflows: Vec<String>,
     pub hooks: usize,
 }
 
+/// Trust state and claiming repository workflow folders (`name -> dir`) at a project root.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Task 2 workflow name lookup reads the repo layer through this entry point"
+    )
+)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RepoWorkflows {
+    pub(crate) state: TrustState,
+    pub(crate) folders: BTreeMap<String, PathBuf>,
+}
+
+/// Evaluate project trust and list claiming repository workflow folders at `project_root`.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Task 2 workflow name lookup reads the repo layer through this entry point"
+    )
+)]
+pub(crate) fn repo_workflows(project_root: &Path) -> Result<RepoWorkflows> {
+    repo_workflows_with_roots(project_root, &rimz_home())
+}
+
+fn repo_workflows_with_roots(
+    project_root: &Path,
+    config_root: &Path,
+) -> Result<RepoWorkflows> {
+    let loaded = load_project_surface(project_root, config_root)?;
+    let workspace_id = WorkspaceId::from_project_root(project_root);
+    let record = read_trust_record(&trust_record_path(config_root, &workspace_id))?;
+    let state = trust_state(
+        loaded
+            .as_ref()
+            .map(|surface| surface.snapshot.hash.as_str()),
+        record.as_ref(),
+    );
+    let folders = loaded.map_or_else(BTreeMap::new, |surface| surface.folders);
+    Ok(RepoWorkflows { state, folders })
+}
+
 impl SurfaceSummary {
+    fn from_surface(config: Option<&ProjectConfig>, workflows: &BTreeMap<String, PathBuf>) -> Self {
+        let mut summary = config.map_or_else(Self::default, Self::from_config);
+        summary.workflows = workflows.keys().cloned().collect();
+        summary
+    }
+
     fn from_config(config: &ProjectConfig) -> Self {
         Self {
             lsp_servers: config
@@ -192,6 +255,7 @@ impl SurfaceSummary {
                     crate::ids::LoginKey::new(kind.clone(), name.clone()).to_string()
                 })
                 .collect(),
+            workflows: Vec::new(),
             hooks: config.hooks.len(),
         }
     }
@@ -228,7 +292,8 @@ pub fn grant(project_root: &Path) -> Result<TrustReport> {
 }
 
 /// Delete the trust record. The state reverts to `Untrusted`, or `NoConfig`
-/// when `.rimz/config.toml` is absent.
+/// when neither `.rimz/config.toml` nor any claiming `.rimz/workflows/<name>/`
+/// folder exists.
 pub fn revoke(project_root: &Path) -> Result<TrustReport> {
     revoke_with_roots(project_root, &rimz_home())
 }
@@ -359,23 +424,16 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
     let config_path = project_root.join(CONFIG_REL);
     let record_path = trust_record_path(config_root, &workspace_id);
 
-    let current_surface =
-        read_project_config_at(project_root, config_root)?.map(|config| surface_snapshot(&config));
-    let current_hash = current_surface.as_ref().map(|surface| surface.hash.clone());
+    let loaded = load_project_surface(project_root, config_root)?;
+    let current_hash = loaded.as_ref().map(|surface| surface.snapshot.hash.clone());
     let record = read_trust_record(&record_path)?;
+    let state = trust_state(current_hash.as_deref(), record.as_ref());
 
-    let state = match (&current_hash, &record) {
-        (None, _) => TrustState::NoConfig,
-        (Some(_), None) => TrustState::Untrusted,
-        (Some(now), Some(rec)) if &rec.surface_hash == now => TrustState::Trusted,
-        (Some(_), Some(_)) => TrustState::Stale,
-    };
-
-    let surface_diff = match (&current_surface, &record, state) {
+    let surface_diff = match (&loaded, &record, state) {
         (Some(current), Some(record), TrustState::Stale) => Some(surface_diff_for_record(
             &record_path,
             record,
-            &current.value,
+            &current.snapshot.value,
         )?),
         _ => None,
     };
@@ -390,6 +448,7 @@ pub fn status_with_roots(project_root: &Path, config_root: &Path) -> Result<Trus
         granted_hash: record.as_ref().map(|r| r.surface_hash.clone()),
         granted_at: record.as_ref().map(|r| r.granted_at),
         surface_diff,
+        workflows: loaded.map_or_else(Vec::new, |surface| surface.folders.into_keys().collect()),
     })
 }
 
@@ -398,7 +457,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
     let config_path = project_root.join(CONFIG_REL);
     let record_path = trust_record_path(config_root, &workspace_id);
 
-    let Some(config) = read_project_config_at(project_root, config_root)? else {
+    let Some(loaded) = load_project_surface(project_root, config_root)? else {
         return Ok(TrustReport {
             state: TrustState::NoConfig,
             workspace_id,
@@ -409,10 +468,11 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
             granted_hash: None,
             granted_at: None,
             surface_diff: None,
+            workflows: Vec::new(),
         });
     };
 
-    let current_surface = surface_snapshot(&config);
+    let current_surface = loaded.snapshot;
     let previous_record = read_trust_record(&record_path)?;
     let surface_diff = match previous_record.as_ref() {
         Some(record) if record.surface_hash != current_surface.hash => Some(
@@ -441,6 +501,7 @@ pub(crate) fn grant_with_roots(project_root: &Path, config_root: &Path) -> Resul
         granted_hash: Some(current_surface.hash),
         granted_at: Some(granted_at),
         surface_diff,
+        workflows: loaded.folders.into_keys().collect(),
     })
 }
 
@@ -465,21 +526,21 @@ fn birth_prompt_with_roots(
     config_root: &Path,
 ) -> Result<Option<BirthPromptOffer>> {
     let workspace_id = WorkspaceId::from_project_root(project_root);
-    let Some(config) = read_project_config_at(project_root, config_root)? else {
+    let Some(loaded) = load_project_surface(project_root, config_root)? else {
         return Ok(None);
     };
-    let current_surface = surface_snapshot(&config);
     if read_trust_record(&trust_record_path(config_root, &workspace_id))?.is_some() {
         return Ok(None);
     }
     if read_birth_prompt_dismissal(&birth_prompt_path(config_root, &workspace_id))?
-        .is_some_and(|record| record.dismissed_hash == current_surface.hash)
+        .is_some_and(|record| record.dismissed_hash == loaded.snapshot.hash)
     {
         return Ok(None);
     }
     Ok(Some(BirthPromptOffer {
-        current_hash: current_surface.hash,
-        summary: SurfaceSummary::from_config(&config),
+        current_hash: loaded.snapshot.hash,
+        has_config: loaded.config.is_some(),
+        summary: SurfaceSummary::from_surface(loaded.config.as_ref(), &loaded.folders),
     }))
 }
 
@@ -738,16 +799,17 @@ fn remove_birth_prompt_dismissal(path: &Path) {
     }
 }
 
-/// Hash the executable surface — every field that can cause a process to run.
+/// Hash the executable surface of `config` — every field that can cause a process to run.
 ///
 /// The hash input is canonical JSON over `ExecutableSurface`, so struct
 /// field order is fixed, `BTreeMap` keys sort, and `Option::None` serializes
-/// as `null`. Empty subagent profiles are omitted for compatibility with
-/// grants made before that collection existed. The wire format is
-/// `sha256:<hex>`. Changing this projection is a product-invariant change that must land alongside
-/// a doc update in [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
+/// as `null`. Empty `lsp_servers`, `subagent_profiles`, `accounts`, and
+/// `workflows` collections are omitted for compatibility with grants made
+/// before they existed. The wire format is `sha256:<hex>`. Changing this
+/// projection is a product-invariant change that must land alongside a doc
+/// update in [`docs/internals/harness/trust.md`](../../docs/internals/harness/trust.md).
 pub fn executable_surface_hash(config: &ProjectConfig) -> String {
-    surface_snapshot(config).hash
+    surface_snapshot(config, &BTreeMap::new()).hash
 }
 
 struct SurfaceSnapshot {
@@ -756,8 +818,292 @@ struct SurfaceSnapshot {
     value: Value,
 }
 
-fn surface_snapshot(config: &ProjectConfig) -> SurfaceSnapshot {
-    let surface = ExecutableSurface::from(config);
+struct LoadedSurface {
+    config: Option<ProjectConfig>,
+    folders: BTreeMap<String, PathBuf>,
+    snapshot: SurfaceSnapshot,
+}
+
+fn trust_state(current_hash: Option<&str>, record: Option<&TrustRecord>) -> TrustState {
+    match (current_hash, record) {
+        (None, _) => TrustState::NoConfig,
+        (Some(_), None) => TrustState::Untrusted,
+        (Some(now), Some(rec)) if rec.surface_hash == now => TrustState::Trusted,
+        (Some(_), Some(_)) => TrustState::Stale,
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (a.canonicalize(), b.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+fn load_project_surface(project_root: &Path, config_root: &Path) -> Result<Option<LoadedSurface>> {
+    let config = read_project_config_at(project_root, config_root)?;
+    let folders = discover_repo_workflows(project_root, config_root)?;
+    if config.is_none() && folders.is_empty() {
+        return Ok(None);
+    }
+    let workflows = hash_workflow_folders(&folders)?;
+    let snapshot = match config.as_ref() {
+        Some(config) => surface_snapshot(config, &workflows),
+        None => surface_snapshot(&ProjectConfig::default(), &workflows),
+    };
+    Ok(Some(LoadedSurface {
+        config,
+        folders,
+        snapshot,
+    }))
+}
+
+/// The one listing of claiming repository workflow folders at `project_root`.
+///
+/// Mirrors `packs::workflows::InstalledWorkflows::from_packs`: a subfolder
+/// `<project_root>/.rimz/workflows/<name>/` claims `<name>` when `<name>` is
+/// UTF-8, does not start with `.`, and holds `workflow.js` or `workflow.toml`.
+/// Excluded when `<project_root>/.rimz` is the RimZ home or its workflows
+/// directory is the agents home's own workflows directory.
+fn discover_repo_workflows(
+    project_root: &Path,
+    config_root: &Path,
+) -> Result<BTreeMap<String, PathBuf>> {
+    if crate::disk::paths::holds_rimz_home(project_root, config_root) {
+        return Ok(BTreeMap::new());
+    }
+    let dir = project_root.join(WORKFLOWS_REL);
+    if same_path(
+        &dir,
+        &crate::disk::paths::workflows_dir_under(&crate::disk::paths::agents_home()),
+    ) {
+        return Ok(BTreeMap::new());
+    }
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(source) => return Err(TrustErr::Io { path: dir, source }),
+    };
+    let mut folders = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|source| TrustErr::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = entry.path();
+        let Some(name) = repo_workflow_name(&path) else {
+            continue;
+        };
+        if !path.is_dir() {
+            continue;
+        }
+        if !crate::disk::paths::workflow_spec_file(&path).is_file()
+            && !path.join(WORKFLOW_SCRIPT).is_file()
+        {
+            continue;
+        }
+        folders.insert(name, path);
+    }
+    Ok(folders)
+}
+
+fn repo_workflow_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    (!name.starts_with('.')).then(|| name.to_owned())
+}
+
+fn hash_workflow_folders(
+    folders: &BTreeMap<String, PathBuf>,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
+    let mut hashed = BTreeMap::new();
+    for (name, dir) in folders {
+        let root = dir.canonicalize().map_err(|source| TrustErr::Io {
+            path: dir.clone(),
+            source,
+        })?;
+        let mut files = BTreeMap::new();
+        hash_workflow_tree(&root, &root, "", &mut Vec::new(), &mut files)?;
+        hashed.insert(name.clone(), files);
+    }
+    Ok(hashed)
+}
+
+/// Walk `from` with the same file set and symlink rule as `store::workflow_run::copy_tree`:
+/// follow links resolving inside `root`, skip directory cycles already in `seen`, record every
+/// symlink entry by its link text (whether followed or refused), fold the Unix executable bit into
+/// file digests, and record special files (FIFO, socket, device) by kind without opening them.
+fn hash_workflow_tree(
+    root: &Path,
+    from: &Path,
+    rel_prefix: &str,
+    seen: &mut Vec<PathBuf>,
+    files: &mut BTreeMap<String, String>,
+) -> Result<()> {
+    seen.push(from.to_path_buf());
+    let entries = std::fs::read_dir(from).map_err(|source| TrustErr::Io {
+        path: from.to_path_buf(),
+        source,
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|source| TrustErr::Io {
+            path: from.to_path_buf(),
+            source,
+        })?;
+        let path = entry.path();
+        let component = encode_workflow_component(&entry.file_name());
+        let rel = if rel_prefix.is_empty() {
+            component
+        } else {
+            format!("{rel_prefix}/{component}")
+        };
+        let link_meta = std::fs::symlink_metadata(&path).map_err(|source| TrustErr::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let file_type = link_meta.file_type();
+        if file_type.is_symlink() {
+            let link_target = std::fs::read_link(&path).map_err(|source| TrustErr::Io {
+                path: path.clone(),
+                source,
+            })?;
+            match path.canonicalize() {
+                Ok(target) if target.starts_with(root) => {
+                    let target_meta =
+                        std::fs::metadata(&target).map_err(|source| TrustErr::Io {
+                            path: target.clone(),
+                            source,
+                        })?;
+                    let target_type = target_meta.file_type();
+                    if target_type.is_dir() {
+                        files.insert(
+                            rel.clone(),
+                            format_symlink("symlink-dir", None, &link_target),
+                        );
+                        if !seen.contains(&target) {
+                            hash_workflow_tree(root, &target, &rel, seen, files)?;
+                        }
+                    } else if target_type.is_file() {
+                        let digest = hash_file(&target, &target_meta)?;
+                        files.insert(
+                            rel,
+                            format_symlink("symlink-file", Some(&digest), &link_target),
+                        );
+                    } else {
+                        let kind = special_file_kind(&target_type);
+                        files.insert(
+                            rel,
+                            format_symlink("symlink-special", Some(kind), &link_target),
+                        );
+                    }
+                }
+                Ok(_) | Err(_) => {
+                    files.insert(rel, format_symlink("symlink", None, &link_target));
+                }
+            }
+        } else if file_type.is_dir() {
+            hash_workflow_tree(root, &path, &rel, seen, files)?;
+        } else if file_type.is_file() {
+            files.insert(rel, hash_file(&path, &link_meta)?);
+        } else {
+            files.insert(
+                rel,
+                format!("{SPECIAL_PREFIX}{}", special_file_kind(&file_type)),
+            );
+        }
+    }
+    seen.pop();
+    Ok(())
+}
+
+/// Encode one directory-entry name injectively for the `/`-joined workflow file key. Real entry
+/// names never contain `/` and are non-empty, so a leading `/raw:<hex>` marks non-UTF-8 bytes
+/// without colliding with any literal UTF-8 name at any depth.
+fn encode_workflow_component(name: &std::ffi::OsStr) -> String {
+    match name.to_str() {
+        Some(valid) => valid.to_owned(),
+        None => format!("/raw:{}", hex::encode(name.as_encoded_bytes())),
+    }
+}
+
+fn format_symlink(prefix: &str, value: Option<&str>, target: &Path) -> String {
+    match (value, target.to_str()) {
+        (None, Some(utf8)) => format!("{prefix}:{utf8}"),
+        (None, None) => format!(
+            "{prefix}-raw:{}",
+            hex::encode(target.as_os_str().as_encoded_bytes())
+        ),
+        (Some(val), Some(utf8)) => format!("{prefix}:{val}:{utf8}"),
+        (Some(val), None) => format!(
+            "{prefix}-raw:{val}:{}",
+            hex::encode(target.as_os_str().as_encoded_bytes())
+        ),
+    }
+}
+
+fn special_file_kind(file_type: &std::fs::FileType) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if file_type.is_fifo() {
+            return "fifo";
+        }
+        if file_type.is_socket() {
+            return "socket";
+        }
+        if file_type.is_char_device() {
+            return "char-device";
+        }
+        if file_type.is_block_device() {
+            return "block-device";
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = file_type;
+    "other"
+}
+
+fn hash_file(path: &Path, metadata: &std::fs::Metadata) -> Result<String> {
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path).map_err(|source| TrustErr::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buf).map_err(|source| TrustErr::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    #[cfg(unix)]
+    let executable = {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    };
+    #[cfg(not(unix))]
+    let executable = {
+        let _ = metadata;
+        false
+    };
+    let mode_suffix = if executable { "+x" } else { "" };
+    Ok(format!(
+        "{HASH_PREFIX}{}{mode_suffix}",
+        hex::encode(hasher.finalize())
+    ))
+}
+
+fn surface_snapshot(
+    config: &ProjectConfig,
+    workflows: &BTreeMap<String, BTreeMap<String, String>>,
+) -> SurfaceSnapshot {
+    let surface = ExecutableSurface::from_parts(config, workflows);
     let json = serde_json::to_string(&surface).expect("ExecutableSurface serializes");
     let digest = Sha256::digest(json.as_bytes());
     let value = serde_json::from_str(&json).expect("ExecutableSurface parses as JSON value");
@@ -925,11 +1271,12 @@ pub struct HookConfig {
     pub command: String,
 }
 
-/// Canonical projection of [`ProjectConfig`] into just the fields the trust
-/// hash covers. Serialized as JSON so the byte order is stable across runs
-/// (struct field order is fixed, `BTreeMap` keys sort, `Option::None`
-/// serializes as `null`). The subagent profile collection is omitted when
-/// empty to preserve the pre-collection wire.
+/// Canonical projection of [`ProjectConfig`] and claiming repository
+/// workflows into just the fields and file digests the trust hash covers.
+/// Serialized as JSON so the byte order is stable across runs (struct field
+/// order is fixed, `BTreeMap` keys sort, `Option::None` serializes as
+/// `null`). Empty `lsp_servers`, `subagent_profiles`, `accounts`, and
+/// `workflows` collections are omitted to preserve existing grants.
 #[derive(Serialize)]
 struct ExecutableSurface<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -944,6 +1291,8 @@ struct ExecutableSurface<'a> {
     env: &'a BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     accounts: &'a RoomLogins,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    workflows: &'a BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[derive(Serialize)]
@@ -1115,8 +1464,11 @@ impl<'a> ExecutableProfile<'a> {
     }
 }
 
-impl<'a> From<&'a ProjectConfig> for ExecutableSurface<'a> {
-    fn from(config: &'a ProjectConfig) -> Self {
+impl<'a> ExecutableSurface<'a> {
+    fn from_parts(
+        config: &'a ProjectConfig,
+        workflows: &'a BTreeMap<String, BTreeMap<String, String>>,
+    ) -> Self {
         Self {
             lsp_servers: config
                 .lsp
@@ -1230,6 +1582,7 @@ impl<'a> From<&'a ProjectConfig> for ExecutableSurface<'a> {
                 .collect(),
             env: &config.env,
             accounts: &config.accounts,
+            workflows,
         }
     }
 }
