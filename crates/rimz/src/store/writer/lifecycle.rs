@@ -310,41 +310,28 @@ impl Store {
                 };
                 let primary_event_id = if append_primary {
                     let mut observation = event::observation_for_event(intent.observation);
-                    let mode = crate::store::message::transition_mode(intent.observation);
-                    if !stale
-                        && observation.retired_context_tokens.is_none()
-                        && !matches!(
-                            intent.observation.signal,
-                            LifecycleSignal::CompactionEnded {
-                                auto: Some(true),
-                                ..
-                            }
-                        )
-                        && crate::agents::spec_by_kind(intent.agent_kind.as_str())
-                            .is_some_and(|spec| spec.capabilities.context_lags_compaction)
-                        && transition.is_some_and(|transition| {
-                            crate::store::snapshot::compaction_retires_usage(
-                                intent.agent_kind.as_str(),
-                                row,
-                                &intent.observation.signal,
-                                mode,
-                                transition,
-                            )
-                        })
-                        && let Some(agent_id) = intent.observation.agent_id.as_ref()
-                    {
+                    if !stale {
                         // Stated weak spot: a close applied late carries whatever the
                         // sidecar holds at append time, with no timestamp check dating
                         // the reading. A replayed frame reuses its appended event and
                         // never reads the sidecar again.
-                        observation.retired_context_tokens = crate::store::agent_context::read_one(
-                            &self.inner.runtime,
-                            intent.agent_kind.as_str(),
-                            agent_id.as_str(),
-                        )
-                        .and_then(|record| record.context.tokens)
-                        .and_then(|tokens| tokens.used_tokens())
-                        .filter(|used| *used > 0);
+                        if let Some(retired) = retired_context_tokens_for_compaction(
+                            &intent.agent_kind,
+                            row,
+                            intent.observation,
+                            transition,
+                            |agent_id| {
+                                crate::store::agent_context::read_one(
+                                    &self.inner.runtime,
+                                    intent.agent_kind.as_str(),
+                                    agent_id.as_str(),
+                                )
+                                .and_then(|record| record.context.tokens)
+                                .and_then(|tokens| tokens.used_tokens())
+                            },
+                        ) {
+                            observation.retired_context_tokens = Some(retired);
+                        }
                     }
                     if prior_status.is_none() {
                         // The event that creates a row carries its lane, whatever the signal,
@@ -506,6 +493,46 @@ pub(crate) fn primary_lifecycle_decision(
             || observation.background_shells.is_some(),
     );
     (transition, append_primary)
+}
+
+/// Sidecar occupancy retired by a lagging-compaction close, if `observation` triggers one.
+///
+/// The store writer's close-time retirement rule, shared with sample replay, which supplies the
+/// sidecar occupancy from memory instead of reading on-disk sidecars.
+pub(crate) fn retired_context_tokens_for_compaction(
+    kind: &AgentKind,
+    row: Option<&AgentState>,
+    observation: &AgentLifecycleObservation,
+    transition: Option<Transition>,
+    read_sidecar_tokens: impl FnOnce(&AgentSessionId) -> Option<u64>,
+) -> Option<u64> {
+    if observation.retired_context_tokens.is_some()
+        || matches!(
+            observation.signal,
+            LifecycleSignal::CompactionEnded {
+                auto: Some(true),
+                ..
+            }
+        )
+        || !crate::agents::spec_by_kind(kind.as_str())
+            .is_some_and(|spec| spec.capabilities.context_lags_compaction)
+    {
+        return None;
+    }
+    let mode = crate::store::message::transition_mode(observation);
+    if !transition.is_some_and(|transition| {
+        crate::store::snapshot::compaction_retires_usage(
+            kind.as_str(),
+            row,
+            &observation.signal,
+            mode,
+            transition,
+        )
+    }) {
+        return None;
+    }
+    let agent_id = observation.agent_id.as_ref()?;
+    read_sidecar_tokens(agent_id).filter(|used| *used > 0)
 }
 
 fn lifecycle_transition(
