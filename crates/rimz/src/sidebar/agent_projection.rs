@@ -226,27 +226,26 @@ pub(super) fn probe_current() -> WiredAgentProjection {
         .collect::<Vec<_>>();
     paths.sort();
     paths.dedup();
-    probe_with(&WIRING_MEMO, &paths, probe_adapters)
+    probe_with(&WIRING_MEMO, &paths, || probe_adapters(&login_env))
 }
 
-fn probe_adapters() -> WiredAgentProjection {
-    let login_env = crate::agents::ambient_env();
+fn probe_adapters(login_env: &BTreeMap<String, String>) -> WiredAgentProjection {
     let mut projection = WiredAgentProjection::default();
     for agent in crate::agents::all_definitions() {
         let definition = agent.spec();
-        if let Some(reason) = crate::agents::not_tracked_hooks(agent, &login_env) {
+        if let Some(reason) = crate::agents::not_tracked_hooks(agent, login_env) {
             projection
                 .untracked
                 .insert(definition.kind.to_owned(), reason);
         }
         let wired = definition.capabilities.local_session_discovery
             != LocalSessionDiscovery::Unsupported
-            || (definition.has_wired_hook_install() && agent.hooks_installed(&login_env));
+            || (definition.has_wired_hook_install() && agent.hooks_installed(login_env));
         if !wired {
             continue;
         }
         projection.kinds.push(definition.kind.to_owned());
-        if let Some(model) = agent.default_launch_model(&login_env) {
+        if let Some(model) = agent.default_launch_model(login_env) {
             projection
                 .default_models
                 .insert(definition.kind.to_owned(), model);
@@ -919,6 +918,98 @@ mod tests {
         assert_eq!(
             read_published(&runtime, "other", &[]).wiring,
             projection("codex")
+        );
+    }
+
+    #[test]
+    fn probe_adapters_pins_every_builtin_and_plugins() {
+        let builtins: Vec<_> = crate::agents::all_definitions().collect();
+        assert_eq!(builtins.len(), 18);
+
+        let home = tempfile::tempdir().unwrap();
+        let login_env = BTreeMap::from(
+            [
+                ("HOME", home.path().to_path_buf()),
+                ("XDG_CONFIG_HOME", home.path().join("config")),
+                ("XDG_DATA_HOME", home.path().join("data")),
+            ]
+            .map(|(key, path)| (key.to_owned(), path.display().to_string())),
+        );
+        let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+        let probed = probe_adapters(&login_env);
+        let wired = |kind: &str| probed.kinds.iter().any(|wired| wired == kind);
+
+        for kind in ["antigravity", "claude", "codex", "deepseek", "grok", "kiro"] {
+            assert!(wired(kind), "{kind} is wired through local discovery");
+        }
+        // Copilot and Droid resolve their hook files from the process environment, so hooks
+        // another test installs in the shared sandbox home move them between the wired kinds
+        // and the untracked ones. The pin holds what the install fact decides: a kind whose
+        // hooks RimZ manages lands in one of the two, a self-managed plugin in neither.
+        let mut actual: Vec<_> = builtins
+            .iter()
+            .map(|definition| definition.spec().kind)
+            .chain(["testbot", "minimalbot"])
+            .map(|kind| (kind, wired(kind) || probed.untracked.contains_key(kind)))
+            .collect();
+        actual.sort_unstable_by_key(|(kind, _)| *kind);
+        assert_eq!(
+            actual,
+            [
+                ("amp", true),
+                ("antigravity", true),
+                ("claude", true),
+                ("codex", true),
+                ("copilot", true),
+                ("deepseek", true),
+                ("droid", true),
+                ("grok", true),
+                ("hermes", true),
+                ("kimi", true),
+                ("kiro", true),
+                ("minimalbot", false),
+                ("minimax", true),
+                ("muse", true),
+                ("omp", true),
+                ("opencode", true),
+                ("pi", true),
+                ("qoder", true),
+                ("qwen", true),
+                ("testbot", false),
+            ]
+        );
+
+        // Pin the installed-hooks branch of `probe_adapters`: Pi has no local
+        // session discovery and resolves its extension path solely from
+        // `login_env`, so installing its hooks into the scratch home must move
+        // it from `untracked` into `kinds` without touching anything outside
+        // the scratch home.
+        assert!(
+            !wired("pi") && probed.untracked.contains_key("pi"),
+            "pi must be untracked and not wired on an empty home: {probed:?}"
+        );
+        let pi = crate::agents::find_definition("pi").expect("pi adapter");
+        let report = pi
+            .install_hooks(&login_env, crate::agents::HookInstallOptions::default())
+            .expect("install pi hooks into scratch home");
+        assert!(
+            !report.files.is_empty()
+                && report
+                    .files
+                    .iter()
+                    .all(|file| file.path.starts_with(home.path())),
+            "pi hook install must stay inside scratch home {}: {:?}",
+            home.path().display(),
+            report.files
+        );
+        let after_install = probe_adapters(&login_env);
+        assert!(
+            after_install.kinds.iter().any(|kind| kind == "pi"),
+            "pi must be wired after installing its hooks: {after_install:?}"
+        );
+        assert!(
+            !after_install.untracked.contains_key("pi"),
+            "pi must leave untracked after installing its hooks: {after_install:?}"
         );
     }
 }

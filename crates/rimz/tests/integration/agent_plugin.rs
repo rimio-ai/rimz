@@ -389,3 +389,393 @@ fn plugin_compaction_retirement_follows_declared_compaction_end() {
         "plugin declaring compaction_end retires on compaction_end"
     );
 }
+
+const BUILTIN_KINDS: [&str; 18] = [
+    "amp",
+    "antigravity",
+    "claude",
+    "codex",
+    "copilot",
+    "deepseek",
+    "droid",
+    "grok",
+    "hermes",
+    "kimi",
+    "kiro",
+    "minimax",
+    "muse",
+    "omp",
+    "opencode",
+    "pi",
+    "qoder",
+    "qwen",
+];
+
+const BUILTIN_BINS: [&str; 19] = [
+    "agy", "amp", "claude", "codex", "copilot", "droid", "dsh", "dsh-tui", "grok", "hermes",
+    "kimi", "kiro-cli", "mcode", "muse", "omp", "opencode", "pi", "qodercli", "qwen",
+];
+
+const TEST_PLUGINS: [(&str, &str); 2] = [
+    (
+        "testbot",
+        "\"session_start\", \"turn_start\", \"turn_end\", \"context\"",
+    ),
+    ("minimalbot", "\"session_start\""),
+];
+
+/// An isolated `Env` with `testbot` and `minimalbot` manifests under `agents.d`
+/// and two stub `PATH` directories: one carrying only the two plugin binaries,
+/// and one carrying every built-in binary plus both plugins.
+struct StubbedPluginEnv {
+    env: Env,
+    plugins_bin_dir: PathBuf,
+    all_bin_dir: PathBuf,
+}
+
+impl StubbedPluginEnv {
+    fn new() -> Self {
+        let env = Env::new();
+        env.record(&env.project_root);
+        for (kind, emits) in TEST_PLUGINS {
+            let dir = env.rimz_home().join("agents.d").join(kind);
+            fs::create_dir_all(&dir).expect("create plugin dir");
+            fs::write(dir.join("README.md"), "setup\n").expect("write setup doc");
+            fs::write(
+                dir.join("agent.toml"),
+                format!(
+                    "protocol = 1\nkind = \"{kind}\"\ndisplay-name = \"{kind}\"\nprocess-names = [\"{kind}\"]\nemits = [{emits}]\nsetup-doc = \"README.md\"\n"
+                ),
+            )
+            .expect("write plugin manifest");
+        }
+
+        let plugins_bin_dir = env.home_root.join("plugin-stubs");
+        let all_bin_dir = env.home_root.join("all-stubs");
+        fs::create_dir_all(&plugins_bin_dir).expect("create plugin stub bin dir");
+        fs::create_dir_all(&all_bin_dir).expect("create all stub bin dir");
+        for (kind, _) in TEST_PLUGINS {
+            install_version_stub(&plugins_bin_dir, kind);
+            install_version_stub(&all_bin_dir, kind);
+        }
+        for bin in BUILTIN_BINS {
+            install_version_stub(&all_bin_dir, bin);
+        }
+        Self {
+            env,
+            plugins_bin_dir,
+            all_bin_dir,
+        }
+    }
+
+    fn self_managed_reason(&self, kind: &str) -> String {
+        let setup_doc = self
+            .env
+            .rimz_home()
+            .join("agents.d")
+            .join(kind)
+            .join("README.md");
+        format!("hook wiring is self-managed; see {}", setup_doc.display())
+    }
+
+    #[track_caller]
+    fn assert_plugins_loaded(&self) {
+        for (kind, _) in TEST_PLUGINS {
+            let expected = self.self_managed_reason(kind);
+            let output = self
+                .env
+                .rimz()
+                .env("PATH", &self.plugins_bin_dir)
+                .args(["hooks", "install", "--dry-run", kind])
+                .bounded_output()
+                .expect("run targeted dry-run for plugin");
+            assert!(
+                !output.status.success(),
+                "targeted dry-run for {kind} unexpectedly succeeded"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&expected),
+                "plugin {kind} manifest did not load with setup-doc refusal ({expected:?}): {stderr}"
+            );
+            assert!(
+                !stderr.contains("not implemented for this adapter"),
+                "plugin {kind} kept generic refusal: {stderr}"
+            );
+        }
+    }
+}
+
+fn install_version_stub(dir: &std::path::Path, name: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let path = dir.join(name);
+    fs::write(&path, "#!/bin/sh\necho 99.0.0\n").expect("write stub");
+    let mut perms = fs::metadata(&path).expect("stub metadata").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&path, perms).expect("chmod stub");
+}
+
+#[test]
+fn hooks_install_dry_run_detects_every_builtin_and_skips_plugins() {
+    let fixture = StubbedPluginEnv::new();
+
+    // Positive proof in the same Env that both plugin manifests loaded before
+    // asserting the negative dry-run skips below.
+    fixture.assert_plugins_loaded();
+
+    // Only plugin executables on PATH: detected_installable_adapters finds them
+    // via locate_binary and skips both as self-managed.
+    let plugins_only = fixture
+        .env
+        .rimz()
+        .env("PATH", &fixture.plugins_bin_dir)
+        .args(["hooks", "install", "--dry-run"])
+        .bounded_output()
+        .expect("run dry-run with only plugin binaries");
+    assert!(
+        !plugins_only.status.success(),
+        "plugin-only PATH must detect no installable adapters"
+    );
+    let stderr = String::from_utf8_lossy(&plugins_only.stderr);
+    assert!(
+        stderr.contains("no supported coding agents detected on PATH"),
+        "unexpected stderr: {stderr}"
+    );
+
+    // Every built-in binary plus both plugin binaries on PATH: all 18 built-ins
+    // are previewed, and both plugins are skipped.
+    let all = fixture
+        .env
+        .rimz()
+        .env("PATH", &fixture.all_bin_dir)
+        .args(["hooks", "install", "--dry-run"])
+        .bounded_output()
+        .expect("run dry-run with all built-in and plugin binaries");
+    assert!(
+        all.status.success(),
+        "all-builtins dry-run failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&all.stdout),
+        String::from_utf8_lossy(&all.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&all.stdout);
+    let previewed: Vec<&str> = BUILTIN_KINDS
+        .into_iter()
+        .filter(|kind| {
+            stdout
+                .lines()
+                .any(|line| line.starts_with(&format!("  {kind} ")))
+        })
+        .collect();
+    assert_eq!(
+        previewed, BUILTIN_KINDS,
+        "missing built-ins in dry-run stdout:\n{stdout}"
+    );
+    for (plugin, _) in TEST_PLUGINS {
+        assert!(
+            !stdout
+                .lines()
+                .any(|line| line.starts_with(&format!("  {plugin} "))),
+            "plugin {plugin} must not be previewed:\n{stdout}"
+        );
+    }
+}
+
+/// Unwrap one hanging-indented report or review row (`prefix` followed by
+/// continuation lines indented to `prefix.len()` spaces).
+fn unwrap_indented_row(output: &str, prefix: &str) -> Option<String> {
+    let indent = " ".repeat(prefix.len());
+    let mut lines = output.lines();
+    let first = lines.find_map(|line| line.strip_prefix(prefix))?;
+    let mut parts = vec![first.trim()];
+    for line in lines {
+        let Some(rest) = line.strip_prefix(&indent) else {
+            break;
+        };
+        let trimmed = rest.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        parts.push(trimmed);
+    }
+    Some(parts.join(" "))
+}
+
+#[test]
+fn doctor_hooks_pin_every_builtin_and_plugins() {
+    let fixture = StubbedPluginEnv::new();
+    let output = fixture
+        .env
+        .rimz()
+        .env("PATH", &fixture.all_bin_dir)
+        .args(["doctor", "--json"])
+        .bounded_output()
+        .expect("run rimz doctor --json");
+    assert!(
+        output.status.success(),
+        "rimz doctor --json failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).expect("doctor json");
+
+    let mut plugins: Vec<_> = report["plugins"]
+        .as_array()
+        .expect("doctor plugins array")
+        .iter()
+        .map(|row| {
+            (
+                row["kind"].as_str().expect("plugin kind").to_owned(),
+                row["valid"].as_bool().expect("plugin valid"),
+            )
+        })
+        .collect();
+    plugins.sort();
+    assert_eq!(
+        plugins,
+        vec![
+            ("minimalbot".to_owned(), true),
+            ("testbot".to_owned(), true),
+        ],
+        "both plugin manifests must load cleanly in doctor:\n{report}"
+    );
+
+    let hooks = report["hooks"].as_array().expect("doctor hooks array");
+    let undetected: Vec<_> = hooks
+        .iter()
+        .filter(|row| row["detected"].as_bool() != Some(true))
+        .collect();
+    assert!(
+        undetected.is_empty(),
+        "isolated stub PATH must detect every adapter row; missed: {undetected:?}"
+    );
+
+    let mut actual: Vec<(String, Option<String>)> = hooks
+        .iter()
+        .map(|row| {
+            let kind = row["kind"].as_str().expect("hook kind").to_owned();
+            let unsupported = (row["status"]["state"].as_str() == Some("unsupported")).then(|| {
+                row["status"]["reason"]
+                    .as_str()
+                    .expect("unsupported hook reason")
+                    .to_owned()
+            });
+            (kind, unsupported)
+        })
+        .collect();
+    actual.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+    let mut expected: Vec<(String, Option<String>)> = BUILTIN_KINDS
+        .into_iter()
+        .map(|kind| (kind.to_owned(), None))
+        .chain(
+            TEST_PLUGINS
+                .into_iter()
+                .map(|(kind, _)| (kind.to_owned(), Some(fixture.self_managed_reason(kind)))),
+        )
+        .collect();
+    expected.sort_by(|(a, _), (b, _)| a.cmp(b));
+    assert_eq!(actual, expected, "doctor hooks report:\n{report}");
+}
+
+#[test]
+fn setup_pins_hook_install_for_every_builtin_and_plugins() {
+    let fixture = StubbedPluginEnv::new();
+
+    // Non-interactive `rimz setup` prints `agents` (all binary-detected kinds)
+    // and the `lacks_hooks()` count line when any detected kind has
+    // `hook_install == true`.
+    let plugins_non_tty = fixture
+        .env
+        .rimz()
+        .env("PATH", &fixture.plugins_bin_dir)
+        .arg("setup")
+        .bounded_output()
+        .expect("run non-interactive setup with plugins only");
+    assert!(
+        plugins_non_tty.status.success(),
+        "non-interactive setup (plugins only) failed:\nstderr: {}",
+        String::from_utf8_lossy(&plugins_non_tty.stderr)
+    );
+    let plugins_stdout = String::from_utf8_lossy(&plugins_non_tty.stdout);
+    assert!(
+        plugins_stdout
+            .contains("  agents       minimalbot, testbot found · 18 more supported: rimz doctor"),
+        "plugins-only setup must report both plugins detected:\n{plugins_stdout}"
+    );
+    assert!(
+        !plugins_stdout.contains("rimz hooks install"),
+        "plugins-only setup must report zero agents lacking hooks:\n{plugins_stdout}"
+    );
+
+    let all_non_tty = fixture
+        .env
+        .rimz()
+        .env("PATH", &fixture.all_bin_dir)
+        .arg("setup")
+        .bounded_output()
+        .expect("run non-interactive setup with all stubs");
+    assert!(
+        all_non_tty.status.success(),
+        "non-interactive setup (all stubs) failed:\nstderr: {}",
+        String::from_utf8_lossy(&all_non_tty.stderr)
+    );
+    let all_stdout = String::from_utf8_lossy(&all_non_tty.stdout);
+    let mut all_kinds: Vec<&str> = BUILTIN_KINDS
+        .into_iter()
+        .chain(TEST_PLUGINS.into_iter().map(|(kind, _)| kind))
+        .collect();
+    all_kinds.sort_unstable();
+    assert_eq!(
+        unwrap_indented_row(&all_stdout, "  agents       ").as_deref(),
+        Some(format!("{} found", all_kinds.join(", ")).as_str()),
+        "all-stubs setup must report every built-in and plugin detected:\n{all_stdout}"
+    );
+    assert!(
+        all_stdout
+            .contains("  rimz hooks install         install hooks for the 18 agents without them"),
+        "all-stubs setup must count all 18 built-ins and neither plugin:\n{all_stdout}"
+    );
+
+    // `hooks_row(&detect_agents())` renders on the interactive review screen:
+    // bootstrap config once so PTY `rimz setup` opens straight on the review
+    // screen and exits on `q`.
+    let bootstrap = fixture
+        .env
+        .rimz()
+        .env("PATH", &fixture.plugins_bin_dir)
+        .args(["setup", "--config-only"])
+        .bounded_output()
+        .expect("bootstrap config for PTY setup review");
+    assert!(
+        bootstrap.status.success(),
+        "setup --config-only failed:\nstderr: {}",
+        String::from_utf8_lossy(&bootstrap.stderr)
+    );
+
+    let plugins_pty =
+        super::config::run_setup_pty(&fixture.env, "q\n", Some(&fixture.plugins_bin_dir), &[]);
+    assert!(
+        plugins_pty.contains("  agents       minimalbot, testbot found"),
+        "PTY setup (plugins only) must report both plugins detected:\n{plugins_pty}"
+    );
+    assert!(
+        plugins_pty.contains("  1  room keys"),
+        "PTY setup (plugins only) must omit the hooks review row:\n{plugins_pty}"
+    );
+    assert!(
+        !plugins_pty.contains("  1  hooks")
+            && !plugins_pty.contains("need an install or refresh")
+            && !plugins_pty.contains("needs an install or refresh"),
+        "PTY setup (plugins only) must not print a hooks row:\n{plugins_pty}"
+    );
+
+    let all_pty =
+        super::config::run_setup_pty(&fixture.env, "q\n", Some(&fixture.all_bin_dir), &[]);
+    let expected_hooks_row = format!("{} need an install or refresh", BUILTIN_KINDS.join(", "));
+    assert_eq!(
+        unwrap_indented_row(&all_pty, "  1  hooks        ").as_deref(),
+        Some(expected_hooks_row.as_str()),
+        "PTY setup hooks row must name every built-in and neither plugin:\n{all_pty}"
+    );
+}

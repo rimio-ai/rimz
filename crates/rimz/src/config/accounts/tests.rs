@@ -557,3 +557,78 @@ ultra = { units = 500 }
     assert_eq!(agy.source, crate::agents::PlanCapacitySource::Builtin);
     assert_eq!(agy.units, 2000);
 }
+
+#[test]
+fn budget_kind_validation_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let kind = definition.spec().kind;
+            match AccountsConfig::validate_budget_kind(kind) {
+                Ok(()) => (kind, true),
+                Err(AccountBudgetConfigError::Unsupported { kind: err_kind }) => {
+                    assert_eq!(err_kind, kind);
+                    (kind, false)
+                }
+                Err(other) => panic!("unexpected budget validation error for {kind}: {other}"),
+            }
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", false),
+            ("antigravity", false),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", false),
+            ("deepseek", false),
+            ("droid", false),
+            ("grok", true),
+            ("hermes", false),
+            ("kimi", false),
+            ("kiro", false),
+            ("minimax", false),
+            ("muse", false),
+            ("omp", false),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", false),
+            ("qwen", false),
+        ]
+    );
+
+    let spend_manifest = r#"protocol = 1
+kind = "spendbot"
+display-name = "Spend Bot"
+process-names = ["spendbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[probes]
+spend = ["./spend"]
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        (
+            "testbot",
+            crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+        ),
+        (
+            "minimalbot",
+            crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("spendbot", spend_manifest),
+    ]);
+    assert_eq!(AccountsConfig::validate_budget_kind("spendbot"), Ok(()));
+    for kind in ["testbot", "minimalbot"] {
+        assert_eq!(
+            AccountsConfig::validate_budget_kind(kind),
+            Err(AccountBudgetConfigError::Unsupported {
+                kind: kind.to_owned()
+            })
+        );
+    }
+}

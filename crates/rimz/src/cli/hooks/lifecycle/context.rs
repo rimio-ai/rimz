@@ -634,6 +634,177 @@ mod tests {
         assert_eq!(touched, ["child-session", "root-session"]);
     }
 
+    #[test]
+    fn realtime_cost_policy_pins_every_builtin_and_plugins() {
+        let builtins: Vec<_> = rimz::agents::all_definitions().collect();
+        assert_eq!(builtins.len(), 18);
+
+        let policy = |agent: &AgentDefinition| match realtime_cost_coverage(agent) {
+            rimz::agents::ConcernCoverage::Wired { .. } => "supplement",
+            rimz::agents::ConcernCoverage::Partial { .. } => "replace",
+            rimz::agents::ConcernCoverage::Unsupported { .. } => "skip",
+        };
+        let mut actual: Vec<_> = builtins
+            .iter()
+            .map(|agent| (agent.spec().kind, policy(agent)))
+            .collect();
+        actual.sort_unstable_by_key(|(kind, _)| *kind);
+        assert_eq!(
+            actual,
+            [
+                ("amp", "skip"),
+                ("antigravity", "supplement"),
+                ("claude", "supplement"),
+                ("codex", "supplement"),
+                ("copilot", "replace"),
+                ("deepseek", "supplement"),
+                ("droid", "replace"),
+                ("grok", "replace"),
+                ("hermes", "skip"),
+                ("kimi", "supplement"),
+                ("kiro", "skip"),
+                ("minimax", "skip"),
+                ("muse", "skip"),
+                ("omp", "replace"),
+                ("opencode", "supplement"),
+                ("pi", "supplement"),
+                ("qoder", "skip"),
+                ("qwen", "replace"),
+            ]
+        );
+
+        let _plugins = rimz::agents::registry::overlay_standard_test_plugins();
+        assert_eq!(
+            policy(rimz::agents::definition_by_kind("testbot").unwrap()),
+            "supplement"
+        );
+        assert_eq!(
+            policy(rimz::agents::definition_by_kind("minimalbot").unwrap()),
+            "skip"
+        );
+    }
+
+    #[test]
+    fn supplement_realtime_cost_pins_replace_supplement_and_skip_for_builtins_and_plugins() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let prices = dir.path().join("pricing.sqlite");
+        rimz::agents::pricing::testkit::seed_cache_at(
+            &prices,
+            r#"{"gpt-5":{"input_cost_per_token":1e-5,"output_cost_per_token":2e-5,"cache_creation_input_token_cost":1.25e-5,"cache_read_input_token_cost":1e-6}}"#,
+        );
+
+        let droid_transcript = dir.path().join("sess-1.settings.json");
+        std::fs::write(
+            &droid_transcript,
+            r#"{"model":"gpt-5","tokenUsage":{"inputTokens":100,"outputTokens":20,"cacheCreationTokens":10,"cacheReadTokens":30,"thinkingTokens":5}}"#,
+        )
+        .unwrap();
+        let droid_stat = rimz::agents::TranscriptStat::from_path(&droid_transcript).unwrap();
+        let make_prior = |kind: &str,
+                          path: &std::path::Path,
+                          stat: Option<rimz::agents::TranscriptStat>,
+                          cost: Option<f64>| {
+            let mut context = rimz::agents::AgentContext::new(kind, jiff::Timestamp::now());
+            context.cost = cost.map(|usd| rimz::agents::AgentCost {
+                total_cost_usd: Some(usd),
+                ..rimz::agents::AgentCost::default()
+            });
+            let mut record =
+                rimz::agents::context::record::AgentContextRecord::new(kind, "sess-1", context);
+            record.transcript_path = Some(path.to_string_lossy().into_owned());
+            record.transcript_stat = stat;
+            record
+        };
+
+        // Replace (`droid`): reconciles downward even when transcript_stat is unchanged.
+        let droid = rimz::agents::definition_by_kind("droid").unwrap();
+        let droid_prior = make_prior("droid", &droid_transcript, Some(droid_stat), Some(99.0));
+        let mut droid_refresh = None;
+        supplement_realtime_cost(
+            droid,
+            "sess-1",
+            &prices,
+            true,
+            Some(&droid_prior),
+            &mut droid_refresh,
+        );
+        let droid_usd =
+            refresh_total_cost(droid_refresh.as_ref()).expect("replace updates downward");
+        assert!(droid_usd > 0.0 && droid_usd < 1.0, "{droid_usd}");
+
+        // Skip built-in (`amp`): leaves refresh untouched even on turn end with a prior file.
+        let amp = rimz::agents::definition_by_kind("amp").unwrap();
+        let amp_prior = make_prior("amp", &droid_transcript, None, None);
+        let mut amp_refresh = None;
+        supplement_realtime_cost(
+            amp,
+            "sess-1",
+            &prices,
+            true,
+            Some(&amp_prior),
+            &mut amp_refresh,
+        );
+        assert!(amp_refresh.is_none());
+
+        // Protocol-1 plugins: `costbot` (emits `context`) supplements upward only;
+        // `silentbot` (omits `context`, identical spend probe) skips completely.
+        let probe_cmd = serde_json::to_string(
+            r#"printf '{"entries":[{"thread_id":"sess-1","timestamp":"2026-07-13T23:23:10Z","model":"m","input_tokens":10,"output_tokens":5,"cost_usd":1.25}]}\n'"#,
+        )
+        .unwrap();
+        let cost_manifest = format!(
+            "protocol = 1\nkind = \"costbot\"\ndisplay-name = \"Cost Bot\"\nprocess-names = [\"costbot\"]\nemits = [\"session_start\", \"context\"]\nsetup-doc = \"README.md\"\n[probes]\nspend = [\"/bin/sh\", \"-c\", {probe_cmd}]\n"
+        );
+        let silent_manifest = format!(
+            "protocol = 1\nkind = \"silentbot\"\ndisplay-name = \"Silent Bot\"\nprocess-names = [\"silentbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n[probes]\nspend = [\"/bin/sh\", \"-c\", {probe_cmd}]\n"
+        );
+        let _plugins = rimz::agents::registry::overlay_test_plugins(&[
+            ("costbot", &cost_manifest),
+            ("silentbot", &silent_manifest),
+        ]);
+        let plugin_transcript = dir.path().join("plugin.jsonl");
+        std::fs::write(&plugin_transcript, "{}\n").unwrap();
+
+        let costbot = rimz::agents::definition_by_kind("costbot").unwrap();
+        let cost_prior_empty = make_prior("costbot", &plugin_transcript, None, None);
+        let mut cost_refresh = None;
+        supplement_realtime_cost(
+            costbot,
+            "sess-1",
+            &prices,
+            true,
+            Some(&cost_prior_empty),
+            &mut cost_refresh,
+        );
+        assert_eq!(refresh_total_cost(cost_refresh.as_ref()), Some(1.25));
+
+        // Supplement never drags down a higher prior live cost.
+        let cost_prior_higher = make_prior("costbot", &plugin_transcript, None, Some(2.50));
+        let mut higher_refresh = None;
+        supplement_realtime_cost(
+            costbot,
+            "sess-1",
+            &prices,
+            true,
+            Some(&cost_prior_higher),
+            &mut higher_refresh,
+        );
+        assert!(higher_refresh.is_none());
+
+        let silentbot = rimz::agents::definition_by_kind("silentbot").unwrap();
+        let silent_prior = make_prior("silentbot", &plugin_transcript, None, None);
+        let mut silent_refresh = None;
+        supplement_realtime_cost(
+            silentbot,
+            "sess-1",
+            &prices,
+            true,
+            Some(&silent_prior),
+            &mut silent_refresh,
+        );
+        assert!(silent_refresh.is_none());
+    }
+
     // Capabilities this test double has no behavior for.
     impl rimz::agents::capabilities::InstallationCapability for SessionEndRefreshAdapter {}
     impl rimz::agents::capabilities::LaunchCapability for SessionEndRefreshAdapter {}

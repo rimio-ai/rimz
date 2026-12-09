@@ -1162,7 +1162,7 @@ fn agents_home_definitions_feed_both_profile_catalogues_without_kind_rows() {
     }
 }
 
-fn run_setup_pty(
+pub(super) fn run_setup_pty(
     env: &Env,
     input: &str,
     path: Option<&std::path::Path>,

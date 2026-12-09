@@ -2443,3 +2443,79 @@ fn ledger_sweep_unlinks_its_lock_when_the_ledger_unlink_fails() {
     assert!(ledger.exists());
     assert!(!runtime.shared_account_budget_lock("codex").exists());
 }
+
+#[test]
+fn standing_cap_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let config = MachineConfig::default();
+    let cap: BudgetSpec = "10/day".parse().expect("valid budget spec");
+    let ledger = DailyBudgetLedger {
+        override_spec: Some(cap),
+        ..DailyBudgetLedger::default()
+    };
+    let standing = |kind: &'static str| {
+        let scope = DailyBudgetScope::Account(crate::ids::LoginKey::new(
+            AgentKind::new_unchecked(kind),
+            crate::ids::LoginName::default(),
+        ));
+        scope.standing_cap(&ledger, &config)
+    };
+
+    let mut actual: Vec<_> = builtins
+        .iter()
+        .map(|definition| {
+            let kind = definition.spec().kind;
+            (kind, standing(kind).is_some())
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(
+        actual,
+        [
+            ("amp", false),
+            ("antigravity", false),
+            ("claude", true),
+            ("codex", true),
+            ("copilot", false),
+            ("deepseek", false),
+            ("droid", false),
+            ("grok", true),
+            ("hermes", false),
+            ("kimi", false),
+            ("kiro", false),
+            ("minimax", false),
+            ("muse", false),
+            ("omp", false),
+            ("opencode", true),
+            ("pi", true),
+            ("qoder", false),
+            ("qwen", false),
+        ]
+    );
+
+    let spend_manifest = r#"protocol = 1
+kind = "spendbot"
+display-name = "Spend Bot"
+process-names = ["spendbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[probes]
+spend = ["./spend"]
+"#;
+    let _plugins = crate::agents::registry::overlay_test_plugins(&[
+        (
+            "testbot",
+            crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
+        ),
+        (
+            "minimalbot",
+            crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        ("spendbot", spend_manifest),
+    ]);
+    assert_eq!(standing("spendbot"), Some(cap));
+    assert_eq!(standing("testbot"), None);
+    assert_eq!(standing("minimalbot"), None);
+}
