@@ -1,14 +1,45 @@
-//! Fuzzy subsequence scoring, winning-field selection, and excerpt slicing.
+//! Class-aware fuzzy matching, winning-field selection, and excerpt slicing.
 
 use unicode_width::UnicodeWidthChar;
 
 use super::launch::Profile;
 use super::model::Candidate;
 
+/// Match quality tier: word-boundary contiguous hits outrank mid-word contiguous hits, which
+/// outrank scattered subsequences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum MatchClass {
+    Scattered,
+    Contiguous,
+    WordHit,
+}
+
+/// Whether a searchable field accepts scattered subsequences (`Identity`) or requires a
+/// contiguous run (`Prose`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FieldKind {
+    Identity,
+    Prose,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FuzzyMatch {
+    pub(super) class: MatchClass,
     pub(super) score: i64,
     pub(super) indices: Vec<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FieldMatch<F> {
+    pub(super) field: F,
+    pub(super) priority: usize,
+    pub(super) matched: FuzzyMatch,
+}
+
+impl<F> FieldMatch<F> {
+    pub(super) fn rank(&self) -> (MatchClass, usize, i64) {
+        (self.matched.class, self.priority, self.matched.score)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,25 +53,11 @@ pub(super) enum CardField {
     Description,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct CardMatch {
-    pub(super) field: CardField,
-    pub(super) priority: usize,
-    pub(super) matched: FuzzyMatch,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProfileField {
     Name,
     Model,
     Description,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct ProfileMatch {
-    pub(super) field: ProfileField,
-    pub(super) priority: usize,
-    pub(super) matched: FuzzyMatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,13 +67,6 @@ pub(super) enum WorktreeField {
     Branch,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct WorktreeMatch {
-    pub(super) field: WorktreeField,
-    pub(super) priority: usize,
-    pub(super) matched: FuzzyMatch,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WhereField {
     Label,
@@ -64,44 +74,115 @@ pub(super) enum WhereField {
     Branch,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct WhereMatch {
-    pub(super) field: WhereField,
-    pub(super) priority: usize,
-    pub(super) matched: FuzzyMatch,
+/// Matches `query` against an identity field (word hit, then contiguous, then scattered).
+pub(super) fn fuzzy_match(query: &str, text: &str) -> Option<FuzzyMatch> {
+    match_field(query, text, FieldKind::Identity)
 }
 
-/// Finds the highest-scoring case-insensitive subsequence of `query` in `text`, breaking score
-/// ties in favour of more contiguous matches and then earlier positions. Returned indices are
-/// char offsets into `text`.
-pub(super) fn fuzzy_match(query: &str, text: &str) -> Option<FuzzyMatch> {
+/// Finds the highest-class, highest-scoring case-insensitive match of `query` in `text`.
+///
+/// Word-boundary contiguous runs win over mid-word contiguous runs, which win over scattered
+/// subsequences. Prose fields reject scattered matches. Returned indices are char offsets into
+/// `text`.
+pub(super) fn match_field(query: &str, text: &str, kind: FieldKind) -> Option<FuzzyMatch> {
     let q_chars: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
     if q_chars.is_empty() {
         return Some(FuzzyMatch {
+            class: MatchClass::WordHit,
             score: 0,
             indices: Vec::new(),
         });
     }
-    let t_chars: Vec<(usize, char)> = text
-        .chars()
+    let orig_chars: Vec<char> = text.chars().collect();
+    let t_chars: Vec<(usize, char)> = orig_chars
+        .iter()
         .enumerate()
-        .flat_map(|(orig, ch)| ch.to_lowercase().map(move |lower| (orig, lower)))
+        .flat_map(|(orig, &ch)| ch.to_lowercase().map(move |lower| (orig, lower)))
         .collect();
     if t_chars.len() < q_chars.len() {
         return None;
     }
+
+    let q_len = q_chars.len();
+    let mut first_contiguous: Option<usize> = None;
+    for start in 0..=t_chars.len() - q_len {
+        if t_chars[start..start + q_len]
+            .iter()
+            .zip(&q_chars)
+            .all(|(&(_, tc), &qc)| tc == qc)
+        {
+            if is_word_boundary(&orig_chars, &t_chars, start) {
+                return Some(contiguous_match(
+                    &t_chars,
+                    start,
+                    q_len,
+                    MatchClass::WordHit,
+                ));
+            }
+            if first_contiguous.is_none() {
+                first_contiguous = Some(start);
+            }
+        }
+    }
+    if let Some(start) = first_contiguous {
+        return Some(contiguous_match(
+            &t_chars,
+            start,
+            q_len,
+            MatchClass::Contiguous,
+        ));
+    }
+
+    if kind == FieldKind::Prose {
+        return None;
+    }
+    scattered_match(&q_chars, &t_chars)
+}
+
+fn is_word_boundary(orig_chars: &[char], t_chars: &[(usize, char)], start: usize) -> bool {
+    if start == 0 {
+        return true;
+    }
+    let orig_idx = t_chars[start].0;
+    if orig_idx == t_chars[start - 1].0 {
+        return false;
+    }
+    let prev = orig_chars[orig_idx - 1];
+    prev.is_whitespace() || matches!(prev, '-' | '_' | '/' | '.' | '@' | '#')
+}
+
+fn contiguous_match(
+    t_chars: &[(usize, char)],
+    start: usize,
+    q_len: usize,
+    class: MatchClass,
+) -> FuzzyMatch {
+    let pos_sum: i64 = (start..start + q_len).map(|j| j as i64).sum();
+    let score = -pos_sum + 10 * (q_len.saturating_sub(1) as i64);
+    let mut indices: Vec<usize> = t_chars[start..start + q_len]
+        .iter()
+        .map(|&(orig, _)| orig)
+        .collect();
+    indices.dedup();
+    FuzzyMatch {
+        class,
+        score,
+        indices,
+    }
+}
+
+fn scattered_match(q_chars: &[char], t_chars: &[(usize, char)]) -> Option<FuzzyMatch> {
     // Fast subsequence pre-check so non-matches return without DP allocation.
     {
         let mut cursor = t_chars.iter().map(|&(_, ch)| ch);
-        for &qc in &q_chars {
+        for &qc in q_chars {
             cursor.find(|&tc| tc == qc)?;
         }
     }
 
     let q_len = q_chars.len();
     let t_len = t_chars.len();
-    // Each cell holds (score, contiguous_pairs, prev_t_index) for matching q_chars[i] at
-    // t_chars[j].
+    // Each cell holds (score, contiguous_pairs) for matching q_chars[i] at t_chars[j].
     let mut prev_row: Vec<Option<(i64, usize)>> = vec![None; t_len];
     let mut parents: Vec<Vec<usize>> = vec![vec![0; t_len]; q_len];
 
@@ -168,6 +249,7 @@ pub(super) fn fuzzy_match(query: &str, text: &str) -> Option<FuzzyMatch> {
     }
     positions.dedup();
     Some(FuzzyMatch {
+        class: MatchClass::Scattered,
         score,
         indices: positions,
     })
@@ -178,74 +260,87 @@ pub(super) fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
     fuzzy_match(query, text).map(|matched| matched.score)
 }
 
-pub(super) fn score_card(query: &str, card: &Candidate) -> Option<CardMatch> {
+/// Scores a row's fields in priority order (earlier entries have higher priority) and returns the
+/// winning field decided by match class first, then field priority, then score.
+fn score_fields<F: Copy>(query: &str, fields: &[(F, FieldKind, &str)]) -> Option<FieldMatch<F>> {
+    let &(first_field, _, _) = fields.first()?;
+    let count = fields.len();
     if query.is_empty() {
-        return Some(CardMatch {
-            field: CardField::Label,
-            priority: 7,
+        return Some(FieldMatch {
+            field: first_field,
+            priority: count,
             matched: FuzzyMatch {
+                class: MatchClass::WordHit,
                 score: 0,
                 indices: Vec::new(),
             },
         });
     }
+    fields
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &(field, kind, text))| {
+            if text.is_empty() {
+                return None;
+            }
+            let matched = match_field(query, text, kind)?;
+            Some(FieldMatch {
+                field,
+                priority: count - index,
+                matched,
+            })
+        })
+        .max_by_key(FieldMatch::rank)
+}
+
+pub(super) fn score_card(query: &str, card: &Candidate) -> Option<FieldMatch<CardField>> {
     let pr = card
         .pr
         .map(|number| format!("#{number}"))
         .unwrap_or_default();
-    let fields = [
-        (CardField::Label, card.label.as_str()),
-        (CardField::Name, card.name.as_str()),
-        (CardField::Kind, card.kind.as_str()),
-        (CardField::Worktree, card.worktree.as_str()),
-        (CardField::Branch, card.branch.as_str()),
-        (CardField::Pr, pr.as_str()),
-        (CardField::Description, card.description.as_str()),
-    ];
-    fields
-        .into_iter()
-        .enumerate()
-        .find_map(|(index, (field, text))| {
-            (!text.is_empty())
-                .then(|| fuzzy_match(query, text))
-                .flatten()
-                .map(|matched| CardMatch {
-                    field,
-                    priority: 7 - index,
-                    matched,
-                })
-        })
+    score_fields(
+        query,
+        &[
+            (CardField::Label, FieldKind::Identity, card.label.as_str()),
+            (CardField::Name, FieldKind::Identity, card.name.as_str()),
+            (CardField::Kind, FieldKind::Identity, card.kind.as_str()),
+            (
+                CardField::Worktree,
+                FieldKind::Identity,
+                card.worktree.as_str(),
+            ),
+            (CardField::Branch, FieldKind::Identity, card.branch.as_str()),
+            (CardField::Pr, FieldKind::Identity, pr.as_str()),
+            (
+                CardField::Description,
+                FieldKind::Prose,
+                card.description.as_str(),
+            ),
+        ],
+    )
 }
 
-pub(super) fn score_profile(query: &str, profile: &Profile) -> Option<ProfileMatch> {
-    if query.is_empty() {
-        return Some(ProfileMatch {
-            field: ProfileField::Name,
-            priority: 3,
-            matched: FuzzyMatch {
-                score: 0,
-                indices: Vec::new(),
-            },
-        });
-    }
-    let fields = [
-        (ProfileField::Name, profile.name.as_str()),
-        (ProfileField::Model, profile.model.as_str()),
-        (ProfileField::Description, profile.description.as_str()),
-    ];
-    fields
-        .into_iter()
-        .enumerate()
-        .find_map(|(index, (field, text))| {
-            (!text.is_empty())
-                .then(|| fuzzy_match(query, text))
-                .flatten()
-                .map(|matched| ProfileMatch {
-                    field,
-                    priority: 3 - index,
-                    matched,
-                })
-        })
+pub(super) fn score_profile(query: &str, profile: &Profile) -> Option<FieldMatch<ProfileField>> {
+    score_fields(
+        query,
+        &[
+            (
+                ProfileField::Name,
+                FieldKind::Identity,
+                profile.name.as_str(),
+            ),
+            (
+                ProfileField::Model,
+                FieldKind::Identity,
+                profile.model.as_str(),
+            ),
+            (
+                ProfileField::Description,
+                FieldKind::Prose,
+                profile.description.as_str(),
+            ),
+        ],
+    )
 }
 
 pub(super) fn score_worktree(
@@ -253,35 +348,15 @@ pub(super) fn score_worktree(
     label: &str,
     meta: &str,
     branch: &str,
-) -> Option<WorktreeMatch> {
-    if query.is_empty() {
-        return Some(WorktreeMatch {
-            field: WorktreeField::Label,
-            priority: 3,
-            matched: FuzzyMatch {
-                score: 0,
-                indices: Vec::new(),
-            },
-        });
-    }
-    let fields = [
-        (WorktreeField::Label, label),
-        (WorktreeField::Meta, meta),
-        (WorktreeField::Branch, branch),
-    ];
-    fields
-        .into_iter()
-        .enumerate()
-        .find_map(|(index, (field, text))| {
-            (!text.is_empty())
-                .then(|| fuzzy_match(query, text))
-                .flatten()
-                .map(|matched| WorktreeMatch {
-                    field,
-                    priority: 3 - index,
-                    matched,
-                })
-        })
+) -> Option<FieldMatch<WorktreeField>> {
+    score_fields(
+        query,
+        &[
+            (WorktreeField::Label, FieldKind::Identity, label),
+            (WorktreeField::Meta, FieldKind::Identity, meta),
+            (WorktreeField::Branch, FieldKind::Identity, branch),
+        ],
+    )
 }
 
 pub(super) fn score_where(
@@ -289,35 +364,15 @@ pub(super) fn score_where(
     label: &str,
     detail: &str,
     branch: &str,
-) -> Option<WhereMatch> {
-    if query.is_empty() {
-        return Some(WhereMatch {
-            field: WhereField::Label,
-            priority: 3,
-            matched: FuzzyMatch {
-                score: 0,
-                indices: Vec::new(),
-            },
-        });
-    }
-    let fields = [
-        (WhereField::Label, label),
-        (WhereField::Detail, detail),
-        (WhereField::Branch, branch),
-    ];
-    fields
-        .into_iter()
-        .enumerate()
-        .find_map(|(index, (field, text))| {
-            (!text.is_empty())
-                .then(|| fuzzy_match(query, text))
-                .flatten()
-                .map(|matched| WhereMatch {
-                    field,
-                    priority: 3 - index,
-                    matched,
-                })
-        })
+) -> Option<FieldMatch<WhereField>> {
+    score_fields(
+        query,
+        &[
+            (WhereField::Label, FieldKind::Identity, label),
+            (WhereField::Detail, FieldKind::Prose, detail),
+            (WhereField::Branch, FieldKind::Identity, branch),
+        ],
+    )
 }
 
 /// Slice a description excerpt starting a few words before the first matched character so the

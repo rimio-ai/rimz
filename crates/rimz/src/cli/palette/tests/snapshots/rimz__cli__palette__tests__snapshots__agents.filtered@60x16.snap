@@ -4,8 +4,8 @@ expression: buffer_text(&buffer)
 ---
  [Agents]  + New   > Commands                     rimz-7552
  palette█                                                 6
-  @ux-palette-r1  claude  palette UX round 1        running
-▶ @level-kernel   claude  palette overhaul          running
+▶ @ux-palette-r1  claude  palette UX round 1        running
+  @level-kernel   claude  palette overhaul          running
   @early-flare    claude  palette pop-up brief      success
   @simple-trace   codex   palette launch feasibili… success
   @prompt-mirror  claude  palette capture + latency success
@@ -17,4 +17,4 @@ expression: buffer_text(&buffer)
 
 
  #main · branch main · running
- $ rimz pane focus @level-kernel#main          ⏎ go to pane
+ $ rimz pane focus @ux-palette-r1#main         ⏎ go to pane

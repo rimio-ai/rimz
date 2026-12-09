@@ -123,7 +123,7 @@ fn targeted_style_assertions_in_colour_and_no_colour() {
         if no_color {
             assert_all_reset(&buf);
         }
-        for (y, selected) in [(3, false), (4, true)] {
+        for (y, selected) in [(3, true), (4, false)] {
             let match_x = find_substring_x(&buf, y, "palette");
             let matched = &buf[(match_x, y)];
             let unmatched = &buf[(match_x + 8, y)];

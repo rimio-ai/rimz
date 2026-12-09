@@ -109,6 +109,12 @@ pub(super) struct MatchHighlight {
     pub(super) indices: Vec<usize>,
 }
 
+impl MatchHighlight {
+    fn from_indices(field: MatchField, indices: Vec<usize>) -> Option<Self> {
+        (!indices.is_empty()).then_some(Self { field, indices })
+    }
+}
+
 pub(super) struct Entry {
     pub(super) id: String,
     pub(super) label: String,
@@ -480,7 +486,7 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
 }
 
 /// Commands matching `query` over their displayed text only, keeping group order and ranking by
-/// score within each group (ties in insertion order).
+/// match class then score within each group (ties in insertion order).
 fn ranked_commands(query: &str, entries: Vec<Entry>) -> Vec<Entry> {
     if query.is_empty() {
         return entries;
@@ -490,15 +496,12 @@ fn ranked_commands(query: &str, entries: Vec<Entry>) -> Vec<Entry> {
         .filter_map(|mut entry| {
             let group = entry.group?;
             let matched = fuzzy_match(query, &entry.label)?;
-            entry.highlight = (!matched.indices.is_empty()).then_some(MatchHighlight {
-                field: MatchField::Command,
-                indices: matched.indices,
-            });
-            Some((group, matched.score, entry))
+            entry.highlight = MatchHighlight::from_indices(MatchField::Command, matched.indices);
+            Some((group, matched.class, matched.score, entry))
         })
         .collect::<Vec<_>>();
-    ranked.sort_by_key(|(group, score, _)| (*group, Reverse(*score)));
-    ranked.into_iter().map(|(_, _, entry)| entry).collect()
+    ranked.sort_by_key(|(group, class, score, _)| (*group, Reverse((*class, *score))));
+    ranked.into_iter().map(|(_, _, _, entry)| entry).collect()
 }
 
 fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
@@ -1223,11 +1226,11 @@ impl PaletteState {
                 .iter()
                 .filter_map(|profile| {
                     let matched = score_profile(query, profile)?;
-                    let highlight =
-                        (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
-                            field: MatchField::Profile(matched.field),
-                            indices: matched.matched.indices,
-                        });
+                    let rank = matched.rank();
+                    let highlight = MatchHighlight::from_indices(
+                        MatchField::Profile(matched.field),
+                        matched.matched.indices,
+                    );
                     let entry = Entry {
                         id: format!("profile:{}", profile.name),
                         label: profile.name.clone(),
@@ -1238,7 +1241,7 @@ impl PaletteState {
                         highlight,
                         action: launch(launch_args(&profile.name, place, "", "")),
                     };
-                    Some(((matched.priority, matched.matched.score), entry))
+                    Some((rank, entry))
                 })
                 .collect::<Vec<_>>();
             scored.sort_by_key(|(rank, _)| Reverse(*rank));
@@ -1253,11 +1256,11 @@ impl PaletteState {
                     .filter_map(|option| {
                         let matched =
                             score_where(filter, &option.label, &option.detail, &option.branch)?;
-                        let highlight =
-                            (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
-                                field: MatchField::Where(matched.field),
-                                indices: matched.matched.indices,
-                            });
+                        let rank = matched.rank();
+                        let highlight = MatchHighlight::from_indices(
+                            MatchField::Where(matched.field),
+                            matched.matched.indices,
+                        );
                         let entry = Entry {
                             id: option.place.id(),
                             label: option.label,
@@ -1268,7 +1271,7 @@ impl PaletteState {
                             highlight,
                             action: launch(launch_args(&flow.profile, &option.place, "", "")),
                         };
-                        Some(((matched.priority, matched.matched.score), entry))
+                        Some((rank, entry))
                     })
                     .collect::<Vec<_>>();
                 scored.sort_by_key(|(rank, _)| Reverse(*rank));
@@ -1378,14 +1381,14 @@ impl PaletteState {
             .iter()
             .filter_map(|card| score_card(query, card).map(|matched| (matched, card)))
             .collect::<Vec<_>>();
-        cards.sort_by_key(|(matched, _)| Reverse((matched.priority, matched.matched.score)));
+        cards.sort_by_key(|(matched, _)| Reverse(matched.rank()));
         cards
             .into_iter()
             .map(|(matched, card)| {
-                let highlight = (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
-                    field: MatchField::Card(matched.field),
-                    indices: matched.matched.indices,
-                });
+                let highlight = MatchHighlight::from_indices(
+                    MatchField::Card(matched.field),
+                    matched.matched.indices,
+                );
                 card_entry(card, highlight)
             })
             .collect()
@@ -1418,16 +1421,17 @@ impl PaletteState {
                     None => String::new(),
                 };
                 let matched = score_worktree(query, &label, &meta, &card.branch)?;
-                let highlight = (!matched.matched.indices.is_empty()).then_some(MatchHighlight {
-                    field: MatchField::Worktree(matched.field),
-                    indices: matched.matched.indices,
-                });
+                let rank = matched.rank();
+                let highlight = MatchHighlight::from_indices(
+                    MatchField::Worktree(matched.field),
+                    matched.matched.indices,
+                );
                 let mut entry = card_entry(card, highlight);
                 entry.id = format!("group:{}", card.group_key);
                 entry.label = label;
                 entry.meta = meta;
                 entry.kind = None;
-                Some(((matched.priority, matched.matched.score), entry))
+                Some((rank, entry))
             })
             .collect::<Vec<_>>();
         scored.sort_by_key(|(rank, _)| Reverse(*rank));

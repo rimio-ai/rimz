@@ -874,7 +874,6 @@ fn build_agents_filtered() -> PaletteState {
     let mut state = PaletteState::new(Mode::Cards, Some(pane(1)), SESSION);
     state.refresh(room16(), true);
     state.set_query("palette".to_owned());
-    select_label(&mut state, "@level-kernel");
     state
 }
 
@@ -968,7 +967,6 @@ fn build_commands_filtered() -> PaletteState {
     let mut state = PaletteState::new(Mode::Commands, Some(pane(2)), SESSION);
     state.refresh(room16(), true);
     state.set_query(">st".to_owned());
-    select_label(&mut state, "stats");
     state
 }
 
@@ -1017,14 +1015,12 @@ fn build_new_profiles() -> PaletteState {
 fn build_new_filtered() -> PaletteState {
     let mut state = ready_new(false);
     state.set_query("+brain".to_owned());
-    select_label(&mut state, "brainstormer");
     state
 }
 
 fn build_new_desc_match() -> PaletteState {
     let mut state = ready_new(false);
     state.set_query("+cron".to_owned());
-    select_label(&mut state, "conductor");
     state
 }
 
