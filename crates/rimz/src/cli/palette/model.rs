@@ -16,6 +16,12 @@ use rimz::store::snapshot::{
 
 use super::Mode;
 use super::launch::{LaunchFlow, LaunchSetup, Place, Step, launch_args, places};
+#[cfg(test)]
+pub(super) use super::score::fuzzy_score;
+use super::score::{
+    CardField, ProfileField, WhereField, WorktreeField, fuzzy_match, score_card, score_profile,
+    score_where, score_worktree,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct Candidate {
@@ -33,6 +39,7 @@ pub(super) struct Candidate {
     pub(super) branch: String,
     pub(super) pr: Option<u64>,
     pub(super) group_key: String,
+    pub(super) root_lane: bool,
     /// The checkout the card's agent runs in, which a launch from its pane starts beside.
     pub(super) checkout: Option<PathBuf>,
 }
@@ -74,12 +81,37 @@ fn shell_word(word: &str) -> Cow<'_, str> {
     shlex::try_quote(word).unwrap_or(Cow::Borrowed(word))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CommandGroup {
+    Target,
+    Room,
+    Sidebar,
+    EveryLiveRoom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MatchField {
+    Card(CardField),
+    Profile(ProfileField),
+    Worktree(WorktreeField),
+    Where(WhereField),
+    Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MatchHighlight {
+    pub(super) field: MatchField,
+    pub(super) indices: Vec<usize>,
+}
+
 pub(super) struct Entry {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) meta: String,
     pub(super) detail: String,
     pub(super) kind: Option<String>,
+    pub(super) group: Option<CommandGroup>,
+    pub(super) highlight: Option<MatchHighlight>,
     pub(super) action: Option<Action>,
 }
 
@@ -155,7 +187,7 @@ impl<'a> Roster<'a> {
         };
         Identity {
             target: self.target(agent, pane),
-            label: agent_handle(agent, &self.peers, true),
+            label: agent_handle(agent, &self.peers, false),
             name: agent.name.clone().unwrap_or_default(),
             agent: true,
             compact: find_definition(agent.kind.as_str()).is_some_and(|definition| {
@@ -236,7 +268,7 @@ fn row_card(
         compact,
         label,
         name,
-        kind: row.name.clone(),
+        kind: row.as_agent().map(|_| row.name.clone()).unwrap_or_default(),
         status: status.to_owned(),
         description: description
             .and_then(single_line_description)
@@ -245,6 +277,7 @@ fn row_card(
         branch: row.worktree_branch.clone().unwrap_or_default(),
         pr: group.pr_number,
         group_key: group.key.clone(),
+        root_lane: group.root_lane,
         checkout: row.lane_path().map(PathBuf::from),
     }
 }
@@ -309,6 +342,7 @@ fn child_card(
         branch: branch.clone().unwrap_or_default(),
         pr: home.and_then(|home| home.pr_number),
         group_key: home.map_or_else(|| format!("lane:{worktree}"), |home| home.key.clone()),
+        root_lane: home.is_some_and(|home| home.root_lane),
         worktree,
         checkout: state
             .and_then(AgentState::lane_path)
@@ -317,31 +351,22 @@ fn child_card(
     }
 }
 
-pub(super) fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
-    let text = text.to_lowercase();
-    let mut letters = text.chars().enumerate();
-    let mut score = 0;
-    let mut previous = None;
-    for letter in query.to_lowercase().chars() {
-        let (position, _) = letters.find(|(_, candidate)| *candidate == letter)?;
-        score -= position as i64;
-        if previous.is_some_and(|previous| previous + 1 == position) {
-            score += 10;
-        }
-        previous = Some(position);
-    }
-    Some(score)
-}
-
-fn command(args: Vec<String>, effect: Effect) -> Entry {
+fn command(
+    label: impl Into<String>,
+    group: CommandGroup,
+    args: Vec<String>,
+    effect: Effect,
+) -> Entry {
     let action = Action { args, effect };
-    let label = action.command_line();
+    let id = action.command_line();
     Entry {
-        id: label.clone(),
-        label,
+        id,
+        label: label.into(),
         meta: String::new(),
         detail: String::new(),
         kind: None,
+        group: Some(group),
+        highlight: None,
         action: Some(action),
     }
 }
@@ -351,6 +376,8 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
     if let Some(target) = target {
         if target.pane.is_some() {
             entries.push(command(
+                "pane focus",
+                CommandGroup::Target,
                 vec!["pane".into(), "focus".into(), target.target.clone()],
                 Effect::Act,
             ));
@@ -365,27 +392,38 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
                     } else {
                         Effect::Act
                     };
-                    if verb == "logs" {
+                    let display = if verb == "logs" {
                         args.extend(["-n".into(), "40".into()]);
-                    }
-                    entries.push(command(args, effect));
+                        "agents logs -n 40".to_owned()
+                    } else {
+                        format!("agents {verb}")
+                    };
+                    entries.push(command(display, CommandGroup::Target, args, effect));
                 }
             }
             entries.push(command(
+                "pane capture",
+                CommandGroup::Target,
                 vec!["pane".into(), "capture".into(), target.target.clone()],
                 Effect::Show,
             ));
         } else {
             entries.push(command(
+                "agents resume",
+                CommandGroup::Target,
                 vec!["agents".into(), "resume".into(), format!("@{}", target.id)],
                 Effect::Act,
             ));
             if target.agent {
                 entries.push(command(
+                    "agents show",
+                    CommandGroup::Target,
                     vec!["agents".into(), "show".into(), target.target.clone()],
                     Effect::Show,
                 ));
                 entries.push(command(
+                    "agents logs -n 40",
+                    CommandGroup::Target,
                     vec![
                         "agents".into(),
                         "logs".into(),
@@ -406,7 +444,10 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
         vec!["doctor"],
         vec!["stats"],
     ] {
+        let display = args.join(" ");
         entries.push(command(
+            display,
+            CommandGroup::Room,
             args.into_iter().map(str::to_owned).collect(),
             Effect::Show,
         ));
@@ -420,33 +461,68 @@ pub(super) fn command_entries(target: Option<&Candidate>, session: &str) -> Vec<
     .chain([vec!["last".into()]])
     {
         args.insert(0, "sidebar".into());
+        let display = args.join(" ");
         args.extend(["--session-name".into(), session.to_owned()]);
-        entries.push(command(args, Effect::Act));
+        entries.push(command(display, CommandGroup::Sidebar, args, Effect::Act));
     }
     entries.push(command(
+        "sidebar repair",
+        CommandGroup::EveryLiveRoom,
         vec!["sidebar".into(), "repair".into()],
         Effect::Act,
     ));
     entries
 }
 
-/// Entries matching `query` over their label, meta and detail, best first, ties in order.
-fn ranked(query: &str, entries: impl IntoIterator<Item = Entry>) -> Vec<Entry> {
-    let mut ranked = entries
-        .into_iter()
-        .filter_map(|entry| {
-            fuzzy_score(
-                query,
-                &format!("{} {} {}", entry.label, entry.meta, entry.detail),
-            )
-            .map(|score| (score, entry))
-        })
-        .collect::<Vec<_>>();
-    ranked.sort_by_key(|(score, _)| Reverse(*score));
-    ranked.into_iter().map(|(_, entry)| entry).collect()
+/// Commands matching `query` over their displayed text only, keeping group order and ranking by
+/// score within each group (ties in insertion order).
+fn ranked_commands(query: &str, entries: Vec<Entry>) -> Vec<Entry> {
+    if query.is_empty() {
+        return entries;
+    }
+    let mut out = Vec::new();
+    for group in [
+        CommandGroup::Target,
+        CommandGroup::Room,
+        CommandGroup::Sidebar,
+        CommandGroup::EveryLiveRoom,
+    ] {
+        let mut group_matches = entries
+            .iter()
+            .filter(|entry| entry.group == Some(group))
+            .filter_map(|entry| {
+                fuzzy_match(query, &entry.label).map(|matched| {
+                    let mut entry = Entry {
+                        id: entry.id.clone(),
+                        label: entry.label.clone(),
+                        meta: entry.meta.clone(),
+                        detail: entry.detail.clone(),
+                        kind: entry.kind.clone(),
+                        group: entry.group,
+                        highlight: Some(MatchHighlight {
+                            field: MatchField::Command,
+                            indices: matched.indices,
+                        }),
+                        action: entry.action.clone(),
+                    };
+                    if entry
+                        .highlight
+                        .as_ref()
+                        .is_some_and(|h| h.indices.is_empty())
+                    {
+                        entry.highlight = None;
+                    }
+                    (matched.score, entry)
+                })
+            })
+            .collect::<Vec<_>>();
+        group_matches.sort_by_key(|(score, _)| Reverse(*score));
+        out.extend(group_matches.into_iter().map(|(_, entry)| entry));
+    }
+    out
 }
 
-fn card_entry(card: &Candidate) -> Entry {
+fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
     let mut details = vec![
         card.name.clone(),
         card.description.clone(),
@@ -465,7 +541,9 @@ fn card_entry(card: &Candidate) -> Entry {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("  "),
-        kind: Some(card.kind.clone()),
+        kind: (!card.kind.is_empty()).then(|| card.kind.clone()),
+        group: None,
+        highlight,
         action: Some(if card.pane.is_some() {
             Action {
                 args: vec!["pane".into(), "focus".into(), card.target.clone()],
@@ -478,21 +556,6 @@ fn card_entry(card: &Candidate) -> Entry {
             }
         }),
     }
-}
-
-fn card_score(query: &str, card: &Candidate) -> Option<(usize, i64)> {
-    [
-        card.label.as_str(),
-        &card.name,
-        &card.kind,
-        &card.worktree,
-        &card.branch,
-        &card.pr.map(|pr| pr.to_string()).unwrap_or_default(),
-        &card.description,
-    ]
-    .into_iter()
-    .enumerate()
-    .find_map(|(index, field)| fuzzy_score(query, field).map(|score| (7 - index, score)))
 }
 
 /// The new id of a card whose row was republished on the same pane: a row moves from a pane or
@@ -671,6 +734,8 @@ impl PaletteState {
                 meta: String::new(),
                 detail: String::new(),
                 kind: None,
+                group: None,
+                highlight: None,
                 action: None,
             }];
         }
@@ -684,36 +749,66 @@ impl PaletteState {
         };
         let Some(flow) = &self.flow else {
             let place = &places[self.launch.default_place(&places)].0;
-            let entries = self.launch.profiles.iter().map(|profile| Entry {
-                id: format!("profile:{}", profile.name),
-                label: profile.name.clone(),
-                meta: profile.model.clone(),
-                detail: profile.description.clone(),
-                kind: None,
-                action: launch(launch_args(&profile.name, place, "", "")),
-            });
-            return ranked(query, entries);
+            let mut scored = self
+                .launch
+                .profiles
+                .iter()
+                .filter_map(|profile| {
+                    let matched = score_profile(query, profile)?;
+                    let highlight = (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                        field: MatchField::Profile(matched.field),
+                        indices: matched.matched.indices,
+                    });
+                    let entry = Entry {
+                        id: format!("profile:{}", profile.name),
+                        label: profile.name.clone(),
+                        meta: profile.model.clone(),
+                        detail: profile.description.clone(),
+                        kind: None,
+                        group: None,
+                        highlight,
+                        action: launch(launch_args(&profile.name, place, "", "")),
+                    };
+                    Some(((matched.priority, matched.matched.score), entry))
+                })
+                .collect::<Vec<_>>();
+            scored.sort_by_key(|(rank, _)| Reverse(*rank));
+            return scored.into_iter().map(|(_, entry)| entry).collect();
         };
         let place = flow.place.clone().unwrap_or(Place::Root);
         match flow.step {
             Step::Where => {
-                let entries =
-                    places
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, (place, label, detail))| Entry {
+                let filter = flow.filter.trim();
+                let mut scored = places
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(index, (place, label, detail))| {
+                        let meta = if index == 0 && place != Place::New {
+                            "current".to_owned()
+                        } else {
+                            String::new()
+                        };
+                        let matched = score_where(filter, &label, &meta, &detail)?;
+                        let highlight =
+                            (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                                field: MatchField::Where(matched.field),
+                                indices: matched.matched.indices,
+                            });
+                        let entry = Entry {
                             id: place.id(),
                             label,
-                            meta: if index == 0 && place != Place::New {
-                                "current".to_owned()
-                            } else {
-                                String::new()
-                            },
+                            meta,
                             detail,
                             kind: None,
+                            group: None,
+                            highlight,
                             action: launch(launch_args(&flow.profile, &place, "", "")),
-                        });
-                ranked(&flow.filter, entries)
+                        };
+                        Some(((matched.priority, matched.matched.score), entry))
+                    })
+                    .collect::<Vec<_>>();
+                scored.sort_by_key(|(rank, _)| Reverse(*rank));
+                scored.into_iter().map(|(_, entry)| entry).collect()
             }
             Step::Name => {
                 let name = flow.name.trim();
@@ -730,6 +825,8 @@ impl PaletteState {
                     meta: "new worktree from trunk".to_owned(),
                     detail: String::new(),
                     kind: None,
+                    group: None,
+                    highlight: None,
                     action: refusal
                         .is_none()
                         .then(|| launch(launch_args(&flow.profile, &place, name, "")))
@@ -746,6 +843,8 @@ impl PaletteState {
                     flow.prompt.clone()
                 },
                 kind: None,
+                group: None,
+                highlight: None,
                 action: launch(launch_args(
                     &flow.profile,
                     &place,
@@ -796,25 +895,30 @@ impl PaletteState {
             .strip_prefix(mode.prefix())
             .unwrap_or(&self.query)
             .trim();
-        let entries = match mode {
-            Mode::Cards => return self.card_entries(query),
-            Mode::Commands => command_entries(self.target(), &self.session),
-            Mode::Worktrees => self.worktree_entries(),
-            Mode::New => return self.launch_entries(query),
-        };
-        ranked(query, entries)
+        match mode {
+            Mode::Cards => self.card_entries(query),
+            Mode::Commands => ranked_commands(query, command_entries(self.target(), &self.session)),
+            Mode::Worktrees => self.worktree_entries(query),
+            Mode::New => self.launch_entries(query),
+        }
     }
 
     fn card_entries(&self, query: &str) -> Vec<Entry> {
         let mut cards = self
             .cards
             .iter()
-            .filter_map(|card| card_score(query, card).map(|score| (score, card)))
+            .filter_map(|card| score_card(query, card).map(|matched| (matched, card)))
             .collect::<Vec<_>>();
-        cards.sort_by_key(|(score, _)| Reverse(*score));
+        cards.sort_by_key(|(matched, _)| Reverse((matched.priority, matched.matched.score)));
         cards
             .into_iter()
-            .map(|(_, card)| card_entry(card))
+            .map(|(matched, card)| {
+                let highlight = (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                    field: MatchField::Card(matched.field),
+                    indices: matched.matched.indices,
+                });
+                card_entry(card, highlight)
+            })
             .collect()
     }
 
@@ -831,19 +935,34 @@ impl PaletteState {
             })
     }
 
-    fn worktree_entries(&self) -> Vec<Entry> {
+    fn worktree_entries(&self, query: &str) -> Vec<Entry> {
         let mut seen = HashSet::new();
-        self.cards
+        let mut scored = self
+            .cards
             .iter()
             .filter(|card| card.pane.is_some() && seen.insert(&card.group_key))
-            .map(|card| {
-                let mut entry = card_entry(card);
+            .filter_map(|card| {
+                let label = format!("#{}", card.worktree);
+                let meta = match card.pr {
+                    Some(pr) => format!("PR #{pr}"),
+                    None if card.root_lane => "root".to_owned(),
+                    None => String::new(),
+                };
+                let matched = score_worktree(query, &label, &meta, &card.branch)?;
+                let highlight = (!matched.matched.indices.is_empty()).then(|| MatchHighlight {
+                    field: MatchField::Worktree(matched.field),
+                    indices: matched.matched.indices,
+                });
+                let mut entry = card_entry(card, highlight);
                 entry.id = format!("group:{}", card.group_key);
-                entry.label = format!("#{}", card.worktree);
+                entry.label = label;
+                entry.meta = meta;
                 entry.kind = None;
-                entry
+                Some(((matched.priority, matched.matched.score), entry))
             })
-            .collect()
+            .collect::<Vec<_>>();
+        scored.sort_by_key(|(rank, _)| Reverse(*rank));
+        scored.into_iter().map(|(_, entry)| entry).collect()
     }
 
     pub(super) fn move_selection(&mut self, delta: isize) {

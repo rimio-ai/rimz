@@ -14,6 +14,10 @@ use rimz::store::snapshot::{
 
 use super::launch::*;
 use super::model::*;
+use super::score::{
+    CardField, ProfileField, description_excerpt, fuzzy_match, score_card, score_profile,
+    score_where, score_worktree,
+};
 use super::*;
 use std::path::PathBuf;
 
@@ -135,6 +139,7 @@ fn cards() -> Vec<Candidate> {
             branch: "feature/keyboard".to_owned(),
             pr: Some(42),
             group_key: "feature".to_owned(),
+            root_lane: false,
             checkout: None,
         })
         .collect()
@@ -720,22 +725,39 @@ fn sidebar_navigation_is_a_room_action_independent_of_the_palette_target() {
     let mut process = source[0].clone();
     process.agent = false;
     let mut expected = vec![
-        "rimz sidebar walk next --session-name room".to_owned(),
-        "rimz sidebar walk prev --session-name room".to_owned(),
+        (
+            "sidebar walk next".to_owned(),
+            "rimz sidebar walk next --session-name room".to_owned(),
+        ),
+        (
+            "sidebar walk prev".to_owned(),
+            "rimz sidebar walk prev --session-name room".to_owned(),
+        ),
     ];
-    expected.extend((1..=9).map(|n| format!("rimz sidebar slot {n} --session-name room")));
-    expected.push("rimz sidebar last --session-name room".to_owned());
+    expected.extend((1..=9).map(|n| {
+        (
+            format!("sidebar slot {n}"),
+            format!("rimz sidebar slot {n} --session-name room"),
+        )
+    }));
+    expected.push((
+        "sidebar last".to_owned(),
+        "rimz sidebar last --session-name room".to_owned(),
+    ));
     let expected = expected
         .into_iter()
-        .map(|label| (label, Effect::Act))
+        .map(|(label, cmd)| (label, cmd, Effect::Act))
         .collect::<Vec<_>>();
     let actual = [Some(&source[0]), Some(&process), None].map(|target| {
         command_entries(target, "room")
             .into_iter()
             .filter_map(|entry| {
                 let action = entry.action.unwrap();
-                (action.args[0] == "sidebar" && action.args[1] != "repair")
-                    .then_some((entry.label, action.effect))
+                (action.args[0] == "sidebar" && action.args[1] != "repair").then_some((
+                    entry.label,
+                    action.command_line(),
+                    action.effect,
+                ))
             })
             .collect::<Vec<_>>()
     });
@@ -1539,4 +1561,130 @@ compact-command = "/compact"
         assert_eq!(found.len(), 1, "plugin {kind}");
         assert_eq!(found[0].compact, expected, "plugin {kind}");
     }
+}
+
+#[test]
+fn fuzzy_match_returns_matched_char_indices_and_handles_case() {
+    let empty = fuzzy_match("", "anything").expect("empty query matches");
+    assert_eq!(empty.score, 0);
+    assert!(empty.indices.is_empty());
+
+    let matched = fuzzy_match("cpe", "Card Popup Engine").expect("subsequence matches");
+    assert_eq!(matched.indices, vec![0, 5, 11]);
+    assert!(fuzzy_match("cxz", "Card Popup Engine").is_none());
+
+    let contiguous = fuzzy_match("pal", "palette").expect("prefix matches");
+    let scattered = fuzzy_match("pal", "p_a_l").expect("scattered matches");
+    assert_eq!(contiguous.indices, vec![0, 1, 2]);
+    assert_eq!(scattered.indices, vec![0, 2, 4]);
+    assert!(contiguous.score > scattered.score);
+}
+
+#[test]
+fn score_card_reports_winning_field_in_priority_order_with_spans() {
+    let mut card = cards().remove(0);
+    card.label = "@tidy-valley".to_owned();
+    card.name = "pet-fox".to_owned();
+    card.kind = "claude".to_owned();
+    card.worktree = "engine-dedup".to_owned();
+    card.branch = "fix/engine-branch".to_owned();
+    card.pr = Some(2149);
+    card.description = "cli engine debt".to_owned();
+
+    let by_label = score_card("tidy", &card).expect("label match");
+    assert_eq!(by_label.field, CardField::Label);
+    assert_eq!(by_label.matched.indices, vec![1, 2, 3, 4]);
+
+    let by_name = score_card("fox", &card).expect("pet name match");
+    assert_eq!(by_name.field, CardField::Name);
+    assert_eq!(by_name.matched.indices, vec![4, 5, 6]);
+
+    let by_kind = score_card("clau", &card).expect("kind match");
+    assert_eq!(by_kind.field, CardField::Kind);
+    assert_eq!(by_kind.matched.indices, vec![0, 1, 2, 3]);
+
+    let by_worktree = score_card("engine", &card).expect("worktree wins before branch/desc");
+    assert_eq!(by_worktree.field, CardField::Worktree);
+    assert_eq!(by_worktree.matched.indices, vec![0, 1, 2, 3, 4, 5]);
+
+    let by_branch = score_card("fix/", &card).expect("branch match");
+    assert_eq!(by_branch.field, CardField::Branch);
+    assert_eq!(by_branch.matched.indices, vec![0, 1, 2, 3]);
+
+    let by_pr_digits = score_card("2149", &card).expect("pr digits match");
+    assert_eq!(by_pr_digits.field, CardField::Pr);
+    assert_eq!(by_pr_digits.matched.indices, vec![1, 2, 3, 4]);
+
+    let by_pr_hash = score_card("#2149", &card).expect("pr hash match");
+    assert_eq!(by_pr_hash.field, CardField::Pr);
+    assert_eq!(by_pr_hash.matched.indices, vec![0, 1, 2, 3, 4]);
+
+    let by_desc = score_card("debt", &card).expect("description match");
+    assert_eq!(by_desc.field, CardField::Description);
+    assert_eq!(by_desc.matched.indices, vec![11, 12, 13, 14]);
+}
+
+#[test]
+fn score_profile_reports_winning_field_and_description_excerpt_frames_match() {
+    let profile = Profile {
+        name: "conductor".to_owned(),
+        model: "neon".to_owned(),
+        description: "Designs, writes, or fixes RimZ schedules (cron or condition loop tasks) and workflows (workflow.js, step prompts, checks, and replay tests).".to_owned(),
+    };
+    let by_name = score_profile("cond", &profile).expect("name match");
+    assert_eq!(by_name.field, ProfileField::Name);
+    assert_eq!(by_name.matched.indices, vec![0, 1, 2, 3]);
+
+    let by_model = score_profile("neon", &profile).expect("model match");
+    assert_eq!(by_model.field, ProfileField::Model);
+    assert_eq!(by_model.matched.indices, vec![0, 1, 2, 3]);
+
+    let by_desc = score_profile("cron", &profile).expect("description match");
+    assert_eq!(by_desc.field, ProfileField::Description);
+
+    let (excerpt, indices) =
+        description_excerpt(&profile.description, &by_desc.matched.indices, 39);
+    assert_eq!(excerpt, "…RimZ schedules (cron or condition loo…");
+    let chars: Vec<char> = excerpt.chars().collect();
+    let highlighted: String = indices.iter().map(|&idx| chars[idx]).collect();
+    assert_eq!(highlighted, "cron");
+
+    let (head, head_indices) = description_excerpt(&profile.description, &[0, 1, 2], 20);
+    assert!(
+        head.starts_with("Des"),
+        "start match needs no leading ellipsis: {head}"
+    );
+    assert_eq!(head_indices, vec![0, 1, 2]);
+}
+
+#[test]
+fn commands_match_displayed_text_without_rimz_room_pin_or_target() {
+    let mut state = PaletteState::new(Mode::Commands, Some(pane(1)), "rimz-7552");
+    state.refresh(cards(), true);
+
+    for hidden in [">session", ">rimz", ">@coder", ">7552"] {
+        state.set_query(hidden.to_owned());
+        assert!(
+            state.entries().is_empty(),
+            "{hidden} must not match hidden argv segments: {:?}",
+            labels(&state)
+        );
+    }
+
+    state.set_query(">sidebar walk next".to_owned());
+    let entries = state.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label, "sidebar walk next");
+    assert_eq!(
+        state.footer(),
+        "$ rimz sidebar walk next --session-name rimz-7552"
+    );
+
+    state.set_query(">restart".to_owned());
+    let entries = state.entries();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].label, "agents restart");
+    assert_eq!(state.footer(), "$ rimz agents restart @coder#feature");
+
+    let _ = (score_worktree, score_where);
 }
