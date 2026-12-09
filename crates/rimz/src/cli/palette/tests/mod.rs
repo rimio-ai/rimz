@@ -1749,11 +1749,20 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     assert_eq!(state.query, "");
     assert_eq!(state.input_mode, InputMode::Typing);
 
-    // Arrows, Ctrl-n/p, PgDn/PgUp move selection while typing; Tab, Shift-Tab, Ctrl-j/k do nothing.
+    // Arrows, Ctrl-n/p, Ctrl-j/k, PgDn/PgUp move selection while typing; Tab and Shift-Tab do
+    // nothing.
     state.handle_key(KeyCode::Down, KeyModifiers::NONE, 4);
     assert_eq!(state.selected, 1);
     state.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL, 4);
     assert_eq!(state.selected, 2);
+    state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 4);
+    assert_eq!(state.selected, 3);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.query, "");
+    state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 4);
+    assert_eq!(state.selected, 2);
+    assert_eq!(state.input_mode, InputMode::Typing);
+    assert_eq!(state.query, "");
     state.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL, 4);
     assert_eq!(state.selected, 1);
     state.handle_key(KeyCode::Up, KeyModifiers::NONE, 4);
@@ -1765,15 +1774,13 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     for (code, mods) in [
         (KeyCode::Tab, KeyModifiers::NONE),
         (KeyCode::BackTab, KeyModifiers::SHIFT),
-        (KeyCode::Char('j'), KeyModifiers::CONTROL),
-        (KeyCode::Char('k'), KeyModifiers::CONTROL),
     ] {
         assert_eq!(state.handle_key(code, mods, 4), KeyOutcome::Continue);
         assert_eq!(state.selected, 0);
         assert_eq!(state.query, "");
     }
 
-    // Esc enters Navigating; plain j/k move, `/` returns to Typing without inserting,
+    // Esc enters Navigating; plain j/k and Ctrl-j/k move, `/` returns to Typing without inserting,
     // other printables return to Typing and insert, Backspace returns to Typing and erases.
     assert_eq!(
         state.handle_key(KeyCode::Esc, KeyModifiers::NONE, 4),
@@ -1782,6 +1789,18 @@ fn key_state_machine_filters_in_typing_and_navigates_with_jk_slash_ctrl_u_and_pa
     assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 4);
     assert_eq!(state.selected, 1);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 4),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.selected, 2);
+    assert_eq!(state.input_mode, InputMode::Navigating);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 4),
+        KeyOutcome::Continue
+    );
+    assert_eq!(state.selected, 1);
+    assert_eq!(state.input_mode, InputMode::Navigating);
     state.handle_key(KeyCode::Char('k'), KeyModifiers::NONE, 4);
     assert_eq!(state.selected, 0);
     state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE, 4);
@@ -1945,6 +1964,14 @@ fn loading_state_keeps_typed_filter_blocks_enter_and_selects_first_match_on_arri
         KeyOutcome::Continue
     );
     assert_eq!(
+        state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
         state.handle_key(KeyCode::Enter, KeyModifiers::NONE, 10),
         KeyOutcome::Continue
     );
@@ -2080,6 +2107,14 @@ fn launch_loader_keeps_typed_text_blocks_enter_flips_slow_at_150ms_and_selects_f
     assert_eq!(state.query, "+rev");
     assert_eq!(
         state.handle_key(KeyCode::Down, KeyModifiers::NONE, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('j'), KeyModifiers::CONTROL, 10),
+        KeyOutcome::Continue
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('k'), KeyModifiers::CONTROL, 10),
         KeyOutcome::Continue
     );
     assert_eq!(

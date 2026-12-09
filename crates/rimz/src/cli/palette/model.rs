@@ -792,8 +792,8 @@ impl PaletteState {
             (KeyCode::Char('c'), mods) if mods.contains(KeyModifiers::CONTROL) => KeyOutcome::Close,
             (KeyCode::Esc, _) => self.handle_esc(),
             (KeyCode::Tab | KeyCode::BackTab, _) => KeyOutcome::Continue,
-            // Ctrl-j/Ctrl-k stay unbound in T1 until the live mux probe reports (T4).
             (KeyCode::Char('j' | 'k'), mods) if mods.contains(KeyModifiers::CONTROL) => {
+                self.move_selection(if code == KeyCode::Char('j') { 1 } else { -1 });
                 KeyOutcome::Continue
             }
             (KeyCode::Up, _) => {
