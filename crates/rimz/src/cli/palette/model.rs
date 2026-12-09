@@ -686,8 +686,7 @@ impl PaletteState {
     }
 
     /// Transitions `Loading { slow: false }` to `Loading { slow: true }` after the 150 ms
-    /// threshold; returns whether the state changed. Called by T2's off-thread launch loader.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// threshold; returns whether the state changed.
     pub(super) fn mark_launch_loading_slow(&mut self) -> bool {
         if let LaunchDataState::Loading { slow } = &mut self.launch
             && !*slow

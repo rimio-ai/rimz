@@ -11,6 +11,7 @@ mod tests;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -36,6 +37,95 @@ use ui::{PaletteTheme, render};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const EVENT_POLL: Duration = Duration::from_millis(250);
+const LAUNCH_LOADING_SLOW_AFTER: Duration = Duration::from_millis(150);
+const LAUNCH_POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+enum LaunchLoader {
+    Idle,
+    Pending {
+        started: Instant,
+        rx: mpsc::Receiver<LaunchDataState>,
+    },
+    Done,
+}
+
+impl LaunchLoader {
+    fn new() -> Self {
+        Self::Idle
+    }
+
+    fn ensure_started(
+        &mut self,
+        workspace: &ResolvedWorkspace,
+        mux: MuxName,
+        new_worktree: bool,
+        state: &mut PaletteState,
+    ) {
+        if !matches!(self, Self::Idle) {
+            return;
+        }
+        let workspace = workspace.clone();
+        self.start_with(Instant::now(), state, move || {
+            load_launch(&workspace, mux, new_worktree)
+        });
+    }
+
+    fn start_with(
+        &mut self,
+        started: Instant,
+        state: &mut PaletteState,
+        work: impl FnOnce() -> LaunchDataState + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        match std::thread::Builder::new()
+            .name("rimz-palette-launch".to_owned())
+            .spawn(move || {
+                let _ = tx.send(work());
+            }) {
+            Ok(_) => *self = Self::Pending { started, rx },
+            Err(error) => {
+                *self = Self::Done;
+                state.set_launch_state(LaunchDataState::ConfigError(format!(
+                    "loading machine config: {error}"
+                )));
+            }
+        }
+    }
+
+    fn poll(&mut self, now: Instant, state: &mut PaletteState) -> bool {
+        let Self::Pending { started, rx } = self else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(data) => {
+                *self = Self::Done;
+                state.set_launch_state(data);
+                true
+            }
+            Err(TryRecvError::Disconnected) => {
+                *self = Self::Done;
+                state.set_launch_state(LaunchDataState::ConfigError(
+                    "loading machine config: launch loader stopped unexpectedly".to_owned(),
+                ));
+                true
+            }
+            Err(TryRecvError::Empty) => {
+                if now.duration_since(*started) >= LAUNCH_LOADING_SLOW_AFTER {
+                    state.mark_launch_loading_slow()
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn poll_timeout(&self, default: Duration) -> Duration {
+        match self {
+            Self::Pending { .. } => default.min(LAUNCH_POLL_INTERVAL),
+            Self::Idle | Self::Done => default,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum Mode {
@@ -337,14 +427,17 @@ fn run_terminal(
     let mut reader =
         PublishedSnapshotReader::new(ctx.runtime().clone(), &ctx.workspace.session_name, None);
     let last_launch = ctx.runtime().palette_last_launch_path();
-    let mut launch_loaded = false;
+    let mut launch_loader = LaunchLoader::new();
     let mut next_refresh = Instant::now();
+    // Opening in `+` draws the empty launch frame before reading the room snapshot or waiting
+    // on profiles, overlapping the first snapshot read with the launch worker.
+    let mut defer_first_refresh = mode == Mode::New;
     loop {
-        if !launch_loaded && state.mode() == Mode::New {
-            state.set_launch_state(load_launch(ctx, mux, new_worktree));
-            launch_loaded = true;
+        if state.mode() == Mode::New {
+            launch_loader.ensure_started(&ctx.workspace, mux, new_worktree, &mut state);
         }
-        if Instant::now() >= next_refresh {
+        launch_loader.poll(Instant::now(), &mut state);
+        if !defer_first_refresh && Instant::now() >= next_refresh {
             refresh(&mut state, &mut reader, ctx);
             next_refresh = Instant::now() + REFRESH_INTERVAL;
         }
@@ -353,7 +446,15 @@ fn run_terminal(
             page_size = ui::body_height(frame.area());
             render(frame, &mut state, &theme);
         })?;
-        if !event::poll(EVENT_POLL)? {
+        if defer_first_refresh {
+            defer_first_refresh = false;
+            refresh(&mut state, &mut reader, ctx);
+            next_refresh = Instant::now() + REFRESH_INTERVAL;
+            if launch_loader.poll(Instant::now(), &mut state) {
+                continue;
+            }
+        }
+        if !event::poll(launch_loader.poll_timeout(EVENT_POLL))? {
             continue;
         }
         let Event::Key(key) = event::read()? else {
@@ -402,17 +503,17 @@ fn refresh(state: &mut PaletteState, reader: &mut PublishedSnapshotReader, ctx: 
     }
 }
 
-/// Reads the `+` mode's inputs the first time the palette enters it, so other modes open without
-/// loading definitions or listing worktrees.
-fn load_launch(ctx: &Ctx, mux: MuxName, new_worktree: bool) -> LaunchDataState {
-    if let Err(error) = rimz::room::require_live_mux(Some(mux), &ctx.workspace) {
+/// Loads the `+` mode's live-room check, profiles, and managed worktrees off the draw path the
+/// first time the palette enters `+`.
+fn load_launch(workspace: &ResolvedWorkspace, mux: MuxName, new_worktree: bool) -> LaunchDataState {
+    if let Err(error) = rimz::room::require_live_mux(Some(mux), workspace) {
         return LaunchDataState::NoLiveRoom(error.to_string());
     }
     match MachineConfig::load_with_agent_spec_sources() {
         Ok((machine, sources)) => LaunchDataState::Ready(launch_setup(
             &machine,
             &sources,
-            &ctx.workspace.project_root,
+            &workspace.project_root,
             new_worktree,
         )),
         Err(error) => LaunchDataState::ConfigError(format!("loading machine config: {error:#}")),
