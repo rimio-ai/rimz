@@ -855,7 +855,7 @@ fn merge_bound_local_session(
         if local_observation_is_current(&state, observation)
             && let LocalSessionProjection::Lifecycle(projection) = &observation.projection
         {
-            apply_local_lifecycle(&mut state, observation, projection);
+            apply_local_lifecycle(&mut state, observation, projection, true);
         }
     } else {
         state.ping_turn = false;
@@ -883,7 +883,7 @@ fn merge_bound_local_session(
                 state.turn_started_at = observation.first_event_at;
                 state.user_turn_started_at = observation.first_event_at;
                 state.keepalive_since = None;
-                apply_local_lifecycle(&mut state, observation, projection);
+                apply_local_lifecycle(&mut state, observation, projection, false);
             }
         }
         state.registered_at = Some(observation.created_at);
@@ -895,7 +895,16 @@ fn apply_local_lifecycle(
     state: &mut AgentState,
     observation: &LocalSessionObservation,
     projection: &LocalSessionState,
+    preserve_subsecond_floor: bool,
 ) {
+    // Whole-second provider transcripts admitted by `local_observation_is_current` in the same
+    // second as a millisecond-precision hook must not regress `last_activity` or `waiting_since`
+    // below the hook's instant, or joining that hook's activity heartbeat falsely answers the ask.
+    let effective_activity = if preserve_subsecond_floor {
+        observation.last_activity.max(state.last_activity)
+    } else {
+        observation.last_activity
+    };
     state.status = projection.status;
     state.phase = projection.phase;
     state.task = projection.native_prompt_detail.clone();
@@ -905,12 +914,16 @@ fn apply_local_lifecycle(
     state.usage.context_pct = projection.context_pct;
     state.waiting_since = projection
         .waiting_since
-        .map(|since| since.max(observation.last_activity));
+        .map(|since| since.max(effective_activity));
     // Provider-native approvals are observable but remain pane-only.
     state.open_ask = None;
     state.compacting_since = None;
-    state.last_seen = observation.last_activity;
-    state.last_activity = observation.last_activity;
+    state.last_seen = if preserve_subsecond_floor {
+        state.last_seen.max(effective_activity)
+    } else {
+        effective_activity
+    };
+    state.last_activity = effective_activity;
 }
 
 /// A new row for a session seen only through provider files, in the
