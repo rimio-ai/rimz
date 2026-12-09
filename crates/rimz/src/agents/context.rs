@@ -261,6 +261,10 @@ pub struct AgentContext {
     /// `last_activity` past it drops the row back to its lifecycle status.
     /// It never reaches the event log; effective-status consumers can use it
     /// to complete a turn wait, unlike supervised runs' durable run records.
+    /// Before storing a settle from a new source, audit every reader of
+    /// `AgentContext::settle`: `AgentState::soft_compact_in_flight` reads it
+    /// without `settled_outcome`, so an `Interrupted` settle on a resting row
+    /// withdraws an owed compaction continue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settle: Option<TurnSettle>,
     /// The asking Code Mode cell's terminal result, keyed to the permission ask.

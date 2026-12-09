@@ -373,6 +373,9 @@ impl PriceBook {
     }
 
     /// Resolve the price for `model`: exact match, then longest normalized prefix.
+    /// A change to the order of price lookup candidates must test a name whose
+    /// earlier candidate answers only by fuzzy match while a later one answers
+    /// exactly.
     pub(super) fn price(&self, model: &str) -> Option<Pricing> {
         let key = model.trim();
         if let Some(price) = self.exact_price(key) {

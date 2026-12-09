@@ -541,6 +541,10 @@ pub(crate) fn turn_ids_after(
 
 /// Fold one [`LifecycleSignal`] onto the prior [`LifecycleState`]. Pure and
 /// total: any `(prev, signal)` pair returns a `Transition` and never panics.
+///
+/// Decide any new `Ignored` edge in `step`'s early-return chain and test it from a
+/// `compacting: true` prior; returning `Ignored` inside `map_status` still runs
+/// `step`'s tail and closes the compaction bracket.
 pub(crate) fn step(
     prev: Option<&LifecycleState>,
     open_ask_key: Option<&str>,

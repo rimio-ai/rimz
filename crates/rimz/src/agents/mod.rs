@@ -219,6 +219,12 @@ use transcript_fs::{
 pub mod plugins;
 pub mod skills;
 
+/// Routine `rimz` command prefixes auto-approved for agents in RimZ-driven flows.
+///
+/// Changing this list moves three pins with it: the list in `docs/reference/agent-support.md`,
+/// Claude's settings test, and Codex's rules golden. Before adding a command group rather than one
+/// verb, read its clap enum including hidden verbs and flags (`docs/contributing/agent-adapters.md`
+/// § Launch surface and routine verbs).
 const ROUTINE_RIMZ_PREFIXES: &[&str] = &[
     "rimz message",
     "rimz agents",

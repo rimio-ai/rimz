@@ -1372,6 +1372,8 @@ pub trait SessionCapability: CoreCapability {
     /// it resolves the same location the provider's own resume resolves.
     /// `None` keeps planning on its recorded-transcript fallback, for adapters
     /// whose store is absent, shared, or too coarse to prove one id absent.
+    /// Changing what this answers also runs `cargo xtask test -P journey` and
+    /// `cargo xtask test -P live`, which `gate` skips.
     fn local_conversation_present(
         &self,
         _session_id: &crate::ids::AgentSessionId,
@@ -1526,7 +1528,8 @@ pub trait ContextCapability: CoreCapability {
 
     /// Price current provider-reported context usage. The statusline supplies a lazy
     /// local price book and owns persistence; adapters request prices only after
-    /// their native payload qualifies for token pricing.
+    /// their native payload qualifies for token pricing. Changing an adapter's
+    /// implementation also runs `cargo xtask test 'cli::statusline'`.
     fn context_cost(
         &self,
         _payload: &Value,
