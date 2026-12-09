@@ -18,6 +18,8 @@ use clap::{Args, ValueEnum};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::terminal::{self, ClearType};
+use ratatui::crossterm::{cursor, execute};
 use rimz::config::MachineConfig;
 use rimz::ids::{MuxClientId, MuxName, PaneId};
 use rimz::mux::{ClientFocusOptions, ClientView, PopupRequest};
@@ -318,7 +320,13 @@ fn run_terminal(
         Screen::Alternate,
     )?);
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    terminal.clear()?;
+    // Clear directly instead of calling `terminal.clear()`, which queries cursor position with
+    // ESC[6n] and blocks startup on a terminal round-trip (or times out on non-answering PTYs).
+    execute!(
+        io::stdout(),
+        terminal::Clear(ClearType::All),
+        cursor::MoveTo(0, 0)
+    )?;
     let config = MachineConfig::load_lenient();
     let theme = PaletteTheme::resolve(&config.theme, rimz::tui::truecolor(), rimz::tui::no_color());
     let mut state = PaletteState::new(mode, opener, &ctx.workspace.session_name);
