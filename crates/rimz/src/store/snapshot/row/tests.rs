@@ -1544,3 +1544,65 @@ fn call_split_prefers_the_correlated_rich_call_over_the_lifecycle_split() {
     );
     assert_eq!(card.context_used_tokens(), Some(0));
 }
+
+#[test]
+fn agent_card_compacted_since_prompt_pins_every_builtin_and_unknown_kind() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let now = row_time();
+    let mut divergent = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        let mut latched = AgentState::stub(kind, "sess-card", AgentStatus::Idle);
+        latched.compacted_awaiting_prompt = Some(now);
+        latched.compacted_unmeasured = false;
+        let mut unmeasured = AgentState::stub(kind, "sess-card-u", AgentStatus::Idle);
+        unmeasured.compacted_awaiting_prompt = None;
+        unmeasured.compacted_unmeasured = true;
+
+        let pair = (
+            AgentCard::from_agent(&latched, now).compacted_since_prompt,
+            AgentCard::from_agent(&unmeasured, now).compacted_since_prompt,
+        );
+        if pair != (true, false) {
+            divergent.push((kind, pair));
+        }
+    }
+    divergent.sort_unstable();
+    assert_eq!(divergent, []);
+
+    let mut unknown_latched =
+        AgentState::stub("unregistered-plugin", "sess-card", AgentStatus::Idle);
+    unknown_latched.compacted_awaiting_prompt = Some(now);
+    unknown_latched.compacted_unmeasured = false;
+    let mut unknown_unmeasured =
+        AgentState::stub("unregistered-plugin", "sess-card-u", AgentStatus::Idle);
+    unknown_unmeasured.compacted_awaiting_prompt = None;
+    unknown_unmeasured.compacted_unmeasured = true;
+    assert_eq!(
+        (
+            AgentCard::from_agent(&unknown_latched, now).compacted_since_prompt,
+            AgentCard::from_agent(&unknown_unmeasured, now).compacted_since_prompt,
+        ),
+        (false, true)
+    );
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for (kind, expected) in [("testbot", (true, false)), ("minimalbot", (false, true))] {
+        let mut latched = AgentState::stub(kind, "sess-card", AgentStatus::Idle);
+        latched.compacted_awaiting_prompt = Some(now);
+        latched.compacted_unmeasured = false;
+        let mut unmeasured = AgentState::stub(kind, "sess-card-u", AgentStatus::Idle);
+        unmeasured.compacted_awaiting_prompt = None;
+        unmeasured.compacted_unmeasured = true;
+        assert_eq!(
+            (
+                AgentCard::from_agent(&latched, now).compacted_since_prompt,
+                AgentCard::from_agent(&unmeasured, now).compacted_since_prompt,
+            ),
+            expected,
+            "plugin {kind}"
+        );
+    }
+}

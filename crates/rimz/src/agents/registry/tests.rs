@@ -1247,3 +1247,36 @@ fn runtime_runs_tier_model_skips_unowned_on_single_provider_harnesses() {
     let expected: Vec<_> = cases.to_vec();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn test_plugin_overlay_scopes_to_thread_and_drops_cleanly() {
+    assert!(find_definition("testbot").is_none());
+    assert!(spec_by_kind("minimalbot").is_none());
+
+    let guard = overlay_standard_test_plugins();
+    let root = guard.root.clone();
+    assert!(root.is_dir());
+    assert_eq!(
+        find_definition("testbot").map(|def| def.spec().kind),
+        Some("testbot")
+    );
+    assert_eq!(
+        spec_by_kind("minimalbot").map(|spec| spec.kind),
+        Some("minimalbot")
+    );
+
+    let other_thread = std::thread::spawn(|| {
+        (
+            find_definition("testbot").is_some(),
+            spec_by_kind("minimalbot").is_some(),
+        )
+    })
+    .join()
+    .expect("spawned thread");
+    assert_eq!(other_thread, (false, false));
+
+    drop(guard);
+    assert!(find_definition("testbot").is_none());
+    assert!(spec_by_kind("minimalbot").is_none());
+    assert!(!root.exists());
+}

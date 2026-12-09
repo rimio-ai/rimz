@@ -96,6 +96,10 @@ pub fn find_definition(kind: &str) -> Option<&'static AgentDefinition> {
         definition.spec().kind == kind || definition.spec().aliases.contains(&kind)
     };
     BUILTINS.iter().copied().find(matches).or_else(|| {
+        #[cfg(any(test, feature = "testkit"))]
+        if let Some(definition) = test_overlay_find(matches) {
+            return Some(definition);
+        }
         super::adapters::plugin::loaded()
             .definitions
             .iter()
@@ -688,6 +692,121 @@ fn resume_hop(command: &str) -> Option<ResumeHop> {
     } else {
         ResumeHop::Prefix
     })
+}
+
+#[cfg(any(test, feature = "testkit"))]
+thread_local! {
+    static TEST_PLUGIN_OVERLAY: std::cell::RefCell<Vec<&'static AgentDefinition>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, feature = "testkit"))]
+fn test_overlay_find(
+    matches: impl Fn(&&AgentDefinition) -> bool,
+) -> Option<&'static AgentDefinition> {
+    TEST_PLUGIN_OVERLAY.with(|slot| slot.borrow().iter().copied().find(matches))
+}
+
+/// Full protocol-1 plugin manifest shared across plugin unit tests and kind-keyed
+/// reader pins.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub const TEST_FULL_PLUGIN_MANIFEST: &str = r#"protocol = 1
+kind = "testbot"
+display-name = "Test Bot"
+process-names = ["testbot"]
+emits = ["session_start", "turn_start", "turn_end", "tool_use", "awaiting_input", "compaction_start", "compaction_end", "subagent_start", "subagent_end", "session_end", "context"]
+setup-doc = "README.md"
+[capabilities]
+native-ask-ui = true
+subagents = true
+[tools]
+mutating = ["write", "shell"]
+editing = ["write"]
+[launch]
+bin = "testbot"
+args = ["--interactive"]
+model-flag = "--model"
+effort-flag = "--effort"
+resume = ["testbot", "--resume", "{session_id}"]
+compact-command = "/compact"
+"#;
+
+/// Minimal protocol-1 plugin manifest (`session_start` only) shared across plugin
+/// unit tests and kind-keyed reader pins.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub const TEST_MINIMAL_PLUGIN_MANIFEST: &str = r#"protocol = 1
+kind = "minimalbot"
+display-name = "Minimal Bot"
+process-names = ["minimalbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+"#;
+
+/// Thread-local guard that removes overlaid test plugin definitions and deletes
+/// their temporary manifest root on drop.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub struct TestPluginOverlay {
+    root: std::path::PathBuf,
+    previous: Vec<&'static AgentDefinition>,
+}
+
+#[cfg(any(test, feature = "testkit"))]
+impl Drop for TestPluginOverlay {
+    fn drop(&mut self) {
+        TEST_PLUGIN_OVERLAY.with(|slot| {
+            *slot.borrow_mut() = std::mem::take(&mut self.previous);
+        });
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Load protocol-1 plugin manifests through [`super::adapters::plugin::load_from_root`]
+/// and expose them to [`find_definition`] and [`spec_by_kind`] on the current thread
+/// until the returned guard drops.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub fn overlay_test_plugins(manifests: &[(&str, &str)]) -> TestPluginOverlay {
+    static NEXT_OVERLAY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NEXT_OVERLAY_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "rimz-test-plugins-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
+    // Test-only fixture helper gated behind test/testkit; temp directory I/O must succeed.
+    std::fs::create_dir_all(&root).expect("create test plugin root");
+    for (dir_name, manifest) in manifests {
+        let plugin_dir = root.join(dir_name);
+        std::fs::create_dir(&plugin_dir).expect("create test plugin dir");
+        std::fs::write(plugin_dir.join("README.md"), "setup\n").expect("write test setup doc");
+        std::fs::write(plugin_dir.join("agent.toml"), manifest).expect("write test manifest");
+    }
+    let loaded = super::adapters::plugin::load_from_root(&root);
+    assert!(
+        loaded.errors.is_empty(),
+        "invalid test plugin manifest(s): {:?}",
+        loaded.errors
+    );
+    let previous = TEST_PLUGIN_OVERLAY
+        .with(|slot| std::mem::replace(&mut *slot.borrow_mut(), loaded.definitions));
+    TestPluginOverlay { root, previous }
+}
+
+/// Load the standard full (`testbot`) and minimal (`minimalbot`) protocol-1
+/// plugin manifests through the production loader into the thread-local overlay.
+#[cfg(any(test, feature = "testkit"))]
+#[doc(hidden)]
+pub fn overlay_standard_test_plugins() -> TestPluginOverlay {
+    overlay_test_plugins(&[
+        ("testbot", TEST_FULL_PLUGIN_MANIFEST),
+        ("minimalbot", TEST_MINIMAL_PLUGIN_MANIFEST),
+    ])
 }
 
 #[cfg(test)]

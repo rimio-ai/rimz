@@ -2203,3 +2203,99 @@ fn stall_interrupt_mark_lifecycle_first_wins_and_rearm_rules() {
         );
     }
 }
+
+#[test]
+fn compaction_retires_usage_pins_every_builtin_and_unknown_kind() {
+    use crate::agents::lifecycle::{LifecycleSignal, LifecycleState, Transition, TransitionKind};
+    use crate::agents::{AgentState, AgentStatus, TurnPhase};
+
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let now = epoch();
+    let closed = Transition {
+        next: LifecycleState {
+            status: AgentStatus::Success,
+            phase: TurnPhase::Idle,
+            compacting: false,
+        },
+        kind: TransitionKind::Normal,
+        compaction_closed: true,
+        waiting_cleared: false,
+        opened_turn: false,
+        ping: None,
+    };
+    let turn_ended = LifecycleSignal::TurnEnded {
+        errored: false,
+        parked_on_background: false,
+        turn_id: None,
+    };
+    let clean_end = LifecycleSignal::CompactionEnded {
+        auto: None,
+        failed: false,
+        echo: false,
+    };
+
+    let mut non_native_retires = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        let mut prior = AgentState::stub(kind, "sess-retire", AgentStatus::Running);
+        prior.compacting_since = Some(now);
+        assert!(
+            compaction_retires_usage(kind, Some(&prior), &clean_end, TransitionMode::Edge, closed,),
+            "{kind}: clean CompactionEnded must retire"
+        );
+        if compaction_retires_usage(
+            kind,
+            Some(&prior),
+            &turn_ended,
+            TransitionMode::Edge,
+            closed,
+        ) {
+            non_native_retires.push(kind);
+        }
+    }
+    non_native_retires.sort_unstable();
+    assert_eq!(
+        non_native_retires,
+        ["amp", "copilot", "droid", "hermes", "kiro", "muse"]
+    );
+
+    let mut unknown = AgentState::stub("unregistered-plugin", "sess-retire", AgentStatus::Running);
+    unknown.compacting_since = Some(now);
+    assert!(compaction_retires_usage(
+        "unregistered-plugin",
+        Some(&unknown),
+        &clean_end,
+        TransitionMode::Edge,
+        closed,
+    ));
+    assert!(compaction_retires_usage(
+        "unregistered-plugin",
+        Some(&unknown),
+        &turn_ended,
+        TransitionMode::Edge,
+        closed,
+    ));
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for (kind, turn_end_retires) in [("testbot", false), ("minimalbot", true)] {
+        let mut prior = AgentState::stub(kind, "sess-retire", AgentStatus::Running);
+        prior.compacting_since = Some(now);
+        assert!(
+            compaction_retires_usage(kind, Some(&prior), &clean_end, TransitionMode::Edge, closed),
+            "plugin {kind}: clean CompactionEnded must retire"
+        );
+        assert_eq!(
+            compaction_retires_usage(
+                kind,
+                Some(&prior),
+                &turn_ended,
+                TransitionMode::Edge,
+                closed
+            ),
+            turn_end_retires,
+            "plugin {kind}: TurnEnded retirement"
+        );
+    }
+}

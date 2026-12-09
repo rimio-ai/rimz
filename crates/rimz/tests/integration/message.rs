@@ -373,6 +373,103 @@ fn plugin_without_turn_start_refuses_live_send_and_is_skipped_in_fanout() {
 }
 
 #[test]
+fn plugin_compact_agent_pins_full_minimal_and_no_turn_start_refusal() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    for (kind, manifest) in [
+        (
+            "fullbot",
+            "protocol = 1\nkind = \"fullbot\"\ndisplay-name = \"Full Bot\"\nprocess-names = [\"fullbot\"]\nemits = [\"session_start\", \"turn_start\", \"turn_end\", \"tool_use\", \"awaiting_input\", \"compaction_start\", \"compaction_end\", \"subagent_start\", \"subagent_end\", \"session_end\", \"context\"]\nsetup-doc = \"README.md\"\n[launch]\nbin = \"fullbot\"\ncompact-command = \"/compact\"\n",
+        ),
+        (
+            "minimalbot",
+            "protocol = 1\nkind = \"minimalbot\"\ndisplay-name = \"Minimal Bot\"\nprocess-names = [\"minimalbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n",
+        ),
+        (
+            "noturnbot",
+            "protocol = 1\nkind = \"noturnbot\"\ndisplay-name = \"No Turn Bot\"\nprocess-names = [\"noturnbot\"]\nemits = [\"session_start\"]\nsetup-doc = \"README.md\"\n[launch]\nbin = \"noturnbot\"\ncompact-command = \"/compact\"\n",
+        ),
+    ] {
+        let dir = env.rimz_home().join("agents.d").join(kind);
+        std::fs::create_dir_all(&dir).expect("create plugin dir");
+        std::fs::write(dir.join("README.md"), "setup\n").expect("write setup doc");
+        std::fs::write(dir.join("agent.toml"), manifest).expect("write manifest");
+    }
+
+    register_role_agent(
+        &env,
+        "fullbot",
+        "sess-full",
+        "full",
+        true,
+        Some("terminal_1"),
+    );
+    register_role_agent(
+        &env,
+        "minimalbot",
+        "sess-minimal",
+        "minimal",
+        true,
+        Some("terminal_2"),
+    );
+    register_role_agent(
+        &env,
+        "noturnbot",
+        "sess-noturn",
+        "noturn",
+        true,
+        Some("terminal_3"),
+    );
+
+    let full_out = env
+        .rimz()
+        .args(["agents", "compact", "@full"])
+        .output()
+        .expect("compact full plugin");
+    assert!(
+        full_out.status.success(),
+        "full plugin compact failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&full_out.stdout),
+        String::from_utf8_lossy(&full_out.stderr),
+    );
+    let queued = env.store().list_messages().unwrap();
+    assert!(
+        queued
+            .iter()
+            .any(|record| record.kind.as_str() == "fullbot" && record.text == "/compact"),
+        "expected queued /compact for fullbot: {queued:?}"
+    );
+
+    let minimal_out = env
+        .rimz()
+        .args(["agents", "compact", "@minimal"])
+        .output()
+        .expect("compact minimal plugin");
+    let minimal_stderr = String::from_utf8_lossy(&minimal_out.stderr);
+    assert!(
+        !minimal_out.status.success()
+            && minimal_stderr.contains("minimalbot has no native compaction command"),
+        "unexpected minimal refusal: stdout={} stderr={minimal_stderr}",
+        String::from_utf8_lossy(&minimal_out.stdout),
+    );
+
+    let noturn_out = env
+        .rimz()
+        .args(["agents", "compact", "@noturn"])
+        .output()
+        .expect("compact plugin without turn_start");
+    let noturn_stderr = String::from_utf8_lossy(&noturn_out.stderr);
+    assert!(
+        !noturn_out.status.success()
+            && noturn_stderr.contains(
+                "noturnbot reports no durable turn starts, so RimZ cannot guarantee a compaction never follows a compaction; compact it in its own pane"
+            ),
+        "unexpected no-turn-start refusal: stdout={} stderr={noturn_stderr}",
+        String::from_utf8_lossy(&noturn_out.stdout),
+    );
+}
+
+#[test]
 fn fanout_skips_parked_plugin_without_turn_end_including_duplicate_login() {
     let env = Env::new();
     env.record(&env.project_root);

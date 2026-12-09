@@ -1453,3 +1453,73 @@ fn command_target_renders_without_inventing_an_action() {
         assert!(text.contains("no card"), "{text}");
     }
 }
+
+#[test]
+fn palette_compact_entry_pins_every_builtin_and_unknown_kind() {
+    let builtins: Vec<_> = rimz::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut without_compact = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        let mut state = agent(1, Some("coder"), None);
+        state.kind = rimz::ids::AgentKind::new_unchecked(kind);
+        let mut card_row = row(1, Some("coder"));
+        card_row.id = state.agent_id.to_string();
+        card_row.name = kind.to_owned();
+        let snap = snapshot(vec![state], vec![card_row]);
+        let found = candidates(&snap);
+        assert_eq!(found.len(), 1, "{kind}");
+        if !found[0].compact {
+            without_compact.push(kind);
+        }
+    }
+    without_compact.sort_unstable();
+    assert_eq!(without_compact, ["amp"]);
+
+    let mut unknown = agent(2, Some("unknown"), None);
+    unknown.kind = rimz::ids::AgentKind::new_unchecked("unregistered-plugin");
+    let mut unknown_row = row(2, Some("unknown"));
+    unknown_row.id = unknown.agent_id.to_string();
+    unknown_row.name = "unregistered-plugin".to_owned();
+    let snap = snapshot(vec![unknown], vec![unknown_row]);
+    let found = candidates(&snap);
+    assert_eq!(found.len(), 1);
+    assert!(!found[0].compact);
+
+    let _plugins = rimz::agents::registry::overlay_test_plugins(&[
+        ("testbot", rimz::agents::registry::TEST_FULL_PLUGIN_MANIFEST),
+        (
+            "minimalbot",
+            rimz::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
+        ),
+        (
+            "noturnstartbot",
+            r#"protocol = 1
+kind = "noturnstartbot"
+display-name = "No Turn Start Bot"
+process-names = ["noturnstartbot"]
+emits = ["session_start"]
+setup-doc = "README.md"
+[launch]
+bin = "noturnstartbot"
+compact-command = "/compact"
+"#,
+        ),
+    ]);
+    for (id, kind, expected) in [
+        (3, "testbot", true),
+        (4, "minimalbot", false),
+        (5, "noturnstartbot", false),
+    ] {
+        let mut state = agent(id, Some(kind), None);
+        state.kind = rimz::ids::AgentKind::new_unchecked(kind);
+        let mut card_row = row(id, Some(kind));
+        card_row.id = state.agent_id.to_string();
+        card_row.name = kind.to_owned();
+        let snap = snapshot(vec![state], vec![card_row]);
+        let found = candidates(&snap);
+        assert_eq!(found.len(), 1, "plugin {kind}");
+        assert_eq!(found[0].compact, expected, "plugin {kind}");
+    }
+}
