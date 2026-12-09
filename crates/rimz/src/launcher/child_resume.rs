@@ -38,7 +38,7 @@ fn ended_child<'a>(
         .filter(|child| child.ended_at.is_some())
 }
 
-pub enum ResumeChildOutcome {
+pub(super) enum ResumeChildOutcome {
     NotApplicable,
     AlreadyBound,
     Dispatched(DispatchResult),
@@ -117,7 +117,7 @@ fn reopen_child_with(
     .map_err(|error| anyhow::anyhow!("cannot reopen @{name}: {error:#}"))
 }
 
-pub fn resume_child(
+pub(super) fn resume_child(
     workspace: &ResolvedWorkspace,
     store: &Store,
     target: &str,

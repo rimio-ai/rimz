@@ -149,10 +149,9 @@ pub(super) fn send_message_to(
         auto_compact: smart_compact,
         mode: mode.clone(),
     };
-    let miss = || RecipientMiss {
+    let miss = RecipientMiss {
         target: &target,
         text: &text,
-        sender: &sender,
         worktree: worktree.as_deref(),
         channel_flag: channel_flag.as_deref(),
         current_channel: current_channel.as_ref(),
@@ -190,19 +189,9 @@ pub(super) fn send_message_to(
     let result = match rimz::message::dispatch::dispatch(workspace, store, request()) {
         Ok(result) => result,
         Err(DispatchErr::Recipient(err)) => {
-            match recipient_miss(&ctx, miss(), err, globals, Some(request()))? {
-                RecipientMissOutcome::Complete => return Ok(()),
-                RecipientMissOutcome::Dispatched(result) => *result,
-                RecipientMissOutcome::Retry => {
-                    match rimz::message::dispatch::dispatch(workspace, store, request()) {
-                        Ok(result) => result,
-                        Err(DispatchErr::Recipient(err)) => {
-                            recipient_miss(&ctx, miss(), err, globals, None)?;
-                            return Ok(());
-                        }
-                        Err(err) => return Err(map_dispatch_err(err, &ctx)),
-                    }
-                }
+            match recipient_miss(&ctx, miss, err, globals, request)? {
+                Some(result) => result,
+                None => return Ok(()),
             }
         }
         Err(err) => return Err(map_dispatch_err(err, &ctx)),
@@ -344,32 +333,25 @@ fn dispatch_mode(mode: SendKind, create: bool) -> Result<DispatchMode> {
 struct RecipientMiss<'a> {
     target: &'a str,
     text: &'a str,
-    sender: &'a MessageSender,
     worktree: Option<&'a str>,
     channel_flag: Option<&'a str>,
     current_channel: Option<&'a LaneName>,
     create: bool,
 }
 
-enum RecipientMissOutcome {
-    Complete,
-    Retry,
-    Dispatched(Box<DispatchResult>),
-}
-
 /// Recover from an address that matched no recipient: create the agent on
-/// demand, record the bounce, then present the miss with the available agents.
+/// demand, delegate child resume and bounce recording to the shared recovery
+/// kernel, then present the miss with the available agents.
 fn recipient_miss(
     ctx: &Ctx,
     miss: RecipientMiss<'_>,
     err: TargetErr,
     globals: &GlobalFlags,
-    resume: Option<DispatchRequest>,
-) -> Result<RecipientMissOutcome> {
+    request: impl FnMut() -> DispatchRequest,
+) -> Result<Option<DispatchResult>> {
     if err.is_leader_refusal() {
         return Err(map_queue_target_err(miss.target, err));
     }
-    let (workspace, store) = (&ctx.workspace, &ctx.store);
     if miss.create {
         return crate::cli::agents_cmd::create_on_miss(
             miss.target,
@@ -379,58 +361,29 @@ fn recipient_miss(
             miss.text,
             globals,
         )
-        .map(|()| RecipientMissOutcome::Complete);
+        .map(|()| None);
     }
-    let mut resume_error = None;
-    let mut refusal = None;
-    if matches!(
+    use rimz::launcher::message_recovery::{RecoveryOutcome, recover_recipient_miss};
+    let (err, resume_error) = match recover_recipient_miss(
+        &ctx.workspace,
+        &ctx.store,
         err,
-        TargetErr::NoMatch { .. }
-            | TargetErr::NoMatchInChannel { .. }
-            | TargetErr::PaneUnbound { .. }
-    ) {
-        if let Some(request) = resume {
-            use rimz::launcher::child_resume::{ResumeChildOutcome, resume_child};
-            match resume_child(
-                &ctx.workspace,
-                &ctx.store,
-                miss.target,
-                miss.worktree.or(miss.channel_flag),
-                &ctx.address_context(),
-                request,
-                &mut crate::cli::launch_interaction::CliInteraction,
-            ) {
-                Ok(ResumeChildOutcome::AlreadyBound) => return Ok(RecipientMissOutcome::Retry),
-                Ok(ResumeChildOutcome::Dispatched(result)) => {
-                    return Ok(RecipientMissOutcome::Dispatched(Box::new(result)));
-                }
-                Ok(ResumeChildOutcome::DispatchFailed(error)) => {
-                    return Err(map_dispatch_err(error, ctx));
-                }
-                Ok(ResumeChildOutcome::DeliveryFailed(error)) => return Err(error),
-                Ok(ResumeChildOutcome::NotApplicable) => {}
-                Ok(ResumeChildOutcome::LimitRefusal(reason)) => refusal = Some(reason),
-                Err(err) => resume_error = Some(format!("{err:#}")),
+        request,
+        &mut crate::cli::launch_interaction::CliInteraction,
+    )? {
+        RecoveryOutcome::Dispatched(result) => return Ok(Some(*result)),
+        RecoveryOutcome::NotRecoverable(err) => {
+            if err.is_leader_refusal() {
+                return Err(map_queue_target_err(miss.target, err));
             }
+            (err, None)
         }
-        // A caller with no current channel is at trunk, so its bounce is trunk's.
-        let trunk = LaneName::trunk();
-        store.record_unresolved_message(rimz::store::writer::UnresolvedMessage {
-            workspace_id: workspace.workspace_id.clone(),
-            session_name: &workspace.session_name,
-            address: miss.target,
-            channel: miss.current_channel.or(Some(&trunk)),
-            sender: miss.sender,
-            text_len: miss.text.len(),
-            reason: refusal
-                .as_deref()
-                .or(resume_error.as_deref())
-                .unwrap_or("receiver not found"),
-        })?;
-    }
-    if let Some(refusal) = refusal {
-        bail!("{refusal}");
-    }
+        RecoveryOutcome::Bounced { err, resume_error } => (err, resume_error),
+        RecoveryOutcome::LimitRefused(refusal) => bail!("{refusal}"),
+        RecoveryOutcome::DispatchFailed(err) => return Err(map_dispatch_err(*err, ctx)),
+        RecoveryOutcome::DeliveryFailed(err) => return Err(err),
+    };
+    let store = &ctx.store;
     let snapshot = store.snapshot_cached()?;
     let mapped = map_queue_target_err(miss.target, err);
     let mapped = match resume_error {
@@ -453,7 +406,7 @@ fn recipient_miss(
         &ctx.address_context(),
         &mapped,
     )
-    .map(|()| RecipientMissOutcome::Complete)
+    .map(|()| None)
 }
 
 fn map_dispatch_err(err: DispatchErr, ctx: &Ctx) -> anyhow::Error {

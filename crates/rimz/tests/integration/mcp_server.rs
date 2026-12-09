@@ -7300,6 +7300,284 @@ fn message_parks_for_a_live_agent_and_reaches_an_ended_childs_resume() {
     }
 }
 
+/// A `message` bounce after `@me` records the resolved `@<session>` address in the unresolved
+/// message event rather than raw `@me`, keeping the tool's trimmed text byte length.
+#[test]
+fn message_bounce_after_at_me_records_the_resolved_address() {
+    use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
+    use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
+    use rimz::store::writer::AgentLifecycleIntent;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    let store = env.store();
+    let workspace = env.resolve_workspace(&env.project_root);
+
+    // Seed the caller stamped on `terminal_1`, then register a live pane owner on `terminal_1`
+    // so `@me` resolves to `@provider-session` while dispatch treats that shadowed row as absent.
+    crate::common::wait::register_calling_agent(&env);
+    let mut caller_pane = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("provider-session")),
+        LifecycleSignal::Registered,
+    );
+    caller_pane.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_1"));
+    caller_pane.worktree_path = Some(env.project_root.display().to_string());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionStart",
+            observation: &caller_pane,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+    let mut owner = live_seat(&env, "owner", 1, LaunchParams::default());
+    let pane = rimz::pane::PaneRef {
+        pane_id: PaneId::from_parts(MuxName::Zellij, "terminal_1"),
+        session_name: workspace.session_name.clone(),
+        view_id: Some("tab_1".to_owned()),
+        view_kind: Some(rimz::ids::ViewKind::Tab),
+        view_name: Some("project".to_owned()),
+        title: None,
+        is_floating: false,
+        command: Some("claude".to_owned()),
+        foreground_cmdline: None,
+        spawn_command: None,
+        cwd: Some(env.project_root.display().to_string()),
+        pane_pid: None,
+        pane_process_start: None,
+        hosted_agent_kind: None,
+        hosted_agent_process_start: None,
+        resumed_session_id: Some(AgentSessionId::from("owner-session")),
+        elevated_agent: None,
+        first_seen_at_ms: None,
+    };
+    let panes = env.write_pane_fixture(&[pane]);
+
+    let mut command = live_server(&env, &[1]);
+    command.env("RIMZ_TEST_PANE_LIST", &panes);
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let (answer, is_error) = server.answer(
+        1,
+        "message",
+        json!({"to": "@me", "text": "  ping  ", "mode": "steer"}),
+    );
+    owner.kill().ok();
+    owner.wait().ok();
+
+    assert!(is_error, "shadowed @me should fail: {answer}");
+    let error = answer["error"].as_str().unwrap_or("");
+    assert!(
+        error.starts_with("no agent matches target `@provider-session`"),
+        "expected resolved-target miss, got: {answer}"
+    );
+    let events = env.read_events();
+    let bounces: Vec<_> = events
+        .iter()
+        .filter(|event| event.method == "message.errored")
+        .collect();
+    assert_eq!(bounces.len(), 1, "expected one bounce event in {events:?}");
+    let params = bounces[0].params_value();
+    assert_eq!(params["address"], json!("@provider-session"), "{params}");
+    assert_eq!(params["status"], json!("errored"), "{params}");
+    assert_eq!(params["reason"], json!("receiver not found"), "{params}");
+    assert_eq!(params["text_len"], json!(4), "{params}");
+}
+
+/// When child resume returns `AlreadyBound` and the one retry dispatch fails with a `Recipient`
+/// error outside the three recoverable miss variants (`TargetErr::Ambiguous`), the tool reports
+/// that dispatch error and writes no unresolved-message bounce.
+#[cfg(target_os = "linux")]
+#[test]
+fn message_retry_after_already_bound_does_not_bounce_non_miss_recipient_error() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    use rimz::agents::{AgentLifecycleObservation, LaunchParams, LifecycleSignal};
+    use rimz::ids::{AgentKind, AgentSessionId, MuxName, PaneId};
+    use rimz::store::event::{AgentLaunchPayload, AgentLaunchState, EventEnvelope};
+    use rimz::store::writer::AgentLifecycleIntent;
+
+    let env = Env::new();
+    env.record(&env.project_root);
+    env.install_agent_hooks("claude");
+    crate::common::trust_claude_project(&env, &env.project_root);
+    let store = env.store();
+    let workspace = env.resolve_workspace(&env.project_root);
+    let transcript = env.project_root.join("child.jsonl");
+    std::fs::write(&transcript, "{}\n").unwrap();
+
+    // Register the calling parent with a bound pane so child-resume preflight reaches the lock.
+    crate::common::wait::register_calling_agent(&env);
+    let mut parent_pane = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from("provider-session")),
+        LifecycleSignal::Registered,
+    );
+    parent_pane.pane_id = Some(PaneId::from_parts(MuxName::Zellij, "terminal_1"));
+    parent_pane.worktree_path = Some(env.project_root.display().to_string());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionStart",
+            observation: &parent_pane,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    // Seed an ended launched child whose session id will collide once revived alongside a twin.
+    let kid_session = "shared-kid-session";
+    let kid_launch = LaunchParams {
+        isolation: Some(rimz::config::Isolation::Host),
+        lane: Some(rimz::worktree::own_lane(
+            &env.project_root,
+            &env.project_root,
+        )),
+        ..child_of_caller()
+    };
+    store
+        .append_event(&EventEnvelope::agent_launched(
+            workspace.workspace_id.clone(),
+            &workspace.session_name,
+            &AgentKind::new_unchecked("claude"),
+            AgentLaunchPayload {
+                system_prompt_digest: None,
+                agent_id: AgentSessionId::from(kid_session),
+                launch_id: Some(AgentSessionId::from("launch-kid")),
+                agent_name: "kid".to_owned(),
+                agent_name_explicit: true,
+                launch: kid_launch,
+                state: AgentLaunchState::Starting,
+                run_id: None,
+                pane_id: None,
+                runtime_owner: None,
+                worktree_path: Some(env.project_root.display().to_string()),
+                worktree_branch: None,
+                prompt: None,
+                description: None,
+            },
+        ))
+        .unwrap();
+    let mut kid_end = AgentLifecycleObservation::new(
+        Some(AgentSessionId::from(kid_session)),
+        LifecycleSignal::Ended,
+    );
+    kid_end.agent_name = Some("kid".to_owned());
+    kid_end.worktree_path = Some(env.project_root.display().to_string());
+    kid_end.transcript_path = Some(transcript.display().to_string());
+    store
+        .append_agent_lifecycle(AgentLifecycleIntent {
+            session_name: &workspace.session_name,
+            agent_kind: AgentKind::new_unchecked("claude"),
+            event_name: "SessionEnd",
+            observation: &kid_end,
+            spawned_subagents: &[],
+        })
+        .unwrap();
+
+    let mut run = rimz::store::run::RunRecord::new(
+        workspace.workspace_id.clone(),
+        AgentKind::new_unchecked("claude"),
+        rimz::agents::PermissionMode::Auto,
+        "finished task".to_owned(),
+        env.project_root.clone(),
+    );
+    run.agent_id = Some(AgentSessionId::from(kid_session));
+    run.agent_name = Some("kid".to_owned());
+    run.subagent = true;
+    run.status = rimz::store::run::RunStatus::Completed;
+    run.joined_at = Some(jiff::Timestamp::now());
+    run.last_message = Some("previous answer".to_owned());
+    rimz::harness::run::create(store.paths(), &run).unwrap();
+
+    let shim = crate::common::write_long_lived_agent_shim(&env, "claude");
+    let mut command = live_server(&env, &[1]);
+    command.env("PATH", crate::common::path_with_front(&shim));
+    let mut server = McpServer::spawn(command);
+    server.initialize();
+
+    let zone_path = env.runtime_paths().lock_path("subagent-zone.lock");
+    let zone = rimz::disk::lock::WorkspaceLock::acquire(&zone_path).unwrap();
+    let zone_file = std::fs::metadata(&zone_path).unwrap();
+
+    server.start_call(
+        1,
+        "message",
+        json!({"to": format!("@{kid_session}"), "text": "follow up"}),
+    );
+    let fds = std::path::PathBuf::from(format!("/proc/{}/fd", server.pid()));
+    let holds_zone = || {
+        std::fs::read_dir(&fds)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|fd| {
+                std::fs::metadata(fd.path()).is_ok_and(|file| {
+                    file.dev() == zone_file.dev() && file.ino() == zone_file.ino()
+                })
+            })
+    };
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    while !holds_zone() {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            panic!("server exited before reaching subagent-zone.lock: {status}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "message call never reached subagent-zone.lock; saw {:?}",
+            server.seen
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Revive the child so `resume_child` sees `AlreadyBound`, and register a second live kind
+    // with the same session id so the retry dispatch hits `TargetErr::Ambiguous`.
+    for (kind, launch_id, pane) in [
+        ("claude", "launch-kid", "terminal_7"),
+        ("codex", "launch-codex-twin", "terminal_8"),
+    ] {
+        let mut live = AgentLifecycleObservation::new(
+            Some(AgentSessionId::from(kid_session)),
+            LifecycleSignal::Registered,
+        );
+        live.launch_id = Some(AgentSessionId::from(launch_id));
+        live.pane_id = Some(PaneId::from_parts(MuxName::Zellij, pane));
+        live.worktree_path = Some(env.project_root.display().to_string());
+        store
+            .append_agent_lifecycle(AgentLifecycleIntent {
+                session_name: &workspace.session_name,
+                agent_kind: AgentKind::new_unchecked(kind),
+                event_name: "SessionStart",
+                observation: &live,
+                spawned_subagents: &[],
+            })
+            .unwrap();
+    }
+    drop(zone);
+
+    let (answer, is_error) = tool_answer("message", &server.reply(&json!(1)));
+    assert!(is_error, "ambiguous retry should fail: {answer}");
+    let error = answer["error"].as_str().unwrap_or("");
+    assert!(
+        error.starts_with(&format!("target `@{kid_session}` matches ")),
+        "expected TargetErr::Ambiguous on retry, got: {answer}"
+    );
+    assert!(
+        !error.contains("cannot resume") && !error.contains("no agent matches"),
+        "expected ambiguity without resume/miss wording, got: {answer}"
+    );
+    let events = env.read_events();
+    let bounces: Vec<_> = events
+        .iter()
+        .filter(|event| event.method == "message.errored")
+        .collect();
+    assert!(
+        bounces.is_empty(),
+        "non-miss Recipient error on AlreadyBound retry must not bounce; events: {events:?}"
+    );
+}
+
 /// A workflow run the agent started: `join` answers `running` at its deadline, `stop`
 /// cancels it, and `join` and a second `stop` read it as ended, with the ending
 /// `rimz workflow cancel` leaves. A run another agent started is refused.
