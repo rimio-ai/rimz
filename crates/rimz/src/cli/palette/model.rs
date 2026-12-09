@@ -86,7 +86,7 @@ fn shell_word(word: &str) -> Cow<'_, str> {
     shlex::try_quote(word).unwrap_or(Cow::Borrowed(word))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CommandGroup {
     Target,
     Room,
@@ -485,46 +485,20 @@ fn ranked_commands(query: &str, entries: Vec<Entry>) -> Vec<Entry> {
     if query.is_empty() {
         return entries;
     }
-    let mut out = Vec::new();
-    for group in [
-        CommandGroup::Target,
-        CommandGroup::Room,
-        CommandGroup::Sidebar,
-        CommandGroup::EveryLiveRoom,
-    ] {
-        let mut group_matches = entries
-            .iter()
-            .filter(|entry| entry.group == Some(group))
-            .filter_map(|entry| {
-                fuzzy_match(query, &entry.label).map(|matched| {
-                    let mut entry = Entry {
-                        id: entry.id.clone(),
-                        label: entry.label.clone(),
-                        meta: entry.meta.clone(),
-                        detail: entry.detail.clone(),
-                        kind: entry.kind.clone(),
-                        group: entry.group,
-                        highlight: Some(MatchHighlight {
-                            field: MatchField::Command,
-                            indices: matched.indices,
-                        }),
-                        action: entry.action.clone(),
-                    };
-                    if entry
-                        .highlight
-                        .as_ref()
-                        .is_some_and(|h| h.indices.is_empty())
-                    {
-                        entry.highlight = None;
-                    }
-                    (matched.score, entry)
-                })
-            })
-            .collect::<Vec<_>>();
-        group_matches.sort_by_key(|(score, _)| Reverse(*score));
-        out.extend(group_matches.into_iter().map(|(_, entry)| entry));
-    }
-    out
+    let mut ranked = entries
+        .into_iter()
+        .filter_map(|mut entry| {
+            let group = entry.group?;
+            let matched = fuzzy_match(query, &entry.label)?;
+            entry.highlight = (!matched.indices.is_empty()).then_some(MatchHighlight {
+                field: MatchField::Command,
+                indices: matched.indices,
+            });
+            Some((group, matched.score, entry))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(group, score, _)| (*group, Reverse(*score)));
+    ranked.into_iter().map(|(_, _, entry)| entry).collect()
 }
 
 fn card_entry(card: &Candidate, highlight: Option<MatchHighlight>) -> Entry {
@@ -959,7 +933,7 @@ impl PaletteState {
 
     pub(super) fn list_message(&self) -> Option<ListMessage> {
         match self.mode() {
-            Mode::Cards => match &self.room_state {
+            Mode::Cards | Mode::Worktrees => match &self.room_state {
                 RoomState::Unpublished => Some(ListMessage {
                     tone: ListMessageTone::Warn,
                     text: "no sidebar has published this room yet; run `rimz sidebar repair`"
@@ -978,33 +952,12 @@ impl PaletteState {
                     } else if self.entries().is_empty() {
                         Some(ListMessage {
                             tone: ListMessageTone::Muted,
-                            text: "no matching card".to_owned(),
-                        })
-                    } else {
-                        None
-                    }
-                }
-            },
-            Mode::Worktrees => match &self.room_state {
-                RoomState::Unpublished => Some(ListMessage {
-                    tone: ListMessageTone::Warn,
-                    text: "no sidebar has published this room yet; run `rimz sidebar repair`"
-                        .to_owned(),
-                }),
-                RoomState::ReadError(error) => Some(ListMessage {
-                    tone: ListMessageTone::Alarm,
-                    text: error.clone(),
-                }),
-                RoomState::Published => {
-                    if self.cards.is_empty() {
-                        Some(ListMessage {
-                            tone: ListMessageTone::Muted,
-                            text: "no cards yet".to_owned(),
-                        })
-                    } else if self.entries().is_empty() {
-                        Some(ListMessage {
-                            tone: ListMessageTone::Muted,
-                            text: "no matching worktree".to_owned(),
+                            text: if self.mode() == Mode::Cards {
+                                "no matching card"
+                            } else {
+                                "no matching worktree"
+                            }
+                            .to_owned(),
                         })
                     } else {
                         None
@@ -1044,26 +997,36 @@ impl PaletteState {
         }
     }
 
+    pub(super) fn clamped_scroll(
+        scroll: usize,
+        total_rows: usize,
+        selected_row: Option<usize>,
+        viewport_height: usize,
+    ) -> usize {
+        if viewport_height == 0 || total_rows == 0 {
+            return 0;
+        }
+        let max_scroll = total_rows.saturating_sub(viewport_height);
+        let mut scroll = scroll.min(max_scroll);
+        if let Some(selected_row) = selected_row {
+            if selected_row < scroll {
+                scroll = selected_row;
+            } else if selected_row >= scroll + viewport_height {
+                scroll = selected_row + 1 - viewport_height;
+            }
+            scroll = scroll.min(max_scroll);
+        }
+        scroll
+    }
+
+    #[cfg(test)]
     pub(super) fn clamp_scroll(
         &mut self,
         total_rows: usize,
         selected_row: Option<usize>,
         viewport_height: usize,
     ) {
-        if viewport_height == 0 || total_rows == 0 {
-            self.scroll = 0;
-            return;
-        }
-        let max_scroll = total_rows.saturating_sub(viewport_height);
-        self.scroll = self.scroll.min(max_scroll);
-        if let Some(selected_row) = selected_row {
-            if selected_row < self.scroll {
-                self.scroll = selected_row;
-            } else if selected_row >= self.scroll + viewport_height {
-                self.scroll = selected_row + 1 - viewport_height;
-            }
-            self.scroll = self.scroll.min(max_scroll);
-        }
+        self.scroll = Self::clamped_scroll(self.scroll, total_rows, selected_row, viewport_height);
     }
 
     /// Clamps `input_scroll` (character index into `editable_text`) so the cursor at the end stays

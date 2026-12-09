@@ -325,58 +325,54 @@ fn render_input(
     let right_gap = u16::from(right_text_w > 0);
     let left_limit = right_x.saturating_sub(right_gap);
     let mut x = area.x + 1;
-    let editable: String;
-
-    match state.mode() {
-        Mode::Cards => {
-            editable = state.query.clone();
-        }
-        Mode::Worktrees => {
-            x = put_str(buf, x, y, left_limit, "#", theme.accent());
-            x = put_str(buf, x, y, left_limit, " ", theme.body());
-            editable = state.query.strip_prefix('#').unwrap_or_default().to_owned();
-        }
-        Mode::Commands => {
-            x = put_str(buf, x, y, left_limit, ">", theme.accent());
-            x = put_str(buf, x, y, left_limit, " ", theme.body());
-            editable = state.query.strip_prefix('>').unwrap_or_default().to_owned();
-        }
-        Mode::New => {
-            x = put_str(buf, x, y, left_limit, "+", theme.accent());
-            x = put_str(buf, x, y, left_limit, " ", theme.body());
-            if let Some(flow) = state.flow() {
-                x = put_str(buf, x, y, left_limit, &flow.profile, theme.muted());
-                x = put_str(buf, x, y, left_limit, " ", theme.muted());
-                x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                x = put_str(buf, x, y, left_limit, " ", theme.muted());
-                match flow.step {
-                    Step::Where => {
-                        x = put_str(buf, x, y, left_limit, "where: ", theme.muted());
-                        editable = flow.filter.clone();
-                    }
-                    Step::Name => {
-                        x = put_str(buf, x, y, left_limit, "new worktree", theme.muted());
-                        x = put_str(buf, x, y, left_limit, " ", theme.muted());
-                        x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                        x = put_str(buf, x, y, left_limit, " ", theme.muted());
-                        x = put_str(buf, x, y, left_limit, "name: ", theme.muted());
-                        editable = flow.name.clone();
-                    }
-                    Step::Prompt => {
-                        let place = prompt_place_crumb(state, flow.place.as_ref(), &flow.name);
-                        x = put_str(buf, x, y, left_limit, &place, theme.muted());
-                        x = put_str(buf, x, y, left_limit, " ", theme.muted());
-                        x = put_str(buf, x, y, left_limit, "›", theme.faint());
-                        x = put_str(buf, x, y, left_limit, " ", theme.muted());
-                        x = put_str(buf, x, y, left_limit, "prompt: ", theme.muted());
-                        editable = flow.prompt.clone();
-                    }
-                }
-            } else {
-                editable = state.query.strip_prefix('+').unwrap_or_default().to_owned();
-            }
-        }
+    let mode_sigil = match state.mode() {
+        Mode::Cards => None,
+        Mode::Worktrees => Some("#"),
+        Mode::Commands => Some(">"),
+        Mode::New => Some("+"),
+    };
+    if let Some(sigil) = mode_sigil {
+        x = put_str(buf, x, y, left_limit, sigil, theme.accent());
+        x = put_str(buf, x, y, left_limit, " ", theme.body());
     }
+    let editable = if state.mode() == Mode::New
+        && let Some(flow) = state.flow()
+    {
+        let place;
+        let (crumbs, field): (&[&str], &str) = match flow.step {
+            Step::Where => (&[flow.profile.as_str(), "where: "], &flow.filter),
+            Step::Name => (
+                &[flow.profile.as_str(), "new worktree", "name: "],
+                &flow.name,
+            ),
+            Step::Prompt => {
+                place = prompt_place_crumb(state, flow.place.as_ref(), &flow.name);
+                (
+                    &[flow.profile.as_str(), place.as_str(), "prompt: "],
+                    &flow.prompt,
+                )
+            }
+        };
+        for (idx, crumb) in crumbs.iter().enumerate() {
+            if idx > 0 {
+                for (sep, style) in [
+                    (" ", theme.muted()),
+                    ("›", theme.faint()),
+                    (" ", theme.muted()),
+                ] {
+                    x = put_str(buf, x, y, left_limit, sep, style);
+                }
+            }
+            x = put_str(buf, x, y, left_limit, crumb, theme.muted());
+        }
+        field.to_owned()
+    } else {
+        mode_sigil
+            .map_or(state.query.as_str(), |sigil| {
+                state.query.strip_prefix(sigil).unwrap_or_default()
+            })
+            .to_owned()
+    };
 
     let typing = state.input_mode == InputMode::Typing || state.is_text_only_step();
     let avail = usize::from(left_limit.saturating_sub(x));
@@ -398,21 +394,20 @@ fn render_input(
 }
 
 fn prompt_place_crumb(state: &PaletteState, place: Option<&Place>, name: &str) -> String {
-    match place {
-        Some(Place::New) => {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                "new worktree".to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        }
-        Some(place) => state
-            .place_option_for(place)
-            .map(|option| option.label)
-            .unwrap_or_else(|| "main".to_owned()),
-        None => "main".to_owned(),
+    if matches!(place, Some(Place::New)) {
+        let trimmed = name.trim();
+        return if trimmed.is_empty() {
+            "new worktree".to_owned()
+        } else {
+            trimmed.to_owned()
+        };
     }
+    place
+        .and_then(|place| state.place_option_for(place))
+        .or_else(|| state.place_option_for(&Place::Root))
+        .or_else(|| state.default_place_option())
+        .map(|option| option.label)
+        .unwrap_or_default()
 }
 
 fn render_horizontal_rule(
@@ -530,7 +525,7 @@ fn footer_hints(
                 }
                 let enter = if entries
                     .get(state.selected)
-                    .is_some_and(|e| e.id == "where:new")
+                    .is_some_and(|e| e.id == Place::New.id())
                 {
                     ("⏎", "next: name")
                 } else {
@@ -600,6 +595,20 @@ fn hints_display_width(hints: &[(&str, &str)]) -> usize {
     items + hints.len().saturating_sub(1) * 2
 }
 
+fn cut_to_width(chars: impl Iterator<Item = char>, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in chars {
+        let w = ch.width().unwrap_or(0);
+        if used + w > max_width {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out
+}
+
 fn fit_footer_command(cmd: &str, max_width: usize) -> String {
     if UnicodeWidthStr::width(cmd) <= max_width {
         return cmd.to_owned();
@@ -618,15 +627,7 @@ fn fit_footer_command(cmd: &str, max_width: usize) -> String {
         if prefix_w + 2 <= max_width {
             let budget = max_width - prefix_w - 2;
             let mut out = String::from(prefix);
-            let mut used = 0usize;
-            for ch in value.chars() {
-                let w = ch.width().unwrap_or(0);
-                if used + w > budget {
-                    break;
-                }
-                out.push(ch);
-                used += w;
-            }
+            out.push_str(&cut_to_width(value.chars(), budget));
             out.push_str("…'");
             return out;
         }
@@ -646,31 +647,10 @@ fn truncate_middle(text: &str, max_width: usize) -> String {
     }
     let left_budget = (max_width - 1) / 2;
     let right_budget = (max_width - 1) - left_budget;
-    let mut left = String::new();
-    let mut left_w = 0usize;
-    for ch in text.chars() {
-        let w = ch.width().unwrap_or(0);
-        if left_w + w > left_budget {
-            break;
-        }
-        left.push(ch);
-        left_w += w;
-    }
-    let mut right_chars = Vec::new();
-    let mut right_w = 0usize;
-    for ch in text.chars().rev() {
-        let w = ch.width().unwrap_or(0);
-        if right_w + w > right_budget {
-            break;
-        }
-        right_chars.push(ch);
-        right_w += w;
-    }
-    let mut out = left;
+    let mut out = cut_to_width(text.chars(), left_budget);
     out.push('…');
-    for ch in right_chars.into_iter().rev() {
-        out.push(ch);
-    }
+    let right = cut_to_width(text.chars().rev(), right_budget);
+    out.extend(right.chars().rev());
     out
 }
 
@@ -681,13 +661,28 @@ pub(super) struct StyledSeg<'a> {
     pub(super) indices: &'a [usize],
 }
 
-pub(super) fn fill_row(buf: &mut Buffer, x: u16, y: u16, width: u16, style: Style) {
-    let right = (x + width).min(buf.area.right());
-    if y < buf.area.y || y >= buf.area.bottom() {
-        return;
+impl<'a> StyledSeg<'a> {
+    pub(super) fn plain(text: &'a str, style: Style) -> Self {
+        Self {
+            text,
+            style,
+            match_style: None,
+            indices: &[],
+        }
     }
-    for cx in x..right {
-        buf[(cx, y)].set_symbol(" ").set_style(style);
+
+    pub(super) fn highlighted(
+        text: &'a str,
+        style: Style,
+        match_style: Style,
+        indices: &'a [usize],
+    ) -> Self {
+        Self {
+            text,
+            style,
+            match_style: Some(match_style),
+            indices,
+        }
     }
 }
 
@@ -707,28 +702,17 @@ pub(super) fn put_char(buf: &mut Buffer, x: u16, y: u16, ch: char, style: Style)
 
 pub(super) fn put_str(
     buf: &mut Buffer,
-    mut x: u16,
+    x: u16,
     y: u16,
     max_x: u16,
     text: &str,
     style: Style,
 ) -> u16 {
     let limit = max_x.min(buf.area.right());
-    if y < buf.area.y || y >= buf.area.bottom() {
+    if x < buf.area.x || x >= limit || y < buf.area.y || y >= buf.area.bottom() {
         return x;
     }
-    for ch in text.chars() {
-        let w = ch.width().unwrap_or(0);
-        if w == 0 {
-            continue;
-        }
-        if x + w as u16 > limit {
-            break;
-        }
-        put_char(buf, x, y, ch, style);
-        x += w as u16;
-    }
-    x
+    buf.set_stringn(x, y, text, usize::from(limit - x), style).0
 }
 
 pub(super) fn put_truncated(
@@ -739,7 +723,14 @@ pub(super) fn put_truncated(
     text: &str,
     style: Style,
 ) -> u16 {
-    put_highlighted(buf, x, y, max_width, text, style, style, &[])
+    put_styled_segments(
+        buf,
+        x,
+        y,
+        max_width,
+        &[StyledSeg::plain(text, style)],
+        style,
+    )
 }
 
 #[expect(
@@ -748,7 +739,7 @@ pub(super) fn put_truncated(
 )]
 pub(super) fn put_highlighted(
     buf: &mut Buffer,
-    mut x: u16,
+    x: u16,
     y: u16,
     max_width: usize,
     text: &str,
@@ -756,44 +747,19 @@ pub(super) fn put_highlighted(
     match_style: Style,
     indices: &[usize],
 ) -> u16 {
-    if max_width == 0 || y < buf.area.y || y >= buf.area.bottom() {
-        return x;
-    }
-    let total_w = UnicodeWidthStr::width(text);
-    let truncated = total_w > max_width;
-    let budget = if truncated {
-        max_width.saturating_sub(1)
-    } else {
-        max_width
-    };
-    let mut used = 0usize;
-    let mut hi = 0usize;
-    for (idx, ch) in text.chars().enumerate() {
-        let w = ch.width().unwrap_or(0);
-        if w == 0 {
-            continue;
-        }
-        if used + w > budget {
-            break;
-        }
-        while hi < indices.len() && indices[hi] < idx {
-            hi += 1;
-        }
-        let style = if hi < indices.len() && indices[hi] == idx {
-            hi += 1;
-            match_style
-        } else {
-            base_style
-        };
-        put_char(buf, x, y, ch, style);
-        x += w as u16;
-        used += w;
-    }
-    if truncated {
-        put_char(buf, x, y, '…', base_style);
-        x += 1;
-    }
-    x
+    put_styled_segments(
+        buf,
+        x,
+        y,
+        max_width,
+        &[StyledSeg::highlighted(
+            text,
+            base_style,
+            match_style,
+            indices,
+        )],
+        base_style,
+    )
 }
 
 pub(super) fn put_styled_segments(
@@ -913,19 +879,8 @@ pub(super) fn wrap_lines_capped(text: &str, max_width: usize, max_lines: usize) 
     }
     lines.truncate(max_lines);
     if let Some(last) = lines.last_mut() {
-        let budget = max_width.saturating_sub(1);
-        let mut cut = String::new();
-        let mut used = 0usize;
-        for ch in last.chars() {
-            let w = ch.width().unwrap_or(0);
-            if used + w > budget {
-                break;
-            }
-            cut.push(ch);
-            used += w;
-        }
-        let trimmed = cut.trim_end().to_owned();
-        *last = format!("{trimmed}…");
+        let cut = cut_to_width(last.chars(), max_width.saturating_sub(1));
+        *last = format!("{}…", cut.trim_end());
     }
     lines
 }
