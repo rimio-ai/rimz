@@ -21,6 +21,7 @@ pub mod swap;
 pub mod team_join;
 pub mod workflow_host;
 pub mod workflow_start;
+pub mod workflow_wait;
 use execute::{FreshLaunch, PreparedState, SettledLayout};
 pub use execute::{
     LeaderRun, OpenedRun, PreparedLaunch, RunCompletion, SupervisedContext, execute,

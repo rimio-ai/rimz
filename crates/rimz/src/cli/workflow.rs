@@ -1,5 +1,6 @@
 //! `rimz workflow`: start a workflow script's run, read and steer runs, and check or try a script
-//! without starting one. Every run goes through [`rimz::launcher::workflow_start`].
+//! without starting one. Runs go through [`rimz::launcher::workflow_start`] and
+//! [`rimz::launcher::workflow_wait`].
 
 use std::io::Write;
 use std::num::NonZeroU64;
@@ -14,6 +15,7 @@ use rimz::ids::WorkflowRunId;
 use rimz::launcher::workflow_start::{
     self, CatalogEntry, CatalogOrigin, CatalogStatus, StartBy, StartRequest,
 };
+use rimz::launcher::workflow_wait::{self, RunReading, WaitMode, WaitStop};
 use rimz::store::workflow_run::{self as records, Ending, Origin, Record, Starter};
 use serde_json::{Value, json};
 
@@ -447,16 +449,15 @@ fn list(all: bool, json: bool) -> Result<()> {
             true => super::open_existing_store_at(state)?,
             false => None,
         };
-        listed.extend(room.into_iter().map(|record| {
-            let waits = record.ended.is_none()
-                && store
-                    .as_ref()
-                    .is_some_and(|store| workflow_start::waiting_on_user(store, &record).is_some());
-            (waits, record)
-        }));
+        listed.extend(
+            room.into_iter()
+                .map(|record| workflow_wait::read(store.as_ref(), record)),
+        );
     }
-    listed.sort_by_key(|(waits, record)| listed_order(*waits, record.created_at));
-    let runs: Vec<Record> = listed.into_iter().map(|(_, record)| record).collect();
+    listed.sort_by_key(|reading| {
+        listed_order(reading.asking_step().is_some(), reading.record().created_at)
+    });
+    let runs: Vec<Record> = listed.into_iter().map(RunReading::into_record).collect();
     if json {
         return render::json_pretty(&runs);
     }
@@ -742,17 +743,14 @@ impl Reading {
     }
 }
 
-fn read(id: &WorkflowRunId) -> Result<Reading> {
-    let (state, record) = locate(id)?;
-    if record.ended.is_some() {
-        return Ok(Reading::Ended(record));
+impl From<RunReading> for Reading {
+    fn from(reading: RunReading) -> Self {
+        match reading {
+            RunReading::Ended(record) => Self::Ended(record),
+            RunReading::Asking { record, step } => Self::WaitsOnUser(record, step),
+            RunReading::Running(record) => Self::Running(record),
+        }
     }
-    let asking = super::open_existing_store_at(state)?
-        .and_then(|store| workflow_start::waiting_on_user(&store, &record));
-    Ok(match asking {
-        Some(step) => Reading::WaitsOnUser(record, step),
-        None => Reading::Running(record),
-    })
 }
 
 fn wait(
@@ -764,34 +762,48 @@ fn wait(
 ) -> Result<()> {
     let mut caller = rimz::message::announce::WaitCaller::starting_now();
     let ctx = super::ctx::Ctx::open(globals).ok();
-    let began = Instant::now();
-    loop {
-        let readings = ids.iter().map(read).collect::<Result<Vec<_>>>()?;
-        let ended = |reading: &Reading| matches!(reading, Reading::Ended(_));
-        if let Some(asking) = readings
-            .iter()
-            .find(|reading| matches!(reading, Reading::WaitsOnUser(..)))
-        {
-            report(std::slice::from_ref(asking), json, WAITS_ON_USER_EXIT)?;
+    let mode = if any { WaitMode::Any } else { WaitMode::All };
+    let deadline = timeout.and_then(|timeout| Instant::now().checked_add(timeout));
+    let outcome = workflow_wait::wait(
+        ids,
+        mode,
+        deadline,
+        |id| -> Result<RunReading> {
+            let (state, record) = locate(id)?;
+            let store = if record.ended.is_none() {
+                super::open_existing_store_at(state)?
+            } else {
+                None
+            };
+            Ok(workflow_wait::read(store.as_ref(), record))
+        },
+        || {
+            ctx.as_ref()
+                .and_then(|ctx| caller.queued(&ctx.store, &ctx.workspace.session_name))
+        },
+    )?;
+    let readings: Vec<Reading> = outcome.readings.into_iter().map(Reading::from).collect();
+    match outcome.stop {
+        WaitStop::Asking { index, .. } => {
+            if let Some(asking) = readings.get(index) {
+                report(std::slice::from_ref(asking), json, WAITS_ON_USER_EXIT)?;
+            }
             std::process::exit(WAITS_ON_USER_EXIT);
         }
-        if any && let Some(first) = readings.iter().find(|reading| ended(reading)) {
-            report(std::slice::from_ref(first), json, 0)?;
-            std::process::exit(first.exit().unwrap_or(0));
-        }
-        if readings.iter().all(ended) {
+        WaitStop::Ended { selected } => {
+            if let Some(first) = selected.and_then(|index| readings.get(index)) {
+                report(std::slice::from_ref(first), json, 0)?;
+                std::process::exit(first.exit().unwrap_or(0));
+            }
             report(&readings, json, 0)?;
             std::process::exit(readings.iter().filter_map(Reading::exit).max().unwrap_or(0));
         }
-        if let Some(announcement) = ctx
-            .as_ref()
-            .and_then(|ctx| caller.queued(&ctx.store, &ctx.workspace.session_name))
-        {
+        WaitStop::Interrupted(announcement) => {
             report(&readings, json, MESSAGE_STOP_EXIT)?;
             write_message_stop(&mut render::err(), &announcement)?;
             std::process::exit(MESSAGE_STOP_EXIT);
         }
-        if timeout.is_some_and(|timeout| began.elapsed() >= timeout) {
+        WaitStop::TimedOut => {
             report(&readings, json, TIMED_OUT_EXIT)?;
             writeln!(
                 render::err(),
@@ -800,7 +812,6 @@ fn wait(
             )?;
             std::process::exit(TIMED_OUT_EXIT);
         }
-        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

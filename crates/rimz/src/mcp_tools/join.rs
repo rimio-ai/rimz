@@ -294,39 +294,57 @@ fn join_workflow(
     timeout: Duration,
     interrupt: &mut dyn FnMut() -> Option<Interrupt>,
 ) -> Result<Joined, Failure> {
+    use crate::launcher::workflow_wait::{self, RunReading, WaitMode, WaitStop};
     use crate::store::workflow_run::Ending;
+
     let state = room.store.paths();
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let record = crate::store::workflow_run::load(&state.workflow_run(run))
-            .map_err(anyhow::Error::from)?
-            .ok_or_else(|| Failure::new(format!("{id} has no record left to read")))?;
-        if let Some(ended) = &record.ended {
-            return Ok(match &ended.ending {
-                Ending::Done { result } => Joined::done(id, Some(result.to_string()), None),
-                Ending::Failed { reason, .. } => {
-                    Joined::done(id, None, Some(format!("failed: {reason}")))
+    let deadline = std::time::Instant::now().checked_add(timeout);
+    let outcome = workflow_wait::wait(
+        std::slice::from_ref(run),
+        WaitMode::All,
+        deadline,
+        |run| -> Result<RunReading, Failure> {
+            let record = crate::store::workflow_run::load(&state.workflow_run(run))
+                .map_err(anyhow::Error::from)?
+                .ok_or_else(|| Failure::new(format!("{id} has no record left to read")))?;
+            Ok(workflow_wait::read(Some(&room.store), record))
+        },
+        interrupt,
+    )?;
+    match outcome.stop {
+        WaitStop::Ended { .. } => {
+            let record = outcome
+                .readings
+                .into_iter()
+                .next()
+                .map(RunReading::into_record)
+                .ok_or_else(|| Failure::new(format!("{id} has no record left to read")))?;
+            match record.ended.as_ref().map(|ended| &ended.ending) {
+                Some(Ending::Done { result }) => {
+                    Ok(Joined::done(id, Some(result.to_string()), None))
                 }
-                Ending::Canceled => Joined::done(id, None, Some("canceled".to_owned())),
-            });
+                Some(Ending::Failed { reason, .. }) => {
+                    Ok(Joined::done(id, None, Some(format!("failed: {reason}"))))
+                }
+                Some(Ending::Canceled) => Ok(Joined::done(id, None, Some("canceled".to_owned()))),
+                None => Err(Failure::new(format!("{id} has no record left to read"))),
+            }
         }
-        if let Some(step) = crate::launcher::workflow_start::waiting_on_user(&room.store, &record) {
-            return Ok(Joined {
-                hint: Some(format!(
-                    "step {step} of the run waits on the user; call `tasks` with `full: true` to \
-                     read the open steps, or tell the user `rimz workflow show {run}`"
-                )),
-                ..Joined::new(id, "running")
-            });
+        WaitStop::Asking { step, .. } => Ok(Joined {
+            hint: Some(format!(
+                "step {step} of the run waits on the user; call `tasks` with `full: true` to \
+                 read the open steps, or tell the user `rimz workflow show {run}`"
+            )),
+            ..Joined::new(id, "running")
+        }),
+        WaitStop::Interrupted(interrupt) => Ok(Joined::stopped(id, Some(interrupt), false)),
+        WaitStop::TimedOut => {
+            let will_report = outcome
+                .readings
+                .first()
+                .is_some_and(|reading| workflow_reports_to_caller(reading.record(), caller));
+            Ok(Joined::stopped(id, None, will_report))
         }
-        if let Some(why) = interrupt() {
-            return Ok(Joined::stopped(id, Some(why), false));
-        }
-        if std::time::Instant::now() >= deadline {
-            let will_report = workflow_reports_to_caller(&record, caller);
-            return Ok(Joined::stopped(id, None, will_report));
-        }
-        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
