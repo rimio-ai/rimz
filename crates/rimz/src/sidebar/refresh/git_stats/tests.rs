@@ -3337,3 +3337,35 @@ fn a_pass_with_nothing_due_keeps_retired_entries() {
     assert!(result.entries.contains_key("/retired-old"));
     assert_eq!(std::fs::read(runtime.diff_stats_path()).unwrap(), before);
 }
+
+#[test]
+fn hot_worktree_paths_tool_hooked_pins_every_builtin_and_unknown_kind() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let dir = tempfile::tempdir().unwrap();
+    let now = Timestamp::from_second(1_750_000_000).unwrap();
+    let key = dir.path().display().to_string();
+
+    let is_hooked = |kind: &str| {
+        let mut row = activity_row(true, Some(AgentStatus::Running), now, dir.path());
+        row.name = kind.to_owned();
+        let mut snapshot =
+            SidebarSnapshot::build(WorkspaceId::from_project_root(dir.path()), vec![], now);
+        snapshot.worktree_groups = vec![worktree_group(dir.path(), vec![row])].into();
+        hot_worktree_paths(&snapshot)[&key].tool_hooked
+    };
+
+    let mut unhooked: Vec<_> = builtins
+        .into_iter()
+        .map(|definition| definition.spec().kind)
+        .filter(|kind| !is_hooked(kind))
+        .collect();
+    unhooked.sort_unstable();
+    assert_eq!(unhooked, Vec::<&str>::new());
+    assert!(!is_hooked("unregistered-plugin"));
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    assert!(is_hooked("testbot"));
+    assert!(!is_hooked("minimalbot"));
+}

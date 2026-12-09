@@ -334,3 +334,111 @@ fn defaults_and_malformed_boundaries() {
         );
     }
 }
+
+#[test]
+fn scenario_context_and_tokens_reachability_pins_every_builtin() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut context_refused = Vec::new();
+    let mut tokens_refused = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        for (field, value, bucket) in [
+            ("context", "50%", &mut context_refused),
+            ("tokens", "1000", &mut tokens_refused),
+        ] {
+            let script = format!("agent @a {kind}\n0s @a set {field} {value}");
+            if let Err(err) = Scenario::parse("test", &script) {
+                let text = err.to_string();
+                assert!(
+                    text.contains(&format!("{field} is not reachable for kind {kind}")),
+                    "unexpected error for {kind} {field}: {text}"
+                );
+                bucket.push(kind);
+            }
+        }
+    }
+    context_refused.sort_unstable();
+    tokens_refused.sort_unstable();
+    assert_eq!(context_refused, ["amp", "minimax", "muse", "qoder"]);
+    assert_eq!(tokens_refused, ["amp", "minimax", "muse", "qoder"]);
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for (field, value) in [("context", "50%"), ("tokens", "1000")] {
+        let full_script = format!("agent @a testbot\n0s @a set {field} {value}");
+        assert!(
+            Scenario::parse("test", &full_script).is_ok(),
+            "full plugin should accept {field}"
+        );
+        let minimal_script = format!("agent @a minimalbot\n0s @a set {field} {value}");
+        let err = Scenario::parse("test", &minimal_script)
+            .err()
+            .expect("minimal plugin must refuse live context field");
+        assert!(
+            err.to_string()
+                .contains(&format!("{field} is not reachable for kind minimalbot")),
+            "unexpected error for minimalbot {field}: {err}"
+        );
+    }
+}
+
+#[test]
+fn scenario_answered_reachability_pins_every_builtin_and_plugins() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut accepted = Vec::new();
+    let mut refused = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        let script = format!("agent @a {kind}\n0s @a answered");
+        match Scenario::parse("test", &script) {
+            Ok(_) => accepted.push(kind),
+            Err(err) => {
+                let text = err.to_string();
+                assert!(
+                    text.contains(&format!("answered is not reachable for kind {kind}")),
+                    "unexpected error for {kind} answered: {text}"
+                );
+                refused.push(kind);
+            }
+        }
+    }
+    accepted.sort_unstable();
+    refused.sort_unstable();
+    assert_eq!(accepted, ["claude", "codex", "pi"]);
+    assert_eq!(
+        refused,
+        [
+            "amp",
+            "antigravity",
+            "copilot",
+            "deepseek",
+            "droid",
+            "grok",
+            "hermes",
+            "kimi",
+            "kiro",
+            "minimax",
+            "muse",
+            "omp",
+            "opencode",
+            "qoder",
+            "qwen",
+        ]
+    );
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for kind in ["testbot", "minimalbot"] {
+        let script = format!("agent @a {kind}\n0s @a answered");
+        let err = Scenario::parse("test", &script)
+            .err()
+            .expect("protocol-1 plugins must refuse answered");
+        assert!(
+            err.to_string()
+                .contains(&format!("answered is not reachable for kind {kind}")),
+            "unexpected error for {kind} answered: {err}"
+        );
+    }
+}

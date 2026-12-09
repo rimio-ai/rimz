@@ -368,4 +368,18 @@ mod tests {
         unstamped.completed_at = None;
         assert!(!covered(&unstamped, &peer, rest));
     }
+
+    #[test]
+    fn peer_can_report_pins_every_builtin() {
+        let builtins: Vec<_> = crate::agents::all_definitions().collect();
+        assert_eq!(builtins.len(), 18);
+
+        let mut unable: Vec<_> = builtins
+            .into_iter()
+            .filter(|definition| !peer_can_report(definition))
+            .map(|definition| definition.spec().kind)
+            .collect();
+        unable.sort_unstable();
+        assert_eq!(unable, Vec::<&str>::new());
+    }
 }

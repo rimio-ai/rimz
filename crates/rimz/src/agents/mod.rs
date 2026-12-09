@@ -1884,4 +1884,26 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn preflight_hooks_turn_lifecycle_pins_every_builtin() {
+        let env = BTreeMap::new();
+        let mut unsupported = Vec::new();
+        for adapter in registry::BUILTINS {
+            let kind = adapter.spec().kind;
+            for need in [
+                TurnLifecycleNeed::None,
+                TurnLifecycleNeed::NotUnsupported,
+                TurnLifecycleNeed::Wired,
+            ] {
+                if let Err(HookPreflightErr::TurnLifecycleUnsupported { reason }) =
+                    preflight_hooks(adapter, &env, need)
+                {
+                    unsupported.push((kind, need, reason));
+                }
+            }
+        }
+        unsupported.sort_unstable_by_key(|(kind, _, _)| *kind);
+        assert_eq!(unsupported, []);
+    }
 }

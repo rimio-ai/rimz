@@ -3913,3 +3913,35 @@ fn launch_members_is_symmetric_for_a_session_id_launch() {
         "a root that took a launch of its own is no member by its successor's session id"
     );
 }
+
+#[test]
+fn compaction_latch_pins_every_builtin_and_unknown_kind() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let now = Timestamp::from_second(1_700_000_000).unwrap();
+    let mut inactive = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        let mut agent = AgentState::stub(kind, "sess-latch", AgentStatus::Idle);
+        agent.compacted_awaiting_prompt = Some(now);
+        if !agent.has_native_turn_started() || !agent.compacted_since_prompt() {
+            inactive.push(kind);
+        }
+    }
+    inactive.sort_unstable();
+    assert_eq!(inactive, Vec::<&str>::new());
+
+    let mut unknown = AgentState::stub("unregistered-plugin", "sess-latch", AgentStatus::Idle);
+    unknown.compacted_awaiting_prompt = Some(now);
+    assert!(!unknown.has_native_turn_started());
+    assert!(!unknown.compacted_since_prompt());
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for (kind, expected) in [("testbot", true), ("minimalbot", false)] {
+        let mut plugin = AgentState::stub(kind, "sess-latch", AgentStatus::Idle);
+        plugin.compacted_awaiting_prompt = Some(now);
+        assert_eq!(plugin.has_native_turn_started(), expected, "plugin {kind}");
+        assert_eq!(plugin.compacted_since_prompt(), expected, "plugin {kind}");
+    }
+}

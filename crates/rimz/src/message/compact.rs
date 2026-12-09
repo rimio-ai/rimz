@@ -1012,4 +1012,52 @@ mod tests {
             "unexpected error: {err:#}"
         );
     }
+
+    #[test]
+    fn compact_agent_turn_start_gate_pins_every_builtin_and_unknown_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (workspace, store) = room(dir.path());
+        let builtins: Vec<_> = crate::agents::all_definitions().collect();
+        assert_eq!(builtins.len(), 18);
+
+        let mut no_command = Vec::new();
+        let mut no_turn_start = Vec::new();
+        let mut unexpected = Vec::new();
+
+        for kind in builtins
+            .iter()
+            .map(|definition| definition.spec().kind)
+            .chain(std::iter::once("unregistered-plugin"))
+        {
+            let mut agent = AgentState::stub(kind, "sess-compact-pin", AgentStatus::Idle);
+            agent.pane = Some(crate::pane::PaneRef::from_id(PaneId::from_parts(
+                crate::ids::MuxName::Zellij,
+                "terminal_4",
+            )));
+            agent.compacting_since = Some(Timestamp::now());
+            let err = compact_agent(
+                &workspace,
+                &store,
+                &agent,
+                "@agent",
+                None,
+                CompactAsk::default(),
+                MessageSender::Human,
+            )
+            .expect_err("compacting agent stops before mux I/O");
+            let text = err.to_string();
+            if text == format!("{kind} has no native compaction command") {
+                no_command.push(kind);
+            } else if text.contains("reports no durable turn starts") {
+                no_turn_start.push(kind);
+            } else if !text.contains("already compacting") {
+                unexpected.push((kind, text));
+            }
+        }
+        no_command.sort_unstable();
+        no_turn_start.sort_unstable();
+        assert_eq!(unexpected, []);
+        assert_eq!(no_command, ["amp", "unregistered-plugin"]);
+        assert_eq!(no_turn_start, Vec::<&str>::new());
+    }
 }

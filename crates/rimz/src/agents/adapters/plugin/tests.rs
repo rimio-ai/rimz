@@ -17,26 +17,7 @@ fn adapter() -> &'static PluginAdapter {
     fs::write(dir.join("README.md"), "setup").unwrap();
     let manifest = PluginManifest::parse(
         &dir.join("agent.toml"),
-        r#"protocol = 1
-kind = "testbot"
-display-name = "Test Bot"
-process-names = ["testbot"]
-emits = ["session_start", "turn_start", "turn_end", "tool_use", "awaiting_input", "compaction_start", "compaction_end", "subagent_start", "subagent_end", "session_end", "context"]
-setup-doc = "README.md"
-[capabilities]
-native-ask-ui = true
-subagents = true
-[tools]
-mutating = ["write", "shell"]
-editing = ["write"]
-[launch]
-bin = "testbot"
-args = ["--interactive"]
-model-flag = "--model"
-effort-flag = "--effort"
-resume = ["testbot", "--resume", "{session_id}"]
-compact-command = "/compact"
-"#,
+        crate::agents::registry::TEST_FULL_PLUGIN_MANIFEST,
     )
     .unwrap();
     build_adapter(manifest, dir)
@@ -50,13 +31,7 @@ fn minimal_adapter() -> &'static PluginAdapter {
     fs::write(dir.join("README.md"), "setup").unwrap();
     let manifest = PluginManifest::parse(
         &dir.join("agent.toml"),
-        r#"protocol = 1
-kind = "minimalbot"
-display-name = "Minimal Bot"
-process-names = ["minimalbot"]
-emits = ["session_start"]
-setup-doc = "README.md"
-"#,
+        crate::agents::registry::TEST_MINIMAL_PLUGIN_MANIFEST,
     )
     .unwrap();
     build_adapter(manifest, dir)
@@ -656,4 +631,182 @@ fn action_report_follows_plugin_manifest_capabilities() {
         .map(|(label, _, available)| (*label, expected_report(available)))
         .collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn preflight_hooks_turn_lifecycle_pins_plugin_fixtures() {
+    use crate::agents::{AgentDefinition, HookPreflightErr, TurnLifecycleNeed, preflight_hooks};
+
+    let full = AgentDefinition::new(adapter());
+    let minimal_plugin = minimal_adapter();
+    let minimal = AgentDefinition::new(minimal_plugin);
+    let mut start_only_manifest = minimal_plugin.manifest.clone();
+    start_only_manifest.emits = vec!["session_start".into(), "turn_start".into()];
+    let start_only_plugin =
+        build_adapter(start_only_manifest, minimal_plugin.plugin_dir.to_path_buf());
+    let start_only = AgentDefinition::new(start_only_plugin);
+
+    let env = BTreeMap::new();
+    let minimal_reason = format!(
+        "missing turn_start, turn_end in emits: declare and emit them in {}",
+        minimal_plugin.plugin_dir.join("agent.toml").display()
+    );
+    let start_only_reason = format!(
+        "missing turn_end in emits: declare and emit it in {}",
+        start_only_plugin.plugin_dir.join("agent.toml").display()
+    );
+
+    let check =
+        |def: &AgentDefinition, need: TurnLifecycleNeed| match preflight_hooks(def, &env, need) {
+            Ok(()) => Ok(()),
+            Err(HookPreflightErr::TurnLifecycleUnsupported { reason }) => Err(reason),
+            Err(other) => panic!("unexpected preflight error for {need:?}: {other:?}"),
+        };
+    let needs = [
+        TurnLifecycleNeed::None,
+        TurnLifecycleNeed::NotUnsupported,
+        TurnLifecycleNeed::Wired,
+    ];
+    for need in needs {
+        assert_eq!(check(&full, need), Ok(()), "full {need:?}");
+    }
+    assert_eq!(check(&minimal, TurnLifecycleNeed::None), Ok(()));
+    assert_eq!(
+        check(&minimal, TurnLifecycleNeed::NotUnsupported),
+        Err(minimal_reason.clone())
+    );
+    assert_eq!(
+        check(&minimal, TurnLifecycleNeed::Wired),
+        Err(minimal_reason)
+    );
+    assert_eq!(check(&start_only, TurnLifecycleNeed::None), Ok(()));
+    assert_eq!(
+        check(&start_only, TurnLifecycleNeed::NotUnsupported),
+        Err(start_only_reason.clone())
+    );
+    assert_eq!(
+        check(&start_only, TurnLifecycleNeed::Wired),
+        Err(start_only_reason)
+    );
+}
+
+#[test]
+fn plugin_state_user_coverage_pins_full_minimal_and_partial_trio_fixtures() {
+    use crate::agents::{AgentDefinition, CapabilityLevel, UserCapability};
+
+    let full = AgentDefinition::new(adapter());
+    let minimal_plugin = minimal_adapter();
+    let minimal = AgentDefinition::new(minimal_plugin);
+    let mut start_only_manifest = minimal_plugin.manifest.clone();
+    start_only_manifest.emits = vec!["session_start".into(), "turn_start".into()];
+    let start_only_plugin =
+        build_adapter(start_only_manifest, minimal_plugin.plugin_dir.to_path_buf());
+    let start_only = AgentDefinition::new(start_only_plugin);
+
+    assert_eq!(
+        full.capability_level(UserCapability::State),
+        CapabilityLevel::Full {
+            note: "the plugin reports session start and every turn boundary",
+        }
+    );
+    let minimal_reason = format!(
+        "missing turn_start, turn_end in emits: declare and emit them in {}",
+        minimal_plugin.plugin_dir.join("agent.toml").display()
+    );
+    match minimal.capability_level(UserCapability::State) {
+        CapabilityLevel::Unsupported { reason } => assert_eq!(reason, minimal_reason),
+        other => panic!("expected minimal State Unsupported, got {other:?}"),
+    }
+    let start_only_reason = format!(
+        "missing turn_end in emits: declare and emit it in {}",
+        start_only_plugin.plugin_dir.join("agent.toml").display()
+    );
+    match start_only.capability_level(UserCapability::State) {
+        CapabilityLevel::Unsupported { reason } => assert_eq!(reason, start_only_reason),
+        other => panic!("expected start-only State Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn peer_can_report_pins_plugin_fixtures() {
+    use crate::agents::AgentDefinition;
+    use crate::harness::run::peer_can_report;
+
+    let full = adapter();
+    let minimal = minimal_adapter();
+    let mut start_only_manifest = minimal.manifest.clone();
+    start_only_manifest.emits = vec!["session_start".into(), "turn_start".into()];
+    let start_only = build_adapter(start_only_manifest, minimal.plugin_dir.to_path_buf());
+    let mut end_only_manifest = minimal.manifest.clone();
+    end_only_manifest.emits = vec!["session_start".into(), "turn_end".into()];
+    let end_only = build_adapter(end_only_manifest, minimal.plugin_dir.to_path_buf());
+
+    let actual = [
+        ("full", peer_can_report(&AgentDefinition::new(full))),
+        ("minimal", peer_can_report(&AgentDefinition::new(minimal))),
+        (
+            "start_only",
+            peer_can_report(&AgentDefinition::new(start_only)),
+        ),
+        ("end_only", peer_can_report(&AgentDefinition::new(end_only))),
+    ];
+    assert_eq!(
+        actual,
+        [
+            ("full", true),
+            ("minimal", false),
+            ("start_only", false),
+            ("end_only", false),
+        ]
+    );
+}
+
+#[test]
+fn soft_compact_skip_pins_full_minimal_end_only_and_context_capability_fixtures() {
+    use crate::agents::{AgentDefinition, SoftCompactSkip, soft_compact_skip};
+
+    let full = adapter();
+    let minimal = minimal_adapter();
+
+    let mut end_only_manifest = full.manifest.clone();
+    end_only_manifest.emits = vec![
+        "turn_start".into(),
+        "context".into(),
+        "compaction_end".into(),
+    ];
+    let end_only = build_adapter(end_only_manifest, full.plugin_dir.to_path_buf());
+
+    let mut context_cap_manifest = full.manifest.clone();
+    context_cap_manifest.emits = vec![
+        "turn_start".into(),
+        "compaction_start".into(),
+        "compaction_end".into(),
+    ];
+    context_cap_manifest.capabilities.context_usage = true;
+    let context_cap = build_adapter(context_cap_manifest, full.plugin_dir.to_path_buf());
+
+    let actual = [
+        ("full", soft_compact_skip(&AgentDefinition::new(full))),
+        ("minimal", soft_compact_skip(&AgentDefinition::new(minimal))),
+        (
+            "compaction_end_only",
+            soft_compact_skip(&AgentDefinition::new(end_only)),
+        ),
+        (
+            "context_usage_capability",
+            soft_compact_skip(&AgentDefinition::new(context_cap)),
+        ),
+    ];
+    assert_eq!(
+        actual,
+        [
+            ("full", None),
+            ("minimal", Some(SoftCompactSkip::NoCompactCommand)),
+            (
+                "compaction_end_only",
+                Some(SoftCompactSkip::NoCompactionSignal),
+            ),
+            ("context_usage_capability", None),
+        ]
+    );
 }

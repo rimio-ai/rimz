@@ -973,3 +973,27 @@ fn inherit_pane_slot(prior: &SidebarRow, mut next: SidebarRow) -> SidebarRow {
     }
     next
 }
+
+#[cfg(test)]
+mod tests {
+    use super::kind_owns_native_lifecycle;
+
+    #[test]
+    fn kind_owns_native_lifecycle_pins_every_builtin_and_unknown_kind() {
+        let builtins: Vec<_> = crate::agents::all_definitions().collect();
+        assert_eq!(builtins.len(), 18);
+
+        let mut non_native: Vec<_> = builtins
+            .into_iter()
+            .map(|definition| definition.spec().kind)
+            .filter(|kind| !kind_owns_native_lifecycle(kind))
+            .collect();
+        non_native.sort_unstable();
+        assert_eq!(non_native, ["antigravity", "hermes", "kiro"]);
+        assert!(!kind_owns_native_lifecycle("unregistered-plugin"));
+
+        let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+        assert!(kind_owns_native_lifecycle("testbot"));
+        assert!(!kind_owns_native_lifecycle("minimalbot"));
+    }
+}

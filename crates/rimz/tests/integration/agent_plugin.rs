@@ -312,3 +312,80 @@ fn hooks_install_and_uninstall_for_plugin_point_at_setup_doc() {
         );
     }
 }
+
+#[test]
+fn plugin_compaction_retirement_follows_declared_compaction_end() {
+    let env = Env::new();
+    env.record(&env.project_root);
+    for (kind, emits) in [
+        (
+            "fullbot",
+            "\"session_start\", \"turn_start\", \"turn_end\", \"tool_use\", \"awaiting_input\", \"compaction_start\", \"compaction_end\", \"subagent_start\", \"subagent_end\", \"session_end\", \"context\"",
+        ),
+        ("minimalbot", "\"session_start\""),
+    ] {
+        let dir = env.rimz_home().join("agents.d").join(kind);
+        fs::create_dir_all(&dir).expect("create plugin dir");
+        fs::write(dir.join("README.md"), "setup\n").expect("write setup doc");
+        fs::write(
+            dir.join("agent.toml"),
+            format!(
+                "protocol = 1\nkind = \"{kind}\"\ndisplay-name = \"{kind}\"\nprocess-names = [\"{kind}\"]\nemits = [{emits}]\nsetup-doc = \"README.md\"\n"
+            ),
+        )
+        .expect("write plugin manifest");
+    }
+
+    let feed = |kind: &str, session: &str, event: &str| {
+        let payload = format!(
+            r#"{{"protocol":1,"hook_event_name":"{event}","session_id":"{session}","cwd":"{}"}}"#,
+            env.project_root.display()
+        );
+        let out = env.run_hook(kind, &payload);
+        assert!(
+            out.status.success(),
+            "{kind} {event} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let count = |session: &str| {
+        let snapshot = env.snapshot_json();
+        snapshot["agents"]
+            .as_array()
+            .expect("snapshot agents")
+            .iter()
+            .find(|agent| agent["agent_id"] == session)
+            .expect("agent row")
+            .get("compaction_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+
+    for (kind, session) in [("fullbot", "sess-full"), ("minimalbot", "sess-minimal")] {
+        for event in [
+            "session_start",
+            "turn_start",
+            "compaction_start",
+            "turn_end",
+        ] {
+            feed(kind, session, event);
+        }
+    }
+    assert_eq!(
+        count("sess-full"),
+        0,
+        "plugin declaring compaction_end must not retire on turn_end"
+    );
+    assert_eq!(
+        count("sess-minimal"),
+        1,
+        "plugin omitting compaction_end must retire an open bracket on turn_end"
+    );
+
+    feed("fullbot", "sess-full", "compaction_end");
+    assert_eq!(
+        count("sess-full"),
+        1,
+        "plugin declaring compaction_end retires on compaction_end"
+    );
+}

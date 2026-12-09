@@ -1625,3 +1625,52 @@ fn step_agents_prefers_live_holder_after_swap_for_supervised_run_and_team_seat()
     );
     assert_eq!(waits_on_user(&team_wf, &step_agents), Some(2));
 }
+
+#[test]
+fn timeout_agent_turn_lifecycle_pins_every_builtin_and_unknown_kind() {
+    use crate::agents::{AgentState, AgentStatus};
+
+    let (_dir, state, _paths) = home();
+    let t0 = Timestamp::from_second(1_700_000_000).unwrap();
+    let ts = |s: i64| t0 + jiff::SignedDuration::from_secs(s);
+
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let mut non_mid_turn = Vec::new();
+    for definition in builtins {
+        let kind = definition.spec().kind;
+        let mut row = AgentState::stub(kind, "sess-mid", AgentStatus::Running);
+        row.turn_started_at = Some(ts(30));
+        row.last_activity = ts(35);
+        let outcome = TimeoutAgent::from_agent(&state, Some(&row)).state;
+        if outcome != TimeoutAgentState::MidTurn {
+            non_mid_turn.push((kind, outcome));
+        }
+    }
+    non_mid_turn.sort_unstable_by_key(|(kind, _)| *kind);
+    assert_eq!(non_mid_turn, []);
+
+    let mut unknown = AgentState::stub("unregistered-plugin", "sess-mid", AgentStatus::Running);
+    unknown.turn_started_at = Some(ts(30));
+    unknown.last_activity = ts(35);
+    assert_eq!(
+        TimeoutAgent::from_agent(&state, Some(&unknown)).state,
+        TimeoutAgentState::Unknown
+    );
+
+    let _plugins = crate::agents::registry::overlay_standard_test_plugins();
+    for (kind, expected) in [
+        ("testbot", TimeoutAgentState::MidTurn),
+        ("minimalbot", TimeoutAgentState::Unknown),
+    ] {
+        let mut row = AgentState::stub(kind, "sess-mid", AgentStatus::Running);
+        row.turn_started_at = Some(ts(30));
+        row.last_activity = ts(35);
+        assert_eq!(
+            TimeoutAgent::from_agent(&state, Some(&row)).state,
+            expected,
+            "plugin {kind}"
+        );
+    }
+}

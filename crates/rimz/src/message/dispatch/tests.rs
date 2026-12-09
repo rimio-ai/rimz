@@ -1825,3 +1825,48 @@ fn leader_resolution_binds_concrete_agent_and_skips_durable_fallback() {
             .contains("@leader")
     );
 }
+
+#[test]
+fn drop_unacknowledged_targets_pins_every_builtin_and_unknown_kind() {
+    let builtins: Vec<_> = crate::agents::all_definitions().collect();
+    assert_eq!(builtins.len(), 18);
+
+    let snapshot = snapshot_with_panes(Vec::new(), Vec::new());
+    let mut refused = Vec::new();
+    for kind in builtins
+        .iter()
+        .map(|definition| definition.spec().kind)
+        .chain(std::iter::once("unregistered-plugin"))
+    {
+        let mut row = agent("sess-ack", AgentStatus::Idle);
+        row.kind = AgentKind::new_unchecked(kind);
+        let mut pane = owner_pane("sess-ack", None);
+        pane.kind = AgentKind::new_unchecked(kind);
+
+        for (label, target) in [
+            (
+                "durable",
+                ResolvedTarget {
+                    pane: None,
+                    agent: Some(row),
+                },
+            ),
+            (
+                "pane_only",
+                ResolvedTarget {
+                    pane: Some(pane),
+                    agent: None,
+                },
+            ),
+        ] {
+            let mut targets = vec![target];
+            let mut missed = Vec::new();
+            let err = drop_unacknowledged_targets(&mut targets, &snapshot, &mut missed);
+            if err.is_some() || targets.len() != 1 || !missed.is_empty() {
+                refused.push((kind, label, err.map(|err| err.to_string())));
+            }
+        }
+    }
+    refused.sort_unstable();
+    assert_eq!(refused, []);
+}
