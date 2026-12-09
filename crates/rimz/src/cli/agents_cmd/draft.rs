@@ -921,16 +921,21 @@ fn is_bare_byte(byte: u8) -> bool {
         )
 }
 
-/// `#` (comment) and `=` (zsh's `=command` path) are special only as a word's first character.
-/// `~` is never bare because bash expands it after `=` in assignment-shaped arguments and zsh's
-/// `MAGIC_EQUAL_SUBST` expands it after any `=`.
+/// `#` (comment) is special only as a word's first character. `=` (zsh's `=command` path) is
+/// special as a word's first character and, under zsh's `MAGIC_EQUAL_SUBST`, right after the
+/// word's first `=`, so `a==ls` is quoted. `~` is never bare because bash expands it after `=`
+/// in assignment-shaped arguments and `MAGIC_EQUAL_SUBST` expands it after any `=`.
 fn is_bare_word(word: &str) -> bool {
     let bytes = word.as_bytes();
     let Some((&first, rest)) = bytes.split_first() else {
         return false;
     };
+    let command_after_first_equals = word
+        .split_once('=')
+        .is_some_and(|(_, after)| after.starts_with('='));
     is_bare_byte(first)
         && first != b'='
+        && !command_after_first_equals
         && rest.iter().all(|&byte| is_bare_byte(byte) || byte == b'#')
 }
 
